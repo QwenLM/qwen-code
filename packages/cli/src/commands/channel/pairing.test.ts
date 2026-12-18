@@ -12,12 +12,15 @@ import { PairingStore } from '@qwen-code/channel-base';
 import type { CreatePairingRequestResult } from '@qwen-code/channel-base';
 import { pairingListCommand, pairingApproveCommand } from './pairing.js';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn(),
 }));
 
-import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  writeStdoutLine,
+  writeStderrLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 type ListArgs = Parameters<
   NonNullable<typeof pairingListCommand.handler>

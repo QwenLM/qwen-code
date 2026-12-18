@@ -30,6 +30,15 @@ const YAMLLINT_VERSION = '1.35.1';
 export const shellcheckJobs = (cpus = availableParallelism()) =>
   Math.min(cpus, 8);
 const SHELLCHECK_JOBS = shellcheckJobs();
+// prettier --experimental-cli creates its WorkTank pool with autoInstantiate
+// and defaults to os.cpus().length - 1, which reads host vCPUs instead of
+// cgroup quotas inside containers (such as ecs-qwen-ephemeral 4 vCPU / 8 GiB
+// slots on a many-vCPU host) and OOM-kills the container (#21028). Bound
+// workers with cgroup-aware availableParallelism(), capped at 8 (~3.3 GiB
+// peak RSS) and floored at 1 because Prettier treats 0 as unset.
+export const prettierWorkers = (cpus = availableParallelism()) =>
+  Math.max(1, Math.min(cpus, 8));
+const PRETTIER_WORKERS = prettierWorkers();
 const ACTIONLINT_SHA256 = {
   linux_amd64:
     '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8',
@@ -456,7 +465,7 @@ export function runPrettier() {
   console.log('\nRunning Prettier...');
   if (
     !runCommand(
-      `prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}`,
+      `prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION} --parallel-workers ${PRETTIER_WORKERS}`,
     )
   ) {
     process.exit(1);
@@ -642,7 +651,13 @@ async function main() {
         ? runPrettier()
         : runChangedFiles(
             'prettier',
-            ['--experimental-cli', '--check', '--ignore-unknown'],
+            [
+              '--experimental-cli',
+              '--check',
+              '--ignore-unknown',
+              '--parallel-workers',
+              String(PRETTIER_WORKERS),
+            ],
             scope.prettier,
           ),
   };

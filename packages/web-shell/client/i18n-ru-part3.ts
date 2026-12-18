@@ -1,4 +1,5 @@
 import { ruPlural } from './utils/plural.js';
+import { WORKSPACE_HOOKS_MESSAGES_RU } from './components/dialogs/workspace-hooks-messages.js';
 
 export const RU_PART3: Record<
   string,
@@ -141,6 +142,17 @@ export const RU_PART3: Record<
   'editor.historyCancel': 'Отмена',
   'editor.historyDeletePrompt': 'Удалить эту запись из истории?',
   'editor.historyDeleteConfirm': 'Удалить',
+  'editor.longSessionHintShort': 'Попробуйте новый чат',
+  'editor.longSessionHint':
+    'В длинном чате могут теряться детали. Попробуйте новый чат.',
+  'editor.continuationTitle':
+    'Продолжить задачу в новом чате со ссылкой на этот',
+  'editor.continuationPrompt':
+    'Прочитай предыдущий чат и продолжи с того места, где мы остановились.',
+  'editor.continuationUnavailable':
+    'Не удалось прочитать предыдущий чат. Повторите попытку или удалите ссылку.',
+  'editor.continuationAttachments':
+    'Можно перенести только текст и ссылки на файлы. Сначала проверьте остальные вложения.',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -754,7 +766,6 @@ export const RU_PART3: Record<
   'sidebar.more': 'Ещё',
   'sidebar.navigation': 'Основная навигация',
   'sidebar.toggleMenu': 'Переключить меню',
-  'sidebar.newChat': 'Новый чат',
   'sidebar.newTask': 'Новая сессия',
   'sidebar.overloadPaused': 'Система перегружена — новые задачи приостановлены',
   'sidebar.overloadDetail': (v) =>
@@ -982,13 +993,10 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} (отключено)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.untrusted ?? 0} не загружено (папка без доверия). Включите security.folderTrust.enabled и доверьтесь папке или запустите qwen интерактивно для проверки.`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.broken ?? 0} сломано. Откройте управление Hooks, чтобы отключить или исправить.`,
   'sidebar.overview.openFacet': (v) =>
     `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Загрузка хуков…',
-  'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
-  'workspaceHooks.enabled': 'Включено',
-  'workspaceHooks.disabled': 'Отключено',
   'sidebar.forceRemoveWorkspace': 'Принудительно удалить',
   'sidebar.removeWorkspaceTitle': 'Удалить рабочую область',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -1081,4 +1089,5 @@ export const RU_PART3: Record<
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',
   'sidebar.archive': 'Архивировать',
+  ...WORKSPACE_HOOKS_MESSAGES_RU,
 };

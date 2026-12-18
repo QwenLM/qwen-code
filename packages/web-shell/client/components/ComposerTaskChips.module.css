@@ -19,19 +19,23 @@
 .chip {
   display: inline-flex;
   max-width: 100%;
-  height: 26px;
+  min-height: 26px;
+  height: auto;
   box-sizing: border-box;
   align-items: center;
   gap: 6px;
-  padding-block: 0;
+  padding-block: 3px;
   padding-inline: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 12.5px;
-  line-height: 1;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   cursor: pointer;
 }
 
@@ -40,8 +44,17 @@
     .chip {
       gap: 4px;
       padding-inline: 7px 8px;
-      font-size: 12px;
+      font-size: var(
+        --web-shell-text-xs,
+        calc(12px * var(--web-shell-font-scale, 1))
+      );
     }
+  }
+}
+
+@media (pointer: coarse) {
+  .chips:has([data-web-shell-intent-chips]) .chip {
+    min-height: 44px;
   }
 }
 
@@ -79,7 +92,19 @@
 
 .waitingTag {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.chip[data-kind='shell'] {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.chip[data-kind='shell'] .chipLabel {
+  max-inline-size: 22ch;
 }
 
 .chipLabel {
@@ -120,7 +145,11 @@
 .listTitle {
   padding: 4px 8px 6px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .listRow {
@@ -155,7 +184,11 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   text-align: start;
   cursor: pointer;
 }
@@ -212,6 +245,93 @@
   gap: 2px;
 }
 
+.scrollControls {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .root {
+    position: relative;
+  }
+
+  .root .chips {
+    --edge-width: 40px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    /* Keep the focus rings inside the scrollport without moving the row. */
+    padding: 2px;
+    margin: -2px;
+  }
+
+  .root .chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .scrollControls {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+    display: flex;
+    flex: 0 0 100%;
+    margin-inline-end: calc(-100% - 6px);
+    pointer-events: none;
+  }
+
+  /* WebKit offsets sticky children by the negative RTL scroll distance. */
+  .scrollControls:dir(rtl) {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding-inline: inherit;
+  }
+
+  .scrollControls button {
+    display: flex;
+    width: var(--edge-width);
+    pointer-events: auto;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0 0 16px;
+    border: 0;
+    color: var(--foreground);
+    background: linear-gradient(to right, transparent, var(--background) 50%);
+    box-shadow: 4px 0 var(--background);
+    cursor: pointer;
+  }
+
+  .scrollControls svg {
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: var(--background);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+  }
+
+  .scrollControls [data-edge='end'] {
+    margin-inline-start: auto;
+  }
+
+  .scrollControls [data-edge='start']:dir(ltr),
+  .scrollControls [data-edge='end']:dir(rtl) {
+    transform: scaleX(-1);
+  }
+
+  .chipWrap {
+    flex-shrink: 0;
+    scroll-margin-inline: var(--edge-width);
+  }
+
+  .chipWrap:not(:only-of-type) {
+    max-width: calc(100% - 2 * var(--edge-width));
+  }
+
+  .chip {
+    min-width: 0;
+  }
+}
+
 .chipExplain {
   width: 26px;
   height: 26px;
@@ -245,6 +365,9 @@
 .elapsed {
   flex-shrink: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }

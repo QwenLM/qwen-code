@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, afterAll, describe, expect, it, vi } from 'vitest';
-import { resetHomeEnvBootstrapForTesting } from '../../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { runQwenServe } from '../run-qwen-serve.js';
 // The daemon loads its runtime modules lazily, so their transform no longer
@@ -390,5 +390,73 @@ describe('qwen serve Live Host discovery', () => {
     await expect(fs.stat(getLiveDiscoveryPath(stable))).rejects.toMatchObject({
       code: 'ENOENT',
     });
+  });
+
+  it('logs a permanent discovery error once and stops scheduling retries', async () => {
+    const runtime = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-serve-live-permanent-'),
+    );
+    temporaryDirectories.push(runtime);
+    const workspace = path.join(runtime, 'workspace');
+    const qwenHome = path.join(runtime, 'settings-home');
+    await fs.mkdir(workspace);
+    await fs.mkdir(qwenHome, { recursive: true });
+    await fs.writeFile(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        experimental: {
+          liveVoice: { enabled: true, apiKey: 'test-realtime-key' },
+        },
+      }),
+    );
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    resetHomeEnvBootstrapForTesting();
+    const discoveryPath = getLiveDiscoveryPath(runtime);
+    const actualDiscovery =
+      await vi.importActual<typeof import('./discovery.js')>('./discovery.js');
+    trackedWriteLiveDiscoveryFile.mockRejectedValue(
+      new actualDiscovery.LiveDiscoveryPermanentError(
+        'Live discovery URL must be a loopback HTTP URL.',
+      ),
+    );
+    let handle: Awaited<ReturnType<typeof runQwenServe>> | undefined;
+    try {
+      handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace,
+          maxSessions: 1,
+        },
+        {
+          preheatBridge: false,
+          daemonLogBaseDir: path.join(runtime, 'debug'),
+          liveDiscoveryStableBaseDir: runtime,
+          liveDiscoveryRetryDelayMs: 20,
+          runtimePlatform: 'darwin',
+        },
+      );
+      await vi.waitFor(
+        () => {
+          expect(trackedWriteLiveDiscoveryFile).toHaveBeenCalledTimes(1);
+        },
+        { timeout: 5_000, interval: 10 },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(trackedWriteLiveDiscoveryFile).toHaveBeenCalledTimes(1);
+      await expect(fs.stat(discoveryPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      trackedWriteLiveDiscoveryFile.mockImplementation(
+        actualDiscovery.writeLiveDiscoveryFile,
+      );
+      await handle?.close();
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+      resetHomeEnvBootstrapForTesting();
+    }
   });
 });

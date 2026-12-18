@@ -9,7 +9,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
-    // Core and the bridge are read from source, as in
+    // Core, the bridge and settings are read from source, as in
     // packages/cli/vitest.config.ts, so these tests need no build. A named
     // core subpath comes before the wildcard, which would otherwise claim it.
     alias: [
@@ -28,8 +28,31 @@ export default defineConfig({
         ),
       },
       {
+        find: '@qwen-code/qwen-code-core/subagentRuntime',
+        replacement: path.resolve(__dirname, '../core/src/subagent-runtime.ts'),
+      },
+      // Named subpaths the settings layer imports.
+      {
+        find: '@qwen-code/qwen-code-core/envVarResolver',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/envVarResolver.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/qwen-code-core/conversationsRuntimeMarker',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/conversations-runtime-marker.ts',
+        ),
+      },
+      {
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
+      },
+      {
+        find: /^@qwen-code\/settings\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../settings/src')}/$1`,
       },
       {
         find: '@qwen-code/network-policy',
@@ -63,6 +86,20 @@ export default defineConfig({
           '../acp-bridge/src/ndJsonStream.ts',
         ),
       },
+      {
+        find: '@qwen-code/acp-bridge/processRegistry',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/process-registry.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/spawnChannel',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/spawnChannel.ts',
+        ),
+      },
     ],
   },
   test: {
@@ -70,6 +107,38 @@ export default defineConfig({
     reporters: ['default', 'junit'],
     outputFile: {
       junit: 'junit.xml',
+    },
+    coverage: {
+      enabled: !process.env['CI'] || process.env['QWEN_CI_COVERAGE'] === '1',
+      provider: 'v8',
+      include: [
+        'src/support/config/advisor-model.ts',
+        'src/support/config/approval-project-root.ts',
+        'src/support/config/mcpApprovals.ts',
+        'src/support/config/mcpServers.ts',
+        'src/support/config/normalizeDisabledTools.ts',
+        'src/support/external-agents/acp-subagent-executor.ts',
+        'src/support/external-agents/codex-subagent-executor.ts',
+        'src/support/i18n/index.ts',
+        'src/support/i18n/languageUtils.ts',
+        'src/support/i18n/mustTranslateKeys.ts',
+        'src/support/i18n/translationDict.ts',
+        'src/support/services/voice-keyterms.ts',
+        'src/support/services/voice-model.ts',
+        'src/support/services/voice-service.ts',
+        'src/support/services/voice-transcriber.ts',
+        'src/support/utils/container-installation.ts',
+        'src/support/utils/resolvePath.ts',
+        'src/support/utils/runBudget.ts',
+      ],
+      reporter: [
+        ['text', { file: 'full-text-summary.txt' }],
+        'html',
+        'json',
+        'lcov',
+        'cobertura',
+        ['json-summary', { outputFile: 'coverage-summary.json' }],
+      ],
     },
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',

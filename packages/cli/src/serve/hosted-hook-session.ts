@@ -37,7 +37,7 @@ import {
   type ManagedSessionSubject,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { managedHookRestoreActivationId } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   endHookSpan,
   startHookSpan,
@@ -69,6 +69,10 @@ import {
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
 import { hostedShellInputError } from './hosted-shell-input.js';
+import {
+  earlierFieldCandidates,
+  type HostedHookEarlierFields,
+} from './hosted-post-tool-response.js';
 
 export class HostedHookRecoveryRequiredError extends Error {
   constructor() {
@@ -584,6 +588,7 @@ export class HostedHookSession {
     broker?: HostedWorkspaceBroker,
     private readonly lifecycleV2: () => boolean = () => false,
     runtimeSessionId?: string,
+    private readonly requirePromptHooks = false,
   ) {
     this.ownsBroker = broker === undefined;
     const previous = lifecycleV2()
@@ -619,8 +624,8 @@ export class HostedHookSession {
           registration.registrationId,
         )!.record,
       );
-      this.catalog = await this.read<ManagedHookCatalog>(
-        registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(registration.catalogRef),
       );
       return;
     }
@@ -630,6 +635,25 @@ export class HostedHookSession {
       0,
       signal,
     );
+  }
+
+  get hasOnlyPromptHooks(): boolean {
+    return (
+      this.catalog?.hooks.every(
+        (hook) => hook.config.type === HookType.Prompt,
+      ) === true
+    );
+  }
+
+  private admitCatalog(catalog: ManagedHookCatalog): ManagedHookCatalog {
+    if (
+      this.requirePromptHooks &&
+      catalog.hooks.some((hook) => hook.config.type !== HookType.Prompt)
+    )
+      throw new Error(
+        'External package children cannot execute process Hooks.',
+      );
+    return catalog;
   }
 
   get selectedPin(): ManagedHookCatalogPin {
@@ -685,8 +709,10 @@ export class HostedHookSession {
             throw new HostedHookRecoveryRequiredError();
           await this.broker.acquire(expected);
         } else {
+          // The warm has just confirmed this binding; pinning the acquire to
+          // it spares the Broker a second confirmation (#20699).
           await this.broker.warm();
-          await this.broker.acquire();
+          await this.broker.acquire(this.broker.warmedRuntime);
         }
         if (!this.broker.runtime) throw new HostedHookRecoveryRequiredError();
         this.acquired = true;
@@ -1108,8 +1134,8 @@ export class HostedHookSession {
         .at(-1);
       if (!latest) throw new HostedHookRecoveryRequiredError();
       this.registration = parseHookRegistration(latest.record);
-      this.catalog = await this.read<ManagedHookCatalog>(
-        this.registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(this.registration.catalogRef),
       );
       return;
     }
@@ -1152,6 +1178,7 @@ export class HostedHookSession {
       )
     )
       throw new Error('Hook catalog unavailable.');
+    this.admitCatalog(catalog);
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,
@@ -1199,7 +1226,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown>,
+    earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     const key = hostedHookOccurrenceId(event, occurrenceId);
@@ -1242,7 +1269,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown>,
+    earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     await this.ensureReady(signal);
@@ -1259,7 +1286,9 @@ export class HostedHookSession {
       planInput = await readHostedHookPlanInput(this.session.resources, plan);
       if (
         (!plannedFor(plan, planInput, fields) &&
-          !(earlier && plannedFor(plan, planInput, earlier))) ||
+          !earlierFieldCandidates(earlier).some((candidate) =>
+            plannedFor(plan, planInput, candidate),
+          )) ||
         plan.toolInputOrder !== toolInputOrder
       )
         throw new HostedHookInputConflictError();
