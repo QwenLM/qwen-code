@@ -269,11 +269,31 @@ describe('voice-transcriber keyterm echo', () => {
         'const mapIt = (items) => items.map((item) => item.trim());',
         'export default items => items.trim();',
       ),
+      constArrowExpr.replace(
+        'const mapIt = (items) => items.map((item) => item.trim());',
+        'export default async (items) => items.trim();',
+      ),
+      arrowHallucination.replace(
+        'const mapIt = (items) => {',
+        'values.filter(entry => {',
+      ),
+      'function mapIt(qwen, mcp, grep, regex, localhost, codebase, typescript, javascript, json, yaml, oauth, webhook, grpc, dotfiles) { return async (items) => items }\n// generated manifest metadata placeholder draft record entry value temp',
       unquotedInterfaceHallucination.replace(/\n/g, ' '),
       unquotedInterfaceHallucination.replace(/;$/gm, ','),
       unquotedInterfaceHallucination.replace(
         '  qwen: string;\n  mcp: string;\n',
         '  qwen: string;\n  nested: { mcp: string; }\n',
+      ),
+      unquotedInterfaceHallucination.replace(
+        /(\w+): string;/g,
+        (_, k) => `${k as string}: Config,`,
+      ),
+      unquotedInterfaceHallucination
+        .replace(/(\w+): string;/g, (_, k) => `${k as string}: Config,`)
+        .replace('worktree: Config,', 'worktree: string;'),
+      unquotedInterfaceHallucination.replace(
+        /(\w+): string;/g,
+        (_, k) => `'${k as string}': Config,`,
       ),
       interfaceVariant('$1?: string;'),
       interfaceVariant('readonly $1: string;'),

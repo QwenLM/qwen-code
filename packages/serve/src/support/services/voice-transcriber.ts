@@ -783,7 +783,7 @@ export function isKeytermEcho(
   const anyTypeAtom = `(?:${knownTypeAtom}|${customTypeAtom})`;
   const fieldRe = (firstType: string) =>
     new RegExp(
-      `(?:^|[\\s;,{])(?:['"\`][^'"\`\\n]+['"\`]|[A-Za-z_$][\\w$]*)\\s*\\??\\s*:[ \\t]*${firstType}(?:[ \\t]*[|&][ \\t]*${anyTypeAtom})*(?=\\s*(?:[;},]|$))`,
+      `(?:^|[\\s;,{])(?:['"\`]([^'"\`\\n]+)['"\`]|([A-Za-z_$][\\w$]*))\\s*\\??\\s*:[ \\t]*${firstType}(?:[ \\t]*[|&][ \\t]*${anyTypeAtom})*(?=\\s*(?:[;},]|$))`,
       'gm',
     );
   const knownFieldRe = fieldRe(knownTypeAtom);
@@ -804,9 +804,12 @@ export function isKeytermEcho(
   const customFields = Array.from(transcript.matchAll(customFieldRe)).filter(
     (match) => {
       if (!inBraces(match)) return false;
+      const key = (match[1] ?? match[2] ?? '').toLowerCase();
       const end = (match.index ?? 0) + match[0].length;
       return !(
-        bareSingleHump.test(match[0]) && /^\s*,/.test(transcript.slice(end))
+        bareSingleHump.test(match[0]) &&
+        !keyset.has(key) &&
+        /^\s*,/.test(transcript.slice(end))
       );
     },
   ).length;
