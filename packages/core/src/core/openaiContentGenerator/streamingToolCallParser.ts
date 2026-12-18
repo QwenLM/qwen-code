@@ -120,14 +120,9 @@ export class StreamingToolCallParser {
       thoughtSignature === undefined
     ) {
       const targetIndex = this.pendingIndexRemaps.get(index) ?? index;
-      const existingBuffer = this.buffers.get(targetIndex);
       const depth = this.depths.get(targetIndex) ?? 0;
       const inString = this.inStrings.get(targetIndex) ?? false;
-      if (
-        existingBuffer === undefined ||
-        chunk.length === 0 ||
-        (depth === 0 && !inString)
-      ) {
+      if (chunk.length === 0 || (depth === 0 && !inString)) {
         return { complete: false };
       }
     }
