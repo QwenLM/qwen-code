@@ -141,4 +141,40 @@ class ActionApprovalWaitTimingTest {
         assertThat(repo.findPhaseDiagnostics("exec-bf-1").orElseThrow().phaseTimings())
                 .isEqualTo(new ToolPhaseTimings(875L, 9L, null, null));
     }
+
+    @Test
+    void mergePhaseTimingsIgnoresNegativeTimestampsWhenBackfillingApprovalWait() {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:tool-approval-negative-" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        JdbcToolExecutionRepository repo = new JdbcToolExecutionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-neg", "ws-neg", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeBindingRecord binding = bindings.findOrCreate(
+                new RuntimeProvisionRequest(scope, null, "local-process", "storage-neg"));
+        repo.findOrCreate(new ToolExecutionRecord(
+                "exec-neg-1", "idem-neg-1", binding.getBindingId(), binding.getGeneration(),
+                "sess-neg-1", "rt-neg-1", "prompt-neg-1", "call-neg-1",
+                "sha256:" + "f".repeat(64),
+                Map.of("sessionId", "rt-neg-1", "promptId", "prompt-neg-1",
+                        "callId", "call-neg-1", "argsDigest", "sha256:" + "f".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+        ObjectNode options = MAPPER.createObjectNode().put("turnId", "prompt-neg-1")
+                .put("functionCallId", "call-neg-1").put("createdAt", -500L);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain,"
+                        + " record_id, revision, gmt_create, settled_at, record_kind, state,"
+                        + " action_id, action_version, options_json, prompt_id)"
+                        + " VALUES (?, 'ws-neg', 'sess-neg-1', 'action', ?, 1, -500, 100, 'ACTION',"
+                        + " 'decided', ?, 1, ?, 'prompt-neg-1')",
+                "tenant-neg", "tool_approval_" + "c".repeat(32), "tool_approval_" + "c".repeat(32),
+                options.toString());
+
+        repo.mergePhaseTimings("exec-neg-1", new ToolPhaseTimings(null, 7L, null, null));
+        assertThat(repo.findPhaseDiagnostics("exec-neg-1").orElseThrow().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(null, 7L, null, null));
+    }
 }

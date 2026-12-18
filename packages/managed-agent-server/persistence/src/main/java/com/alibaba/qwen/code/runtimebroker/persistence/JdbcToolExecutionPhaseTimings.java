@@ -279,7 +279,7 @@ final class JdbcToolExecutionPhaseTimings {
                     while (result.next()) {
                         long createdAt = result.getLong("gmt_create");
                         long settledAt = result.getLong("settled_at");
-                        if (settledAt < createdAt) {
+                        if (createdAt < 0L || settledAt < 0L || settledAt < createdAt) {
                             continue;
                         }
                         String optionsJson = result.getString("options_json");
