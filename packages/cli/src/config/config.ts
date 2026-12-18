@@ -2567,6 +2567,7 @@ export async function loadCliConfig(
     ideMode,
     chatCompression: settings.model?.chatCompression,
     autoCompactThreshold: settings.context?.autoCompactThreshold,
+    autoCompactTokenLimit: settings.context?.autoCompactTokenLimit,
     folderTrust,
     interactive,
     trustedFolder,
