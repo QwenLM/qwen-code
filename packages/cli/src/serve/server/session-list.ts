@@ -227,6 +227,9 @@ const persistedSidecarMasks = new WeakMap<
   Readonly<BridgeSessionSummary>,
   number
 >();
+const sidecarMaskEligibleSessions = new WeakSet<
+  Readonly<BridgeSessionSummary>
+>();
 let sidecarMaskDirtyEpoch = 0;
 
 export type SessionListSortBy =
@@ -1658,7 +1661,10 @@ function readPersistedSidecars(
       const activeMask = isWatcherHealthy()
         ? persistedSidecarMasks.get(session)
         : undefined;
-      const maskOut = activeMask === undefined ? { mask: 0 } : undefined;
+      const maskOut =
+        activeMask === undefined && sidecarMaskEligibleSessions.has(session)
+          ? { mask: 0 }
+          : undefined;
       const enriched = await enrichSingleRowSidecars(
         seeded,
         service,
@@ -2374,6 +2380,7 @@ async function loadAllPersistedSummaries(
       const summary = toSummary(item, workspaceCwd);
       if (item.sidecarMask !== undefined) {
         persistedSidecarMasks.set(summary, item.sidecarMask);
+        sidecarMaskEligibleSessions.add(summary);
       }
       const fileName = path.basename(item.filePath);
       const prevMeta = storageMetaById.get(summary.sessionId);
