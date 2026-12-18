@@ -329,4 +329,43 @@ describe('bounded Managed model statistics', () => {
       parseManagedStatisticsEnvelope(fixtures.valid[0].kind, v1Body),
     ).not.toThrow();
   });
+
+  it('carries the v1 output-speed history over when its sums span one request population', () => {
+    const statistics = createManagedModelStatistics();
+    const aligned = statistics.totals.timing;
+    Object.assign(aligned, {
+      ttftCount: 2,
+      totalTtftMs: 400,
+      generationCount: 2,
+      totalGenerationMs: 1600,
+      throughputOutputTokens: 400,
+    });
+    const mixed = statistics.sources.hook.timing;
+    Object.assign(mixed, {
+      ttftCount: 3,
+      totalTtftMs: 600,
+      generationCount: 1,
+      totalGenerationMs: 800,
+      throughputOutputTokens: 200,
+    });
+    for (const timing of [aligned, mixed]) {
+      delete timing.totalTimedGenerationMs;
+      delete timing.totalOutputSpeedTokens;
+      delete timing.totalOutputSpeedDurationMs;
+    }
+    statistics.version = 1;
+
+    upgradeManagedModelStatisticsToV2(statistics);
+
+    expect(statistics.totals.timing).toMatchObject({
+      totalTimedGenerationMs: 1600,
+      totalOutputSpeedTokens: 400,
+      totalOutputSpeedDurationMs: 2000,
+    });
+    expect(statistics.sources.hook.timing).toMatchObject({
+      totalTimedGenerationMs: 0,
+      totalOutputSpeedTokens: 0,
+      totalOutputSpeedDurationMs: 0,
+    });
+  });
 });

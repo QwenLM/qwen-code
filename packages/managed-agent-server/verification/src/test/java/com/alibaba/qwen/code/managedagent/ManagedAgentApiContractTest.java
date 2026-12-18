@@ -398,6 +398,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellDiagnosticStatsRequest")),
                     entry(ApiModels.WebShellDiagnosticTraceRequest.class,
                             List.of("WebShellDiagnosticTraceRequest")),
+                    entry(ApiModels.WebShellModelAttemptsQueryRequest.class,
+                            List.of("WebShellModelAttemptsQueryRequest")),
                     entry(WebShellTaskGetRequest.class,
                             List.of("WebShellTaskGetRequest")),
                     entry(WebShellTaskEventQueryRequest.class,
@@ -2130,6 +2132,28 @@ class ManagedAgentApiContractTest {
                             body.substring(0, body.length() - 1) + "," + extra + "}");
                 }
             }
+        }
+        String attemptsPath = "/v1/agents/sessions/{id}/model-attempts";
+        JsonNode attemptsPage = json(exchange(drift, "getSessionDiagnosticModelAttempts", 200,
+                get(attemptsPath, session).header(TENANT, tenant).principal(principal), null));
+        assertThat(attemptsPage.path("items")).isEmpty();
+        exchange(drift, "getSessionDiagnosticModelAttempts", 401, get(attemptsPath, session).header(TENANT, tenant), null);
+        exchange(drift, "getSessionDiagnosticModelAttempts", 404,
+                get(attemptsPath, session).header(TENANT, otherTenant).principal(actor(otherTenant)), null);
+        exchange(drift, "getSessionDiagnosticModelAttempts", 400,
+                get(attemptsPath, session).header(TENANT, tenant).principal(principal).param("source", "invalid"), null);
+        String attemptsWeb = WEB_SHELL + "/session-model-attempts/query";
+        String attemptsBody = "{\"sessionId\":\"" + session + "\"}";
+        exchange(drift, "querySessionDiagnosticModelAttempts", 200,
+                post(attemptsWeb).header(TENANT, tenant).principal(principal), attemptsBody);
+        exchange(drift, "querySessionDiagnosticModelAttempts", 401,
+                post(attemptsWeb).header(TENANT, tenant), attemptsBody);
+        exchange(drift, "querySessionDiagnosticModelAttempts", 400,
+                post(attemptsWeb).header(TENANT, tenant).principal(principal), "{}");
+        for (String extra : List.of("\"unexpected\":true", "\"limit\":0", "\"limit\":201")) {
+            exchange(drift, "querySessionDiagnosticModelAttempts", 400,
+                    post(attemptsWeb).header(TENANT, tenant).principal(principal),
+                    attemptsBody.substring(0, attemptsBody.length() - 1) + "," + extra + "}");
         }
         for (String suffix : List.of("activity-stats", "activity")) {
             boolean statistics = "activity-stats".equals(suffix);

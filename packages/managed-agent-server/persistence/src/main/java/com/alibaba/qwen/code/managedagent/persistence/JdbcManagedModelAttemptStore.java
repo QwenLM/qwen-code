@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiag
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -28,7 +29,8 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore recordStore;
 
-    public JdbcManagedModelAttemptStore(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore recordStore) {
+    public JdbcManagedModelAttemptStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            JdbcManagedExtensionRecordStore recordStore) {
         this.jdbc = jdbc;
         this.recordStore = recordStore;
     }
