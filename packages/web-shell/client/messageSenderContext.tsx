@@ -122,11 +122,12 @@ export function useMessageSenderContextValue({
           true
         );
       };
-      const open = ((request: OpenSessionRequest) => {
-        if (allowed(request)) hostOnOpenSession(request);
-      }) as SenderSessionOpener;
-      open.canOpen = (request) =>
+      const permitted = (request: OpenSessionRequest) =>
         allowed(request) && hostOnOpenSession.canOpen?.(request) !== false;
+      const open = ((request: OpenSessionRequest) => {
+        if (permitted(request)) hostOnOpenSession(request);
+      }) as SenderSessionOpener;
+      open.canOpen = permitted;
       return open;
     }
     if (!openSessionPanel) return undefined;

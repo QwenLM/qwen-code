@@ -510,6 +510,75 @@ describe('useMessageSenderContextValue', () => {
     });
   });
 
+  it('respects a host opener predicate that refuses the sender', () => {
+    const captured: SenderValue[] = [];
+    const hostOpen = vi.fn() as SenderSessionOpener;
+    hostOpen.canOpen = () => false;
+    const request: OpenSessionRequest = { sessionId: 'caller-1' };
+    const container = render(
+      <I18nProvider language="en">
+        <Host
+          currentSessionSummary={{ sessionId: 'self' }}
+          onOpenSession={hostOpen}
+          onValue={(value) => captured.push(value)}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller-1',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </Host>
+      </I18nProvider>,
+    );
+    const pill = container.querySelector('[data-web-shell-user-sent-from]');
+    expect(pill?.tagName).toBe('DIV');
+    act(() => (pill as HTMLElement | null)?.click());
+    const value = captured[captured.length - 1];
+    expect(value?.onOpenSession?.canOpen?.(request)).toBe(false);
+    value?.onOpenSession?.(request);
+    expect(hostOpen).not.toHaveBeenCalled();
+  });
+
+  it('combines a host opener with the pane navigation predicate', () => {
+    const captured: SenderValue[] = [];
+    const hostOpen = vi.fn() as SenderSessionOpener;
+    hostOpen.canOpen = () => true;
+    const canOpenSender = vi.fn(() => false);
+    const request: OpenSessionRequest = { sessionId: 'caller-1' };
+    const container = render(
+      <I18nProvider language="en">
+        <Host
+          currentSessionSummary={{ sessionId: 'self' }}
+          onOpenSession={hostOpen}
+          canOpenSender={canOpenSender}
+          onValue={(value) => captured.push(value)}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller-1',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </Host>
+      </I18nProvider>,
+    );
+    const pill = container.querySelector('[data-web-shell-user-sent-from]');
+    expect(pill?.tagName).toBe('DIV');
+    act(() => (pill as HTMLElement | null)?.click());
+    const value = captured[captured.length - 1];
+    expect(value?.onOpenSession?.canOpen?.(request)).toBe(false);
+    value?.onOpenSession?.(request);
+    expect(canOpenSender).toHaveBeenCalledWith(request, undefined, true);
+    expect(hostOpen).not.toHaveBeenCalled();
+  });
+
   it('keeps a daemon-link caller static through the real gate once the parent lineage resolves', () => {
     const workspaces = [
       { cwd: '/work/projA', primary: true, trusted: true },
