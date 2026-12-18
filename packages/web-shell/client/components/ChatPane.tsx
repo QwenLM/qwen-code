@@ -42,6 +42,7 @@ import {
   useWorkspace,
   type DaemonSessionActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { resolveSessionRetryStatus } from '../daemon/session/retry-status';
 import {
   isDaemonRewindUserBlock,
   type DaemonInputAnnotation,
@@ -300,6 +301,10 @@ export interface ChatPaneProps {
   /** Session-list metadata for the shared title details. */
   sessionSummary?: DaemonSessionSummary;
   showSessionDetails?: boolean;
+  renderTurnRecovery?: (
+    models: NonNullable<ReturnType<typeof buildRecoveryModels>>,
+    blocks: readonly DaemonTranscriptBlock[],
+  ) => ReactNode;
   /** Last interacted pane, independent of whether its session is running. */
   isActive?: boolean;
   /** Must be referentially stable; reports pending state and unmount cleanup. */
@@ -395,6 +400,7 @@ export function ChatPane({
   title,
   sessionSummary,
   showSessionDetails = true,
+  renderTurnRecovery,
   isActive = false,
   onApprovalChange,
   onStatusChange,
@@ -458,6 +464,10 @@ export function ChatPane({
     undefined,
   );
   const connection = useConnection();
+  const activeSessionRetryStatus = resolveSessionRetryStatus(
+    connection.retryStatus,
+    sessionSummary?.retryStatus,
+  );
   const modelRefresh = useModelRefresh(onRefreshModels);
   const actions = useActions();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
@@ -2920,6 +2930,16 @@ export function ChatPane({
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
+                          retryStatus={activeSessionRetryStatus}
+                          onRetryNow={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  void actions
+                                    .retryNow()
+                                    .catch(() => undefined);
+                                }
+                          }
                           onCancel={
                             readOnly
                               ? undefined
@@ -2977,6 +2997,14 @@ export function ChatPane({
                             }
                           />
                         )}
+                        {recoveryModels &&
+                          !tailDisabled &&
+                          !isResponding &&
+                          !sessionHasActivePrompt &&
+                          !failedPrompt &&
+                          !queuedPrompts.length &&
+                          !connection.context?.recovery?.canContinue &&
+                          renderTurnRecovery?.(recoveryModels, blocks)}
                         <SessionRecoveryBanner
                           recoveryModels={recoveryModels}
                           recoveryLock={recoveryLock}

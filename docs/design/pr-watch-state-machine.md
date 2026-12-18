@@ -2,7 +2,7 @@
 
 [English](pr-watch-state-machine.md) | [简体中文](pr-watch-state-machine.zh-CN.md)
 
-- **Status**: In Implementation (Slices 1–3)
+- **Status**: Implemented (Slices 1–3, PR #20947)
 - **Date**: 2026-12-16
 - **Scope**: Slices 1–3 of the daemon-native PR watch state machine evolution (`packages/core/src/utils/github-prs.ts`, `packages/settings/src/config/serve-settings.ts`, `packages/cli/src/serve/server/pr-watch-*.ts`, `packages/cli/src/serve/server/autofix-central-driver.ts`).
 
@@ -30,7 +30,7 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
   - Remove `ACTION_REQUIRED` from `FAILING_CHECK_RUN_CONCLUSIONS` in `packages/core/src/utils/github-prs.ts`, keeping `CANCELLED` and `STALE` ignored (preserving qwen-code's concurrency-group cancellation invariant).
   - Expose normalized `checkEntries`, `awaitingApprovalChecks`, `isCrossRepository`, `headRepositoryOwner`, and `mergeQueueRemoval` on `GitHubPullRequestView`, and carry `reviewDecision` on comment-activity reads.
   - Query `isRequired(pullRequestNumber: N)` and `REMOVED_FROM_MERGE_QUEUE_EVENT` on `github.com` only, omitting them on GHES hosts for backward compatibility.
-  - Add targeted REST supplement `fetchGitHubWorkflowRunSupplements` for open cross-repo PR approval runs (inserting a `placeholder: true` entry on non-rate-limit lookup failure) and unfinished workflow runs when rollup alone could miss queued runs.
+  - Add targeted REST supplement `fetchGitHubWorkflowRunSupplements` for open cross-repo PR approval runs and unfinished workflow runs when rollup alone could miss queued runs, inserting a `placeholder: true` entry on non-rate-limit lookup failure in either half so the watch fails closed.
   - Add optional transition types (`checks_passed`, `checks_awaiting_approval`, `no_checks`, `merge_queue_removed`) to `PR_TRANSITION_TYPES` while keeping the default subscription empty and keeping `AutofixCentralDriver` from launching repair rounds for `checks_awaiting_approval`, `checks_passed`, or `no_checks`.
 - **Slice 3 (25-PR Batched GraphQL Fingerprints & Read Planning)**:
   - Add `fetchGitHubPullRequestWatchFingerprintsBatch` (`GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE = 25`) in `packages/core/src/utils/github-prs.ts` with split `status` and `remarks` fingerprints and graceful fallback (`kind: 'unsupported'`) on older GHES schemas.
@@ -54,7 +54,7 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
 - **Check failure invariant**: Only `status === 'failure'` (`FAILURE`, `TIMED_OUT`, `STARTUP_FAILURE`, StatusContext `FAILURE`/`ERROR`) triggers `checks-failed`. `cancelled`, `skipped`, and `neutral` never trigger failures.
 - **Action-required isolation**: `action-required` checks never count as failed, hold `passedNow = false` while any approval-gated run remains unfinished, and announce `checks-awaiting-approval` at most once per head (`approvalAnnounced`). If a cross-repo approval lookup fails, a `placeholder: true` entry marks `unread = true`, preventing premature `checks-passed`, `no-checks`, or baseline exit.
 - **Required vs advisory gating**: When any check carries `required === true`, the gate is the required set. When all required checks pass without approval holds, `checks-passed { required: true }` fires and any still-pending advisory checks are recorded in `owedChecks`. Once all `owedChecks` settle, `checks-passed { required: false }` fires once; subsequent advisory churn is ignored.
-- **15-minute `no-checks` clock**: `checksAwaitedSince` starts on a fresh watch or `headMoved` when no checks exist and clears to `null` once any real check appears. After `PR_WATCH_NO_CHECKS_MS` (15m) with `!unread` and `checksAlwaysReport === true`, `no-checks` fires once and `checksPending` flips to `false`.
+- **15-minute `no-checks` clock**: `checksAwaitedSince` starts on a fresh watch, `headMoved`, or a reopened watch carrying a `null` clock when no checks exist and clears to `null` once any real check appears. After `PR_WATCH_NO_CHECKS_MS` (15m) with `!unread`, `checksAlwaysReport === true` fires `no-checks` once and clears the clock only once baseline has exited (while `checksBaseline` suppression preserves the clock for the next clean read); when `checksAlwaysReport !== true`, the clock clears so unsupported hosts stop polling as pending.
 - **Comment remark handling deferred**: Remark watermarking, same-second deduplication, self-author filtering, edit tracking, and the comment-only wake circuit breaker are intentionally not part of Slices 1–3; they ship with the comment pipeline in Slices 4–5 and are not persisted or executed as dead surface here.
 - **Merge queue removals**: Events with `reason === 'merged'` are ignored. On the first observation (`mergeQueueRemovalId === undefined`), removals earlier than `Math.floor(Date.parse(startedAt) / 1000) * 1000` are ignored as pre-watch history; an absent removal records `null` as the empty baseline.
 

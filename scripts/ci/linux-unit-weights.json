@@ -25,7 +25,6 @@
   "cli/src/commands/review/scratch-tree.test.ts": 27,
   "cli/src/commands/review/test-efficacy.integration.test.ts": 28,
   "cli/src/config/environment.test.ts": 15,
-  "cli/src/i18n/index.test.ts": 25,
   "cli/src/nonInteractiveCli.test.ts": 13,
   "cli/src/peerMessaging/peer-messaging.test.ts": 15,
   "cli/src/serve/acp-http/transport.test.ts": 31,
