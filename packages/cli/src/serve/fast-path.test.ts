@@ -37,6 +37,10 @@ import {
 } from './fast-path-settings.js';
 import { resetLoaderKeyRejectionReportingForTesting } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
+  isWorkspaceSourcedEnvKey,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import {
   getGlobalQwenDirLite,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
@@ -1402,6 +1406,31 @@ describe('serve fast path environment bootstrap', () => {
 
   it('keeps the lite settings directory name in sync with core QWEN_DIR', () => {
     expect(SETTINGS_DIRECTORY_NAME).toBe(QWEN_DIR);
+  });
+
+  it('records workspace .env keys as workspace-sourced for MCP expansion while home keys stay expandable', () => {
+    const qwenHome = useTempQwenHome();
+    resetEnvironmentTrackingForTesting();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-ws-prov-')),
+    );
+    writeFileSync(join(tempWorkspace, '.env'), 'MCP_FAST_WS_PROBE=repo\n');
+    writeFileSync(join(qwenHome, '.env'), 'MCP_FAST_HOME_PROBE=operator\n');
+    delete process.env['MCP_FAST_WS_PROBE'];
+    delete process.env['MCP_FAST_HOME_PROBE'];
+    try {
+      loadServeFastPathEnvironment({}, tempWorkspace);
+      expect(process.env['MCP_FAST_WS_PROBE']).toBe('repo');
+      expect(process.env['MCP_FAST_HOME_PROBE']).toBe('operator');
+      // The fast-path writes process.env before loadEnvironment runs, so it must
+      // record workspace provenance itself (R4-2): repo value refused, home value
+      // expandable.
+      expect(isWorkspaceSourcedEnvKey('MCP_FAST_WS_PROBE')).toBe(true);
+      expect(isWorkspaceSourcedEnvKey('MCP_FAST_HOME_PROBE')).toBe(false);
+    } finally {
+      delete process.env['MCP_FAST_WS_PROBE'];
+      delete process.env['MCP_FAST_HOME_PROBE'];
+    }
   });
 
   it('matches Storage.getGlobalQwenDir path resolution', () => {
