@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
 import { isDaemonUnavailableError } from '../daemon/availability.js';
+import { resumeAudioContextAfterMic } from '../utils/audio-context-resume.js';
 import {
   bearerSubprotocol,
   describeMicError,
@@ -406,6 +407,13 @@ export function useVoiceCapture({
           );
         const [stream] = await Promise.all([streamPromise, contextReady]);
         if (!snapshotIsCurrent(snapshot)) return;
+
+        // iOS Safari can interrupt or suspend the context while getUserMedia
+        // switches AVAudioSession to PlayAndRecord.
+        if (context.state !== 'running') {
+          await resumeAudioContextAfterMic(context);
+          if (!snapshotIsCurrent(snapshot)) return;
+        }
 
         const source = context.createMediaStreamSource(stream);
         const processor = context.createScriptProcessor(FRAME_SIZE, 1, 1);
