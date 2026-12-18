@@ -329,6 +329,10 @@ export function createJavaManagedAgentProvider(
       list: (sessionId, request) =>
         client.getSessionMcp(sessionId, request.signal),
     },
+    hooks: {
+      list: (sessionId, request) =>
+        client.getSessionHooks(sessionId, request.signal),
+    },
     clientFiles: {
       transport: () => client.clientFilesTransport(),
     },
@@ -885,6 +889,21 @@ export function createJavaManagedAgentProvider(
     },
     runUserShell: (sessionId, command, request) =>
       client.runUserShell(sessionId, command, request.signal),
+    deliverables: {
+      query: (sessionId, request) =>
+        client.queryDeliverables(
+          {
+            sessionId,
+            ...(request.turnId ? { turnId: request.turnId } : {}),
+            ...(request.turnIds ? { turnIds: [...request.turnIds] } : {}),
+            ...(request.cursor ? { cursor: request.cursor } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
+          request.signal,
+        ),
+      downloadContent: (sessionId, deliverableId, options) =>
+        client.fetchDeliverableContent(sessionId, deliverableId, options),
+    },
     toolResults: {
       canDownload: saveArtifact !== undefined,
       ...(maxDownloadBytes !== undefined ? { maxDownloadBytes } : {}),

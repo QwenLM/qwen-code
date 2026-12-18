@@ -1,0 +1,529 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: clip;
+  border-top: 1px solid var(--border);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+.emptyState {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding-block: 6px;
+  padding-inline: 6px 4px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.row:active {
+  background: color-mix(in srgb, var(--muted) 55%, var(--background));
+}
+
+.selectedRow {
+  background: color-mix(in srgb, var(--muted) 50%, var(--background));
+}
+
+.activeRow {
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+:global([dir='rtl']) .activeRow {
+  box-shadow: inset -3px 0 0 var(--primary);
+}
+
+.checkboxCell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 30px;
+  min-height: 44px;
+  margin: -4px 0;
+  touch-action: manipulation;
+}
+
+.checkbox {
+  touch-action: manipulation;
+}
+
+.checkbox::after {
+  inset-inline: -10px;
+  inset-block: -14px;
+}
+
+.main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.childDepth1 {
+  padding-inline-start: 12px;
+}
+
+.childDepth2 {
+  padding-inline-start: 20px;
+}
+
+.titleRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.leadingSlot {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: calc(19px * var(--web-shell-font-scale, 1));
+}
+
+.groupExpandButton {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding-block: 10px;
+  padding-inline: 20px 0;
+  margin-block: -12px;
+  margin-inline: -10px 0;
+  background-clip: content-box;
+  touch-action: manipulation;
+}
+
+.colorDot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 999px;
+}
+
+.colorRed {
+  background: var(--accent-red);
+}
+.colorOrange {
+  background: var(--accent-orange);
+}
+.colorYellow {
+  background: var(--accent-yellow);
+}
+.colorGreen {
+  background: var(--accent-green);
+}
+.colorBlue {
+  background: var(--agent-blue-500);
+}
+.colorPurple {
+  background: var(--agent-purple-600);
+}
+
+.attention {
+  color: var(--warning-color);
+}
+
+.errorText {
+  color: var(--destructive);
+}
+
+.loading {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  display: inline-flex;
+  border: 1.5px solid
+    color-mix(in srgb, var(--muted-foreground) 28%, transparent);
+  border-top-color: var(--muted-foreground);
+  border-radius: 999px;
+  animation: mobileOverviewSpin 0.8s linear infinite;
+}
+
+@keyframes mobileOverviewSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.titleWrap {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.titleButton {
+  display: block;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.titleText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  flex: 0 0 auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.25;
+  min-height: calc(18px * var(--web-shell-font-scale, 1));
+  height: auto;
+}
+
+.currentBadge {
+  color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+}
+
+.renameForm {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.renameInput {
+  width: 100%;
+  min-height: 36px;
+  height: auto;
+  font-size: max(16px, calc(16px * var(--web-shell-font-scale, 1)));
+  line-height: 1.35;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+}
+
+.metaLeft {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.metaWorkspace {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metaSep {
+  flex: 0 0 auto;
+}
+
+.metaPrBadge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.metaPrBadge :global([data-web-shell-pr-badge]) {
+  margin-inline-start: 0;
+}
+
+.metaTruncate {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metaModel {
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relativeTime {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.signalRow {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.signalRow::-webkit-scrollbar {
+  display: none;
+}
+
+.signalActionButton {
+  flex: 0 0 auto;
+  touch-action: manipulation;
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  height: auto;
+}
+
+.progressPill {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.progressPillError {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 14%, transparent);
+}
+
+.progressPillWarning {
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+}
+
+.progressPillSuccess {
+  color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+}
+
+.progressPillInfo {
+  color: var(--agent-blue-500);
+  background: color-mix(in srgb, var(--agent-blue-500) 14%, transparent);
+}
+
+.progressPillMuted {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+}
+
+.moreButton {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -4px 0;
+  color: var(--muted-foreground);
+  touch-action: manipulation;
+}
+
+.moreButton:hover {
+  color: var(--foreground);
+}
+
+.sheetContent {
+  max-height: 85dvh;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  outline: none;
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-block: 12px 8px;
+  padding-inline: 16px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sheetHeaderText {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sheetTitle {
+  font-size: var(
+    --web-shell-text-lg,
+    calc(16px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.sheetMeta {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.sheetCloseButton {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
+.sheetBody {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px;
+  touch-action: pan-y;
+}
+
+.sheetActionGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sheetDivider {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border);
+}
+
+.sheetActionButton {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--popover-foreground);
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 120ms ease;
+}
+
+.sheetActionButton:active:not(:disabled) {
+  background: var(--accent);
+}
+
+.sheetActionButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sheetActionButtonWithReason {
+  align-items: flex-start;
+}
+
+.sheetActionDestructive {
+  color: var(--destructive);
+}
+
+.sheetActionDestructive:active:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+
+.sheetActionIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.sheetActionText {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sheetActionReason {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  white-space: normal;
+}

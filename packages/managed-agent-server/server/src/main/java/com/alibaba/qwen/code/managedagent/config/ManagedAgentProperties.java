@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import jakarta.annotation.PostConstruct;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -78,6 +79,7 @@ public class ManagedAgentProperties
     private final SessionResourceGc sessionResourceGc = new SessionResourceGc();
     private final ObjectStorage objectStorage = new ObjectStorage();
     private final Artifacts artifacts = new Artifacts();
+    private final Deliverables deliverables = new Deliverables();
     private final Extensions extensions = new Extensions();
     private final ManagedExtensions managedExtensions = new ManagedExtensions();
     private final Dispatch dispatch = new Dispatch();
@@ -88,7 +90,9 @@ public class ManagedAgentProperties
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
     private final EventTransport eventTransport = new EventTransport();
+    private final Schema schema = new Schema();
     private final Telemetry telemetry = new Telemetry();
+    private boolean enabled;
     private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
     private boolean sideQueriesEnabled;
@@ -136,6 +140,12 @@ public class ManagedAgentProperties
         private boolean enabled;
         private String endpoint;
         private String apiKey;
+    }
+
+    @Getter
+    @Setter
+    public static class Schema {
+        private boolean initializeEnabled = true;
     }
 
     @Override
@@ -585,7 +595,7 @@ public class ManagedAgentProperties
         return telemetry.isSessionComponentTimingsEnabled();
     }
 
-    /** Static configuration eligibility, never negotiated readiness or worker proof. */
+    /** Static Workspace profile eligibility. Provider transport is validated at assembly or preflight. */
     public boolean isExternalWorkspaceFilesConfigured() {
         if (!ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
                 || !harness.isWorkspaceFilesEnabled() || !harness.isEnabled()
@@ -595,7 +605,7 @@ public class ManagedAgentProperties
         try {
             new RuntimeProviderRegistry()
                     .require(runtimeBroker.getProvisioner())
-                    .validate(this);
+                    .validateProfile(this);
             return harness.getApprovalMode() != null
                     && Set.of("yolo", "default", "auto-edit").contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
         } catch (IllegalStateException | IllegalArgumentException invalid) {
@@ -621,9 +631,13 @@ public class ManagedAgentProperties
     }
 
     public void validateRuntimeProvider() {
+        validateRuntimeProvider(RuntimeProviderDependencies.NONE);
+    }
+
+    public void validateRuntimeProvider(RuntimeProviderDependencies dependencies) {
         if (runtimeBroker.isEnabled()) {
             new RuntimeProviderRegistry()
-                    .validateSelected(this);
+                    .validateSelected(this, dependencies);
         }
     }
 
@@ -775,6 +789,7 @@ public class ManagedAgentProperties
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
         private boolean externalWorkspaceShellEnabled;
+        private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
         private String token = "";
         private String capabilityDigest = "";
@@ -990,7 +1005,6 @@ public class ManagedAgentProperties
         public void setMcpTrustAllowedSources(List<String> value) { mcpTrustAllowedSources = List.copyOf(value); }
 
         public void setMcpTrustAllowedServers(List<String> value) { mcpTrustAllowedServers = List.copyOf(value); }
-
         public void setSubagentApprovalModeAllowedActors(List<String> value) {
             subagentApprovalModeAllowedActors = List.copyOf(value);
         }
@@ -1033,6 +1047,19 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readTimeout = Duration.ofMinutes(2);
         /** How often a download re-verifies content access; PT0S checks on every chunk. */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration readRevalidationInterval = Duration.ofSeconds(5);
+    }
+
+    @Getter
+    @Setter
+    public static class Deliverables
+            implements ManagedAgentSettings.Deliverables {
+        private long maxContentBytes = 32L * 1024 * 1024;
+        private String ossKeyPrefix = "managed-deliverables/";
+        private int maxConcurrentReads = 4;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration readTimeout = Duration.ofMinutes(2);
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readRevalidationInterval = Duration.ofSeconds(5);
     }

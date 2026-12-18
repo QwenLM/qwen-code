@@ -42,7 +42,6 @@ type TokenUsageMessage =
 export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) =>
     `${v?.used} of ${v?.total} tokens used`,
-  'contextUsage.compactionSettings': 'Compaction settings',
   'contextUsage.viewInConversation':
     'Click to view the breakdown in the conversation.',
   'tokenUsage.total': 'Total tokens',
@@ -224,7 +223,6 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
-  'contextUsage.compactionSettings': '压缩设置',
   'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'tokenUsage.total': '总 Token',
   'tokenUsage.avgLatency': '平均延迟',
@@ -395,7 +393,6 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) =>
     `Использовано ${v?.used} из ${v?.total} ${ruTokenCount(v?.total)}`,
-  'contextUsage.compactionSettings': 'Настройки сжатия',
   'contextUsage.viewInConversation':
     'Нажмите, чтобы открыть разбивку в разговоре.',
   'timeline.title': 'Хронология выполнения',
@@ -579,7 +576,6 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
 export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) =>
     `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.compactionSettings': 'إعدادات الضغط',
   'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'timeline.title': 'المخطط الزمني للتنفيذ',
   'timeline.start': 'البداية',
