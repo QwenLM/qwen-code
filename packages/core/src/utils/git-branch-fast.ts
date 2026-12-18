@@ -28,7 +28,9 @@ const GIT_OVERRIDE_ENV_VARS = [
   'GIT_DISCOVERY_ACROSS_FILESYSTEM',
 ] as const;
 
-const GIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+// Fast path handles standard 40-hex SHA-1 object IDs only; 64-hex SHA-256
+// repos (and malformed 64-hex refs in SHA-1 repos) fall back to `git`.
+const GIT_SHA_RE = /^[0-9a-f]{40}$/;
 const INVALID_REF_PUNCT_RE = /[~^:?*[\\]/;
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
@@ -236,7 +238,7 @@ function findPackedRefNameStart(
     return -1;
   }
   const oidLen = spaceIdx - lineStart;
-  if (oidLen !== 40 && oidLen !== 64) {
+  if (oidLen !== 40) {
     return -1;
   }
   for (let i = lineStart; i < spaceIdx; i++) {

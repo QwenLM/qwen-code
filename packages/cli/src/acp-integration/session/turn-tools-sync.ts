@@ -61,11 +61,26 @@ function computeRegistrySnapshot(config: Config): RegistrySnapshot | undefined {
       : true;
     const toolObj =
       typeof tool === 'object' && tool !== null
-        ? (tool as { description?: unknown; parameterSchema?: unknown })
+        ? (tool as {
+            description?: unknown;
+            parameterSchema?: unknown;
+            schema?: { description?: unknown };
+          })
         : undefined;
     const description =
       typeof toolObj?.description === 'string' ? toolObj.description : '';
-    toolEntries.push(`${name}:${declared ? '1' : '0'}:${description}`);
+    let schemaDescription = '';
+    try {
+      const candidate = toolObj?.schema?.description;
+      if (typeof candidate === 'string') {
+        schemaDescription = candidate;
+      }
+    } catch {
+      schemaDescription = '\x00schema-error';
+    }
+    toolEntries.push(
+      `${name}:${declared ? '1' : '0'}:${description.length}:${description}:${schemaDescription.length}:${schemaDescription}`,
+    );
     toolRefs.push(tool);
     toolParameterSchemaRefs.push(toolObj?.parameterSchema);
   }

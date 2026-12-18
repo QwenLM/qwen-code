@@ -463,5 +463,15 @@ describe('readGitBranchFast / getGitBranch parity without spawning git', () => {
       ]),
     );
     expect(readGitBranchFast(symHeadRepo)).toEqual({ resolved: false });
+
+    // 7. 64-hex loose ref inside a SHA-1 repo fails closed to git (`undefined`).
+    const sha64Repo = initCommittedRepo('main');
+    fs.writeFileSync(
+      path.join(sha64Repo, '.git', 'refs', 'heads', 'main'),
+      `${'a'.repeat(64)}\n`,
+    );
+    expect(oracleGitBranch(sha64Repo)).toBeUndefined();
+    expect(readGitBranchFast(sha64Repo)).toEqual({ resolved: false });
+    expect(getGitBranch(sha64Repo)).toBeUndefined();
   });
 });

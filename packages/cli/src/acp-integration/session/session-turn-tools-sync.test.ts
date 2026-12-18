@@ -544,5 +544,52 @@ describe('turn-tools-sync dirty check', () => {
     } finally {
       vi.useRealTimers();
     }
+
+    // 6. Dynamic schema getter changing only schema.description (without mutating
+    // tool.description or parameterSchema ref) refreshes setTools immediately.
+    let dynamicSchemaDesc = 'schema-desc-v1';
+    const hd = createHarness();
+    hd.setWaiter(async () => true);
+    const dynamicTool = {
+      name: ToolNames.ASK_USER_QUESTION,
+      description: 'static-desc',
+      parameterSchema: { v: 1 },
+      get schema() {
+        return {
+          name: ToolNames.ASK_USER_QUESTION,
+          description: dynamicSchemaDesc,
+          parametersJsonSchema: this.parameterSchema,
+        };
+      },
+    };
+    const reg = hd.config.getToolRegistry();
+    const origGetTool = reg.getTool;
+    reg.getTool = (name: string) =>
+      name === ToolNames.ASK_USER_QUESTION
+        ? (dynamicTool as never)
+        : origGetTool(name);
+    (hd.config as { getToolRegistry: () => typeof reg }).getToolRegistry = () =>
+      reg;
+
+    await syncTurnToolsBeforePrompt(hd.session, hd.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(hd.setTools).toHaveBeenCalledTimes(1);
+
+    // Same dynamic schema.description skips even though getter allocates a new object.
+    await syncTurnToolsBeforePrompt(hd.session, hd.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(hd.setTools).toHaveBeenCalledTimes(1);
+
+    // Changing only schema.description triggers a refresh.
+    dynamicSchemaDesc = 'schema-desc-v2';
+    await syncTurnToolsBeforePrompt(hd.session, hd.config, {
+      revealProposal: false,
+      asyncUserQuestionsArmed: true,
+    });
+    expect(hd.setTools).toHaveBeenCalledTimes(2);
   });
 });
