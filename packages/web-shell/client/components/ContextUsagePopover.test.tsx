@@ -588,9 +588,9 @@ describe('ContextUsagePopover', () => {
   );
 
   it.each(['ArrowDown', 'Tab'])(
-    'enters the enabled cancel action with %s when details is absent',
+    'enters the enabled cancel action with %s when details and snapshot are absent',
     async (entry) => {
-      const h = await mount({ withDetails: false });
+      const h = await mount({ withDetails: false, withSnapshot: false });
       await h.update({
         canCompress: false,
         compressing: true,
