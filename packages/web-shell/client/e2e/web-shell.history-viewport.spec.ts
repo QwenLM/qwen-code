@@ -425,8 +425,11 @@ test('stacks the pinned prompt below the history error banner, and its Retry loa
   // Retry takes the click through the top stack, which passes other clicks
   // to the transcript.
   fixture.fail(false);
+  const olderAnswer = `ANSWER ${ordinal * 2 - 1} `;
+  await expect(scroll).not.toContainText(olderAnswer);
   const failed = fixture.requests.length;
   await alert.getByRole('button').click();
   await expect.poll(() => fixture.requests.length).toBeGreaterThan(failed);
   await expect(alert).toHaveCount(0);
+  await expect(scroll).toContainText(olderAnswer);
 });

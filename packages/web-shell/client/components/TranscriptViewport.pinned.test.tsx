@@ -602,7 +602,10 @@ describe('TranscriptViewport pinned prompt', () => {
     'does not pin with pinnedPrompt=%s',
     (pinnedPrompt) => {
       observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
-      renderViewport({ pinnedPrompt });
+      renderViewport();
+      expect(pinnedText()).toBe('Second prompt');
+      updateViewport({ pinnedPrompt });
+      flushFrame();
       expect(pinnedText()).toBeUndefined();
     },
   );

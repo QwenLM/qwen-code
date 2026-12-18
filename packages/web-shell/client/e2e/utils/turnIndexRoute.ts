@@ -20,7 +20,11 @@ const MAX_LIMIT = 500;
  * `limit` is given, a 400 for a `limit` that is not an integer from 1 to 500,
  * and a 400 for a `start` without the `snapshot` of the page it continues.
  */
-export function fulfillTurnIndex(route: Route, url: URL, mock: TurnIndexMock) {
+export function fulfillTurnIndex(
+  route: Pick<Route, 'fulfill'>,
+  url: URL,
+  mock: TurnIndexMock,
+) {
   const limits = url.searchParams.getAll('limit');
   const rawLimit = limits[0];
   if (
