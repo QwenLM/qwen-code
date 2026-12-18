@@ -558,6 +558,11 @@ export class SessionArtifactStore {
         }
       }
       const changes: SessionArtifactChange[] = [];
+      const supersededInBatch: DaemonSessionArtifact[] = [];
+      const supersededPriorSnapshots: Array<{
+        artifact: DaemonSessionArtifact;
+        durable: boolean;
+      }> = [];
       let rollbackArtifacts: DaemonSessionArtifact[] = [];
       const rollback = async () => {
         this.restoreState(before);
@@ -577,6 +582,36 @@ export class SessionArtifactStore {
             this.findPublishedUpgradeTarget(artifact) ??
             this.findPublishedWorkspaceTarget(artifact);
           if (!existing) {
+            for (const prior of this.findSameTurnSupersededSnapshots(
+              artifact,
+            )) {
+              this.artifacts.delete(prior.id);
+              const createdInBatch = changes.some(
+                (change) =>
+                  change.action === 'created' && change.artifactId === prior.id,
+              );
+              removePriorChange(changes, prior.id);
+              if (createdInBatch) {
+                supersededInBatch.push(toPublicArtifact(prior));
+                continue;
+              }
+              const durable =
+                prior.durableTombstoneRequired ||
+                prior.persistedAt !== undefined;
+              const removedArtifact = toRemovedPublicArtifact(prior);
+              changes.push({
+                action: 'removed',
+                artifactId: prior.id,
+                artifact: removedArtifact,
+                reason: 'explicit',
+                durableTombstoneRequired: durable,
+                removedClientId: prior.clientId,
+              } as InternalSessionArtifactChange);
+              supersededPriorSnapshots.push({
+                artifact: removedArtifact,
+                durable,
+              });
+            }
             const stored: StoredArtifact = {
               ...artifact,
               metadata: stripDerivedFromTitleMarker(artifact.metadata),
@@ -673,12 +708,13 @@ export class SessionArtifactStore {
             .filter((change) => change.action === 'created')
             .map((change) => change.artifactId),
         );
-        rollbackArtifacts = changes.flatMap((change) =>
+        const retainedArtifacts = changes.flatMap((change) =>
           change.action !== 'removed' && change.artifact
             ? [change.artifact]
             : [],
         );
-        for (const artifact of rollbackArtifacts) {
+        rollbackArtifacts = [...retainedArtifacts, ...supersededInBatch];
+        for (const artifact of retainedArtifacts) {
           try {
             await retainArtifactSnapshot(
               artifact,
@@ -765,6 +801,12 @@ export class SessionArtifactStore {
             )
             .map((change) => change.artifact),
           ...overflowRemoved.droppedArtifacts,
+          ...supersededInBatch,
+          ...supersededPriorSnapshots
+            .filter(
+              (entry) => persistenceWarnings.length === 0 || !entry.durable,
+            )
+            .map((entry) => entry.artifact),
         ]);
       } catch (error) {
         if (
@@ -825,6 +867,33 @@ export class SessionArtifactStore {
     }
 
     return undefined;
+  }
+
+  private findSameTurnSupersededSnapshots(
+    artifact: NormalizedArtifact,
+  ): StoredArtifact[] {
+    const publishedUrl = getNonEmptyPublishedUrl(artifact);
+    if (
+      artifact.storage !== 'published' ||
+      !artifact.trustedPublisher ||
+      !artifact.turnId ||
+      !publishedUrl ||
+      !getWebPreviewSnapshotId(artifact)
+    ) {
+      return [];
+    }
+    return [...this.artifacts.values()].filter(
+      (existing) =>
+        existing.id !== artifact.id &&
+        existing.storage === 'published' &&
+        !existing.clientRetained &&
+        existing.turnId === artifact.turnId &&
+        getWebPreviewSnapshotId(existing) !== undefined &&
+        getNonEmptyPublishedUrl(existing) === publishedUrl &&
+        !existing.turnAttributions?.some(
+          (entry) => entry.turnId !== artifact.turnId,
+        ),
+    );
   }
 
   /**
@@ -3699,6 +3768,15 @@ function isWebPreviewSnapshotLocator(
       toolName: 'artifact',
     }) !== undefined
   );
+}
+
+function getNonEmptyPublishedUrl(
+  artifact: Pick<DaemonSessionArtifact, 'metadata'>,
+): string | undefined {
+  const publishedUrl = artifact.metadata?.['publishedUrl'];
+  return typeof publishedUrl === 'string' && publishedUrl.length > 0
+    ? publishedUrl
+    : undefined;
 }
 
 function isExpectedExpiredLocalPublishedArtifact(

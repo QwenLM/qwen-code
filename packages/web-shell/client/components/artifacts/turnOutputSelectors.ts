@@ -6,7 +6,58 @@ import type {
   TurnOutputScheduledTask,
 } from './TurnOutputs';
 import { scheduledTaskRuntimeKey } from '../dialogs/scheduledTasksSchedule';
-import { isSamePath, normalizePath, stripWorkspacePath } from './artifactUtils';
+import {
+  isSamePath,
+  isWebPreviewSnapshotArtifact,
+  normalizePath,
+  stripWorkspacePath,
+} from './artifactUtils';
+
+function getSnapshotPublishedUrl(
+  artifact: WebShellSessionArtifact,
+): string | undefined {
+  if (!isWebPreviewSnapshotArtifact(artifact)) return undefined;
+  const publishedUrl = artifact.metadata?.['publishedUrl'];
+  return typeof publishedUrl === 'string' && publishedUrl.length > 0
+    ? publishedUrl
+    : undefined;
+}
+
+function getArtifactTimestampMs(artifact: WebShellSessionArtifact): number {
+  const raw = artifact.updatedAt ?? artifact.createdAt;
+  return raw ? Date.parse(raw) : Number.NaN;
+}
+
+function isNewerSameTurnSnapshot(
+  candidate: WebShellSessionArtifact,
+  current: WebShellSessionArtifact,
+  toolCallOrder: ReadonlyMap<string, number>,
+): boolean {
+  const candidateTs = getArtifactTimestampMs(candidate);
+  const currentTs = getArtifactTimestampMs(current);
+  const candidateHasTs = Number.isFinite(candidateTs);
+  const currentHasTs = Number.isFinite(currentTs);
+  if (candidateHasTs && currentHasTs && candidateTs !== currentTs) {
+    return candidateTs > currentTs;
+  }
+  const candidateOrder = candidate.toolCallId
+    ? toolCallOrder.get(candidate.toolCallId)
+    : undefined;
+  const currentOrder = current.toolCallId
+    ? toolCallOrder.get(current.toolCallId)
+    : undefined;
+  if (
+    candidateOrder !== undefined &&
+    currentOrder !== undefined &&
+    candidateOrder !== currentOrder
+  ) {
+    return candidateOrder > currentOrder;
+  }
+  if (candidateHasTs !== currentHasTs) {
+    return candidateHasTs;
+  }
+  return true;
+}
 
 function getToolCallIds(tool: ACPToolCall): string[] {
   const ids = new Set<string>();
@@ -32,6 +83,8 @@ export function getArtifactsByTurn(
   workspaceCwd?: string,
 ): ReadonlyMap<string, readonly WebShellSessionArtifact[]> {
   const toolCallTurn = new Map<string, string>();
+  const toolCallOrder = new Map<string, number>();
+  let nextToolCallOrder = 0;
   const turnKeyByPromptId = new Map<string, string>();
   const knownTurnKeys = new Set<string>();
   const recordArtifactReferences: RecordArtifactReference[] = [];
@@ -66,6 +119,7 @@ export function getArtifactsByTurn(
     for (const tool of message.tools) {
       for (const id of getToolCallIds(tool)) {
         toolCallTurn.set(id, currentTurnId);
+        if (!toolCallOrder.has(id)) toolCallOrder.set(id, nextToolCallOrder++);
       }
       collectRecordArtifactReferences(
         tool,
@@ -134,27 +188,45 @@ export function getArtifactsByTurn(
     }
   }
   for (const [turnId, list] of byTurn) {
-    const savedUrls = new Set(
-      list
-        .filter(
-          (artifact) =>
-            artifact.metadata?.['artifactType'] === 'web_preview_snapshot',
-        )
-        .map((artifact) => artifact.metadata?.['publishedUrl']),
-    );
+    const savedUrls = new Set<string>();
+    const latestSnapshotByPublishedUrl = new Map<
+      string,
+      WebShellSessionArtifact
+    >();
+    for (const artifact of list) {
+      const publishedUrl = getSnapshotPublishedUrl(artifact);
+      if (!publishedUrl) continue;
+      savedUrls.add(publishedUrl);
+      if (artifact.clientRetained) continue;
+      const current = latestSnapshotByPublishedUrl.get(publishedUrl);
+      if (
+        !current ||
+        isNewerSameTurnSnapshot(artifact, current, toolCallOrder)
+      ) {
+        latestSnapshotByPublishedUrl.set(publishedUrl, artifact);
+      }
+    }
     byTurn.set(
       turnId,
-      list.filter(
-        (artifact) =>
-          artifact.metadata?.['artifactType'] === 'web_preview_snapshot' ||
+      list.filter((artifact) => {
+        const publishedUrl = getSnapshotPublishedUrl(artifact);
+        if (publishedUrl) {
+          return (
+            artifact.clientRetained === true ||
+            latestSnapshotByPublishedUrl.get(publishedUrl)?.id === artifact.id
+          );
+        }
+        return (
+          isWebPreviewSnapshotArtifact(artifact) ||
           artifact.storage !== 'published' ||
           !artifact.url ||
           // Only a file:// publication is indistinguishable from its saved
           // twin: the preview cannot frame it either way. A browser-openable
           // live card opens the hosted page, so it is not a duplicate.
           /^https?:/i.test(artifact.url) ||
-          !savedUrls.has(artifact.url),
-      ),
+          !savedUrls.has(artifact.url)
+        );
+      }),
     );
   }
   return byTurn;
