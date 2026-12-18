@@ -358,6 +358,10 @@ export async function applyDreamOperations(
 
     const dedupedSources = new Set<string>();
     const claimedSources = new Set<string>();
+    const survivingTargets: Array<{
+      relativePath: string;
+      filePath: string;
+    }> = [];
     let splitEntries = 0;
 
     for (const operation of manifest.operations) {
@@ -368,6 +372,7 @@ export async function applyDreamOperations(
           throw new Error('Dream dedupe target cannot also be deleted.');
         }
         await validateTarget(targetFile, target);
+        survivingTargets.push({ relativePath: target, filePath: targetFile });
         for (const sourceValue of operation.sources) {
           const source = normalizeRelativeMarkdownPath(sourceValue);
           const sourceFile = await resolveExistingFile(memoryRoot, source);
@@ -411,6 +416,7 @@ export async function applyDreamOperations(
             validateTarget(filePath, relativePath),
           ),
         );
+        survivingTargets.push(...resolvedTargets);
         splitEntries += 1;
       }
     }
@@ -441,10 +447,10 @@ export async function applyDreamOperations(
     abortSignal?.throwIfAborted();
     if (removals.length > 0) await beforeDelete?.();
 
-    // Re-verify sources and archive backups after the awaited pre-delete
-    // callback and immediately before unlinking, so a concurrent edit or
-    // archive tamper landing during that await still aborts with zero source
-    // loss.
+    // Re-verify sources, surviving replacement targets and archive backups
+    // after the awaited pre-delete callback and immediately before unlinking,
+    // so a concurrent edit, a vanished replacement or an archive tamper
+    // landing during that await still aborts with zero source loss.
     await Promise.all(
       removals.map(async ({ relativePath, filePath }) => {
         const recheckedPath = await resolveExistingFile(
@@ -462,6 +468,22 @@ export async function applyDreamOperations(
             `Dream delete source changed during the run: ${relativePath}`,
           );
         }
+      }),
+    );
+    // A replacement that disappears or stops parsing while the callback runs
+    // leaves a delete-only merge with no surviving copy of the entry.
+    await Promise.all(
+      survivingTargets.map(async ({ relativePath, filePath }) => {
+        const recheckedPath = await resolveExistingFile(
+          memoryRoot,
+          relativePath,
+        );
+        if (recheckedPath !== filePath) {
+          throw new Error(
+            `Dream replacement target changed during the run: ${relativePath}`,
+          );
+        }
+        await validateTarget(recheckedPath, relativePath);
       }),
     );
     await Promise.all(

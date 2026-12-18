@@ -561,6 +561,75 @@ describe('Dream operations', () => {
     expect(entries).toEqual([]);
   });
 
+  it('keeps a delete-only dedupe source when its target vanishes during the pre-delete callback', async () => {
+    const relativePath = 'feedback/dupe.md';
+    const source = path.join(memoryRoot, relativePath);
+    const target = path.join(memoryRoot, 'feedback', 'canonical.md');
+    await fs.writeFile(source, memory('feedback', 'Dupe'));
+    await fs.writeFile(target, memory('feedback', 'Canonical'));
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [relativePath],
+        operations: [
+          {
+            type: 'dedupe',
+            sources: [relativePath],
+            target: 'feedback/canonical.md',
+          },
+        ],
+      }),
+    );
+
+    await expect(
+      applyDreamOperations(memoryRoot, before, undefined, async () => {
+        // A concurrent run removes the surviving replacement while this
+        // attempt waits on its pre-delete callback. Nothing is archived, so
+        // unlinking the source now would lose the entry outright.
+        await fs.unlink(target);
+      }),
+    ).rejects.toThrow('ENOENT');
+
+    await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Dupe');
+  });
+
+  it('keeps a split source when its target is invalidated during the pre-delete callback', async () => {
+    const relativePath = 'feedback/big.md';
+    const source = path.join(memoryRoot, relativePath);
+    const target = path.join(memoryRoot, 'feedback', 'part-a.md');
+    await fs.writeFile(source, memory('feedback', 'Big'));
+    await fs.writeFile(target, memory('feedback', 'Part A'));
+    await fs.writeFile(
+      path.join(memoryRoot, 'feedback', 'part-b.md'),
+      memory('feedback', 'Part B'),
+    );
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [relativePath],
+        operations: [
+          {
+            type: 'split',
+            source: relativePath,
+            targets: ['feedback/part-a.md', 'feedback/part-b.md'],
+          },
+        ],
+      }),
+    );
+
+    await expect(
+      applyDreamOperations(memoryRoot, before, undefined, async () => {
+        await fs.writeFile(target, 'no frontmatter left\n');
+      }),
+    ).rejects.toThrow('not a valid memory');
+
+    await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Big');
+  });
+
   it('removes the partial archive file when the backup write fails', async () => {
     const relativePath = 'feedback/partial.md';
     const source = path.join(memoryRoot, relativePath);
