@@ -11,6 +11,7 @@ import { getSessionCatalogStore } from './session-catalog/session-catalog-store'
 import {
   flush,
   mockConnection,
+  mockUseWorkspaceSessionLiveState,
   mockWorkspace,
   renderApp,
   testState,
@@ -139,6 +140,46 @@ describe('App background task cold-start signal', () => {
     act(() => {
       store.applyLiveState('/tmp/live-b', []);
     });
+  });
+
+  it('polls trusted Live workspaces from the App live-state owner when the sidebar is enabled', async () => {
+    mockConnection.sessionContext = { kind: 'live' };
+    mockConnection.workspaceCwd = undefined;
+    mockConnection.capabilities.features = ['workspace_session_live_state'];
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      workspaces: [
+        {
+          id: 'live-a',
+          cwd: '/tmp/live-a',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+        {
+          id: 'live-b',
+          cwd: '/tmp/live-b',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    };
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/live-b',
+      hasRunningBackgroundTasks: false,
+    });
+
+    renderApp();
+    await flush();
+
+    expect(mockUseWorkspaceSessionLiveState).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        enabled: true,
+        workspaceCwds: ['/tmp/live-a', '/tmp/live-b'],
+      }),
+    );
   });
 
   it('lets a live false flag override a stale summary true flag', async () => {
