@@ -3000,6 +3000,7 @@ export function createSessionControlPlane(
     isStandaloneSourceType: isReservedStandaloneSessionSourceType,
     onDiagnostic: (line) =>
       opts.onDiagnosticLine?.(`qwen serve: ${line}`, 'warn'),
+    onControlRpcOutcome: opts.onControlRpcOutcome,
   });
 
   // Per-workspace bridge model: the bridge hosts AT MOST one

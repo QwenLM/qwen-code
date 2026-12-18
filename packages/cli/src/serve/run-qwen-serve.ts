@@ -210,6 +210,11 @@ import {
   type HostMemorySnapshot,
 } from './host-memory-monitor.js';
 import {
+  applyHostResourceLimitsToIssues,
+  createManagedHostResourceLimitsSource,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
+import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
   isSessionPrRefreshEnabledByEnv,
@@ -1835,6 +1840,7 @@ export interface RunQwenServeDeps {
   bridge?: AcpSessionBridge;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
   /** Test/embed override for the plain HTTP server constructor. */
   httpServerFactory?: (app: Application) => Server;
   /** Test override for resolving `localhost` before authority is derived. */
@@ -2371,6 +2377,7 @@ export function createBootstrapServeApp(input: {
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
@@ -2395,6 +2402,7 @@ export function createBootstrapServeApp(input: {
     getChannelRestoreFailures,
     getDiskSpaceSnapshot,
     getHostMemorySnapshot,
+    getHostResourceLimitsSnapshot,
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
@@ -2551,6 +2559,10 @@ export function createBootstrapServeApp(input: {
     }
     const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
     const hostMemory = applyHostMemoryToIssues(issues, getHostMemorySnapshot);
+    const hostResources = applyHostResourceLimitsToIssues(
+      issues,
+      getHostResourceLimitsSnapshot,
+    );
     if (detail.detail === 'health') {
       res.status(200).json(
         buildBootstrapDaemonStatusHealthResponse({
@@ -2564,6 +2576,7 @@ export function createBootstrapServeApp(input: {
           runtimeError,
           hostMemory,
           diskSpace: disk,
+          hostResources,
         }),
       );
       return;
@@ -2708,6 +2721,7 @@ export function createBootstrapServeApp(input: {
         ...(runtimeError ? { error: runtimeError } : {}),
         ...(hostMemory ? { hostMemory } : {}),
         ...(disk ? { diskSpace: disk } : {}),
+        ...(hostResources ? { hostResources } : {}),
         ...(nativeScannerStatus
           ? { nativeScanner: nativeScannerStatus.nativeScanner }
           : {}),
@@ -4489,10 +4503,14 @@ async function runQwenServeImpl(
         ? opts.daemonMemoryBudget.availableMemoryMb * 1024 * 1024
         : undefined,
   });
+  const hostResources = createManagedHostResourceLimitsSource(
+    deps.getHostResourceLimitsSnapshot,
+  );
   const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     hostMemory.dispose();
+    hostResources.dispose();
     autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
@@ -6232,6 +6250,7 @@ async function runQwenServeImpl(
           runtimeEffectiveEnv,
           trustedWorkspace,
         ),
+      getDiskSpaceSnapshot: diskSpace.getSnapshot,
     });
     const attachmentsRoots = sessionAttachmentsRoots(
       boundWorkspace,
@@ -6294,6 +6313,7 @@ async function runQwenServeImpl(
         // Reverse tool channel: let `BridgeClient.extMethod` reach the WS
         // connection that hosts a named client MCP server (#5626).
         clientMcpSender: clientMcpSenderRegistry.lookup,
+        onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
@@ -6924,6 +6944,7 @@ async function runQwenServeImpl(
             secondaryEnv.effectiveEnv,
             secondaryTrusted,
           ),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
       });
       const secondaryAttachmentsRoots = sessionAttachmentsRoots(
         workspaceInput.cwd,
@@ -6955,6 +6976,7 @@ async function runQwenServeImpl(
         sessionAttachmentsRoot: secondaryAttachmentsRoots.root,
         sessionAttachmentsFallbackRoot: secondaryAttachmentsRoots.fallback,
         clientMcpSender: secondaryClientMcpSenderRegistry.lookup,
+        onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: secondarySubSessionLauncher.launch,
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
@@ -7674,6 +7696,7 @@ async function runQwenServeImpl(
         restoreColdWorktreeSession: restorerFor(() => wsRef.current),
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
         boundWorkspace: cwd,
         workspaceId: wsHash,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
@@ -7730,6 +7753,7 @@ async function runQwenServeImpl(
           sessionAttachmentsRoot: wsAttachmentsRoots.root,
           sessionAttachmentsFallbackRoot: wsAttachmentsRoots.fallback,
           clientMcpSender: wsClientMcpRegistry.lookup,
+          onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
@@ -8788,6 +8812,7 @@ async function runQwenServeImpl(
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getHostMemorySnapshot: hostMemory.getSnapshot,
+      getHostResourceLimitsSnapshot: hostResources.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
         ? {
@@ -9527,6 +9552,7 @@ async function runQwenServeImpl(
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
     getHostMemorySnapshot: hostMemory.getSnapshot,
+    getHostResourceLimitsSnapshot: hostResources.getSnapshot,
     hostCapabilities: getHostCapabilities(),
     remoteOAuth: remoteOAuthRuntime,
     onHealthServed: deferRuntimeUntilFirstHealth
@@ -9861,6 +9887,11 @@ async function runQwenServeImpl(
       const pendingLiveDiscoveryBaseDirs = new Set<string>();
       const warnedLiveDiscoveryOwners = new Set<string>();
       let warnedLiveDiscoveryBootFailure = false;
+      const liveDiscoveryFailureState = {
+        pendingBaseDirs: pendingLiveDiscoveryBaseDirs,
+        warnedOwners: warnedLiveDiscoveryOwners,
+        warnedConfigurationFailure: false,
+      };
       const liveDiscoveryRetryDelayMs =
         deps.liveDiscoveryRetryDelayMs !== undefined &&
         Number.isFinite(deps.liveDiscoveryRetryDelayMs) &&
@@ -9927,9 +9958,8 @@ async function runQwenServeImpl(
           .then(
             async ({
               handoffLiveDiscoveryOwner,
-              LiveDiscoveryOwnerActiveError,
-              LiveDiscoveryPermanentError,
               LiveDiscoveryPublicationError,
+              recordLiveDiscoveryPublishFailure,
               removeLiveDiscoveryFile,
               writeLiveDiscoveryFile,
             }) => {
@@ -9960,7 +9990,6 @@ async function runQwenServeImpl(
                 pid: process.pid,
                 instanceNonce,
               };
-              const warnedPermanentLiveDiscovery = new Set<string>();
               attemptPendingLiveDiscovery = async () => {
                 const targets = [...pendingLiveDiscoveryBaseDirs];
                 const published: Array<{
@@ -10016,37 +10045,18 @@ async function runQwenServeImpl(
                       });
                     }
                     await rollbackPublished();
-                    if (err instanceof LiveDiscoveryOwnerActiveError) {
-                      if (!warnedLiveDiscoveryOwners.has(runtimeBaseDir)) {
-                        warnedLiveDiscoveryOwners.add(runtimeBaseDir);
-                        daemonLog.warn(
-                          `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
-                        );
-                      }
-                      return;
-                    }
-                    if (err instanceof LiveDiscoveryPermanentError) {
-                      if (!warnedPermanentLiveDiscovery.has(runtimeBaseDir)) {
-                        warnedPermanentLiveDiscovery.add(runtimeBaseDir);
-                        daemonLog.warn(
-                          `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
-                        );
-                      }
-                      pendingLiveDiscoveryBaseDirs.delete(runtimeBaseDir);
-                      continue;
-                    }
-                    daemonLog.warn(
-                      `failed to publish Live Host discovery at ${runtimeBaseDir}: ${
-                        err instanceof Error ? err.message : String(err)
-                      }`,
+                    const warnMsg = recordLiveDiscoveryPublishFailure(
+                      err,
+                      runtimeBaseDir,
+                      liveDiscoveryFailureState,
                     );
+                    if (warnMsg) daemonLog.warn(warnMsg);
                     return;
                   }
                 }
                 for (const owner of published) {
                   pendingLiveDiscoveryBaseDirs.delete(owner.runtimeBaseDir);
                   warnedLiveDiscoveryOwners.delete(owner.runtimeBaseDir);
-                  warnedPermanentLiveDiscovery.delete(owner.runtimeBaseDir);
                   rememberLiveDiscoveryOwner(owner);
                 }
               };

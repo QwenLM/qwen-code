@@ -1122,6 +1122,8 @@ const {
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
+      latestTaskChipsSessionKey: null as string | null,
+      latestTaskChipsSubSessionFleet: null as Record<string, unknown> | null,
       latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
@@ -3109,6 +3111,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
+      sessionKey?: string;
+      subSessionFleet?: Record<string, unknown>;
       listContainerRef?: { current: HTMLElement | null };
       taskSnapshotAt?: number;
     }) {
@@ -3119,6 +3123,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsSessionKey = props.sessionKey ?? null;
+      testState.latestTaskChipsSubSessionFleet = props.subSessionFleet ?? null;
       testState.latestTaskChipsListContainerRef =
         props.listContainerRef ?? null;
       return React.createElement('div', {
@@ -4726,6 +4732,8 @@ beforeEach(() => {
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestTaskChipsListContainerRef = null;
+  testState.latestTaskChipsSessionKey = null;
+  testState.latestTaskChipsSubSessionFleet = null;
   testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
