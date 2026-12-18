@@ -1478,6 +1478,10 @@ describe('Session', () => {
             ? readSessionTool
             : tool,
         );
+        mockToolRegistry.getAllToolNames.mockReturnValue([
+          'tool_search',
+          'tool_call',
+        ]);
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockClient.extMethod = vi.fn().mockResolvedValue({
           messages: [text],
@@ -1556,6 +1560,10 @@ describe('Session', () => {
             JSON.stringify([{ session_id: referenceId }]),
           ),
         });
+        expect(reference?.text).toMatch(
+          /tool_search.*select:read_session.*tool_call/,
+        );
+        expect(reference?.text).toContain('Use read_session');
         expect(mockToolRegistry.unregisterTool).toHaveBeenCalledWith(
           'read_session',
         );
