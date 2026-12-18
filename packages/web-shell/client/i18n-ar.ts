@@ -9,6 +9,7 @@ import { MANAGED_MCP_MESSAGES_AR } from './components/managed/managed-mcp-messag
 import { MANAGED_TASK_MESSAGES_AR } from './components/managed/managed-task-messages.js';
 import { MCP_APP_MESSAGES_AR } from './mcp-app/messages.js';
 import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_AR } from './components/turn-bookmarks-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_AR } from './components/composer/context-compression-modes-messages.js';
@@ -59,6 +60,7 @@ export const AR: Messages = {
   ...MANAGED_TASK_MESSAGES_AR,
   ...MCP_APP_MESSAGES_AR,
   ...MESSAGE_DELETION_MESSAGES_AR,
+  ...TURN_BOOKMARKS_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_AR,

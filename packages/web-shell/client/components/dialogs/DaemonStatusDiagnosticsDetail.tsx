@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ReactNode } from 'react';
 import type {
   DaemonStatusReport,
   DaemonStatusReportSection,
@@ -19,6 +20,7 @@ import {
   resolveRelativeAnchorMs,
 } from './daemon-status-format';
 import { Card, Row, levelClass } from './daemon-status-ui';
+import { DaemonStatusAcpDiagnosticsCard } from './DaemonStatusAcpDiagnostics';
 import { DiagnosticsSessionControls } from './daemon-ops/DiagnosticsSessionControls';
 import type { DiagnosticsSessionFilter } from './daemon-ops/daemon-ops-model';
 import styles from './DaemonStatusDialog.module.css';
@@ -234,6 +236,7 @@ export function LogsAndStartupCard({
 
 export function DaemonStatusDiagnosticsDetail({
   report,
+  workspaceSwitch,
   currentSessionId,
   onOpenSession,
   onCancelSession,
@@ -241,6 +244,7 @@ export function DaemonStatusDiagnosticsDetail({
   requestedSessionFilter,
 }: {
   report: DaemonStatusReport;
+  workspaceSwitch?: ReactNode;
   currentSessionId?: string;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onCancelSession?: (session: DaemonStatusReportSession) => Promise<void>;
@@ -311,6 +315,7 @@ export function DaemonStatusDiagnosticsDetail({
       </Card>
 
       <Card title={t('daemon.full.workspace.title')} dataSection="workspace">
+        {workspaceSwitch}
         {workspaceEntries.length === 0 ? (
           <div className={styles.empty}>{t('daemon.full.workspace.empty')}</div>
         ) : (
@@ -319,6 +324,8 @@ export function DaemonStatusDiagnosticsDetail({
           ))
         )}
       </Card>
+
+      <DaemonStatusAcpDiagnosticsCard report={report} />
 
       <Card title={t('daemon.full.auth.title')}>
         <Row

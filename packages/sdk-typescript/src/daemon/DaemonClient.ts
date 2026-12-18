@@ -26,15 +26,11 @@ import { DaemonEtagCache } from './etag-cache.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
-import {
-  validateInboxState,
-  validateInboxAnalysis,
-  type DaemonInboxAgentState,
-  type DaemonInboxAnalysis,
-} from './inbox-agent.js';
+import * as InboxAgent from './inbox-agent.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -172,6 +168,7 @@ import type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -1683,26 +1680,35 @@ export class DaemonClient {
     );
   }
 
-  getInboxAgent(signal?: AbortSignal): Promise<DaemonInboxAgentState> {
-    return this.jsonRequest('/daemon/inbox/agent', 'GET /daemon/inbox/agent', {
-      mode: 'rest',
-      signal,
-      validate: validateInboxState,
-    });
+  getInboxAgent(
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAgentState> {
+    return this.jsonRequest(...InboxAgent.getInboxAgentRequest(signal));
   }
 
   analyzeInbox(
     request: { modelServiceId: string; question?: string },
     signal?: AbortSignal,
-  ): Promise<DaemonInboxAnalysis> {
-    return this.jsonRequest('/daemon/inbox/agent', 'POST /daemon/inbox/agent', {
-      method: 'POST',
-      body: request,
-      mode: 'rest',
-      signal,
-      timeoutMs: 120_000,
-      validate: validateInboxAnalysis,
-    });
+  ): Promise<InboxAgent.DaemonInboxAnalysis> {
+    return this.jsonRequest(...InboxAgent.analyzeInboxRequest(request, signal));
+  }
+
+  executeInboxActions(
+    request: { actionIds: string[]; confirmed: true },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxExecuteResult> {
+    return this.jsonRequest(
+      ...InboxAgent.executeInboxActionsRequest(request, signal),
+    );
+  }
+
+  undoInboxAction(
+    request: { executionId: string },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxUndoResult> {
+    return this.jsonRequest(
+      ...InboxAgent.undoInboxActionRequest(request, signal),
+    );
   }
 
   /** Read a bounded, redacted tail of the active daemon log file. */
@@ -4302,6 +4308,18 @@ export class DaemonClient {
       `/session/${urlEncode(sessionId)}/turn-chapter-title`,
       'POST /session/:id/turn-chapter-title',
       { method: 'POST', body: chapter, clientId, mode: 'rest' },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('PUT', id, turnId, clientId),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId),
     );
   }
 
@@ -8068,6 +8086,26 @@ export class DaemonClient {
     );
   }
 
+  async retryNow(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<{ skipped: boolean }> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/retry-now`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: '{}',
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/retry-now');
+        }
+        return (await res.json()) as { skipped: boolean };
+      },
+    );
+  }
+
   // -- Events stream -----------------------------------------------------
 
   async *subscribeEvents(
@@ -10488,6 +10526,20 @@ export class WorkspaceDaemonClient {
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/turn-index',
       { clientId: opts.clientId, mode: 'rest' },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('PUT', id, turnId, clientId, true),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId, true),
     );
   }
 
