@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -33,6 +34,7 @@ final class RuntimeExecutionState {
     private final String brokerOwnerId;
     private final Duration dispatchLeaseDuration;
     private final Clock clock;
+    private final Consumer<String> onBackgroundSettled;
 
     RuntimeExecutionState(RuntimeBindingRepository bindingRepository,
             RuntimeSessionRepository sessionRepository,
@@ -40,7 +42,8 @@ final class RuntimeExecutionState {
             RuntimeTransport transport,
             String brokerOwnerId,
             Duration dispatchLeaseDuration,
-            Clock clock) {
+            Clock clock,
+            Consumer<String> onBackgroundSettled) {
         this.bindingRepository = bindingRepository;
         this.sessionRepository = sessionRepository;
         this.executionRepository = executionRepository;
@@ -48,6 +51,7 @@ final class RuntimeExecutionState {
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
         this.clock = clock;
+        this.onBackgroundSettled = onBackgroundSettled == null ? ignored -> {} : onBackgroundSettled;
     }
 
     ToolExecutionRecord admitExecution(SessionContext context, ToolExecutionRecord candidate, boolean dispatch) {
@@ -310,10 +314,12 @@ final class RuntimeExecutionState {
             ToolExecutionRecord current = executionRepository
                     .findByExecutionCallId(process.getExecutionCallId());
             if (current == null || current.isTerminal()) {
+                onBackgroundSettled.accept(process.getExecutionCallId());
                 return;
             }
             if (executionRepository.settlePrepared(current, result,
                     clock.instant()) != null) {
+                onBackgroundSettled.accept(process.getExecutionCallId());
                 return;
             }
         }

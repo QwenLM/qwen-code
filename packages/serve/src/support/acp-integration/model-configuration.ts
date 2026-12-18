@@ -656,12 +656,14 @@ export function applyReasoningSelection(
   }
 }
 
+type SelectConfigOption = Extract<SessionConfigOption, { type: 'select' }>;
+
 export function buildModelReasoningConfigOption(
   modelId: string | undefined,
   state: ModelReasoningConfigState = {},
   configuredReasoning?: ModelReasoningConfiguration,
   thinkingStrength?: SubscriptionThinkingStrength,
-): SessionConfigOption | undefined {
+): SelectConfigOption | undefined {
   const reasoning = getModelConfiguration(
     modelId,
     configuredReasoning,
@@ -760,7 +762,7 @@ export function buildModelReasoningConfigPreview(
   configuredReasoning?: ModelReasoningConfiguration,
   generation?: ContentGeneratorConfig,
   thinkingStrength?: SubscriptionThinkingStrength,
-): SessionConfigOption[] | undefined {
+): SelectConfigOption[] | undefined {
   const reasoning = getModelConfiguration(
     modelId,
     configuredReasoning,
@@ -837,7 +839,7 @@ export function buildModelReasoningRoutePreview(
   opaqueRoute = false,
   preference?: ModelPreference['reasoning'],
   thinkingStrength?: SubscriptionThinkingStrength,
-): SessionConfigOption[] | undefined {
+): SelectConfigOption[] | undefined {
   const model = getRequestModel(generation);
   const thinkingMandatory =
     model === generation.model && generation.thinkingMandatory === true;

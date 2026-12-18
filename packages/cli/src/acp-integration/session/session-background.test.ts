@@ -2507,6 +2507,20 @@ describe('Session', () => {
     expect(observedStops).toEqual([runtimeDir]);
   });
 
+  it('does not hold an idle session for the durable scheduled tasks bound to it', () => {
+    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+    mockConfig.getCronScheduler = vi.fn().mockReturnValue({
+      disabled: false,
+      list: () => [{ durable: true, boundSessionId: 'test-session-id' }],
+      hasGatesInFlight: () => false,
+      stop: vi.fn(),
+    });
+
+    expect(
+      session.collectActiveWorkHolds({ includeScheduledTasks: true }),
+    ).toEqual([]);
+  });
+
   it('dispatches a per-run scheduled task into a fresh daemon session', async () => {
     const annotateRunSession = vi.fn().mockResolvedValue(undefined);
     const scheduler = {

@@ -15,10 +15,10 @@ import { type CommandContext } from './types.js';
 import { outputStyleCommand } from './output-style-command.js';
 import { SettingScope } from '../../config/settings.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
-import { t } from '../../i18n/index.js';
+import { t } from '@qwen-code/serve/support/i18n/index.js';
 
 // t() returns the key verbatim so assertions can match on the key text.
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 const mockedT = vi.mocked(t);
