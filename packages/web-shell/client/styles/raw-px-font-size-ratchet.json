@@ -83,7 +83,7 @@
     "components/messages/agent-message-details.module.css": 2,
     "components/messages/tools/LegacyTool.module.css": 4,
     "components/messages/tools/ToolStatus.module.css": 2,
-    "components/overview/OverviewSideSessionPane.module.css": 6,
+    "components/overview/OverviewSideSessionPane.module.css": 7,
     "components/overview/SubSessionsOverview.module.css": 16,
     "components/sidebar/DaemonHealthIndicator.module.css": 2,
     "components/sidebar/DaemonResourcePills.module.css": 1,
