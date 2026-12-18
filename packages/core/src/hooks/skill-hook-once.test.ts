@@ -233,12 +233,17 @@ describe.skipIf(process.platform === 'win32')('skill hooks with once', () => {
 
     await notify();
     await notify();
-    expect(runs('calls')).toBe(3);
+    // The settings group and the skill hook are separate definitions, so they
+    // run concurrently and both reach the shared breaker key before it mutes.
+    expect(runs('calls')).toBe(4);
     expect(registered(system)).toBe(1);
+
+    await notify();
+    expect(runs('calls')).toBe(4);
 
     await system.reload();
     await notify();
-    expect(runs('calls')).toBe(5);
+    expect(runs('calls')).toBe(6);
   });
 
   it('retries a skill HTTP once hook after a failure, apart from a settings once hook on the same URL', async () => {

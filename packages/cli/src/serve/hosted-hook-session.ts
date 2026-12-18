@@ -153,9 +153,9 @@ function partitionHostedHookPlan(plan: HookPlan): HostedHookExecutionLane[] {
       lanes.push({ sequential: false, entries: [{ index, hook }] });
       continue;
     }
-    const group = hook.sequentialGroup
-      ? `${hook.source ?? ''}\0${hook.sequentialGroup}`
-      : '__legacy_sequential__';
+    const group = `${hook.source ?? ''}\0${
+      hook.sequentialGroup ?? '__legacy_sequential__'
+    }`;
     let entries = sequentialLanes.get(group);
     if (!entries) {
       entries = [];

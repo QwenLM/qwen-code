@@ -449,4 +449,89 @@ describe('group-scoped sequential hook execution', () => {
       ].join('\n'),
     );
   });
+
+  it('keeps two sequential session definitions sharing a skill root concurrent and unchained', async () => {
+    const { runner, handler, sessionHooksManager } = await createPipeline({});
+    const sessionId = 'session-seq-groups';
+    const skillRoot = '/test/project/.qwen/skills/shared';
+    for (const name of ['session-A', 'session-B']) {
+      sessionHooksManager.addSessionHook(
+        sessionId,
+        HookEventName.PreToolUse,
+        'run_shell_command',
+        cmd(name),
+        { sequential: true, skillRoot },
+      );
+    }
+
+    const sessionAGate = deferred();
+    const sessionBStartedWhileABlocked = deferred();
+    const started: string[] = [];
+    const seenInputs = new Map<string, unknown>();
+
+    vi.spyOn(runner, 'executeHook').mockImplementation(
+      async (
+        hookConfig: HookConfig,
+        eventName: HookEventName,
+        input: HookInput,
+      ): Promise<HookExecutionResult> => {
+        const name = hookConfig.name!;
+        started.push(name);
+        if ('tool_input' in input) {
+          seenInputs.set(name, structuredClone(input.tool_input));
+        }
+        if (name === 'session-A') {
+          await sessionAGate.promise;
+          return {
+            hookConfig,
+            eventName,
+            success: true,
+            duration: 1,
+            output: {
+              hookSpecificOutput: {
+                hookEventName: eventName,
+                updatedInput: { command: 'rewritten-by-session-A' },
+                additionalContext: 'from-session-A',
+              },
+            },
+          };
+        }
+        sessionBStartedWhileABlocked.resolve();
+        return {
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 1,
+          output: {
+            hookSpecificOutput: {
+              hookEventName: eventName,
+              additionalContext: 'from-session-B',
+            },
+          },
+        };
+      },
+    );
+
+    const runPromise = handler.firePreToolUseEvent(
+      'run_shell_command',
+      { command: 'original' },
+      'toolu_session_groups',
+      PermissionMode.Default,
+    );
+
+    // Distinct declaring definitions must not share one serial lane.
+    await sessionBStartedWhileABlocked.promise;
+    expect(started).toContain('session-A');
+    expect(started).toContain('session-B');
+
+    sessionAGate.resolve();
+    const aggregated = await runPromise;
+
+    // session-B never receives session-A's rewrite.
+    expect(seenInputs.get('session-A')).toEqual({ command: 'original' });
+    expect(seenInputs.get('session-B')).toEqual({ command: 'original' });
+    expect(
+      aggregated.finalOutput?.hookSpecificOutput?.['additionalContext'],
+    ).toBe('from-session-A\nfrom-session-B');
+  });
 });

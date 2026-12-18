@@ -373,7 +373,138 @@ describe('HostedHookSession group-scoped sequential execution', () => {
     );
   });
 
-  it('settles a crashed group-scoped plan with malformed shell input in one lane and keeps legacy untagged plans event-wide sequential', async () => {
+  it('keeps untagged sequential descriptors from different sources in separate lanes of a group-scoped plan', async () => {
+    catalog = {
+      ...pin,
+      hooks: [
+        descriptor('untagged-project', {
+          eventName: HookEventName.PreToolUse,
+          sequential: true,
+          source: HooksConfigSource.Project,
+        }),
+        descriptor('untagged-extension', {
+          eventName: HookEventName.PreToolUse,
+          sequential: true,
+          source: HooksConfigSource.Extensions,
+        }),
+        descriptor('tagged-extA-1', {
+          eventName: HookEventName.PreToolUse,
+          sequential: true,
+          sequentialGroup: 'ext:extA:PreToolUse:0',
+          source: HooksConfigSource.Extensions,
+        }),
+        descriptor('tagged-extA-2', {
+          eventName: HookEventName.PreToolUse,
+          sequential: true,
+          sequentialGroup: 'ext:extA:PreToolUse:0',
+          source: HooksConfigSource.Extensions,
+        }),
+      ],
+    };
+
+    const projectGate = deferred();
+    const extAGate = deferred();
+    const concurrentStart = {
+      project: deferred(),
+      untaggedExtension: deferred(),
+      taggedA1: deferred(),
+    };
+    const seenToolInputs = new Map<string, unknown>();
+
+    execute = async (operation) => {
+      seenToolInputs.set(
+        operation.hookId,
+        structuredClone(
+          (operation.input as { tool_input?: unknown }).tool_input,
+        ),
+      );
+      if (operation.hookId === 'untagged-project') {
+        concurrentStart.project.resolve();
+        await projectGate.promise;
+        return {
+          success: true,
+          outcome: 'success',
+          duration: 1,
+          output: {
+            hookSpecificOutput: {
+              updatedInput: { command: 'from-project' },
+              additionalContext: 'untagged-project',
+            },
+          },
+        };
+      }
+      if (operation.hookId === 'untagged-extension') {
+        concurrentStart.untaggedExtension.resolve();
+        return {
+          success: true,
+          outcome: 'success',
+          duration: 1,
+          output: {
+            hookSpecificOutput: { additionalContext: 'untagged-extension' },
+          },
+        };
+      }
+      if (operation.hookId === 'tagged-extA-1') {
+        concurrentStart.taggedA1.resolve();
+        await extAGate.promise;
+        return {
+          success: true,
+          outcome: 'success',
+          duration: 1,
+          output: {
+            hookSpecificOutput: {
+              updatedInput: { command: 'from-extA-1' },
+              additionalContext: 'tagged-extA-1',
+            },
+          },
+        };
+      }
+      return {
+        success: true,
+        outcome: 'success',
+        duration: 1,
+        output: {
+          hookSpecificOutput: { additionalContext: operation.hookId },
+        },
+      };
+    };
+
+    const firing = hooks.fire(
+      HookEventName.PreToolUse,
+      'mixed-catalog',
+      { tool_name: 'run_shell_command', tool_input: { command: 'orig' } },
+      signal(),
+    );
+
+    // A freshly created group-scoped plan must not merge untagged descriptors
+    // across sources into one serial lane.
+    await Promise.all([
+      concurrentStart.project.promise,
+      concurrentStart.untaggedExtension.promise,
+      concurrentStart.taggedA1.promise,
+    ]);
+
+    projectGate.resolve();
+    extAGate.resolve();
+
+    const output = await firing;
+    expect(seenToolInputs.get('untagged-project')).toEqual({
+      command: 'orig',
+    });
+    expect(seenToolInputs.get('untagged-extension')).toEqual({
+      command: 'orig',
+    });
+    // The tagged group still chains within itself.
+    expect(seenToolInputs.get('tagged-extA-1')).toEqual({ command: 'orig' });
+    expect(seenToolInputs.get('tagged-extA-2')).toEqual({
+      command: 'from-extA-1',
+    });
+    expect(output?.hookSpecificOutput?.['additionalContext']).toBe(
+      'untagged-project\nuntagged-extension\ntagged-extA-1\ntagged-extA-2',
+    );
+  });
+
+  it('settles a crashed group-scoped plan with malformed shell input in one sequential lane', async () => {
     catalog = {
       ...pin,
       hooks: [

@@ -1136,10 +1136,10 @@ export class HookEventHandler {
         (plan?.sequential
           ? registryHookConfigs.map(() => 'legacy-sequential')
           : registryHookConfigs.map(() => undefined));
+      // Each `addSessionHook` call is one declaring definition, so the entry's
+      // own id is its group key; skillRoot would merge distinct definitions.
       const sessionSequentialGroups = sessionHookEntries.map((entry) =>
-        entry.sequential === true
-          ? `session:${entry.skillRoot ?? 'default'}`
-          : undefined,
+        entry.sequential === true ? `session:${entry.hookId}` : undefined,
       );
       const candidateGroups: Array<string | undefined> = [
         ...registrySequentialGroups,
