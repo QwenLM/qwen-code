@@ -142,11 +142,7 @@ class ManagedSchemaTest {
                         primaryKey.put(keys.getInt("KEY_SEQ"), keys.getString("COLUMN_NAME"));
                     }
                 }
-                List<String> expectedPrimary = switch (table) {
-                    case "ma_session", "ma_tenant_guard" -> BUSINESS_KEYS.get(table);
-                    default -> List.of("id");
-                };
-                assertEquals(expectedPrimary, List.copyOf(primaryKey.values()), table + " primary key");
+                assertEquals(List.of("id"), List.copyOf(primaryKey.values()), table + " primary key");
                 try (var keys = connection.getMetaData().getImportedKeys(null, null, table)) {
                     assertTrue(!keys.next(), table);
                 }
@@ -160,9 +156,9 @@ class ManagedSchemaTest {
                         }
                     }
                 }
-                assertTrue(uniqueKeys.values().stream()
-                        .anyMatch(columns -> List.copyOf(columns.values()).equals(List.of("id"))),
-                        table + " row identity");
+                assertEquals(1, uniqueKeys.values().stream()
+                        .filter(columns -> List.copyOf(columns.values()).equals(List.of("id")))
+                        .count(), table + " single id unique index");
                 assertTrue(uniqueKeys.values().stream()
                         .anyMatch(columns -> List.copyOf(columns.values()).equals(BUSINESS_KEYS.get(table))),
                         table + " business key " + BUSINESS_KEYS.get(table));
@@ -203,6 +199,13 @@ class ManagedSchemaTest {
                     + " FOREIGN KEY (tenant_id, session_id) REFERENCES ma_session(tenant_id, session_id)");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(foreignKey));
+        DataSource ascendingGuard = initialized();
+        try (var connection = ascendingGuard.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE ma_tenant_guard DROP INDEX uk_ma_tenant_guard_business_key");
+            statement.execute("ALTER TABLE ma_tenant_guard ADD CONSTRAINT uk_ma_tenant_guard_business_key"
+                    + " UNIQUE (tenant_id, guard_domain)");
+        }
+        assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(ascendingGuard));
     }
 
     @Test
