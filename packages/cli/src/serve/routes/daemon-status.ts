@@ -40,6 +40,7 @@ import type { TotalSessionAdmissionSnapshot } from '../total-session-admission.j
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import type { DiskSpaceSnapshot } from '../disk-space-monitor.js';
 import type { HostMemorySnapshot } from '../host-memory-monitor.js';
+import type { HostResourceLimitsSnapshot } from '../host-resource-limits.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { resolveWorkspaceEntryForDiagnostics } from '../workspace-route-runtime.js';
 import type { ChildHeapPolicySnapshot } from '@qwen-code/acp-bridge/childHeapPolicy';
@@ -75,6 +76,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot | undefined;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;

@@ -54,6 +54,7 @@ import {
 } from '../../core/toolCallIdUtils.js';
 import { executeToolCall } from '../../core/nonInteractiveToolExecutor.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
+import { SubagentManager } from '../../subagents/subagent-manager.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import {
   Kind,
@@ -492,6 +493,10 @@ describe('subagent.ts', () => {
 
     beforeEach(async () => {
       vi.clearAllMocks();
+      vi.mocked(SubagentManager.prototype.addChangeListener).mockReturnValue(
+        () => {},
+      );
+      vi.mocked(SubagentManager.prototype.listSubagents).mockResolvedValue([]);
 
       vi.mocked(createContentGenerator).mockResolvedValue({
         getGenerativeModel: vi.fn(),
