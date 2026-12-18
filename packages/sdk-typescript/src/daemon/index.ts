@@ -5,9 +5,16 @@
  */
 
 export type {
+  DaemonInboxActionKind,
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
+  DaemonInboxAuditEntry,
+  DaemonInboxAuditStatus,
   DaemonInboxEvent,
+  DaemonInboxExecuteResult,
+  DaemonInboxPlanStats,
+  DaemonInboxProposedAction,
+  DaemonInboxUndoResult,
 } from './inbox-agent.js';
 export type {
   DaemonCleanupCategory,

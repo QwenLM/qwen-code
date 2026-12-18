@@ -40,7 +40,6 @@
     "components/autofixPr/AutofixPrWatchSummary.module.css": 1,
     "components/channels/ChannelEventsPage.module.css": 6,
     "components/channels/ChannelPairingRequests.module.css": 8,
-    "components/channels/ChannelsHubPage.module.css": 1,
     "components/composer/AddMenu.module.css": 2,
     "components/composer/ContextCompressionActions.module.css": 2,
     "components/composer/HistorySearchPanel.module.css": 10,
