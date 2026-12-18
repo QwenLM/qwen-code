@@ -282,10 +282,22 @@ class ManagedLoopSkillTest {
     }
 
     @Test
+    void externalProfileMergesDefinitionAndCallerSkills() {
+        var definitionSkill = Map.<String, Object>of("name", "docs", "description", "d", "body", "docs");
+        var callerSkill = Map.<String, Object>of("name", "review", "description", "d", "body", "b");
+        var merged = new ArrayList<>(List.of(definitionSkill));
+        var injected = ManagedLoopSkill.mergeInto(merged, List.of(callerSkill),
+                1, WorkspaceToolProfiles.EXTERNAL_FILES, true, List.of());
+        assertThat(injected).isNull();
+        assertThat(merged).containsExactly(definitionSkill, callerSkill);
+    }
+
+    @Test
     void mergeIntoDoesNotDoubleAppendCallerSkillsAlreadyCarriedByTheExternalPin() {
-        // External creationPin carries the caller skills into the pin, so merged
-        // already holds them. Appending callerSkills again duplicates every name
-        // and the catalog validation refuses the whole creation.
+        // A pin that already carries the caller skills means merged already
+        // holds them (the admission passes count 0 then). Appending callerSkills
+        // again duplicates every name and the catalog validation refuses the
+        // whole creation.
         var callerSkill = Map.<String, Object>of("name", "review", "description", "d", "body", "b");
         var merged = new ArrayList<>(List.of(callerSkill));
         var injected = ManagedLoopSkill.mergeInto(merged, List.of(),
@@ -393,6 +405,7 @@ class ManagedLoopSkillTest {
         var command = SessionCreationCommand.builder()
                 .agentId("qwen-code")
                 .skills(skills)
+                .requestedToolProfile(WorkspaceToolProfiles.EXTERNAL_FILES)
                 .build();
         return ExternalWorkspaceSessionPolicies.creationPin(true, workspaces, binding,
                 new AgentSessionPolicies.AgentPin("1", null, "default",
@@ -421,10 +434,7 @@ class ManagedLoopSkillTest {
 
     @Test
     void externalCreationDropsTheBundledLoopImportInsteadOfPublishingCreatorlessLoop() throws Exception {
-        // The files lane publishes no loop creator, so a bundled caller import that
-        // reached the pin must be dropped rather than served with a body naming
-        // creators the profile lacks. Classifying the pin slice as definition
-        // content (count merged.size()) leaves it in the catalog.
+        // The files profile has no loop creator for a bundled caller import.
         var review = Map.<String, Object>of("name", "review", "description", "d", "body", "b");
         var caller = List.of(review, bundledCallerLoop());
         var pin = externalCreationPin(caller);

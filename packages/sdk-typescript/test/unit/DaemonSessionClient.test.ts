@@ -437,6 +437,36 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
   });
 
+  it('binds bookmark mutations to the session and client identity', async () => {
+    const body = { bookmarks: [] };
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, body));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 's/1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+
+    await expect(session.addTurnBookmark('turn/1')).resolves.toEqual(body);
+    await expect(session.removeTurnBookmark('turn/1')).resolves.toEqual(body);
+
+    expect(calls).toMatchObject([
+      {
+        method: 'PUT',
+        url: 'http://daemon/session/s%2F1/bookmarks/turn%2F1',
+        headers: { 'x-qwen-client-id': 'client-1' },
+      },
+      {
+        method: 'DELETE',
+        url: 'http://daemon/session/s%2F1/bookmarks/turn%2F1',
+        headers: { 'x-qwen-client-id': 'client-1' },
+      },
+    ]);
+  });
+
   it('reads a saved workflow definition for its own session', async () => {
     const status = {
       v: 1 as const,
