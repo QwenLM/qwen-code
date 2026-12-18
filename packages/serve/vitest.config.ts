@@ -114,6 +114,7 @@ export default defineConfig({
       include: [
         'src/support/config/advisor-model.ts',
         'src/support/config/approval-project-root.ts',
+        'src/support/config/hook-approvals.ts',
         'src/support/config/mcpApprovals.ts',
         'src/support/config/mcpServers.ts',
         'src/support/config/normalizeDisabledTools.ts',
@@ -130,6 +131,7 @@ export default defineConfig({
         'src/support/utils/container-installation.ts',
         'src/support/utils/resolvePath.ts',
         'src/support/utils/runBudget.ts',
+        'src/support/utils/terminal-text.ts',
       ],
       reporter: [
         ['text', { file: 'full-text-summary.txt' }],
