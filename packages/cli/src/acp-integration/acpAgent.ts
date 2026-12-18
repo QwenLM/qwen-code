@@ -18338,6 +18338,7 @@ class QwenAgent implements Agent {
         authenticate,
         subscriptionFallbackModel,
         settings.merged.security?.auth?.enforcedType,
+        this.clientCapabilities?.auth?.terminal,
       );
     } catch (error) {
       const auth = settings.merged.security?.auth;
