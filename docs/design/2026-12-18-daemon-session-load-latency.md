@@ -55,3 +55,5 @@ Three concrete overhead sources were identified:
 ## Follow-up Work
 
 - Use the new `>=500ms` `[ACP] Slow session_restore` stage breakdown telemetry from production logs to target the next dominant stage (`config_setup` vs `history_replay`) in a follow-up slice if needed.
+- Extend the chats-index lookup cache to the daemon warm `POST /session/:id/load` path (still two uncached `readdir`s per load) in a separate slice; deliberately out of scope here to keep this diff bounded.
+- Mutation witnesses at the closure head: disabling the same-path settings fast path, removing the non-`ENOENT` chats-index eviction, or removing `resumeSession`'s `profiler.finish()` each turns the committed helper/acpAgent fixtures red.

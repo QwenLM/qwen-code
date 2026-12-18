@@ -55,3 +55,5 @@
 ## 后续工作
 
 - 依托新增的 `>=500ms` `[ACP] Slow session_restore` 阶段耗时线上日志，按实际主耗时阶段（`config_setup` 或 `history_replay`）开展后续定向优化。
+- 将 `chats/` 索引查找缓存扩展到 Daemon 暖加载 `POST /session/:id/load` 路径（目前每次加载仍两次未缓存 `readdir`），留作独立切片；本切片刻意不扩界以控制 diff。
+- 收口头变异见证：关闭同路径 settings 快路径、移除 chats 索引非 `ENOENT` 淘汰、移除 `resumeSession` 的 `profiler.finish()`，均使已提交的 helper/acpAgent 夹具变红。
