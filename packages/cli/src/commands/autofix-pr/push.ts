@@ -405,11 +405,15 @@ function pushLocked(
     // review threads on work this round never did. Authorship of the head
     // itself is asked of the reflog, the one witness that tells the two apart;
     // a range that only has to hold one local commit also holds the foreign
-    // revert pushed on top of it.
-    if (!createdInCheckout(worktree, roundSnap.headSha, head)) {
+    // revert pushed on top of it. Dated to this round, since an earlier
+    // round's own commit is a descendant of this snapshot head too and sits in
+    // the reflog for as long as the checkout lives.
+    if (
+      !createdInCheckout(worktree, roundSnap.headSha, head, roundSnap.readAt)
+    ) {
       return {
         pushed: false,
-        reason: `cannot adopt: HEAD ${head.slice(0, 12)} was not created in this checkout, so it is not this round's work`,
+        reason: `cannot adopt: HEAD ${head.slice(0, 12)} was not created in this checkout in this round, so it is not this round's work`,
       };
     }
   } else {
@@ -421,8 +425,23 @@ function pushLocked(
         roundSnap.roundId !== null &&
         // `alreadyOnRemoteSha` is presence: name the recovery command only
         // when this checkout could actually run it.
-        adoptableInCheckout(paths, state, roundSnap.headSha, head)
+        adoptableInCheckout(
+          paths,
+          state,
+          roundSnap.headSha,
+          head,
+          roundSnap.readAt,
+        )
       ) {
+        // The command names the active round's id, which a superseded caller
+        // would then adopt this head under: a round that did not produce the
+        // commit must not be the one authorized to resolve threads on it.
+        if (snapshotRound !== undefined && authorizedSnapshotRoundId === null) {
+          return {
+            pushed: false,
+            reason: `nothing to push: HEAD is already on the PR (pushed outside autofix-pr), but --snapshot-round ${snapshotRound} is superseded by the active round snapshot ${roundSnap.roundId}, and only the round that produced a commit may adopt it: take a fresh snapshot and let that round push its own fix`,
+          };
+        }
         const adoptCommand = `qwen autofix-pr push ${prNumber} --adopt --snapshot-round ${roundSnap.roundId}`;
         return {
           pushed: false,

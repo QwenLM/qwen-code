@@ -159,9 +159,22 @@ describe.skipIf(process.platform === 'win32')(
       );
     }
 
-    function commitFix(worktree: string, content: string, message: string) {
+    function commitFix(
+      worktree: string,
+      content: string,
+      message: string,
+      committerDate?: string,
+    ) {
       writeFileSync(join(worktree, 'sum.js'), content);
-      run(worktree, 'commit', '-q', '-am', message);
+      // `committerDate` also dates the reflog entry git writes for the commit,
+      // which is what a round's authorship witness reads.
+      execFileSync('git', ['commit', '-q', '-am', message], {
+        cwd: worktree,
+        encoding: 'utf8',
+        ...(committerDate === undefined
+          ? {}
+          : { env: { ...process.env, GIT_COMMITTER_DATE: committerDate } }),
+      });
       return run(worktree, 'rev-parse', 'HEAD');
     }
 
@@ -795,6 +808,142 @@ describe.skipIf(process.platform === 'win32')(
       expect(skip).toMatchObject({ replyTo: 901, reason: 'not_pushed' });
       expect(skip['hint']).toBeUndefined();
       expect(threadResolved('PRRT_901')).toBe(false);
+    });
+
+    it('refuses a commit this checkout created in an earlier round', async () => {
+      await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+      );
+      await cli('snapshot', '7');
+      const paths = autofixPrPaths(clone, 7);
+
+      // An earlier round commits a fix here and its push never lands. The
+      // reflog entry git writes for it is dated then, and stays readable for
+      // as long as the checkout lives.
+      const earlier = commitFix(
+        clone,
+        'export const sum = (a, b) => a + b;\n',
+        'An earlier round fix',
+        '1700000000 +0000',
+      );
+
+      // The next round takes its snapshot on the unchanged PR head, so that
+      // commit is a descendant of this snapshot head and was made in this
+      // checkout: everything adoption asks of this round's own work but its
+      // date.
+      const [snap] = await cli('snapshot', '7');
+      const roundId = snap['roundId'] as string;
+      expect(snap['headSha']).not.toBe(earlier);
+
+      // The earlier commit reaches the PR branch out of band.
+      run(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/feat');
+
+      const planPath = writePlan({
+        replies: [
+          {
+            replyTo: 901,
+            body: 'Fixed.',
+            handled: ['PRRC_901'],
+            resolve: true,
+          },
+        ],
+      });
+
+      // `round-finish` must not adopt it automatically: its own sync does
+      // report the checkout as already on the new remote head, and this
+      // checkout did create that head — in a round whose threads are not the
+      // ones this plan resolves.
+      const [finished] = await cli(
+        'round-finish',
+        '7',
+        planPath,
+        '--snapshot-round',
+        roundId,
+      );
+      expect(finished).toMatchObject({ phase: 'push', pushed: false });
+      expect(finished['adopted']).toBeUndefined();
+      expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+
+      // Nor may an explicit `--adopt` authorize the resolution.
+      const [refused] = await cli(
+        'push',
+        '7',
+        '--adopt',
+        '--snapshot-round',
+        roundId,
+      );
+      expect(refused).toMatchObject({
+        pushed: false,
+        reason: expect.stringContaining('was not created in this checkout'),
+      });
+      expect(refused['adopted']).toBeUndefined();
+      expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+
+      // Nor may either recovery channel recommend the adoption just refused.
+      const [plain] = await cli('push', '7', '--snapshot-round', roundId);
+      expect(plain['adoptCommand']).toBeUndefined();
+      const [skipped] = await cli('reply', '7', planPath);
+      const [skip] = skipped['resolveSkipped'] as Array<
+        Record<string, unknown>
+      >;
+      expect(skip).toMatchObject({ replyTo: 901, reason: 'not_pushed' });
+      expect(skip['hint']).toBeUndefined();
+      expect(threadResolved('PRRT_901')).toBe(false);
+    });
+
+    it('withholds the adoption offer from a superseded --snapshot-round', async () => {
+      await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+      );
+      const [supersededSnap] = await cli('snapshot', '7');
+      const superseded = supersededSnap['roundId'] as string;
+      const [snap] = await cli('snapshot', '7');
+      const roundId = snap['roundId'] as string;
+      expect(roundId).not.toBe(superseded);
+      const paths = autofixPrPaths(clone, 7);
+
+      const fixSha = commitFix(
+        clone,
+        'export const sum = (a, b) => a + b;\n',
+        'Fix off-by-one',
+      );
+      run(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/feat');
+      const [synced] = await cli('sync', '7');
+      expect(synced).toMatchObject({
+        moved: true,
+        alreadyOnRemote: true,
+        headSha: fixSha,
+      });
+
+      // A caller still holding the superseded round gets no command to
+      // follow: the offer names the active round's id, so following it would
+      // adopt this head for a round that did not produce it.
+      const [stale] = await cli('push', '7', '--snapshot-round', superseded);
+      expect(stale['pushed']).toBe(false);
+      expect(stale['adoptCommand']).toBeUndefined();
+      expect(String(stale['reason'])).toContain('superseded');
+      expect(String(stale['reason'])).toContain(roundId);
+      expect(readState(paths.statePath)?.lastPush).toBeUndefined();
+
+      // Control: the same head, asked for by the active round, is offered.
+      const [active] = await cli('push', '7', '--snapshot-round', roundId);
+      expect(active['adoptCommand']).toBe(
+        `qwen autofix-pr push 7 --adopt --snapshot-round ${roundId}`,
+      );
     });
 
     it('names the round id in the unpushed-commit refusal, and following it resolves', async () => {

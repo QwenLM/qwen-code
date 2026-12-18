@@ -297,18 +297,21 @@ function keyHead(key: string): string | null {
  * one while the round runs — a re-run, a run a review starts — and the round's
  * answer to it still stands) and the `headSha` the round started from (so
  * thread resolution can prove this round actually pushed a new head after
- * reading the thread).
+ * reading the thread). `readAt` is when the round started, which is what dates
+ * the checkout-authorship witness an adoption hint is offered on.
  */
 function roundSnapshot(path: string): {
   checks: Set<string>;
   headSha: string | null;
   roundId: string | null;
+  readAt: number | null;
   commentRevisions: Map<string, string>;
 } {
   const empty = {
     checks: new Set<string>(),
     headSha: null,
     roundId: null,
+    readAt: null,
     commentRevisions: new Map<string, string>(),
   };
   // A FIFO in its place would block, the lock held.
@@ -323,12 +326,16 @@ function roundSnapshot(path: string): {
     events?: unknown;
     headSha?: unknown;
     roundId?: unknown;
+    readAt?: unknown;
     commentRevisions?: unknown;
   } | null;
   const headSha =
     typeof obj?.headSha === 'string' && obj.headSha !== '' ? obj.headSha : null;
   const roundId =
     typeof obj?.roundId === 'string' && obj.roundId !== '' ? obj.roundId : null;
+  const parsedReadAt =
+    typeof obj?.readAt === 'string' ? Date.parse(obj.readAt) : NaN;
+  const readAt = Number.isFinite(parsedReadAt) ? parsedReadAt : null;
   const commentRevisions = new Map<string, string>();
   if (
     obj?.commentRevisions &&
@@ -341,11 +348,12 @@ function roundSnapshot(path: string): {
   }
   const events = obj?.events;
   if (!Array.isArray(events)) {
-    return { checks: new Set(), headSha, roundId, commentRevisions };
+    return { checks: new Set(), headSha, roundId, readAt, commentRevisions };
   }
   return {
     headSha,
     roundId,
+    readAt,
     commentRevisions,
     checks: new Set(
       events.flatMap((event: unknown) => {
@@ -1329,7 +1337,13 @@ function replyLocked(
         roundSnap.roundId !== null &&
         // Presence is not origin: name the recovery command only when this
         // checkout could actually run it.
-        adoptableInCheckout(paths, state, roundSnap.headSha, head)
+        adoptableInCheckout(
+          paths,
+          state,
+          roundSnap.headSha,
+          head,
+          roundSnap.readAt,
+        )
           ? `commit ${head.slice(0, 12)} was pushed outside autofix-pr; run \`qwen autofix-pr push ${args.pr} --adopt --snapshot-round ${roundSnap.roundId}\` and re-run reply to resolve`
           : undefined;
       for (const reply of resolveCandidates) {
