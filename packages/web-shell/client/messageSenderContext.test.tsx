@@ -71,6 +71,7 @@ function Host({
   canOpenSender?: (
     request: OpenSessionRequest,
     currentParentSessionId?: string,
+    currentLineageResolved?: boolean,
   ) => boolean;
   catalogRevision?: number;
   onOpenSession?: SenderSessionOpener;
@@ -185,16 +186,28 @@ describe('useMessageSenderContextValue', () => {
     expect(openSessionPanel).not.toHaveBeenCalled();
   });
 
-  it('hands a host-supplied opener through unchanged', () => {
+  it('keeps a host-supplied opener static until the lineage resolves, then opens through it', () => {
     const captured: SenderValue[] = [];
     const opener = vi.fn() as SenderSessionOpener;
     opener.canOpen = () => true;
-    render(
-      <Host onOpenSession={opener} onValue={(value) => captured.push(value)} />,
-    );
-    const value = captured[captured.length - 1];
-    expect(value?.onOpenSession).toBe(opener);
     const request: OpenSessionRequest = { sessionId: 'sender' };
+    const build = (currentSessionSummary?: { sessionId?: string }) => (
+      <Host
+        currentSessionSummary={currentSessionSummary}
+        onOpenSession={opener}
+        onValue={(value) => captured.push(value)}
+      />
+    );
+    render(build());
+    const cold = captured[captured.length - 1];
+    expect(cold?.onOpenSession?.canOpen?.(request)).toBe(false);
+    cold?.onOpenSession?.(request);
+    expect(opener).not.toHaveBeenCalled();
+
+    act(() => mounted[0]!.root.render(build({ sessionId: 'self' })));
+    const value = captured[captured.length - 1];
+    expect(value?.onOpenSession).not.toBe(opener);
+    expect(value?.onOpenSession?.canOpen?.(request)).toBe(true);
     value?.onOpenSession?.(request);
     expect(opener).toHaveBeenCalledWith(request);
   });
@@ -263,11 +276,13 @@ describe('useMessageSenderContextValue', () => {
       1,
       request,
       'daemon-link:grant-1:caller-1',
+      true,
     );
     expect(canOpenSender).toHaveBeenNthCalledWith(
       2,
       request,
       'daemon-link:grant-1:caller-1',
+      true,
     );
     expect(openSessionPanel).toHaveBeenCalledOnce();
   });
@@ -376,6 +391,122 @@ describe('useMessageSenderContextValue', () => {
       sessionId: 'caller-1',
       workspaceCwd: '/work/projA',
       label: 'Caller',
+    });
+  });
+
+  it('resolves a parentless root session from the catalog cache', () => {
+    const workspaces = [
+      { cwd: '/work/projA', primary: true, trusted: true },
+    ] as never;
+    const connection = {
+      sessionId: 'self',
+      workspaceCwd: '/work/projA',
+    } as never;
+    const peekSenderTitle = vi.fn((_client: never, sid: string) =>
+      sid === 'self' ? { displayName: 'Root session' } : undefined,
+    );
+    const captured: SenderValue[] = [];
+    const openSessionPanel = vi.fn();
+    const container = render(
+      <I18nProvider language="en">
+        <Host
+          peekSenderTitle={peekSenderTitle as never}
+          openSessionPanel={openSessionPanel}
+          canOpenSender={createSenderNavigationGate(
+            undefined,
+            workspaces,
+            undefined,
+            connection,
+            undefined,
+          )}
+          onValue={(value) => captured.push(value)}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller-1',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </Host>
+      </I18nProvider>,
+    );
+    const pill = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(pill?.tagName).toBe('BUTTON');
+    act(() => pill?.click());
+    expect(openSessionPanel).toHaveBeenCalledWith({
+      sessionId: 'caller-1',
+      workspaceCwd: '/work/projA',
+      label: 'Caller',
+    });
+  });
+
+  it('applies the pane lineage guard to a host-supplied opener', () => {
+    const workspaces = [
+      { cwd: '/work/projA', primary: true, trusted: true },
+    ] as never;
+    const appSummary = { sessionId: 'app', workspaceCwd: '/work/projA' };
+    const appConnection = {
+      sessionId: 'app',
+      workspaceCwd: '/work/projA',
+    } as never;
+    const appGate = createSenderNavigationGate(
+      appSummary as never,
+      workspaces,
+      undefined,
+      appConnection,
+      undefined,
+    );
+    const hostOpen = vi.fn() as SenderSessionOpener;
+    hostOpen.canOpen = (request) => appGate(request, undefined);
+    const sentFrom = {
+      type: 'source' as const,
+      sessionId: 'caller-1',
+      workspaceCwd: '/work/projA',
+      title: 'Caller',
+    };
+    const captured: SenderValue[] = [];
+    const build = (summary?: {
+      sessionId?: string;
+      parentSessionId?: string;
+    }) => (
+      <I18nProvider language="en">
+        <Host
+          currentSessionSummary={summary}
+          onOpenSession={hostOpen}
+          onValue={(value) => captured.push(value)}
+        >
+          <UserMessage content="look" sentFrom={sentFrom} />
+        </Host>
+      </I18nProvider>
+    );
+    const container = render(
+      build({
+        sessionId: 'self',
+        parentSessionId: 'daemon-link:grant-1:caller-1',
+      }),
+    );
+    const remotePill = container.querySelector(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(remotePill?.tagName).toBe('DIV');
+    act(() => (remotePill as HTMLElement | null)?.click());
+    expect(hostOpen).not.toHaveBeenCalled();
+
+    act(() => mounted[0]!.root.render(build({ sessionId: 'self' })));
+    const localPill = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(localPill?.tagName).toBe('BUTTON');
+    act(() => localPill?.click());
+    expect(hostOpen).toHaveBeenCalledWith({
+      sessionId: 'caller-1',
+      workspaceCwd: '/work/projA',
+      title: 'Caller',
     });
   });
 

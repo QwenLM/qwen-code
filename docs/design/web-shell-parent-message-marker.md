@@ -129,7 +129,12 @@ unusable in practice:
   catalog peek), so the daemon-link caller collision guard still holds while
   the live summary is loading or stale. While both the live summary and the
   catalog cache have not resolved the viewer's own lineage yet, the gate fails
-  closed and the pill stays static until one of them resolves.
+  closed and the pill stays static until one of them resolves; a catalog entry
+  for a root session with no parent also counts as resolved. A host-supplied
+  opener (the App opener shared by split panes) is re-gated with the viewer's
+  own lineage inside the pane, so a pane's daemon-link caller and unresolved
+  cold-start lineage stay static even though the opener was built for another
+  session.
 - A bubble with `sentFrom` gets a bordered, lightly tinted treatment
   (`forwardedBubble`), distinct from locally typed messages and from the
   scheduled-task card.

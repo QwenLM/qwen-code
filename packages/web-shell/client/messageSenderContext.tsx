@@ -78,6 +78,7 @@ export function useMessageSenderContextValue({
   canOpenSender?: (
     request: OpenSessionRequest,
     currentParentSessionId?: string,
+    currentLineageResolved?: boolean,
   ) => boolean;
   catalogRevision?: number;
 }): MessageSenderContextValue {
@@ -97,15 +98,42 @@ export function useMessageSenderContextValue({
   // Mirrors the gate's fail-closed check so consumers re-render once the
   // current session's lineage resolves, even when it has no parent.
   const lineageResolved =
-    matchingSummary !== undefined || parentSessionId !== undefined;
+    matchingSummary !== undefined || cachedCurrent !== undefined;
   const parentSessionIdRef = useRef(parentSessionId);
   parentSessionIdRef.current = parentSessionId;
   const onOpenSession = useMemo<SenderSessionOpener | undefined>(() => {
-    if (hostOnOpenSession) return hostOnOpenSession;
+    if (hostOnOpenSession) {
+      // A host opener (e.g. the App opener shared by split panes) gates
+      // against the host's own session lineage. Re-apply the viewer's lineage
+      // here so a pane's daemon-link caller and unresolved cold-start lineage
+      // stay static too.
+      const allowed = (request: OpenSessionRequest) => {
+        if (!lineageResolved) return false;
+        const currentParent = parentSessionIdRef.current;
+        if (
+          request.sessionId !== undefined &&
+          currentParent?.startsWith('daemon-link:') &&
+          currentParent.endsWith(`:${request.sessionId}`)
+        ) {
+          return false;
+        }
+        return (
+          canOpenSenderRef.current?.(request, currentParent, lineageResolved) ??
+          true
+        );
+      };
+      const open = ((request: OpenSessionRequest) => {
+        if (allowed(request)) hostOnOpenSession(request);
+      }) as SenderSessionOpener;
+      open.canOpen = (request) =>
+        allowed(request) && hostOnOpenSession.canOpen?.(request) !== false;
+      return open;
+    }
     if (!openSessionPanel) return undefined;
     const open = ((request: OpenSessionRequest) => {
       const gate = canOpenSenderRef.current;
-      if (gate && !gate(request, parentSessionIdRef.current)) return;
+      if (gate && !gate(request, parentSessionIdRef.current, lineageResolved))
+        return;
       const cwd = request.workspaceCwd ?? workspaceCwd;
       if (!cwd) return;
       openSessionPanel({
@@ -116,10 +144,20 @@ export function useMessageSenderContextValue({
     }) as SenderSessionOpener;
     if (hasCanOpenSender) {
       open.canOpen = (request) =>
-        canOpenSenderRef.current?.(request, parentSessionIdRef.current) ?? true;
+        canOpenSenderRef.current?.(
+          request,
+          parentSessionIdRef.current,
+          lineageResolved,
+        ) ?? true;
     }
     return open;
-  }, [hasCanOpenSender, hostOnOpenSession, openSessionPanel, workspaceCwd]);
+  }, [
+    hasCanOpenSender,
+    hostOnOpenSession,
+    lineageResolved,
+    openSessionPanel,
+    workspaceCwd,
+  ]);
   const resolveSenderTitle = useMemo(
     () =>
       client && peekSenderTitle

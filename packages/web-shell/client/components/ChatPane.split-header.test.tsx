@@ -850,4 +850,34 @@ describe('ChatPane split header and reconnect', () => {
       title: 'Parent title',
     });
   });
+
+  it('keeps a daemon-link pane sender static despite a host opener', () => {
+    messagesState = [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'hi',
+        sentFrom: {
+          type: 'source',
+          sessionId: 'caller-1',
+          workspaceCwd: '/w',
+          title: 'Caller',
+        },
+      },
+    ];
+    const onOpenSession = vi.fn();
+    render({
+      sessionSummary: {
+        sessionId: 'sess-1',
+        parentSessionId: 'daemon-link:grant-1:caller-1',
+        workspaceCwd: '/w',
+      },
+      workspaceCwd: '/w',
+      onOpenSession,
+    });
+    const pill = container!.querySelector('[data-web-shell-user-sent-from]');
+    expect(pill?.tagName).toBe('DIV');
+    act(() => (pill as HTMLElement | null)?.click());
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
 });

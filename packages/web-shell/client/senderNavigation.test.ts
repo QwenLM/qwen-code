@@ -140,5 +140,14 @@ describe('canOpenSenderSession', () => {
         targetSessionId: 'caller-1',
       }),
     ).toBe(true);
+    expect(
+      canOpenSenderSession({
+        ...host,
+        currentSessionSummary: undefined,
+        currentLineageResolved: true,
+        targetWorkspaceCwd: '/work/primary',
+        targetSessionId: 'caller-1',
+      }),
+    ).toBe(true);
   });
 });
