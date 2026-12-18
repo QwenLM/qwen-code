@@ -425,6 +425,65 @@ describe('useLiveBrowserHost', () => {
     ]);
   });
 
+  it('recovers a playback context interrupted during getUserMedia before host.hello', async () => {
+    getUserMedia.mockImplementationOnce(async () => {
+      const playback = MockAudioContext.instances[1]!;
+      (playback as { state: string }).state = 'interrupted';
+      playback.resume.mockImplementationOnce(async () => {
+        playback.state = 'running';
+      });
+      return {
+        getTracks: () => [track],
+        getAudioTracks: () => [track],
+      } as unknown as MediaStream;
+    });
+
+    await render();
+    const ws = await connected();
+
+    expect(MockAudioContext.instances[1]!.resume).toHaveBeenCalledTimes(1);
+    expect(ws.text()[0]).toMatchObject({
+      type: 'host.hello',
+      selfChecks: { audioInput: true, audioOutput: true },
+    });
+  });
+
+  it('does not hang connect when post-mic resume stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      getUserMedia.mockImplementationOnce(async () => {
+        const playback = MockAudioContext.instances[1]!;
+        (playback as { state: string }).state = 'interrupted';
+        playback.resume.mockImplementationOnce(
+          () => new Promise<void>(() => undefined),
+        );
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        } as unknown as MediaStream;
+      });
+
+      await render();
+      act(() => {
+        host!.connect();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      const ws = MockWebSocket.instances[0]!;
+      expect(ws).toBeDefined();
+      await act(async () => {
+        ws.onopen?.();
+      });
+      expect(ws.text()[0]).toMatchObject({
+        type: 'host.hello',
+        selfChecks: { audioInput: true, audioOutput: false },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers a screen request with one frame from the shared screen', async () => {
     await render();
     const ws = await connected();
