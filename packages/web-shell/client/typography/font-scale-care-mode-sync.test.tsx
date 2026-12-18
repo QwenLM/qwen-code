@@ -7,7 +7,7 @@
 
 import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
-import { act, createElement, createRef } from 'react';
+import { act, createElement, createRef, type CSSProperties } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -115,6 +115,24 @@ describe('Care Mode and FontScaleProvider synchronization', () => {
     // Compact cycle oscillates cleanly between 1.3 (xlarge) and 1.5 (xxlarge).
     expect(cycleFontScalePreference('standard', 1.3, floor)).toBe('xxlarge');
     expect(cycleFontScalePreference('xxlarge', 1.5, floor)).toBe('xlarge');
+
+    // Pure helpers must still apply the Care Mode floor when the caller has
+    // not resolved the current scale yet (resolvedScale omitted).
+    expect(stepFontScalePreference('standard', 1, undefined, floor)).toBe(
+      'xxlarge',
+    );
+    expect(stepFontScalePreference('large', 1, undefined, floor)).toBe(
+      'xxlarge',
+    );
+    expect(stepFontScalePreference('system', 1, undefined, floor)).toBe(
+      'xxlarge',
+    );
+    expect(cycleFontScalePreference('standard', undefined, floor)).toBe(
+      'xxlarge',
+    );
+    expect(cycleFontScalePreference('system', undefined, floor)).toBe(
+      'xxlarge',
+    );
   });
 
   it('lifts root, portal, and ShadowRoot host vars when Care Mode toggles without overwriting stored preference', () => {
@@ -429,5 +447,83 @@ describe('Care Mode and FontScaleProvider synchronization', () => {
     } finally {
       surface.dispose();
     }
+  });
+
+  it('keeps the Care Mode floor when cycling from xxlarge and after toggling Care Mode off', () => {
+    writeStoredFontScalePreference('xxlarge');
+    let ctx!: ReturnType<typeof useFontScale>;
+    function Probe() {
+      ctx = useFontScale();
+      return null;
+    }
+
+    act(() => {
+      root.render(
+        createElement(
+          FontScaleProvider,
+          { standalone: true },
+          createElement(Probe),
+        ),
+      );
+    });
+    expect(ctx.preference).toBe('xxlarge');
+    expect(ctx.scale).toBe(1.5);
+
+    act(() => {
+      writeCareMode(true);
+    });
+    expect(ctx.careModeActive).toBe(true);
+
+    act(() => {
+      ctx.cycle();
+    });
+    // With the Care Mode floor, cycling past xxlarge lands on xlarge (1.3),
+    // not standard (1.0); turning Care Mode off keeps the 1.3 preference.
+    expect(ctx.preference).toBe('xlarge');
+    expect(ctx.scale).toBe(1.3);
+
+    act(() => {
+      writeCareMode(false);
+    });
+    expect(ctx.careModeActive).toBe(false);
+    expect(ctx.preference).toBe('xlarge');
+    expect(ctx.scale).toBe(1.3);
+    expect(readStoredFontScalePreference()).toBe('xlarge');
+  });
+
+  it('repairs a stale inline --web-shell-font-scale when the root attribute matches preference', () => {
+    writeCareMode(true);
+    const rootRef = createRef<HTMLDivElement>();
+    function Probe() {
+      return createElement(
+        'div',
+        {
+          ref: rootRef,
+          'data-web-shell-root': '',
+          'data-web-shell-font-scale': 'standard',
+          style: { '--web-shell-font-scale': '1.15' } as CSSProperties,
+        },
+        createElement(FontScaleRootSync, { rootRef, portalRoot: null }),
+      );
+    }
+
+    act(() => {
+      root.render(
+        createElement(
+          FontScaleProvider,
+          { standalone: true },
+          createElement(Probe),
+        ),
+      );
+    });
+    expect(rootRef.current!.getAttribute('data-web-shell-font-scale')).toBe(
+      'standard',
+    );
+    expect(
+      rootRef.current!.style.getPropertyValue('--web-shell-font-scale'),
+    ).toBe('1.3');
+    expect(
+      rootRef.current!.style.getPropertyValue('--web-shell-text-base'),
+    ).toBe('18.2px');
   });
 });
