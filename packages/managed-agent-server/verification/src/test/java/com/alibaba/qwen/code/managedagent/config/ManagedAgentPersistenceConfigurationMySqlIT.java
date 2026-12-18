@@ -25,7 +25,7 @@ class ManagedAgentPersistenceConfigurationMySqlIT {
 
             ManagedSchema.initialize(source);
             var jdbc = configuration.managedJdbcTemplate(source, properties);
-            assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(2);
+            assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(3);
             assertThat(jdbc.queryForObject("SELECT 1", Integer.class)).isEqualTo(1);
         }
     }

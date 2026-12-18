@@ -48,8 +48,9 @@ class ManagedSchemaIdentityColumnsMySqlIT {
     void refusesToBaselineAnUnmigratedWorkspaceColumn() {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             var source = database.source();
-            var v1 = List.of(ManagedSchema.migrations().getFirst());
-            ManagedSchema.initialize(source, v1, ManagedSchema.canonicalTargetTables(v1));
+            ManagedSchema.initialize(source);
+            new JdbcTemplate(source).execute("ALTER TABLE ma_workspace MODIFY COLUMN workspace_id"
+                    + " VARCHAR(128) COLLATE utf8mb4_0900_as_cs NOT NULL");
             var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
             var strategy = new ManagedSchemaConfiguration().freshManagedSchema(source);
             var error = assertThrows(IllegalStateException.class, () -> strategy.migrate(flyway));
@@ -57,6 +58,35 @@ class ManagedSchemaIdentityColumnsMySqlIT {
             assertEquals(0, new JdbcTemplate(source).queryForObject(
                     "SELECT COUNT(*) FROM information_schema.tables WHERE TABLE_SCHEMA = DATABASE()"
                             + " AND TABLE_NAME = 'flyway_schema_history'", Integer.class));
+        }
+    }
+
+    @Test
+    void upgradesOrdinaryIndexNamesWithoutChangingLookupKeys() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                    .target("2").load().migrate();
+            var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+            new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+            var jdbc = new JdbcTemplate(source);
+            assertEquals(List.of(
+                    "ma_journal_pack.idx_ma_journal_pack_state:state,gmt_modified",
+                    "ma_journal_pack.idx_ma_journal_pack_through:tenant_id,session_id,through_revision",
+                    "ma_runtime_binding.idx_ma_runtime_harness_bindings:isolation_key,isolation_class",
+                    "ma_runtime_binding.idx_ma_runtime_storage_bindings:storage_id,binding_id"),
+                    jdbc.queryForList("SELECT CONCAT(TABLE_NAME, '.', INDEX_NAME, ':',"
+                            + " GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX))"
+                            + " FROM information_schema.statistics WHERE TABLE_SCHEMA = DATABASE()"
+                            + " AND NON_UNIQUE = 1 AND INDEX_NAME IN ('idx_ma_journal_pack_state',"
+                            + " 'idx_ma_journal_pack_through', 'idx_ma_runtime_harness_bindings',"
+                            + " 'idx_ma_runtime_storage_bindings') GROUP BY TABLE_NAME, INDEX_NAME"
+                            + " ORDER BY TABLE_NAME, INDEX_NAME", String.class));
+            assertEquals(List.of(), jdbc.queryForList(
+                    "SELECT DISTINCT INDEX_NAME FROM information_schema.statistics"
+                            + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'ma!_%' ESCAPE '!'"
+                            + " AND NON_UNIQUE = 1 AND LEFT(INDEX_NAME, 4) <> 'idx_'", String.class));
         }
     }
 
