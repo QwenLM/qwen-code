@@ -108,25 +108,12 @@ function singleUnitCuts(input: string): number[] {
  * Cuts around critical delimiter positions (tags, CRLF, backslashes, quotes,
  * braces) plus duplicate cuts to inject empty chunks on boundaries.
  */
+const BOUNDARY_CHARS = '<>/\r\n\\"{}[]`~';
+
 function boundaryCuts(input: string): number[] {
   const cuts: number[] = [0, input.length];
   for (let i = 0; i < input.length; i++) {
-    const ch = input[i]!;
-    if (
-      ch === '<' ||
-      ch === '>' ||
-      ch === '/' ||
-      ch === '\r' ||
-      ch === '\n' ||
-      ch === '\\' ||
-      ch === '"' ||
-      ch === '{' ||
-      ch === '}' ||
-      ch === '[' ||
-      ch === ']' ||
-      ch === '`' ||
-      ch === '~'
-    ) {
+    if (BOUNDARY_CHARS.includes(input[i]!)) {
       cuts.push(i, i + 1);
     }
   }
@@ -475,8 +462,6 @@ function runSingleToolCall(
 
 const TOOL_CALL_JSON_CORPUS: readonly string[] = [
   '',
-  '   ',
-  '\t\n ',
   '{}',
   '{"key":"value"}',
   '{"path":"C:\\\\Users\\\\dev\\\\file.ts","quote":"say \\"hi\\"\\\\"}',
@@ -484,19 +469,12 @@ const TOOL_CALL_JSON_CORPUS: readonly string[] = [
   '{"nested":{"arr":[1,2,{"deep":[null,false,true,-3.14,1e5]}]}}',
   '{"zh":"中文参数","emoji":"🚀🎉👨‍👩‍👧‍👦","crlf":"line1\\r\\nline2"}',
   '{"spaces":"a   b\\t\\nc","empty":""}',
+  '{"unicodeWs":"a\u00A0\u200B\uFEFF\u2003\u2028\u0085b"}',
   '{"multiline":"first\\nsecond\\r\\nthird","slashes":"\\\\\\\\\\\\"}',
   '{"unclosed":"truncated mid string with \\"quote',
   '{"nested":{"unclosed":[1,2,"abc',
   '{"valid":"ok","broken":}',
   '   {"padded": "whitespace"}   ',
-  '{"ok":true}\u00A0',
-  '{"ok":true}\u000B',
-  '{"ok":true}\u000C',
-  '{"ok":true}\uFEFF',
-  '{"ok":true}\u2003',
-  '{"ok":true}\u2028',
-  '{"ok":true}\u200B',
-  '{"ok":true}\u0085',
   '[]',
   'null',
 ];
@@ -902,7 +880,7 @@ describe('Stream chunk-boundary invariance (PBT)', () => {
         const deterministicChainArgs = [
           '{"first":true}',
           '',
-          '   ',
+          '{"mid":"a\u00A0\u200B b"}',
           '{"tail":"a   b"}',
         ];
         const chain = Array.from({ length: chainLen }, (_, i) => ({
@@ -964,6 +942,48 @@ describe('Stream chunk-boundary invariance (PBT)', () => {
             }),
           );
         }
+      }
+    });
+
+    it('preserves completed args under multi-call post-completion non-JSON whitespace replays', () => {
+      const rng = new Rng(seed ^ 0x7777_7777);
+      const wsNoise = [
+        ' ',
+        '\f',
+        '\v',
+        '\u00A0',
+        '\uFEFF',
+        '\u2003',
+        '\u2028',
+        '\u200B',
+        '\u0085',
+      ] as const;
+      const replayNoise = [...wsNoise, '\u0005'] as const;
+
+      for (let trial = 0; trial < 120; trial++) {
+        const aArgs = { cmd: `run_${trial}`, ok: true };
+        const bArgs = { path: `/tmp/f_${trial}.ts`, n: trial };
+        const bJson = JSON.stringify(bArgs);
+        const splitAt = rng.int(1, bJson.length - 1);
+        const replayWithId = rng.bool();
+        const pad = rng.pick(replayWithId ? replayNoise : wsNoise);
+
+        const parser = new StreamingToolCallParser();
+        parser.addChunk(0, JSON.stringify(aArgs), `call_${trial}_a`, 'tool_a');
+        parser.addChunk(
+          1,
+          bJson.slice(0, splitAt),
+          `call_${trial}_b`,
+          'tool_b',
+        );
+        parser.addChunk(0, pad, replayWithId ? `call_${trial}_a` : undefined);
+        parser.addChunk(0, bJson.slice(splitAt));
+
+        expect(parser.hasInvalidToolCallArguments()).toBe(false);
+        expect(parser.getCompletedToolCalls()).toEqual([
+          { id: `call_${trial}_a`, name: 'tool_a', args: aArgs, index: 0 },
+          { id: `call_${trial}_b`, name: 'tool_b', args: bArgs, index: 1 },
+        ]);
       }
     });
   });

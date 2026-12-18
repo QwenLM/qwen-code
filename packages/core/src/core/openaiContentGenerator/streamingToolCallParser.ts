@@ -9,7 +9,8 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 
 const debugLogger = createDebugLogger('STREAMING_TOOL_CALL_PARSER');
-const JSON_WHITESPACE_ONLY = /^[ \t\r\n]*$/;
+// Matches JS `\s` plus NEL (U+0085) and ZWSP (U+200B), which gateways may emit
+// as keep-alive/padding deltas outside JSON strings or before slot creation.
 const WHITESPACE_LIKE_ONLY = /^[\s\u0085\u200b]*$/;
 
 function isCompleteJsonBuffer(buffer: string, depth: number): boolean {
@@ -120,18 +121,14 @@ export class StreamingToolCallParser {
     ) {
       const targetIndex = this.pendingIndexRemaps.get(index) ?? index;
       const existingBuffer = this.buffers.get(targetIndex);
-      if (existingBuffer === undefined) {
+      const depth = this.depths.get(targetIndex) ?? 0;
+      const inString = this.inStrings.get(targetIndex) ?? false;
+      if (
+        existingBuffer === undefined ||
+        chunk.length === 0 ||
+        (depth === 0 && !inString)
+      ) {
         return { complete: false };
-      }
-      if (JSON_WHITESPACE_ONLY.test(chunk)) {
-        const depth = this.depths.get(targetIndex) ?? 0;
-        const inString = this.inStrings.get(targetIndex) ?? false;
-        if (
-          chunk.length === 0 ||
-          (depth === 0 && !inString && existingBuffer.trim().length > 0)
-        ) {
-          return { complete: false };
-        }
       }
     }
 
@@ -211,9 +208,7 @@ export class StreamingToolCallParser {
         ) {
           try {
             JSON.parse(existingBuffer);
-            if (!(chunk.length > 0 && WHITESPACE_LIKE_ONLY.test(chunk))) {
-              actualIndex = this.findMostRecentIncompleteIndex();
-            }
+            actualIndex = this.findMostRecentIncompleteIndex();
           } catch {
             // The remapped buffer is still incomplete; append below.
           }
@@ -235,9 +230,7 @@ export class StreamingToolCallParser {
             JSON.parse(existingBuffer);
             // Buffer is complete, this chunk might belong to a different tool call
             // Find the most recent incomplete tool call
-            if (!(chunk.length > 0 && WHITESPACE_LIKE_ONLY.test(chunk))) {
-              actualIndex = this.findMostRecentIncompleteIndex();
-            }
+            actualIndex = this.findMostRecentIncompleteIndex();
           } catch {
             // Buffer is incomplete, continue with this index
             actualIndex = index;
@@ -262,12 +255,17 @@ export class StreamingToolCallParser {
       meta.thoughtSignature = thoughtSignature;
     }
     if (chunk.length === 0 && (id || validName)) {
-      const identityChanged = Boolean(id && meta.id && meta.id !== id);
-      const anonymousIncomplete =
-        Boolean(id && !meta.id) &&
-        !isCompleteJsonBuffer(currentBuffer, currentDepth);
+      const previousId = meta.id;
       if (id) meta.id = id;
-      if (validName && (identityChanged || anonymousIncomplete || !meta.name)) {
+      if (
+        validName &&
+        (!meta.name ||
+          (meta.name !== validName &&
+            Boolean(id) &&
+            (previousId
+              ? previousId !== id
+              : !isCompleteJsonBuffer(currentBuffer, currentDepth))))
+      ) {
         meta.name = validName;
       }
       if (!meta.name && meta.id) {
@@ -285,12 +283,10 @@ export class StreamingToolCallParser {
       if (currentBuffer.trim()) {
         try {
           JSON.parse(currentBuffer);
-          if (!(chunk.length > 0 && WHITESPACE_LIKE_ONLY.test(chunk))) {
-            debugLogger.debug(
-              `Ignoring replay chunk for completed toolCall id=${id}`,
-            );
-            return { actualIndex, complete: false };
-          }
+          debugLogger.debug(
+            `Ignoring replay chunk for completed toolCall id=${id}`,
+          );
+          return { actualIndex, complete: false };
         } catch {
           // Not complete yet; append the incoming chunk below.
         }

@@ -953,16 +953,23 @@ describe('StreamingToolCallParser', () => {
       expect(parser.hasInvalidToolCallArguments()).toBe(invalid);
     });
 
-    it('matches single-chunk validation when an empty opener is followed by a whitespace-only chunk', () => {
-      parser.addChunk(0, '', 'call_1', 'read_file');
+    it('ignores id-less whitespace after a no-argument opener without marking args invalid', () => {
+      parser.addChunk(0, '', 'call_1', 'ping');
       parser.addChunk(0, '   ');
-      expect(parser.hasInvalidToolCallArguments()).toBe(true);
+      expect(parser.getBuffer(0)).toBe('');
+      expect(parser.hasInvalidToolCallArguments()).toBe(false);
+      expectCalls(toolCall('call_1', 'ping', {}, 0));
 
       parser.reset();
       parser.addChunk(0, '{"ok":true}', 'call_1', 'fn_1');
-      parser.addChunk(0, '', 'call_2', 'fn_2');
+      parser.addChunk(0, '', 'call_2', 'ping');
       parser.addChunk(0, '   ');
-      expect(parser.hasInvalidToolCallArguments()).toBe(true);
+      expect(parser.getBuffer(1)).toBe('');
+      expect(parser.hasInvalidToolCallArguments()).toBe(false);
+      expectCalls(
+        toolCall('call_1', 'fn_1', { ok: true }, 0),
+        toolCall('call_2', 'ping', {}, 1),
+      );
     });
   });
 });
