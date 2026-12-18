@@ -122,15 +122,50 @@ it('accepts a single trailing line terminator on a literal sleep', () => {
 });
 
 it('caps the command prefix scan at 256 characters', () => {
-  const button = render({
+  const withoutDescription = render({
+    ...shell,
+    args: {
+      command: `${' '.repeat(300)}npm run build --secret`,
+    },
+  });
+  expect(withoutDescription.querySelectorAll('code')).toHaveLength(1);
+  expect(withoutDescription.querySelector('code')?.textContent).toBe('Shell');
+  expect(withoutDescription.outerHTML).not.toContain('secret');
+
+  const withDescription = render({
     ...shell,
     args: {
       ...shell.args,
       command: `${' '.repeat(300)}npm run build --secret`,
     },
   });
-  expect(button.querySelector('code')?.textContent).toBe('Shell');
-  expect(button.outerHTML).not.toContain('secret');
+  expect(withDescription.textContent).toContain('Build project');
+  expect(withDescription.querySelectorAll('code')).toHaveLength(0);
+  expect(withDescription.outerHTML).not.toContain('secret');
+});
+
+it('omits the redundant generic Shell second row when a description exists and inlines commands without descriptions', () => {
+  const describedGeneric = render({
+    ...shell,
+    args: {
+      description: 'Search bundle for disk warnings',
+      command: 'TOKEN="private" rg disk dist/',
+    },
+  });
+  expect(describedGeneric.textContent).toContain(
+    'Search bundle for disk warnings',
+  );
+  expect(describedGeneric.querySelectorAll('code')).toHaveLength(0);
+  expect(describedGeneric.querySelector('time')?.textContent).toBe('0:09');
+
+  const undescribed = render({
+    ...shell,
+    args: { command: 'git diff --stat' },
+  });
+  const undescribedCodes = undescribed.querySelectorAll('code');
+  expect(undescribedCodes).toHaveLength(1);
+  expect(undescribedCodes[0]?.textContent).toBe('git diff');
+  expect(undescribedCodes[0]?.parentElement?.textContent).toContain('Running');
 });
 
 it.each([
@@ -147,6 +182,7 @@ it.each([
   ['TOKEN="private text" yarn build', 'Shell'],
 ])('limits the core of %s to %s', (command, core) => {
   const button = render({ ...shell, args: { command } });
+  expect(button.querySelectorAll('code')).toHaveLength(1);
   expect(button.querySelector('code')?.textContent).toBe(core);
   expect(button.outerHTML).not.toContain('private');
 });

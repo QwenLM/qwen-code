@@ -18,7 +18,8 @@ import { realpathSync, promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { SessionService, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   InvalidClientIdError,
   SessionNotFoundError,

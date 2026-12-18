@@ -12,6 +12,7 @@ import {
   getLiveDiscoveryPath,
   assertLiveDiscoveryPublisher,
   handoffLiveDiscoveryOwner,
+  LiveDiscoveryConfigurationError,
   LiveDiscoveryOwnerActiveError,
   LiveDiscoveryPermanentError,
   LiveDiscoveryStateError,
@@ -448,6 +449,42 @@ describe('Live discovery file', () => {
     ).catch((error: unknown) => error);
     expect(invalidNonceError).toBeInstanceOf(LiveDiscoveryPermanentError);
     expect((invalidNonceError as Error).message).toMatch(/invalid/);
+  });
+
+  it('classifies permanent record validation failures as configuration errors', async () => {
+    const runtime = await temporaryRuntime();
+    await expect(
+      writeLiveDiscoveryFile(runtime, {
+        ...record('daemon_instance_nonce_config_01'),
+        url: 'https://0.0.0.0:4170',
+      }),
+    ).rejects.toBeInstanceOf(LiveDiscoveryConfigurationError);
+    await expect(
+      writeLiveDiscoveryFile(runtime, {
+        ...record('daemon_instance_nonce_config_02'),
+        url: 'not a url',
+      }),
+    ).rejects.toBeInstanceOf(LiveDiscoveryConfigurationError);
+    await expect(
+      writeLiveDiscoveryFile(runtime, record('short')),
+    ).rejects.toBeInstanceOf(LiveDiscoveryConfigurationError);
+    await expect(fs.readdir(runtime)).resolves.toEqual([]);
+  });
+
+  it('classifies an oversized serialized record as a permanent configuration error', async () => {
+    const runtime = await temporaryRuntime();
+    const oversized = {
+      ...record('daemon_instance_nonce_oversized_01'),
+      url: `http://127.0.0.1:3210/${'a'.repeat(20_000)}`,
+    };
+
+    await expect(
+      writeLiveDiscoveryFile(runtime, oversized),
+    ).rejects.toBeInstanceOf(LiveDiscoveryPermanentError);
+    await expect(
+      fs.access(getLiveDiscoveryPath(runtime)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.readdir(path.join(runtime, 'live'))).resolves.toEqual([]);
   });
 
   it('accepts concrete IPv4 loopback addresses in 127/8', async () => {

@@ -73,6 +73,10 @@ import {
   applyHostMemoryToIssues,
   type HostMemorySnapshot,
 } from './host-memory-monitor.js';
+import {
+  buildHostResourceIssues,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -155,6 +159,13 @@ export interface DaemonStatusIssue {
     | 'daemon_host_memory_critical'
     | 'daemon_disk_low'
     | 'daemon_disk_critical'
+    | 'daemon_fd_high'
+    | 'daemon_fd_critical'
+    | 'daemon_inotify_high'
+    | 'daemon_inotify_critical'
+    | 'daemon_process_tree_memory_high'
+    | 'daemon_process_tree_memory_critical'
+    | 'daemon_acp_rpc_timeouts_high'
     | 'system_overloaded'
     | 'native_scanner_unavailable';
   severity: IssueSeverity;
@@ -178,11 +189,17 @@ export type ParseDaemonStatusQueryResult =
       detail: DaemonStatusDetail;
       includeMetrics: boolean;
       metricsSince?: number;
+      workspace?: string;
     }
   | {
       ok: false;
       error: string;
-      code: 'invalid_detail' | 'invalid_metrics' | 'invalid_metrics_since';
+      code:
+        | 'invalid_detail'
+        | 'invalid_metrics'
+        | 'invalid_metrics_since'
+        | 'invalid_workspace'
+        | 'workspace_requires_full_detail';
     };
 
 export interface BuildDaemonStatusOptions {
@@ -191,6 +208,11 @@ export interface BuildDaemonStatusOptions {
   bridge: AcpSessionBridge;
   workspaceRegistry?: WorkspaceRegistry;
   workspace: DaemonWorkspaceService;
+  /**
+   * Active, trusted workspace runtime selected by `?detail=full&workspace=`.
+   * When absent, every full workspace diagnostic reads the primary runtime.
+   */
+  workspaceTarget?: WorkspaceRuntime;
   daemonLog?: DaemonLogger;
   qwenCodeVersion?: string;
   acpHandle?: AcpHttpHandle;
@@ -222,6 +244,7 @@ export interface BuildDaemonStatusOptions {
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot | undefined;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
@@ -314,11 +337,20 @@ interface DaemonStatusSection<T> {
 
 type WorkspaceStatusSection = DaemonStatusSection<unknown>;
 
+export interface DaemonStatusWorkspaceTarget {
+  id: string;
+  cwd: string;
+  displayName?: string;
+  primary: boolean;
+}
+
 interface FullDaemonStatus {
   sessions: BridgeDaemonStatusSnapshot['sessions'];
   acpMounts: AcpHttpSnapshot['mounts'];
   acpConnections: AcpHttpSnapshot['connections'];
   workspace: Record<string, WorkspaceStatusSection>;
+  /** Present when `?workspace=` selected the full diagnostics target. */
+  workspaceTarget?: DaemonStatusWorkspaceTarget;
   auth: {
     supportedDeviceFlowProviders: string[];
     pendingDeviceFlowCount: number;
@@ -585,6 +617,7 @@ interface DaemonStatusRuntime {
   loadAdmission?: LoadAdmissionSnapshot;
   hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
@@ -881,6 +914,25 @@ export function parseDaemonStatusQuery(
       code: 'invalid_metrics_since',
     };
   }
+  const rawWorkspace = query['workspace'];
+  let workspace: string | undefined;
+  if (rawWorkspace !== undefined) {
+    if (typeof rawWorkspace !== 'string' || rawWorkspace.trim() === '') {
+      return {
+        ok: false,
+        error: 'workspace must be a non-empty workspace id or absolute path',
+        code: 'invalid_workspace',
+      };
+    }
+    if (detail.detail !== 'full') {
+      return {
+        ok: false,
+        error: 'workspace is only supported with detail=full',
+        code: 'workspace_requires_full_detail',
+      };
+    }
+    workspace = rawWorkspace.trim();
+  }
   return {
     ok: true,
     detail: detail.detail,
@@ -888,6 +940,7 @@ export function parseDaemonStatusQuery(
     ...(metricsSince.metricsSince !== undefined
       ? { metricsSince: metricsSince.metricsSince }
       : {}),
+    ...(workspace !== undefined ? { workspace } : {}),
   };
 }
 
@@ -1329,6 +1382,13 @@ export async function buildDaemonStatusResponse(
     // in sync with daemon_disk_low / daemon_disk_critical.
     issues.push(diskSpaceIssue);
   }
+  const rawHostResourceLimitsSnapshot = input.getHostResourceLimitsSnapshot?.();
+  const hostResourceLimitsSnapshot = rawHostResourceLimitsSnapshot?.enabled
+    ? rawHostResourceLimitsSnapshot
+    : undefined;
+  if (hostResourceLimitsSnapshot) {
+    issues.push(...buildHostResourceIssues(hostResourceLimitsSnapshot));
+  }
 
   const activity: DaemonStatusRuntime['activity'] = {
     activePrompts:
@@ -1362,6 +1422,7 @@ export async function buildDaemonStatusResponse(
       loadAdmission: loadAdmissionSnapshot,
       hostMemory: hostMemorySnapshot,
       diskSpace: diskSpaceSnapshot,
+      hostResources: hostResourceLimitsSnapshot,
     });
   }
 
@@ -1589,6 +1650,9 @@ export async function buildDaemonStatusResponse(
         : {}),
       ...(hostMemorySnapshot ? { hostMemory: hostMemorySnapshot } : {}),
       ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
+      ...(hostResourceLimitsSnapshot
+        ? { hostResources: hostResourceLimitsSnapshot }
+        : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }
         : {}),
@@ -1625,50 +1689,56 @@ async function buildFullStatus(
   acpSnapshot: AcpHttpSnapshot | undefined,
   sessions: BridgeDaemonStatusSnapshot['sessions'],
 ): Promise<FullDaemonStatus> {
+  const targetRuntime = input.workspaceTarget;
+  const targetWorkspaceCwd =
+    targetRuntime?.workspaceCwd ?? input.boundWorkspace;
   const ctx: WorkspaceRequestContext = {
     route: 'GET /daemon/status',
-    workspaceCwd: input.boundWorkspace,
+    workspaceCwd: targetWorkspaceCwd,
   };
+  const workspaceService = targetRuntime?.workspaceService ?? input.workspace;
+  const toolsBridge = targetRuntime?.bridge ?? input.bridge;
   const primaryEntry = input.workspaceRegistry?.primaryEntry;
   const primaryEnv =
     primaryEntry?.state === 'active'
       ? primaryEntry.current?.runtime.env
       : undefined;
+  const envMetadata = targetRuntime ? targetRuntime.env : primaryEnv;
   const hooksEnvironment =
-    primaryEnv === undefined
+    envMetadata === undefined
       ? undefined
-      : primaryEnv.mode === 'runtime-overlay'
-        ? (primaryEnv.effectiveEnv ?? {})
-        : primaryEnv.effectiveEnv;
+      : envMetadata.mode === 'runtime-overlay'
+        ? (envMetadata.effectiveEnv ?? {})
+        : envMetadata.effectiveEnv;
   const [mcp, skills, tools, providers, env, preflight, hooks, extensions] =
     await Promise.all([
       collectSection('workspace.mcp', () =>
-        input.workspace.getWorkspaceMcpStatus(ctx),
+        workspaceService.getWorkspaceMcpStatus(ctx),
       ),
       collectSection('workspace.skills', () =>
-        input.workspace.getWorkspaceSkillsStatus(ctx),
+        workspaceService.getWorkspaceSkillsStatus(ctx),
       ),
       collectSection('workspace.tools', () =>
-        input.bridge.getWorkspaceToolsStatus(),
+        toolsBridge.getWorkspaceToolsStatus(),
       ),
       collectSection('workspace.providers', () =>
-        input.workspace.getWorkspaceProvidersStatus(ctx),
+        workspaceService.getWorkspaceProvidersStatus(ctx),
       ),
       collectSection('workspace.env', () =>
-        input.workspace.getWorkspaceEnvStatus(ctx),
+        workspaceService.getWorkspaceEnvStatus(ctx),
       ),
       collectSection('workspace.preflight', () =>
-        input.workspace.getWorkspacePreflightStatus(ctx),
+        workspaceService.getWorkspacePreflightStatus(ctx),
       ),
       collectSection('workspace.hooks', () =>
         hooksEnvironment !== undefined
-          ? input.workspace.getWorkspaceHooksStatus(ctx, {
+          ? workspaceService.getWorkspaceHooksStatus(ctx, {
               environment: hooksEnvironment,
             })
-          : input.workspace.getWorkspaceHooksStatus(ctx),
+          : workspaceService.getWorkspaceHooksStatus(ctx),
       ),
       collectSection('workspace.extensions', () =>
-        input.workspace.getWorkspaceExtensionsStatus(ctx),
+        workspaceService.getWorkspaceExtensionsStatus(ctx),
       ),
     ]);
 
@@ -1699,6 +1769,18 @@ async function buildFullStatus(
       hooks,
       extensions,
     },
+    ...(targetRuntime
+      ? {
+          workspaceTarget: {
+            id: targetRuntime.workspaceId,
+            cwd: targetRuntime.workspaceCwd,
+            ...(targetRuntime.displayName !== undefined
+              ? { displayName: targetRuntime.displayName }
+              : {}),
+            primary: targetRuntime.primary,
+          },
+        }
+      : {}),
     auth: {
       supportedDeviceFlowProviders: [...input.supportedDeviceFlowProviders],
       pendingDeviceFlowCount: input.deviceFlowRegistry.listPending().length,
