@@ -23,6 +23,12 @@ import {
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import {
+  canonicalizeWorktreePersistedRecords,
+  hasProjectOrWorktreeTranscriptInRoot,
+  worktreeAncestorProjects,
+} from './usage-worktree-paths.js';
+import {
+  copyLedgerMonths,
   getTokenUsageExecutionRecords,
   getTokenUsageSessionIds,
   getTokenUsageUnidentifiedSessionIds,
@@ -44,6 +50,9 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { Storage } from '../config/storage.js';
 import { SessionService } from './sessionService.js';
 import { outputIncludesThoughts } from '../telemetry/gen-ai-usage.js';
+import { aggregateHourly, type UsageHourly } from './usage-hourly.js';
+
+export type { UsageHourly } from './usage-hourly.js';
 
 const debugLogger = createDebugLogger('USAGE_DASHBOARD');
 
@@ -145,6 +154,7 @@ export interface UsageDashboard {
   range: TimeRange;
   /** Explicit local day selected instead of the default today. */
   date?: string;
+  hourly?: UsageHourly;
   summary: UsageDashboardTotals;
   /** Per-model token share for the range, sorted by tokens desc. */
   models: UsageModelShare[];
@@ -985,18 +995,32 @@ function ledgerCoversModel(
       if (transcripts && transcripts.size > 1) return false;
       if (record.runScoped === true || record.transcriptRebuild === true) {
         try {
-          const serviceKey = `${scope.root}\0${record.project}`;
-          let sessionService = sessionServices?.get(serviceKey);
-          if (!sessionService) {
-            sessionService = new SessionService(record.project, {
-              runtimeBaseDir: scope.root,
-            });
-            sessionServices?.set(serviceKey, sessionService);
-          }
-          const expectedTranscript = sessionService.getSessionTranscriptPath(
-            record.sessionId,
-          );
-          if (transcripts?.size !== 1 || !transcripts.has(expectedTranscript)) {
+          const matchesProjectTranscript = (project: string): boolean => {
+            const serviceKey = `${scope.root}\0${project}`;
+            let sessionService = sessionServices?.get(serviceKey);
+            if (!sessionService) {
+              sessionService = new SessionService(project, {
+                runtimeBaseDir: scope.root,
+              });
+              sessionServices?.set(serviceKey, sessionService);
+            }
+            const activePath = sessionService.getSessionTranscriptPath(
+              record.sessionId,
+            );
+            if (transcripts?.has(activePath)) return true;
+            const archivedPath = path.join(
+              sessionService.getChatsDirForArchiveState('archived'),
+              `${record.sessionId}.jsonl`,
+            );
+            return transcripts?.has(archivedPath) === true;
+          };
+          if (
+            transcripts?.size !== 1 ||
+            (!matchesProjectTranscript(record.project) &&
+              !worktreeAncestorProjects(record.project).some(
+                matchesProjectTranscript,
+              ))
+          ) {
             return false;
           }
         } catch {
@@ -1603,9 +1627,13 @@ export async function loadLedgerOrEmpty(
     debugLogger.warn(
       `usage ledger unreadable, falling back to session-record attribution: ${error}`,
     );
-    return new Map();
+    const empty: TokenUsageDailyByModel = new Map();
+    unreadableLedgers.add(empty);
+    return empty;
   }
 }
+
+const unreadableLedgers = new WeakSet<TokenUsageDailyByModel>();
 
 function collectLedgerRequiredExecutionIdSessions(
   ledgers: Iterable<TokenUsageDailyByModel>,
@@ -1744,8 +1772,15 @@ export async function loadUsageDashboardSources(
   );
   if (historyRoots.length === 1) {
     // Only one history root exists (canonicalGlobalRoot), so every persisted
-    // record resolves to it without stat-ing thousands of transcript paths.
-    recordsByRoot.get(canonicalGlobalRoot)!.push(...persisted);
+    // record resolves to it without stat-ing non-worktree transcript paths.
+    recordsByRoot
+      .get(canonicalGlobalRoot)!
+      .push(
+        ...(await canonicalizeWorktreePersistedRecords(
+          persisted,
+          canonicalGlobalRoot,
+        )),
+      );
   } else {
     const candidatesByRecording = new Map<string, Set<string>>();
     const uniqueRecordings: Array<{
@@ -1764,19 +1799,6 @@ export async function loadUsageDashboardSources(
         });
       }
     }
-    const sessionServicesByRootAndProject = new Map<string, SessionService>();
-    const getSessionService = (
-      project: string,
-      root: string,
-    ): SessionService => {
-      const serviceKey = `${root}\0${project}`;
-      let service = sessionServicesByRootAndProject.get(serviceKey);
-      if (!service) {
-        service = new SessionService(project, { runtimeBaseDir: root });
-        sessionServicesByRootAndProject.set(serviceKey, service);
-      }
-      return service;
-    };
     let nextRecordingIndex = 0;
     const workerCount = Math.min(
       ROOT_ASSIGNMENT_STAT_CONCURRENCY,
@@ -1788,17 +1810,15 @@ export async function loadUsageDashboardSources(
           const recording = uniqueRecordings[nextRecordingIndex++]!;
           const candidates = candidatesByRecording.get(recording.key)!;
           for (const root of historyRoots) {
-            try {
-              const transcript = getSessionService(
+            if (
+              await hasProjectOrWorktreeTranscriptInRoot(
+                recording.sessionId,
                 recording.project,
                 root,
-              ).getSessionTranscriptPath(recording.sessionId);
-              if ((await fs.promises.stat(transcript)).isFile()) {
-                candidates.add(root);
-                if (candidates.size > 1) break;
-              }
-            } catch {
-              // Missing or stale paths cannot assign a durable record to a root.
+              )
+            ) {
+              candidates.add(root);
+              if (candidates.size > 1) break;
             }
           }
         }
@@ -1811,6 +1831,15 @@ export async function loadUsageDashboardSources(
         candidates.size === 1 ? [...candidates][0]! : canonicalGlobalRoot;
       recordsByRoot.get(owner)!.push(record);
     }
+    await Promise.all(
+      historyRoots.map(async (root) => {
+        const normalized = await canonicalizeWorktreePersistedRecords(
+          recordsByRoot.get(root)!,
+          root,
+        );
+        recordsByRoot.set(root, normalized);
+      }),
+    );
   }
 
   const ledgerDailyByRoot = new Map<string, TokenUsageDailyByModel>();
@@ -1875,6 +1904,7 @@ export async function loadUsageDashboardSources(
     const rebuiltRecords = await loadUsageHistoryWithLive({
       qwenHomeDir: root,
       persistedRecords: recordsByRoot.get(root),
+      persistedRecordsCanonicalized: true,
       includePersistedRecords: false,
       hasPersistedHistory: persisted.length > 0,
       readAt,
@@ -1966,6 +1996,9 @@ export async function loadUsageDashboardSources(
   }
   const deduplicatedScopes = deduplicateScopedLedgers(runtimeScopes);
   const ledgerDaily: TokenUsageDailyByModel = new Map();
+  if (runtimeScopes.some((scope) => unreadableLedgers.has(scope.ledgerDaily))) {
+    unreadableLedgers.add(ledgerDaily);
+  }
   for (const scope of deduplicatedScopes) {
     mergeTokenUsageSessionIds(ledgerDaily, scope.ledgerDaily);
     mergeLedgerExecutionEvidence(ledgerDaily, scope.ledgerDaily);
@@ -2005,6 +2038,20 @@ export async function loadUsageDashboardSources(
     ledgerDaily,
     runtimeScopes: deduplicatedScopes,
   };
+}
+
+export async function loadUsageHourly(
+  sources: UsageDashboardSources,
+  dashboard: UsageDashboard,
+): Promise<UsageHourly> {
+  const result = await aggregateHourly(
+    sources,
+    dashboard,
+    localDateKey,
+    scopedLedgerFingerprint,
+  );
+  if (unreadableLedgers.has(sources.ledgerDaily)) result.partial = true;
+  return result;
 }
 
 function scopedLedgerFingerprint(record: TokenUsageRecord): string | undefined {
@@ -2138,6 +2185,7 @@ function deduplicateScopedLedgers(
   return scopes.map((scope) => {
     const deduplicated: TokenUsageDailyByModel = new Map();
     mergeLedgerExecutionEvidence(deduplicated, scope.ledgerDaily);
+    copyLedgerMonths(scope.ledgerDaily, deduplicated);
     for (const [day, models] of scope.ledgerDaily) {
       const dayModels = new Map<string, TokenUsageDayModelTotals>();
       deduplicated.set(day, dayModels);

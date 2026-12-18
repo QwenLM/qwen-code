@@ -27,8 +27,11 @@ vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
-vi.mock('../../i18n/index.js', () => ({
-  t: (key: string) => key,
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
+  t: (key: string, params?: Record<string, string>) =>
+    params
+      ? key.replace(/\{\{(\w+)\}\}/g, (match, name) => params[name] ?? match)
+      : key,
 }));
 
 describe('extensions prune command', () => {
@@ -74,16 +77,44 @@ describe('extensions prune command', () => {
       removedWorkspaceRefs: 1,
     });
 
-    await handlePrune({ dryRun: true });
+    await handlePrune({ dryRun: true, missingWorkspaces: true });
 
     expect(mockPruneUnusedVersions).toHaveBeenCalledWith({
       dryRun: true,
+      pruneMissingWorkspaces: true,
     });
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Would prune 1 stale workspace reference(s).',
     );
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Would prune foo (2.0.0) at /tmp/.qwen/extension-versions/foo/2.0.0',
+    );
+  });
+
+  it('prints pruned summary for reclaimed refs and versions', async () => {
+    mockPruneUnusedVersions.mockResolvedValueOnce({
+      pruned: [
+        {
+          id: 'b'.repeat(64),
+          name: 'bar',
+          versionSlot: '3.0.0',
+          directory: '/tmp/.qwen/extension-versions/bar/3.0.0',
+        },
+      ],
+      removedWorkspaceRefs: 2,
+    });
+
+    await handlePrune({ missingWorkspaces: true });
+
+    expect(mockPruneUnusedVersions).toHaveBeenCalledWith({
+      dryRun: false,
+      pruneMissingWorkspaces: true,
+    });
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      'Pruned 2 stale workspace reference(s).',
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      'Pruned bar (3.0.0) at /tmp/.qwen/extension-versions/bar/3.0.0',
     );
   });
 

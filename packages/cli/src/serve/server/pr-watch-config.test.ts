@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadServeFastPathSettings } from '../fast-path-settings.js';
 import {
   DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+  PR_TRANSITION_TYPES,
   prWatchChannelsSignature,
   resolveAutofixPrAuditConfig,
   resolveAutofixPrConfig,
@@ -681,6 +682,27 @@ describe('resolveAutofixPrConfig', () => {
       expect(resolved.audit.modelServiceId).not.toBe('attacker-model(openai)');
     } finally {
       rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('PR_TRANSITION_TYPES vocabulary', () => {
+  const expectedEvents = [
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+    'checks_passed',
+    'checks_awaiting_approval',
+    'no_checks',
+    'merge_queue_removed',
+  ];
+
+  it('pins the literal transition vocabulary and accepts each event name individually', () => {
+    expect([...PR_TRANSITION_TYPES].sort()).toEqual(expectedEvents.sort());
+    for (const event of expectedEvents) {
+      const config = resolveSessionPrWatchConfig({ events: [event] }, {});
+      expect([...config.events]).toEqual([event]);
     }
   });
 });

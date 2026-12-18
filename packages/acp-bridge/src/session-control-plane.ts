@@ -226,6 +226,7 @@ import {
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
+  SHELL_COMMAND_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_STALE_INTERVALS,
@@ -2485,7 +2486,6 @@ const GENERATION_STREAM_QUEUE_CAPACITY = 128;
 const SESSION_BTW_TIMEOUT_MS = 60_000;
 const SESSION_TRANSCRIPT_TIMEOUT_MS = 60_000;
 const MAX_EMPTY_TRANSCRIPT_PAGES = 20;
-const SHELL_COMMAND_TIMEOUT_MS = 120_000;
 const MAX_SHELL_OUTPUT_FOR_HISTORY = 10_000;
 // Per-session cap on undrained mid-turn messages: a busy turn with no drain
 // point (a long tool-free generation) must not let a client pin unbounded
@@ -17000,7 +17000,7 @@ export function createSessionControlPlane(
       assertSessionAdmitsSideRequest(entry);
 
       if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true };
+        return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
 
       // Race the cwd queue against the caller's abort signal so a shell
@@ -17021,19 +17021,21 @@ export function createSessionControlPlane(
         signal?.removeEventListener('abort', onAbort);
       }
       if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true };
+        return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
       assertSessionAdmitsSideRequest(entry);
       const cwd = entry.effectiveCwd;
+      const executionId = context.shellExecutionId?.trim() || randomUUID();
 
       entry.events.publish({
         type: 'user_shell_command',
-        data: { sessionId, command, cwd },
+        data: { sessionId, command, cwd, executionId },
         ...(originatorClientId ? { originatorClientId } : {}),
       });
 
       const outputChunks: string[] = [];
       const abort = new AbortController();
+      let shellTimedOut = false;
       const onSignalAbort = () => abort.abort();
       signal?.addEventListener('abort', onSignalAbort, { once: true });
 
@@ -17062,6 +17064,7 @@ export function createSessionControlPlane(
                     _meta: {
                       serverTimestamp: Date.now(),
                       source: 'user-shell',
+                      executionId,
                     },
                   },
                 },
@@ -17072,10 +17075,10 @@ export function createSessionControlPlane(
           abort.signal,
         );
 
-        const timeoutId = setTimeout(
-          () => abort.abort(),
-          SHELL_COMMAND_TIMEOUT_MS,
-        );
+        const timeoutId = setTimeout(() => {
+          shellTimedOut = true;
+          abort.abort();
+        }, SHELL_COMMAND_TIMEOUT_MS);
         timeoutId.unref();
 
         const result = await handle.result;
@@ -17092,6 +17095,8 @@ export function createSessionControlPlane(
             exitCode,
             signal: result.signal,
             aborted,
+            timedOut: shellTimedOut,
+            executionId,
             _meta: { serverTimestamp: Date.now() },
           },
           ...(originatorClientId ? { originatorClientId } : {}),
@@ -17121,7 +17126,7 @@ export function createSessionControlPlane(
           );
         }
 
-        return { exitCode, output, aborted };
+        return { exitCode, output, aborted, timedOut: shellTimedOut };
       } catch (err) {
         entry.events.publish({
           type: 'user_shell_result',
@@ -17130,7 +17135,9 @@ export function createSessionControlPlane(
             exitCode: null,
             signal: null,
             aborted: false,
+            timedOut: shellTimedOut,
             error: err instanceof Error ? err.message : String(err),
+            executionId,
             _meta: { serverTimestamp: Date.now() },
           },
           ...(originatorClientId ? { originatorClientId } : {}),
@@ -18109,20 +18116,35 @@ export function createSessionControlPlane(
       name,
       config,
       originatorClientId,
+      options,
     ) {
       return requestSessionStatus<RuntimeMcpServerAddResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
-        { name, config, originatorClientId },
+        {
+          name,
+          config,
+          originatorClientId,
+          ...(options?.firstParty === true ? { firstParty: true } : {}),
+        },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
     },
 
-    async removeSessionRuntimeMcpServer(sessionId, name, originatorClientId) {
+    async removeSessionRuntimeMcpServer(
+      sessionId,
+      name,
+      originatorClientId,
+      options,
+    ) {
       return requestSessionStatus<RuntimeMcpServerRemoveResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
-        { name, originatorClientId },
+        {
+          name,
+          originatorClientId,
+          ...(options?.firstParty === true ? { firstParty: true } : {}),
+        },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
     },
