@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { splitTopLevelCommas } from './css-test-helpers';
 
 const SCOPED_SECONDARY_STYLESHEETS = [
   '../components/messages/tools/ToolChrome.module.css',
@@ -77,34 +78,17 @@ type CssLength = { value: number; unit: 'px' | null };
 const CSS_REFERENCE_VIEWPORT_WIDTH_PX = 375;
 
 const TEXT_TOKEN_BASE_PX = new Map<string, number>();
-for (const match of readFileSync(
-  fileURLToPath(new URL('./globals.css', import.meta.url)),
-  'utf8',
-).matchAll(
-  /--web-shell-text-([a-z0-9]+):\s*calc\(\s*(\d+(?:\.\d+)?)px\s*\*\s*var\(--web-shell-font-scale/gi,
-)) {
-  TEXT_TOKEN_BASE_PX.set(
-    `--web-shell-text-${match[1]!.toLowerCase()}`,
-    parseFloat(match[2]!),
-  );
-}
-
-function splitTopLevelArgs(input: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]!;
-    if (ch === '(') depth += 1;
-    else if (ch === ')') depth -= 1;
-    else if (ch === ',' && depth === 0) {
-      parts.push(input.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  parts.push(input.slice(start).trim());
-  return parts;
-}
+postcss
+  .parse(
+    readFileSync(
+      fileURLToPath(new URL('./globals.css', import.meta.url)),
+      'utf8',
+    ),
+  )
+  .walkDecls(/^--web-shell-text-(?:3xs|2xs|xs|sm|base|md|lg|code)$/, (decl) => {
+    const px = /\b(\d+(?:\.\d+)?)px\b/i.exec(decl.value);
+    if (px) TEXT_TOKEN_BASE_PX.set(decl.prop, parseFloat(px[1]!));
+  });
 
 function parseFunctionCall(
   input: string,
@@ -132,7 +116,7 @@ function evaluateCssLength(input: string, scale = 1): CssLength {
   const call = parseFunctionCall(value);
   if (call) {
     if (call.name === 'var') {
-      const args = splitTopLevelArgs(call.body);
+      const args = splitTopLevelCommas(call.body);
       const varName = args[0]?.trim();
       if (!varName || !/^--[\w-]+$/.test(varName)) {
         throw new Error(`Unsupported var() syntax: ${value}`);
@@ -142,6 +126,9 @@ function evaluateCssLength(input: string, scale = 1): CssLength {
       }
       if (TEXT_TOKEN_BASE_PX.has(varName)) {
         return { value: TEXT_TOKEN_BASE_PX.get(varName)! * scale, unit: 'px' };
+      }
+      if (varName.startsWith('--web-shell-text-')) {
+        throw new Error(`Unknown --web-shell-text-* token: ${varName}`);
       }
       if (args.length < 2) {
         throw new Error(
@@ -154,7 +141,7 @@ function evaluateCssLength(input: string, scale = 1): CssLength {
       return evaluateCalcExpression(call.body, scale);
     }
     if (call.name === 'clamp' || call.name === 'min' || call.name === 'max') {
-      const args = splitTopLevelArgs(call.body).map((arg) =>
+      const args = splitTopLevelCommas(call.body).map((arg) =>
         evaluateCssLength(arg, scale),
       );
       const unit = args[0]!.unit;
@@ -544,6 +531,13 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
         'max(10px, calc(1vw * var(--web-shell-font-scale, 1)))',
       ),
     ).toThrow(/Sub-12px effective font-size/);
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'var(--web-shell-text-fake, calc(12px * var(--web-shell-font-scale, 1)))',
+      ),
+    ).toThrow(/Unknown --web-shell-text-\* token/);
     for (const flatOrInverted of [
       'calc(12px + 0px * var(--web-shell-font-scale, 1))',
       'calc(12px / var(--web-shell-font-scale, 1))',
@@ -584,18 +578,24 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
     };
     const cssFiles = listCssFiles(cssRoot);
     expect(cssFiles.length).toBeGreaterThan(0);
+    const declaredTokens = new Set<string>();
     for (const file of cssFiles) {
       postcss.parse(readFileSync(file, 'utf8')).walkDecls((decl) => {
         if (
           !/^--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)$/.test(decl.prop)
         )
           return;
+        declaredTokens.add(decl.prop);
         expect(
           decl.value,
           `${decl.prop} in ${file} must remain undefined or scale-aware`,
         ).toContain('--web-shell-font-scale');
       });
     }
+    expect([...TEXT_TOKEN_BASE_PX.keys()].sort()).toEqual(
+      [...declaredTokens].sort(),
+    );
+    expect(declaredTokens.size).toBe(8);
   });
 
   it('replaces fixed clipping heights and pixel line-heights on key secondary rows and pills', () => {

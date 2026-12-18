@@ -9,6 +9,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postcss, { type Declaration } from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { splitTopLevelCommas } from './css-test-helpers';
 
 const CLIENT_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const RATCHET_PATH = fileURLToPath(
@@ -100,13 +101,15 @@ function tokenizeCalcExpression(value: string): CalcToken[] {
       index += 1;
       continue;
     }
-    if ('(),*/+'.includes(ch)) {
+    const signedNumber =
+      (ch === '+' || ch === '-') && /[0-9.]/.test(value[index + 1] ?? '');
+    if ('(),*/+'.includes(ch) && !signedNumber) {
       tokens.push({ kind: 'symbol', value: ch });
       index += 1;
       continue;
     }
-    if (ch === '.' || /\d/.test(ch)) {
-      const match = /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(
+    if (ch === '.' || /\d/.test(ch) || signedNumber) {
+      const match = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(
         value.slice(index),
       );
       if (match) {
@@ -148,7 +151,11 @@ function parseCalcFactor(
   const token = tokens[state.index];
   if (!token) return null;
   if (token.kind === 'symbol') {
-    if (token.value === '+' || token.value === '-') {
+    if (token.value === '+') {
+      state.index += 1;
+      return parseCalcFactor(tokens, state);
+    }
+    if (token.value === '-') {
       state.index += 1;
       const inner = parseCalcFactor(tokens, state);
       return inner ? { kind: 'neg', node: inner } : null;
@@ -504,8 +511,8 @@ function calcNodeUsesLiveScale(node: CalcNode, relPath: string): boolean {
     case 'div':
       if (isZeroCalcNode(node)) return false;
       return (
-        calcNodeUsesLiveScale(node.left, relPath) ||
-        calcNodeUsesLiveScale(node.right, relPath)
+        calcNodeUsesLiveScale(node.left, relPath) &&
+        !calcNodeUsesLiveScale(node.right, relPath)
       );
     default:
       return false;
@@ -543,21 +550,17 @@ function usesLiveScaleToken(value: string, relPath: string): boolean {
   return expressionUsesLiveScale(value, relPath);
 }
 
-function splitTopLevelCommas(input: string): string[] {
-  const parts: string[] = [];
+function fontSizeComponent(value: string): string {
   let depth = 0;
-  let start = 0;
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]!;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
     if (ch === '(') depth += 1;
     else if (ch === ')') depth -= 1;
-    else if (ch === ',' && depth === 0) {
-      parts.push(input.slice(start, i).trim());
-      start = i + 1;
+    else if (ch === '/' && depth === 0) {
+      return value.slice(0, i);
     }
   }
-  parts.push(input.slice(start).trim());
-  return parts;
+  return value;
 }
 
 function expandSameRuleCustomProperties(
@@ -665,10 +668,11 @@ function findRawPxFontSizeViolations(
     // Same-rule custom properties may hide the px literal (`--size: 12px;
     // font-size: var(--size)`); cross-rule/inherited properties are out of
     // scope for this static guard.
-    if (!/\b\d+(?:\.\d+)?px\b/i.test(resolved)) {
+    if (!/\b\d+(?:\.\d+)?(?:e[+-]?\d+)?px\b/i.test(resolved)) {
       return;
     }
-    if (usesLiveScaleToken(resolved, relPath)) {
+    const scaleScope = prop === 'font' ? fontSizeComponent(resolved) : resolved;
+    if (usesLiveScaleToken(scaleScope, relPath)) {
       return;
     }
     const parent = decl.parent;
@@ -884,6 +888,31 @@ describe('raw-px font-size ratchet guard across packages/web-shell/client', () =
       findRawPxFontSizeViolations(
         '.care-token-fallback { --probe-size: 12px; font-size: var(--web-shell-care-font-scale, var(--probe-size)); }',
         'care-mode/care-mode.css',
+      ),
+    ).toEqual([]);
+  });
+
+  it('parses signed numbers, unary plus, divisor policy, exponent px, and font shorthand size scope', () => {
+    expect(
+      findRawPxFontSizeViolations(
+        '.neg-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * -0px); } .neg-pct { font-size: calc(12px + var(--web-shell-font-scale, 1) * -0%); } .neg-chain { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (-1 + 1)); } .neg-left { font-size: calc(12px + -0px * var(--web-shell-font-scale, 1)); } .unary-plus { font-size: calc(12px + 1px * (+1 - 1) * var(--web-shell-font-scale, 1)); } .div-scale-denominator { font-size: calc(12px / var(--web-shell-font-scale, 1)); } .exp-px { font-size: 2e1px; } .font-line-height-scale { font: 12px/var(--web-shell-font-scale, 1) sans-serif; }',
+        'components/Example.module.css',
+      ).map((v) => v.selector),
+    ).toEqual([
+      '.neg-zero',
+      '.neg-pct',
+      '.neg-chain',
+      '.neg-left',
+      '.unary-plus',
+      '.div-scale-denominator',
+      '.exp-px',
+      '.font-line-height-scale',
+    ]);
+
+    expect(
+      findRawPxFontSizeViolations(
+        '.ok-signed-scaled { font-size: calc(12px * var(--web-shell-font-scale, 1) * (+1)); } .ok-unary-plus-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (+2 - 1)); } .ok-div-scale-numerator { font-size: calc(12px * var(--web-shell-font-scale, 1) / 2); } .ok-font-scale-in-size { font: calc(12px * var(--web-shell-font-scale, 1))/1.4 sans-serif; } .ok-exp-scaled { font-size: calc(2e1px * var(--web-shell-font-scale, 1)); }',
+        'components/Example.module.css',
       ),
     ).toEqual([]);
   });

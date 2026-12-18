@@ -79,8 +79,9 @@
 
 1. 允许 CSS 全局关键字（`inherit`、`initial`、`unset`、`revert`、`revert-layer`）与非 `px` 相对单位（如 `em`）。
 2. `font-size` / `font` 引用的**同规则内**自定义属性（如 `--probe-size: 12px; font-size: var(--probe-size)`）会先展开再检查，包括未定义 `var()` 的 fallback 内部（`var(--missing-size, var(--probe-size))`）；CSS 函数名按 ASCII 大小写不敏感匹配（`VAR()` 与 `var()` 等价展开），而只有当前文件精确有效的缩放 token 名（8 个 `--web-shell-text-*`、`--web-shell-font-scale`，以及仅限 `care-mode/care-mode.css` 的 `--web-shell-care-font-scale`）会原样保留；相似但非法的 token 名会继续展开 fallback。跨规则或继承的自定义属性属于已知的静态分析边界。
-3. 任何包含 `px` 字面量（`/\b\d+(?:\.\d+)?px\b/i`）的声明，只有显式引用有效缩放 token 才算合规：
-   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` 或 `--web-shell-font-scale`，并在 `*` 两侧拦截零等价乘数绕过（`0`、`0px`、`0%`、`0e0`、`0e1`、`-0.0` 等），包括带括号的零因子（`(0px) *`）、同一乘积中不相邻的零因子（`var(...) * 1px * 0`），以及算术或数学函数产生的常量零结果（`(1 - 1)`、`(1 / 2 - 0.5)`、`min(0px, 1px)`、`min(0px, 1vw)`、`max(0px, 0px)`、`clamp(0px, 0px, 0px)`、`abs(0px)`、`mod(1px, 1px)`、`rem(1px, 1px)`、`round(0px, 1px)`）。
+3. 任何包含 `px` 字面量（`/\b\d+(?:\.\d+)?(?:e[+-]?\d+)?px\b/i`）的声明，只有显式引用有效缩放 token 才算合规：
+   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` 或 `--web-shell-font-scale`，并在 `*` 两侧拦截零等价乘数绕过（`0`、`0px`、`0%`、`0e0`、`0e1`、`-0px`、`-0%`、`-0.0px` 等），包括带括号的零因子（`(0px) *`）、同一乘积中不相邻的零因子（`var(...) * 1px * 0`）、带符号数与一元正号，以及算术或数学函数产生的常量零结果（`(1 - 1)`、`(-1 + 1)`、`(+1 - 1)`、`(1 / 2 - 0.5)`、`(2 / 2 - 1)`、`min(0px, 1px)`、`min(0px, 1vw)`、`max(0px, 0px)`、`clamp(0px, 0px, 0px)`、`abs(0px)`、`mod(1px, 1px)`、`rem(1px, 1px)`、`round(0px, 1px)`）。
+   - 除数中的缩放 token（`calc(12px / var(--web-shell-font-scale, 1))`）不算对字号缩放；`px` 字面量也覆盖指数写法（`2e1px`）；`font` 简写只有 `/` 之前的字号分量可提供缩放 token（仅出现在行高槽位不构成缩放授权）。
    - `--web-shell-care-font-scale` **仅**在 `care-mode/care-mode.css` 内被视为有效缩放 token，禁止在普通组件中借用。
 4. 其余所有含 `px` 的 `font-size` / `font` 声明均计为硬编码 `px` 违规。
 
@@ -104,7 +105,7 @@
 ## 5. 验证计划与验收标准
 
 1. **单测与契约检查**：
-   - `secondary-typography.test.ts` 全量通过（涵盖全部新增的 17 个样式表：0 处裸 `px`、`1.0x` 下限 `>= 12px`、`1.5x` 严格增大、防裁切断言）；视口相对单位（`vw`）按窄屏 `375px` 参考宽度求值，避免用桌面宽度掩盖小屏下低于 12px 的文字。
+   - `secondary-typography.test.ts` 全量通过（涵盖全部新增的 17 个样式表：0 处裸 `px`、`1.0x` 下限 `>= 12px`、`1.5x` 严格增大、防裁切断言）；视口相对单位（`vw`）按窄屏 `375px` 参考宽度求值，避免用桌面宽度掩盖小屏下低于 12px 的文字。`--web-shell-text-*` 基数表按与操作数顺序无关方式从 `globals.css` 解析，必须覆盖全部 8 个声明 token；未知的 `--web-shell-text-*` 名称会 fail-closed 而不是信任调用方 fallback。
    - `raw-px-font-size-ratchet.test.ts` 通过全仓 170 个客户端 CSS 文件扫描与健康检查。
    - 与这 17 个样式表关联的全部既有 CSS 契约单测与组件单测全部通过。
    - **正负变异验证**：临时向受控样式表插入 `font-size: 11px`，确认双守卫立即变红；模拟 S4 将 `ToolApproval.module.css` 降为 `0`，确认棘轮守卫保持绿灯；复原后全绿。
