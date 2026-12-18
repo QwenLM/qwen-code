@@ -65,11 +65,8 @@ function boxesOverlap(
   );
 }
 
-test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, keeps empty and simple views expanded, and reapplies across session switches @smoke', async ({
-  page,
-}, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const populatedEvents = [
+function createPopulatedEvents() {
+  return [
     userTextEvent(
       'Can you summarize how defaultMobileComposerCollapsed works on mobile touch sessions?',
       { id: 1 },
@@ -94,6 +91,20 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
     ),
     turnCompleteEvent('prompt-default-collapsed-1', { id: 3 }),
   ];
+}
+
+function rectOf(locator: ReturnType<Page['locator']>) {
+  return locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+}
+
+test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed and reapplies across session switches @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const populatedEvents = createPopulatedEvents();
 
   // Baseline (defaultMobileComposerCollapsed omitted) starts expanded.
   const expandedScenario = createWebShellDaemonScenario({
@@ -318,6 +329,13 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await page.screenshot({
     path: testInfo.outputPath('default-collapsed-empty-session.png'),
   });
+});
+
+test('defaultMobileComposerCollapsed keeps empty welcome, empty session, and simple composer views expanded @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const populatedEvents = createPopulatedEvents();
 
   // Empty welcome view with defaultMobileComposerCollapsed=true starts expanded.
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
@@ -359,7 +377,7 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   ).toHaveCount(0);
 });
 
-test('defaultMobileComposerCollapsed="always" starts empty/welcome views collapsed with bottom-right FAB anchored cleanly in standalone and custom-footer layouts @smoke', async ({
+test('defaultMobileComposerCollapsed="always" starts standalone and embedded welcome views collapsed with bottom-right FAB anchored cleanly @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -445,11 +463,6 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await expect(customFooter).toBeVisible();
   await expect(bottomStatus).toBeVisible();
   await waitTwoFrames(page);
-  const rectOf = (locator: ReturnType<typeof page.locator>) =>
-    locator.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return { x: r.x, y: r.y, width: r.width, height: r.height };
-    });
   const welcomeHeaderBox = await rectOf(welcomeHeader);
   const welcomeFooterBox = await rectOf(welcomeFooter);
   const customFooterBox = await rectOf(customFooter);
@@ -486,10 +499,25 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await page.screenshot({
     path: testInfo.outputPath('default-always-welcome-collapsed.png'),
   });
+});
 
-  // 3) Card-rich welcome showcase (modeled after embedded host scenario cards):
-  //    compare expanded welcome (`true`) vs collapsed welcome (`'always'`) and
-  //    verify zero overlap between the card deck and the bottom-right FAB.
+test('defaultMobileComposerCollapsed="always" collapses card-rich welcome showcase without overlapping cards or floating menu @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  await installScenario(page, emptyScenario, testInfo);
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  const welcomeHeader = page.locator('[data-e2e-mobile-welcome-header]');
+  const welcomeFooter = page.locator(
+    '[data-e2e-mobile-welcome-footer]:visible',
+  );
+
+  // Card-rich welcome showcase (modeled after embedded host scenario cards):
+  // compare expanded welcome (`true`) vs collapsed welcome (`'always'`) and
+  // verify zero overlap between the card deck and the bottom-right FAB.
   await page.goto(
     '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&welcomeShowcase=true&defaultMobileComposerCollapsed=true&sidebar=true&tags=false',
   );
