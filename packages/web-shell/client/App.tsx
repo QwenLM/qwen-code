@@ -611,6 +611,7 @@ import {
 } from './components/messages/SettingsMessage';
 import { SecondaryWorkspaceSettingsBridge } from './settings/SecondaryWorkspaceSettingsBridge';
 import {
+  buildFallbackModelOptions,
   buildModelDialogCatalogs,
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
@@ -802,10 +803,7 @@ import {
 import { decideEscapeIntent } from './utils/escapeIntent';
 import type { SkillInfo } from './completions/slashCompletion';
 import { collectSystemInfo } from './utils/systemInfo';
-import {
-  encodeVisionModelForSetting,
-  extractBareModelId,
-} from './utils/modelEncoding';
+import { encodeVisionModelForSetting } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
 import {
@@ -17013,6 +17011,7 @@ export function App({
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    fastUserScopeSet,
     currentCompactionModel,
     compactionUserScopeSet,
     currentAdvisorModel,
@@ -17182,32 +17181,20 @@ export function App({
     reportError,
     t,
   });
-  // Fallback candidates are the selectable (non-runtime) models, keyed by their
-  // base id — the same value shape the modelFallbacks setting stores.
-  const fallbackModelOptions = useMemo(() => {
-    // modelFallbacks stores bare ids and the dialog keys rows by baseId, so
-    // dedupe here — multiple endpoints can expose the same base model id.
-    const seen = new Set<string>();
-    const options: Array<{ baseId: string; label: string }> = [];
-    // Pinned rows are placeholders for a value the catalog no longer offers;
-    // they are not selectable candidates and their id may carry an aux
-    // selector's `\0<baseUrl>` suffix, which modelFallbacks must never store.
-    const source = scopedCatalogActive
-      ? scopedWorkspaceCatalog
-      : (connection.models ?? [])
-          .filter(isVisibleComposerModel)
-          .filter((m) => !m.isRuntime);
-    for (const m of source) {
-      const baseId = m.baseModelId ?? extractBareModelId(m.id);
-      if (seen.has(baseId)) continue;
-      seen.add(baseId);
-      options.push({
-        baseId,
-        label: getModelDisplayName(m.label || m.baseModelId || m.id),
-      });
-    }
-    return options;
-  }, [connection.models, scopedCatalogActive, scopedWorkspaceCatalog]);
+  // Fallback candidates are selectable (non-runtime) models deduped by base id,
+  // carrying a provider/host summary so multi-route entries stay disambiguated.
+  const fallbackModelOptions = useMemo(
+    () =>
+      buildFallbackModelOptions(
+        scopedCatalogActive
+          ? scopedWorkspaceCatalog
+          : (connection.models ?? [])
+              .filter(isVisibleComposerModel)
+              .filter((m) => !m.isRuntime),
+        getModelDisplayName,
+      ),
+    [connection.models, scopedCatalogActive, scopedWorkspaceCatalog],
+  );
 
   // Settings-resolved values are reported to the host through refs, keyed on
   // the setting value itself — an inline host handler must not re-fire the
@@ -25674,10 +25661,11 @@ export function App({
         return;
       if (
         !workspaceContextActive ||
-        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
+        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace') ||
+        (kind === 'fast' && modelId === '')
       ) {
         const write =
-          kind === 'compaction' && modelId === ''
+          (kind === 'compaction' || kind === 'fast') && modelId === ''
             ? unsetModelSettingForTarget({
                 client: workspace.client,
                 scope: modelSettingScope,
@@ -25902,10 +25890,16 @@ export function App({
         ]
       : [],
   };
+  const fastCanUseMain = modelSettingScope === 'user' || !fastUserScopeSet;
+  const modelDialogDefaultLabel: Partial<Record<ModelDialogMode, string>> = {
+    fast: fastCanUseMain ? t('model.useMain') : undefined,
+    vision: t('model.autoVision'),
+    voice: t('model.disabled'),
+  };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
-    voice: currentVoiceModel,
-    vision: currentVisionModel,
-    fast: currentFastModel,
+    voice: currentVoiceModel ?? '',
+    vision: currentVisionModel ?? '',
+    fast: currentFastModel ?? (fastCanUseMain ? '' : undefined),
     compaction: currentCompactionModel ?? '',
     advisor:
       typeof currentAdvisorModel === 'string'
@@ -27777,6 +27771,7 @@ export function App({
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
                 }
+                defaultOptionLabel={modelDialogDefaultLabel[modelDialogMode]}
                 currentModelId={modelDialogCurrent[modelDialogMode]}
                 onSelect={(modelId) => {
                   if (modelDialogMode) {
