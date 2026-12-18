@@ -103,6 +103,117 @@ describe('readTranscriptTailUuid reverse scan and stat cache', () => {
     expect(firstCall?.[3]).toBe(8 * 1024);
   });
 
+  it('reads only the 8 KiB fast tail window asynchronously when the final record is short', async () => {
+    const dir = makeTempDir('qwen-ptl-fast-window-async-');
+    const transcriptPath = path.join(dir, 'large-short-tail-async.jsonl');
+    const prefix = `${JSON.stringify({ uuid: 'old', payload: 'a'.repeat(30_000) })}\n`;
+    const tail = `${JSON.stringify({ uuid: 'short-tail-async' })}\n`;
+    fs.writeFileSync(transcriptPath, prefix + tail);
+
+    const readLengths: Array<{ bufLen: number; reqLen: number | undefined }> =
+      [];
+    const origOpen = fs.promises.open.bind(fs.promises);
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (...args) => {
+        const handle = await origOpen(...args);
+        const origRead = handle.read.bind(handle);
+        vi.spyOn(handle, 'read').mockImplementation(((
+          buffer: NodeJS.ArrayBufferView,
+          offset?: number | null,
+          length?: number | null,
+          position?: number | bigint | null,
+        ) => {
+          readLengths.push({
+            bufLen: buffer.byteLength,
+            reqLen: length ?? undefined,
+          });
+          return origRead(buffer, offset, length, position);
+        }) as typeof handle.read);
+        return handle;
+      });
+
+    try {
+      expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe(
+        'short-tail-async',
+      );
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(readLengths).toEqual([{ bufLen: 8 * 1024, reqLen: 8 * 1024 }]);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('populates the shared stat cache on a cold synchronous read so subsequent sync and async reads avoid reopening', async () => {
+    const dir = makeTempDir('qwen-ptl-sync-cache-fill-');
+    const transcriptPath = path.join(dir, 'sync-cold.jsonl');
+    fs.writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({ uuid: 'sync-cold-u1' })}\n`,
+    );
+    ageFileMtime(transcriptPath);
+
+    const openSyncSpy = vi.spyOn(fs, 'openSync');
+    const openAsyncSpy = vi.spyOn(fs.promises, 'open');
+
+    // Cold sync read populates the cache with a single openSync.
+    expect(readTranscriptTailUuid(transcriptPath)).toBe('sync-cold-u1');
+    expect(openSyncSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent sync read hits cache without another openSync.
+    expect(readTranscriptTailUuid(transcriptPath)).toBe('sync-cold-u1');
+    expect(openSyncSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent async read hits the same cache entry without fs.promises.open.
+    expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe(
+      'sync-cold-u1',
+    );
+    expect(openAsyncSpy).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a warm cache entry when only mtimeNs/ctimeNs change on a same-size, same-inode overwrite', async () => {
+    const dir = makeTempDir('qwen-ptl-mtime-only-');
+    const transcriptPath = path.join(dir, 'same-size.jsonl');
+    const firstPayload = `${JSON.stringify({ uuid: 'mtime-u1' })}\n`;
+    const secondPayload = `${JSON.stringify({ uuid: 'mtime-u2' })}\n`;
+    expect(Buffer.byteLength(secondPayload)).toBe(
+      Buffer.byteLength(firstPayload),
+    );
+
+    fs.writeFileSync(transcriptPath, firstPayload);
+    ageFileMtime(transcriptPath, 10_000);
+    const statBefore = fs.lstatSync(transcriptPath, { bigint: true });
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe('mtime-u1');
+    expect(openSpy).toHaveBeenCalledTimes(1);
+
+    // Confirm warm hit before overwrite.
+    expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe('mtime-u1');
+    expect(openSpy).toHaveBeenCalledTimes(1);
+
+    // Overwrite in place via r+ so dev, ino, and byte size stay identical while
+    // mtimeNs/ctimeNs advance.
+    const fd = fs.openSync(transcriptPath, 'r+');
+    try {
+      fs.writeSync(fd, Buffer.from(secondPayload, 'utf8'), 0, undefined, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    ageFileMtime(transcriptPath, 4_000);
+    const statAfter = fs.lstatSync(transcriptPath, { bigint: true });
+    expect(statAfter.dev).toBe(statBefore.dev);
+    expect(statAfter.ino).toBe(statBefore.ino);
+    expect(statAfter.size).toBe(statBefore.size);
+    expect(
+      statAfter.mtimeNs !== statBefore.mtimeNs ||
+        statAfter.ctimeNs !== statBefore.ctimeNs,
+    ).toBe(true);
+
+    expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe('mtime-u2');
+    expect(openSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('hits the (dev, ino, size, mtimeNs, ctimeNs) cache on unchanged files and invalidates on append, truncate, torn line, symlink swap, and delete', async () => {
     const dir = makeTempDir('qwen-ptl-cache-');
     const transcriptPath = path.join(dir, 'session.jsonl');

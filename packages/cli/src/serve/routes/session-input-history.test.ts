@@ -238,16 +238,32 @@ describe('session input-history write ordering', () => {
     historyGate.onCall = called.resolve;
     historyGate.gate = gate.promise;
 
-    let res: request.Response;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let postPromise: Promise<request.Response> | undefined;
     try {
-      res = await request(app)
+      postPromise = request(app)
         .post(`/session/${sessionId}/prompt`)
-        .send({ prompt: [{ type: 'text', text: 'prompt before 202' }] });
+        .send({ prompt: [{ type: 'text', text: 'prompt before 202' }] })
+        .then((response) => response);
+      const res = await Promise.race([
+        postPromise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(
+                'POST /session/:id/prompt blocked on input history persistence before returning 202',
+              ),
+            );
+          }, 1_500);
+        }),
+      ]);
       await called.promise;
       expect(res.status).toBe(202);
       expect(res.body).toMatchObject({ promptId: expect.any(String) });
     } finally {
+      if (timer !== undefined) clearTimeout(timer);
       gate.resolve();
+      await postPromise?.catch(() => {});
     }
 
     await vi.waitFor(async () => {

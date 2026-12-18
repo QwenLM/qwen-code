@@ -99,6 +99,8 @@ function makeHarness(opts?: {
     context?: { onPromptAdmitted?: () => void },
   ) => Promise<{ stopReason: string }>;
   onHistoryPostEntered?: () => void;
+  onHistoryPatchEntered?: () => void;
+  onHistoryDeleteEntered?: () => void;
 }) {
   const workspaceDir = path.join(tmpRoot, randomUUID());
   const runtimeBaseDir = path.join(tmpRoot, randomUUID());
@@ -198,6 +200,10 @@ function makeHarness(opts?: {
     safeBody: (req) => {
       if (req.method === 'POST') {
         opts?.onHistoryPostEntered?.();
+      } else if (req.method === 'PATCH') {
+        opts?.onHistoryPatchEntered?.();
+      } else if (req.method === 'DELETE') {
+        opts?.onHistoryDeleteEntered?.();
       }
       return req.body && typeof req.body === 'object'
         ? (req.body as Record<string, unknown>)
@@ -444,6 +450,7 @@ describe('POST /session/:id/prompt input-history 202 decoupling', () => {
         '/slash-fail-first',
       ]);
     } finally {
+      releaseWrite.resolve();
       process.off('unhandledRejection', onUnhandled);
     }
   });
@@ -507,6 +514,96 @@ describe('POST /session/:id/prompt input-history 202 decoupling', () => {
     expect(persisted.items).toEqual([
       expect.objectContaining({ text: '/concurrent-slash', count: 1 }),
     ]);
+  });
+
+  it('reflects queued PATCH pin and DELETE operations immediately in GET /workspace/input-history while a disk write is in flight', async () => {
+    const patchEntered = createDeferred();
+    const deleteEntered = createDeferred();
+    const { app, sessionId, historyFile } = makeHarness({
+      onHistoryPatchEntered: patchEntered.resolve,
+      onHistoryDeleteEntered: deleteEntered.resolve,
+    });
+
+    // Seed an entry on disk that will be deleted while a later write is gated.
+    await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'to-be-deleted' })
+      .expect(200);
+
+    const writeStarted = createDeferred();
+    const releaseWrite = createDeferred();
+    atomicWriteGate.nextGates.push({
+      started: writeStarted.resolve,
+      gate: releaseWrite.promise,
+    });
+
+    let patchPromise: Promise<request.Response>;
+    let deletePromise: Promise<request.Response>;
+    try {
+      await request(app)
+        .post(`/session/${sessionId}/prompt`)
+        .send({ prompt: [{ type: 'text', text: 'in-flight-prompt' }] })
+        .expect(202);
+      await writeStarted.promise;
+
+      // Queue a PATCH pin (seeding a brand-new entry) and a DELETE (removing
+      // the pre-existing entry) while the first write is still blocked on disk.
+      patchPromise = request(app)
+        .patch('/workspace/input-history')
+        .send({ kind: 'prompt', entry: 'queued-seeded-pin', pinned: true })
+        .then((r) => r);
+      await patchEntered.promise;
+
+      deletePromise = request(app)
+        .delete('/workspace/input-history')
+        .send({ kind: 'prompt', entry: 'to-be-deleted' })
+        .then((r) => r);
+      await deleteEntered.promise;
+
+      // Yield once so both synchronous enqueuePromptMutation calls have pushed
+      // into state.queuedOps before we read the optimistic projection.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      const immediate = await request(app).get(
+        '/workspace/input-history?kind=prompt',
+      );
+      expect(immediate.status).toBe(200);
+      expect(immediate.body.entries).toEqual([
+        'queued-seeded-pin',
+        'in-flight-prompt',
+      ]);
+      expect(
+        immediate.body.items.find(
+          (i: { text: string }) => i.text === 'queued-seeded-pin',
+        ),
+      ).toMatchObject({ text: 'queued-seeded-pin', pinned: true });
+      expect(
+        immediate.body.items.find(
+          (i: { text: string }) => i.text === 'to-be-deleted',
+        ),
+      ).toBeUndefined();
+    } finally {
+      releaseWrite.resolve();
+    }
+
+    const [patchRes, deleteRes] = await Promise.all([
+      patchPromise!,
+      deletePromise!,
+    ]);
+    expect(patchRes.status).toBe(200);
+    expect(deleteRes.status).toBe(200);
+
+    await flushWorkspaceInputHistoryWritesForTesting();
+    const persisted = JSON.parse(await fsp.readFile(historyFile, 'utf8'));
+    expect(persisted.items.map((i: { text: string }) => i.text)).toEqual([
+      'queued-seeded-pin',
+      'in-flight-prompt',
+    ]);
+    expect(
+      persisted.items.find(
+        (i: { text: string }) => i.text === 'queued-seeded-pin',
+      )?.pinned,
+    ).toBe(true);
   });
 
   it('does not record input history on deduplicated retries or failed prompt admission', async () => {
