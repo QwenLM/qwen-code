@@ -254,6 +254,7 @@ import {
   SessionDetailsContent,
   SessionDetailsTooltip,
 } from './SessionDetailsTooltip';
+import { formatRetryStatusLabel } from './retry-status-label';
 import {
   isNarrowSidebarColumn,
   isUltraNarrowSidebarHost,
@@ -7548,13 +7549,6 @@ export function WebShellSidebar({
         !session.hasActivePrompt && session.hasRunningBackgroundTasks;
       const concurrentBackground =
         session.hasActivePrompt && session.hasRunningBackgroundTasks;
-      const busyLabel = backgroundRunning
-        ? t('background.running')
-        : concurrentBackground
-          ? `${t('sidebar.running')} · ${t('background.running')}`
-          : sessionWorkActive
-            ? t('sidebar.activeWork')
-            : t('sidebar.running');
       const needsUserInput =
         !session.isWaitingForPermission && session.isWaitingForUserQuestion;
       const attention = session.isWaitingForPermission
@@ -7568,6 +7562,24 @@ export function WebShellSidebar({
               short: t('sidebar.userInputNeededShort'),
             }
           : null;
+      const retryLabel = session.retryStatus
+        ? formatRetryStatusLabel(session.retryStatus, t)
+        : undefined;
+      const retrying =
+        Boolean(session.retryStatus) &&
+        session.hasActivePrompt &&
+        !completedUnread &&
+        !attention;
+      const busyLabel =
+        retrying && retryLabel
+          ? retryLabel
+          : backgroundRunning
+            ? t('background.running')
+            : concurrentBackground
+              ? `${t('sidebar.running')} · ${t('background.running')}`
+              : sessionWorkActive
+                ? t('sidebar.activeWork')
+                : t('sidebar.running');
       // Persisted cut-off hint: only while nothing live owns the turn, so a
       // running or attention session never shows it. backgroundTurn is
       // checked alongside backgroundRunning because a notification turn can
@@ -7735,9 +7747,11 @@ export function WebShellSidebar({
                     ? needsUserInput
                       ? styles.sessionQuestionDot
                       : styles.sessionApprovalDot
-                    : backgroundRunning
-                      ? styles.sessionBackgroundRunning
-                      : !showUnread && styles.sessionStatusDotRunning,
+                    : retrying
+                      ? styles.sessionStatusDotRetrying
+                      : backgroundRunning
+                        ? styles.sessionBackgroundRunning
+                        : !showUnread && styles.sessionStatusDotRunning,
                   (concurrentBackground ||
                     (backgroundRunning && !!attention)) &&
                     styles.sessionConcurrentBackground,
@@ -7748,8 +7762,11 @@ export function WebShellSidebar({
                 data-web-shell-session-background-running={
                   backgroundRunning || undefined
                 }
+                data-web-shell-session-retrying={retrying || undefined}
+                data-status={retrying ? 'retrying' : undefined}
                 data-web-shell-session-running={
-                  (!showUnread && session.hasActivePrompt) || undefined
+                  (!showUnread && session.hasActivePrompt && !retrying) ||
+                  undefined
                 }
                 data-web-shell-session-active-work={
                   (!showUnread && sessionWorkActive && !backgroundRunning) ||
