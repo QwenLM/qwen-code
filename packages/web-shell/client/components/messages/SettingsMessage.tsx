@@ -63,6 +63,12 @@ import {
   WorkspaceModelSettings,
   type ModelManagementProps,
 } from './ModelManagementSection';
+import {
+  formatAuxModelValue,
+  formatModelFallbacksValue,
+  formatSubDialogTooltip,
+  type ModelValueLookup,
+} from '../../settings/model-setting-target';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
 import {
   isTightenOnlySetting,
@@ -200,15 +206,16 @@ export interface SettingsMessageSettingsState {
   workspaceRecapWritable?: boolean;
 }
 
-const SUB_DIALOG_KEYS = new Set([
+const AUX_MODEL_SETTING_KEYS = new Set([
   'advisorModel',
   'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
   'voiceModel',
-  'modelFallbacks',
 ]);
+
+const SUB_DIALOG_KEYS = new Set([...AUX_MODEL_SETTING_KEYS, 'modelFallbacks']);
 const HIDDEN_SETTING_KEYS = new Set([
   'ui.enableUserFeedback',
   // Compact behavior is fixed on in the web shell; the daemon schema still
@@ -276,6 +283,9 @@ function formatSettingOption(
   label: string,
   t: Translator,
 ): string {
+  if (setting.key === 'model.reasoningEffort' && value === 'none') {
+    return t('reasoning.effort.none');
+  }
   return translateSettingText(
     t,
     `settings.option.${setting.key}.${String(value)}`,
@@ -287,16 +297,18 @@ function formatValue(
   setting: DaemonSettingDescriptor,
   scope: Scope,
   t: Translator,
+  lookup?: ModelValueLookup,
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
+  if (setting.key === 'compactionModel' && effective === '')
+    return t('model.useMain');
   if (
-    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    (setting.key === 'advisorModel' || setting.key === 'imageModel') &&
     effective === ''
   )
-    return t('model.useMain');
-  if (setting.key === 'imageModel' && effective === '')
     return t('model.disabled');
+  if (effective === '') return '';
   if (setting.key === THEME_SETTING_KEY) {
     const theme = themeSettingToWebShellTheme(effective, WebShellThemeId.Dark);
     return t(`theme.${theme}`);
@@ -313,10 +325,17 @@ function formatValue(
     const opt = setting.options.find((o) => o.value === effective);
     return opt
       ? formatSettingOption(setting, opt.value, opt.label, t)
-      : String(effective);
+      : setting.key === 'model.reasoningEffort' && effective === 'none'
+        ? t('reasoning.effort.none')
+        : String(effective);
   }
-  const s = String(effective).replaceAll('\0', ' · ');
-  return s.length > 24 ? `${s.slice(0, 21)}…` : s;
+  if (setting.key === 'modelFallbacks') {
+    return formatModelFallbacksValue(effective, lookup);
+  }
+  if (AUX_MODEL_SETTING_KEYS.has(setting.key)) {
+    return formatAuxModelValue(String(effective), lookup);
+  }
+  return String(effective).replaceAll('\0', ' · ');
 }
 
 function scopeHasValue(
@@ -1710,16 +1729,29 @@ export function SettingsMessage({
     }
 
     if (SUB_DIALOG_KEYS.has(setting.key)) {
+      const displayValue = formatValue(
+        setting,
+        scope,
+        t,
+        modelManagementSectionProps,
+      );
+      const title = formatSubDialogTooltip(
+        setting.key,
+        resolveValue(setting, scope),
+      );
       return (
         <Button
           type="button"
           variant="outline"
           size="sm"
           disabled={disabled}
-          className="max-w-[260px] truncate"
+          title={title}
+          className="max-w-[260px] min-w-0"
           onClick={() => onSubDialog(setting.key, scope)}
         >
-          {formatValue(setting, scope, t) || t('settings.action.select')}
+          <span className="truncate">
+            {displayValue || t('settings.action.select')}
+          </span>
         </Button>
       );
     }

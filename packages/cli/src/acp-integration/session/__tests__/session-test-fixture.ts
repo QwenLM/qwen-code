@@ -1385,6 +1385,8 @@ export function setupSessionTests() {
       getAllConfiguredModels: vi.fn().mockReturnValue([]),
       reloadModelProvidersConfig: vi.fn(),
       setImageModel: vi.fn(),
+      setFastModel: vi.fn(),
+      setCompactionModel: vi.fn(),
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getStopHookBlockingCap: vi.fn().mockReturnValue(8),

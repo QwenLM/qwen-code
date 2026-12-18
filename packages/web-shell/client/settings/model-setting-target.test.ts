@@ -14,6 +14,9 @@ import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs';
 import {
   buildCompactionPickerModels,
   buildModelDialogCatalogs,
+  formatAuxModelValue,
+  formatModelFallbacksValue,
+  formatSubDialogTooltip,
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
   settingsKeyToModelDialogMode,
@@ -154,6 +157,7 @@ describe('model-setting-target compactionModel helpers', () => {
       currentVisionModel: undefined,
       compactionCanUseMain: true,
       useMainLabel: 'Use main model',
+      disabledLabel: 'Disabled',
       roleModelsReady: false,
       providers: [],
       providersReady: false,
@@ -175,6 +179,7 @@ describe('model-setting-target compactionModel helpers', () => {
       currentVisionModel: undefined,
       compactionCanUseMain: true,
       useMainLabel: 'Use main model',
+      disabledLabel: 'Disabled',
       roleModelsReady: false,
       providers: [
         {
@@ -202,6 +207,124 @@ describe('model-setting-target compactionModel helpers', () => {
         modalities: undefined,
       },
     ]);
+  });
+
+  it('uses disabledLabel for the empty advisorModel option while keeping useMainLabel for compactionModel', () => {
+    const catalogs = buildModelDialogCatalogs({
+      scopedCatalogActive: false,
+      scopedCatalogReady: false,
+      pickerProviders: [],
+      connectionModels: [],
+      currentFastModel: undefined,
+      currentCompactionModel: undefined,
+      currentVisionModel: undefined,
+      compactionCanUseMain: true,
+      useMainLabel: 'Use main model',
+      disabledLabel: 'Disabled',
+      roleModelsReady: true,
+      providers: [
+        {
+          authType: 'openai',
+          models: [
+            {
+              modelId: 'qwen-max(openai)',
+              baseModelId: 'qwen-max',
+              name: 'Qwen Max',
+              configurationKey: 'cfg-1',
+            },
+          ],
+        },
+      ],
+      providersReady: true,
+      modelConfigurations: [{ key: 'cfg-1', advisorModel: 'openai:qwen-max' }],
+      isVisibleModel: () => true,
+    });
+
+    expect(catalogs.advisorModels[0]).toEqual({ id: '', label: 'Disabled' });
+    expect(catalogs.advisorModels[1]?.id).toBe('openai:qwen-max');
+    expect(catalogs.compactionPickerModels[0]).toEqual({
+      id: '',
+      label: 'Use main model',
+    });
+  });
+
+  it('formats auxiliary model selectors and modelFallbacks cleanly with lookup and raw fallbacks', () => {
+    const lookup = {
+      providers: [
+        {
+          authType: 'openai',
+          models: [
+            {
+              modelId: 'qwen3-coder-flash(openai)',
+              baseModelId: 'qwen3-coder-flash',
+              name: 'Qwen3 Coder Flash',
+              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            },
+            {
+              modelId: 'deepseek-v3(openai)',
+              baseModelId: 'deepseek-v3',
+              name: 'DeepSeek V3',
+            },
+            {
+              modelId: 'qwen-route:v1:opaque-fast',
+              baseModelId: 'qwen-turbo',
+            },
+          ],
+        },
+      ],
+      configurations: [
+        {
+          authType: 'openai',
+          modelId: 'qwen3-coder-flash',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        },
+        {
+          authType: 'openai',
+          modelId: 'wanx-v1',
+          name: 'Wanx Image',
+          baseUrl: 'https://images.example/v1',
+          imageModel: 'openai:wanx-v1\0https://images.example/v1',
+        },
+      ],
+    };
+
+    expect(
+      formatAuxModelValue(
+        'openai:qwen3-coder-flash\0https://dashscope.aliyuncs.com/compatible-mode/v1',
+        lookup,
+      ),
+    ).toBe('Qwen3 Coder Flash · dashscope.aliyuncs.com');
+    expect(formatAuxModelValue('qwen-route:v1:opaque-fast', lookup)).toBe(
+      'qwen-turbo',
+    );
+    expect(
+      formatAuxModelValue(
+        'openai:qwen3-coder-flash\0https://dashscope.aliyuncs.com/compatible-mode/v1',
+      ),
+    ).toBe('qwen3-coder-flash · dashscope.aliyuncs.com');
+    expect(
+      formatAuxModelValue('openai:wanx-v1\0https://images.example/v1', lookup),
+    ).toBe('Wanx Image · images.example');
+    expect(formatAuxModelValue('openai:gpt-4o:online')).toBe('gpt-4o:online');
+    expect(formatAuxModelValue('gpt-4o:online')).toBe('gpt-4o:online');
+    expect(
+      formatModelFallbacksValue('qwen3-coder-flash,deepseek-v3', lookup),
+    ).toBe('Qwen3 Coder Flash, DeepSeek V3');
+    expect(formatModelFallbacksValue('qwen3-coder-flash,deepseek-v3')).toBe(
+      'qwen3-coder-flash, deepseek-v3',
+    );
+    expect(
+      formatSubDialogTooltip(
+        'fastModel',
+        'openai:qwen3-coder-flash\0https://dashscope.aliyuncs.com/compatible-mode/v1',
+      ),
+    ).toBe(
+      'openai:qwen3-coder-flash · https://dashscope.aliyuncs.com/compatible-mode/v1',
+    );
+    expect(formatSubDialogTooltip('advisorModel', '')).toBeUndefined();
+    expect(
+      formatSubDialogTooltip('modelFallbacks', 'qwen3-coder-flash,deepseek-v3'),
+    ).toBe('qwen3-coder-flash, deepseek-v3');
   });
 
   it('matches /model --fast and --compaction slash arguments in all flag orders', () => {

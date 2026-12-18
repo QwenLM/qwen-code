@@ -17068,6 +17068,7 @@ export function App({
         compactionCanUseMain:
           modelSettingScope === 'user' || !compactionUserScopeSet,
         useMainLabel: t('model.useMain'),
+        disabledLabel: t('model.disabled'),
         roleModelsReady,
         providers: providersState.providers,
         providersReady: !providersState.loading && !providersState.error,
@@ -25672,12 +25673,15 @@ export function App({
           pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
+      const invokedFromSettings = settingsDialogKeyRef.current === settingKey;
       if (
+        invokedFromSettings ||
         !workspaceContextActive ||
         (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
       ) {
+        const owner = sessionOwnerGuard.capture();
         const write =
-          kind === 'compaction' && modelId === ''
+          modelId === ''
             ? unsetModelSettingForTarget({
                 client: workspace.client,
                 scope: modelSettingScope,
@@ -25687,17 +25691,35 @@ export function App({
               })
             : writeScopedModelSetting(settingKey, modelId);
         void write
-          .then(() => {
-            void reloadAfterModelWrite().catch((error: unknown) => {
+          .then((result) => {
+            if (owner.isCurrent() && result?.requiresRestart) {
+              store.dispatch([
+                {
+                  type: 'status',
+                  promptId: `local-command:${randomUUID()}`,
+                  text: t('settings.requiresRestart'),
+                },
+              ]);
+            }
+            const reloads: Array<Promise<unknown>> = [reloadAfterModelWrite()];
+            if (kind === 'fast') {
+              reloads.push(
+                (scopedCatalogActive
+                  ? settingsCatalogProviders.reload
+                  : reloadProviders)(),
+              );
+            }
+            void Promise.all(reloads).catch((error: unknown) => {
               console.warn(
-                `[web-shell] failed to reload settings after ${label} save`,
+                `[web-shell] failed to reload after ${label} save`,
                 error,
               );
             });
           })
-          .catch((error: unknown) =>
-            reportError(error, `Failed to switch ${label}`),
-          );
+          .catch((error: unknown) => {
+            if (owner.isCurrent())
+              reportError(error, `Failed to switch ${label}`);
+          });
         return;
       }
       if (
@@ -25745,12 +25767,16 @@ export function App({
       sendPrompt,
       streamingState,
       reportError,
+      reloadProviders,
       reloadWorkspaceSettings,
       reloadAfterModelWrite,
       modelSettingScope,
       modelSettingWorkspaceCwd,
       scopedCatalogActive,
       sessionOwnerGuard,
+      settingsCatalogProviders.reload,
+      store,
+      t,
       isGoalGateBlocked,
       projectFeaturesAvailable,
       unsetWorkspaceSetting,
