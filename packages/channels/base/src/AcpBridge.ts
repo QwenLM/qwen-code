@@ -464,7 +464,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     bindingToken?: object,
   ): Promise<string> {
     const conn = this.ensureConnection();
-    await conn.unstable_resumeSession({
+    await conn.resumeSession({
       sessionId,
       cwd,
       mcpServers: [],
