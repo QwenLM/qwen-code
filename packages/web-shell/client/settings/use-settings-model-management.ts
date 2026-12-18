@@ -100,10 +100,21 @@ export function useSettingsModelManagementProps(
   // selection are only defined for the active session workspace. Keep the
   // secondary workspace's catalog and per-model defaults, but disable those
   // session-bound actions instead of silently applying them to the primary.
+  const awaitingScopedData =
+    (scopedProviders.data === undefined &&
+      scopedProviders.error === undefined) ||
+    (scopedModelConfigurations.data === undefined &&
+      scopedModelConfigurations.error === undefined);
   const scopedProps = buildSettingsModelManagementProps({
     ...args,
     policy: { allowAdd: false, allowDelete: false },
-    providersState: scopedProviders,
+    providersState: {
+      ...scopedProviders,
+      loading:
+        awaitingScopedData ||
+        scopedProviders.loading ||
+        scopedModelConfigurations.loading,
+    },
     modelConfigurations: scopedModelConfigurations,
     connection: {},
     currentModel: undefined,

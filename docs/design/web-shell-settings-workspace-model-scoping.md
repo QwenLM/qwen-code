@@ -34,6 +34,6 @@ When the user selects a secondary workspace B in `Settings` (`secondarySettingsW
 
 ## Acceptance Criteria
 
-- `Settings -> Model` for a secondary workspace displays only B's providers/configurations, B's current/default state, and B's per-model defaults, with session-bound actions disabled and an explanatory notice.
+- `Settings -> Model` for a secondary workspace displays only B's providers/configurations, B's per-model defaults while suppressing the Current badge and summary, with session-bound actions disabled and an explanatory notice.
 - Returning to the primary workspace restores the active-session model management actions.
 - Existing and added tests pass; lint, typecheck, and file-size gates report zero errors.

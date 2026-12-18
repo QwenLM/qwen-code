@@ -193,3 +193,20 @@ it('does not load a secondary catalog while model management is disabled', async
   );
   expect(result).toBeUndefined();
 });
+
+it('treats an unfetched secondary catalog as loading', async () => {
+  useProvidersMock.mockReturnValue({
+    providers: [],
+    loading: false,
+    error: undefined,
+    data: undefined,
+  });
+  useModelConfigurationsMock.mockReturnValue({
+    models: [],
+    loading: false,
+    error: undefined,
+    data: undefined,
+  });
+  await render(makeArgs({ secondaryWorkspaceCwd: '/work/secondary' }));
+  expect(result?.loading).toBe(true);
+});

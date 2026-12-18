@@ -660,6 +660,7 @@ const {
       .mockResolvedValue({ enabled: false, install: { state: 'missing' } }),
     workspaceAcpPreheat: vi.fn().mockResolvedValue({ ready: true }),
     workspaceByCwd: vi.fn(() => ({
+      modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
@@ -4539,6 +4540,7 @@ beforeEach(() => {
   approvalModesProbe.setting = undefined;
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+    modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),

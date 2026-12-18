@@ -834,8 +834,18 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
         (button) => button.textContent?.trim() === '+ Add Model',
       ),
     ).toBe(false);
-    expect(menuItems(container, 'DeepSeek V4')).toEqual([]);
-    expect(menuItems(container, 'Runtime Model')).toEqual([]);
+    expect(menuItems(container, 'DeepSeek V4')).toEqual([
+      'Provider configuration',
+    ]);
+    expect(menuItems(container, 'Runtime Model')).toEqual([
+      'Provider configuration',
+    ]);
+    const radios = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    );
+    expect(radios.length).toBeGreaterThan(0);
+    expect(radios.every((radio) => radio.disabled)).toBe(true);
+    expect(radios.some((radio) => radio.checked)).toBe(false);
   });
 
   it('keeps another provider’s model that is also called coder-model', () => {

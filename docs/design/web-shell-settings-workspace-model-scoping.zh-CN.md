@@ -34,6 +34,6 @@
 
 ## 验收标准
 
-- 次工作区的 `Settings -> Model` 只展示 B 的 providers/configurations、B 的当前/默认状态与 B 的每模型默认参数，会话级操作被诚实禁用并显示说明。
+- 次工作区的 `Settings -> Model` 只展示 B 的 providers/configurations 与每模型默认参数，同时隐藏 Current 徽章与摘要，会话级操作被诚实禁用并显示说明。
 - 切回主工作区后恢复活动会话的模型管理操作。
 - 既有与新增测试全部通过；lint、typecheck 与文件体积门禁零错误。

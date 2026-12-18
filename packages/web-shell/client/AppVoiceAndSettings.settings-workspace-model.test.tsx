@@ -3,6 +3,7 @@ import {
   mockConnection,
   mockSessionActions,
   mockWorkspace,
+  mockWorkspaceActions,
   testState,
   renderApp,
   flush,
@@ -145,6 +146,7 @@ describe('App Settings workspace model management', () => {
     expect(secondaryProps.onAddModel).not.toBe(primaryProps.onAddModel);
 
     mockSessionActions.setModel.mockClear();
+    mockWorkspaceActions.deleteModel.mockClear();
     act(() => {
       secondaryProps.onSelectModel?.('secondary-only(openai)');
       secondaryProps.onDeleteModel?.({
@@ -153,7 +155,10 @@ describe('App Settings workspace model management', () => {
       });
       secondaryProps.onAddModel?.();
     });
+    await flush();
     expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+    expect(mockWorkspaceActions.deleteModel).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="dialog-shell"]')).toBeNull();
 
     const nextWorkspaceSelect =
       testState.latestSettingsWorkspaceControl as ReactElement<{
