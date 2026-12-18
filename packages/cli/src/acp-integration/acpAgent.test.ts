@@ -13467,8 +13467,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       builders
         .buildConfigOptions(mockConfig)
         .find((option) => option.id === 'model')
-        ?.options?.find((option) => option.value === 'api-chat(openai)')?._meta
-        ?.channelKey,
+        ?.options?.find((option) => option.value === 'api-chat(openai)')
+        ?._meta?.['channelKey'],
     ).toBe(apiChatChannelKey);
     discovered.mockReturnValue([]);
     const failed = await agent.extMethod(

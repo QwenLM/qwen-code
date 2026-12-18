@@ -177,19 +177,6 @@ export function observeChatChannelDispatch<T>(
     : dispatch();
 }
 
-export async function awaitChannelProviderStream(
-  attempt: ChannelAttempt | undefined,
-  pending: Promise<AsyncGenerator<GenerateContentResponse>>,
-  signal?: AbortSignal,
-): Promise<AsyncGenerator<GenerateContentResponse>> {
-  try {
-    return await abortableProviderStream(pending, signal);
-  } catch (error) {
-    attempt?.fail();
-    throw error;
-  }
-}
-
 export function trackProcessedStreamChannel<T>(
   stream: AsyncGenerator<T, void, unknown>,
   attempt: ChannelAttempt | undefined,
