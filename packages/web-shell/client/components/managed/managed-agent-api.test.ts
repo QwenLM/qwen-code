@@ -16,7 +16,7 @@ describe('Managed Agent API types', () => {
     ).toBe(await renderManagedAgentApi());
   });
 
-  it('generate only implemented WebShell surface', () => {
+  it('generates implemented WebShell and consumed public operations only', () => {
     const body = (name: string) => ({
       content: {
         'application/json': {
@@ -40,6 +40,13 @@ describe('Managed Agent API types', () => {
         '/v1/sessions': {
           get: { tags: ['Public'], responses: { '200': body('Public') } },
         },
+        '/v1/agents/sessions/{sessionId}/hook-catalog': {
+          parameters: [{ name: 'sessionId', in: 'path', required: true }],
+          get: {
+            operationId: 'getSessionHookCatalog',
+            responses: { '200': body('Hooks') },
+          },
+        },
       },
       components: {
         schemas: {
@@ -58,15 +65,23 @@ describe('Managed Agent API types', () => {
           Caps: { type: 'object' },
           Close: { type: 'object' },
           Public: { type: 'object' },
+          Hooks: { type: 'object' },
         },
       },
     });
 
-    expect(Object.keys(contract.paths)).toEqual(['/web/sessions/get']);
+    expect(Object.keys(contract.paths)).toEqual([
+      '/web/sessions/get',
+      '/v1/agents/sessions/{sessionId}/hook-catalog',
+    ]);
     expect(contract.paths['/web/sessions/get'].post.parameters).toEqual([]);
+    expect(
+      contract.paths['/v1/agents/sessions/{sessionId}/hook-catalog'].parameters,
+    ).toEqual([{ name: 'sessionId', in: 'path', required: true }]);
     expect(Object.keys(contract.components.schemas)).toEqual([
       'Request',
       'Session',
+      'Hooks',
     ]);
     expect(contract.components.schemas.Session).toEqual({
       required: ['sessionId'],
