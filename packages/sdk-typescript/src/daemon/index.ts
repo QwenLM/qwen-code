@@ -6,9 +6,16 @@
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
 export type {
+  DaemonInboxActionKind,
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
+  DaemonInboxAuditEntry,
+  DaemonInboxAuditStatus,
   DaemonInboxEvent,
+  DaemonInboxExecuteResult,
+  DaemonInboxPlanStats,
+  DaemonInboxProposedAction,
+  DaemonInboxUndoResult,
 } from './inbox-agent.js';
 export type {
   DaemonCleanupCategory,
@@ -745,6 +752,8 @@ export type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -869,6 +878,9 @@ export type {
   DaemonPendingUserQuestionInteraction,
   DaemonSessionState,
   DaemonSessionSummary,
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEvent,
+  DaemonRetryStatusEventData,
   DaemonSessionShellChildProcess,
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,

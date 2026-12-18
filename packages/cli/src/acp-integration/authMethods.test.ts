@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+// eslint-disable-next-line import/no-internal-modules -- The SDK only exports validators from its schema module.
+import { zAuthMethod } from '@agentclientprotocol/sdk/dist/schema/zod.gen.js';
 import { describe, expect, it } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
@@ -18,6 +20,12 @@ describe('ACP auth methods', () => {
     expect(authMethods.map((method) => method.id)).toEqual([
       AuthType.USE_OPENAI,
     ]);
+  });
+
+  it('preserves terminal metadata through ACP validation', () => {
+    expect(zAuthMethod.parse(buildAuthMethods()[0])).toMatchObject({
+      _meta: { type: 'terminal', args: ['--auth-type=openai'] },
+    });
   });
 
   it('uses the shared OpenAI method for a Responses session', () => {
