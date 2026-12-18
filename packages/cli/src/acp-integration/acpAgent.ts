@@ -303,6 +303,7 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
 import { handleSessionRecap } from './session-recap-ext.js';
+import { forkSession } from './acp-agent-fork-session.js';
 import {
   abortControllerMaps,
   cancelSessionTitleSuggestion,
@@ -7419,161 +7420,22 @@ class QwenAgent implements Agent {
   async unstable_forkSession(
     params: ForkSessionRequest,
   ): Promise<ForkSessionResponse> {
-    if (
-      typeof params.sessionId !== 'string' ||
-      params.sessionId.trim().length === 0
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        'Invalid or missing sessionId',
-      );
-    }
-    if (typeof params.cwd !== 'string' || params.cwd.trim().length === 0) {
-      throw RequestError.invalidParams(undefined, 'Invalid or missing cwd');
-    }
-
-    const sourceSessionId = normalizeSessionIdForLookup(params.sessionId);
-    requestedExecutionEngine(
-      params._meta,
-      sourceSessionId,
-      this.hostExecutionEngine,
+    return forkSession(
+      {
+        hostExecutionEngine: this.hostExecutionEngine,
+        requestedExecutionEngine,
+        resolvePersistedSessionIdForRestore,
+        getLiveSession: (sessionId) => this.sessions.get(sessionId),
+        assertLiveSessionScope: (config, settings, cwd) =>
+          this.assertLiveSessionScope(config, settings, cwd),
+        runExclusiveHistoryMutation: (sessionId, operation) =>
+          this.runExclusiveHistoryMutation(sessionId, operation),
+        runWithPinnedRuntimeBaseDir: (settings, cwd, operation) =>
+          this.runWithPinnedRuntimeBaseDir(settings, cwd, operation),
+        resumeSession: (request) => this.resumeSession(request),
+      },
+      params,
     );
-
-    const newSessionId = randomUUID();
-    const settings = loadSettingsCached(params.cwd);
-    const liveSource = this.sessions.get(sourceSessionId);
-
-    const deriveForkTitle = async (
-      sessionService: SessionService,
-      canonicalSourceId: string,
-      sourceCustomTitle?: string,
-    ): Promise<string> => {
-      const persistedDisplayName =
-        sourceCustomTitle === undefined
-          ? await sessionService.getSessionDisplayName(canonicalSourceId)
-          : undefined;
-      const sourceDisplayName = sourceCustomTitle ?? persistedDisplayName;
-      const derivedBaseName = sourceDisplayName
-        ? normalizeDerivedBranchTitle(sourceDisplayName)
-        : undefined;
-      const baseName =
-        (derivedBaseName?.trim() || undefined) ?? canonicalSourceId.slice(0, 8);
-      return computeUniqueBranchTitle(baseName, sessionService);
-    };
-
-    try {
-      if (liveSource) {
-        await this.assertLiveSessionScope(
-          liveSource.getConfig(),
-          settings,
-          params.cwd,
-        );
-        if (!liveSource.isTurnIdle()) {
-          throw RequestError.invalidParams(
-            { errorKind: 'session_busy' },
-            'Cannot fork while a prompt is running',
-          );
-        }
-        await this.runExclusiveHistoryMutation(sourceSessionId, async () => {
-          if (this.sessions.get(sourceSessionId) !== liveSource) {
-            throw RequestError.resourceNotFound(`session:${sourceSessionId}`);
-          }
-          await liveSource.assertCanStartTurn();
-          const releaseHistoryMutation = liveSource.beginHistoryMutation();
-          try {
-            const sourceConfig = liveSource.getConfig();
-            const recording = sourceConfig.getChatRecordingService();
-            const sessionService = sourceConfig.getSessionService();
-            const canonicalSourceId = sourceConfig.getSessionId();
-            const title = await deriveForkTitle(
-              sessionService,
-              canonicalSourceId,
-              recording?.getCurrentCustomTitle(),
-            );
-            const fork = () =>
-              sessionService.forkSession(canonicalSourceId, newSessionId, {
-                title,
-              });
-            if (recording) {
-              await recording.runWithWriteBarrier(fork);
-            } else {
-              await fork();
-            }
-          } finally {
-            releaseHistoryMutation();
-          }
-        });
-      } else {
-        await this.runWithPinnedRuntimeBaseDir(
-          settings,
-          params.cwd,
-          async () => {
-            const worktreeRoot = settings?.merged?.worktree?.root;
-            const sessionService =
-              worktreeRoot !== undefined
-                ? new SessionService(params.cwd, { worktreeRoot })
-                : new SessionService(params.cwd);
-            const persistedSessionId =
-              await resolvePersistedSessionIdForRestore(
-                sessionService,
-                sourceSessionId,
-              );
-            if (!persistedSessionId) {
-              throw RequestError.resourceNotFound(`session:${sourceSessionId}`);
-            }
-            const title = await deriveForkTitle(
-              sessionService,
-              persistedSessionId,
-            );
-            await sessionService.forkSession(persistedSessionId, newSessionId, {
-              title,
-            });
-          },
-        );
-      }
-    } catch (error) {
-      if (error instanceof SessionForkSourceUnavailableError) {
-        throw RequestError.resourceNotFound(`session:${sourceSessionId}`);
-      }
-      if (error instanceof SessionExecutionEngineError) {
-        throw new RequestError(-32024, error.message, {
-          errorKind: 'session_execution_engine_unavailable',
-          sessionId: sourceSessionId,
-        });
-      }
-      throw error;
-    }
-
-    try {
-      const resumed = await this.resumeSession({
-        sessionId: newSessionId,
-        cwd: params.cwd,
-        mcpServers: params.mcpServers ?? [],
-        ...(params._meta !== undefined ? { _meta: params._meta } : {}),
-      });
-      return {
-        ...resumed,
-        sessionId: newSessionId,
-      };
-    } catch (error) {
-      await this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
-        const worktreeRoot = settings?.merged?.worktree?.root;
-        const sessionService =
-          worktreeRoot !== undefined
-            ? new SessionService(params.cwd, { worktreeRoot })
-            : new SessionService(params.cwd);
-        await sessionService.removeSession(newSessionId);
-      }).catch((cleanupError) => {
-        debugLogger.debug(
-          `Failed to clean up forked session ${newSessionId} after resume error: ${
-            cleanupError instanceof Error
-              ? cleanupError.message
-              : String(cleanupError)
-          }`,
-        );
-      });
-      throw error;
-    }
   }
 
   async listSessions(
