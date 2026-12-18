@@ -12,7 +12,13 @@ import {
 
 describe('daemon pending interaction wire types', () => {
   it('keeps bridge and SDK mirrors mutually assignable', () => {
-    expect(pendingInteractionWireTypesInSync).toEqual([true, true, true, true]);
+    expect(pendingInteractionWireTypesInSync).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
   });
 
   it('keeps the skills snapshot mirror key- and optionality-complete', () => {

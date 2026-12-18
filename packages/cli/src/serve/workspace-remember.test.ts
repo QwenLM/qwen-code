@@ -25,7 +25,7 @@ import {
   WorkspaceRememberTaskLane,
   type WorkspaceRememberRouteDeps,
 } from './workspace-remember.js';
-import { MAX_REMEMBER_CONTENT_BYTES } from '../runtime/workspace-memory-remember-constants.js';
+import { MAX_REMEMBER_CONTENT_BYTES } from '@qwen-code/serve/support/runtime/workspace-memory-remember-constants.js';
 
 const { mockDebugLogger } = vi.hoisted(() => ({
   mockDebugLogger: {
@@ -36,10 +36,15 @@ const { mockDebugLogger } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  createDebugLogger: () => mockDebugLogger,
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+    >()),
+    createDebugLogger: () => mockDebugLogger,
+  }),
+);
 
 type RecordedEvent = Omit<BridgeEvent, 'id' | 'v'>;
 

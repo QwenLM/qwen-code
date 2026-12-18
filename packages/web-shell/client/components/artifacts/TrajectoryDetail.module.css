@@ -16,7 +16,7 @@
 }
 
 .detail[data-presentation='side'] {
-  border-left: 1px solid var(--border);
+  border-inline-start: 1px solid var(--border);
 }
 
 .header {
@@ -26,7 +26,8 @@
   gap: 6px;
   min-width: 0;
   min-height: 40px;
-  padding: 6px 8px 6px 10px;
+  padding-block: 6px;
+  padding-inline: 10px 8px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -57,7 +58,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .pill {
@@ -106,6 +107,7 @@
 
 .iconButton:focus-visible,
 .more:focus-visible,
+.chatLink button:focus-visible,
 .callout button:focus-visible,
 .sectionTitle:focus-visible {
   outline: 2px solid var(--ring);
@@ -141,6 +143,26 @@
   cursor: pointer;
 }
 
+.chatLink {
+  margin-bottom: 12px;
+  color: var(--traj-text-secondary, var(--muted-foreground));
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.chatLink button {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chatLink button:hover {
+  background: var(--muted);
+}
+
 .facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -148,8 +170,20 @@
   margin: 0 0 14px;
 }
 
+.facts[data-kind='tool'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .fact {
   min-width: 0;
+}
+
+.facts[data-kind='tool'] .fact {
+  display: grid;
+  grid-template-columns: 28% minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
 }
 
 .fact dt {
@@ -230,6 +264,10 @@ summary.sectionTitle svg {
 
 details[open] > summary.sectionTitle svg {
   transform: rotate(90deg);
+}
+
+:global([dir='rtl']) details:not([open]) > summary.sectionTitle svg {
+  transform: scaleX(-1);
 }
 
 .ids {

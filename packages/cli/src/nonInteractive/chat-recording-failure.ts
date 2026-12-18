@@ -5,12 +5,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import {
-  createDebugLogger,
-  OutputFormat,
-  type ChatRecordingFailureEvent,
-  type Config,
+import type {
+  ChatRecordingFailureEvent,
+  Config,
 } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { JsonOutputAdapterInterface } from './io/BaseJsonOutputAdapter.js';
 import type { CLISystemMessage } from './types.js';
 import { t } from '../i18n/index.js';

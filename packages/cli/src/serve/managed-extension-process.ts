@@ -24,6 +24,74 @@ export type ManagedExtensionProcessMode =
   | 'linux-cgroup'
   | 'developer-process-group';
 
+/**
+ * The mode this host admits for the configured mode, or undefined when it
+ * admits none. Linux admits developer process groups, so the platform this lane
+ * was extended to can be proven without a Linux host.
+ */
+export function admittedManagedExtensionProcessMode(
+  platform: string,
+  mode: ManagedExtensionProcessMode,
+  hasLedger: boolean,
+): ManagedExtensionProcessMode | undefined {
+  if (mode === 'linux-cgroup') {
+    return platform === 'linux' ? 'linux-cgroup' : undefined;
+  }
+  return ['darwin', 'linux'].includes(platform) && hasLedger
+    ? 'developer-process-group'
+    : undefined;
+}
+
+/**
+ * Resolves once a cgroup launcher reports `joined` on fd 3, the moment the
+ * command it launches may receive its input. Refuses when the launcher reports
+ * `unavailable`, exits without joining, or stays silent for `timeoutMs`.
+ */
+export function waitForManagedExtensionMembership(
+  child: ChildProcess,
+  timeoutMs = 2_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    let decided = false;
+    const fd3 = child.stdio[3];
+    const decide = (joined: boolean) => {
+      if (decided) return;
+      decided = true;
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      fd3?.off('data', onData);
+      fd3?.off('close', onClose);
+      if (joined) resolve();
+      else reject(new Error('Extension process membership is unproven.'));
+    };
+    const check = () => {
+      if (output.includes('joined\n')) decide(true);
+      else if (output.includes('unavailable\n')) decide(false);
+    };
+    const onData = (chunk: Buffer) => {
+      output += chunk.toString();
+      check();
+    };
+    const onClose = () => {
+      check();
+      decide(false);
+    };
+    // The exit can be handled before the read of fd 3 that became ready in
+    // the same loop turn, so the membership proof is checked once more after.
+    const onExit = () =>
+      setImmediate(() => {
+        check();
+        decide(false);
+      });
+    const timer = setTimeout(() => decide(false), timeoutMs);
+    fd3?.on('data', onData);
+    fd3?.once('close', onClose);
+    child.once('exit', onExit);
+    if (child.exitCode !== null || child.signalCode !== null) onExit();
+  });
+}
+
 export interface ManagedExtensionProcessReceipt {
   readonly ownerId: string;
   readonly sessionId: string;
@@ -92,9 +160,11 @@ export class ManagedExtensionProcessOwners {
     },
   ) {
     if (
-      (mode === 'linux-cgroup' && process.platform !== 'linux') ||
-      (mode === 'developer-process-group' &&
-        (process.platform !== 'darwin' || !options.ledger))
+      admittedManagedExtensionProcessMode(
+        process.platform,
+        mode,
+        options.ledger !== undefined,
+      ) === undefined
     )
       throw new Error('Extension process mode is unavailable on this Runtime.');
     if (options.directory) {
@@ -124,6 +194,7 @@ export class ManagedExtensionProcessOwners {
     readonly env: NodeJS.ProcessEnv;
     readonly cwd: string;
     readonly prereadOutput?: boolean;
+    readonly onSpawned?: () => void;
   }): Promise<{
     ownerId: string;
     child: ChildProcess;
@@ -164,6 +235,13 @@ export class ManagedExtensionProcessOwners {
     );
     child.on('error', () => undefined);
     child.stdio[3]?.on('error', () => undefined);
+    // Attach the fd-3 listener before yielding for saveOwner: a fast launcher
+    // can write `joined\n` and exit while the owner record is written, and
+    // Node discards unread bytes on a child pipe once the process exits.
+    const membership = unit
+      ? waitForManagedExtensionMembership(child)
+      : undefined;
+    void membership?.catch(() => undefined);
     // Capture output from the instant the child exists: the membership wait
     // below (and the durable save before it) yields the event loop, so a fast
     // command can write and exit before the caller installs its own listeners.
@@ -217,27 +295,10 @@ export class ManagedExtensionProcessOwners {
     };
     this.owners.set(ownerId, owner);
     try {
+      input.onSpawned?.();
       await this.saveOwner(owner);
-      if (unit) {
-        let joined = '';
-        child.stdio[3]?.on('data', (chunk: Buffer) => {
-          joined += chunk.toString();
-        });
-        for (
-          let attempt = 0;
-          attempt < 40 && !joined.includes('joined\n');
-          attempt++
-        ) {
-          if (
-            joined.includes('unavailable\n') ||
-            child.exitCode !== null ||
-            child.signalCode !== null
-          )
-            throw new Error('Extension process membership is unproven.');
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        if (!joined.includes('joined\n'))
-          throw new Error('Extension process membership is unproven.');
+      if (membership) {
+        await membership;
       } else {
         if (!child.pid) throw new Error('Extension process failed to start.');
         this.options.ledger!.addGroup({

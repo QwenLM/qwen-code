@@ -19,7 +19,7 @@ import {
   type ClientMcpOverWsRuntimeConfig,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
-import { ChannelDeliveryError } from '../runtime/channel-delivery-ipc.js';
+import { ChannelDeliveryError } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import type { ChannelWorkspaceGroup } from './channel-workspace-grouping.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
@@ -265,6 +265,9 @@ export function createChannelWorkerGroup(
           sessionId,
           sendMessage,
           ownerId,
+          undefined,
+          undefined,
+          { firstParty: true },
         );
         try {
           const config: ClientMcpOverWsRuntimeConfig = {
@@ -276,15 +279,12 @@ export function createChannelWorkerGroup(
             CHANNEL_LOOP_MCP_SERVER_NAME,
             config,
             ownerId,
+            { firstParty: true },
           );
-          if ((result as { skipped?: boolean }).skipped) {
-            throw new Error(
-              `runtime MCP add skipped: ${
-                (result as { reason?: string }).reason ?? 'unknown'
-              }`,
-            );
+          if ('skipped' in result) {
+            throw new Error(`runtime MCP add skipped: ${result.reason}`);
           }
-          if ((result as { shadowedSettings?: boolean }).shadowedSettings) {
+          if (result.shadowedLiveSettings ?? result.shadowedSettings) {
             throw new Error(
               `channel loop MCP server conflicts with a configured MCP server`,
             );
@@ -311,6 +311,7 @@ export function createChannelWorkerGroup(
                 sessionId,
                 CHANNEL_LOOP_MCP_SERVER_NAME,
                 ownerId,
+                { firstParty: true },
               )
               .catch(() => {});
           }
@@ -332,6 +333,7 @@ export function createChannelWorkerGroup(
             sessionId,
             CHANNEL_LOOP_MCP_SERVER_NAME,
             ownerId,
+            { firstParty: true },
           );
         } catch (error) {
           if (!(error instanceof SessionNotFoundError)) throw error;

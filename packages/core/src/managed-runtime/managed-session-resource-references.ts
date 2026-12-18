@@ -82,6 +82,7 @@ const RESOURCE_REF_PATHS: Readonly<Record<string, readonly string[]>> = {
     'publicChildExtensionAgent.effectiveConfigRef',
     'publicChildExtensionAgent.extensionAgent.bundleRef',
     'publicChildExtensionAgent.extensionAgent.contributionsRef',
+    'publicChildExtensionAgent.extensionAgent.mcpGrants.*.catalogRef',
   ],
   'managed-action-options': [
     'definitionRef',
@@ -92,8 +93,9 @@ const RESOURCE_REF_PATHS: Readonly<Record<string, readonly string[]>> = {
     'calls.*.inputRef',
     'calls.*.definitionRef',
   ],
-  'managed-hook-plan': ['messagesRef'],
+  'managed-hook-plan': ['messagesRef', 'inputRef'],
   'managed-hook-message-chunks': ['parts.*'],
+  'managed-hook-input-chunks': ['parts.*'],
   'managed-tool-outcome-chunks': ['parts.*'],
   'managed-tool-outcome': ['manifestRef', 'envelope.capture.manifest'],
   'managed-config_install': [
@@ -191,6 +193,7 @@ export function managedSessionNestedResourceRefs(
           'publicLaunch.skillsRef',
           'publicLaunch.extensionAgent.bundleRef',
           'publicLaunch.extensionAgent.contributionsRef',
+          'publicLaunch.extensionAgent.mcpGrants.*.catalogRef',
         ]);
       } catch {
         // Remaining input schemas contain text/inline data or opaque args.

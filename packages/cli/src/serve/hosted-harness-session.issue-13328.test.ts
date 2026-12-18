@@ -42,7 +42,7 @@ import {
 } from './hosted-workspace-broker.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const state = vi.hoisted(() => ({
   root: '',
@@ -101,6 +101,7 @@ vi.mock(
         claimUserMessages: async () => [],
         authorizeOrdinary: async () => undefined,
         approvalSelection: async () => ({ mode: 'yolo', revision: 0 }),
+        skillGrants: async () => undefined,
         publication: {
           owner: async () => ({ writerId: BOOT_ID, writerGeneration: 1 }),
           request: (route: string, body: unknown, token?: string) =>
@@ -243,10 +244,6 @@ describe('issue #13328: a second concurrent Session on the same Workspace mount'
         },
       );
       // No real provider call inside the interleaving this test pins.
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'workspaceContext',
-      ).mockResolvedValue([]);
       // Pin the first Turn inside its execution lease until the second
       // Turn's acquisition has been refused — the two Turns genuinely run
       // concurrently on the one mount.

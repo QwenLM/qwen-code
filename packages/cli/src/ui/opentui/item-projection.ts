@@ -43,6 +43,7 @@ import {
   toolResultEvent,
 } from './event-adapter.js';
 import { flattenModelsBySource } from '../utils/modelsBySource.js';
+import { formatMemorySavedText } from '../utils/memory-advisory.js';
 import {
   billableOutputTokens,
   calculateCost,
@@ -144,6 +145,7 @@ export function projectAbout(systemInfo: Record<string, unknown>): string {
   const modelVersion = String(systemInfo['modelVersion'] ?? '');
   addField('Model', modelVersion);
   addField('Fast Model', String(systemInfo['fastModel'] ?? '') || modelVersion);
+  addField('Agent Loop', String(systemInfo['agentLoop'] ?? ''));
   addField('Session ID', String(systemInfo['sessionId'] ?? ''));
   addField('Sandbox', String(systemInfo['sandboxEnv'] ?? ''));
   const proxy = systemInfo['proxy'] as string | undefined;
@@ -855,9 +857,9 @@ export function projectExtensionsList(
 /** Parity of messages/MemorySavedMessage. */
 export function projectMemorySaved(
   writtenCount: number,
-  verb?: string,
+  verb?: string | null,
 ): string {
-  return `${verb ?? 'Saved'} ${writtenCount} ${writtenCount === 1 ? 'memory' : 'memories'}`;
+  return formatMemorySavedText(writtenCount, verb);
 }
 
 /** Parity of messages/CompressionMessage. */
@@ -868,6 +870,7 @@ export function projectCompression(compression: {
   compressionStatus?: CompressionStatus | null;
   originalTokenCountIsEstimated?: boolean;
   newTokenCountIsEstimated?: boolean;
+  apiErrorDetail?: string;
 }): string {
   if (compression.isPending) {
     return 'Compressing chat history';
@@ -895,6 +898,12 @@ export function projectCompression(compression: {
         : 'Chat history compression did not reduce size. This may indicate issues with the compression prompt.';
     case CompressionStatus.COMPRESSION_FAILED_TOKEN_COUNT_ERROR:
       return 'Could not compress chat history due to a token counting error.';
+    case CompressionStatus.COMPRESSION_FAILED_API_ERROR:
+      return compression.apiErrorDetail
+        ? `Could not compress chat history due to an API error: ${compression.apiErrorDetail}.`
+        : 'Could not compress chat history due to an API error.';
+    case CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE:
+      return 'Could not compress chat history because it is too large for the context window.';
     case CompressionStatus.NOOP:
       return 'Nothing to compress.';
     default:

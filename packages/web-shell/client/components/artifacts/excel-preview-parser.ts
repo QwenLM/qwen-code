@@ -180,6 +180,7 @@ export function getExcelWorkbookInfo(
 // scan every hole up to XFD. Enumerate present entries for preview work instead.
 type SparseWorksheet = Worksheet & {
   _rows: (Row & { _cells: (Cell | undefined)[] })[];
+  _columns?: ({ width?: number } | undefined)[] | null;
   _merges: Record<
     string,
     { top: number; left: number; bottom: number; right: number }
@@ -213,9 +214,27 @@ export function projectExcelSheet(
     columns === 0
       ? 0
       : Math.min(lastRow, Math.floor(MAX_EXCEL_PREVIEW_CELLS / columns));
+  const rawColumns = Array.isArray(sheet._columns) ? sheet._columns : undefined;
+  let hasExplicitColumnWidth = false;
+  const columnWidths =
+    rawColumns && columns > 0
+      ? Array.from({ length: columns }, (_, c) => {
+          const width = rawColumns[c]?.width;
+          if (
+            typeof width === 'number' &&
+            Number.isFinite(width) &&
+            width > 0
+          ) {
+            hasExplicitColumnWidth = true;
+            return width;
+          }
+          return undefined;
+        })
+      : undefined;
   return {
     name: sheet.name,
     columns,
+    ...(hasExplicitColumnWidth && columnWidths ? { columnWidths } : {}),
     truncated: columns > 0 && lastRow > rowCount,
     rows: Array.from({ length: rowCount }, (_, r) =>
       Array.from({ length: columns }, (_, c) => {

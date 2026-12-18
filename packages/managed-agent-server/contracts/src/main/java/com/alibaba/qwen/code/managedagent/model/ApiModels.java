@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -76,7 +77,8 @@ public final class ApiModels {
             @Size(max = 256) List<@NotNull Map<String, Object>> skills,
             @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree,
             @JsonProperty("model_config") JsonNode modelConfig,
-            @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId) {
+            @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId,
+            @JsonProperty("tool_profile") @Size(max = 128) String toolProfile) {
     }
 
     public record SessionEventRequest(@NotBlank String type,
@@ -165,6 +167,7 @@ public final class ApiModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean rename, boolean contextCompression,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean childAgents, boolean btw, boolean recap,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean terminal,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("userShell") Boolean userShell,
             boolean clientFiles) {
         @JsonProperty("diagnostics")
         public boolean diagnostics() {
@@ -255,6 +258,11 @@ public final class ApiModels {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PublicSessionCloseProof(PublicCommandOperation operation,
+            @JsonProperty("drain_receipts") List<RuntimeDrainReceipt> drainReceipts) {
+    }
+
     public record PublicList<T>(String object, List<T> data,
             @JsonProperty("has_more") boolean hasMore,
             @JsonProperty("next_cursor") String nextCursor) {
@@ -327,6 +335,25 @@ public final class ApiModels {
     public record WebShellTerminalTicket(String ticket, long expiresInSeconds) {
     }
 
+    public record WebShellAcpTicket(String ticket, long expiresInSeconds) {
+    }
+
+    public record WebShellUserShellRequest(
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,64}") String sessionId,
+            @NotBlank @Size(max = 8192) String command) {
+    }
+
+    public record UserShellCommandResult(
+            String sessionId,
+            String executionId,
+            String command,
+            String output,
+            int exitCode,
+            boolean truncated,
+            boolean timedOut,
+            boolean aborted) {
+    }
+
     public record WebShellActivityQueryRequest(@NotBlank String sessionId, @NotBlank String kind,
             String cursor, Integer limit) { }
 
@@ -380,13 +407,14 @@ public final class ApiModels {
             JsonNode workspace, String approvalMode, Boolean planMode, String modelId,
             @Size(max = 256) List<@NotNull Map<String, Object>> skills,
             @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree, JsonNode modelConfig,
-            @Size(min = 1, max = 128) String memoryStoreId) {
+            @Size(min = 1, max = 128) String memoryStoreId,
+            @Size(max = 128) String toolProfile) {
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
                 Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
                 JsonNode worktree, JsonNode modelConfig) {
             this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
-                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null);
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null, null);
         }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
@@ -474,7 +502,7 @@ public final class ApiModels {
     public record WebShellChangeModelRequest(@Size(max = 128) String requestId,
             @NotBlank @Size(max = 128) String sessionId,
             @NotBlank @Size(max = 128) String idempotencyKey,
-            @NotBlank @Size(max = 512) String modelId,
+            @NotBlank @Size(max = 128) String modelId,
             @NotNull @Min(0) @Max(9_007_199_254_740_991L) Long expectedRevision) {}
 
     public record WebShellModelChangeResult(String sessionId,
@@ -517,13 +545,21 @@ public final class ApiModels {
             @JsonProperty("session_id") String sessionId, String type, String status,
             @JsonProperty("expected_compaction_revision") long expectedCompactionRevision,
             @JsonProperty("compaction_revision") Long compactionRevision,
-            String outcome, @JsonProperty("failure_code") String failureCode, boolean replayed) {
+            String outcome, @JsonProperty("failure_code") String failureCode,
+            @JsonProperty("api_error_detail") String apiErrorDetail, boolean replayed) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellContextCompressionOperation(String operationId,
             String sessionId, String type, String status, long expectedCompactionRevision,
-            Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            Long compactionRevision, String outcome, String failureCode,
+            String apiErrorDetail, boolean replayed) {
+        public WebShellContextCompressionOperation(String operationId,
+                String sessionId, String type, String status, long expectedCompactionRevision,
+                Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            this(operationId, sessionId, type, status, expectedCompactionRevision,
+                    compactionRevision, outcome, failureCode, null, replayed);
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -979,7 +1015,8 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
-    public record WebShellToolDetails(JsonNode input, String output, boolean truncated,
+    public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
+            boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
@@ -997,6 +1034,15 @@ public final class ApiModels {
     public record WebShellArtifactQueryRequest(@NotBlank String sessionId,
             String cursor, Integer limit) { }
 
+    public record WebShellWorkspaceArtifactQueryRequest(@NotBlank String workspaceId,
+            String cursor, Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown workspace artifact query request field: " + name);
+        }
+    }
+
     public record WebShellTaskQueryRequest(@NotBlank String sessionId,
             String cursor, Integer limit) {
     }
@@ -1006,6 +1052,15 @@ public final class ApiModels {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown diagnostic trace request field: " + name);
+        }
+    }
+
+    public record WebShellDiagnosticStatsRequest(@NotBlank String sessionId,
+            Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown diagnostic statistics request field: " + name);
         }
     }
 

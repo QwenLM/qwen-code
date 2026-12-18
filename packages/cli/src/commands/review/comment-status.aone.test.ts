@@ -24,9 +24,12 @@ const mocks = vi.hoisted(() => ({
   writeStdoutLine: vi.fn(),
 }));
 
-vi.mock('./lib/platform/aone-client.js', () => ({
-  ensureAoneAuthenticated: mocks.ensureAoneAuthenticated,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/platform/aone-client.js',
+  () => ({
+    ensureAoneAuthenticated: mocks.ensureAoneAuthenticated,
+  }),
+);
 
 vi.mock('./lib/platform/aone.js', async (importOriginal) => {
   const actual =
@@ -67,7 +70,7 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.writeStdoutLine,
 }));
 

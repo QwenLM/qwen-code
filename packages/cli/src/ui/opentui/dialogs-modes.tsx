@@ -22,13 +22,11 @@ import {
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { OutputStyleDefinition } from '@qwen-code/qwen-code-core/core/output-styles.js';
-import {
-  applyReasoningEffort,
-  REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
-import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import { applyModelReasoningEffort } from '../../config/model-preferences.js';
 import {
   getScopeItems,
   getScopeMessageForSetting,
@@ -66,7 +64,12 @@ import {
   type DialogListItem,
 } from './dialogs-core.js';
 import { C } from './theme.js';
-import { getReasoningEffortsForConfig } from '../../acp-integration/model-configuration.js';
+import {
+  getReasoningEffortsForConfig,
+  getThinkingStrengthForConfig,
+  getReasoningEffortForDisplay,
+} from '../../acp-integration/model-configuration.js';
+import { formatReasoningEffortBudget } from '../../utils/reasoning-display.js';
 
 interface LabeledItem<T> extends DialogListItem<T> {
   label: string;
@@ -614,13 +617,21 @@ export function OpenTuiEffortDialog(props: {
     : (REASONING_EFFORT_TIERS as ReasoningEffort[]);
   // Pre-select the live tier only when this model exposes it; an unset or
   // out-of-range effort starts at the top (ink EffortDialog parity).
-  const currentEffort = config?.getReasoningEffort?.();
+  const currentEffort = config
+    ? getReasoningEffortForDisplay(config)
+    : undefined;
+  const thinkingStrength = config
+    ? getThinkingStrengthForConfig(config)
+    : undefined;
   const configuredIndex = currentEffort ? tiers.indexOf(currentEffort) : -1;
-  const items: Array<LabeledItem<ReasoningEffort>> = tiers.map((tier) => ({
-    key: tier,
-    value: tier,
-    label: `${tier} — ${t(EFFORT_DESCRIPTIONS[tier])}`,
-  }));
+  const items: Array<LabeledItem<ReasoningEffort>> = tiers.map((tier) => {
+    const budget = formatReasoningEffortBudget(tier, thinkingStrength);
+    return {
+      key: tier,
+      value: tier,
+      label: `${tier} — ${t(EFFORT_DESCRIPTIONS[tier])}${budget ? ` (${budget})` : ''}`,
+    };
+  });
   // The frame (4) and the margin rows under the title, the note and the
   // footer hint are the rows no run can wrap into; the title — measured
   // through the two-run dialogTitleRows measurement, since the subtitle
@@ -632,7 +643,7 @@ export function OpenTuiEffortDialog(props: {
   const effortContentWidth = dialogContentWidth(width);
   const effortTitleRows = dialogTitleRows(
     t('Reasoning Effort'),
-    t('(applied across all providers; clamped per model)'),
+    t('(for the current model, within provider limits)'),
     effortContentWidth,
   );
   const noteText = currentEffort
@@ -664,22 +675,12 @@ export function OpenTuiEffortDialog(props: {
     maxItemsToShow: tierWindow.maxItemsToShow,
     onSelect: (effort) => {
       try {
-        // Apply at runtime (next turn) and persist for future sessions;
-        // provider adapters clamp the tier per model (ink useEffortCommand
-        // parity — the request pipeline reads the live config per request).
-        if (config) {
-          applyReasoningEffort(config, effort);
-        }
-        settings.setValue(
-          getPersistScopeForModelSelection(settings),
-          'model.reasoningEffort',
-          effort,
-        );
+        applyModelReasoningEffort(config, settings, effort);
         // Read back after the apply: the message names what the provider
         // actually clamped the tier to, not what the row asked for.
         if (config) notify?.(formatEffortChangeMessage(config, effort));
-      } catch {
-        /* ignore */
+      } catch (error) {
+        notify?.(getErrorMessage(error), 'error');
       }
       onClose();
     },
@@ -690,7 +691,7 @@ export function OpenTuiEffortDialog(props: {
     <DialogFrame>
       <DialogTitle
         title={t('Reasoning Effort')}
-        subtitle={t('(applied across all providers; clamped per model)')}
+        subtitle={t('(for the current model, within provider limits)')}
       />
       <LabeledRows
         list={list}

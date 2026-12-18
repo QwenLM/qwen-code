@@ -223,7 +223,7 @@ async function startRecordingProxy(model: LiveModel): Promise<ModelBackend> {
         const upstreamResponse = await fetch(`${upstream}${request.url}`, {
           method: request.method,
           headers,
-          body: body.length ? body : undefined,
+          body: body.length ? new Uint8Array(body) : undefined,
           signal: controller.signal,
         });
         const responseHeaders: Record<string, string> = {};
@@ -595,6 +595,95 @@ export async function waitForCardOn(
     await page.waitForTimeout(500);
   }
   throw new Error(`card ${index} did not render within ${timeoutMs} ms`);
+}
+
+/**
+ * Observe the host's save bar before making a change and require a fresh,
+ * visible outcome for a receipt. A pending write can delay the next change
+ * even when the bar is hidden. A change can return false to stop without
+ * waiting for a new outcome.
+ */
+export async function saveOutcome(
+  card: Card,
+  change: () => Promise<boolean | void>,
+  timeoutMs = 10_000,
+): Promise<string | undefined> {
+  let frame = card.view;
+  const top = frame.page().mainFrame();
+  while (frame.parentFrame() && frame.parentFrame() !== top) {
+    frame = frame.parentFrame()!;
+  }
+  const element = await frame.frameElement();
+  const observation = await element.evaluateHandle((iframe) => {
+    const host = (iframe as Element).closest('[data-testid="mcp-app"]');
+    const attribute = 'data-generated-ui-save';
+    const marker = () => host?.querySelector(`[${attribute}]`);
+    let previous = marker();
+    let current = previous?.getAttribute(attribute) ?? undefined;
+    const visibleStatus = () =>
+      previous?.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      })
+        ? current
+        : undefined;
+    let changed = false;
+    const observer = new MutationObserver((records) => {
+      const next = marker();
+      const value = next?.getAttribute(attribute) ?? undefined;
+      changed ||=
+        next !== previous ||
+        value !== current ||
+        records.some(
+          (record) =>
+            record.type === 'attributes' &&
+            record.target === next &&
+            record.oldValue !== value,
+        );
+      previous = next;
+      current = value;
+    });
+    if (host) {
+      observer.observe(host, {
+        subtree: true,
+        childList: true,
+        attributeFilter: [attribute],
+        attributeOldValue: true,
+      });
+    }
+    return {
+      status: () => current,
+      reset: () => {
+        changed = false;
+      },
+      outcome: () => (changed ? visibleStatus() : undefined),
+      fallback: () => (current === 'saving' ? current : visibleStatus()),
+      disconnect: () => observer.disconnect(),
+    };
+  });
+  try {
+    const previous = await settle(
+      () => observation.evaluate((tracker) => tracker.status()),
+      (status) => status !== 'saving',
+      timeoutMs,
+    );
+    if (previous === 'saving') return 'saving';
+    await observation.evaluate((tracker) => tracker.reset());
+    if ((await change()) === false) return undefined;
+    const outcome = await settle(
+      () => observation.evaluate((tracker) => tracker.outcome()),
+      (status) => status !== undefined && status !== 'saving',
+      timeoutMs,
+    );
+    // A persistent failure can stay visible across edits without a mutation.
+    const status =
+      outcome ?? (await observation.evaluate((tracker) => tracker.fallback()));
+    return status === 'saved' ? outcome : status;
+  } finally {
+    await observation.evaluate((tracker) => tracker.disconnect());
+    await observation.dispose();
+    await element.dispose();
+  }
 }
 
 /** Sets a control's value in the generated view and lets the round settle. */

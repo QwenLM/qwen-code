@@ -90,6 +90,7 @@ import {
 } from '../tools/agent/agent.js';
 import { toolConfigAllowsSkill } from '../agents/runtime/subagent-plan-tool-policy.js';
 import { ToolMode } from '../tools/code-mode.js';
+import { filterExtensionMcpServers } from '../extension/extension-manager-helpers.js';
 
 const AGENT_CONFIG_DIR = 'agents';
 
@@ -1118,7 +1119,9 @@ export class SubagentManager {
           eventEmitter: options?.eventEmitter,
           taskName: options?.taskName,
           subagentId: options?.subagentId,
-          runtimeContext: deriveConfig(runtimeContext),
+          runtimeContext: deriveConfig(runtimeContext, {
+            getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+          }),
         });
         return {
           subagent,
@@ -1304,7 +1307,9 @@ export class SubagentManager {
      */
     cleanup?: () => Promise<void>;
   }> {
-    const subagentContext = deriveConfig(runtimeContext);
+    const subagentContext = deriveConfig(runtimeContext, {
+      getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+    });
 
     // Session Workflow plan-revision state is session-global on the base
     // Config. The prototype set/clear assign
@@ -1332,8 +1337,19 @@ export class SubagentManager {
     // CC's `scope: 'agent'` semantics). The runtime MCP loader still owns
     // the per-spec discriminated union validation; this only widens the set
     // of servers visible to the subagent's tool registry.
+    // Safe mode only keeps the caller-declared top-tier servers, which
+    // `runtimeContext.getMcpServers()` already narrows to; the frontmatter
+    // half is repo-shipped and must not join them.
+    const safeModeBlocksAgentMcp = runtimeContext.isSafeMode() === true;
     const hasAgentMcpServers =
-      config.mcpServers && Object.keys(config.mcpServers).length > 0;
+      !safeModeBlocksAgentMcp &&
+      config.mcpServers &&
+      Object.keys(config.mcpServers).length > 0;
+    if (safeModeBlocksAgentMcp && config.mcpServers) {
+      debugLogger.warn(
+        `Skipping per-agent MCP servers for subagent "${config.name}": safe mode disables agent-declared MCP servers`,
+      );
+    }
     if (hasAgentMcpServers) {
       const sessionServers = runtimeContext.getMcpServers() ?? {};
       // Cast: per-frontmatter specs share the same record-of-records shape as
@@ -2251,12 +2267,19 @@ function parseSubagentContent(
     // mcpServers: record-of-records shape (CC `gS8` shallow validation).
     // Strict per-spec union is deferred to the runtime MCP loader.
     const mcpServersRaw = frontmatter['mcpServers'];
-    const mcpServers = parseAgentMcpServers(mcpServersRaw);
-    if (mcpServersRaw !== undefined && mcpServers === undefined) {
+    const parsedMcpServers = parseAgentMcpServers(mcpServersRaw);
+    if (mcpServersRaw !== undefined && parsedMcpServers === undefined) {
       debugLogger.warn(
         `Agent file ${filePath} has invalid mcpServers (expected an object of server-name → spec). Dropping field.`,
       );
     }
+    const mcpServers =
+      parsedMcpServers && level === 'extension'
+        ? filterExtensionMcpServers(
+            parsedMcpServers as Record<string, MCPServerConfig>,
+            { nullPrototype: true },
+          )
+        : parsedMcpServers;
 
     // hooks: record-of-arrays shape (CC `TKO` shallow validation).
     // Strict per-matcher union is deferred to the runtime hook subsystem.
