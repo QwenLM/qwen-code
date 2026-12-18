@@ -306,7 +306,15 @@ export async function failUserAutoMemoryDream(
     metadata.status = status;
     metadata.lastAttemptAt = now.toISOString();
     if (status === 'failed') {
-      metadata.consecutiveFailures = (metadata.consecutiveFailures ?? 0) + 1;
+      // A failure on a different library starts a fresh streak: carrying the
+      // previous count over would leave the changed library a single attempt
+      // before retry_limit caps it.
+      metadata.consecutiveFailures =
+        failedFingerprint !== undefined &&
+        metadata.lastFailedFingerprint !== undefined &&
+        metadata.lastFailedFingerprint !== failedFingerprint
+          ? 1
+          : (metadata.consecutiveFailures ?? 0) + 1;
       if (failedFingerprint !== undefined) {
         metadata.lastFailedFingerprint = failedFingerprint;
       }

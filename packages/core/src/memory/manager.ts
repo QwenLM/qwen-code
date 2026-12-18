@@ -2826,8 +2826,14 @@ export class MemoryManager {
           now,
           (metadata) => {
             metadata.lastDreamAttemptAt = now.toISOString();
+            // A failure on a different library starts a fresh streak: carrying
+            // the previous count over would leave the changed library a single
+            // attempt before retry_limit caps it.
             metadata.consecutiveDreamFailures =
-              (metadata.consecutiveDreamFailures ?? 0) + 1;
+              metadata.lastDreamFailedFingerprint !== undefined &&
+              metadata.lastDreamFailedFingerprint !== failedPlan.fingerprint
+                ? 1
+                : (metadata.consecutiveDreamFailures ?? 0) + 1;
             metadata.lastDreamFailedFingerprint = failedPlan.fingerprint;
           },
           owner,

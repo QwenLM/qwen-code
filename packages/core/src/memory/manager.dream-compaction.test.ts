@@ -256,6 +256,57 @@ describe('MemoryManager Dream compaction scheduling, cooldowns, and retry limits
     expect(runManagedAutoMemoryDream).toHaveBeenCalledTimes(3);
   });
 
+  it('restarts the Project Dream retry budget when the failed library changes', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    await fs.mkdir(path.join(memoryRoot, 'project'), { recursive: true });
+    const verboseFile = path.join(memoryRoot, 'project', 'verbose.md');
+    await fs.writeFile(
+      verboseFile,
+      makeTopic('Verbose', 'z'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 100)),
+    );
+    vi.mocked(runManagedAutoMemoryDream).mockRejectedValue(
+      new Error('model error'),
+    );
+
+    const manager = new MemoryManager(async () => ['s1']);
+    const config = makeMockConfig();
+    // 2h apart: past the 1h failure backoff and the 10min session-scan throttle.
+    const attemptAt = (hour: number) =>
+      manager.scheduleDream({
+        projectRoot,
+        sessionId: `s-${hour}`,
+        config,
+        now: new Date(Date.UTC(2026, 11, 18, hour, 0, 0)),
+      });
+
+    for (const hour of [0, 2, 4]) {
+      const attempt = await attemptAt(hour);
+      expect(attempt.status).toBe('scheduled');
+      await attempt.promise;
+    }
+    expect(await attemptAt(6)).toEqual({
+      status: 'skipped',
+      skippedReason: 'retry_limit',
+    });
+
+    // A different library is a fresh failure streak, so it gets the full three
+    // attempts rather than inheriting the capped count and one last try.
+    await fs.writeFile(
+      verboseFile,
+      makeTopic('Verbose', 'y'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 400)),
+    );
+    for (const hour of [8, 10, 12]) {
+      const attempt = await attemptAt(hour);
+      expect(attempt.status).toBe('scheduled');
+      await attempt.promise;
+    }
+    expect(await attemptAt(14)).toEqual({
+      status: 'skipped',
+      skippedReason: 'retry_limit',
+    });
+    expect(runManagedAutoMemoryDream).toHaveBeenCalledTimes(6);
+  });
+
   it('triggers User Dream on oversized files and respects retry limit', async () => {
     await ensureUserAutoMemoryScaffold();
     const userRoot = getUserAutoMemoryRoot();
@@ -298,5 +349,66 @@ describe('MemoryManager Dream compaction scheduling, cooldowns, and retry limits
       status: 'skipped',
       skippedReason: 'retry_limit',
     });
+  });
+
+  it('restarts the User Dream retry budget when the failed library changes', async () => {
+    await ensureUserAutoMemoryScaffold();
+    const userRoot = getUserAutoMemoryRoot();
+    await fs.mkdir(path.join(userRoot, 'user'), { recursive: true });
+    const longPrefsFile = path.join(userRoot, 'user', 'long-prefs.md');
+    await fs.writeFile(
+      longPrefsFile,
+      makeTopic(
+        'Long Prefs',
+        'u'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 150),
+      ),
+    );
+
+    const state = await recordUserAutoMemoryMutation(
+      new Date('2026-12-18T00:00:00.000Z'),
+    );
+    expect(state.metadata.pendingReason).toBe('oversized_bodies');
+
+    vi.mocked(runManagedUserAutoMemoryDream).mockRejectedValue(
+      new Error('user dream error'),
+    );
+    const manager = new MemoryManager();
+    const config = makeMockConfig();
+    const attemptAt = (hour: number) =>
+      manager.scheduleUserDream({
+        projectRoot,
+        config,
+        now: new Date(Date.UTC(2026, 11, 18, hour, 0, 0)),
+      });
+
+    for (const hour of [0, 2, 4]) {
+      const attempt = await attemptAt(hour);
+      expect(attempt.status).toBe('scheduled');
+      await attempt.promise;
+    }
+    expect(await attemptAt(6)).toEqual({
+      status: 'skipped',
+      skippedReason: 'retry_limit',
+    });
+
+    // A different library is a fresh failure streak, so it gets the full three
+    // attempts rather than inheriting the capped count and one last try.
+    await fs.writeFile(
+      longPrefsFile,
+      makeTopic(
+        'Long Prefs',
+        't'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 250),
+      ),
+    );
+    for (const hour of [8, 10, 12]) {
+      const attempt = await attemptAt(hour);
+      expect(attempt.status).toBe('scheduled');
+      await attempt.promise;
+    }
+    expect(await attemptAt(14)).toEqual({
+      status: 'skipped',
+      skippedReason: 'retry_limit',
+    });
+    expect(runManagedUserAutoMemoryDream).toHaveBeenCalledTimes(6);
   });
 });
