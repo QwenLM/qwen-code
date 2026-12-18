@@ -71,9 +71,25 @@ Keep in a context file only what is always true — identity, vocabulary, a hard
 
 The base prompt is already the smallest of the resident categories, and roughly a third of it is safety and permission text that must not be edited. Its gated tool guidance follows the declared set, with an exception for bridge-reachable Agent; other tools named by those entries still need declarations. Trimming your tool surface can therefore shrink that guidance as well. Replacing it wholesale with `--system-prompt` is possible and is the highest-risk change on this page; if you do, diff the upstream prompt on every upgrade.
 
+## When a fresh subagent starts with a large prompt
+
+`/context detail` describes the session where you run it. A fresh `general-purpose` subagent starts without the parent’s conversation history, but its first request can still be larger.
+
+In the default `direct` mode, a fresh built-in `general-purpose` worker receives a list of deferred MCP tool names. It looks up a schema with `tool_search` and invokes the tool with `tool_call`. This can add a round trip the first time it needs a tool. Tools marked visible or always loaded keep their schemas. If either bridge tool is unavailable, the worker receives full MCP schemas up front.
+
+A fresh worker builds its own tool registry. An MCP schema preloaded in the parent through `tools.toolSearch.threshold` can still be deferred in the worker. Use `tools.visible` to keep a specific tool declared in both. If a long task loses the initial list of names after context compaction, the worker can search by keyword with `tool_search`.
+
+Custom subagents that omit `tools` or use `tools: ["*"]` receive full schemas for inherited MCP tools and ordinary deferred built-ins, regardless of the preload threshold. The `tools.eager` allowlist can withhold eligible built-in schemas. It exempts MCP tools.
+
+To narrow access for one worker while keeping the servers available in the parent, set one of these options in its [frontmatter](sub-agents.md#tool-configuration).
+
+- For a worker that needs only file reads and search, use `tools: [read_file, grep_search]`.
+- To keep the other inherited tools but exclude one MCP server, use `disallowedTools: ["mcp__example"]`. Replace `example` with the server name.
+
+The worker can no longer call the excluded tools. To measure the change, give two fresh workers the same task, one with the restriction and one without. Compare the tool declarations in their first requests. The run’s total input tokens include every turn.
+
 ## Traps
 
-- **Subagents get the deferred tools too.** A subagent that does not declare an explicit tool list receives every registered tool's schema, deferred ones included, and does not go through ToolSearch. `tools.eager` and `permissions.deny` are the only knobs that reach it; the preload threshold does not.
 - **The background memory agents need their full tool lists, and the two lists differ.** The project Dream worker needs six tools (`read_file`, `grep_search`, `glob`, `run_shell_command`, `write_file`, `edit`); automatic extraction needs five — the same set without `run_shell_command`, which it denies by design. Denying a tool either agent actually holds degrades it silently rather than erroring. So do not deny `run_shell_command` globally just to drop its declaration: Dream still needs it.
 - **Tokens can move rather than disappear.** Take away `grep_search` and `glob` and the model may reach for `grep` and `find` through the shell, whose output lands in the conversation. New output adds input tokens when first sent; unchanged history containing it may hit the provider's prefix cache on later requests. Judge a change by total input tokens per task, provider-reported cached and uncached input, and the actual bill, not by the prefix alone.
 - **Resumed sessions re-send what they need.** A demoted tool that appears in a resumed session's history gets its schema back automatically; a denied tool does not.

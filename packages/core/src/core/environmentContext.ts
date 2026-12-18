@@ -578,10 +578,15 @@ function formatAgentAvailabilityLine(agent: AgentAvailabilityEntry): string {
 
 export function buildDeferredToolsReminder(
   toolRegistry: ToolRegistry,
+  includeTool?: (tool: DeferredToolSummary) => boolean,
 ): string | null {
   const deferredTools = toolRegistry
     .getDeferredToolSummary()
-    .filter((tool) => !toolRegistry.isDeferredToolRevealed(tool.name));
+    .filter(
+      (tool) =>
+        (!includeTool || includeTool(tool)) &&
+        !toolRegistry.isDeferredToolRevealed(tool.name),
+    );
 
   // Nothing to advertise — return before touching the registry's tool lookup,
   // which callers with minimal registry stubs (e.g. fork-resume tests) may not
@@ -883,7 +888,9 @@ export async function buildStartupContextReminder(
 }
 
 export interface InitialChatHistoryOptions {
-  includeDeferredToolsReminder?: boolean;
+  includeDeferredToolsReminder?:
+    | boolean
+    | ((tool: DeferredToolSummary) => boolean);
   // Whether to include the session-start <available_skills> snapshot. Defaults
   // to true; subagents pass false (they often run with a restricted tool list
   // that excludes the Skill tool, so announcing skills they can't invoke wastes
@@ -967,7 +974,12 @@ export async function getInitialChatHistory(
     asPart(options.gitStatus ? wrapSystemReminder(options.gitStatus) : null),
     asPart(
       includeDeferredToolsReminder
-        ? buildDeferredToolsReminder(toolRegistry)
+        ? buildDeferredToolsReminder(
+            toolRegistry,
+            includeDeferredToolsReminder === true
+              ? undefined
+              : includeDeferredToolsReminder,
+          )
         : null,
     ),
   ].filter((part): part is Part => part !== null);
