@@ -13,11 +13,20 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   diffDreamSnapshots,
   dreamRelativePaths,
+  restoreFailedDreamChanges,
   snapshotDreamFiles,
   validateDreamSnapshotChanges,
   type AutoMemoryDreamResult,
   type DreamSnapshotEntry,
 } from './dream.js';
+import {
+  analyzeDreamCompactionSafe,
+  buildDreamCompactionReport,
+  countShortenedDreamEntries,
+  evaluateDreamCompactionPressure,
+  formatDreamCompactionSummary,
+  type DreamCompactionPlan,
+} from './dream-compaction.js';
 import {
   applyDreamOperations,
   type AppliedDreamOperations,
@@ -35,6 +44,7 @@ import {
   AUTO_MEMORY_SCHEMA_VERSION,
   type UserAutoMemoryDreamStatus,
   type UserAutoMemoryMetadata,
+  type UserAutoMemoryPendingReason,
 } from './types.js';
 import { planUserAutoMemoryDreamByAgent } from './user-dream-agent-planner.js';
 
@@ -64,6 +74,14 @@ const USER_DREAM_STATUSES = new Set<UserAutoMemoryDreamStatus>([
   'noop',
   'failed',
   'cancelled',
+]);
+
+const USER_DREAM_PENDING_REASONS = new Set<UserAutoMemoryPendingReason>([
+  'dirty_mutations',
+  'document_limit',
+  'oversized_bodies',
+  'index_omissions',
+  'topic_growth',
 ]);
 
 function isValidTimestamp(value: unknown): value is string {
@@ -119,11 +137,20 @@ export async function readUserAutoMemoryMetadata(
     typeof value.status !== 'string' ||
     !USER_DREAM_STATUSES.has(value.status as UserAutoMemoryDreamStatus) ||
     (value.pendingReason !== undefined &&
-      value.pendingReason !== 'dirty_mutations' &&
-      value.pendingReason !== 'document_limit') ||
+      !USER_DREAM_PENDING_REASONS.has(value.pendingReason)) ||
     (value.lastDreamAt !== undefined && !isValidTimestamp(value.lastDreamAt)) ||
     (value.lastAttemptAt !== undefined &&
-      !isValidTimestamp(value.lastAttemptAt))
+      !isValidTimestamp(value.lastAttemptAt)) ||
+    (value.lastDreamLibraryFingerprint !== undefined &&
+      typeof value.lastDreamLibraryFingerprint !== 'string') ||
+    (value.lastDreamActiveTopicCount !== undefined &&
+      (!Number.isSafeInteger(value.lastDreamActiveTopicCount) ||
+        value.lastDreamActiveTopicCount < 0)) ||
+    (value.consecutiveFailures !== undefined &&
+      (!Number.isSafeInteger(value.consecutiveFailures) ||
+        value.consecutiveFailures < 0)) ||
+    (value.lastFailedFingerprint !== undefined &&
+      typeof value.lastFailedFingerprint !== 'string')
   ) {
     const replacement = defaultUserMetadata(now);
     await atomicWriteFile(
@@ -178,12 +205,20 @@ async function countUserDocuments(): Promise<number> {
 function pendingReason(
   dirtyMutations: number,
   documentCount: number,
+  compactionPlan?: DreamCompactionPlan,
+  metadata?: Pick<
+    UserAutoMemoryMetadata,
+    'lastDreamLibraryFingerprint' | 'lastDreamActiveTopicCount'
+  >,
 ): UserAutoMemoryMetadata['pendingReason'] {
   if (documentCount >= DEFAULT_USER_DREAM_DOCUMENT_LIMIT) {
     return 'document_limit';
   }
   if (dirtyMutations >= DEFAULT_USER_DREAM_DIRTY_MUTATIONS) {
     return 'dirty_mutations';
+  }
+  if (compactionPlan && metadata) {
+    return evaluateDreamCompactionPressure(compactionPlan, metadata);
   }
   return undefined;
 }
@@ -192,11 +227,17 @@ export async function recordUserAutoMemoryMutation(
   now = new Date(),
 ): Promise<UserMemoryMutationState> {
   const documentCount = await countUserDocuments();
+  const compactionPlan =
+    documentCount > 0
+      ? await analyzeDreamCompactionSafe(getUserAutoMemoryRoot(), 'user')
+      : undefined;
   const metadata = await mutateUserMetadata(now, (current) => {
     current.dirtyMutations += 1;
     current.pendingReason = pendingReason(
       current.dirtyMutations,
       documentCount,
+      compactionPlan,
+      current,
     );
     if (current.status !== 'running') {
       current.status = current.pendingReason ? 'pending' : 'idle';
@@ -219,15 +260,34 @@ export async function completeUserAutoMemoryDream(
   now = new Date(),
 ): Promise<UserAutoMemoryMetadata> {
   const documentCount = await countUserDocuments();
+  const compactionPlan =
+    documentCount > 0
+      ? await analyzeDreamCompactionSafe(getUserAutoMemoryRoot(), 'user')
+      : undefined;
   return mutateUserMetadata(now, (metadata) => {
     metadata.dirtyMutations = Math.max(
       0,
       metadata.dirtyMutations - dirtyAtStart,
     );
     metadata.lastDreamAt = now.toISOString();
+    const fingerprint =
+      result.libraryFingerprint ?? compactionPlan?.fingerprint;
+    if (fingerprint !== undefined) {
+      metadata.lastDreamLibraryFingerprint = fingerprint;
+    }
+    const activeTopics =
+      result.compactionReport?.after.activeTopics ??
+      compactionPlan?.metrics.activeTopics;
+    if (activeTopics !== undefined) {
+      metadata.lastDreamActiveTopicCount = activeTopics;
+    }
+    metadata.consecutiveFailures = 0;
+    delete metadata.lastFailedFingerprint;
     metadata.pendingReason = pendingReason(
       metadata.dirtyMutations,
       documentCount,
+      compactionPlan,
+      metadata,
     );
     metadata.status = metadata.pendingReason
       ? 'pending'
@@ -240,10 +300,17 @@ export async function completeUserAutoMemoryDream(
 export async function failUserAutoMemoryDream(
   status: 'failed' | 'cancelled',
   now = new Date(),
+  failedFingerprint?: string,
 ): Promise<UserAutoMemoryMetadata> {
   return mutateUserMetadata(now, (metadata) => {
     metadata.status = status;
     metadata.lastAttemptAt = now.toISOString();
+    if (status === 'failed') {
+      metadata.consecutiveFailures = (metadata.consecutiveFailures ?? 0) + 1;
+      if (failedFingerprint !== undefined) {
+        metadata.lastFailedFingerprint = failedFingerprint;
+      }
+    }
   });
 }
 
@@ -258,14 +325,24 @@ export async function runManagedUserAutoMemoryDream(
     force: true,
   });
   const before = await snapshotDreamFiles(memoryRoot, 'user');
+  const beforePlan = await analyzeDreamCompactionSafe(memoryRoot, 'user');
   let agent;
   try {
     agent = await planUserAutoMemoryDreamByAgent(
       config,
       projectRoot,
       abortSignal,
+      { compactionPlan: beforePlan },
     );
   } catch (error) {
+    const partial = await snapshotDreamFiles(memoryRoot, 'user').catch(
+      () => undefined,
+    );
+    if (partial) {
+      await restoreFailedDreamChanges(memoryRoot, before, partial, undefined, {
+        skipPreviouslyInvalid: true,
+      });
+    }
     await fs
       .rm(path.join(memoryRoot, DREAM_OPERATIONS_FILENAME), { force: true })
       .catch(() => {});
@@ -279,7 +356,25 @@ export async function runManagedUserAutoMemoryDream(
   );
   try {
     const written = await snapshotDreamFiles(memoryRoot, 'user');
-    validateDreamSnapshotChanges(before, written, writtenPaths);
+    try {
+      validateDreamSnapshotChanges(before, written, writtenPaths);
+      validateDreamSnapshotChanges(before, written, undefined, {
+        skipPreviouslyInvalid: true,
+      });
+    } catch (validationError) {
+      await restoreFailedDreamChanges(
+        memoryRoot,
+        before,
+        written,
+        writtenPaths,
+        { removeNewInvalid: true },
+      );
+      await restoreFailedDreamChanges(memoryRoot, before, written, undefined, {
+        skipPreviouslyInvalid: true,
+        removeNewInvalid: false,
+      });
+      throw validationError;
+    }
     abortSignal?.throwIfAborted();
     operations = await applyDreamOperations(memoryRoot, before, abortSignal);
     after = await snapshotDreamFiles(memoryRoot, 'user');
@@ -296,12 +391,32 @@ export async function runManagedUserAutoMemoryDream(
   if (!abortSignal?.aborted) {
     await rebuildAutoMemoryIndexAtRoot(memoryRoot, 'user');
   }
-  const summary = agent.finalText?.trim().slice(0, 300) ?? 'completed';
+  const afterPlan = await analyzeDreamCompactionSafe(memoryRoot, 'user');
+  const shortenedEntries = countShortenedDreamEntries(
+    before,
+    after,
+    writtenPaths,
+  );
+  const compactionReport = buildDreamCompactionReport({
+    beforePlan,
+    afterPlan,
+    shortenedEntries,
+    mergedEntries: operations.dedupedEntries,
+    archivedEntries: operations.archivedEntries,
+  });
   const result: AutoMemoryDreamResult = {
     ...changes,
     dedupedEntries: operations.dedupedEntries,
     splitEntries: operations.splitEntries,
-    systemMessage: `Managed User Memory dream: ${summary}`,
+    archivedEntries: operations.archivedEntries,
+    shortenedEntries,
+    deferredEntries: compactionReport.deferredEntries,
+    compactionReport,
+    libraryFingerprint: afterPlan.fingerprint,
+    systemMessage: formatDreamCompactionSummary(
+      'Managed User Memory dream',
+      compactionReport,
+    ),
   };
 
   return result;

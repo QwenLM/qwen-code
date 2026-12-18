@@ -102,8 +102,10 @@ describe('Dream operations', () => {
 
     expect(result).toEqual({
       deletedPaths: ['feedback/long.md'],
+      archivedPaths: [],
       dedupedEntries: 0,
       splitEntries: 1,
+      archivedEntries: 0,
     });
     await expect(
       fs.stat(path.join(memoryRoot, 'feedback', 'long.md')),
@@ -340,5 +342,145 @@ describe('Dream operations', () => {
     await expect(fs.readFile(source, 'utf-8')).resolves.toContain(
       'Concurrent update',
     );
+  });
+
+  it('archives superseded files into archive/ before removing active copies', async () => {
+    const relativePath = 'feedback/superseded.md';
+    const source = path.join(memoryRoot, relativePath);
+    const target = path.join(memoryRoot, 'feedback', 'canonical.md');
+    await fs.writeFile(source, memory('feedback', 'Superseded'));
+    await fs.writeFile(target, memory('feedback', 'Canonical'));
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [],
+        archive: [relativePath],
+        operations: [
+          {
+            type: 'dedupe',
+            sources: [relativePath],
+            target: 'feedback/canonical.md',
+          },
+        ],
+      }),
+    );
+
+    const result = await applyDreamOperations(memoryRoot, before);
+
+    expect(result).toEqual({
+      deletedPaths: [relativePath],
+      archivedPaths: [relativePath],
+      dedupedEntries: 1,
+      splitEntries: 0,
+      archivedEntries: 1,
+    });
+    await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      fs.readFile(path.join(memoryRoot, 'archive', relativePath), 'utf-8'),
+    ).resolves.toContain('Superseded');
+  });
+
+  it('does not overwrite an existing archive file on name collision', async () => {
+    const relativePath = 'feedback/old.md';
+    const source = path.join(memoryRoot, relativePath);
+    const existingArchive = path.join(memoryRoot, 'archive', relativePath);
+    await fs.writeFile(source, memory('feedback', 'Newer retired'));
+    await fs.mkdir(path.dirname(existingArchive), { recursive: true });
+    await fs.writeFile(existingArchive, 'Previously archived content');
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [relativePath],
+        archive: [relativePath],
+        operations: [],
+      }),
+    );
+
+    const result = await applyDreamOperations(memoryRoot, before);
+
+    expect(result.archivedEntries).toBe(1);
+    expect(result.deletedPaths).toEqual([relativePath]);
+    await expect(fs.readFile(existingArchive, 'utf-8')).resolves.toBe(
+      'Previously archived content',
+    );
+    const archivedFiles = await fs.readdir(path.dirname(existingArchive));
+    expect(archivedFiles).toHaveLength(2);
+    const suffixed = archivedFiles.find((name) => name !== 'old.md');
+    expect(suffixed).toMatch(/^old-\d+-[0-9a-f]{8}\.md$/);
+    await expect(
+      fs.readFile(path.join(path.dirname(existingArchive), suffixed!), 'utf-8'),
+    ).resolves.toContain('Newer retired');
+  });
+
+  it('rejects archiving pinned or archive paths and symlinked archive dirs', async () => {
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [],
+        archive: ['pinned/rule.md'],
+        operations: [],
+      }),
+    );
+    await expect(applyDreamOperations(memoryRoot, new Map())).rejects.toThrow(
+      'unsafe path',
+    );
+
+    const outsideDir = path.join(tempDir, 'outside-archive');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.symlink(outsideDir, path.join(memoryRoot, 'archive'));
+    const sourcePath = 'feedback/retire.md';
+    await fs.writeFile(
+      path.join(memoryRoot, sourcePath),
+      memory('feedback', 'Retire'),
+    );
+    const before = await snapshotDeletes(memoryRoot, sourcePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [],
+        archive: [sourcePath],
+        operations: [],
+      }),
+    );
+
+    await expect(applyDreamOperations(memoryRoot, before)).rejects.toThrow(
+      'symlink',
+    );
+    await expect(
+      fs.readFile(path.join(memoryRoot, sourcePath), 'utf-8'),
+    ).resolves.toContain('Retire');
+  });
+
+  it('cleans up created archive backups and keeps originals if pre-unlink fails', async () => {
+    const relativePath = 'feedback/race.md';
+    const source = path.join(memoryRoot, relativePath);
+    await fs.writeFile(source, memory('feedback', 'Initial'));
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [],
+        archive: [relativePath],
+        operations: [],
+      }),
+    );
+
+    await expect(
+      applyDreamOperations(memoryRoot, before, undefined, async () => {
+        throw new Error('simulated pre-delete commit failure');
+      }),
+    ).rejects.toThrow('simulated pre-delete commit failure');
+
+    await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Initial');
+    const archiveFeedbackDir = path.join(memoryRoot, 'archive', 'feedback');
+    const entries = await fs.readdir(archiveFeedbackDir).catch(() => []);
+    expect(entries).toEqual([]);
   });
 });

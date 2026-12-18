@@ -69,6 +69,11 @@ export interface AutoMemoryMetadata {
   lastDreamSessionId?: string;
   lastDreamTouchedTopics?: AutoMemoryType[];
   lastDreamStatus?: 'updated' | 'noop';
+  lastDreamLibraryFingerprint?: string;
+  lastDreamActiveTopicCount?: number;
+  lastDreamAttemptAt?: string;
+  consecutiveDreamFailures?: number;
+  lastDreamFailedFingerprint?: string;
   recentSessionIdsSinceDream?: string[];
   /**
    * Outcome of the one-time import from the pre-injective (`sanitizeCwd`) key.
@@ -95,15 +100,26 @@ export type UserAutoMemoryDreamStatus =
   | 'failed'
   | 'cancelled';
 
+export type UserAutoMemoryPendingReason =
+  | 'dirty_mutations'
+  | 'document_limit'
+  | 'oversized_bodies'
+  | 'index_omissions'
+  | 'topic_growth';
+
 export interface UserAutoMemoryMetadata {
   version: typeof AUTO_MEMORY_SCHEMA_VERSION;
   createdAt: string;
   updatedAt: string;
   lastDreamAt?: string;
   lastAttemptAt?: string;
+  lastDreamLibraryFingerprint?: string;
+  lastDreamActiveTopicCount?: number;
+  consecutiveFailures?: number;
+  lastFailedFingerprint?: string;
   dirtyMutations: number;
   status: UserAutoMemoryDreamStatus;
-  pendingReason?: 'dirty_mutations' | 'document_limit';
+  pendingReason?: UserAutoMemoryPendingReason;
 }
 
 export interface AutoMemoryExtractCursor {

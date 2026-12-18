@@ -23,6 +23,11 @@ import { ToolNames } from '../tools/tool-names.js';
 import { escapeShellArg, getShellConfiguration } from '../utils/shell-utils.js';
 import { createMemoryScopedAgentConfig } from './memory-scoped-agent-config.js';
 import { DREAM_OPERATIONS_FILENAME } from './dream-operations.js';
+import {
+  analyzeDreamCompactionSafe,
+  renderDreamPriorityPromptSection,
+  type DreamCompactionPlan,
+} from './dream-compaction.js';
 import { scanAutoMemoryTopicDocuments } from './scan.js';
 import { renderWriterKeywordVocabularySnapshot } from './writer-keyword-vocabulary.js';
 import {
@@ -44,7 +49,9 @@ Rules:
 - Leave \`${AUTO_MEMORY_PINNED_DIRNAME}/\` out of consolidation analysis; do not list, read, or compare its files during Dream.
 - Leave the top-level \`${AUTO_MEMORY_ARCHIVE_DIRNAME}/\` directory out of consolidation; never modify, merge, or delete archived files.
 - Merge semantically duplicate entries among writable topic files. Write the surviving topic and schedule the redundant files for runtime deletion.
-- Preserve all durable information; do not delete content that is still accurate.
+- Preserve all durable information; do not delete content that is still accurate. Age or length alone never justifies discarding a fact.
+- Condense oversized files by removing repeated explanations and incidental investigation logs while keeping the current conclusion, applicability, exceptions, supporting evidence, and unresolved conflicts awaiting verification.
+- Split a topic only when its resulting parts are useful independently.
 - Fix contradicted or stale facts only when the evidence is clear from the existing memory content or recent transcript signal.
 - Keep each file independently retrievable: one coherent fact, rule, preference, or reference per file.
 - Keep the body near or below 1,200 characters; preserve the complete fact or rule.
@@ -77,37 +84,43 @@ export function buildConsolidationTaskPrompt(
   options: {
     runtimeManagedOperations?: boolean;
     keywordVocabularySnapshot?: string;
+    compactionPlan?: DreamCompactionPlan;
   } = {},
 ): string {
   const quotedTranscriptDir =
     quoteShellPathWithTrailingSeparator(transcriptDir);
   const runtimeManagedOperations = options.runtimeManagedOperations ?? false;
+  const priorityPromptSection = options.compactionPlan
+    ? renderDreamPriorityPromptSection(options.compactionPlan)
+    : '';
   const deletionInstructions = runtimeManagedOperations
     ? [
-        '## Phase 4 — Schedule safe deletions',
+        '## Phase 4 — Schedule safe deletions and archives',
         '',
-        `If files must be removed, write \`${memoryRoot}/${DREAM_OPERATIONS_FILENAME}\` only after every replacement file is complete and valid.`,
+        `If files must be removed or archived, write \`${memoryRoot}/${DREAM_OPERATIONS_FILENAME}\` only after every replacement file is complete and valid.`,
         'Use paths relative to the memory directory and this exact JSON shape:',
         '`{"version":1,"delete":["project/old.md","feedback/long.md"],"operations":[{"type":"dedupe","sources":["project/old.md"],"target":"project/canonical.md"},{"type":"split","source":"feedback/long.md","targets":["feedback/rule-a.md","feedback/rule-b.md"]}]}`',
         '- `delete` contains every old file the runtime should remove',
+        '- Optional `archive` lists superseded files the runtime should copy safely into `archive/` before removing the active copy (can be used alone or alongside `delete`)',
         '- `dedupe` records redundant source files merged into a surviving target',
         '- `split` records one old source replaced by at least two surviving targets',
-        '- Every `dedupe` source and `split` source must also appear in `delete`; the runtime rejects the whole manifest otherwise',
-        '- Omit unrelated operation types; use an empty operations array for plain stale-file deletion',
-        '- Never schedule `MEMORY.md`, the operations file, an absolute path, or a path outside the memory directory',
-        `- Do not edit \`${memoryRoot}/${AUTO_MEMORY_INDEX_FILENAME}\`; the runtime validates operations, deletes scheduled files, and rebuilds it`,
+        '- Every `dedupe` source and `split` source must also appear in `delete` (or `archive`); the runtime rejects the whole manifest otherwise',
+        '- Omit unrelated operation types; use an empty operations array for plain stale-file deletion or archiving',
+        '- Never schedule `MEMORY.md`, the operations file, `pinned/`, `archive/`, an absolute path, or a path outside the memory directory',
+        `- Do not edit \`${memoryRoot}/${AUTO_MEMORY_INDEX_FILENAME}\`; the runtime validates operations, archives or deletes scheduled files, and rebuilds it`,
       ]
     : [
         '## Phase 4 — Finish topic updates',
         '',
         '- Use write_file or edit for topic updates. The runtime generates the project index.',
-        '- Leave deletions to the runtime-managed Dream operation.',
+        '- Leave deletions and archives to the runtime-managed Dream operation.',
       ];
 
   return [
     `Memory directory: \`${memoryRoot}\``,
     'This directory already exists — write to it directly with the write_file tool (do not run mkdir or check for its existence).',
     `Session transcripts: \`${transcriptDir}\` (large JSONL files — grep narrowly, don't read whole files)`,
+    ...(priorityPromptSection ? ['', priorityPromptSection] : []),
     '',
     '## Phase 1 — Orient',
     '',
@@ -147,10 +160,11 @@ export function buildConsolidationTaskPrompt(
     '- Remove duplicate, generic, or corpus-wide hub keywords.',
     '- Keep 2-6 discriminative retrieval terms or short phrases, each at most 64 characters and unique case-insensitively; prefer domain-qualified phrases over generic single words, with at most 2 exact identifiers last.',
     '- Refresh `description`, `category`, `usage_scenarios`, and `keywords` whenever the body meaning changes',
-    '- Inspect memories over roughly 1,200 characters and remove repetition or incidental detail',
-    '- Strongly compress or split memories over 2,400 characters',
-    '- Split only at semantic retrieval boundaries, never at a fixed character position',
-    '- Preserve the complete rule or fact, including `Why:` and `How to apply:` when present',
+    '- Inspect memories over roughly 1,200 characters and remove repeated explanations or incidental investigation logs',
+    '- Strongly compress or split memories over 2,400 characters; split only when each part is useful independently at retrieval time, never at a fixed character position',
+    '- Preserve the current conclusion, applicability, exceptions, supporting evidence, unresolved conflicts awaiting verification, and `Why:` / `How to apply:` when present',
+    '- Never discard a durable fact solely because of age or length; archive superseded material via Phase 4 when appropriate',
+    '- Leave already-concise, unchanged files untouched to avoid needless rewrites',
     '',
     options.keywordVocabularySnapshot?.trim() ?? '',
     '',
@@ -169,12 +183,18 @@ export async function planManagedAutoMemoryDreamByAgent(
   options: {
     suppressChatRecording?: boolean;
     projectMemoryOwner?: ProjectMemoryOwner;
+    compactionPlan?: DreamCompactionPlan;
   } = {},
 ): Promise<ForkedAgentResult> {
   const owner = options.projectMemoryOwner ?? config.getProjectMemoryOwner?.();
   const memoryRoot = getAutoMemoryRoot(projectRoot, owner);
   const transcriptDir = getTranscriptDir(projectRoot);
-  const docs = await scanAutoMemoryTopicDocuments(projectRoot, owner);
+  const [docs, compactionPlan] = await Promise.all([
+    scanAutoMemoryTopicDocuments(projectRoot, owner),
+    options.compactionPlan
+      ? Promise.resolve(options.compactionPlan)
+      : analyzeDreamCompactionSafe(memoryRoot, 'project', { owner }),
+  ]);
   const scopedConfig = createMemoryScopedAgentConfig(
     config,
     projectRoot,
@@ -193,6 +213,7 @@ export async function planManagedAutoMemoryDreamByAgent(
       keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(docs, {
         scopes: ['project'],
       }),
+      compactionPlan,
     }),
     systemPrompt: DREAM_AGENT_SYSTEM_PROMPT,
     maxTurns: config.getMemoryAgentMaxTurns() ?? MAX_TURNS,

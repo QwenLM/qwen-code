@@ -198,8 +198,10 @@ describe('dreamAgentPlanner', () => {
       applyDreamOperations(memoryRoot, beforeSnapshot),
     ).resolves.toEqual({
       deletedPaths: manifest.delete,
+      archivedPaths: [],
       dedupedEntries: 1,
       splitEntries: 1,
+      archivedEntries: 0,
     });
   });
 

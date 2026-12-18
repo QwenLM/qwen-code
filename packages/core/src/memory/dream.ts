@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import type { Config } from '../config/config.js';
+import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import {
   AUTO_MEMORY_INDEX_FILENAME,
   getAutoMemoryRoot,
@@ -37,6 +38,14 @@ import {
   type AppliedDreamOperations,
   DREAM_OPERATIONS_FILENAME,
 } from './dream-operations.js';
+import {
+  analyzeDreamCompactionSafe,
+  buildDreamCompactionReport,
+  countShortenedDreamEntries,
+  formatDreamCompactionSummary,
+  isProtectedDreamRelativePath,
+  type DreamCompactionReport,
+} from './dream-compaction.js';
 
 export interface AutoMemoryDreamResult {
   touchedTopics: AutoMemoryType[];
@@ -45,7 +54,12 @@ export interface AutoMemoryDreamResult {
   deletedEntries: number;
   dedupedEntries: number;
   splitEntries: number;
+  archivedEntries?: number;
+  shortenedEntries?: number;
+  deferredEntries?: number;
   keywordBackfilled: number;
+  compactionReport?: DreamCompactionReport;
+  libraryFingerprint?: string;
   /**
    * True when the on-disk corpus changed in ways the reported counters do
    * not cover: the dream agent holds a shell, so an unreported write or
@@ -59,6 +73,7 @@ export interface AutoMemoryDreamResult {
 
 export interface DreamSnapshotEntry {
   content: string;
+  bodyChars: number;
   type?: AutoMemoryType;
   keywordCount: number;
   valid: boolean;
@@ -107,6 +122,7 @@ export async function snapshotDreamFiles(
       }
       snapshot.set(relativePath, {
         content,
+        bodyChars: parsed?.body.length ?? content.length,
         type: parsed?.type,
         keywordCount: parsed?.keywords.length ?? 0,
         valid: validateStructuredAutoMemoryDocument(content).valid,
@@ -164,15 +180,26 @@ export function diffDreamSnapshots(
   };
 }
 
-export function validateDreamSnapshotChanges(
+function collectInvalidOrProtectedDreamChanges(
   before: Map<string, DreamSnapshotEntry>,
   after: Map<string, DreamSnapshotEntry>,
   includedPaths?: ReadonlySet<string>,
   options: { skipPreviouslyInvalid?: boolean } = {},
-): void {
+): Array<{ relativePath: string; reason: 'invalid' | 'protected' }> {
+  const violations: Array<{
+    relativePath: string;
+    reason: 'invalid' | 'protected';
+  }> = [];
   for (const [relativePath, entry] of after) {
     if (includedPaths && !includedPaths.has(relativePath)) continue;
     const previous = before.get(relativePath);
+    if (
+      isProtectedDreamRelativePath(relativePath) &&
+      previous?.content !== entry.content
+    ) {
+      violations.push({ relativePath, reason: 'protected' });
+      continue;
+    }
     // A document already invalid before the run is not this run's failure —
     // skipping it keeps pre-existing junk (or a concurrent writer's
     // half-saved file) from failing every dream. Only the unfiltered pass
@@ -182,9 +209,98 @@ export function validateDreamSnapshotChanges(
       continue;
     }
     if (previous?.content !== entry.content && !entry.valid) {
-      throw new Error(
-        `Dream produced an invalid memory document: ${relativePath}`,
-      );
+      violations.push({ relativePath, reason: 'invalid' });
+    }
+  }
+  return violations;
+}
+
+export function validateDreamSnapshotChanges(
+  before: Map<string, DreamSnapshotEntry>,
+  after: Map<string, DreamSnapshotEntry>,
+  includedPaths?: ReadonlySet<string>,
+  options: { skipPreviouslyInvalid?: boolean } = {},
+): void {
+  const [first] = collectInvalidOrProtectedDreamChanges(
+    before,
+    after,
+    includedPaths,
+    options,
+  );
+  if (!first) return;
+  if (first.reason === 'protected') {
+    throw new Error(
+      `Dream attempted to modify protected memory: ${first.relativePath}`,
+    );
+  }
+  throw new Error(
+    `Dream produced an invalid memory document: ${first.relativePath}`,
+  );
+}
+
+async function resolveRollbackFilePath(
+  memoryRoot: string,
+  relativePath: string,
+): Promise<string | undefined> {
+  const realRoot = await fs.realpath(memoryRoot).catch(() => undefined);
+  if (!realRoot) return undefined;
+  let current = realRoot;
+  for (const segment of relativePath.split('/')) {
+    current = path.join(current, segment);
+    const stats = await fs.lstat(current).catch(() => undefined);
+    if (!stats || stats.isSymbolicLink()) return undefined;
+  }
+  const resolved = await fs.realpath(current).catch(() => undefined);
+  if (!resolved) return undefined;
+  const rel = path.relative(realRoot, resolved);
+  if (
+    rel === '' ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    return undefined;
+  }
+  return resolved;
+}
+
+/**
+ * Restore any pre-dream originals that a failed or invalid Dream rewrite
+ * corrupted, and clean up newly-created invalid files. Only touches a file if
+ * its on-disk bytes still match the failed snapshot, so concurrent external
+ * edits are never clobbered.
+ */
+export async function restoreFailedDreamChanges(
+  memoryRoot: string,
+  before: Map<string, DreamSnapshotEntry>,
+  after: Map<string, DreamSnapshotEntry>,
+  includedPaths?: ReadonlySet<string>,
+  options: { skipPreviouslyInvalid?: boolean; removeNewInvalid?: boolean } = {},
+): Promise<void> {
+  const violations = collectInvalidOrProtectedDreamChanges(
+    before,
+    after,
+    includedPaths,
+    options,
+  );
+  for (const { relativePath } of violations) {
+    const failedEntry = after.get(relativePath);
+    if (!failedEntry) continue;
+    const targetPath = await resolveRollbackFilePath(memoryRoot, relativePath);
+    if (!targetPath) continue;
+    const current = await fs.readFile(targetPath, 'utf-8').catch(() => null);
+    if (current !== failedEntry.content) {
+      // A concurrent writer updated the file after the snapshot — keep theirs.
+      continue;
+    }
+    const previous = before.get(relativePath);
+    if (previous) {
+      await atomicWriteFile(targetPath, previous.content, {
+        encoding: 'utf-8',
+        noFollow: true,
+      }).catch(() => {});
+    } else if (options.removeNewInvalid) {
+      await fs.unlink(targetPath).catch(() => {});
     }
   }
 }
@@ -226,15 +342,31 @@ async function runDreamByAgent(
     force: true,
   });
   const before = await snapshotDreamFiles(memoryRoot, 'project', owner);
+  const beforePlan = await analyzeDreamCompactionSafe(memoryRoot, 'project', {
+    owner,
+  });
   let result;
   try {
     result = await planManagedAutoMemoryDreamByAgent(
       config,
       projectRoot,
       abortSignal,
-      options,
+      {
+        ...options,
+        compactionPlan: beforePlan,
+      },
     );
   } catch (error) {
+    const partial = await snapshotDreamFiles(
+      memoryRoot,
+      'project',
+      owner,
+    ).catch(() => undefined);
+    if (partial) {
+      await restoreFailedDreamChanges(memoryRoot, before, partial, undefined, {
+        skipPreviouslyInvalid: true,
+      });
+    }
     await fs
       .rm(path.join(memoryRoot, DREAM_OPERATIONS_FILENAME), { force: true })
       .catch(() => {});
@@ -248,15 +380,30 @@ async function runDreamByAgent(
       memoryRoot,
       result.filesWritten ?? result.filesTouched,
     );
-    validateDreamSnapshotChanges(before, written, writtenPaths);
-    // Fail closed on the filesystem, not the agent's self-report: the dream
-    // agent holds a shell, so a write it does not report (a heredoc with
-    // broken frontmatter, an `rm`) still lands on disk. Validate every
-    // document whose content changed, not only the reported paths — this
-    // must fire BEFORE applyDreamOperations unlinks the merge sources.
-    validateDreamSnapshotChanges(before, written, undefined, {
-      skipPreviouslyInvalid: true,
-    });
+    try {
+      validateDreamSnapshotChanges(before, written, writtenPaths);
+      // Fail closed on the filesystem, not the agent's self-report: the dream
+      // agent holds a shell, so a write it does not report (a heredoc with
+      // broken frontmatter, an `rm`) still lands on disk. Validate every
+      // document whose content changed, not only the reported paths — this
+      // must fire BEFORE applyDreamOperations unlinks the merge sources.
+      validateDreamSnapshotChanges(before, written, undefined, {
+        skipPreviouslyInvalid: true,
+      });
+    } catch (validationError) {
+      await restoreFailedDreamChanges(
+        memoryRoot,
+        before,
+        written,
+        writtenPaths,
+        { removeNewInvalid: true },
+      );
+      await restoreFailedDreamChanges(memoryRoot, before, written, undefined, {
+        skipPreviouslyInvalid: true,
+        removeNewInvalid: false,
+      });
+      throw validationError;
+    }
     abortSignal?.throwIfAborted();
     operations = await withProjectMemoryCommit(
       memoryRoot,
@@ -283,10 +430,30 @@ async function runDreamByAgent(
     // rebuild gate needs the unfiltered diff.
     const changes = diffDreamSnapshots(before, after, writtenPaths);
     const observed = diffDreamSnapshots(before, after);
+    const afterPlan = await analyzeDreamCompactionSafe(memoryRoot, 'project', {
+      owner,
+    });
+    const shortenedEntries = countShortenedDreamEntries(
+      before,
+      after,
+      writtenPaths,
+    );
+    const compactionReport = buildDreamCompactionReport({
+      beforePlan,
+      afterPlan,
+      shortenedEntries,
+      mergedEntries: operations.dedupedEntries,
+      archivedEntries: operations.archivedEntries,
+    });
     return {
       ...changes,
       dedupedEntries: operations.dedupedEntries,
       splitEntries: operations.splitEntries,
+      archivedEntries: operations.archivedEntries,
+      shortenedEntries,
+      deferredEntries: compactionReport.deferredEntries,
+      compactionReport,
+      libraryFingerprint: afterPlan.fingerprint,
       hasFilesystemChanges:
         observed.createdEntries +
           observed.updatedEntries +
@@ -296,11 +463,10 @@ async function runDreamByAgent(
         // never see a hand-written index; its rebuild trigger comes from
         // the reported write set.
         writtenPaths.has(AUTO_MEMORY_INDEX_FILENAME),
-      systemMessage: `Managed auto-memory dream (agent): ${
-        result.finalText
-          ? result.finalText.trim().slice(0, 300)
-          : `updated ${result.filesTouched.length} file(s)`
-      }`,
+      systemMessage: formatDreamCompactionSummary(
+        'Managed auto-memory dream (agent)',
+        compactionReport,
+      ),
     };
   } catch (error) {
     await fs
@@ -417,6 +583,10 @@ export async function runManagedAutoMemoryDream(
       options.sessionId,
       hasChanges,
       owner,
+      {
+        libraryFingerprint: agentResult.libraryFingerprint,
+        activeTopicCount: agentResult.compactionReport?.after.activeTopics,
+      },
     );
   }
 
@@ -445,6 +615,10 @@ async function updateDreamMetadataResult(
   sessionId?: string,
   hasChanges = touchedTopics.length > 0,
   owner?: ProjectMemoryOwner,
+  compactionState?: {
+    libraryFingerprint?: string;
+    activeTopicCount?: number;
+  },
 ): Promise<void> {
   try {
     await updateProjectMemoryMetadata(
@@ -456,6 +630,16 @@ async function updateDreamMetadataResult(
         metadata.lastDreamAt = iso;
         metadata.lastDreamTouchedTopics = touchedTopics;
         metadata.lastDreamStatus = hasChanges ? 'updated' : 'noop';
+        if (compactionState?.libraryFingerprint !== undefined) {
+          metadata.lastDreamLibraryFingerprint =
+            compactionState.libraryFingerprint;
+        }
+        if (compactionState?.activeTopicCount !== undefined) {
+          metadata.lastDreamActiveTopicCount = compactionState.activeTopicCount;
+        }
+        metadata.consecutiveDreamFailures = 0;
+        delete metadata.lastDreamAttemptAt;
+        delete metadata.lastDreamFailedFingerprint;
         if (sessionId !== undefined) {
           metadata.lastDreamSessionId = sessionId;
           metadata.recentSessionIdsSinceDream = [];

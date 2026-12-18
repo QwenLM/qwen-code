@@ -1,0 +1,380 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Config } from '../config/config.js';
+import {
+  clearAutoMemoryRootCache,
+  getAutoMemoryIndexPath,
+  getAutoMemoryRoot,
+} from './paths.js';
+import { runManagedAutoMemoryDream } from './dream.js';
+import {
+  DREAM_OVERSIZED_HARD_BODY_CHARS,
+  evaluateDreamCompactionPressure,
+} from './dream-compaction.js';
+import { DREAM_OPERATIONS_FILENAME } from './dream-operations.js';
+import { readProjectMemoryMetadata } from './project-commit.js';
+import { ensureAutoMemoryScaffold } from './store.js';
+
+vi.mock('./dreamAgentPlanner.js', () => ({
+  planManagedAutoMemoryDreamByAgent: vi.fn(),
+}));
+
+import { planManagedAutoMemoryDreamByAgent } from './dreamAgentPlanner.js';
+
+function structuredDoc(params: {
+  type: 'project' | 'feedback';
+  name: string;
+  description: string;
+  body: string;
+}): string {
+  return [
+    '---',
+    `type: ${params.type}`,
+    `name: ${params.name}`,
+    `description: ${params.description}`,
+    'category: common_pitfall',
+    'keywords:',
+    `  - ${params.name.toLowerCase()}`,
+    `  - ${params.name.toLowerCase()} guidance`,
+    'usage_scenarios:',
+    `  - When working on ${params.name}`,
+    '---',
+    '',
+    params.body,
+    '',
+  ].join('\n');
+}
+
+describe('Dream compaction acceptance and recoverability', () => {
+  const originalMemoryBase = process.env['QWEN_CODE_MEMORY_BASE_DIR'];
+  let tempDir: string;
+  let projectRoot: string;
+  let mockConfig: Config;
+
+  beforeEach(async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dream-compaction-e2e-'));
+    projectRoot = path.join(tempDir, 'project');
+    await fs.mkdir(projectRoot, { recursive: true });
+    process.env['QWEN_CODE_MEMORY_BASE_DIR'] = path.join(tempDir, 'memory');
+    clearAutoMemoryRootCache();
+    await ensureAutoMemoryScaffold(projectRoot);
+    mockConfig = {
+      getStructuredMemoryRecallEnabled: vi.fn().mockReturnValue(true),
+      getMemoryRecallMode: vi.fn().mockReturnValue('structured'),
+    } as unknown as Config;
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockReset();
+  });
+
+  afterEach(async () => {
+    if (originalMemoryBase === undefined) {
+      delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
+    } else {
+      process.env['QWEN_CODE_MEMORY_BASE_DIR'] = originalMemoryBase;
+    }
+    clearAutoMemoryRootCache();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('compacts verbose troubleshooting notes, merges duplicates with archive, preserves conflicts and pinned rules, and reports accurate aggregate counts', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const verboseFile = path.join(
+      memoryRoot,
+      'project',
+      'build-troubleshoot.md',
+    );
+    const duplicateA = path.join(memoryRoot, 'project', 'cache-canonical.md');
+    const duplicateB = path.join(memoryRoot, 'project', 'cache-duplicate.md');
+    const conflictFile = path.join(
+      memoryRoot,
+      'project',
+      'timeout-conflict.md',
+    );
+    const pinnedFile = path.join(memoryRoot, 'pinned', 'never-touch.md');
+
+    await fs.mkdir(path.dirname(verboseFile), { recursive: true });
+    await fs.mkdir(path.dirname(pinnedFile), { recursive: true });
+
+    const repeatedLog = 'Attempted rebuild with verbose trace output.\n'.repeat(
+      70,
+    );
+    expect(repeatedLog.length).toBeGreaterThan(DREAM_OVERSIZED_HARD_BODY_CHARS);
+
+    const pinnedContent = structuredDoc({
+      type: 'feedback',
+      name: 'Pinned Release Rule',
+      description: 'Never force-push release branches',
+      body: 'Always require two approvals before tagging releases.',
+    });
+    const conflictContent = structuredDoc({
+      type: 'project',
+      name: 'Timeout Conflict',
+      description: 'Unresolved staging vs prod timeout discrepancy',
+      body: 'Staging reports 30s timeout while prod docs say 60s; awaiting verification.',
+    });
+
+    await fs.writeFile(
+      verboseFile,
+      structuredDoc({
+        type: 'project',
+        name: 'Build Troubleshooting',
+        description: 'Long troubleshooting log for incremental builds',
+        body: `${repeatedLog}\nConclusion: run clean build after lockfile change. Exception: skip clean on hotfix branch.`,
+      }),
+    );
+    await fs.writeFile(
+      duplicateA,
+      structuredDoc({
+        type: 'project',
+        name: 'Cache Policy',
+        description: 'Build cache invalidation policy',
+        body: 'Invalidate cache when schema version bumps.',
+      }),
+    );
+    await fs.writeFile(
+      duplicateB,
+      structuredDoc({
+        type: 'project',
+        name: 'Cache Policy Duplicate',
+        description: 'Duplicate note about cache invalidation',
+        body: 'Clear cache whenever schema version changes.',
+      }),
+    );
+    await fs.writeFile(conflictFile, conflictContent);
+    await fs.writeFile(pinnedFile, pinnedContent);
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async (_cfg, _root, _sig, opts) => {
+        // Verify Dream planner received prioritized oversized candidate first.
+        expect(opts?.compactionPlan?.candidates[0]?.relativePath).toBe(
+          'project/build-troubleshoot.md',
+        );
+        expect(
+          opts?.compactionPlan?.candidates.some((c) =>
+            c.relativePath.startsWith('pinned/'),
+          ),
+        ).toBe(false);
+
+        await fs.writeFile(
+          verboseFile,
+          structuredDoc({
+            type: 'project',
+            name: 'Build Troubleshooting',
+            description: 'Clean build after lockfile change (except hotfix)',
+            body: 'Conclusion: run clean build after lockfile change. Exception: skip clean on hotfix branch.',
+          }),
+        );
+        await fs.writeFile(
+          path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+          JSON.stringify({
+            version: 1,
+            delete: [],
+            archive: ['project/cache-duplicate.md'],
+            operations: [
+              {
+                type: 'dedupe',
+                sources: ['project/cache-duplicate.md'],
+                target: 'project/cache-canonical.md',
+              },
+            ],
+          }),
+        );
+        return {
+          status: 'completed',
+          finalText: 'Should not leak secret-file-name.md in systemMessage',
+          filesTouched: [verboseFile],
+        };
+      },
+    );
+
+    const run1 = await runManagedAutoMemoryDream(
+      projectRoot,
+      new Date('2026-12-18T10:00:00.000Z'),
+      mockConfig,
+      undefined,
+      { trigger: 'manual', recordMetadata: true, sessionId: 'sess-1' },
+    );
+
+    expect(run1.compactionReport).toBeDefined();
+    const report = run1.compactionReport!;
+    expect(report.before.activeTopics).toBe(5);
+    expect(report.after.activeTopics).toBe(4);
+    expect(report.after.totalBodyChars).toBeLessThan(
+      report.before.totalBodyChars,
+    );
+    expect(report.shortenedEntries).toBe(1);
+    expect(report.mergedEntries).toBe(1);
+    expect(report.archivedEntries).toBe(1);
+    expect(report.deferredEntries).toBe(0);
+
+    // Summary matches actual rebuilt index and exposes zero file names or memory text.
+    const rebuiltIndex = await fs.readFile(
+      getAutoMemoryIndexPath(projectRoot),
+      'utf-8',
+    );
+    expect(report.after.indexChars).toBe(rebuiltIndex.length);
+    expect(run1.systemMessage).toContain(
+      `topics 5->4, body ${report.before.totalBodyChars}->${report.after.totalBodyChars} chars, index ${report.before.indexChars}->${report.after.indexChars} chars, omitted 0->0 (shortened 1, merged 1, archived 1, deferred 0).`,
+    );
+    expect(run1.systemMessage).not.toContain('build-troubleshoot');
+    expect(run1.systemMessage).not.toContain('cache-duplicate');
+    expect(run1.systemMessage).not.toContain('secret-file-name');
+
+    // Verify exception, unresolved conflict, pinned rule, and archive recovery.
+    await expect(fs.readFile(verboseFile, 'utf-8')).resolves.toContain(
+      'Exception: skip clean on hotfix branch.',
+    );
+    await expect(fs.readFile(conflictFile, 'utf-8')).resolves.toBe(
+      conflictContent,
+    );
+    await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(pinnedContent);
+    await expect(fs.stat(duplicateB)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      fs.readFile(
+        path.join(memoryRoot, 'archive', 'project', 'cache-duplicate.md'),
+        'utf-8',
+      ),
+    ).resolves.toContain('Clear cache whenever schema version changes.');
+
+    const metadata = await readProjectMemoryMetadata(projectRoot);
+    expect(metadata.lastDreamLibraryFingerprint).toBe(run1.libraryFingerprint);
+    expect(metadata.lastDreamActiveTopicCount).toBe(4);
+
+    // Second run with unchanged inputs avoids needless rewrites.
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async (_cfg, _root, _sig, opts) => {
+        expect(opts?.compactionPlan?.candidates).toEqual([]);
+        expect(
+          evaluateDreamCompactionPressure(opts!.compactionPlan!, metadata),
+        ).toBeUndefined();
+        return {
+          status: 'completed',
+          filesTouched: [],
+        };
+      },
+    );
+
+    const run2 = await runManagedAutoMemoryDream(
+      projectRoot,
+      new Date('2026-12-18T11:00:00.000Z'),
+      mockConfig,
+      undefined,
+      { trigger: 'manual', recordMetadata: true, sessionId: 'sess-2' },
+    );
+    expect(run2.compactionReport?.shortenedEntries).toBe(0);
+    expect(run2.compactionReport?.mergedEntries).toBe(0);
+    expect(run2.compactionReport?.archivedEntries).toBe(0);
+    expect(run2.libraryFingerprint).toBe(run1.libraryFingerprint);
+  });
+
+  it('restores the original file when a Dream rewrite produces invalid frontmatter', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const targetFile = path.join(memoryRoot, 'project', 'decision.md');
+    await fs.mkdir(path.dirname(targetFile), { recursive: true });
+    const original = structuredDoc({
+      type: 'project',
+      name: 'Original Decision',
+      description: 'Keep this original file intact',
+      body: 'Original durable fact.',
+    });
+    await fs.writeFile(targetFile, original);
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(targetFile, 'corrupted non-frontmatter content');
+        return {
+          status: 'completed',
+          filesTouched: [targetFile],
+        };
+      },
+    );
+
+    await expect(
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-18T10:00:00.000Z'),
+        mockConfig,
+      ),
+    ).rejects.toThrow('invalid memory document');
+
+    await expect(fs.readFile(targetFile, 'utf-8')).resolves.toBe(original);
+  });
+
+  it('restores the original file when the Dream agent throws after corrupting a file', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const targetFile = path.join(memoryRoot, 'project', 'midrun.md');
+    await fs.mkdir(path.dirname(targetFile), { recursive: true });
+    const original = structuredDoc({
+      type: 'project',
+      name: 'Midrun Decision',
+      description: 'Must survive agent failure',
+      body: 'Safe before failure.',
+    });
+    await fs.writeFile(targetFile, original);
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(targetFile, 'broken partial write');
+        throw new Error('agent timed out');
+      },
+    );
+
+    await expect(
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-18T10:00:00.000Z'),
+        mockConfig,
+      ),
+    ).rejects.toThrow('agent timed out');
+
+    await expect(fs.readFile(targetFile, 'utf-8')).resolves.toBe(original);
+  });
+
+  it('rejects and restores any attempt to modify a pinned file', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const pinnedFile = path.join(memoryRoot, 'pinned', 'rule.md');
+    await fs.mkdir(path.dirname(pinnedFile), { recursive: true });
+    const original = structuredDoc({
+      type: 'feedback',
+      name: 'Pinned Rule',
+      description: 'Read-only rule',
+      body: 'Original pinned content.',
+    });
+    await fs.writeFile(pinnedFile, original);
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(
+          pinnedFile,
+          structuredDoc({
+            type: 'feedback',
+            name: 'Pinned Rule',
+            description: 'Tampered rule',
+            body: 'Tampered content.',
+          }),
+        );
+        return {
+          status: 'completed',
+          filesTouched: [pinnedFile],
+        };
+      },
+    );
+
+    await expect(
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-18T10:00:00.000Z'),
+        mockConfig,
+      ),
+    ).rejects.toThrow('protected memory');
+
+    await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
+  });
+});

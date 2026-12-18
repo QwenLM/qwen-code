@@ -12246,6 +12246,9 @@ class QwenAgent implements Agent {
             summary: result.systemMessage,
             touchedTopics: result.touchedTopics,
             dedupedEntries: result.dedupedEntries,
+            ...(result.compactionReport !== undefined
+              ? { compactionReport: result.compactionReport }
+              : {}),
           } as unknown as Record<string, unknown>;
         } catch (err) {
           if (err instanceof RequestError) {

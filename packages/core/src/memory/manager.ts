@@ -77,6 +77,13 @@ import {
   type AutoMemoryDreamResult,
 } from './dream.js';
 import {
+  analyzeDreamCompactionSafe,
+  DREAM_MAX_CONSECUTIVE_FAILURES,
+  DREAM_PROJECT_FAILURE_BACKOFF_HOURS,
+  evaluateDreamCompactionPressure,
+  type DreamCompactionPlan,
+} from './dream-compaction.js';
+import {
   forgetManagedAutoMemoryEntries,
   forgetManagedAutoMemoryMatches,
   selectManagedAutoMemoryForgetCandidates,
@@ -260,6 +267,8 @@ export interface DreamScheduleResult {
     | 'min_hours'
     | 'min_sessions'
     | 'scan_throttled'
+    | 'failure_backoff'
+    | 'retry_limit'
     | 'locked'
     | 'running'
     | 'memory_pressure'
@@ -281,6 +290,7 @@ export interface UserDreamScheduleResult {
     | 'not_pending'
     | 'min_hours'
     | 'failure_backoff'
+    | 'retry_limit'
     | 'locked'
     | 'running'
     | 'memory_pressure'
@@ -2229,6 +2239,15 @@ export class MemoryManager {
       return { status: 'skipped', skippedReason: 'min_hours' };
     }
 
+    const attemptElapsedHours = hoursSince(metadata.lastDreamAttemptAt, now);
+    if (
+      attemptElapsedHours !== null &&
+      attemptElapsedHours < DREAM_PROJECT_FAILURE_BACKOFF_HOURS &&
+      (metadata.consecutiveDreamFailures ?? 0) > 0
+    ) {
+      return { status: 'skipped', skippedReason: 'failure_backoff' };
+    }
+
     // Throttle the expensive session-count filesystem scan.
     // Return a distinct reason so callers can tell the difference between
     // "we know there aren't enough sessions" and "we haven't checked yet".
@@ -2247,8 +2266,37 @@ export class MemoryManager {
     );
     // Record scan time only after we actually performed the filesystem scan.
     this.dreamLastSessionScanAt.set(params.projectRoot, now.getTime());
+
+    const needsCompactionCheck =
+      sessionIds.length < minSessions ||
+      (metadata.consecutiveDreamFailures ?? 0) >=
+        DREAM_MAX_CONSECUTIVE_FAILURES;
+    const compactionPlan: DreamCompactionPlan | undefined = needsCompactionCheck
+      ? await analyzeDreamCompactionSafe(
+          getAutoMemoryRoot(params.projectRoot, owner),
+          'project',
+          { owner },
+        )
+      : undefined;
+
+    if (
+      (metadata.consecutiveDreamFailures ?? 0) >=
+        DREAM_MAX_CONSECUTIVE_FAILURES &&
+      (metadata.lastDreamFailedFingerprint === undefined ||
+        compactionPlan?.fingerprint === metadata.lastDreamFailedFingerprint)
+    ) {
+      return { status: 'skipped', skippedReason: 'retry_limit' };
+    }
+
+    let schedulingReason = 'min_sessions';
     if (sessionIds.length < minSessions) {
-      return { status: 'skipped', skippedReason: 'min_sessions' };
+      const pressureReason = compactionPlan
+        ? evaluateDreamCompactionPressure(compactionPlan, metadata)
+        : undefined;
+      if (!pressureReason) {
+        return { status: 'skipped', skippedReason: 'min_sessions' };
+      }
+      schedulingReason = pressureReason;
     }
 
     // If the previous dream's release failed (lockReleaseError surfaced
@@ -2308,7 +2356,7 @@ export class MemoryManager {
       // execution exposes no per-turn callback today, so without this
       // the section stays empty until completion.
       progressText: 'Scheduled managed auto-memory dream.',
-      metadata: { sessionCount: sessionIds.length },
+      metadata: { sessionCount: sessionIds.length, schedulingReason },
     });
 
     const promise = this.track(
@@ -2371,6 +2419,18 @@ export class MemoryManager {
       attemptElapsed < DEFAULT_USER_DREAM_FAILURE_BACKOFF_HOURS
     ) {
       return { status: 'skipped', skippedReason: 'failure_backoff' };
+    }
+    if ((metadata.consecutiveFailures ?? 0) >= DREAM_MAX_CONSECUTIVE_FAILURES) {
+      const compactionPlan = await analyzeDreamCompactionSafe(
+        getUserAutoMemoryRoot(),
+        'user',
+      );
+      if (
+        metadata.lastFailedFingerprint === undefined ||
+        compactionPlan.fingerprint === metadata.lastFailedFingerprint
+      ) {
+        return { status: 'skipped', skippedReason: 'retry_limit' };
+      }
     }
 
     const lockPath = getUserAutoMemoryConsolidationLockPath();
@@ -2611,6 +2671,18 @@ export class MemoryManager {
             deletedEntries: result.deletedEntries,
             dedupedEntries: result.dedupedEntries,
             splitEntries: result.splitEntries,
+            ...(result.archivedEntries !== undefined
+              ? { archivedEntries: result.archivedEntries }
+              : {}),
+            ...(result.shortenedEntries !== undefined
+              ? { shortenedEntries: result.shortenedEntries }
+              : {}),
+            ...(result.deferredEntries !== undefined
+              ? { deferredEntries: result.deferredEntries }
+              : {}),
+            ...(result.compactionReport !== undefined
+              ? { compactionReport: result.compactionReport }
+              : {}),
             keywordBackfilled: result.keywordBackfilled,
             lastDreamAt: now.toISOString(),
           },
@@ -2667,6 +2739,17 @@ export class MemoryManager {
               metadata.lastDreamTouchedTopics = result.touchedTopics;
               metadata.lastDreamStatus =
                 result.touchedTopics.length > 0 ? 'updated' : 'noop';
+              if (result.libraryFingerprint !== undefined) {
+                metadata.lastDreamLibraryFingerprint =
+                  result.libraryFingerprint;
+              }
+              if (result.compactionReport !== undefined) {
+                metadata.lastDreamActiveTopicCount =
+                  result.compactionReport.after.activeTopics;
+              }
+              metadata.consecutiveDreamFailures = 0;
+              delete metadata.lastDreamAttemptAt;
+              delete metadata.lastDreamFailedFingerprint;
               metadata.recentSessionIdsSinceDream = [];
             },
             owner,
@@ -2732,6 +2815,29 @@ export class MemoryManager {
         status: 'failed',
         error: error instanceof Error ? error.message : String(error),
       });
+      try {
+        const failedPlan = await analyzeDreamCompactionSafe(
+          getAutoMemoryRoot(params.projectRoot, owner),
+          'project',
+          { owner },
+        );
+        await updateProjectMemoryMetadata(
+          params.projectRoot,
+          now,
+          (metadata) => {
+            metadata.lastDreamAttemptAt = now.toISOString();
+            metadata.consecutiveDreamFailures =
+              (metadata.consecutiveDreamFailures ?? 0) + 1;
+            metadata.lastDreamFailedFingerprint = failedPlan.fingerprint;
+          },
+          owner,
+        );
+      } catch (metaError) {
+        debugLogger.warn(
+          `Failed to persist failed dream backoff metadata for ${record.id}:`,
+          metaError,
+        );
+      }
       if (params.config) {
         logMemoryDream(
           params.config,
@@ -2815,6 +2921,18 @@ export class MemoryManager {
           deletedEntries: result.deletedEntries,
           dedupedEntries: result.dedupedEntries,
           splitEntries: result.splitEntries,
+          ...(result.archivedEntries !== undefined
+            ? { archivedEntries: result.archivedEntries }
+            : {}),
+          ...(result.shortenedEntries !== undefined
+            ? { shortenedEntries: result.shortenedEntries }
+            : {}),
+          ...(result.deferredEntries !== undefined
+            ? { deferredEntries: result.deferredEntries }
+            : {}),
+          ...(result.compactionReport !== undefined
+            ? { compactionReport: result.compactionReport }
+            : {}),
           keywordBackfilled: result.keywordBackfilled,
         },
       });
@@ -2871,9 +2989,14 @@ export class MemoryManager {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      const failedFingerprint = cancelled
+        ? undefined
+        : (await analyzeDreamCompactionSafe(getUserAutoMemoryRoot(), 'user'))
+            .fingerprint;
       await failUserAutoMemoryDream(
         cancelled ? 'cancelled' : 'failed',
         now,
+        failedFingerprint,
       ).catch((metadataError: unknown) => {
         debugLogger.warn(
           'Failed to persist failed User Dream state:',

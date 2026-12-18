@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { validateStructuredAutoMemoryDocument } from './scan.js';
@@ -32,13 +33,16 @@ type DreamOperation = DedupeOperation | SplitOperation;
 interface DreamOperationsManifest {
   version: 1;
   delete: string[];
+  archive?: string[];
   operations: DreamOperation[];
 }
 
 export interface AppliedDreamOperations {
   deletedPaths: string[];
+  archivedPaths: string[];
   dedupedEntries: number;
   splitEntries: number;
+  archivedEntries: number;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -55,6 +59,7 @@ function parseManifest(value: unknown): DreamOperationsManifest {
   if (
     record['version'] !== 1 ||
     !isStringArray(record['delete']) ||
+    (record['archive'] !== undefined && !isStringArray(record['archive'])) ||
     !Array.isArray(record['operations'])
   ) {
     throw new Error('Dream operations manifest has an invalid schema.');
@@ -92,7 +97,14 @@ function parseManifest(value: unknown): DreamOperationsManifest {
     throw new Error('Dream operation has an invalid schema.');
   });
 
-  return { version: 1, delete: record['delete'], operations };
+  return {
+    version: 1,
+    delete: record['delete'],
+    ...(record['archive'] !== undefined
+      ? { archive: record['archive'] as string[] }
+      : {}),
+    operations,
+  };
 }
 
 function normalizeRelativeMarkdownPath(value: string): string {
@@ -160,6 +172,89 @@ async function validateTarget(
   }
 }
 
+async function ensureSafeArchiveDirectory(
+  realRoot: string,
+  relativeDirSegments: readonly string[],
+): Promise<string> {
+  let current = realRoot;
+  for (const segment of [AUTO_MEMORY_ARCHIVE_DIRNAME, ...relativeDirSegments]) {
+    if (!segment || segment === '.') continue;
+    current = path.join(current, segment);
+    try {
+      await fs.mkdir(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const stats = await fs.lstat(current);
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error(
+        `Dream archive directory cannot use symlinks or non-directories: ${segment}`,
+      );
+    }
+    const resolved = await fs.realpath(current);
+    if (!isWithinRoot(resolved, realRoot)) {
+      throw new Error(
+        `Dream archive directory escapes memory root: ${segment}`,
+      );
+    }
+  }
+  return fs.realpath(current);
+}
+
+async function createExclusiveArchiveBackup(
+  realRoot: string,
+  relativePath: string,
+  content: string,
+): Promise<{ backupPath: string; archiveRoot: string }> {
+  const dirPart = path.posix.dirname(relativePath);
+  const dirSegments = dirPart === '.' ? [] : dirPart.split('/');
+  const archiveRoot = await ensureSafeArchiveDirectory(realRoot, []);
+  const targetDir = await ensureSafeArchiveDirectory(realRoot, dirSegments);
+  const basename = path.posix.basename(relativePath);
+  const ext = path.posix.extname(basename);
+  const stem = ext ? basename.slice(0, -ext.length) : basename;
+
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const fileName =
+      attempt === 0
+        ? basename
+        : `${stem}-${Date.now()}-${randomBytes(4).toString('hex')}${ext}`;
+    const candidatePath = path.join(targetDir, fileName);
+    let handle: fs.FileHandle | undefined;
+    try {
+      handle = await fs.open(candidatePath, 'wx');
+      await handle.writeFile(content, 'utf-8');
+      await handle.sync();
+      await handle.close();
+      handle = undefined;
+    } catch (error) {
+      await handle?.close().catch(() => {});
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        continue;
+      }
+      throw error;
+    }
+    const stats = await fs.lstat(candidatePath);
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      await fs.unlink(candidatePath).catch(() => {});
+      throw new Error(
+        `Dream archive backup is not a regular file: ${relativePath}`,
+      );
+    }
+    const resolvedBackup = await fs.realpath(candidatePath);
+    if (!isWithinRoot(resolvedBackup, archiveRoot)) {
+      await fs.unlink(candidatePath).catch(() => {});
+      throw new Error(
+        `Dream archive backup escapes archive directory: ${relativePath}`,
+      );
+    }
+    return { backupPath: resolvedBackup, archiveRoot };
+  }
+  throw new Error(
+    `Failed to allocate unique archive path for ${relativePath}.`,
+  );
+}
+
 export async function applyDreamOperations(
   memoryRoot: string,
   beforeSnapshot: ReadonlyMap<string, { readonly content: string }>,
@@ -172,15 +267,29 @@ export async function applyDreamOperations(
     raw = await fs.readFile(manifestPath, 'utf-8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { deletedPaths: [], dedupedEntries: 0, splitEntries: 0 };
+      return {
+        deletedPaths: [],
+        archivedPaths: [],
+        dedupedEntries: 0,
+        splitEntries: 0,
+        archivedEntries: 0,
+      };
     }
     throw error;
   }
 
+  const createdBackups: string[] = [];
   try {
     const manifest = parseManifest(JSON.parse(raw) as unknown);
+    const realRoot = await fs.realpath(memoryRoot);
     const deletePaths = manifest.delete.map(normalizeRelativeMarkdownPath);
-    if (deletePaths.some((relativePath) => !beforeSnapshot.has(relativePath))) {
+    const archivePaths = (manifest.archive ?? []).map(
+      normalizeRelativeMarkdownPath,
+    );
+    if (
+      deletePaths.some((relativePath) => !beforeSnapshot.has(relativePath)) ||
+      archivePaths.some((relativePath) => !beforeSnapshot.has(relativePath))
+    ) {
       throw new Error(
         'Dream operations can only delete files from the pre-dream snapshot.',
       );
@@ -191,8 +300,48 @@ export async function applyDreamOperations(
         filePath: await resolveExistingFile(memoryRoot, relativePath),
       })),
     );
+    const resolvedArchives = await Promise.all(
+      archivePaths.map(async (relativePath) => ({
+        relativePath,
+        filePath: await resolveExistingFile(memoryRoot, relativePath),
+      })),
+    );
+    const deleteSet = new Set(resolvedDeletes.map(({ filePath }) => filePath));
+    if (deleteSet.size !== resolvedDeletes.length) {
+      throw new Error('Dream operations manifest contains duplicate deletes.');
+    }
+    const archiveSet = new Set(
+      resolvedArchives.map(({ filePath }) => filePath),
+    );
+    if (archiveSet.size !== resolvedArchives.length) {
+      throw new Error('Dream operations manifest contains duplicate archives.');
+    }
+
+    // Deduplicate paths that appear in both `delete` and `archive` so each
+    // source is unlinked once after its archive backup is verified.
+    const removalsByFilePath = new Map<
+      string,
+      { relativePath: string; filePath: string; archive: boolean }
+    >();
+    for (const item of resolvedDeletes) {
+      removalsByFilePath.set(item.filePath, {
+        ...item,
+        archive: archiveSet.has(item.filePath),
+      });
+    }
+    for (const item of resolvedArchives) {
+      if (!removalsByFilePath.has(item.filePath)) {
+        removalsByFilePath.set(item.filePath, {
+          ...item,
+          archive: true,
+        });
+      }
+    }
+    const removals = [...removalsByFilePath.values()];
+    const removalSet = new Set(removalsByFilePath.keys());
+
     await Promise.all(
-      resolvedDeletes.map(async ({ relativePath, filePath }) => {
+      removals.map(async ({ relativePath, filePath }) => {
         const current = await fs.readFile(filePath, 'utf-8');
         if (current !== beforeSnapshot.get(relativePath)?.content) {
           throw new Error(
@@ -201,10 +350,7 @@ export async function applyDreamOperations(
         }
       }),
     );
-    const deleteSet = new Set(resolvedDeletes.map(({ filePath }) => filePath));
-    if (deleteSet.size !== resolvedDeletes.length) {
-      throw new Error('Dream operations manifest contains duplicate deletes.');
-    }
+
     const dedupedSources = new Set<string>();
     const claimedSources = new Set<string>();
     let splitEntries = 0;
@@ -213,14 +359,14 @@ export async function applyDreamOperations(
       if (operation.type === 'dedupe') {
         const target = normalizeRelativeMarkdownPath(operation.target);
         const targetFile = await resolveExistingFile(memoryRoot, target);
-        if (deleteSet.has(targetFile)) {
+        if (removalSet.has(targetFile)) {
           throw new Error('Dream dedupe target cannot also be deleted.');
         }
         await validateTarget(targetFile, target);
         for (const sourceValue of operation.sources) {
           const source = normalizeRelativeMarkdownPath(sourceValue);
           const sourceFile = await resolveExistingFile(memoryRoot, source);
-          if (!deleteSet.has(sourceFile) || sourceFile === targetFile) {
+          if (!removalSet.has(sourceFile) || sourceFile === targetFile) {
             throw new Error('Dream dedupe sources must be deleted files.');
           }
           if (claimedSources.has(sourceFile)) {
@@ -232,7 +378,7 @@ export async function applyDreamOperations(
       } else {
         const source = normalizeRelativeMarkdownPath(operation.source);
         const sourceFile = await resolveExistingFile(memoryRoot, source);
-        if (!deleteSet.has(sourceFile)) {
+        if (!removalSet.has(sourceFile)) {
           throw new Error('Dream split source must be deleted.');
         }
         if (claimedSources.has(sourceFile)) {
@@ -249,7 +395,7 @@ export async function applyDreamOperations(
         const targetFiles = resolvedTargets.map(({ filePath }) => filePath);
         if (
           new Set(targetFiles).size !== targetFiles.length ||
-          targetFiles.some((target) => deleteSet.has(target))
+          targetFiles.some((target) => removalSet.has(target))
         ) {
           throw new Error(
             'Dream split targets must be unique surviving files.',
@@ -264,17 +410,96 @@ export async function applyDreamOperations(
       }
     }
 
-    if (resolvedDeletes.length > 0) await beforeDelete?.();
-    for (const { filePath } of resolvedDeletes) {
+    const verifiedArchives: Array<{
+      relativePath: string;
+      backupPath: string;
+      archiveRoot: string;
+      expectedContent: string;
+    }> = [];
+    for (const item of resolvedArchives) {
+      abortSignal?.throwIfAborted();
+      const expectedContent = beforeSnapshot.get(item.relativePath)!.content;
+      const { backupPath, archiveRoot } = await createExclusiveArchiveBackup(
+        realRoot,
+        item.relativePath,
+        expectedContent,
+      );
+      createdBackups.push(backupPath);
+      verifiedArchives.push({
+        relativePath: item.relativePath,
+        backupPath,
+        archiveRoot,
+        expectedContent,
+      });
+    }
+
+    // Re-verify sources and archive backups immediately before unlinking so
+    // concurrent edits or archive tamper abort safely with zero source loss.
+    await Promise.all(
+      removals.map(async ({ relativePath, filePath }) => {
+        const recheckedPath = await resolveExistingFile(
+          memoryRoot,
+          relativePath,
+        );
+        if (recheckedPath !== filePath) {
+          throw new Error(
+            `Dream delete source path changed during the run: ${relativePath}`,
+          );
+        }
+        const current = await fs.readFile(recheckedPath, 'utf-8');
+        if (current !== beforeSnapshot.get(relativePath)?.content) {
+          throw new Error(
+            `Dream delete source changed during the run: ${relativePath}`,
+          );
+        }
+      }),
+    );
+    await Promise.all(
+      verifiedArchives.map(
+        async ({ relativePath, backupPath, archiveRoot, expectedContent }) => {
+          const stats = await fs.lstat(backupPath);
+          if (stats.isSymbolicLink() || !stats.isFile()) {
+            throw new Error(
+              `Dream archive backup failed pre-unlink check: ${relativePath}`,
+            );
+          }
+          const resolvedBackup = await fs.realpath(backupPath);
+          if (!isWithinRoot(resolvedBackup, archiveRoot)) {
+            throw new Error(
+              `Dream archive backup failed root check: ${relativePath}`,
+            );
+          }
+          const archivedContent = await fs.readFile(resolvedBackup, 'utf-8');
+          if (archivedContent !== expectedContent) {
+            throw new Error(
+              `Dream archive backup content mismatch: ${relativePath}`,
+            );
+          }
+        },
+      ),
+    );
+
+    abortSignal?.throwIfAborted();
+    if (removals.length > 0) await beforeDelete?.();
+    // Once unlinking starts, keep archive backups intact even if aborted midway.
+    createdBackups.length = 0;
+    for (const { filePath } of removals) {
       abortSignal?.throwIfAborted();
       await fs.unlink(filePath);
     }
 
     return {
-      deletedPaths: resolvedDeletes.map(({ relativePath }) => relativePath),
+      deletedPaths: removals.map(({ relativePath }) => relativePath),
+      archivedPaths: resolvedArchives.map(({ relativePath }) => relativePath),
       dedupedEntries: dedupedSources.size,
       splitEntries,
+      archivedEntries: resolvedArchives.length,
     };
+  } catch (error) {
+    await Promise.all(
+      createdBackups.map((backupPath) => fs.unlink(backupPath).catch(() => {})),
+    );
+    throw error;
   } finally {
     await fs.rm(manifestPath, { force: true });
   }
