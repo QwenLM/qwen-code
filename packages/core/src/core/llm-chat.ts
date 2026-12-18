@@ -3180,6 +3180,32 @@ export class LlmChat {
       info.newTokenCountIsEstimated ??= true;
       const { committedHistory, recordedHistory } =
         rr.buildRepetitiveHistoryCommit(newHistory, options, excludeTrailing);
+      if (options?.repetitiveToolCalls) {
+        // The service sized the summary before the recovery turn was added.
+        // A preserved prompt can already be in its estimate. Count the final
+        // history once and keep any higher estimate from the service.
+        info.newTokenCount = Math.max(
+          info.newTokenCount,
+          estimateContentTokens(
+            committedHistory,
+            resolveSlimmingConfig(this.config.getChatCompression())
+              .imageTokenEstimate,
+          ),
+        );
+        const window =
+          this.config.getContentGeneratorConfig().contextWindowSize ??
+          DEFAULT_TOKEN_LIMIT;
+        if (info.newTokenCount >= window) {
+          return {
+            originalTokenCount: info.originalTokenCount,
+            originalTokenCountIsEstimated,
+            newTokenCount: info.newTokenCount,
+            newTokenCountIsEstimated: true,
+            compressionStatus:
+              CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+          };
+        }
+      }
       if (!options?.deferChatCompressionRecord) {
         await this.recordCompression({
           info,
