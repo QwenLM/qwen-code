@@ -35,9 +35,9 @@ Out of scope: automatic inference, background polling, server-side persistence, 
 
 ## Scoped rounds, partial failures, and staleness
 
-- Manual start (only after data-scope disclosure) freezes selected session IDs and observed card evidence. Send batches of at most 24 sessions serially via `DaemonClient.triageSessions`, passing `roundId: 'new'` on the first batch and echoing the returned server UUID on subsequent batches (retaining round identity even for a single batch).
+- Manual start (only after data-scope disclosure) freezes selected session IDs and observed card evidence. Send batches of at most 24 sessions serially via `DaemonClient.triageSessions`; omit `roundId` for a single batch (≤24 sessions), otherwise pass `roundId: 'new'` on the first batch and echo the returned server UUID on subsequent batches.
 - Show explicit batch progress separate from follow-up delivery receipts. Retain completed results across batches and merge related items across the whole round.
-- Cancel aborts the active request and keeps unfinished IDs distinct from failed IDs. Changing workspace, model, or scope discards the active round and ignores late responses.
+- Cancel aborts the active request and keeps unfinished IDs distinct from failed IDs. Changing workspace, model, or scope (including the overview search filter) discards the active round and ignores late responses.
 - On HTTP 429 (`rateLimited`), stop scheduling subsequent UI batches while keeping completed results. Never retry automatically or fall back to another route.
 - Count final verdicts (`decision`, `followup`, `waiting`, `running`, `completed`, and `unknown` with `insufficient`/`uncertain`) once; allow manual retry only for retryable diagnostic items (`rateLimited`, `timeout`, `unavailable`, `invalid`) and replace retried results in place by session ID.
 - Serialize triage inference, not follow-up delivery: retrying disjoint targets must not invalidate an in-flight confirmation recheck. Starting a new round still revokes prior credentials.

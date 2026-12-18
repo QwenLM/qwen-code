@@ -37,16 +37,17 @@ export interface SupervisorFollowUpProps {
   ) => Promise<SupervisorFollowUpResult>;
 }
 
-const labels = {
-  pending: ['Checking…', '复核中…'],
-  sent: ['Sent', '已发送'],
-  stale: ['Out of date', '已过期'],
-  busy: ['Busy', '忙碌中'],
-  watched: ['Already watched', '已看守'],
-  unavailable: ['Recheck unavailable', '无法复核'],
-  failed: ['Failed', '失败'],
-  unknown: ['Delivery unknown', '投递结果未知'],
-};
+const statuses = [
+  'pending',
+  'sent',
+  'stale',
+  'busy',
+  'watched',
+  'unavailable',
+  'failed',
+  'unknown',
+] as const;
+type FollowUpStatus = (typeof statuses)[number];
 
 function keyOf({ workspaceId, sessionId, version }: Target) {
   return JSON.stringify([workspaceId, sessionId, version]);
@@ -58,10 +59,9 @@ export function SupervisorFollowUp({
   names,
   recheckAndFollowUp,
 }: SupervisorFollowUpProps) {
-  const { language } = useI18n();
-  const zh = language === 'zh-CN';
+  const { t } = useI18n();
   const [results, setResults] = useState(
-    new Map<string, Target & { status: keyof typeof labels }>(),
+    new Map<string, Target & { status: FollowUpStatus }>(),
   );
   const attempted = useRef(new Set<string>());
   const local = new Map<string, SupervisorFollowUpItem | null>();
@@ -95,7 +95,7 @@ export function SupervisorFollowUp({
     const key = keyOf(target);
     if (!recheckAndFollowUp || attempted.current.has(key)) return;
     attempted.current.add(key);
-    function report(status: keyof typeof labels) {
+    function report(status: FollowUpStatus) {
       setResults((previous) =>
         new Map(previous).set(key, { ...target, status }),
       );
@@ -116,11 +116,10 @@ export function SupervisorFollowUp({
             key={workspaceId}
             items={candidates}
             names={names}
-            zh={zh}
             submit={submit}
           />
         ) : (
-          <p>{labels.unavailable[zh ? 1 : 0]}</p>
+          <p>{t('supervisor.followUp.unavailable')}</p>
         ))}
       <div role="status">
         {feedback.map((row) => (
@@ -131,7 +130,7 @@ export function SupervisorFollowUp({
             version={row.version}
           >
             <bdi>{names?.get(row.sessionId) ?? row.sessionId.slice(0, 8)}</bdi>:{' '}
-            {labels[row.status]?.[zh ? 1 : 0] ?? labels.unknown[zh ? 1 : 0]}
+            {t(`supervisor.followUp.${row.status}`)}
           </SupervisorIdentity>
         ))}
       </div>
@@ -145,17 +144,13 @@ function selectionKey(item: SupervisorFollowUpItem) {
 
 function suggestionFor(
   intent: SupervisorFollowUpItem['followUpIntent'],
-  zh: boolean,
+  t: ReturnType<typeof useI18n>['t'],
 ) {
   switch (intent) {
     case 'clarify_blocker':
-      return zh
-        ? '请说明当前阻碍和需要我补充的信息，不要做任何更改。'
-        : 'Describe the current blocker and what input you need. Do not make changes.';
+      return t('supervisor.followUp.blocker');
     case 'check_delivery':
-      return zh
-        ? '请对照原目标列出已交付和未完成的事项，不要做任何更改。'
-        : 'List what was delivered and what remains against the original goal. Do not make changes.';
+      return t('supervisor.followUp.delivery');
     default:
       return undefined;
   }
@@ -164,25 +159,21 @@ function suggestionFor(
 function Draft({
   items,
   names,
-  zh,
   submit,
 }: {
   items: SupervisorFollowUpItem[];
   names: SupervisorFollowUpProps['names'];
-  zh: boolean;
   submit: (target: Target, prompt: string) => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
   const [instruction, setInstruction] = useState<string | null>(null);
   const preview = instruction !== null;
-  const warning = zh
-    ? '跟进使用原会话的工具权限，并非只读。'
-    : 'Follow-up uses the original session’s tool permissions and is not read-only.';
   const keys = new Set(selected);
   const targets = items.filter((item) => keys.has(selectionKey(item)));
   const suggestion =
     targets.length === 1
-      ? suggestionFor(targets[0].followUpIntent, zh)
+      ? suggestionFor(targets[0].followUpIntent, t)
       : undefined;
   const stale = targets.length !== selected.length;
   if (stale) {
@@ -226,7 +217,7 @@ function Draft({
           {suggestion && instruction === '' && (
             <div className="flex flex-wrap items-center gap-2">
               <p>
-                {zh ? '建议：' : 'Suggestion: '}
+                {t('supervisor.followUp.suggestion')}
                 {suggestion}
               </p>
               <Button
@@ -236,26 +227,26 @@ function Draft({
                   setInstruction((text) => (text === '' ? suggestion : text))
                 }
               >
-                {zh ? '采用建议' : 'Use suggestion'}
+                {t('supervisor.followUp.useSuggestion')}
               </Button>
             </div>
           )}
           <label>
-            {zh ? '发送给以上会话的指令' : 'Instruction for the sessions above'}
+            {t('supervisor.followUp.instruction')}
             <Textarea
               value={instruction}
               maxLength={4000}
               onChange={(event) => setInstruction(event.target.value)}
             />
           </label>
-          <p>{warning}</p>
+          <p>{t('supervisor.followUp.warning')}</p>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant="outline"
               onClick={() => setInstruction(null)}
             >
-              {zh ? '取消' : 'Cancel'}
+              {t('supervisor.followUp.cancel')}
             </Button>
             <Button
               type="button"
@@ -267,8 +258,7 @@ function Draft({
                 for (const target of targets) void submit(target, prompt);
               }}
             >
-              {zh ? '确认复核并跟进' : 'Confirm recheck and follow-up'} (
-              {targets.length})
+              {t('supervisor.followUp.confirm')} ({targets.length})
             </Button>
           </div>
         </>
@@ -278,10 +268,7 @@ function Draft({
           disabled={!targets.length}
           onClick={() => setInstruction('')}
         >
-          {zh
-            ? '预览勾选会话的跟进指令'
-            : 'Preview follow-up for selected sessions'}{' '}
-          ({targets.length})
+          {t('supervisor.followUp.preview')} ({targets.length})
         </Button>
       )}
     </>

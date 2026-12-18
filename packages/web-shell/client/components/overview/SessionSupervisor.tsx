@@ -71,6 +71,7 @@ export function SessionSupervisor({
       >
         <select
           className={selectStyle}
+          style={{ contain: 'paint' }}
           aria-label={t('supervisor.workspace')}
           value={selected?.id ?? ''}
           onChange={(e) => setId(e.target.value)}
@@ -338,6 +339,7 @@ function WorkspaceTriage({
     <>
       <select
         className={selectStyle}
+        style={{ contain: 'paint' }}
         aria-label={t('supervisor.model')}
         value={model?.registryRouteKey ?? ''}
         onChange={(e) => {

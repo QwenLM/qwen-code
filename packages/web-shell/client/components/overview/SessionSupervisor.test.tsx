@@ -121,6 +121,11 @@ it('quick-selects loaded cards, serializes frozen rounds and retries only failur
     await render();
     await select(0, 'w');
     await select(1, 'route');
+    expect(
+      Array.from(container.querySelectorAll('select')).map(
+        (el) => el.style.contain,
+      ),
+    ).toEqual(['paint', 'paint']);
     expect(container.textContent).toContain('other pages excluded): 103');
     await click('Open PR');
     expect(checked().map((el) => el.parentElement?.textContent)).toEqual([

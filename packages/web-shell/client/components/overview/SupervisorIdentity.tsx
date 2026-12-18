@@ -5,6 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
+import { useI18n } from '../../i18n';
 import type { SessionCard } from './overview-model';
 
 export function workspaceSuffix(
@@ -71,6 +72,7 @@ export function SupervisorIdentity({
   version?: string;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]">
       <div className="min-w-0 flex-1">{children}</div>
@@ -79,7 +81,7 @@ export function SupervisorIdentity({
         className="min-w-0 text-xs text-muted-foreground open:basis-full"
       >
         <summary className="cursor-pointer py-2" dir="ltr">
-          ID
+          {t('supervisor.identityId')}
         </summary>
         <bdi>
           {workspaceId}
