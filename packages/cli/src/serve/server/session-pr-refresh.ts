@@ -124,6 +124,7 @@ export type SessionPrArchiveLane = Pick<
 >;
 
 export interface SessionPrRefreshOptions {
+  observePrs?: import('../inbox/collector.js').DaemonInbox['observePrs'];
   /**
    * Serialises each sidecar commit with archive/delete of the same session.
    * Omitted only by callers that own no coordinator (tests); the daemon
@@ -408,6 +409,7 @@ async function recordListedPrStates(
                     state,
                     headSha: base.headSha,
                     checks: base.checks ?? 'none',
+                    partial: true,
                   },
                   observedAt,
                   events,
@@ -446,6 +448,9 @@ async function recordListedPrStates(
             ...base,
             state,
             observedAt,
+            ...(detection?.state.evalState !== undefined
+              ? { evalState: detection.state.evalState }
+              : {}),
             ...(detection?.state.pending !== undefined
               ? { pending: detection.state.pending }
               : {}),
@@ -851,6 +856,7 @@ export async function refreshWorkspaceSessionPrStates(
   const pendingNumbers: Array<{
     sessionId: string;
     prPath: string;
+    active: boolean;
     numbers: number[];
     /** Every stored URL per pending number — the Aone refreshability filter. */
     urls: Map<number, string[]>;
@@ -914,6 +920,8 @@ export async function refreshWorkspaceSessionPrStates(
         archiveState,
       );
       const prs = sidecar.prs;
+      if (archiveState === 'active')
+        options.observePrs?.(runtime, sessionId, prs.map(toSessionPrInfo));
       scanned += 1;
       const pending = prs.filter(
         // Only merged is terminal: closed PRs can be reopened, so they
@@ -943,6 +951,7 @@ export async function refreshWorkspaceSessionPrStates(
         pendingNumbers.push({
           sessionId,
           prPath,
+          active: archiveState === 'active',
           numbers: pending.map((p) => p.number),
           urls,
           issueEntries,
@@ -1599,6 +1608,17 @@ export async function refreshWorkspaceSessionPrStates(
           commitOpts,
         );
       }
+      if (count && target.active && options.observePrs) {
+        const committed = await readSessionPrsDetailed(target.prPath).catch(
+          () => undefined,
+        );
+        if (committed?.status === 'ok')
+          options.observePrs(
+            runtime,
+            target.sessionId,
+            committed.prs.map(toSessionPrInfo),
+          );
+      }
       return count;
     };
     try {
@@ -1929,6 +1949,7 @@ export async function refreshBoundSessionPr(
  * Returns undefined when disabled via `QWEN_SESSION_PR_REFRESH_MINUTES=0`.
  */
 export function startSessionPrRefreshTimer(deps: {
+  observePrs?: SessionPrRefreshOptions['observePrs'];
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   env?: Readonly<Record<string, string | undefined>>;
@@ -2253,6 +2274,7 @@ export function startSessionPrRefreshTimer(deps: {
             undefined,
             {
               archiveCoordinator,
+              observePrs: deps.observePrs,
               sweepStart,
               repoSweepStart:
                 fallbackRepoOffsets.get(runtime.workspaceCwd) ?? 0,

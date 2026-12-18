@@ -98,6 +98,48 @@ class ManagedLockScopeConcurrencyMySqlIT {
                 journal.publishToolResult(TENANT, "journal-session", TOKEN, request)));
     }
 
+    /**
+     * Re-acquiring a writer inserts no stream or head row that already exists: a
+     * duplicate insert holds its table's AUTO_INCREMENT primary-key tail until
+     * commit, so another tenant's re-acquisition would queue on it (#20962).
+     */
+    @Test
+    void writerReacquisitionDoesNotWaitForAnotherTenantsOpenReacquisition() throws Exception {
+        var journal = VerificationFixtures.managedSessionStore(jdbc);
+        var request = new AcquireWriterRequest("workspace", "writer", 60_000L);
+        for (String tenant : List.of("tenant-a", "tenant-b")) {
+            transactions.execute(status -> journal.acquireWriter(tenant, "session", TOKEN, request));
+        }
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> open = executor.submit(() -> transactions.executeWithoutResult(status -> {
+                journal.acquireWriter("tenant-b", "session", TOKEN, request);
+                acquired.countDown();
+                try {
+                    assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(error);
+                }
+            }));
+            assertThat(acquired.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> neighbour = executor.submit(() -> transactions.execute(status ->
+                    journal.acquireWriter("tenant-a", "session", TOKEN, request)));
+            boolean blocked;
+            try {
+                blocked = waitsForLock("writer-reacquire", neighbour);
+            } finally {
+                release.countDown();
+            }
+            open.get(5, TimeUnit.SECONDS);
+            neighbour.get(5, TimeUnit.SECONDS);
+            assertThat(blocked).as("another tenant's open re-acquisition must not hold this one").isFalse();
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test
     void lifecycleRenewDoesNotWaitForUnrelatedTenantPlacement() throws Exception {
         var fixture = new WorkspaceLifecycleStoreTest.Fixture(database.source());

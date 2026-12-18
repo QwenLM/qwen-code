@@ -6,6 +6,7 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
@@ -34,6 +35,10 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
   WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '@qwen-code/settings/config/settingsUtils.js';
+import {
+  brandSettingValues,
+  validateBrandSetting,
+} from '../../services/web-shell-brand.js';
 import {
   isSessionModelPolicy,
   policyOptions,
@@ -110,7 +115,9 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // needs to read + persist them (`visionBridgeTimeoutMs` is also written by Web
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
+const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
 const WEB_SHELL_SETTINGS = new Set([
+  ...BRAND_SETTINGS,
   'serve.newSessionModel',
   'serve.subSessionModel',
   'ui.allowedApprovalModes',
@@ -128,6 +135,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'worktree.defaultForNewSessions',
   'worktree.root',
   'worktree.maxRetained',
+  'context.autoCompactThreshold',
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [
@@ -196,6 +204,7 @@ const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
 const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
+  ...BRAND_SETTINGS,
 ]);
 
 const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
@@ -428,9 +437,13 @@ function buildSettingsResponse(
         : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(value)
           : value;
+    // The schema leaves this default undefined so nothing is persisted; hosts
+    // still need the documented trigger (85%) to display and to reset to.
+    const defaultValue =
+      key === 'context.autoCompactThreshold' ? DEFAULT_PCT : def.default;
     const effective = LIVE_MANAGED_SETTINGS.has(key)
-      ? (userVal ?? def.default)
-      : (mergedEffective ?? def.default);
+      ? (userVal ?? defaultValue)
+      : (mergedEffective ?? defaultValue);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
     };
@@ -472,13 +485,16 @@ function buildSettingsResponse(
       ...(scopePolicy ? { scopePolicy } : {}),
       ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
       ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
-      default: def.default,
+      default: defaultValue,
       ...(def.unsetToggleValue !== undefined
         ? { unsetToggleValue: def.unsetToggleValue }
         : {}),
       ...(options?.length ? { options } : {}),
       writableScopes,
-      values,
+      values:
+        key === 'ui.brand.name' || key === 'ui.brand.logoPath'
+          ? brandSettingValues(loaded, key)
+          : values,
     });
   }
 
@@ -1008,7 +1024,15 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError =
+        key === 'ui.allowedApprovalModes'
+          ? Array.isArray(value) &&
+            value.every((item) => def.items?.enum?.includes(item)) &&
+            new Set(value).size === value.length
+            ? undefined
+            : 'Expected a list of distinct Web Shell approval modes'
+          : (validateSettingValue(def, value) ??
+            validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
           error: validationError,

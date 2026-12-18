@@ -3229,3 +3229,33 @@ it.each([false, true])(
     else expect(container.querySelector('[role="grid"]')).not.toBeNull();
   },
 );
+
+it('labels a user shell row with its command and exit status', async () => {
+  const events = [
+    {
+      v: 1,
+      id: 1,
+      type: 'user_shell_command',
+      data: {
+        sessionId: 's',
+        command: 'make test',
+        executionId: 'exec-1',
+      },
+    },
+    {
+      v: 1,
+      id: 2,
+      type: 'user_shell_result',
+      data: {
+        sessionId: 's',
+        executionId: 'exec-1',
+        exitCode: 7,
+        signal: null,
+        aborted: false,
+        timedOut: false,
+      },
+    },
+  ] as unknown as DaemonEvent[];
+  const container = await render(async () => page(events));
+  expect(text(container)).toContain('make test · exit 7');
+});

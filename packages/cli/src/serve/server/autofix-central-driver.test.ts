@@ -799,7 +799,13 @@ describe('AutofixCentralDriver', () => {
     expect(centralDeps.watch.watchDir).toBe(defaultPrWatchDir());
     expect(
       [...(centralDeps.watch.eventsForHost?.('github.com') ?? [])].sort(),
-    ).toEqual(['ci_failure', 'head_change', 'merge_conflict', 'state_change']);
+    ).toEqual([
+      'ci_failure',
+      'head_change',
+      'merge_conflict',
+      'merge_queue_removed',
+      'state_change',
+    ]);
     expect(centralDeps.autofixCentralDriver?.gate).toBe(gate3);
     gate3.dispose();
   });

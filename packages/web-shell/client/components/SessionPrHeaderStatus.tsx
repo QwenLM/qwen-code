@@ -317,6 +317,8 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus(
   return <SessionPrHeaderStatusView {...props} />;
 });
 
+export { SessionPrHeaderStatusView };
+
 const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   session,
   label,

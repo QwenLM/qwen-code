@@ -162,27 +162,29 @@ export function useFirstTaskSuggestions(
   useEffect(() => {
     if (sessionId && capabilities?.firstTaskAvailable) setVisitedSession(true);
   }, [sessionId, capabilities?.firstTaskAvailable]);
-  if (
-    !cwd ||
-    sessionId ||
-    visitedSession ||
-    status !== 'connected' ||
-    capabilities?.firstTaskAvailable !== true
-  )
-    return undefined;
-  const workspace = capabilities.workspaces?.find(
-    (entry) =>
-      entry.primary &&
-      entry.trusted === true &&
-      !entry.ssh &&
-      entry.kind !== 'live' &&
-      entry.cwd === cwd,
-  );
-  return workspace
-    ? (editor: EditorHandle) => (
+  const workspace =
+    cwd &&
+    !sessionId &&
+    !visitedSession &&
+    status === 'connected' &&
+    capabilities?.firstTaskAvailable === true
+      ? capabilities.workspaces?.find(
+          (entry) =>
+            entry.primary &&
+            entry.trusted === true &&
+            !entry.ssh &&
+            entry.kind !== 'live' &&
+            entry.cwd === cwd,
+        )
+      : undefined;
+  const renderFirstTasks = useCallback(
+    (editor: EditorHandle) =>
+      workspace ? (
         <FirstTaskSuggestions workspace={workspace} editor={editor} />
-      )
-    : undefined;
+      ) : null,
+    [workspace],
+  );
+  return workspace ? renderFirstTasks : undefined;
 }
 
 export function FirstTaskSuggestions({

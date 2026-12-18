@@ -292,4 +292,130 @@ describe('pr-watch-observation verification and excerpt handling', () => {
     singleSink?.('third-rotated-bot');
     expect(logs).toEqual([lineFor('third-rotated-bot')]);
   });
+
+  it('persists verification through the comment-only single path and forwards the untrusted sink', async () => {
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-verif-only-'),
+    );
+    tempDirs.push(watchDir);
+    const prUrl = 'https://github.com/QwenLM/qwen-code/pull/20303';
+    const bindings = [
+      {
+        sessionId: 's1',
+        workspaceCwd: '/tmp/workspace',
+        prs: [{ number: 20303, url: prUrl, state: 'open' as const }],
+      },
+    ];
+    let clock = Date.parse(T0);
+    let remarks = '1  0  0';
+    let verification: SessionPrVerification | undefined = VERIFICATION;
+    let viewCalls = 0;
+    let commentCalls = 0;
+    let commentSink: ((login: string) => void) | undefined;
+    const logs: string[] = [];
+    const runObserve = () =>
+      observeWorkspacePrBindings(bindings, {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        events: new Set(),
+        now: () => clock,
+        log: (message) => logs.push(message),
+        viewPullRequest: async () => {
+          viewCalls += 1;
+          return {
+            kind: 'ok',
+            view: {
+              url: prUrl,
+              title: 'PR with verification',
+              state: 'open',
+              headSha: HEAD_A,
+              mergeable: 'mergeable',
+              checks: 'passing',
+              failingChecks: [],
+              pendingChecks: [],
+              checkEntries: [{ name: 'ci', status: 'success', required: true }],
+            },
+          };
+        },
+        viewCommentActivity: async (_url, _cwd, _env, options) => {
+          commentCalls += 1;
+          commentSink = options?.onUntrustedPublisher;
+          return {
+            kind: 'ok' as const,
+            latestComment: {
+              id: 'IC_verif',
+              createdAt: T0,
+              author: 'qwen-code-review-bot',
+              excerpt: 'Sandboxed verification: not passed',
+            },
+            ...(verification ? { verification } : {}),
+            reviewDecision: 'changes_requested' as const,
+            unresolvedReviewThreads: 0,
+            approvedBy: [],
+          };
+        },
+        viewWatchFingerprintsBatch: async (urls) =>
+          new Map(
+            urls.map((url) => [
+              url,
+              {
+                kind: 'ok' as const,
+                fingerprint: {
+                  status: `OPEN MERGEABLE ${HEAD_A} SUCCESS:1  0`,
+                  remarks,
+                  state: 'open' as const,
+                  headSha: HEAD_A,
+                  inFlight: false,
+                },
+              },
+            ]),
+          ),
+      });
+
+    await runObserve();
+    expect(viewCalls).toBe(1);
+    const initial = await readPrWatchState(watchDir, IDENTITY);
+    expect(initial.kind === 'state' && initial.state.verification).toEqual(
+      VERIFICATION,
+    );
+    expect(initial.kind === 'state' && initial.state.reviewDecision).toBe(
+      'changes_requested',
+    );
+
+    viewCalls = 0;
+    commentCalls = 0;
+    clock = Date.parse(T1);
+    remarks = '2 2026-12-16T00:05:00Z 0  1';
+    verification = {
+      ...VERIFICATION,
+      status: 'passed',
+      reason: 'merge_ready',
+      assertionsPassed: 4,
+      assertionsFailed: 0,
+      updatedAt: T1,
+    };
+    await runObserve();
+    expect(viewCalls).toBe(0);
+    expect(commentCalls).toBe(1);
+    expect(commentSink).toBeTypeOf('function');
+    commentSink?.('qwen-code-dev-bot');
+    expect(logs).toEqual([
+      'PR watch: ignoring qwen-triage:verify comment from untrusted publisher qwen-code-dev-bot',
+    ]);
+    const updated = await readPrWatchState(watchDir, IDENTITY);
+    expect(updated.kind === 'state' && updated.state.verification).toEqual(
+      verification,
+    );
+
+    clock = Date.parse(T2);
+    remarks = '3 2026-12-16T00:10:00Z 0  2';
+    verification = undefined;
+    await runObserve();
+    expect(viewCalls).toBe(0);
+    const cleared = await readPrWatchState(watchDir, IDENTITY);
+    expect(
+      cleared.kind === 'state' && cleared.state.verification,
+    ).toBeUndefined();
+  });
 });
