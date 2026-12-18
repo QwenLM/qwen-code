@@ -398,7 +398,10 @@ class ManagedSessionPhysicalFenceTest {
     }
 
     protected void rejectsAConcurrentFenceAfterRepeatableReadSnapshot() {
-        transactions.executeWithoutResult(
+        var repeatableRead = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        repeatableRead.setIsolationLevel(
+                org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        repeatableRead.executeWithoutResult(
                 status -> {
                     assertThat(
                                     jdbc.queryForObject(

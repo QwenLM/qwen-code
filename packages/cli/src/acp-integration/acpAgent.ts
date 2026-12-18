@@ -225,6 +225,8 @@ import type {
   AuthenticateRequest,
   CancelNotification,
   ClientCapabilities,
+  CloseSessionRequest,
+  CloseSessionResponse,
   InitializeRequest,
   InitializeResponse,
   ListSessionsRequest,
@@ -5966,6 +5968,7 @@ class QwenAgent implements Agent {
           embeddedContext: true,
         },
         sessionCapabilities: {
+          close: {},
           list: {},
           resume: {},
         },
@@ -7414,6 +7417,25 @@ class QwenAgent implements Agent {
     await config.loadPausedBackgroundAgents(config.getSessionId());
     session.pendingRecoveredAgentsNotice =
       config.consumePendingRecoveredAgentsNotice();
+  }
+
+  async closeSession(
+    params: CloseSessionRequest,
+  ): Promise<CloseSessionResponse> {
+    if (
+      typeof params.sessionId !== 'string' ||
+      params.sessionId.trim().length === 0
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+    const sessionId = normalizeSessionIdForLookup(params.sessionId);
+    await sessionIdContext.run(sessionId, () =>
+      this.closeStoredSession(sessionId, { cancelReason: 'user' }),
+    );
+    return {};
   }
 
   async listSessions(
