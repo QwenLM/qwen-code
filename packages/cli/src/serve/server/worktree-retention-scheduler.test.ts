@@ -554,6 +554,7 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
   it('caps oversized startup delays at the maximum Node timer delay', async () => {
     const target = makeRetentionRepo(root, 'primary');
     const registry = createWorkspaceRegistry([target.runtime]);
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const controller = startWorktreeRetention(
       target.runtime,
