@@ -42,6 +42,7 @@ import {
   useWorkspace,
   type DaemonSessionActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { resolveSessionRetryStatus } from '../daemon/session/retry-status';
 import {
   isDaemonRewindUserBlock,
   type DaemonInputAnnotation,
@@ -83,7 +84,10 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
-import { useFollowupTranscriptTail } from './FollowupSuggestions';
+import {
+  useFillFollowup,
+  useFollowupTranscriptTail,
+} from './FollowupSuggestions';
 import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
@@ -473,6 +477,10 @@ export function ChatPane({
     undefined,
   );
   const connection = useConnection();
+  const activeSessionRetryStatus = resolveSessionRetryStatus(
+    connection.retryStatus,
+    sessionSummary?.retryStatus,
+  );
   const modelRefresh = useModelRefresh(onRefreshModels);
   const actions = useActions();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
@@ -965,12 +973,13 @@ export function ChatPane({
       : failedPromptBlock;
   const hidePredictions =
     readOnly || approvalActive || !!visibleFailedPromptBlock;
+  const fillFollowup = useFillFollowup(editorRef);
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
       hidden: hidePredictions,
       disabled: tailDisabled,
-      editorRef,
+      onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
     });
   const artifactsByTurn = useMemo(
@@ -2946,6 +2955,16 @@ export function ChatPane({
                             }
                             startedAt={activeTurnStartedAt}
                             hasActivePrompt={sessionHasActivePrompt}
+                            retryStatus={activeSessionRetryStatus}
+                            onRetryNow={
+                              readOnly
+                                ? undefined
+                                : () => {
+                                    void actions
+                                      .retryNow()
+                                      .catch(() => undefined);
+                                  }
+                            }
                             onCancel={
                               readOnly
                                 ? undefined

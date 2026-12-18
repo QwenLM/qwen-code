@@ -68,7 +68,15 @@ import type {
   BridgePendingInteraction,
   MidTurnQueueEntry,
   PendingPromptEntry,
+  SessionRetryStatus,
 } from './bridgeTypes.js';
+import {
+  clearSessionRetryStatus,
+  parseRetryStatusNotification,
+  RETRY_STATUS_EVENT_TYPE,
+  RETRY_STATUS_NOTIFICATION_METHOD,
+  updateSessionRetryStatus,
+} from './retry-status.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import {
   isWorkflowAncestorTrustResponse,
@@ -839,6 +847,8 @@ export interface BridgeClientSessionEntry {
   /** Goal preempted by an RPC prompt, still owed its terminal event. */
   retiringGoalTurnId?: string;
   backgroundTurn?: BackgroundNotificationTurn;
+  /** Live model-retry backoff state; cleared on terminal/clear frames. */
+  retryStatus?: SessionRetryStatus;
   /** Bridge prompt that owns the child Guard wait for this FIFO. */
   todoStopGuardAwaitingQueuedPromptOwnerPromptId?: string;
   /** True while a prompt is executing for this session. */
@@ -1722,6 +1732,7 @@ export class BridgeClient implements Client {
       return;
     const backgroundTurn = entry.backgroundTurn;
     delete entry.backgroundTurn;
+    clearSessionRetryStatus(entry);
     // The turn's own permission requests are attributed to its turnId
     // (`requestPermission`). Ending the turn must cancel them: the child has
     // stopped waiting on the RPC, and with the mediator timer disabled an
@@ -1795,6 +1806,7 @@ export class BridgeClient implements Client {
         entry.backgroundTurn = turn;
       }
       if (alreadyStarted) return { accepted: true };
+      clearSessionRetryStatus(entry);
       entry.events.publish({
         type: 'session_update',
         promptId: turn.turnId,
@@ -3163,6 +3175,25 @@ export class BridgeClient implements Client {
     ) {
       return;
     }
+    if (method === RETRY_STATUS_NOTIFICATION_METHOD) {
+      const sessionId = params['sessionId'];
+      if (typeof sessionId !== 'string' || !this.ownsSession(sessionId)) {
+        return;
+      }
+      const parsed = parseRetryStatusNotification(params);
+      if (!parsed) return;
+      const entry = this.resolveEntry(sessionId);
+      if (!entry) return;
+      updateSessionRetryStatus(entry, parsed, (data) => {
+        this.publishExtNotification(
+          sessionId,
+          RETRY_STATUS_EVENT_TYPE,
+          data,
+          true,
+        );
+      });
+      return;
+    }
     if (method === 'qwen/notify/session/mcp-changed') {
       const sessionId = params['sessionId'];
       if (typeof sessionId !== 'string' || !this.ownsSession(sessionId)) return;
@@ -3227,6 +3258,7 @@ export class BridgeClient implements Client {
           ? turnId
           : undefined;
       if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
+      clearSessionRetryStatus(entry);
       entry.goalTurnActive = true;
       entry.goalTurnId = goalTurnId;
       this.onGoalTurnStart?.(sessionId);
@@ -3267,6 +3299,7 @@ export class BridgeClient implements Client {
           return;
         }
         if (retiringGoal) delete entry.retiringGoalTurnId;
+        clearSessionRetryStatus(entry);
         entry.events.publish({
           type: 'turn_complete',
           promptId,
@@ -3284,6 +3317,7 @@ export class BridgeClient implements Client {
         return;
       }
       if (entry.backgroundTurn) return;
+      clearSessionRetryStatus(entry);
       entry.events.publish({
         type: 'background_notification_turn_complete',
         data: { sessionId, reason },

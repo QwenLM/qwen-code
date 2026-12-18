@@ -450,6 +450,88 @@ describe('pr-watch-evaluator', () => {
       );
       expect(legacyReport.changes).toEqual([]);
     });
+
+    it('preserves the no-checks clock when baseline suppression coincides with the 15m deadline', () => {
+      // T0: unread placeholder leaves the watch in `checks` baseline with the clock seeded.
+      const held = evaluatePrWatch(
+        makeState(),
+        makeDetail({
+          checks: [
+            check('Workflow approval status', 'action-required', {
+              placeholder: true,
+            }),
+          ],
+        }),
+        START_MS,
+      );
+      expect(held.changes).toEqual([]);
+      expect(held.next.awaitingBaseline).toBe('checks');
+      expect(held.next.checksAwaitedSince).toBe(START_ISO);
+
+      // T0+15m: clean empty read exits baseline without consuming the clock.
+      const exitBaseline = evaluatePrWatch(
+        held.next,
+        makeDetail({ checks: [] }),
+        START_MS + PR_WATCH_NO_CHECKS_MS,
+      );
+      expect(exitBaseline.changes).toEqual([]);
+      expect(exitBaseline.next.awaitingBaseline).toBeUndefined();
+      expect(exitBaseline.next.checksAwaitedSince).toBe(START_ISO);
+      expect(exitBaseline.next.checksPending).toBe(true);
+
+      // T0+16m: next clean empty read fires no-checks once and clears the clock.
+      const fired = evaluatePrWatch(
+        exitBaseline.next,
+        makeDetail({ checks: [] }),
+        START_MS + PR_WATCH_NO_CHECKS_MS + 60_000,
+      );
+      expect(fired.changes).toEqual([{ kind: 'no-checks' }]);
+      expect(fired.next.checksAwaitedSince).toBeNull();
+      expect(fired.next.checksPending).toBe(false);
+
+      // Does not fire a second time.
+      const after = evaluatePrWatch(
+        fired.next,
+        makeDetail({ checks: [] }),
+        START_MS + PR_WATCH_NO_CHECKS_MS + 120_000,
+      );
+      expect(after.changes).toEqual([]);
+    });
+
+    it('re-seeds checksAwaitedSince from startedAt when reopening an endedWatch with a null clock on the same head', () => {
+      const closed = evaluatePrWatch(
+        makeState(),
+        makeDetail({ state: 'closed', checks: [] }),
+        START_MS,
+      );
+      expect(closed.next.checksAwaitedSince).toBeNull();
+
+      const reopenMs = START_MS + 60_000;
+      const reopenIso = new Date(reopenMs).toISOString();
+      const reopened = createPrWatchEvalState({
+        startedAt: reopenIso,
+        endedWatch: closed.next,
+      });
+      expect(reopened.checksAwaitedSince).toBe(reopenIso);
+
+      const firstOpen = evaluatePrWatch(
+        reopened,
+        makeDetail({ state: 'open', checks: [] }),
+        reopenMs,
+      );
+      expect(firstOpen.changes).toEqual([]);
+      expect(firstOpen.next.checksPending).toBe(true);
+      expect(firstOpen.next.checksAwaitedSince).toBe(reopenIso);
+
+      const timedOut = evaluatePrWatch(
+        firstOpen.next,
+        makeDetail({ state: 'open', checks: [] }),
+        reopenMs + PR_WATCH_NO_CHECKS_MS,
+      );
+      expect(timedOut.changes).toEqual([{ kind: 'no-checks' }]);
+      expect(timedOut.next.checksPending).toBe(false);
+      expect(timedOut.next.checksAwaitedSince).toBeNull();
+    });
   });
 
   describe('conflicts, merge queue removals, terminal states, and helpers', () => {
