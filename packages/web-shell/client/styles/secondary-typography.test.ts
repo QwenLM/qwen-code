@@ -73,9 +73,9 @@ const CSS_WIDE_KEYWORDS = new Set([
 
 type CssLength = { value: number; unit: 'px' | null };
 
-// Evaluate the contract at a narrow mobile viewport so vw-based sizes cannot
-// hide sub-12px text behind a desktop-sized reference.
-const CSS_REFERENCE_VIEWPORT_WIDTH_PX = 375;
+// Evaluate the contract at the narrowest supported mobile viewport so vw-based
+// sizes cannot hide sub-12px text behind a wider reference.
+const CSS_REFERENCE_VIEWPORT_WIDTH_PX = 320;
 
 const TEXT_TOKEN_BASE_PX = new Map<string, number>();
 postcss
