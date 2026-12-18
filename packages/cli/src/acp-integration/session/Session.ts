@@ -9197,6 +9197,9 @@ export class Session implements SessionContext {
     responseInterrupt.begin();
     // Whether the round's request reached history, on every exit.
     let pushed = false;
+    const releaseModelSend = this.retryStatusNotifier.beginModelSend(
+      round.modelOverride,
+    );
     try {
       ({ stop: roundStop } = await sendRound(
         this.config.getLlmClient(),
@@ -9392,6 +9395,7 @@ export class Session implements SessionContext {
         };
       }
     } finally {
+      releaseModelSend();
       this.retryStatusNotifier.clear();
       await this.messageEmitter.flushBestEffort();
       this.mods?.settleModelText(
@@ -11686,8 +11690,6 @@ export class Session implements SessionContext {
     // marks. Only the ledger key is normalized — promptId keeps its prompt
     // identity.
     const ledgerTurnKey = deriveLedgerTurnKey(promptId);
-    const releaseModelSend =
-      this.retryStatusNotifier.beginModelSend(requestModelOverride);
     let sourceStream: AsyncGenerator<StreamEvent>;
     try {
       const historyPromptId = options.historyPromptId ?? options.promptId;
@@ -11731,12 +11733,10 @@ export class Session implements SessionContext {
         },
       );
     } catch (error) {
-      releaseModelSend();
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       throw error;
     }
     if (!sourceStream) {
-      releaseModelSend();
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       return { responseStream: null, stopReason: 'end_turn' };
     }
@@ -11788,7 +11788,6 @@ export class Session implements SessionContext {
           commitMemoryDelivery();
         }
       } finally {
-        releaseModelSend();
         retryStatusNotifier.clear();
         if (!committed && receivedChunk && abortSignal.aborted) {
           commitMemoryDelivery();
