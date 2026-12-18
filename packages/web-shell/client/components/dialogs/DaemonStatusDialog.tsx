@@ -2465,8 +2465,12 @@ function DaemonStatusDialogInner({
 
             <MemoryPressureCard
               processMemory={runtime.process}
-              runtimeMemory={runtime.memory}
-              hostMemory={runtime.hostMemory}
+              runtimeMemory={
+                resolvedOverloadReport.runtime.memory ?? runtime.memory
+              }
+              hostMemory={
+                resolvedOverloadReport.runtime.hostMemory ?? runtime.hostMemory
+              }
               memoryLimits={limits.memory}
             />
 

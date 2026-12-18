@@ -341,10 +341,14 @@ describe('WorkspaceRuntimeStopAction', () => {
     const stopRuntime = vi
       .fn()
       .mockRejectedValueOnce(
-        new DaemonHttpError(409, 'Workspace generation changed.', {
-          code: 'workspace_runtime_stop_stale',
-          error: 'Workspace generation changed.',
-        }),
+        new DaemonHttpError(
+          409,
+          {
+            code: 'workspace_runtime_stop_stale',
+            error: 'Workspace generation changed.',
+          },
+          'Workspace generation changed.',
+        ),
       )
       .mockResolvedValueOnce(
         makeStopResult({ stopToken: 'tok-fresh', runtimeEpoch: 4 }),
@@ -404,12 +408,19 @@ describe('WorkspaceRuntimeStopAction', () => {
     expect(onStopped).toHaveBeenCalledTimes(1);
   });
 
-  it('shows unsupported notice when daemon responds with 501', async () => {
-    const runtimeStopOptions = vi.fn().mockRejectedValue(
-      new DaemonHttpError(501, 'Not supported', {
-        code: 'workspace_runtime_stop_not_supported',
-      }),
-    );
+  it('shows unsupported notice when daemon responds with 501 or pre-route 404', async () => {
+    const runtimeStopOptions = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          501,
+          { code: 'workspace_runtime_stop_not_supported' },
+          'Not supported',
+        ),
+      )
+      .mockRejectedValueOnce(
+        new DaemonHttpError(404, { error: 'Not Found' }, 'HTTP 404'),
+      );
 
     const el = mount(
       <WorkspaceRuntimeStopAction
@@ -429,9 +440,154 @@ describe('WorkspaceRuntimeStopAction', () => {
         '[data-workspace-stop-trigger="ws-sec"]',
       )!.click();
     });
-
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(
       '当前 Daemon 不支持停止工作区 Runtime',
+    );
+
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-recheck="ws-sec"]',
+      )!.click();
+    });
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      '当前 Daemon 不支持停止工作区 Runtime',
+    );
+  });
+
+  it('reports terminal non-2xx stop outcomes (409 incomplete, 503 in_progress/failed) as incomplete and maps 400 invalid confirmation to conflict', async () => {
+    const runtimeStopOptions = vi.fn().mockResolvedValue({
+      committedAcpChildren: 2,
+      maxConcurrentChildren: 4,
+      workspaces: [makeStopOption()],
+    });
+    const stopRuntime = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          409,
+          {
+            code: 'workspace_runtime_stop_incomplete',
+            error:
+              'Session close budget exhausted; remaining sessions were not closed.',
+          },
+          'POST /workspaces/:workspace/runtime/stop: Session close budget exhausted; remaining sessions were not closed.',
+        ),
+      )
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          503,
+          {
+            code: 'workspace_runtime_stop_in_progress',
+            error: 'Workspace stop is still in progress.',
+          },
+          'POST /workspaces/:workspace/runtime/stop: Workspace stop is still in progress.',
+        ),
+      )
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          503,
+          {
+            code: 'workspace_runtime_stop_failed',
+            error: 'Bridge failed to stop.',
+          },
+          'POST /workspaces/:workspace/runtime/stop: Bridge failed to stop.',
+        ),
+      )
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          400,
+          {
+            code: 'invalid_runtime_stop_confirmation',
+            error: 'Confirmation payload is invalid.',
+          },
+          'POST /workspaces/:workspace/runtime/stop: Confirmation payload is invalid.',
+        ),
+      );
+
+    const onStopped = vi.fn();
+    const el = mount(
+      <WorkspaceRuntimeStopAction
+        workspaceId="ws-sec"
+        primary={false}
+        trusted={true}
+        client={{
+          runtimeStopOptions,
+          workspaceById: () => ({ stopRuntime }),
+        }}
+        onStopped={onStopped}
+      />,
+    );
+
+    // 1. 409 workspace_runtime_stop_incomplete -> incomplete notice + refresh
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-trigger="ws-sec"]',
+      )!.click();
+    });
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-confirm="ws-sec"]',
+      )!.click();
+    });
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Runtime stop did not complete cleanly',
+    );
+    expect(el.querySelector('[role="alert"]')?.textContent).not.toContain(
+      'Workspace state changed since preview',
+    );
+    expect(onStopped).toHaveBeenCalledTimes(1);
+
+    // 2. 503 workspace_runtime_stop_in_progress -> incomplete notice + refresh
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-recheck="ws-sec"]',
+      )!.click();
+    });
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-confirm="ws-sec"]',
+      )!.click();
+    });
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Runtime stop did not complete cleanly',
+    );
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Workspace stop is still in progress',
+    );
+    expect(onStopped).toHaveBeenCalledTimes(2);
+
+    // 3. 503 workspace_runtime_stop_failed -> incomplete notice, no extra onStopped
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-recheck="ws-sec"]',
+      )!.click();
+    });
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-confirm="ws-sec"]',
+      )!.click();
+    });
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Runtime stop did not complete cleanly',
+    );
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Bridge failed to stop',
+    );
+    expect(onStopped).toHaveBeenCalledTimes(2);
+
+    // 4. 400 invalid_runtime_stop_confirmation -> conflict (pins CONFLICT_ERROR_CODES)
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-recheck="ws-sec"]',
+      )!.click();
+    });
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-workspace-stop-confirm="ws-sec"]',
+      )!.click();
+    });
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Workspace state changed since preview',
     );
   });
 

@@ -53,6 +53,24 @@ const CONFLICT_ERROR_CODES = new Set([
   'invalid_runtime_stop_confirmation',
 ]);
 
+const TERMINAL_INCOMPLETE_ERROR_CODES = new Set([
+  'workspace_runtime_stop_incomplete',
+  'workspace_runtime_stop_in_progress',
+  'workspace_runtime_stop_failed',
+]);
+
+function isUnsupportedStopError(
+  error: unknown,
+  code: string | undefined,
+): boolean {
+  if (code === 'workspace_runtime_stop_not_supported') return true;
+  if (!(error instanceof DaemonHttpError)) return false;
+  if (error.status === 501) return true;
+  // Daemons predating the runtime-stop routes reply HTTP 404 without a
+  // workspace-not-found code; distinguish route absence from missing workspace.
+  return error.status === 404 && code !== 'workspace_not_found';
+}
+
 function extractHttpErrorCode(error: unknown): string | undefined {
   if (error instanceof DaemonHttpError && isRecord(error.body)) {
     const code = error.body['code'];
@@ -125,9 +143,7 @@ export function WorkspaceRuntimeStopAction({
       } catch (error: unknown) {
         if (!mountedRef.current || generationRef.current !== gen) return;
         const code = extractHttpErrorCode(error);
-        const unsupported =
-          code === 'workspace_runtime_stop_not_supported' ||
-          (error instanceof DaemonHttpError && error.status === 501);
+        const unsupported = isUnsupportedStopError(error, code);
         setPhase({
           kind: 'error',
           message: unsupported
@@ -200,6 +216,24 @@ export function WorkspaceRuntimeStopAction({
         if (!mountedRef.current || generationRef.current !== gen) return;
         const code = extractHttpErrorCode(error);
         const rawMessage = formatActionError(error);
+        // Terminal non-2xx outcomes (`incomplete` 409, `in_progress`/`failed` 503)
+        // must be checked before the generic HTTP 409 stale-preview branch so
+        // partial progress or an active stop is not misreported as a stale preview.
+        if (code !== undefined && TERMINAL_INCOMPLETE_ERROR_CODES.has(code)) {
+          setPhase({
+            kind: 'error',
+            message: t('daemonOps.workspaceStop.incomplete', {
+              error: rawMessage,
+            }),
+          });
+          if (
+            code === 'workspace_runtime_stop_incomplete' ||
+            code === 'workspace_runtime_stop_in_progress'
+          ) {
+            onStopped?.();
+          }
+          return;
+        }
         if (
           (error instanceof DaemonHttpError && error.status === 409) ||
           (code !== undefined && CONFLICT_ERROR_CODES.has(code))
@@ -212,10 +246,7 @@ export function WorkspaceRuntimeStopAction({
           });
           return;
         }
-        if (
-          code === 'workspace_runtime_stop_not_supported' ||
-          (error instanceof DaemonHttpError && error.status === 501)
-        ) {
+        if (isUnsupportedStopError(error, code)) {
           setPhase({
             kind: 'error',
             message: t('daemonOps.workspaceStop.unsupported'),

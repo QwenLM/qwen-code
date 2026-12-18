@@ -45,6 +45,7 @@ Daemon 后端已经提供三项关键可观测信号与运维控制能力，但 
   - 渲染压力等级徽章（`normal`/`soft`/`hard`/`critical`）；当 `source === 'unknown'` 时使用 `levelUnavailable` 样式并省略占比。
   - 展示占比（`formatPressureRatio`）、来源（`RSS` / `V8 堆`）、`treeRssBytes`、分母口径（`cgroup 限额` / `宿主机`），并通过 `title` 悬停与紧凑行内拆解同时呈现 `根进程 + 子进程` 构成（兼顾移动端触屏可读性）。
   - 当 `coverageComplete === false` 时，渲染醒目的部分采样警告行（`[data-daemon-tree-partial]`），明确提示这是基于 `childrenSampled / activeAcpChildren` 的下界估值。
+- `MemoryPressureCard` 接收经新鲜度仲裁的 `resolvedOverloadReport.runtime.memory ?? runtime.memory`（及 `resolvedOverloadReport.runtime.hostMemory ?? runtime.hostMemory`），确保 `detail=full` 新于 summary 轮询时界面卡片与剪贴板导出保持严格一致。
 - 老版本 Daemon 不返回 `treePressure` 时优雅省略。
 
 ### 3. 运行时瞬时性能汇总（`DaemonPerfSummaryCard`）
@@ -71,8 +72,9 @@ Daemon 后端已经提供三项关键可观测信号与运维控制能力，但 
   3. **确认执行**：向 `client.workspaceById(workspaceId).stopRuntime(...)` 提交完整确认载荷（`confirmInterruptions: true`、`expectedChannelId`、`expectedRuntimeEpoch`、`expectedStopToken`、`expectedSessionIds`）。
   4. **结果处置**：
      - `state === 'stopped'` 时展示成功反馈并触发 `onStopped()`（在 `DaemonStatusDialog` 中调用 `refreshAll()`）。
-     - 遇到 HTTP `409`（`workspace_runtime_stop_stale`、`workspace_runtime_stop_blocked`、`invalid_runtime_stop_confirmation`）时清除过期候选，禁止重复提交旧令牌，并展示冲突告警与「重新检查」入口。
-     - 遇到 HTTP `501`（`workspace_runtime_stop_not_supported`）时展示清晰的不支持提示。
+     - 遇到经 SDK 抛出 `DaemonHttpError` 的终态非 2xx 结果（`409 workspace_runtime_stop_incomplete`、`503 workspace_runtime_stop_in_progress`、`503 workspace_runtime_stop_failed`）时，在通用 `409` 过期冲突分支之前先行识别，展示本地化「未完整停止」提示并提供「重新检查」/「取消」，且对 `incomplete`/`in_progress` 调用 `onStopped()` 刷新部分进展后的最新状态。
+     - 遇到 HTTP `409` 或冲突错误码（`workspace_runtime_stop_stale`、`workspace_runtime_stop_blocked`、`invalid_runtime_stop_confirmation`）时清除过期候选，禁止重复提交旧令牌，并展示冲突告警与「重新检查」入口。
+     - 遇到 HTTP `501`（`workspace_runtime_stop_not_supported`）或非 `workspace_not_found` 的 HTTP `404`（早于该路由的老版本 daemon）时展示清晰的不支持提示。
 - 两个异步阶段均受同步同 tick `inFlightRef` 锁、单调递增 `generationRef` 过期守卫、工作区/客户端切换重置 effect 及 `StrictMode` 安全的 `mountedRef` 保护。
 
 ### 5. 剪贴板诊断导出（`daemon-status-export.ts`）

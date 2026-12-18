@@ -45,6 +45,7 @@ The daemon backend already publishes three operational signals and controls that
   - Render the level badge (`normal`, `soft`, `hard`, `critical`); when `source === 'unknown'`, render with `levelUnavailable` styling and omit the ratio.
   - Display the ratio (`formatPressureRatio`), source (`RSS` / `V8 heap`), `treeRssBytes`, denominator source (`cgroup limit` / `host`), and the `root + children` breakdown both via tooltip (`title`) and compact muted inline text so touch devices also see it.
   - When `coverageComplete === false`, render an explicit warning row (`[data-daemon-tree-partial]`) stating that the figure is a partial-sample lower bound with `childrenSampled / activeAcpChildren`.
+- `MemoryPressureCard` receives the freshness-arbitrated `resolvedOverloadReport.runtime.memory ?? runtime.memory` (and `resolvedOverloadReport.runtime.hostMemory ?? runtime.hostMemory`) so the on-screen card always stays aligned with `formatDaemonDiagnosticsSummary` when `detail=full` is newer than the summary poll.
 - When `treePressure` is absent, render nothing extra.
 
 ### 3. Instantaneous performance snapshot (`DaemonPerfSummaryCard`)
@@ -71,8 +72,9 @@ The daemon backend already publishes three operational signals and controls that
   3. **Confirmed execution**: Calls `client.workspaceById(workspaceId).stopRuntime({ confirmInterruptions: true, expectedChannelId, expectedRuntimeEpoch, expectedStopToken, expectedSessionIds })`.
   4. **Post-action handling**:
      - On `state === 'stopped'`, show localized confirmation feedback and invoke `onStopped()` (`refreshAll()` in `DaemonStatusDialog`).
-     - On HTTP `409` (`workspace_runtime_stop_stale`, `workspace_runtime_stop_blocked`, `invalid_runtime_stop_confirmation`), clear the stale candidate so stale tokens cannot be re-submitted and show a conflict alert with a `Re-check` button.
-     - On HTTP `501` (`workspace_runtime_stop_not_supported`), show a clear unsupported notice.
+     - On terminal non-2xx outcomes returned as `DaemonHttpError` (`409 workspace_runtime_stop_incomplete`, `503 workspace_runtime_stop_in_progress`, `503 workspace_runtime_stop_failed`), classify them before the generic `409` conflict branch, display the localized incomplete notice with `Re-check`/`Cancel`, and call `onStopped()` for `incomplete` / `in_progress` so partial progress refreshes status.
+     - On HTTP `409` or conflict codes (`workspace_runtime_stop_stale`, `workspace_runtime_stop_blocked`, `invalid_runtime_stop_confirmation`), clear the stale candidate so stale tokens cannot be re-submitted and show a conflict alert with a `Re-check` button.
+     - On HTTP `501` (`workspace_runtime_stop_not_supported`) or HTTP `404` without `workspace_not_found` (daemons predating the runtime-stop routes), show a clear unsupported notice.
 - Protect both async phases with synchronous same-tick `inFlightRef` latches, monotonic `generationRef` staleness checks, workspace/client reset effects, and `StrictMode`-safe `mountedRef` lifecycle management.
 
 ### 5. Clipboard diagnostics export (`daemon-status-export.ts`)
