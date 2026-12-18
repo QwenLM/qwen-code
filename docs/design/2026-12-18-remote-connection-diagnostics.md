@@ -115,10 +115,17 @@ failure, all four generic entries remain.
 - Configuration-class failures (`origin-denied`, `cross-origin-blocked`) use a
   fixed 15-second re-probe instead of the 2-second loop; the gate still
   recovers automatically when the target configuration is fixed.
+- Automatic retries reuse the cached failure classification for the current
+  target instead of re-running the diagnostic ladder, so a configuration-class
+  cycle sends only the authenticated probe (one rejected request per 15s,
+  about four per minute). A target whose failure mode changes while the gate
+  is retrying keeps the previous classification until the operator retries or
+  the target address changes.
 - `network-or-cert` and `allowed-probe-failed` back off exponentially:
   2s → 4s → 8s → 15s → 30s, capped at 30s.
-- An operator-initiated probe (manual Retry) immediately probes and resets the
-  backoff; changing the target address also resets it.
+- An operator-initiated probe (manual Retry) immediately probes, re-runs the
+  diagnosis, and resets the backoff; changing the target address also resets
+  it and clears the cached classification.
 - Transient and cold-start paths are unchanged: same-origin `unreachable`,
   `503` starting/not-ready responses, and `Retry-After` handling keep the
   existing 2-second cadence and ceiling.

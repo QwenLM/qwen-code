@@ -405,7 +405,6 @@ export class RemoteAccessService {
   #rejectedOriginSnapshot(): RejectedOrigin[] {
     this.#pruneRejectedOrigins(Date.now());
     return [...this.#rejectedOrigins.values()]
-      .reverse()
       .map((entry) => ({ ...entry }))
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
   }

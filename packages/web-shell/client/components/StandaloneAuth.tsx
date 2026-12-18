@@ -1037,14 +1037,14 @@ export function StandaloneAuth({
                 if (!normalizedAddress) {
                   setBusy(false);
                   setHelpContext(null);
-                setStatus(copy.invalidAddress);
+                  setStatus(copy.invalidAddress);
                   return;
                 }
                 if (isDaemonMixedContent(normalizedAddress)) {
                   retireProbe();
                   setBusy(false);
                   setHelpContext({ kind: 'mixed-content' });
-                setStatus(copy.mixedContent);
+                  setStatus(copy.mixedContent);
                   return;
                 }
                 if (changingTarget) {
