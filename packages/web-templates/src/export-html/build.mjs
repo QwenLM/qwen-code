@@ -491,12 +491,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and its five locale catalogs measures 2,170,740 injected JS bytes on Node
 // 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
 // margins.
-// Merging main c35e7ab98aa9 on top of that row plus this PR's remote-connection
-// diagnostics i18n keys (EN in i18n.tsx, ZH-CN in i18n-zh-cn.ts, both inlined
-// into the transcript export) measures 2,172,517 injected JS bytes on Node
-// 26.12.1 (component CSS 2,011,447; forbidden-input guard passes). Re-track
-// with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_517;
+// Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
+// transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main dfb170b0ef81, which carries the 2,170,952 row above, with this
+// PR's remote-connection diagnostics i18n keys (EN in i18n.tsx, ZH-CN in
+// i18n-zh-cn.ts, both inlined into the transcript export) measures 2,172,728
+// injected JS bytes on Node 26.12.1 (component CSS 2,013,369; forbidden-input
+// guard passes). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_728;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -40,6 +40,11 @@ import {
   writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
 import {
+  addSessionBookmark,
+  readSessionBookmarksSidecar,
+  sessionBookmarksSidecarPath,
+} from './session-bookmarks-sidecar.js';
+import {
   getSessionWriterLockPath,
   SessionTranscriptIdentityUnavailableError,
   SessionWriterConflictError,
@@ -174,6 +179,28 @@ describe('SessionService.moveSessionToProject', () => {
       version: 1,
       cwd: targetRoot,
     });
+  });
+
+  it('moves the bookmark sidecar to the target chats directory', async () => {
+    const sourcePath = writeTranscript();
+    const sourceBookmarks = sessionBookmarksSidecarPath(
+      path.dirname(sourcePath),
+      SESSION_ID,
+    );
+    addSessionBookmark(sourceBookmarks, 'u1', {
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    const targetBookmarks = sessionBookmarksSidecarPath(
+      path.dirname(target.getSessionTranscriptPath(SESSION_ID)),
+      SESSION_ID,
+    );
+    expect(existsSync(sourceBookmarks)).toBe(false);
+    expect(readSessionBookmarksSidecar(targetBookmarks)).toEqual([
+      { turnId: 'u1', createdAt: '2026-01-01T00:00:00.000Z' },
+    ]);
   });
 
   it('rewrites the first recoverable object and preserves every surrounding byte', async () => {
