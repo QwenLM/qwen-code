@@ -4,20 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fsp from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   BridgeSessionSummary,
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   WorkspaceRegistry,
@@ -25,6 +18,8 @@ import type {
 } from '../workspace-registry.js';
 import { startInbox } from './collector.js';
 import { InboxEvents } from './events.js';
+import { mkColdChats } from './inbox-fixtures.test-helper.js';
+const { mkdtemp, readdir, readFile, rm, stat, writeFile } = fsp;
 
 const idle: BridgeSessionSummary = {
   sessionId: 's',
@@ -241,6 +236,56 @@ describe('daemon sampling', () => {
     } finally {
       await collector.stop();
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('prunes archived live rows, expired completed events, and symlink or missing cold sessions on disk', async () => {
+    const ev = new InboxEvents();
+    ev.session('a', { ...idle, hasActivePrompt: true });
+    ev.session('a', idle);
+    expect(ev.current(visible)).toHaveLength(1);
+    ev.pruneCompleted(Date.now() + 86_400_000);
+    expect(ev.current(visible)).toEqual([]);
+
+    let liveRows: BridgeSessionSummary[] = [];
+    const f = await mkColdChats('inbox-prune-', {
+      workspaceId: 'a',
+      bridge: { listWorkspaceSessions: () => liveRows },
+    });
+    try {
+      await f.writeRec('reg');
+      await f.linkRec('sym');
+      const reg = {
+        primary: f.rt,
+        list: () => [f.rt],
+        getByWorkspaceId: () => f.rt,
+      } as unknown as WorkspaceRegistry;
+      const open = () =>
+        startInbox(reg, f.base, 22222, async () => [], vi.fn());
+      const merged = [{ ...pr, state: 'merged' as const }];
+      const c = open();
+      for (const s of ['reg', 'sym', 'gone']) c.observePrs(f.rt, s, merged);
+      expect(c.current().map((e) => e.sessionId)).toEqual(['reg']);
+      await c.stop();
+      const seeded = new InboxEvents();
+      for (const s of ['reg', 'sym', 'gone']) seeded.prs('a', s, merged);
+      const dir = join(f.base, 'serve', 'inbox');
+      await writeFile(join(dir, (await readdir(dir))[0]!), seeded.serialize(), {
+        mode: 0o600,
+      });
+      const c2 = open();
+      await vi.waitFor(() =>
+        expect(c2.current().map((e) => e.sessionId)).toEqual(['reg']),
+      );
+      await c2.stop();
+      liveRows = [
+        { ...idle, sessionId: 'reg', workspaceCwd: f.ws, isArchived: true },
+      ];
+      const c3 = open();
+      expect(c3.current()).toEqual([]);
+      await c3.stop();
+    } finally {
+      await rm(f.base, { recursive: true, force: true });
     }
   });
 });

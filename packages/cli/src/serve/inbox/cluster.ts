@@ -22,6 +22,7 @@ export interface InboxPrEvidence {
     | 'behind'
     | 'mergeReady'
     | 'merged';
+  watching?: boolean;
   failingChecks?: readonly string[];
 }
 
@@ -31,6 +32,7 @@ export interface InboxSessionEvidence {
   state: 'busy' | 'waiting' | 'human' | 'idle';
   hasWorktree?: boolean;
   worktreeRemoved?: boolean;
+  hasOpenPr?: boolean;
   watching?: boolean;
   title?: string;
   tailExcerpt?: string;
@@ -199,6 +201,31 @@ export function isHardBlockerEvent(
   return false;
 }
 
+export function sessionHasOpenPr(evidence?: InboxSessionEvidence): boolean {
+  if (!evidence) return false;
+  if (evidence.hasOpenPr === true) return true;
+  return Boolean(
+    evidence.prs?.some(
+      (item) =>
+        item.role !== 'review' &&
+        item.role !== 'verify' &&
+        item.signal !== 'merged' &&
+        item.status !== 'clear',
+    ),
+  );
+}
+
+export function effectiveWatching(
+  event: TriageEvent,
+  evidence?: InboxSessionEvidence,
+  pr?: InboxPrEvidence,
+): boolean | undefined {
+  if (event.kind === 'pr_attention' && pr?.watching !== undefined) {
+    return pr.watching;
+  }
+  return evidence?.watching;
+}
+
 function isAutoCleanCandidate(
   event: TriageEvent,
   evidence?: InboxSessionEvidence,
@@ -208,6 +235,7 @@ function isAutoCleanCandidate(
   if (!event.workspaceId || !event.sessionId) return false;
   if (!evidence || !pr) return false;
   if (evidence.state !== 'idle' || evidence.watching !== false) return false;
+  if (sessionHasOpenPr(evidence)) return false;
   if (evidence.hasWorktree && evidence.worktreeRemoved !== true) return false;
   if (pr.status === 'human') return false;
   return (
@@ -222,6 +250,9 @@ function suppressionReason(
 ): string | undefined {
   if (isHardBlockerEvent(event, evidence, pr)) return undefined;
   if (!evidence) return undefined;
+  if (event.kind === 'pr_merged_cleanup' && sessionHasOpenPr(evidence)) {
+    return 'Session has open pull request';
+  }
   if (
     event.kind === 'pr_attention' &&
     pr &&
@@ -231,7 +262,9 @@ function suppressionReason(
   }
   if (evidence.state === 'busy') return 'Original session busy';
   if (evidence.state === 'waiting') return 'Original session waiting';
-  if (evidence.watching === true) return 'Session already watching';
+  if (effectiveWatching(event, evidence, pr) === true) {
+    return 'Session already watching';
+  }
   return undefined;
 }
 
@@ -250,8 +283,8 @@ function eventPriorityTier(
   if (evidence?.state === 'human') return 90;
   if (event.kind === 'pr_ready_to_merge') return 85;
   if (event.kind === 'daemon_issue') return 80;
-  if (!KNOWN_EVENT_KINDS.has(event.kind)) return 75;
-  if (!evidence || (event.kind.startsWith('pr_') && !pr)) return 70;
+  if (!KNOWN_EVENT_KINDS.has(event.kind)) return 10;
+  if (!evidence || (event.kind.startsWith('pr_') && !pr)) return 15;
   if (event.kind === 'pr_attention') return 60;
   if (event.kind === 'turn_errored' || event.kind === 'sub_session_failed')
     return 50;

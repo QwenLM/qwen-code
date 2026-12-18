@@ -3077,6 +3077,8 @@ export function createServeApp(
       executorDeps: createInboxRuntimeExecutorDeps({
         workspaceRegistry,
         archiveCoordinator,
+        requestedSessionIdAdmission,
+        isClosing: () => runtimeStopsClosing,
         events: inbox.current,
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,

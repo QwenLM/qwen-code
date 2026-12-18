@@ -6,54 +6,39 @@
 
 import { expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
-import {
-  validateInboxAnalysis,
-  validateInboxExecuteResult,
-  validateInboxState,
-  validateInboxUndoResult,
-} from '../../src/daemon/inbox-agent.js';
-import type {
-  DaemonInboxAgentState,
-  DaemonInboxAnalysis,
-  DaemonInboxAuditEntry,
-  DaemonInboxExecuteResult,
-  DaemonInboxProposedAction,
-  DaemonInboxUndoResult,
-} from '../../src/daemon/index.js';
-
-const mkAudit = (
-  o: Partial<DaemonInboxAuditEntry> = {},
-): DaemonInboxAuditEntry => ({
-  executionId: 'exec-1',
-  actionId: 'act-1',
-  kind: 'archive_session',
+import * as val from '../../src/daemon/inbox-agent.js';
+import type * as Sdk from '../../src/daemon/index.js';
+const BASE = {
   workspaceId: 'ws-1',
   sessionId: 'sess-1',
   eventId: 'evt-1',
   eventVersion: 'v1',
+};
+const mkAudit = (
+  o: Partial<Sdk.DaemonInboxAuditEntry> = {},
+): Sdk.DaemonInboxAuditEntry => ({
+  executionId: 'exec-1',
+  actionId: 'act-1',
+  kind: 'archive_session',
   title: 'Archive merged PR session',
   status: 'succeeded',
   executedAt: 1_700_000_000_000,
   canUndo: true,
+  ...BASE,
   ...o,
 });
-
 const mkAct = (
-  o: Partial<DaemonInboxProposedAction> = {},
-): DaemonInboxProposedAction => ({
+  o: Partial<Sdk.DaemonInboxProposedAction> = {},
+): Sdk.DaemonInboxProposedAction => ({
   actionId: 'act-1',
   kind: 'archive_session',
   risk: 'low',
   title: 'Archive merged PR session',
   reason: 'PR #123 is merged and session is idle',
-  workspaceId: 'ws-1',
-  sessionId: 'sess-1',
-  eventId: 'evt-1',
-  eventVersion: 'v1',
   executable: true,
+  ...BASE,
   ...o,
 });
-
 const st = (x: Record<string, unknown> = {}) => ({
   models: [],
   messages: [],
@@ -102,7 +87,7 @@ it('uses authenticated daemon REST for discovery and explicit analysis', async (
 });
 
 it('supports copilot state, action plan, executeInboxActions, and undoInboxAction', async () => {
-  const state: DaemonInboxAgentState = {
+  const state: Sdk.DaemonInboxAgentState = {
     models: [
       { id: 'm-fast', label: 'Fast' },
       { id: 'm-pro', label: 'Pro' },
@@ -111,7 +96,7 @@ it('supports copilot state, action plan, executeInboxActions, and undoInboxActio
     defaultModelId: 'm-fast',
     audit: [mkAudit()],
   };
-  const analysis: DaemonInboxAnalysis = {
+  const analysis: Sdk.DaemonInboxAnalysis = {
     answer: 'Found 1 cleanup and 1 playbook dispatch.',
     groups: [],
     events: [
@@ -157,7 +142,7 @@ it('supports copilot state, action plan, executeInboxActions, and undoInboxActio
       suppressedActiveCount: 3,
     },
   };
-  const execRes: DaemonInboxExecuteResult = {
+  const execRes: Sdk.DaemonInboxExecuteResult = {
     results: [
       mkAudit({
         executionId: 'exec-2',
@@ -169,55 +154,46 @@ it('supports copilot state, action plan, executeInboxActions, and undoInboxActio
       }),
     ],
   };
-  const undoRes: DaemonInboxUndoResult = {
+  const undoRes: Sdk.DaemonInboxUndoResult = {
     entry: mkAudit({
       status: 'undone',
       undoneAt: 1_700_000_005_000,
       canUndo: false,
     }),
   };
-
-  const fetch = vi
-    .fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(Response.json(state))
-    .mockResolvedValueOnce(Response.json(analysis))
-    .mockResolvedValueOnce(Response.json(execRes))
-    .mockResolvedValueOnce(Response.json(undoRes));
-
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  for (const r of [state, analysis, execRes, undoRes])
+    fetch.mockResolvedValueOnce(Response.json(r));
   const client = new DaemonClient({
     baseUrl: 'http://daemon/prefix',
     token: 'secret',
     fetch,
   });
-  expect(await client.getInboxAgent()).toEqual(state);
-  expect(await client.analyzeInbox({ modelServiceId: 'm-fast' })).toEqual(
-    analysis,
-  );
-
+  expect([
+    await client.getInboxAgent(),
+    await client.analyzeInbox({ modelServiceId: 'm-fast' }),
+  ]).toEqual([state, analysis]);
   const checkPost = (idx: number, suffix: string, body: unknown) => {
-    expect(fetch.mock.calls[idx]?.[0]).toBe(
+    const [url, init] = fetch.mock.calls[idx]!;
+    expect([
+      url,
+      new Headers(init?.headers).get('Authorization'),
+      init?.signal?.aborted,
+    ]).toEqual([
       `http://daemon/prefix/daemon/inbox/agent${suffix}`,
-    );
-    expect(
-      new Headers(fetch.mock.calls[idx]?.[1]?.headers).get('Authorization'),
-    ).toBe('Bearer secret');
-    expect(fetch.mock.calls[idx]?.[1]).toMatchObject({
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
-    expect(fetch.mock.calls[idx]?.[1]?.signal?.aborted).toBe(true);
+      'Bearer secret',
+      true,
+    ]);
+    expect(init).toMatchObject({ method: 'POST', body: JSON.stringify(body) });
   };
-
-  const execCtrl = new AbortController();
+  const [execCtrl, undoCtrl] = [new AbortController(), new AbortController()];
   const execReq = { actionIds: ['act-2'], confirmed: true as const };
+  const undoReq = { executionId: 'exec-1' };
   expect(await client.executeInboxActions(execReq, execCtrl.signal)).toEqual(
     execRes,
   );
   execCtrl.abort();
   checkPost(2, '/execute', execReq);
-
-  const undoCtrl = new AbortController();
-  const undoReq = { executionId: 'exec-1' };
   expect(await client.undoInboxAction(undoReq, undoCtrl.signal)).toEqual(
     undoRes,
   );
@@ -236,84 +212,102 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
     summary: 'Failure',
     occurredAt: 1,
   };
-
-  for (const payload of [
-    st({ messages: [{ role: 'assistant', text: {} }] }),
-    st({ defaultModelId: '' }),
-    st({ defaultModelId: 42 }),
-    st({ audit: 'not-an-array' }),
-    st({ audit: [mkAudit({ status: 'unknown' as never })] }),
-    st({ audit: [mkAudit({ kind: 'escalate_human' as never })] }),
-    st({ audit: [mkAudit({ executedAt: null as never })] }),
-    st({ audit: [mkAudit({ undoneAt: 'later' as never })] }),
-    st({ audit: [mkAudit(), mkAudit()] }),
-  ]) {
-    fetch.mockResolvedValueOnce(Response.json(payload));
-    await expect(client.getInboxAgent()).rejects.toThrow(
-      'Invalid inbox agent state',
-    );
-  }
-
-  for (const payload of [
-    an({ events: [ev, ev], reset: true }),
-    an({ reset: 'yes' }),
-    an({ actions: [mkAct(), mkAct()] }),
-    an({ actions: [mkAct({ actionId: '' })] }),
-    an({ actions: [mkAct({ kind: 'delete_repo' as never })] }),
-    an({ actions: [mkAct({ risk: 'critical' as never })] }),
-    an({ actions: [mkAct({ kind: 'escalate_human', executable: true })] }),
-    an({ actions: [mkAct({ kind: 'defer', executable: true })] }),
-    an({ stats: stats(-1) }),
-    an({ stats: stats(1.5) }),
-    an({
-      stats: { totalEvents: 1, clusteredCount: 0, autoCleanCandidates: 0 },
-    }),
-  ]) {
-    fetch.mockResolvedValueOnce(Response.json(payload));
-    await expect(client.analyzeInbox({ modelServiceId: 'm' })).rejects.toThrow(
-      'Invalid inbox analysis',
-    );
-  }
-
-  for (const payload of [
-    {},
-    { results: [mkAudit({ status: 'invalid' as never })] },
-    { results: [mkAudit(), mkAudit()] },
-  ]) {
-    fetch.mockResolvedValueOnce(Response.json(payload));
-    await expect(
-      client.executeInboxActions({ actionIds: ['act-1'], confirmed: true }),
-    ).rejects.toThrow('Invalid inbox execute result');
-  }
-
-  for (const payload of [
-    {},
-    { entry: mkAudit({ canUndo: 'no' as never }) },
-    { entry: mkAudit({ executionId: '' }) },
-  ]) {
-    fetch.mockResolvedValueOnce(Response.json(payload));
-    await expect(
-      client.undoInboxAction({ executionId: 'exec-1' }),
-    ).rejects.toThrow('Invalid inbox undo result');
-  }
-  client.dispose();
-
-  const badStateErr = 'Invalid inbox agent state';
-  expect(() =>
-    validateInboxState(st({ audit: [mkAudit({ executedAt: Number.NaN })] })),
-  ).toThrow(badStateErr);
-  expect(() =>
-    validateInboxState(st({ audit: [mkAudit({ undoneAt: Infinity })] })),
-  ).toThrow(badStateErr);
-  expect(() => validateInboxAnalysis(an({ stats: stats(Infinity) }))).toThrow(
+  const badReq = async (
+    list: unknown[],
+    fn: () => Promise<unknown>,
+    msg: string,
+  ) => {
+    for (const p of list) {
+      fetch.mockResolvedValueOnce(Response.json(p));
+      await expect(fn()).rejects.toThrow(msg);
+    }
+  };
+  await badReq(
+    [
+      st({ messages: [{ role: 'assistant', text: {} }] }),
+      st({ defaultModelId: '' }),
+      st({ defaultModelId: 42 }),
+      st({ audit: 'not-an-array' }),
+      st({ audit: [mkAudit({ status: 'unknown' as never })] }),
+      st({ audit: [mkAudit({ kind: 'escalate_human' as never })] }),
+      st({ audit: [mkAudit({ executedAt: null as never })] }),
+      st({ audit: [mkAudit({ undoneAt: 'later' as never })] }),
+      st({ audit: [mkAudit(), mkAudit()] }),
+    ],
+    () => client.getInboxAgent(),
+    'Invalid inbox agent state',
+  );
+  await badReq(
+    [
+      an({ events: [ev, ev], reset: true }),
+      an({ reset: 'yes' }),
+      an({ actions: [mkAct(), mkAct()] }),
+      an({ actions: [mkAct({ actionId: '' })] }),
+      an({ actions: [mkAct({ kind: 'delete_repo' as never })] }),
+      an({ actions: [mkAct({ risk: 'critical' as never })] }),
+      an({ actions: [mkAct({ kind: 'escalate_human', executable: true })] }),
+      an({ actions: [mkAct({ kind: 'defer', executable: true })] }),
+      an({ stats: stats(-1) }),
+      an({ stats: stats(1.5) }),
+      an({
+        stats: { totalEvents: 1, clusteredCount: 0, autoCleanCandidates: 0 },
+      }),
+    ],
+    () => client.analyzeInbox({ modelServiceId: 'm' }),
     'Invalid inbox analysis',
   );
-  expect(() =>
-    validateInboxExecuteResult({
-      results: [mkAudit({ executedAt: -Infinity })],
-    }),
-  ).toThrow('Invalid inbox execute result');
-  expect(() =>
-    validateInboxUndoResult({ entry: mkAudit({ undoneAt: Number.NaN }) }),
-  ).toThrow('Invalid inbox undo result');
+  await badReq(
+    [
+      {},
+      { results: [mkAudit({ status: 'invalid' as never })] },
+      { results: [mkAudit(), mkAudit()] },
+    ],
+    () => client.executeInboxActions({ actionIds: ['act-1'], confirmed: true }),
+    'Invalid inbox execute result',
+  );
+  await badReq(
+    [
+      {},
+      { entry: mkAudit({ canUndo: 'no' as never }) },
+      { entry: mkAudit({ executionId: '' }) },
+    ],
+    () => client.undoInboxAction({ executionId: 'exec-1' }),
+    'Invalid inbox undo result',
+  );
+  client.dispose();
+  const vals: Array<[() => unknown, string]> = [
+    [
+      () =>
+        val.validateInboxState(
+          st({ audit: [mkAudit({ executedAt: Number.NaN })] }),
+        ),
+      'Invalid inbox agent state',
+    ],
+    [
+      () =>
+        val.validateInboxState(
+          st({ audit: [mkAudit({ undoneAt: Infinity })] }),
+        ),
+      'Invalid inbox agent state',
+    ],
+    [
+      () => val.validateInboxAnalysis(an({ stats: stats(Infinity) })),
+      'Invalid inbox analysis',
+    ],
+    [
+      () =>
+        val.validateInboxExecuteResult({
+          results: [mkAudit({ executedAt: -Infinity })],
+        }),
+      'Invalid inbox execute result',
+    ],
+    [
+      () =>
+        val.validateInboxUndoResult({
+          entry: mkAudit({ undoneAt: Number.NaN }),
+        }),
+      'Invalid inbox undo result',
+    ],
+  ];
+  for (const [fn, msg] of vals) expect(fn).toThrow(msg);
 });

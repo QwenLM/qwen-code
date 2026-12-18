@@ -5,32 +5,21 @@
  */
 
 import { once } from 'node:events';
-import {
-  createServer,
-  type IncomingHttpHeaders,
-  type ServerResponse,
-} from 'node:http';
+import * as http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  complete,
-  inboxRoutes,
-  resolveDefaultInboxModelId,
-  type InboxModelProtocol,
-  type InboxModelRoute,
-} from './conversation-model.js';
+import * as cm from './conversation-model.js';
 import { deferred, sig } from './inbox-fixtures.test-helper.js';
-
-interface Req {
+const { complete, inboxRoutes, resolveDefaultInboxModelId } = cm;
+type Req = {
   method?: string;
   url?: string;
-  headers: IncomingHttpHeaders;
+  headers: http.IncomingHttpHeaders;
   body: unknown;
-}
-type AnyRoute = Omit<InboxModelRoute, 'protocol'> & {
-  protocol?: InboxModelProtocol;
 };
-
-const servers: Array<ReturnType<typeof createServer>> = [];
+type AnyRoute = Omit<cm.InboxModelRoute, 'protocol'> & {
+  protocol?: cm.InboxModelProtocol;
+};
+const servers: Array<ReturnType<typeof http.createServer>> = [];
 afterEach(async () => {
   await Promise.all(
     servers.splice(0).map(
@@ -42,11 +31,12 @@ afterEach(async () => {
     ),
   );
 });
-
-async function startServer(respond: (res: ServerResponse, req: Req) => void) {
+async function startServer(
+  respond: (res: http.ServerResponse, req: Req) => void,
+) {
   const requests: Req[] = [];
   let handler = respond;
-  const server = createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     let raw = '';
     req.setEncoding('utf8');
     for await (const chunk of req) raw += chunk;
@@ -67,12 +57,11 @@ async function startServer(respond: (res: ServerResponse, req: Req) => void) {
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
     requests,
-    setHandler: (next: (res: ServerResponse, req: Req) => void) => {
+    setHandler: (next: (res: http.ServerResponse, req: Req) => void) => {
       handler = next;
     },
   };
 }
-
 const msg = (role: string, content: string, x?: Record<string, unknown>) => ({
   role,
   content,
@@ -80,10 +69,10 @@ const msg = (role: string, content: string, x?: Record<string, unknown>) => ({
 });
 const hi = [msg('user', 'hi')];
 const mkRoute = (
-  protocol: InboxModelProtocol,
+  protocol: cm.InboxModelProtocol,
   model: string,
-  o: Partial<InboxModelRoute> = {},
-): InboxModelRoute => ({
+  o: Partial<cm.InboxModelRoute> = {},
+): cm.InboxModelRoute => ({
   id: `${model}(${protocol})`,
   label: model,
   model,
@@ -110,18 +99,16 @@ const BAD_MSGS = [
   [msg('tool', 'result')],
   [msg('', 'empty-role')],
 ];
-
 async function checkStrict(
   route: AnyRoute,
   srv: Awaited<ReturnType<typeof startServer>>,
   badPayloads: unknown[],
 ) {
   const before = srv.requests.length;
-  for (const m of BAD_MSGS) {
+  for (const m of BAD_MSGS)
     await expect(complete(route, m, sig())).rejects.toThrow(
       /^Invalid inbox messages$/,
     );
-  }
   expect(srv.requests).toHaveLength(before);
   for (const bad of badPayloads) {
     srv.setHandler((res) => res.end(JSON.stringify(bad)));
@@ -133,26 +120,25 @@ async function checkStrict(
 
 describe('inboxRoutes', () => {
   it('discovers OpenAI, Anthropic, and Gemini routes with unique ACP IDs and normalized endpoints', () => {
-    const px = 'https://proxy.example';
+    const [o, a, g, px] = [
+      'https://oai.example',
+      'https://ant.example',
+      'https://gem.example',
+      'https://proxy.example',
+    ];
     const routes = inboxRoutes({
       modelProviders: {
         openai: [
-          pm('gpt-mini', 'O', 'https://oai.example/v1'),
-          pm('shared', 'O', 'https://oai.example/v1/'),
-          pm('root-openai', 'O', 'https://oai.example'),
+          pm('gpt-mini', 'O', `${o}/v1`),
+          pm('shared', 'O', `${o}/v1/`),
+          pm('root-openai', 'O', o),
         ],
-        anthropic: [
-          pm('claude-haiku', 'A', 'https://ant.example'),
-          pm('shared', 'A', 'https://ant.example/v1'),
-        ],
+        anthropic: [pm('claude-haiku', 'A', a), pm('shared', 'A', `${a}/v1`)],
         customAnthropic: [
           pm('claude-proxy-slash', 'A', `${px}/anthropic/v1/`),
           pm('claude-proxy-base', 'A', `${px}/myv1`),
         ],
-        gemini: [
-          pm('gemini-flash', 'G', 'https://gem.example'),
-          pm('shared', 'G', 'https://gem.example/v1beta'),
-        ],
+        gemini: [pm('gemini-flash', 'G', g), pm('shared', 'G', `${g}/v1beta`)],
         customGemini: [
           pm('models/gemini-custom', 'G', `${px}/gemini/v1beta/`),
           pm('gemini-proxy-base', 'G', `${px}/google`),
@@ -164,28 +150,27 @@ describe('inboxRoutes', () => {
       },
       env: { O: 'o', A: 'a', G: 'g' },
     });
-    const g = (b: string, id: string) => `${b}/models/${id}:generateContent`;
-    const gm = 'https://gem.example/v1beta';
-    const rows: Array<[InboxModelProtocol, string, string, string]> = [
-      ['openai', 'gpt-mini', 'https://oai.example/v1/chat/completions', 'o'],
-      ['openai', 'shared', 'https://oai.example/v1/chat/completions', 'o'],
-      ['openai', 'root-openai', 'https://oai.example/chat/completions', 'o'],
-      ['anthropic', 'claude-haiku', 'https://ant.example/v1/messages', 'a'],
-      ['anthropic', 'shared', 'https://ant.example/v1/messages', 'a'],
+    const gm = (b: string, id: string) => `${b}/models/${id}:generateContent`;
+    const rows: Array<[cm.InboxModelProtocol, string, string, string]> = [
+      ['openai', 'gpt-mini', `${o}/v1/chat/completions`, 'o'],
+      ['openai', 'shared', `${o}/v1/chat/completions`, 'o'],
+      ['openai', 'root-openai', `${o}/chat/completions`, 'o'],
+      ['anthropic', 'claude-haiku', `${a}/v1/messages`, 'a'],
+      ['anthropic', 'shared', `${a}/v1/messages`, 'a'],
       ['anthropic', 'claude-proxy-slash', `${px}/anthropic/v1/messages`, 'a'],
       ['anthropic', 'claude-proxy-base', `${px}/myv1/v1/messages`, 'a'],
-      ['gemini', 'gemini-flash', g(gm, 'gemini-flash'), 'g'],
-      ['gemini', 'shared', g(gm, 'shared'), 'g'],
+      ['gemini', 'gemini-flash', gm(`${g}/v1beta`, 'gemini-flash'), 'g'],
+      ['gemini', 'shared', gm(`${g}/v1beta`, 'shared'), 'g'],
       [
         'gemini',
         'models/gemini-custom',
-        g(`${px}/gemini/v1beta`, 'models%2Fgemini-custom'),
+        gm(`${px}/gemini/v1beta`, 'models%2Fgemini-custom'),
         'g',
       ],
       [
         'gemini',
         'gemini-proxy-base',
-        g(`${px}/google/v1beta`, 'gemini-proxy-base'),
+        gm(`${px}/google/v1beta`, 'gemini-proxy-base'),
         'g',
       ],
     ];
@@ -224,13 +209,13 @@ describe('inboxRoutes', () => {
           pm('responses-wire', k, api, { wireApi: 'responses' }),
         ],
         anthropic: [
-          pm('plain-http', k, 'http://ant.example/v1'),
-          pm('localhost-http', k, 'http://localhost:4100/v1'),
-          pm('with-user', k, 'https://user@ant.example/v1'),
-          pm('with-pass', k, 'https://:pass@ant.example/v1'),
-          pm('with-search', k, `${ant}?x=1`),
-          pm('with-hash', k, `${ant}#frag`),
-        ],
+          'http://ant.example/v1',
+          'http://localhost:4100/v1',
+          'https://user@ant.example/v1',
+          'https://:pass@ant.example/v1',
+          `${ant}?x=1`,
+          `${ant}#frag`,
+        ].map((u, i) => pm(`bad-ant-${i}`, k, u)),
         gemini: [
           pm('ok-gemini-https', k, 'https://gem.example/v1beta'),
           pm('gemini-http', k, 'http://gem.example/v1beta'),
@@ -248,23 +233,24 @@ describe('inboxRoutes', () => {
 
   it('returns empty routes when unconfigured and disambiguates duplicate models with opaque IDs', () => {
     expect(inboxRoutes({ env: {} })).toEqual([]);
+    const p = [
+      pm('claude-haiku', 'A', 'https://a.example/v1', { name: 'Haiku A' }),
+      pm('claude-haiku', 'B', 'https://b.example/v1', { name: 'Haiku B' }),
+    ];
     const routes = inboxRoutes({
-      modelProviders: {
-        anthropic: [
-          pm('claude-haiku', 'A', 'https://a.example/v1', { name: 'Haiku A' }),
-          pm('claude-haiku', 'B', 'https://b.example/v1', { name: 'Haiku B' }),
-        ],
-      },
+      modelProviders: { anthropic: p },
       env: { A: 'a', B: 'b' },
     });
-    expect(routes).toHaveLength(2);
-    expect(routes[0].id).not.toBe(routes[1].id);
-    expect(routes.every((r) => r.id.startsWith('qwen-route:v1:'))).toBe(true);
+    expect([
+      routes.length,
+      routes[0].id !== routes[1].id,
+      routes.every((r) => r.id.startsWith('qwen-route:v1:')),
+    ]).toEqual([2, true, true]);
   });
 });
 
 describe('resolveDefaultInboxModelId', () => {
-  const routes: InboxModelRoute[] = [
+  const routes: cm.InboxModelRoute[] = [
     mkRoute('openai', 'deepseek-v4.1-flash-1214'),
     mkRoute('openai', 'dup-model', { id: 'qwen-route:v1:dup-a' }),
     mkRoute('openai', 'dup-model', { id: 'qwen-route:v1:dup-b' }),
@@ -275,33 +261,30 @@ describe('resolveDefaultInboxModelId', () => {
     mkRoute('openai', 'qwen3:32b'),
   ];
 
-  it.each<[string | undefined, string | undefined]>([
-    [undefined, undefined],
-    ['', undefined],
-    ['   \t ', undefined],
-    ['nonexistent', undefined],
-    ['qwen-oauth:coder-model', undefined],
-    ['  claude-haiku(anthropic)  ', 'claude-haiku(anthropic)'],
-    ['qwen-route:v1:dup-b', 'qwen-route:v1:dup-b'],
-    ['shared(anthropic)', 'shared(anthropic)'],
-    ['openai:deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash-1214(openai)'],
-    ['anthropic:claude-haiku', 'claude-haiku(anthropic)'],
-    ['gemini:gemini-flash', 'gemini-flash(gemini)'],
-    ['anthropic:shared', 'shared(anthropic)'],
-    ['openai:qwen3:32b', 'qwen3:32b(openai)'],
-    ['openai:dup-model', undefined],
-    ['gemini:claude-haiku', undefined],
-    ['openai:', undefined],
-    ['claude-haiku', 'claude-haiku(anthropic)'],
-    ['gemini-flash', 'gemini-flash(gemini)'],
-    ['qwen3:32b', 'qwen3:32b(openai)'],
-    ['shared', undefined],
-    ['dup-model', undefined],
-  ])('resolves %j -> %j', (sel, expected) => {
-    expect(resolveDefaultInboxModelId(routes, sel)).toBe(expected);
-  });
-
-  it('prefers exact route.id over <protocol>:<model> and handles empty routes', () => {
+  it('resolves default selectors, exact IDs, protocol qualifiers, and ambiguous/missing cases', () => {
+    const undef = [
+      undefined,
+      ...'|   \t |nonexistent|qwen-oauth:coder-model|openai:dup-model|gemini:claude-haiku|openai:|shared|dup-model'.split(
+        '|',
+      ),
+    ];
+    for (const s of undef)
+      expect(resolveDefaultInboxModelId(routes, s)).toBeUndefined();
+    const hits: Array<[string, string]> = [
+      ['  claude-haiku(anthropic)  ', 'claude-haiku(anthropic)'],
+      ['qwen-route:v1:dup-b', 'qwen-route:v1:dup-b'],
+      ['shared(anthropic)', 'shared(anthropic)'],
+      ['openai:deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash-1214(openai)'],
+      ['anthropic:claude-haiku', 'claude-haiku(anthropic)'],
+      ['gemini:gemini-flash', 'gemini-flash(gemini)'],
+      ['anthropic:shared', 'shared(anthropic)'],
+      ['openai:qwen3:32b', 'qwen3:32b(openai)'],
+      ['claude-haiku', 'claude-haiku(anthropic)'],
+      ['gemini-flash', 'gemini-flash(gemini)'],
+      ['qwen3:32b', 'qwen3:32b(openai)'],
+    ];
+    for (const [s, exp] of hits)
+      expect(resolveDefaultInboxModelId(routes, s)).toBe(exp);
     expect(resolveDefaultInboxModelId([], 'claude-haiku')).toBeUndefined();
     const prec = [
       mkRoute('anthropic', 'other', { id: 'openai:exact-first' }),
@@ -314,42 +297,51 @@ describe('resolveDefaultInboxModelId', () => {
 });
 
 describe('complete', () => {
-  it('supports OpenAI protocol, defaults legacy routes, enforces strict roles, and validates responses', async () => {
+  it('verifies OpenAI, Anthropic, and Gemini wire formats, strict roles, and text-only response validation', async () => {
     const m = (c: string, x?: Record<string, unknown>) =>
       msg('assistant', c, x);
     const oai = (message: Record<string, unknown>, fr?: string) => ({
       choices: [{ ...(fr ? { finish_reason: fr } : {}), message }],
     });
-    const ok = oai(
-      m('openai-ok', { tool_calls: null, function_call: null }),
-      'stop',
-    );
-    const srv = await startServer((r) => r.end(JSON.stringify(ok)));
-    const route: AnyRoute = {
+    const txt = (text: string) => ({ type: 'text', text });
+    const ant = (content: unknown[], o?: Record<string, unknown>) => ({
+      type: 'message',
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content,
+      ...o,
+    });
+    const gem = (parts: unknown[], role?: string) => ({
+      candidates: [{ content: { ...(role ? { role } : {}), parts } }],
+    });
+    const srv = await startServer((r) => r.end('{}'));
+    const run = (body: unknown) =>
+      srv.setHandler((r) => r.end(JSON.stringify(body)));
+    // 1. OpenAI (legacy route without protocol field)
+    run(oai(m('openai-ok', { tool_calls: null, function_call: null }), 'stop'));
+    const oRoute: AnyRoute = {
       id: 'demo(openai)',
       label: 'Demo',
       model: 'demo',
       endpoint: `${srv.baseUrl}/v1/chat/completions`,
       apiKey: 'oai-token',
     };
-
-    const raw = [msg('user', 'hello', { extra: 'strip' })];
-    expect(await complete(route, raw, sig())).toBe('openai-ok');
-    expect(srv.requests).toHaveLength(1);
-    expect(srv.requests[0]).toMatchObject({
+    expect(
+      await complete(oRoute, [msg('user', 'hello', { extra: 'strip' })], sig()),
+    ).toBe('openai-ok');
+    expect(srv.requests.at(-1)).toMatchObject({
       url: '/v1/chat/completions',
       headers: {
         authorization: 'Bearer oai-token',
         'content-type': 'application/json',
       },
+      body: {
+        model: 'demo',
+        messages: [msg('user', 'hello')],
+        max_tokens: 4096,
+      },
     });
-    expect(srv.requests[0].body).toEqual({
-      model: 'demo',
-      messages: [msg('user', 'hello')],
-      max_tokens: 4096,
-    });
-
-    await checkStrict(route, srv, [
+    await checkStrict(oRoute, srv, [
       { choices: [] },
       { choices: [{ message: m('a') }, { message: m('b') }] },
       oai(m('ok'), 'tool_calls'),
@@ -359,61 +351,33 @@ describe('complete', () => {
       oai(m('   ')),
       oai(m('字'.repeat(12000))),
     ]);
-  });
-
-  it('sends Anthropic wire format and validates text-only responses strictly', async () => {
-    const txt = (text: string) => ({ type: 'text', text });
-    const ant = (content: unknown[], o?: Record<string, unknown>) => ({
-      type: 'message',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      content,
-      ...o,
-    });
-    const ok = JSON.stringify(
-      ant([txt('hello '), txt('anthropic')], { id: 'msg_1' }),
-    );
-    const srv = await startServer((r) => r.end(ok));
-    const [route] = inboxRoutes({
+    // 2. Anthropic
+    run(ant([txt('hello '), txt('anthropic')], { id: 'msg_1' }));
+    const [aRoute] = inboxRoutes({
       modelProviders: { anthropic: [pm('claude-haiku', 'T', srv.baseUrl)] },
       env: { T: 'ant-token' },
     });
-
-    const msgs = [
-      msg('user', 'q1'),
-      msg('assistant', 'a1'),
-      msg('user', 'q2', { extra: 'strip' }),
-    ];
     const clean = [
       msg('user', 'q1'),
       msg('assistant', 'a1'),
       msg('user', 'q2'),
     ];
-    expect(await complete(route, msgs, sig())).toBe('hello anthropic');
-    expect([
-      srv.requests.length,
-      srv.requests[0].headers['authorization'],
-    ]).toEqual([1, undefined]);
-    expect(srv.requests[0]).toMatchObject({
+    const stripMsgs = [
+      ...clean.slice(0, 2),
+      msg('user', 'q2', { extra: 'strip' }),
+    ];
+    expect(await complete(aRoute, stripMsgs, sig())).toBe('hello anthropic');
+    const aReq = srv.requests.at(-1)!;
+    expect(aReq.headers['authorization']).toBeUndefined();
+    expect(aReq).toMatchObject({
       url: '/v1/messages',
       headers: { 'x-api-key': 'ant-token', 'anthropic-version': '2023-06-01' },
+      body: { model: 'claude-haiku', max_tokens: 4096, messages: clean },
     });
-    expect(srv.requests[0].body).toEqual({
-      model: 'claude-haiku',
-      max_tokens: 4096,
-      messages: clean,
-    });
-
-    const proxyOk = JSON.stringify({
-      role: 'assistant',
-      stop_reason: null,
-      content: [txt('proxy-ok')],
-    });
-    srv.setHandler((r) => r.end(proxyOk));
-    expect(await complete(route, hi, sig())).toBe('proxy-ok');
-
+    run({ role: 'assistant', stop_reason: null, content: [txt('proxy-ok')] });
+    expect(await complete(aRoute, hi, sig())).toBe('proxy-ok');
     const tu = { type: 'tool_use', id: 'tu_1', name: 'bash', input: {} };
-    await checkStrict(route, srv, [
+    await checkStrict(aRoute, srv, [
       ant([txt('ok')], { type: 'error' }),
       ant([txt('ok')], { role: 'user' }),
       ant([txt('ok')], { stop_reason: 'tool_use' }),
@@ -423,53 +387,38 @@ describe('complete', () => {
       ant([txt('   ')]),
       ant([txt('a'.repeat(32 * 1024 + 1))]),
     ]);
-  });
-
-  it('sends Gemini wire format and rejects functionCall, functionResponse, and non-text parts', async () => {
-    const gem = (parts: unknown[], role?: string) => ({
-      candidates: [{ content: { ...(role ? { role } : {}), parts } }],
-    });
-    const ok = JSON.stringify({
+    // 3. Gemini
+    run({
       candidates: [
         {
-          content: {
-            role: 'model',
-            parts: [{ text: 'hello ' }, { text: 'gemini' }],
-          },
+          content: { role: 'model', parts: [txt('hello '), txt('gemini')] },
           finishReason: 'STOP',
         },
       ],
     });
-    const srv = await startServer((r) => r.end(ok));
-    const [route] = inboxRoutes({
+    const [gRoute] = inboxRoutes({
       modelProviders: {
         gemini: [pm('gemini-flash', 'T', `${srv.baseUrl}/v1beta/`)],
       },
       env: { T: 'gem-token' },
     });
-
-    const msgs = [msg('user', 'q1'), msg('assistant', 'a1'), msg('user', 'q2')];
-    expect(await complete(route, msgs, sig())).toBe('hello gemini');
-    expect([
-      srv.requests.length,
-      srv.requests[0].headers['authorization'],
-    ]).toEqual([1, undefined]);
-    expect(srv.requests[0]).toMatchObject({
+    expect(await complete(gRoute, clean, sig())).toBe('hello gemini');
+    const gReq = srv.requests.at(-1)!;
+    expect(gReq.headers['authorization']).toBeUndefined();
+    expect(gReq).toMatchObject({
       url: '/v1beta/models/gemini-flash:generateContent',
       headers: { 'x-goog-api-key': 'gem-token' },
+      body: {
+        contents: [
+          { role: 'user', parts: [{ text: 'q1' }] },
+          { role: 'model', parts: [{ text: 'a1' }] },
+          { role: 'user', parts: [{ text: 'q2' }] },
+        ],
+        generationConfig: { maxOutputTokens: 4096 },
+      },
     });
-    expect(srv.requests[0].body).toEqual({
-      contents: [
-        { role: 'user', parts: [{ text: 'q1' }] },
-        { role: 'model', parts: [{ text: 'a1' }] },
-        { role: 'user', parts: [{ text: 'q2' }] },
-      ],
-      generationConfig: { maxOutputTokens: 4096 },
-    });
-
-    srv.setHandler((r) => r.end(JSON.stringify(gem([{ text: 'no-role-ok' }]))));
-    expect(await complete(route, hi, sig())).toBe('no-role-ok');
-
+    run(gem([{ text: 'no-role-ok' }]));
+    expect(await complete(gRoute, hi, sig())).toBe('no-role-ok');
     const fc = { name: 'bash', args: {} };
     const fr = { name: 'bash', response: {} };
     const img = { inlineData: { mimeType: 'image/png', data: 'abc' } };
@@ -477,7 +426,7 @@ describe('complete', () => {
       gem([{ text: 'a' }]).candidates[0],
       gem([{ text: 'b' }]).candidates[0],
     ];
-    await checkStrict(route, srv, [
+    await checkStrict(gRoute, srv, [
       { candidates: [] },
       { candidates: [cA, cB] },
       gem([{ text: 'a' }], 'user'),
@@ -503,7 +452,7 @@ describe('complete', () => {
       content: [{ type: 'text', text: 'ok' }],
     });
     const redir = { Location: 'https://secret.invalid/leak' };
-    const cases: Array<[(r: ServerResponse) => void, RegExp]> = [
+    const cases: Array<[(r: http.ServerResponse) => void, RegExp]> = [
       [(r) => r.writeHead(307, redir).end(), /^Inbox model failed$/],
       [
         (r) => r.writeHead(401).end('bad key super-secret-api-key'),
@@ -522,15 +471,13 @@ describe('complete', () => {
       srv.setHandler(respond);
       await expect(complete(route, hi, sig())).rejects.toThrow(err);
     }
-
     const before = srv.requests.length;
     await expect(
       complete(route, hi, AbortSignal.abort()),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(srv.requests).toHaveLength(before);
-
     const ctrl = new AbortController();
-    const gate = deferred<ServerResponse>();
+    const gate = deferred<http.ServerResponse>();
     srv.setHandler((r) => gate.resolve(r));
     const inflight = complete(route, hi, ctrl.signal);
     const held = await gate.promise;

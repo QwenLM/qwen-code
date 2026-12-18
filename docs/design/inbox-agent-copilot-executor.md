@@ -21,7 +21,7 @@ Slice C3 delivers a pure, dependency-injected execution engine and audit/undo le
 `executor.ts` exports the shared wire types consumed by downstream HTTP and SDK layers:
 
 - `InboxExecutableActionKind`: `'archive_session' | 'dispatch_playbook'`
-- `InboxActionCandidate`: server-issued executable candidate carrying `actionId`, `kind`, `workspaceId`, `sessionId`, `eventId`, `eventVersion`, optional `playbookId` / `promptText`, `title`, `reason`, and `issuedAt`
+- `InboxActionCandidate`: server-issued executable candidate carrying `actionId`, `kind`, `workspaceId`, `sessionId`, `eventId`, `eventVersion`, optional `playbookId` / `promptText` / PR-scoped `watchKey`, `title`, `reason`, and `issuedAt`
 - `InboxAuditStatus`: `'succeeded' | 'skipped_stale' | 'skipped_busy' | 'skipped_watching' | 'failed' | 'undone'`
 - `InboxAuditEntry`: recorded outcome carrying `executionId`, `actionId`, `kind`, `workspaceId`, `sessionId`, `eventId`, `eventVersion`, `title`, `status`, optional sanitized `detail`, `executedAt`, optional `undoneAt`, and `canUndo`
 - `InboxExecutorDeps<TRuntime>`: injected runtime resolution, per-event version validation, live idle probe, PR watch probe, archive/unarchive/dispatch callbacks, optional `auditFilePath`, clock `now`, and bounds (`candidateTtlMs`, `maxCandidates`, `maxAuditEntries`)
@@ -50,7 +50,7 @@ Slice C3 delivers a pure, dependency-injected execution engine and audit/undo le
   1. **Trusted workspace check**: `getTrustedRuntime(workspaceId)` must return a runtime; never falls back to a primary runtime. Missing/untrusted workspace records `status: 'failed'`, `detail: 'Workspace unavailable or untrusted'`.
   2. **Per-event optimistic lock**: `isEventVersionCurrent(eventId, eventVersion)` must return `true`. A changed event records `status: 'skipped_stale'`, `detail: 'Event changed since planning'` without impacting sibling actions in the batch.
   3. **Live idle check**: `await isSessionIdle(runtime, sessionId)` must return `true`; non-idle records `status: 'skipped_busy'`, `detail: 'Session is no longer idle'`; probe throws fail closed as `status: 'failed'`.
-  4. **PR watch collision check (`dispatch_playbook` only)**: `await hasActivePrWatch(runtime, sessionId)` must strictly return `false`. Both `true` (`'Active PR watch owns this session'`) and `undefined` / thrown errors (`'PR watch status unavailable'`) fail closed with `status: 'skipped_watching'`.
+  4. **PR watch collision check (`dispatch_playbook` only)**: `await hasActivePrWatch(runtime, sessionId, candidate.watchKey)` must strictly return `false` (checking the target PR watch key when provided for PR-attention playbooks, or any active watch on the session otherwise). Both `true` (`'Active PR watch owns this session'`) and `undefined` / thrown errors (`'PR watch status unavailable'`) fail closed with `status: 'skipped_watching'`.
   5. **Action dispatch & deterministic idempotency**: `dispatch_playbook` passes `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '']))` to `dispatchPrompt`; `archive_session` calls `archiveSession`.
   6. **Sanitized audit recording**: `detail` strips stack frames and control characters and is capped at 200 characters; thrown dependency errors never echo raw provider messages or stack traces. `canUndo` is `true` exclusively when `kind === 'archive_session' && status === 'succeeded'`.
 

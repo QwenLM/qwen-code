@@ -32,7 +32,6 @@
 
 - 未经人工明确确认（`confirmed: true`）的后台自主执行。
 - 任意 shell 命令生成或直接 GitHub 写操作（自动合并、强推、权限自动批准）。
-- 为派发 playbook 自动唤醒未加载的休眠会话。
 
 ## 端到端架构
 
@@ -99,7 +98,7 @@ Daemon HTTP 路由 (packages/cli/src/serve/routes/inbox-agent.ts)  [process-glob
 ## 约束与风险
 
 - **TS 文件体积棘轮**：`packages/cli/src/serve/server.ts` 已超过 5,000 行，净增上限为 `+30` 行。所有检查器、`fastModel` 锚定解析与执行器适配逻辑均收口在 `runtime-adapter.ts`，使 `server.ts` 净增远低于上限。
-- **Slice 1 仅覆盖在线会话**：检查器与 `isSessionIdle` 当前均针对 `listWorkspaceSessions` 中的在线会话；未加载的休眠会话按 fail-closed 处理（`escalate_human` / `skipped_busy`）。休眠会话归档或安全唤醒留待后续切片。
+- **冷态活跃会话与收件箱陈旧驱逐**：当会话未驻留在 `runtime.bridge.listWorkspaceSessions`（且 bridge 正常响应未抛错）时，`createInboxRuntimeInspector` 与 `isSessionIdle` 会回退经 `SessionService` 校验磁盘上的活跃常规（非符号链接、非空）转录文件（`.worktree.json` 损坏或不可读时 fail-closed 视作仍有活跃 worktree）；`dispatchPrompt` 在代际守卫与未占用前提下通过 `restoreSessionCore` 按需恢复经校验的冷态活跃会话，再进入 `archiveCoordinator.runSharedMany` 与 `admitSessionPrompt`。采集器（`collector.ts` / `events.ts`）同步驱逐已归档在线行、过期 `turn_completed`/`sub_session_completed` 以及转录已归档/缺失/符号链接不可见的冷态孤儿事件。
 - **禁止自动合入与自动审批**：按设计约束，`pr_ready_to_merge`、`permission_requested`、`question_asked` 始终保持不可执行的人工升级态。
 
 ## 验证计划与验收标准

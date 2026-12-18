@@ -22,6 +22,8 @@ export interface InboxActionCandidate {
   eventVersion: string;
   playbookId?: string;
   promptText?: string;
+  /** Optional PR watch key (from `prWatchKey`) for PR-scoped watch collision checks. */
+  watchKey?: string;
   title: string;
   reason: string;
   issuedAt: number;
@@ -70,6 +72,7 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
   hasActivePrWatch: (
     runtime: TRuntime,
     sessionId: string,
+    watchKey?: string,
   ) => Promise<boolean | undefined>;
   /** Archive session with requireIdle semantics; returns ok or error reason. */
   archiveSession: (
@@ -238,7 +241,8 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     typeof candidate.reason !== 'string' ||
     (candidate.playbookId !== undefined &&
       (typeof candidate.playbookId !== 'string' ||
-        candidate.playbookId.length > MAX_ID_LENGTH))
+        candidate.playbookId.length > MAX_ID_LENGTH)) ||
+    (candidate.watchKey !== undefined && !isValidId(candidate.watchKey, true))
   ) {
     throw new InboxExecutionError('Invalid action candidate metadata', 400);
   }
@@ -272,6 +276,9 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
       ...base,
       kind: 'dispatch_playbook',
       promptText: candidate.promptText,
+      ...(candidate.watchKey !== undefined
+        ? { watchKey: candidate.watchKey }
+        : {}),
     };
   }
   return { ...base, kind: 'archive_session' };
@@ -503,7 +510,11 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       if (candidate.kind === 'dispatch_playbook') {
         let watching: boolean | undefined;
         try {
-          watching = await deps.hasActivePrWatch(runtime, candidate.sessionId);
+          watching = await deps.hasActivePrWatch(
+            runtime,
+            candidate.sessionId,
+            candidate.watchKey,
+          );
         } catch {
           watching = undefined;
         }

@@ -21,7 +21,7 @@
 `executor.ts` 导出供后续 HTTP 与 SDK 层共享的传输类型：
 
 - `InboxExecutableActionKind`：`'archive_session' | 'dispatch_playbook'`
-- `InboxActionCandidate`：由服务端签发的可执行候选动作，包含 `actionId`、`kind`、`workspaceId`、`sessionId`、`eventId`、`eventVersion`、可选 `playbookId` / `promptText`、`title`、`reason` 与 `issuedAt`
+- `InboxActionCandidate`：由服务端签发的可执行候选动作，包含 `actionId`、`kind`、`workspaceId`、`sessionId`、`eventId`、`eventVersion`、可选 `playbookId` / `promptText` / PR 级 `watchKey`、`title`、`reason` 与 `issuedAt`
 - `InboxAuditStatus`：`'succeeded' | 'skipped_stale' | 'skipped_busy' | 'skipped_watching' | 'failed' | 'undone'`
 - `InboxAuditEntry`：记录的执行结果，包含 `executionId`、`actionId`、`kind`、`workspaceId`、`sessionId`、`eventId`、`eventVersion`、`title`、`status`、可选脱敏 `detail`、`executedAt`、可选 `undoneAt` 与 `canUndo`
 - `InboxExecutorDeps<TRuntime>`：注入的受信任运行时查找、逐事件版本校验、实时空闲探测、PR watch 探测、归档/取消归档/派发回调、可选 `auditFilePath`、时钟 `now` 与上限配置（`candidateTtlMs`、`maxCandidates`、`maxAuditEntries`）
@@ -50,7 +50,7 @@
   1. **受信任工作区检查**：`getTrustedRuntime(workspaceId)` 必须返回对应运行时；绝不回退到 primary 运行时。工作区缺失或不受信任时记录 `status: 'failed'`、`detail: 'Workspace unavailable or untrusted'`。
   2. **逐事件乐观锁**：`isEventVersionCurrent(eventId, eventVersion)` 必须返回 `true`。事件在规划后发生变更时记录 `status: 'skipped_stale'`、`detail: 'Event changed since planning'`，不影响同批次其他动作。
   3. **实时空闲检查**：`await isSessionIdle(runtime, sessionId)` 必须返回 `true`；非空闲记录 `status: 'skipped_busy'`、`detail: 'Session is no longer idle'`；探测抛错时 fail-closed 记录 `status: 'failed'`。
-  4. **PR watch 冲突检查（仅限 `dispatch_playbook`）**：`await hasActivePrWatch(runtime, sessionId)` 必须严格返回 `false`。返回 `true`（`'Active PR watch owns this session'`）或 `undefined` / 抛错（`'PR watch status unavailable'`）均 fail-closed 返回 `status: 'skipped_watching'`。
+  4. **PR watch 冲突检查（仅限 `dispatch_playbook`）**：`await hasActivePrWatch(runtime, sessionId, candidate.watchKey)` 必须严格返回 `false`（PR 关注类 playbook 按目标 PR 键精确匹配，其余动作按整会话检查任意活跃 watch）。返回 `true`（`'Active PR watch owns this session'`）或 `undefined` / 抛错（`'PR watch status unavailable'`）均 fail-closed 返回 `status: 'skipped_watching'`。
   5. **动作派发与确定性幂等键**：`dispatch_playbook` 计算 `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '']))` 并调用 `dispatchPrompt`；`archive_session` 调用 `archiveSession`。
   6. **脱敏审计记录**：`detail` 剥离堆栈帧与控制字符并截断在 200 字符以内；依赖抛出的异常绝不回显原始供应商报错或堆栈。仅当 `kind === 'archive_session' && status === 'succeeded'` 时设置 `canUndo: true`。
 

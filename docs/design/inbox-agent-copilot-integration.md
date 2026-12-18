@@ -32,7 +32,6 @@ Prior to this integration, the four slices (C1–C4) existed independently while
 
 - Autonomous background execution without explicit human approval (`confirmed: true`).
 - Arbitrary shell command generation or direct GitHub write actions (auto-merge, force-push, permission approval).
-- Automatic wake/resume of unloaded dormant sessions for playbook dispatch.
 
 ## End-to-End Architecture
 
@@ -99,7 +98,7 @@ Inside runtime inspection and execution, every session operation resolves strict
 ## Constraints and Risks
 
 - **TS file-size ratchet**: `packages/cli/src/serve/server.ts` exceeds 5,000 lines and enforces a `+30` net-line cap. All inspection, `fastModel` anchor logic, and execution plumbing live in `runtime-adapter.ts`, keeping `server.ts` well below the cap.
-- **Live-only execution scope**: In Slice 1, both inspection and `isSessionIdle` operate on live sessions in `listWorkspaceSessions`; unloaded dormant sessions fail closed (`escalate_human` / `skipped_busy`). Supporting dormant-session archive or safe wake belongs to a future slice.
+- **Cold active disk sessions & inbox pruning**: When a session is not resident in `runtime.bridge.listWorkspaceSessions` (and the bridge responded cleanly without throwing), `createInboxRuntimeInspector` and `isSessionIdle` fall back to verifying an active regular (non-symlink, non-empty) transcript via `SessionService` (failing closed on corrupt `.worktree.json` sidecars), and `dispatchPrompt` restores verified cold active sessions on demand via `restoreSessionCore` under the workspace generation guard before entering `archiveCoordinator.runSharedMany` and `admitSessionPrompt`. The inbox collector (`collector.ts` / `events.ts`) evicts archived live rows, expired `turn_completed`/`sub_session_completed` rows, and cold rows whose active transcript is archived, missing, or symlink-hidden.
 - **No auto-merge or permission approval**: By design, `pr_ready_to_merge`, `permission_requested`, and `question_asked` remain non-executable human escalations.
 
 ## Validation Plan and Acceptance Criteria

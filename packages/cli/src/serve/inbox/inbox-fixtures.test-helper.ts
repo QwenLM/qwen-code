@@ -4,10 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import { vi } from 'vitest';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../workspace-runtime-storage.js';
 import type { InboxPrEvidence, InboxSessionEvidence } from './cluster.js';
 import type { TriageEvent } from './triage.js';
 
@@ -22,8 +29,7 @@ export function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-
-const BASE_EVENT: TriageEvent = {
+export const mkEvent = (o: Partial<TriageEvent> = {}): TriageEvent => ({
   id: 'e1',
   version: 'v1',
   kind: 'turn_completed',
@@ -31,12 +37,8 @@ const BASE_EVENT: TriageEvent = {
   sessionId: 's1',
   summary: 'Turn completed',
   occurredAt: 100,
-};
-export const mkEvent = (o: Partial<TriageEvent> = {}): TriageEvent => ({
-  ...BASE_EVENT,
   ...o,
 });
-
 export const mkEv = (
   o: Partial<InboxSessionEvidence> = {},
 ): InboxSessionEvidence => ({
@@ -46,20 +48,19 @@ export const mkEv = (
   watching: false,
   ...o,
 });
-
 export const mkPr = (
   eventId: string,
   o: Partial<InboxPrEvidence> = {},
 ): InboxPrEvidence => ({ eventId, version: 'v1', status: 'human', ...o });
-
 export const prEv = (
   sessionId: string,
   eventId: string,
   pr: Partial<InboxPrEvidence>,
   ev: Partial<InboxSessionEvidence> = {},
 ): InboxSessionEvidence => mkEv({ sessionId, ...ev, prs: [mkPr(eventId, pr)] });
-
-const BASE_SUM: BridgeSessionSummary = {
+export const mkSum = (
+  o: Partial<BridgeSessionSummary> = {},
+): BridgeSessionSummary => ({
   sessionId: 'sess-1',
   workspaceCwd: '/ws/a',
   createdAt: '2026-12-17T00:00:00.000Z',
@@ -72,22 +73,24 @@ const BASE_SUM: BridgeSessionSummary = {
   isWaitingForUserQuestion: false,
   pendingInteractionCount: 0,
   hasTurnError: false,
-};
-export const mkSum = (o: Partial<BridgeSessionSummary> = {}) => ({
-  ...BASE_SUM,
   ...o,
 });
 
 export function mkRt(
-  o: {
-    workspaceId?: string;
-    workspaceCwd?: string;
-    trusted?: boolean;
-    primary?: boolean;
-    provenance?: WorkspaceRuntime['provenance'];
+  o: Partial<
+    Pick<
+      WorkspaceRuntime,
+      | 'workspaceId'
+      | 'workspaceCwd'
+      | 'sessionRuntimeBaseDir'
+      | 'trusted'
+      | 'primary'
+      | 'provenance'
+      | 'generationGuard'
+    >
+  > & {
     sessions?: BridgeSessionSummary[];
     bridge?: Partial<AcpSessionBridge>;
-    generationGuard?: WorkspaceRuntime['generationGuard'];
   } = {},
 ): WorkspaceRuntime {
   const workspaceCwd = o.workspaceCwd ?? '/ws/a';
@@ -96,27 +99,60 @@ export function mkRt(
     listWorkspaceSessions: vi.fn(() => sessions),
     getSessionLastEventId: vi.fn(() => 7),
     getSessionEventEpoch: vi.fn(() => 'epoch-1'),
-    sendPrompt: vi.fn(
-      (_id, _r, _s, opt?: { onPromptAdmitted?: () => void }) => {
-        opt?.onPromptAdmitted?.();
-        return Promise.resolve({ stopReason: 'end_turn' as const });
-      },
-    ),
+    sendPrompt: vi.fn((_i, _r, _s, opt?: { onPromptAdmitted?: () => void }) => {
+      opt?.onPromptAdmitted?.();
+      return Promise.resolve({ stopReason: 'end_turn' as const });
+    }),
     markSessionCatalogChanged: vi.fn(),
     ...o.bridge,
   } as unknown as AcpSessionBridge;
   return {
-    workspaceId: o.workspaceId ?? 'ws-a',
-    workspaceCwd,
+    workspaceId: 'ws-a',
     sessionRuntimeBaseDir: '',
-    primary: o.primary ?? false,
-    trusted: o.trusted ?? true,
-    ...(o.provenance ? { provenance: o.provenance } : {}),
+    primary: false,
+    trusted: true,
     env: { mode: 'parent-process', overlayKeys: [] },
-    bridge,
     workspaceService: {} as WorkspaceRuntime['workspaceService'],
     routeFileSystemFactory: {} as WorkspaceRuntime['routeFileSystemFactory'],
     clientMcpSenderRegistry: {} as WorkspaceRuntime['clientMcpSenderRegistry'],
-    ...(o.generationGuard ? { generationGuard: o.generationGuard } : {}),
+    ...o,
+    workspaceCwd,
+    bridge,
+  };
+}
+export async function mkColdChats(
+  prefix: string,
+  o: Parameters<typeof mkRt>[0] = {},
+) {
+  const base = await mkdtemp(join(tmpdir(), prefix));
+  const ws = join(base, 'repo');
+  await mkdir(ws, { recursive: true });
+  const rt = mkRt({
+    workspaceCwd: ws,
+    sessionRuntimeBaseDir: base,
+    sessions: [],
+    ...o,
+  });
+  const chatsDir = runWithWorkspaceRuntimeStorage(rt, () =>
+    dirname(
+      createWorkspaceRuntimeSessionService(rt).getSessionTranscriptPath('x'),
+    ),
+  );
+  await mkdir(chatsDir, { recursive: true });
+  const rec = (sessionId: string) =>
+    `${JSON.stringify({ sessionId, cwd: ws, type: 'system' })}\n`;
+  const write = (f: string, body: string) => writeFile(join(chatsDir, f), body);
+  return {
+    base,
+    ws,
+    rt,
+    chatsDir,
+    write,
+    writeRec: (sid: string) => write(`${sid}.jsonl`, rec(sid)),
+    linkRec: async (sid: string) => {
+      const ext = join(base, `${sid}.ext.jsonl`);
+      await writeFile(ext, rec(sid));
+      await symlink(ext, join(chatsDir, `${sid}.jsonl`));
+    },
   };
 }

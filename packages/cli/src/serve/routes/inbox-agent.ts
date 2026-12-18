@@ -28,6 +28,7 @@ import {
   resolveInboxFastModelId,
   type InboxRuntimeInspectorOptions,
 } from '../inbox/runtime-adapter.js';
+import { prWatchKey } from './session-pr-watches.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -199,18 +200,21 @@ export function registerInboxAgentRoutes(
           getConfig: () => deps.config(),
           getContextKey: () => (authCurrent() ? authKey : undefined),
         });
-        const prNumberByEventKey = new Map<string, number>();
+        const prMetaByEventKey = new Map<
+          string,
+          { number?: number; url?: string }
+        >();
         const inspect = createInboxRuntimeInspector(
           deps.registry,
           () => events,
           {
             ...deps.inspectorOptions,
             onPrEvidence: (pr) => {
-              if (pr.number !== undefined) {
-                prNumberByEventKey.set(
-                  `${pr.eventId}\0${pr.version}`,
-                  pr.number,
-                );
+              if (pr.number !== undefined || pr.url !== undefined) {
+                prMetaByEventKey.set(`${pr.eventId}\0${pr.version}`, {
+                  ...(pr.number !== undefined ? { number: pr.number } : {}),
+                  ...(pr.url !== undefined ? { url: pr.url } : {}),
+                });
               }
               deps.inspectorOptions?.onPrEvidence?.(pr);
             },
@@ -257,9 +261,20 @@ export function registerInboxAgentRoutes(
               issuedAt,
             });
           } else if (action.kind === 'dispatch_playbook' && action.playbookId) {
-            const prNumber = prNumberByEventKey.get(
+            const prMeta = prMetaByEventKey.get(
               `${action.eventId}\0${action.eventVersion}`,
             );
+            const prNumber = prMeta?.number;
+            const isPrScopedPlaybook =
+              action.playbookId === 'resolve_pr_conflict' ||
+              action.playbookId === 'investigate_pr_ci' ||
+              action.playbookId === 'address_pr_review';
+            const watchKey =
+              isPrScopedPlaybook &&
+              prMeta?.url !== undefined &&
+              prNumber !== undefined
+                ? prWatchKey(prMeta.url, prNumber)
+                : undefined;
             candidates.push({
               actionId: action.actionId,
               kind: 'dispatch_playbook',
@@ -272,6 +287,7 @@ export function registerInboxAgentRoutes(
                 action.playbookId,
                 prNumber !== undefined ? { prNumber } : undefined,
               ),
+              ...(watchKey !== undefined ? { watchKey } : {}),
               title: action.title,
               reason: action.reason,
               issuedAt,

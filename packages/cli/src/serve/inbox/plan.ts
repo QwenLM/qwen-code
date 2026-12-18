@@ -9,8 +9,10 @@ import { z } from 'zod';
 import {
   clusterInboxEvents,
   dedupeInboxEvents,
+  effectiveWatching,
   isHardBlockerEvent,
   matchEventPrEvidence,
+  sessionHasOpenPr,
   type InboxPlanStats,
   type InboxPrEvidence,
   type InboxSessionEvidence,
@@ -112,6 +114,7 @@ const prEvidenceSchema = z.object({
       'merged',
     ])
     .optional(),
+  watching: z.boolean().optional(),
   failingChecks: z
     .array(z.string().transform((value) => value.slice(0, 80)))
     .transform((checks) => checks.slice(0, 10))
@@ -125,6 +128,7 @@ const sessionEvidenceSchema = z.object({
   state: z.enum(['busy', 'waiting', 'human', 'idle']),
   hasWorktree: z.boolean().optional(),
   worktreeRemoved: z.boolean().optional(),
+  hasOpenPr: z.boolean().optional(),
   watching: z.boolean().optional(),
   title: z
     .string()
@@ -297,6 +301,7 @@ function isTrustedIdleSession(
   event: TriageEvent,
   evidence: InboxSessionEvidence | undefined,
   trustedWorkspaceIds?: ReadonlySet<string>,
+  pr?: InboxPrEvidence,
 ): evidence is InboxSessionEvidence {
   return Boolean(
     event.workspaceId &&
@@ -306,7 +311,7 @@ function isTrustedIdleSession(
       evidence.workspaceId === event.workspaceId &&
       evidence.sessionId === event.sessionId &&
       evidence.state === 'idle' &&
-      evidence.watching === false,
+      effectiveWatching(event, evidence, pr) === false,
   );
 }
 
@@ -317,7 +322,9 @@ function isPlaybookEligible(
   playbookId: InboxPlaybookId,
   trustedWorkspaceIds?: ReadonlySet<string>,
 ): boolean {
-  if (!isTrustedIdleSession(event, evidence, trustedWorkspaceIds)) {
+  const watchingPr =
+    playbookId === 'post_merge_worktree_cleanup' ? undefined : pr;
+  if (!isTrustedIdleSession(event, evidence, trustedWorkspaceIds, watchingPr)) {
     return false;
   }
   if (isHardBlockerEvent(event, evidence, pr)) {
@@ -339,6 +346,7 @@ function isPlaybookEligible(
       return Boolean(
         event.kind === 'pr_merged_cleanup' &&
           pr &&
+          !sessionHasOpenPr(evidence) &&
           pr.status !== 'human' &&
           (pr.signal === undefined || pr.signal === 'merged') &&
           evidence.hasWorktree === true &&
@@ -367,6 +375,9 @@ function isArchiveEligible(
     return false;
   }
   if (isHardBlockerEvent(event, evidence, pr)) {
+    return false;
+  }
+  if (sessionHasOpenPr(evidence)) {
     return false;
   }
   if (evidence.hasWorktree && evidence.worktreeRemoved !== true) {
@@ -626,8 +637,9 @@ export async function planInboxActions({
               ...(evidence.worktreeRemoved !== undefined
                 ? { worktreeRemoved: evidence.worktreeRemoved }
                 : {}),
-              ...(evidence.watching !== undefined
-                ? { watching: evidence.watching }
+              ...(sessionHasOpenPr(evidence) ? { hasOpenPr: true } : {}),
+              ...(effectiveWatching(event, evidence, pr) !== undefined
+                ? { watching: effectiveWatching(event, evidence, pr) }
                 : {}),
               ...(evidence.title ? { title: evidence.title } : {}),
               ...(evidence.tailExcerpt

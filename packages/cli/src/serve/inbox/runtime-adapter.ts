@@ -5,13 +5,19 @@
  */
 
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type {
   BridgeSessionSummary,
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { readSessionPrsDetailed } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  readSessionTitleSidecarAsync,
+  sessionTitleSidecarPath,
+} from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
+import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   prefetchBridgeTranscriptTailUuid,
@@ -21,6 +27,7 @@ import { captureRuntimeGenerationAssertion } from '../routes/runtime-generation-
 import { runWithSessionListInvalidation } from '../routes/session-catalog.js';
 import {
   collectActivePrWatches,
+  prWatchKey,
   type ActivePrWatches,
 } from '../routes/session-pr-watches.js';
 import { admitSessionPrompt } from '../routes/session-prompt-admission.js';
@@ -30,6 +37,8 @@ import {
   unarchiveDaemonSessions,
   type SessionArchiveCoordinator,
 } from '../server/session-archive.js';
+import { restoreSessionCore } from '../server/session-restore.js';
+import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -53,8 +62,15 @@ const MAX_PR_EVIDENCE = 24;
 const MAX_TITLE_CHARS = 200;
 const MAX_EXCERPT_CHARS = 600;
 const MAX_FAILING_CHECKS = 10;
+const SAFE_SESSION_ID = /^(?!\.\.?$)[\w.-]{1,160}$/;
 
 type RuntimeRegistry = Pick<WorkspaceRegistry, 'getByWorkspaceId'>;
+
+export interface ColdSessionInspection {
+  hasWorktree: boolean;
+  worktreeRemoved?: boolean;
+  title?: string;
+}
 
 export interface InboxRuntimeInspectorOptions {
   collectPrWatches?: (
@@ -64,12 +80,19 @@ export interface InboxRuntimeInspectorOptions {
     runtime: WorkspaceRuntime,
     sessionId: string,
   ) => Promise<readonly SessionPrInfo[] | undefined>;
+  inspectColdSession?: (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    signal: AbortSignal,
+  ) => Promise<ColdSessionInspection | undefined>;
   onPrEvidence?: (evidence: InboxPrEvidence) => void;
 }
 
 export interface InboxRuntimeExecutorFactoryDeps {
   workspaceRegistry: WorkspaceRegistry;
   archiveCoordinator: SessionArchiveCoordinator;
+  requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+  isClosing?: () => boolean;
   events: () => readonly InboxEvent[];
   daemonLog?: DaemonLogger;
   promptDeadlineMs?: number;
@@ -77,6 +100,14 @@ export interface InboxRuntimeExecutorFactoryDeps {
   collectPrWatches?: (
     workspaceCwd: string,
   ) => Promise<ActivePrWatches | undefined>;
+  isColdSessionActive?: (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+  ) => Promise<boolean>;
+  restoreSession?: (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+  ) => Promise<void>;
 }
 
 export function resolveInboxAuditFilePath(
@@ -203,9 +234,26 @@ function deriveSessionState(
   return undefined;
 }
 
-function isSessionSummaryIdle(row: BridgeSessionSummary): boolean {
+function isSessionSummaryIdle(
+  row: BridgeSessionSummary,
+  allowUnknownActiveWork = false,
+): boolean {
   if (row.isArchived) return false;
-  return deriveSessionState(row) === 'idle';
+  if (row.activeWorkState === 'unknown') {
+    if (!allowUnknownActiveWork) return false;
+  } else if (row.activeWorkState === 'unsupported') {
+    return false;
+  }
+  return !(
+    row.isWaitingForPermission ||
+    row.isWaitingForUserQuestion ||
+    (row.pendingInteractionCount ?? 0) > 0 ||
+    row.hasTurnError ||
+    row.hasActivePrompt ||
+    (row.pendingPromptCount ?? 0) > 0 ||
+    row.hasRunningBackgroundTasks ||
+    row.activeWorkState === 'active'
+  );
 }
 
 function mapPrRole(pr: SessionPrInfo): InboxPrEvidence['role'] {
@@ -301,11 +349,16 @@ function mergeSessionPrLists(
   return [...byUrl.values()];
 }
 
-async function readActiveSidecarPrs(
+interface SidecarPrReadResult {
+  prs?: readonly SessionPrInfo[];
+  unreadable?: boolean;
+}
+
+async function readActiveSidecarPrsDetailed(
   runtime: WorkspaceRuntime,
   sessionId: string,
-): Promise<readonly SessionPrInfo[] | undefined> {
-  if (!runtime.sessionRuntimeBaseDir) return undefined;
+): Promise<SidecarPrReadResult> {
+  if (!runtime.sessionRuntimeBaseDir) return {};
   try {
     return await runWithWorkspaceRuntimeStorage(runtime, async () => {
       const service = createWorkspaceRuntimeSessionService(runtime);
@@ -315,16 +368,120 @@ async function readActiveSidecarPrs(
           'active',
         ))
       ) {
-        return undefined;
+        return {};
       }
       const prPath = service.getPrSessionPathForArchiveState(
         sessionId,
         'active',
       );
       const sidecar = await readSessionPrsDetailed(prPath);
-      return sidecar.status === 'ok' ? sidecar.prs : undefined;
+      if (sidecar.status === 'ok') return { prs: sidecar.prs };
+      if (sidecar.status === 'absent') return {};
+      return { unreadable: true };
     });
   } catch {
+    return { unreadable: true };
+  }
+}
+
+async function isActiveRegularDiskSession(
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  if (!runtime.sessionRuntimeBaseDir || !SAFE_SESSION_ID.test(sessionId)) {
+    return false;
+  }
+  try {
+    return await runWithWorkspaceRuntimeStorage(runtime, async () => {
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const transcriptPath = service.getSessionTranscriptPath(sessionId);
+      const st = await lstat(transcriptPath);
+      if (st.isSymbolicLink() || !st.isFile() || st.size === 0) {
+        return false;
+      }
+      return service.sessionExists(sessionId, signal ? { signal } : {});
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    void error;
+    return false;
+  }
+}
+
+async function readColdActiveSession(
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<ColdSessionInspection | undefined> {
+  signal.throwIfAborted();
+  if (!runtime.sessionRuntimeBaseDir || !SAFE_SESSION_ID.test(sessionId)) {
+    return undefined;
+  }
+  try {
+    return await runWithWorkspaceRuntimeStorage(runtime, async () => {
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const transcriptPath = service.getSessionTranscriptPath(sessionId);
+      let st;
+      try {
+        st = await lstat(transcriptPath);
+      } catch {
+        signal.throwIfAborted();
+        return undefined;
+      }
+      if (st.isSymbolicLink() || !st.isFile() || st.size === 0) {
+        return undefined;
+      }
+      if (!(await service.sessionExists(sessionId, { signal }))) {
+        return undefined;
+      }
+      const wtPath = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      let hasWorktree = false;
+      let worktreeRemoved: boolean | undefined;
+      let wtInvalid = false;
+      try {
+        const wt = await readWorktreeSession(wtPath, {
+          signal,
+          onInvalid: () => {
+            wtInvalid = true;
+          },
+        });
+        if (wtInvalid) {
+          hasWorktree = true;
+          worktreeRemoved = false;
+        } else if (wt) {
+          hasWorktree = true;
+          worktreeRemoved = Boolean(wt.worktreeRemoved);
+        }
+      } catch {
+        signal.throwIfAborted();
+        hasWorktree = true;
+        worktreeRemoved = false;
+      }
+      let title: string | undefined;
+      try {
+        const sidecar = await readSessionTitleSidecarAsync(
+          sessionTitleSidecarPath(dirname(transcriptPath), sessionId),
+          { signal },
+        );
+        const trimmed = sidecar?.displayName?.trim();
+        if (trimmed) title = trimmed.slice(0, MAX_TITLE_CHARS);
+      } catch {
+        signal.throwIfAborted();
+        title = undefined;
+      }
+      return {
+        hasWorktree,
+        ...(worktreeRemoved !== undefined ? { worktreeRemoved } : {}),
+        ...(title ? { title } : {}),
+      };
+    });
+  } catch {
+    signal.throwIfAborted();
     return undefined;
   }
 }
@@ -363,7 +520,16 @@ export function createInboxRuntimeInspector(
   options: InboxRuntimeInspectorOptions = {},
 ): NonNullable<PlanInboxOptions['inspect']> {
   const collectPrWatches = options.collectPrWatches ?? collectActivePrWatches;
-  const readSidecarPrs = options.readSidecarPrs ?? readActiveSidecarPrs;
+  const readSidecarPrs = options.readSidecarPrs
+    ? async (
+        runtime: WorkspaceRuntime,
+        sessionId: string,
+      ): Promise<SidecarPrReadResult> => ({
+        prs: await options.readSidecarPrs!(runtime, sessionId),
+      })
+    : readActiveSidecarPrsDetailed;
+  const inspectColdSession =
+    options.inspectColdSession ?? readColdActiveSession;
   const sessionsByWorkspace = new Map<
     string,
     readonly BridgeSessionSummary[] | undefined
@@ -418,24 +584,62 @@ export function createInboxRuntimeInspector(
     if (!runtime) return undefined;
 
     const rows = getCachedRows(runtime);
-    const row = rows?.find(
+    if (rows === undefined) return undefined;
+    const liveRow = rows.find(
       (s) =>
-        s.sessionId === sessionId &&
-        s.workspaceCwd === runtime.workspaceCwd &&
-        !s.isArchived,
+        s.sessionId === sessionId && s.workspaceCwd === runtime.workspaceCwd,
     );
-    if (!row) return undefined;
+    if (liveRow?.isArchived) return undefined;
 
-    const state = deriveSessionState(row);
-    if (!state) return undefined;
+    let state: InboxSessionEvidence['state'];
+    let hasWorktree: boolean;
+    let worktreeRemoved: boolean | undefined;
+    let title: string | undefined;
+    let tailExcerpt: string | undefined;
+    let livePrs: readonly SessionPrInfo[] | undefined;
 
-    const [watches, sidecarPrs] = await Promise.all([
+    if (liveRow) {
+      const derived = deriveSessionState(liveRow);
+      if (!derived) return undefined;
+      state = derived;
+      hasWorktree = Boolean(liveRow.worktree);
+      worktreeRemoved = liveRow.worktree
+        ? Boolean(liveRow.worktree.worktreeRemoved)
+        : undefined;
+      title = liveRow.displayName
+        ? liveRow.displayName.slice(0, MAX_TITLE_CHARS)
+        : undefined;
+      tailExcerpt = liveRow.turnError?.message
+        ? liveRow.turnError.message.slice(0, MAX_EXCERPT_CHARS)
+        : undefined;
+      livePrs = liveRow.prs;
+    } else {
+      const cold = await inspectColdSession(runtime, sessionId, signal);
+      signal.throwIfAborted();
+      if (!cold) return undefined;
+      state = 'idle';
+      hasWorktree = cold.hasWorktree;
+      worktreeRemoved = cold.worktreeRemoved;
+      title = cold.title ? cold.title.slice(0, MAX_TITLE_CHARS) : undefined;
+    }
+
+    const [watches, sidecarResult] = await Promise.all([
       getCachedWatches(runtime),
       readSidecarPrs(runtime, sessionId),
     ]);
     signal.throwIfAborted();
 
-    const mergedPrs = mergeSessionPrLists(row.prs, sidecarPrs);
+    const mergedPrs = mergeSessionPrLists(livePrs, sidecarResult.prs);
+    const hasOpenPr =
+      sidecarResult.unreadable === true ||
+      mergedPrs.some(
+        (pr) =>
+          pr.state === 'open' &&
+          pr.source !== 'review' &&
+          pr.role !== 'review' &&
+          pr.role !== 'verify',
+      );
+    const sessionWatchKeys = watches?.get(sessionId);
     const eventsMap = resolveEventMap();
     const prs: InboxPrEvidence[] = [];
     for (const pr of mergedPrs) {
@@ -443,6 +647,20 @@ export function createInboxRuntimeInspector(
       const eventId = computePrEventId(workspaceId, sessionId, pr.url);
       const matchedEvent = eventsMap.get(eventId);
       if (!matchedEvent) continue;
+      const watchKey =
+        watches !== undefined &&
+        Number.isSafeInteger(pr.number) &&
+        pr.number > 0
+          ? prWatchKey(pr.url, pr.number)
+          : undefined;
+      const prWatching =
+        watches === undefined
+          ? undefined
+          : !sessionWatchKeys || sessionWatchKeys.size === 0
+            ? false
+            : watchKey !== undefined
+              ? sessionWatchKeys.has(watchKey)
+              : true;
       const evidence: InboxPrEvidence = {
         eventId,
         version: matchedEvent.version,
@@ -451,30 +669,24 @@ export function createInboxRuntimeInspector(
           : {}),
         url: pr.url,
         role: mapPrRole(pr),
+        ...(prWatching !== undefined ? { watching: prWatching } : {}),
         ...classifyPrEvidence(pr),
       };
       prs.push(evidence);
       options.onPrEvidence?.(evidence);
     }
 
-    const tailExcerpt = row.turnError?.message
-      ? row.turnError.message.slice(0, MAX_EXCERPT_CHARS)
-      : undefined;
-
     return {
       workspaceId,
       sessionId,
       state,
-      hasWorktree: Boolean(row.worktree),
-      ...(row.worktree
-        ? { worktreeRemoved: Boolean(row.worktree.worktreeRemoved) }
-        : {}),
+      hasWorktree,
+      ...(worktreeRemoved !== undefined ? { worktreeRemoved } : {}),
+      ...(hasOpenPr ? { hasOpenPr: true } : {}),
       ...(watches !== undefined
-        ? { watching: (watches.get(sessionId)?.size ?? 0) > 0 }
+        ? { watching: (sessionWatchKeys?.size ?? 0) > 0 }
         : {}),
-      ...(row.displayName
-        ? { title: row.displayName.slice(0, MAX_TITLE_CHARS) }
-        : {}),
+      ...(title ? { title } : {}),
       ...(tailExcerpt ? { tailExcerpt } : {}),
       ...(prs.length > 0 ? { prs } : {}),
     };
@@ -495,12 +707,16 @@ export function createInboxRuntimeExecutorDeps(
   const {
     workspaceRegistry,
     archiveCoordinator,
+    requestedSessionIdAdmission,
+    isClosing,
     events,
     daemonLog,
     promptDeadlineMs,
     auditFilePath,
   } = deps;
   const collectPrWatches = deps.collectPrWatches ?? collectActivePrWatches;
+  const checkColdActive =
+    deps.isColdSessionActive ?? isActiveRegularDiskSession;
 
   return {
     ...(auditFilePath !== undefined ? { auditFilePath } : {}),
@@ -512,18 +728,43 @@ export function createInboxRuntimeExecutorDeps(
         (event) => event.id === eventId && event.version === eventVersion,
       );
     },
-    isSessionIdle(runtime: WorkspaceRuntime, sessionId: string): boolean {
-      const row = findLiveWorkspaceSession(runtime, sessionId);
-      if (!row) return false;
-      return isSessionSummaryIdle(row);
+    async isSessionIdle(
+      runtime: WorkspaceRuntime,
+      sessionId: string,
+    ): Promise<boolean> {
+      let rows: readonly BridgeSessionSummary[];
+      try {
+        rows = runtime.bridge.listWorkspaceSessions(runtime.workspaceCwd);
+      } catch {
+        return false;
+      }
+      const liveRow = rows.find(
+        (row) =>
+          row.sessionId === sessionId &&
+          row.workspaceCwd === runtime.workspaceCwd,
+      );
+      if (liveRow) {
+        return isSessionSummaryIdle(liveRow);
+      }
+      if (
+        typeof runtime.bridge.hasSessionOrPendingRegistration === 'function' &&
+        runtime.bridge.hasSessionOrPendingRegistration(sessionId)
+      ) {
+        return false;
+      }
+      return checkColdActive(runtime, sessionId);
     },
     async hasActivePrWatch(
       runtime: WorkspaceRuntime,
       sessionId: string,
+      watchKey?: string,
     ): Promise<boolean | undefined> {
       const watches = await collectPrWatches(runtime.workspaceCwd);
       if (watches === undefined) return undefined;
-      return (watches.get(sessionId)?.size ?? 0) > 0;
+      const keys = watches.get(sessionId);
+      if (!keys || keys.size === 0) return false;
+      if (watchKey !== undefined) return keys.has(watchKey);
+      return true;
     },
     async archiveSession(
       runtime: WorkspaceRuntime,
@@ -665,6 +906,71 @@ export function createInboxRuntimeExecutorDeps(
         }
         return undefined;
       };
+      let restoredCold = false;
+      const preflightOwner =
+        workspaceRegistry.resolveLiveSessionOwner(sessionId);
+      if (preflightOwner.kind === 'not_found') {
+        const restorer =
+          deps.restoreSession ??
+          (requestedSessionIdAdmission
+            ? async (targetRuntime: WorkspaceRuntime, targetId: string) => {
+                const result = await restoreSessionCore({
+                  action: 'resume',
+                  runtime: targetRuntime,
+                  workspaceCwd: targetRuntime.workspaceCwd,
+                  sessionId: targetId,
+                  archiveCoordinator,
+                  requestedSessionIdAdmission,
+                  assertRuntimeGenerationOpen: () => {
+                    assertCurrent?.();
+                    targetRuntime.generationGuard?.assertOpen();
+                  },
+                  daemonLog,
+                  materializeLiveConversationDirectory: undefined,
+                  historyPageSize: undefined,
+                  liveReplayMode: undefined,
+                  compactedReplayMode: undefined,
+                  clientId: undefined,
+                  approvalMode: undefined,
+                  restoreSource: {
+                    sourceType: 'inbox_agent',
+                    sourceId: targetId,
+                  },
+                  isCancelled: () => isClosing?.() === true,
+                });
+                if (result.kind !== 'restored') {
+                  throw new Error('Session restore was cancelled');
+                }
+              }
+            : undefined);
+        if (!restorer) {
+          return { ok: false, reason: 'Session is not currently live' };
+        }
+        if (
+          typeof runtime.bridge.hasSessionOrPendingRegistration ===
+            'function' &&
+          runtime.bridge.hasSessionOrPendingRegistration(sessionId)
+        ) {
+          return { ok: false, reason: 'Session is no longer idle' };
+        }
+        const coldActive = await checkColdActive(runtime, sessionId);
+        if (!coldActive) {
+          return { ok: false, reason: 'Session not found' };
+        }
+        try {
+          assertCurrent?.();
+          runtime.generationGuard?.assertOpen();
+          await restorer(runtime, sessionId);
+          assertCurrent?.();
+          runtime.generationGuard?.assertOpen();
+          restoredCold = true;
+        } catch (error) {
+          return {
+            ok: false,
+            reason: errorReason(error, 'Failed to restore session'),
+          };
+        }
+      }
       const preflightOwnerError = checkLiveOwner();
       if (preflightOwnerError) {
         return { ok: false, reason: preflightOwnerError };
@@ -682,7 +988,7 @@ export function createInboxRuntimeExecutorDeps(
             return { ok: false, reason: lockedOwnerError };
           }
           const liveRow = findLiveWorkspaceSession(runtime, sessionId);
-          if (!liveRow || !isSessionSummaryIdle(liveRow)) {
+          if (!liveRow || !isSessionSummaryIdle(liveRow, restoredCold)) {
             return { ok: false, reason: 'Session is no longer idle' };
           }
           withPrimedTranscriptTailUuid(
