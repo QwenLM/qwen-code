@@ -259,6 +259,81 @@ interface ConstCalcValue {
   unit: string;
 }
 
+function areEquivalentCalcNodes(a: CalcNode, b: CalcNode): boolean {
+  if (a.kind === 'group') return areEquivalentCalcNodes(a.node, b);
+  if (b.kind === 'group') return areEquivalentCalcNodes(a, b.node);
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'num':
+      return b.kind === 'num' && a.value === b.value && a.unit === b.unit;
+    case 'ident':
+      return b.kind === 'ident' && a.value === b.value;
+    case 'neg':
+      return b.kind === 'neg' && areEquivalentCalcNodes(a.node, b.node);
+    case 'add': {
+      if (b.kind !== 'add' || a.items.length !== b.items.length) return false;
+      const unmatched = [...b.items];
+      for (const item of a.items) {
+        const index = unmatched.findIndex((candidate) =>
+          areEquivalentCalcNodes(item, candidate),
+        );
+        if (index === -1) return false;
+        unmatched.splice(index, 1);
+      }
+      return true;
+    }
+    case 'mul': {
+      if (b.kind !== 'mul' || a.items.length !== b.items.length) return false;
+      const unmatched = [...b.items];
+      for (const item of a.items) {
+        const index = unmatched.findIndex((candidate) =>
+          areEquivalentCalcNodes(item, candidate),
+        );
+        if (index === -1) return false;
+        unmatched.splice(index, 1);
+      }
+      return true;
+    }
+    case 'div':
+      return (
+        b.kind === 'div' &&
+        areEquivalentCalcNodes(a.left, b.left) &&
+        areEquivalentCalcNodes(a.right, b.right)
+      );
+    case 'call':
+      return (
+        b.kind === 'call' &&
+        a.name.toLowerCase() === b.name.toLowerCase() &&
+        a.args.length === b.args.length &&
+        a.args.every((arg, index) =>
+          areEquivalentCalcNodes(arg, b.args[index]!),
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+function snapNearZero(value: number): number {
+  return Math.abs(value) < 1e-12 ? 0 : value;
+}
+
+function cssAngleToRadians(value: ConstCalcValue): number | null {
+  switch (value.unit) {
+    case '':
+    case 'rad':
+      return value.value;
+    case 'deg':
+      return (value.value * Math.PI) / 180;
+    case 'grad':
+      return (value.value * Math.PI) / 200;
+    case 'turn':
+      return value.value * Math.PI * 2;
+    default:
+      return null;
+  }
+}
+
 function evaluateConstantCalcNode(node: CalcNode): ConstCalcValue | null {
   switch (node.kind) {
     case 'num':
@@ -312,8 +387,14 @@ function evaluateConstantCalcNode(node: CalcNode): ConstCalcValue | null {
     case 'div': {
       const left = evaluateConstantCalcNode(node.left);
       const right = evaluateConstantCalcNode(node.right);
-      if (left === null || right === null || right.value === 0) return null;
-      if (right.unit !== '') return null;
+      if (left === null || right === null) {
+        return left === null &&
+          right === null &&
+          areEquivalentCalcNodes(node.left, node.right)
+          ? { value: 1, unit: '' }
+          : null;
+      }
+      if (right.value === 0 || right.unit !== '') return null;
       return { value: left.value / right.value, unit: left.unit };
     }
     case 'call': {
@@ -415,6 +496,122 @@ function evaluateConstantCalcNode(node: CalcNode): ConstCalcValue | null {
                 : Math.round(quotient);
         return { value: rounded * step.value, unit: value.unit || step.unit };
       }
+      if (['sin', 'cos', 'tan'].includes(name)) {
+        if (node.args.length !== 1) return null;
+        const arg = evaluateConstantCalcNode(node.args[0]!);
+        if (arg === null) return null;
+        const radians = cssAngleToRadians(arg);
+        if (radians === null) return null;
+        const result =
+          name === 'sin'
+            ? Math.sin(radians)
+            : name === 'cos'
+              ? Math.cos(radians)
+              : Math.tan(radians);
+        return { value: snapNearZero(result), unit: '' };
+      }
+      if (['asin', 'acos', 'atan'].includes(name)) {
+        if (node.args.length !== 1) return null;
+        const arg = evaluateConstantCalcNode(node.args[0]!);
+        if (arg === null || arg.unit !== '') return null;
+        if ((name === 'asin' || name === 'acos') && Math.abs(arg.value) > 1) {
+          return null;
+        }
+        const radians =
+          name === 'asin'
+            ? Math.asin(arg.value)
+            : name === 'acos'
+              ? Math.acos(arg.value)
+              : Math.atan(arg.value);
+        return {
+          value: snapNearZero((radians * 180) / Math.PI),
+          unit: 'deg',
+        };
+      }
+      if (name === 'atan2' && node.args.length === 2) {
+        const y = evaluateConstantCalcNode(node.args[0]!);
+        const x = evaluateConstantCalcNode(node.args[1]!);
+        if (y === null || x === null || y.unit !== x.unit) return null;
+        return {
+          value: snapNearZero((Math.atan2(y.value, x.value) * 180) / Math.PI),
+          unit: 'deg',
+        };
+      }
+      if (name === 'pow' && node.args.length === 2) {
+        const base = evaluateConstantCalcNode(node.args[0]!);
+        const exponent = evaluateConstantCalcNode(node.args[1]!);
+        if (
+          base === null ||
+          exponent === null ||
+          base.unit !== '' ||
+          exponent.unit !== ''
+        ) {
+          return null;
+        }
+        const result = Math.pow(base.value, exponent.value);
+        return Number.isFinite(result) ? { value: result, unit: '' } : null;
+      }
+      if (name === 'sqrt' && node.args.length === 1) {
+        const arg = evaluateConstantCalcNode(node.args[0]!);
+        if (arg === null || arg.unit !== '' || arg.value < 0) return null;
+        return { value: Math.sqrt(arg.value), unit: '' };
+      }
+      if (name === 'hypot' && node.args.length > 0) {
+        const values = node.args.map(evaluateConstantCalcNode);
+        if (values.some((value) => value === null)) return null;
+        const constants = values as ConstCalcValue[];
+        if (constants.every((value) => value.value === 0)) {
+          return { value: 0, unit: '' };
+        }
+        const units = new Set(
+          constants.map((value) => value.unit).filter((unit) => unit !== ''),
+        );
+        if (units.size > 1) return null;
+        const unit = [...units][0] ?? '';
+        if (
+          unit &&
+          constants.some((value) => value.unit === '' && value.value !== 0)
+        ) {
+          return null;
+        }
+        return {
+          value: Math.hypot(...constants.map((value) => value.value)),
+          unit,
+        };
+      }
+      if (
+        name === 'log' &&
+        (node.args.length === 1 || node.args.length === 2)
+      ) {
+        const value = evaluateConstantCalcNode(node.args[0]!);
+        const base =
+          node.args.length === 2
+            ? evaluateConstantCalcNode(node.args[1]!)
+            : { value: Math.E, unit: '' };
+        if (
+          value === null ||
+          base === null ||
+          value.unit !== '' ||
+          base.unit !== '' ||
+          value.value <= 0 ||
+          base.value <= 0 ||
+          base.value === 1
+        ) {
+          return null;
+        }
+        const result = Math.log(value.value) / Math.log(base.value);
+        return Number.isFinite(result) ? { value: result, unit: '' } : null;
+      }
+      if (name === 'exp' && node.args.length === 1) {
+        const arg = evaluateConstantCalcNode(node.args[0]!);
+        if (arg === null || arg.unit !== '') return null;
+        const result = Math.exp(arg.value);
+        return Number.isFinite(result) ? { value: result, unit: '' } : null;
+      }
+      if (name === 'sign' && node.args.length === 1) {
+        const arg = evaluateConstantCalcNode(node.args[0]!);
+        return arg === null ? null : { value: Math.sign(arg.value), unit: '' };
+      }
       return null;
     }
     default:
@@ -422,66 +619,472 @@ function evaluateConstantCalcNode(node: CalcNode): ConstCalcValue | null {
   }
 }
 
+type CalcSign = 'positive' | 'negative' | 'zero' | 'unknown';
+
+function signOfValue(value: number): CalcSign {
+  return value > 0 ? 'positive' : value < 0 ? 'negative' : 'zero';
+}
+
+function flipCalcSign(sign: CalcSign): CalcSign {
+  return sign === 'positive'
+    ? 'negative'
+    : sign === 'negative'
+      ? 'positive'
+      : sign;
+}
+
+function addCalcSigns(signs: CalcSign[]): CalcSign {
+  if (signs.some((sign) => sign === 'unknown')) return 'unknown';
+  const nonZero = signs.filter((sign) => sign !== 'zero');
+  if (nonZero.length === 0) return 'zero';
+  if (nonZero.every((sign) => sign === 'positive')) return 'positive';
+  if (nonZero.every((sign) => sign === 'negative')) return 'negative';
+  return 'unknown';
+}
+
+function mulCalcSigns(signs: CalcSign[]): CalcSign {
+  if (signs.includes('zero')) return 'zero';
+  if (signs.includes('unknown')) return 'unknown';
+  return signs.filter((sign) => sign === 'negative').length % 2 === 1
+    ? 'negative'
+    : 'positive';
+}
+
+function minCalcSigns(signs: CalcSign[]): CalcSign {
+  if (signs.includes('negative')) return 'negative';
+  if (signs.includes('unknown')) return 'unknown';
+  if (signs.includes('zero')) return 'zero';
+  return 'positive';
+}
+
+function maxCalcSigns(signs: CalcSign[]): CalcSign {
+  if (signs.includes('positive')) return 'positive';
+  if (signs.includes('unknown')) return 'unknown';
+  if (signs.includes('zero')) return 'zero';
+  return 'negative';
+}
+
+function roundValueArg(args: CalcNode[]): CalcNode | undefined {
+  const first = args[0];
+  if (first?.kind === 'ident') {
+    const strategy = first.value.toLowerCase();
+    if (['nearest', 'up', 'down', 'to-zero'].includes(strategy)) {
+      return args[1];
+    }
+  }
+  return first;
+}
+
+interface AddTerm {
+  sign: 1 | -1;
+  node: CalcNode;
+}
+
+function flattenAddTerms(node: CalcNode, sign: 1 | -1, out: AddTerm[]): void {
+  if (node.kind === 'group') {
+    flattenAddTerms(node.node, sign, out);
+    return;
+  }
+  if (node.kind === 'neg') {
+    flattenAddTerms(node.node, sign === 1 ? -1 : 1, out);
+    return;
+  }
+  if (node.kind === 'add') {
+    for (const item of node.items) flattenAddTerms(item, sign, out);
+    return;
+  }
+  out.push({ sign, node });
+}
+
+function addCancelsToZero(node: Extract<CalcNode, { kind: 'add' }>): boolean {
+  const terms: AddTerm[] = [];
+  for (const item of node.items) flattenAddTerms(item, 1, terms);
+  const cancelled = new Array<boolean>(terms.length).fill(false);
+  let cancelledAny = false;
+  for (let i = 0; i < terms.length; i += 1) {
+    if (cancelled[i]) continue;
+    for (let j = i + 1; j < terms.length; j += 1) {
+      if (cancelled[j]) continue;
+      if (
+        terms[i]!.sign !== terms[j]!.sign &&
+        areEquivalentCalcNodes(terms[i]!.node, terms[j]!.node)
+      ) {
+        cancelled[i] = true;
+        cancelled[j] = true;
+        cancelledAny = true;
+        break;
+      }
+    }
+  }
+  if (!cancelledAny) return false;
+  const remaining = terms.filter((_, index) => !cancelled[index]);
+  if (remaining.length === 0) return true;
+  const restNode: CalcNode = {
+    kind: 'add',
+    items: remaining.map(
+      (term): CalcNode =>
+        term.sign === 1 ? term.node : { kind: 'neg', node: term.node },
+    ),
+  };
+  return isZeroConstant(evaluateConstantCalcNode(restNode));
+}
+
+function calcNum(value: number, unit = ''): CalcNode {
+  return { kind: 'num', value, unit };
+}
+
+function simplifyCalcNode(node: CalcNode): CalcNode {
+  switch (node.kind) {
+    case 'num':
+    case 'ident':
+    case 'unknown':
+      return node;
+    case 'group':
+      return simplifyCalcNode(node.node);
+    case 'neg': {
+      const inner = simplifyCalcNode(node.node);
+      if (inner.kind === 'num') return calcNum(-inner.value, inner.unit);
+      if (inner.kind === 'neg') return inner.node;
+      return { kind: 'neg', node: inner };
+    }
+    case 'call': {
+      const args = node.args.map(simplifyCalcNode);
+      const name = node.name.toLowerCase();
+      const exponent = args[1];
+      if (
+        name === 'pow' &&
+        args.length === 2 &&
+        exponent !== undefined &&
+        exponent.kind === 'num' &&
+        exponent.unit === '' &&
+        exponent.value === 1
+      ) {
+        return args[0]!;
+      }
+      return { kind: 'call', name: node.name, args };
+    }
+    case 'mul': {
+      const factors: CalcNode[] = [];
+      for (const raw of node.items) {
+        const item = simplifyCalcNode(raw);
+        if (item.kind === 'mul') {
+          factors.push(...item.items);
+        } else {
+          factors.push(item);
+        }
+      }
+      let coefficient = 1;
+      let sawUnitlessNumber = false;
+      const rest: CalcNode[] = [];
+      for (const factor of factors) {
+        if (factor.kind === 'num' && factor.unit === '') {
+          coefficient *= factor.value;
+          sawUnitlessNumber = true;
+        } else {
+          rest.push(factor);
+        }
+      }
+      if (coefficient === 0) return calcNum(0);
+      const items: CalcNode[] = [];
+      if (sawUnitlessNumber && (coefficient !== 1 || rest.length === 0)) {
+        items.push(calcNum(coefficient));
+      }
+      items.push(...rest);
+      if (items.length === 0) return calcNum(1);
+      if (items.length === 1) return items[0]!;
+      return { kind: 'mul', items };
+    }
+    case 'div': {
+      const simplifiedLeft = simplifyCalcNode(node.left);
+      const simplifiedRight = simplifyCalcNode(node.right);
+      const numerator =
+        simplifiedLeft.kind === 'mul'
+          ? [...simplifiedLeft.items]
+          : [simplifiedLeft];
+      const denominator =
+        simplifiedRight.kind === 'mul'
+          ? [...simplifiedRight.items]
+          : [simplifiedRight];
+      for (let i = numerator.length - 1; i >= 0; i -= 1) {
+        const factor = numerator[i];
+        if (factor?.kind === 'num' && factor.value === 0) continue;
+        const match = denominator.findIndex((denominatorFactor) =>
+          areEquivalentCalcNodes(factor!, denominatorFactor),
+        );
+        if (match !== -1) {
+          numerator.splice(i, 1);
+          denominator.splice(match, 1);
+        }
+      }
+      const isUnitlessOne = (value: CalcNode): boolean =>
+        value.kind === 'num' && value.unit === '' && value.value === 1;
+      const remainingNumerator = numerator.filter(
+        (value) => !isUnitlessOne(value),
+      );
+      const remainingDenominator = denominator.filter(
+        (value) => !isUnitlessOne(value),
+      );
+      const product = (items: CalcNode[]): CalcNode => {
+        if (items.length === 0) return calcNum(1);
+        if (items.length === 1) return items[0]!;
+        return { kind: 'mul', items };
+      };
+      if (remainingDenominator.length === 0) {
+        return product(remainingNumerator);
+      }
+      if (
+        remainingDenominator.length === 1 &&
+        remainingDenominator[0]!.kind === 'num' &&
+        remainingDenominator[0]!.unit === '' &&
+        remainingDenominator[0]!.value !== 0
+      ) {
+        const divisor = remainingDenominator[0]!.value;
+        return simplifyCalcNode({
+          kind: 'mul',
+          items: [calcNum(1 / divisor), ...remainingNumerator],
+        });
+      }
+      return {
+        kind: 'div',
+        left: product(remainingNumerator),
+        right: product(remainingDenominator),
+      };
+    }
+    case 'add': {
+      const terms: AddTerm[] = [];
+      for (const item of node.items) flattenAddTerms(item, 1, terms);
+      const combined: Array<{ base: CalcNode; coefficient: number }> = [];
+      for (const term of terms) {
+        const simplified = simplifyCalcNode(term.node);
+        let coefficient = term.sign;
+        let base: CalcNode = simplified;
+        if (simplified.kind === 'mul') {
+          const index = simplified.items.findIndex(
+            (item) => item.kind === 'num' && item.unit === '',
+          );
+          if (index !== -1) {
+            const factor = simplified.items[index];
+            if (factor !== undefined && factor.kind === 'num') {
+              coefficient *= factor.value;
+              const rest = simplified.items.filter((_, i) => i !== index);
+              base =
+                rest.length === 0
+                  ? calcNum(1)
+                  : rest.length === 1
+                    ? rest[0]!
+                    : { kind: 'mul', items: rest };
+            }
+          }
+        }
+        if (coefficient === 0) continue;
+        const existing = combined.find((entry) =>
+          areEquivalentCalcNodes(entry.base, base),
+        );
+        if (existing) {
+          existing.coefficient += coefficient;
+        } else {
+          combined.push({ base, coefficient });
+        }
+      }
+      const rebuilt: CalcNode[] = [];
+      for (const entry of combined) {
+        if (entry.coefficient === 0) continue;
+        if (entry.coefficient === 1) {
+          rebuilt.push(entry.base);
+        } else if (entry.coefficient === -1) {
+          rebuilt.push({ kind: 'neg', node: entry.base });
+        } else {
+          rebuilt.push({
+            kind: 'mul',
+            items: [calcNum(entry.coefficient), entry.base],
+          });
+        }
+      }
+      if (rebuilt.length === 0) return calcNum(0);
+      if (rebuilt.length === 1) return rebuilt[0]!;
+      return { kind: 'add', items: rebuilt };
+    }
+    default:
+      return node;
+  }
+}
+
+function calcNodeSign(node: CalcNode, relPath: string): CalcSign {
+  const constant = evaluateConstantCalcNode(node);
+  if (constant !== null) return signOfValue(constant.value);
+  switch (node.kind) {
+    case 'ident':
+      return isLiveScaleIdentifier(node.value, relPath)
+        ? 'positive'
+        : 'unknown';
+    case 'group':
+      return calcNodeSign(node.node, relPath);
+    case 'neg':
+      return flipCalcSign(calcNodeSign(node.node, relPath));
+    case 'add':
+      return addCalcSigns(
+        node.items.map((item) => calcNodeSign(item, relPath)),
+      );
+    case 'mul':
+      return mulCalcSigns(
+        node.items.map((item) => calcNodeSign(item, relPath)),
+      );
+    case 'div': {
+      const left = calcNodeSign(node.left, relPath);
+      const right = calcNodeSign(node.right, relPath);
+      if (right === 'positive') return left;
+      if (right === 'negative') return flipCalcSign(left);
+      return 'unknown';
+    }
+    case 'call': {
+      const name = node.name.toLowerCase();
+      if (name === 'var') {
+        const first = node.args[0];
+        return first?.kind === 'ident' &&
+          isLiveScaleIdentifier(first.value, relPath)
+          ? 'positive'
+          : 'unknown';
+      }
+      if (name === 'calc' && node.args.length === 1) {
+        return calcNodeSign(node.args[0]!, relPath);
+      }
+      if (name === 'abs' && node.args.length === 1) {
+        const sign = calcNodeSign(node.args[0]!, relPath);
+        return sign === 'zero' || sign === 'unknown' ? sign : 'positive';
+      }
+      if (name === 'min' && node.args.length > 0) {
+        return minCalcSigns(node.args.map((arg) => calcNodeSign(arg, relPath)));
+      }
+      if (name === 'max' && node.args.length > 0) {
+        return maxCalcSigns(node.args.map((arg) => calcNodeSign(arg, relPath)));
+      }
+      if (name === 'clamp' && node.args.length === 3) {
+        const [minArg, valueArg, maxArg] = node.args;
+        return maxCalcSigns([
+          calcNodeSign(minArg!, relPath),
+          minCalcSigns([
+            calcNodeSign(valueArg!, relPath),
+            calcNodeSign(maxArg!, relPath),
+          ]),
+        ]);
+      }
+      if ((name === 'mod' || name === 'rem') && node.args.length === 2) {
+        const dividend = calcNodeSign(node.args[0]!, relPath);
+        const divisor = calcNodeSign(node.args[1]!, relPath);
+        return dividend === 'zero' &&
+          divisor !== 'zero' &&
+          divisor !== 'unknown'
+          ? 'zero'
+          : 'unknown';
+      }
+      if (name === 'round') {
+        const valueArg = roundValueArg(node.args);
+        return valueArg !== undefined &&
+          calcNodeSign(valueArg, relPath) === 'zero'
+          ? 'zero'
+          : 'unknown';
+      }
+      if (name === 'sign' && node.args.length === 1) {
+        return calcNodeSign(node.args[0]!, relPath);
+      }
+      return 'unknown';
+    }
+    default:
+      return 'unknown';
+  }
+}
+
 function isZeroConstant(value: ConstCalcValue | null): boolean {
   return value !== null && value.value === 0;
 }
 
-function isZeroCalcNode(node: CalcNode): boolean {
+function isZeroCalcNode(node: CalcNode, relPath: string): boolean {
+  const simplified = simplifyCalcNode(node);
+  if (!areEquivalentCalcNodes(simplified, node)) {
+    return isZeroCalcNode(simplified, relPath);
+  }
   switch (node.kind) {
     case 'num':
       return node.value === 0;
     case 'neg':
     case 'group':
-      return isZeroCalcNode(node.node);
+      return isZeroCalcNode(node.node, relPath);
     case 'mul':
       return (
-        node.items.some(isZeroCalcNode) ||
+        node.items.some((item) => isZeroCalcNode(item, relPath)) ||
         isZeroConstant(evaluateConstantCalcNode(node))
       );
     case 'div': {
       const value = evaluateConstantCalcNode(node);
       if (value !== null) return isZeroConstant(value);
-      return isZeroCalcNode(node.left) && !isZeroCalcNode(node.right);
+      return (
+        isZeroCalcNode(node.left, relPath) &&
+        !isZeroCalcNode(node.right, relPath)
+      );
     }
     case 'add':
-      return isZeroConstant(evaluateConstantCalcNode(node));
+      return (
+        isZeroConstant(evaluateConstantCalcNode(node)) || addCancelsToZero(node)
+      );
     case 'call': {
+      if (isZeroConstant(evaluateConstantCalcNode(node))) return true;
       const name = node.name.toLowerCase();
       if (
         name === 'calc' &&
         node.args.length === 1 &&
-        isZeroCalcNode(node.args[0]!)
+        isZeroCalcNode(node.args[0]!, relPath)
       ) {
         return true;
       }
-      if (name === 'min') {
+      if (
+        ['sin', 'tan', 'asin', 'atan', 'sign', 'sqrt'].includes(name) &&
+        node.args.length === 1 &&
+        isZeroCalcNode(node.args[0]!, relPath)
+      ) {
+        return true;
+      }
+      if (name === 'atan2' && node.args.length === 2) {
         return (
-          node.args.some(isZeroCalcNode) ||
-          isZeroConstant(evaluateConstantCalcNode(node))
+          isZeroCalcNode(node.args[0]!, relPath) &&
+          calcNodeSign(node.args[1]!, relPath) === 'positive'
         );
+      }
+      if (name === 'pow' && node.args.length === 2) {
+        return (
+          isZeroCalcNode(node.args[0]!, relPath) &&
+          calcNodeSign(node.args[1]!, relPath) === 'positive'
+        );
+      }
+      if (name === 'min') {
+        return node.args.some((arg) => isZeroCalcNode(arg, relPath));
       }
       if (name === 'max') {
         return (
-          (node.args.length > 0 && node.args.every(isZeroCalcNode)) ||
-          isZeroConstant(evaluateConstantCalcNode(node))
+          (node.args.length > 0 &&
+            node.args.every((arg) => isZeroCalcNode(arg, relPath))) ||
+          calcNodeSign(node, relPath) === 'zero'
         );
       }
       if (name === 'clamp') {
         return (
           (node.args.length === 3 &&
-            isZeroCalcNode(node.args[0]!) &&
-            isZeroCalcNode(node.args[2]!)) ||
-          isZeroConstant(evaluateConstantCalcNode(node))
+            isZeroCalcNode(node.args[0]!, relPath) &&
+            isZeroCalcNode(node.args[2]!, relPath)) ||
+          calcNodeSign(node, relPath) === 'zero'
         );
       }
       if (name === 'abs' && node.args.length === 1) {
+        return isZeroCalcNode(node.args[0]!, relPath);
+      }
+      if ((name === 'mod' || name === 'rem') && node.args.length === 2) {
         return (
-          isZeroCalcNode(node.args[0]!) ||
-          isZeroConstant(evaluateConstantCalcNode(node))
+          isZeroCalcNode(node.args[0]!, relPath) &&
+          !isZeroCalcNode(node.args[1]!, relPath)
         );
       }
-      if (name === 'mod' || name === 'rem' || name === 'round') {
-        return isZeroConstant(evaluateConstantCalcNode(node));
+      if (name === 'round') {
+        const valueArg = roundValueArg(node.args);
+        return valueArg !== undefined && isZeroCalcNode(valueArg, relPath);
       }
       return false;
     }
@@ -500,16 +1103,16 @@ function calcNodeUsesLiveScale(node: CalcNode, relPath: string): boolean {
     case 'neg':
       return calcNodeUsesLiveScale(node.node, relPath);
     case 'call':
-      if (isZeroCalcNode(node)) return false;
+      if (isZeroCalcNode(node, relPath)) return false;
       return node.args.some((arg) => calcNodeUsesLiveScale(arg, relPath));
     case 'add':
-      if (isZeroCalcNode(node)) return false;
+      if (isZeroCalcNode(node, relPath)) return false;
       return node.items.some((item) => calcNodeUsesLiveScale(item, relPath));
     case 'mul':
-      if (isZeroCalcNode(node)) return false;
+      if (isZeroCalcNode(node, relPath)) return false;
       return node.items.some((item) => calcNodeUsesLiveScale(item, relPath));
     case 'div':
-      if (isZeroCalcNode(node)) return false;
+      if (isZeroCalcNode(node, relPath)) return false;
       return (
         calcNodeUsesLiveScale(node.left, relPath) &&
         !calcNodeUsesLiveScale(node.right, relPath)
@@ -823,7 +1426,7 @@ describe('raw-px font-size ratchet guard across packages/web-shell/client', () =
 
     expect(
       findRawPxFontSizeViolations(
-        '.ok-min-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * min(1px, 2px)); } .ok-max-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * max(1px, 0px)); } .ok-clamp-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * clamp(1px, 2px, 3px)); } .ok-sub-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (2 - 1)); } .ok-mixed-unit-sub { font-size: calc(12px * var(--web-shell-font-scale, 1) * (1vw - 1px)); } .ok-mixed-unit-min { font-size: calc(12px * var(--web-shell-font-scale, 1) * min(1vw, 2px)); } .ok-undefined-fallback-token { font-size: var(--missing-size, calc(12px * var(--web-shell-font-scale, 1))); }',
+        '.ok-min-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * min(1px, 2px)); } .ok-max-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * max(1px, 0px)); } .ok-clamp-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * clamp(1px, 2px, 3px)); } .ok-sub-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (2 - 1)); } .ok-mixed-unit-sub { font-size: calc(12px + var(--web-shell-font-scale, 1) * (1vw - 1px)); } .ok-mixed-unit-min { font-size: calc(12px + var(--web-shell-font-scale, 1) * min(1vw, 2px)); } .ok-undefined-fallback-token { font-size: var(--missing-size, calc(12px * var(--web-shell-font-scale, 1))); }',
         'components/Example.module.css',
       ),
     ).toEqual([]);
@@ -877,7 +1480,7 @@ describe('raw-px font-size ratchet guard across packages/web-shell/client', () =
 
     expect(
       findRawPxFontSizeViolations(
-        '.ok-real-token-fallback { --probe-size: 12px; font-size: var(--web-shell-text-xs, var(--probe-size)); } .ok-div-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (3 / 2 - 0.5)); } .ok-abs-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * abs(-1px)); } .ok-mod-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * mod(2px, 3px)); } .ok-round-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * round(1px, 1px)); }',
+        '.ok-real-token-fallback { --probe-size: 12px; font-size: var(--web-shell-text-xs, var(--probe-size)); } .ok-div-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (3 / 2 - 0.5)); } .ok-abs-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * abs(-1px)); } .ok-mod-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * mod(2px, 3px)); } .ok-round-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * round(1px, 1px)); }',
         'components/Example.module.css',
       ),
     ).toEqual([]);
@@ -912,6 +1515,70 @@ describe('raw-px font-size ratchet guard across packages/web-shell/client', () =
     expect(
       findRawPxFontSizeViolations(
         '.ok-signed-scaled { font-size: calc(12px * var(--web-shell-font-scale, 1) * (+1)); } .ok-unary-plus-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (+2 - 1)); } .ok-div-scale-numerator { font-size: calc(12px * var(--web-shell-font-scale, 1) / 2); } .ok-font-scale-in-size { font: calc(12px * var(--web-shell-font-scale, 1))/1.4 sans-serif; } .ok-exp-scaled { font-size: calc(2e1px * var(--web-shell-font-scale, 1)); }',
+        'components/Example.module.css',
+      ),
+    ).toEqual([]);
+  });
+
+  it('rejects remaining CSS math functions and dynamic zero-factor bypasses', () => {
+    expect(
+      findRawPxFontSizeViolations(
+        '.sin-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sin(0deg)); } .cos-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * cos(90deg)); } .tan-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * tan(0deg)); } .asin-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sin(asin(0))); } .acos-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sin(acos(1))); } .atan-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sin(atan(0))); } .atan2-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sin(atan2(0, 1))); } .pow-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * pow(0, 2)); } .sqrt-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sqrt(0)); } .hypot-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * hypot(0px, 0px)); } .log-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * log(1)); } .sign-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sign(0)); } .exp-sub-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (exp(0) - 1)); } .round-strategy-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * round(up, 0px, calc(1px * var(--web-shell-font-scale, 1)))); } .cos-grad-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * cos(100grad)); } .dynamic-sub-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (var(--web-shell-font-scale, 1) - var(--web-shell-font-scale, 1))); } .dynamic-sub-reordered-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (2 * var(--web-shell-font-scale, 1) - var(--web-shell-font-scale, 1) * 2)); } .dynamic-div-sub-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (var(--web-shell-font-scale, 1) / var(--web-shell-font-scale, 1) - 1)); } .round-dynamic-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * round(0px, calc(1px * var(--web-shell-font-scale, 1)))); } .mod-dynamic-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * mod(0px, calc(1px * var(--web-shell-font-scale, 1)))); } .rem-dynamic-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * rem(0px, calc(1px * var(--web-shell-font-scale, 1)))); } .max-negative-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * max(0px, -1px * var(--web-shell-font-scale, 1))); }',
+        'components/Example.module.css',
+      ).map((v) => v.selector),
+    ).toEqual([
+      '.sin-zero',
+      '.cos-zero',
+      '.tan-zero',
+      '.asin-zero',
+      '.acos-zero',
+      '.atan-zero',
+      '.atan2-zero',
+      '.pow-zero',
+      '.sqrt-zero',
+      '.hypot-zero',
+      '.log-zero',
+      '.sign-zero',
+      '.exp-sub-zero',
+      '.round-strategy-zero',
+      '.cos-grad-zero',
+      '.dynamic-sub-zero',
+      '.dynamic-sub-reordered-zero',
+      '.dynamic-div-sub-zero',
+      '.round-dynamic-zero',
+      '.mod-dynamic-zero',
+      '.rem-dynamic-zero',
+      '.max-negative-zero',
+    ]);
+
+    expect(
+      findRawPxFontSizeViolations(
+        '.ok-sin-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * sin(90deg)); } .ok-cos-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * cos(0deg)); } .ok-tan-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * tan(45deg)); } .ok-atan2-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * sin(atan2(1, 0))); } .ok-pow-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * pow(2, 1)); } .ok-sqrt-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * sqrt(4)); } .ok-hypot-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) + hypot(3px, 4px) - 5px); } .ok-log-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * log(2)); } .ok-sign-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * sign(1)); } .ok-exp-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * exp(0)); } .ok-max-positive { font-size: calc(12px * var(--web-shell-font-scale, 1) + max(0px, 1px * var(--web-shell-font-scale, 1))); } .ok-mod-dynamic-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * mod(5px, calc(2px * var(--web-shell-font-scale, 1)))); } .ok-round-dynamic-nonzero { font-size: calc(12px + var(--web-shell-font-scale, 1) * round(2px, calc(1px * var(--web-shell-font-scale, 1)))); }',
+        'components/Example.module.css',
+      ),
+    ).toEqual([]);
+  });
+
+  it('rejects algebraic zero cancellations with identities, coefficients, and reordered sums', () => {
+    expect(
+      findRawPxFontSizeViolations(
+        '.mul-one-cancel-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (var(--web-shell-font-scale, 1) * 1 - var(--web-shell-font-scale, 1))); } .div-one-cancel-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (var(--web-shell-font-scale, 1) / 1 - var(--web-shell-font-scale, 1))); } .double-add-cancel-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (var(--web-shell-font-scale, 1) + var(--web-shell-font-scale, 1) - 2 * var(--web-shell-font-scale, 1))); } .scaled-div-cancel-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (2 * var(--web-shell-font-scale, 1) / var(--web-shell-font-scale, 1) - 2)); } .half-div-cancel-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (var(--web-shell-font-scale, 1) / 2 * 2 - var(--web-shell-font-scale, 1))); } .pow-one-cancel-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * (pow(var(--web-shell-font-scale, 1), 1) - var(--web-shell-font-scale, 1))); } .atan2-symbolic-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * sin(atan2(0, var(--web-shell-font-scale, 1)))); } .reordered-nested-add-zero { font-size: calc(12px + var(--web-shell-font-scale, 1) * 1px * ((var(--web-shell-font-scale, 1) + 1) * (var(--web-shell-font-scale, 1) + 1) - (1 + var(--web-shell-font-scale, 1)) * (1 + var(--web-shell-font-scale, 1)))); }',
+        'components/Example.module.css',
+      ).map((v) => v.selector),
+    ).toEqual([
+      '.mul-one-cancel-zero',
+      '.div-one-cancel-zero',
+      '.double-add-cancel-zero',
+      '.scaled-div-cancel-zero',
+      '.half-div-cancel-zero',
+      '.pow-one-cancel-zero',
+      '.atan2-symbolic-zero',
+      '.reordered-nested-add-zero',
+    ]);
+
+    expect(
+      findRawPxFontSizeViolations(
+        '.ok-mul-one-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (2 * 1)); } .ok-div-one-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) / 1); } .ok-double-add-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (var(--web-shell-font-scale, 1) + var(--web-shell-font-scale, 1))); } .ok-scaled-div-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) * (2 * var(--web-shell-font-scale, 1) / var(--web-shell-font-scale, 1))); } .ok-half-div-nonzero { font-size: calc(12px * var(--web-shell-font-scale, 1) / 2); } .ok-pow-one-nonzero { font-size: calc(12px * pow(var(--web-shell-font-scale, 1), 1)); }',
         'components/Example.module.css',
       ),
     ).toEqual([]);

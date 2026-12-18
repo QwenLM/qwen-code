@@ -686,6 +686,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
       includeMetrics?: boolean;
       metricsSince?: number;
+      workspace?: string;
     }>();
     const detailVar = 'summary' as DaemonStatusReportDetail;
     const typedClient = {
