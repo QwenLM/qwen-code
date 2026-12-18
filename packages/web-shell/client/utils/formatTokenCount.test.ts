@@ -25,6 +25,7 @@ describe('cache read rate formatting', () => {
 
   it('formats missing rates as a dash and clamps present values', () => {
     expect([null, undefined].map(formatCacheReadRate)).toEqual(['—', '—']);
+    expect(formatCacheReadRate(0)).toBe('0%');
     expect(formatCacheReadRate(0.96)).toBe('96%');
     expect(formatCacheReadRate(1.5)).toBe('100%');
     expect(formatCacheReadRate(-0.1)).toBe('0%');

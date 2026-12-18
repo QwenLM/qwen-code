@@ -8,6 +8,7 @@ import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useI18n } from '../../i18n';
 import {
   cacheReadPercent,
+  clampCacheReadRate,
   formatMegaTokens,
 } from '../../utils/formatTokenCount';
 import styles from './TokenHeatmap.module.css';
@@ -125,7 +126,7 @@ function buildModel(
     rawCells.push({
       dateKey: key,
       tokens,
-      cacheReadRate: cell?.cacheReadRate ?? 0,
+      cacheReadRate: clampCacheReadRate(cell?.cacheReadRate ?? 0),
       isToday: key === todayKey,
       weekday: i % 7,
       week: Math.floor(i / 7),

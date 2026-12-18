@@ -124,6 +124,26 @@ it('caps cache reads at 100% and keeps missing input distinct from zero', () => 
   expect([rates[0], rates[1], rates[3]]).toEqual(['—', '100%', '0%']);
 });
 
+it('renders an exact zero cache rate as 0% rather than missing', () => {
+  const panel = render({
+    ...hourly,
+    hours: hourly.hours.map((h) =>
+      h.hour === 1 ? { ...h, cachedTokens: 0 } : h,
+    ),
+  })!;
+  act(() =>
+    panel.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(),
+  );
+  const row = panel.querySelectorAll('time')[1]!.closest('button')!;
+  expect(Array.from(row.children, (cell) => cell.textContent)).toEqual([
+    '01:00',
+    '90',
+    '1',
+    '1',
+    '0%',
+  ]);
+});
+
 it('distinguishes zero, skipped and future hours, and switches the peak and scale', () => {
   const panel = render(hourly)!;
   expect(panel.textContent).toContain('Partial history');

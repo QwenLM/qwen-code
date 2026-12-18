@@ -78,6 +78,7 @@ describe('TokenHeatmap', () => {
       />,
     );
     const cell = container!.querySelector(`[data-date="${key}"]`)!;
+    expect(cell.getAttribute('data-cache')).toBe('1');
     act(() => {
       cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     });
