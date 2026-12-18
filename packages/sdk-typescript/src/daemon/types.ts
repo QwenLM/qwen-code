@@ -60,6 +60,8 @@ import type { DaemonWorktreeInfo } from './worktree-types.js';
 import type { DaemonFollowupSuggestionData } from './events.js';
 
 export type {
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,

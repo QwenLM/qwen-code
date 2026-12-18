@@ -262,6 +262,12 @@ import {
   sessionFollowupSidecarPath,
 } from './session-followup-sidecar.js';
 import {
+  moveSessionBookmarksForSession,
+  reconcileSessionBookmarksSidecar,
+  removeSessionBookmarksSidecar,
+  sessionBookmarksSidecarPath,
+} from './session-bookmarks-sidecar.js';
+import {
   deleteArtifactSnapshot,
   retainArtifactSnapshot,
 } from '../tools/artifact/artifact-snapshots.js';
@@ -2306,6 +2312,11 @@ export class SessionService {
     removeSessionFollowupSidecar(
       sessionFollowupSidecarPath(droppedDir, sessionId),
     );
+    reconcileSessionBookmarksSidecar(
+      this.getChatsDirForState(keptState),
+      this.getChatsDirForState(droppedState),
+      sessionId,
+    );
   }
 
   // The kept transcript's Goal is authoritative. Unlike a title label, an
@@ -2509,6 +2520,13 @@ export class SessionService {
       moveSessionFollowupSidecar(
         sessionFollowupSidecarPath(srcChatsDir, sessionId),
         sessionFollowupSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('bookmarks sidecar', () =>
+      moveSessionBookmarksForSession(
+        from.getChatsDirForState(sourceState),
+        to.getChatsDirForState(destinationState),
+        sessionId,
       ),
     );
   }
@@ -5357,6 +5375,9 @@ export class SessionService {
     );
     removeSidecar((d) =>
       removeSessionFollowupSidecar(sessionFollowupSidecarPath(d, sessionId)),
+    );
+    removeSidecar((d) =>
+      removeSessionBookmarksSidecar(sessionBookmarksSidecarPath(d, sessionId)),
     );
     assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);
