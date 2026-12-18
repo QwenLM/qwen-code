@@ -6,6 +6,7 @@
 
 import {
   SESSION_TITLE_MAX_LENGTH,
+  sessionTitleLength,
   tryGenerateSessionTitle,
   type SessionTitleFailureReason,
 } from '@qwen-code/qwen-code-core';
@@ -209,7 +210,7 @@ export const renameCommand: SlashCommand = {
       name = outcome.title;
     }
 
-    if (name.length > MAX_TITLE_LENGTH) {
+    if (sessionTitleLength(name) > MAX_TITLE_LENGTH) {
       return {
         type: 'message',
         messageType: 'error',

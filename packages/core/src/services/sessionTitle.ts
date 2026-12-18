@@ -33,6 +33,15 @@ const MAX_CONVERSATION_CHARS = 1000;
 const MAX_USER_LANGUAGE_SAMPLE_CHARS = 200;
 const RECENT_MESSAGE_WINDOW = 20;
 
+/**
+ * Measures a session title in Unicode code points, so a character outside
+ * the Basic Multilingual Plane (which takes two UTF-16 code units in
+ * `String.prototype.length`) still counts as one character.
+ */
+export function sessionTitleLength(title: string): number {
+  return [...title].length;
+}
+
 // The "Good examples" shown to the model in TITLE_SYSTEM_PROMPT, and the
 // echo-guard set: when the recent conversation carries little topical signal
 // (boilerplate-heavy channel/hook context), the model takes the cheapest
