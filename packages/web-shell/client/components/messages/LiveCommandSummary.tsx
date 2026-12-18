@@ -31,7 +31,7 @@ function redactLiveTail(line: string) {
       '$1:…@',
     )
     .replace(
-      /(^|[\s"'=(])(?=--?[\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential))(--?[\w-]+)(?![\w-])([ \t]+)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;"]+)/gi,
+      /(^|[\s"'=(])(?=--?[\w-]*(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|authorization|credential))(--?[\w-]+)(?![\w-])([ \t]+)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;"]+)/gi,
       '$1$2$3…',
     )
     .replace(
@@ -39,7 +39,7 @@ function redactLiveTail(line: string) {
       '$1$2…',
     )
     .replace(
-      /(?<![\w-])(?=[\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|credential))([\w-]+)(?![\w-])(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;]+)/gi,
+      /(?<![\w-])(?=[\w-]*(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|credential))([\w-]+)(?![\w-])(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;]+)/gi,
       '$1$2…',
     )
     .replace(
