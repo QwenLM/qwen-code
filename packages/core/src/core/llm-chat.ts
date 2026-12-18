@@ -3734,6 +3734,7 @@ export class LlmChat {
         const { auto, hard } = computeThresholds(
           contextWindowForClamp,
           this.config.getAutoCompactThreshold(),
+          this.config.autoCompactTokenLimit,
         );
         const imageTokenEstimate = resolveSlimmingConfig(
           this.config.getChatCompression(),
@@ -6984,6 +6985,7 @@ export class LlmChat {
     const { auto } = computeThresholds(
       contextWindow,
       this.config.getAutoCompactThreshold(),
+      this.config.autoCompactTokenLimit,
     );
     const projectedTokens = estimatePromptTokens(
       [],
