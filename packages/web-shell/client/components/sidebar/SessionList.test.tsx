@@ -139,10 +139,11 @@ it.each([false, true])(
     expect(animate).toHaveBeenNthCalledWith(
       2,
       [
-        expect.objectContaining({
-          boxShadow: expect.stringContaining('--primary'),
-        }),
-        { boxShadow: 'none' },
+        {
+          boxShadow:
+            'inset 0 0 0 999px color-mix(in srgb, var(--primary) 10%, transparent)',
+        },
+        { boxShadow: 'inset 0 0 0 999px transparent' },
       ],
       expect.objectContaining({ duration: 700 }),
     );
@@ -183,7 +184,7 @@ it('resets nested lists on filter, sort, collapse, tree and preview changes', ()
   expect(animate).toHaveBeenCalledTimes(3);
 });
 
-it('limits long moves to the promotion cue without glide attributes', () => {
+it('clamps long moves to 320px while keeping glide layering and promotion cue', () => {
   Object.defineProperty(HTMLElement.prototype, 'animate', {
     configurable: true,
     value: animate,
@@ -191,13 +192,36 @@ it('limits long moves to the promotion cue without glide attributes', () => {
   const render = setup(false, 500);
   render('ab');
   render('ba');
-  expect(animate).toHaveBeenCalledExactlyOnceWith(
-    expect.any(Array),
+  expect(animate).toHaveBeenCalledTimes(3);
+  expect(animate).toHaveBeenNthCalledWith(
+    1,
+    [{ transform: 'translateY(320px)' }, { transform: 'none' }],
+    expect.objectContaining({ duration: 200 }),
+  );
+  expect(animate).toHaveBeenNthCalledWith(
+    2,
+    [
+      {
+        boxShadow:
+          'inset 0 0 0 999px color-mix(in srgb, var(--primary) 10%, transparent)',
+      },
+      { boxShadow: 'inset 0 0 0 999px transparent' },
+    ],
     expect.objectContaining({ duration: 700 }),
+  );
+  expect(animate).toHaveBeenNthCalledWith(
+    3,
+    [{ transform: 'translateY(-320px)' }, { transform: 'none' }],
+    expect.objectContaining({ duration: 200 }),
   );
   const rows = Array.from(
     host.shadowRoot!.querySelectorAll<HTMLElement>(`.${styles.sessionRow}`),
   );
+  expect(rows.map((row) => row.dataset.sessionReorder)).toEqual([
+    'promoted',
+    'moving',
+  ]);
+  for (const result of animate.mock.results) result.value.onfinish?.();
   expect(rows.map((row) => row.dataset.sessionReorder)).toEqual([
     undefined,
     undefined,
@@ -274,6 +298,72 @@ it('marks gliding rows for layering and clears on finish, replacement, and unmou
     undefined,
     undefined,
   ]);
+});
+
+it('ignores zero-height hidden measurements until the list becomes visible', () => {
+  Object.defineProperty(HTMLElement.prototype, 'animate', {
+    configurable: true,
+    value: animate,
+  });
+  let visible = false;
+  const hostEl = document.createElement('div');
+  const root = createRoot(hostEl.attachShadow({ mode: 'open' }));
+  unmount = () => act(() => root.unmount());
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      if (!visible) return new DOMRect(0, 0, 0, 0);
+      const index = this.classList.contains(styles.sessionRow)
+        ? Array.from(this.parentElement!.children).indexOf(this)
+        : 0;
+      return new DOMRect(0, 100 + index * 56, 240, 56);
+    },
+  );
+  const draw = (order: string) => {
+    act(() =>
+      root.render(
+        <StrictMode>
+          <SessionList scope="recent">
+            {[...order].map((id) => (
+              <div
+                key={id}
+                className={styles.sessionRow}
+                data-session-tree-depth={0}
+              >
+                {id}
+              </div>
+            ))}
+          </SessionList>
+        </StrictMode>,
+      ),
+    );
+  };
+  // Mounted while mobile drawer is hidden (0px height): must not seed stale 0px coords.
+  draw('abcd');
+  expect(animate).not.toHaveBeenCalled();
+
+  // Drawer opens: seeds real positions silently with zero spurious animation.
+  visible = true;
+  draw('abcd');
+  expect(animate).not.toHaveBeenCalled();
+
+  // First reorder inside open drawer glides the promoted row and shifts displaced rows by -56px.
+  draw('dabc');
+  expect(animate).toHaveBeenCalledTimes(5);
+  expect(animate).toHaveBeenNthCalledWith(
+    1,
+    [{ transform: 'translateY(168px)' }, { transform: 'none' }],
+    expect.objectContaining({ duration: 200 }),
+  );
+  expect(animate).toHaveBeenNthCalledWith(
+    2,
+    expect.any(Array),
+    expect.objectContaining({ duration: 700 }),
+  );
+  expect(animate).toHaveBeenNthCalledWith(
+    3,
+    [{ transform: 'translateY(-56px)' }, { transform: 'none' }],
+    expect.objectContaining({ duration: 200 }),
+  );
 });
 
 it('skips unsupported animation and cancels when motion is reduced', () => {

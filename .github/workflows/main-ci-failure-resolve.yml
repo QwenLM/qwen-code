@@ -48,7 +48,7 @@ jobs:
       github.event.workflow.name == 'Managed Agent gate' &&
       contains(fromJSON('["pull_request","pull_request_review"]'), github.event.workflow_run.event) &&
       github.event.workflow_run.run_attempt == 1 }}
-    runs-on: 'ubuntu-latest'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       pull-requests: 'read'
@@ -63,6 +63,10 @@ jobs:
           RUN_STARTED_AT: '${{ github.event.workflow_run.run_started_at }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/failure-resolve-gh.XXXXXX")"
+          export GH_CONFIG_DIR
+          trap 'rm -rf -- "${GH_CONFIG_DIR}"' EXIT
           if [[ -z "${RUN_HEAD_SHA}" || -z "${RUN_STARTED_AT}" ]]; then
             echo '::warning::Missing the head SHA or run start time; deferring to the resolver.'
             exit 0
@@ -95,7 +99,7 @@ jobs:
       github.event.workflow_run.event == 'pull_request_review') &&
       github.event.workflow.name == 'Managed Agent gate' &&
       needs.check_pr.outputs.eligible != 'false')) }}
-    runs-on: 'ubuntu-latest'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 10
     concurrency:
       group: 'main-ci-failure-issue-${{ github.event.workflow.id }}'
@@ -115,7 +119,10 @@ jobs:
           RUN_EVENT: '${{ github.event.workflow_run.event }}'
         run: |-
           set -euo pipefail
-          work="$(mktemp -d)"
+          work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/failure-resolve.XXXXXX")"
+          export GH_HOST=github.com
+          export GH_CONFIG_DIR="${work}/gh-config"
+          mkdir -p "${GH_CONFIG_DIR}"
           trap 'rm -rf -- "${work}"' EXIT
 
           # The token only needs to read this run and write issues; the

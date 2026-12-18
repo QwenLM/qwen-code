@@ -5,12 +5,12 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::thread;
 
 use crate::json::{
     contains_bytes_anchored, has_duplicate_or_valid_tail, write_json_str, JsonParser,
 };
 use crate::platform::{open_regular_nofollow, SafeOpen};
+use crate::thread_pool::parallel_workers;
 
 const PR_CMD_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_PR_CMD_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -678,40 +678,36 @@ pub(crate) fn cmd_scan_pr_commands_with_io<W: Write + Send>(
         let out_ref = &out;
         let err_ref = &write_err;
 
-        thread::scope(|scope| {
-            for _ in 0..worker_count {
-                scope.spawn(move || {
-                    let mut read_buf = vec![0u8; PR_CMD_READ_BUF_SIZE];
-                    let mut line_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
-                    loop {
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= files_ref.len() {
-                            break;
-                        }
-                        let res = scan_one_pr_command_file(
-                            idx,
-                            &files_ref[idx],
-                            stop_ref,
-                            &mut read_buf,
-                            &mut line_buf,
-                        );
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let mut guard = out_ref.lock().unwrap();
-                        if let Err(e) = emit_pr_command_file_result(&mut *guard, &res) {
-                            stop_ref.store(true, Ordering::Relaxed);
-                            let mut eg = err_ref.lock().unwrap();
-                            if eg.is_none() {
-                                *eg = Some(e);
-                            }
-                            break;
-                        }
+        parallel_workers(worker_count, || {
+            let mut read_buf = vec![0u8; PR_CMD_READ_BUF_SIZE];
+            let mut line_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
+            loop {
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if idx >= files_ref.len() {
+                    break;
+                }
+                let res = scan_one_pr_command_file(
+                    idx,
+                    &files_ref[idx],
+                    stop_ref,
+                    &mut read_buf,
+                    &mut line_buf,
+                );
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut guard = out_ref.lock().unwrap();
+                if let Err(e) = emit_pr_command_file_result(&mut *guard, &res) {
+                    stop_ref.store(true, Ordering::Relaxed);
+                    let mut eg = err_ref.lock().unwrap();
+                    if eg.is_none() {
+                        *eg = Some(e);
                     }
-                });
+                    break;
+                }
             }
         });
 

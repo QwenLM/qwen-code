@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest';
 import {
   APPROVAL_MODE_INFO,
   APPROVAL_MODES,
-  AuthType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { DEFAULT_COMMAND_OPTIONS } from './top-level-options.js';
 
 // top-level-options.ts imports core's leaf approval-mode and auth-type modules

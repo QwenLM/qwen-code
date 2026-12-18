@@ -9,7 +9,53 @@ import type {
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
-import { isFullReportFresher } from './daemon-status-format';
+import type { DiskFreshnessState } from './daemon-disk-copy';
+import {
+  ENGLISH_FRESHNESS_LABELS,
+  formatDiskCarriedAgeClause,
+  formatDiskInodeAgeClause,
+  getDiskFreshness,
+} from './daemon-disk-copy';
+import {
+  connectionBacklogFrames,
+  isFullReportFresher,
+} from './daemon-status-format';
+
+/**
+ * Freshness suffix for the export's `Level:` line. Exhaustive over the state
+ * union with no `default`, like the card's `freshnessLine`: a new kind must be
+ * a compile error here too, not a silently missing qualifier. Renders from the
+ * classifier's own instants and the shared English phrases, so the export and
+ * the card cannot drift to two spellings or two derivations of the same time.
+ * `complete` is a deliberate no-suffix arm; `pending` is intercepted by the
+ * caller, which composes its own `not yet sampled` line from the same state.
+ */
+function diskFreshnessSuffix(state: DiskFreshnessState): string {
+  const l = ENGLISH_FRESHNESS_LABELS;
+  switch (state.kind) {
+    case 'stalled':
+      return ` (${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
+    case 'stalledPartial':
+      return ` (${l.partial}; ${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
+    case 'partial':
+      // A first partial tick that did stamp its mount has a reading time the
+      // client holds; omitting it would drop evidence the card prints. Older
+      // daemons omit per-mount stamps and keep the bare qualifier.
+      return state.at
+        ? ` (${l.partial}; sampled ${state.at})`
+        : ` (${l.partial})`;
+    case 'partialAfterComplete':
+      // A mount re-read after the last complete sample carries a reading time
+      // the card prints, and its own row gets no carried-age clause because
+      // its stamp equals the tick, so the header is the only place it appears.
+      return ` (sampled ${state.at}; ${l.lastComplete(state.lastComplete)})`;
+    case 'complete':
+      return '';
+    case 'pending':
+      // Unreachable from this caller: it renders `not yet sampled` itself.
+      return '';
+  }
+}
 
 export interface DaemonDiagnosticsExportInput {
   /** Active live summary report (or full fallback when summary is missing). */
@@ -524,6 +570,23 @@ export function formatDaemonDiagnosticsSummary({
   lines.push(
     `  ACP channel: ${runtime.channel.live ? 'live' : 'down'}${runtime.loading ? ' (runtime starting)' : ''}`,
   );
+  const quarantinedChannels = runtime.channel.quarantined ?? [];
+  const quarantinedCount =
+    runtime.channel.quarantinedCount ?? quarantinedChannels.length;
+  if (quarantinedCount > 0 || quarantinedChannels.length > 0) {
+    lines.push(`  ACP quarantine: count=${quarantinedCount}`);
+    for (const entry of quarantinedChannels) {
+      const where = entry.internal
+        ? 'internal'
+        : redactDiagnosticText(entry.workspaceCwd ?? 'unknown');
+      lines.push(
+        `    - channel=${redactDiagnosticText(entry.channelId)} workspace=${where} reason=${redactDiagnosticText(entry.reason)} exitUnverified=${entry.exitUnverified ? 'yes' : 'no'} drainDeadlineAt=${entry.drainDeadlineAt ?? 'none'}${entry.executionEngine ? ` engine=${redactDiagnosticText(entry.executionEngine)}` : ''}`,
+      );
+    }
+  }
+  if (runtime.sessions.admissionInFlight !== undefined) {
+    lines.push(`  Admissions in flight: ${runtime.sessions.admissionInFlight}`);
+  }
   if (runtime.error) {
     lines.push(`  Runtime error: ${redactDiagnosticText(runtime.error)}`);
   }
@@ -552,6 +615,21 @@ export function formatDaemonDiagnosticsSummary({
       ns.retired ? `retired=${ns.retiredReason ?? 'yes'}` : null,
     ].filter(Boolean);
     lines.push(`  Native scanner: ${nsParts.join(', ')}`);
+  }
+
+  const cleanup = fresherReport.runtime.cleanup ?? runtime.cleanup;
+  if (cleanup) {
+    lines.push(
+      `  Cleanup: enabled=${cleanup.enabled ? 'yes' : 'no'}, running=${cleanup.running ? 'yes' : 'no'}, intervalMs=${cleanup.intervalMs}`,
+    );
+    if (cleanup.lastRun) {
+      const run = cleanup.lastRun;
+      lines.push(
+        `  Cleanup last run: reason=${run.reason} | finished=${run.finishedAt} | duration=${formatDurationMs(run.durationMs)} | removed=${run.totalRemoved} | reclaimed=${formatBytes(run.totalReclaimedBytes)} | errors=${run.totalErrors}`,
+      );
+    } else {
+      lines.push('  Cleanup last run: none');
+    }
   }
 
   // Load admission
@@ -595,6 +673,24 @@ export function formatDaemonDiagnosticsSummary({
 
   // Memory
   lines.push('', 'Memory:');
+  const hostMemory = metricsSource.runtime.hostMemory ?? runtime.hostMemory;
+  if (!hostMemory) {
+    lines.push('  System memory: not reported');
+  } else if (!hostMemory.enabled) {
+    lines.push('  System memory: disabled');
+  } else if (hostMemory.sampledAtMs <= 0) {
+    lines.push('  System memory: not yet sampled');
+  } else if (hostMemory.scope === 'daemon_tree') {
+    // `daemon_tree` figures are the daemon tree's RSS against a budget or host
+    // total, not host capacity; never print the ratio/available host claims.
+    lines.push(
+      `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, treeRss=${formatBytes(hostMemory.usedBytes)}, denominator=${formatBytes(hostMemory.totalBytes)}`,
+    );
+  } else {
+    lines.push(
+      `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, used=${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)} (${Math.round(hostMemory.usedRatio * 100)}%), available=${formatBytes(hostMemory.availableBytes)}`,
+    );
+  }
   lines.push(
     `  Process: rss=${formatBytes(runtime.process.rss)}, heapUsed=${formatBytes(runtime.process.heapUsed)}, heapTotal=${formatBytes(runtime.process.heapTotal)}${runtime.process.external !== undefined ? `, external=${formatBytes(runtime.process.external)}` : ''}`,
   );
@@ -603,6 +699,10 @@ export function formatDaemonDiagnosticsSummary({
     const memParts = [
       `registeredWorkspaces=${mem.registeredWorkspaces}`,
       `activeAcpChildren=${mem.activeAcpChildren}`,
+      mem.committedAcpChildren !== undefined &&
+      mem.committedAcpChildren !== null
+        ? `committedAcpChildren=${mem.committedAcpChildren}`
+        : null,
       mem.pressure
         ? `pressure=${mem.pressure.level} (mode=${mem.pressure.mode}, source=${mem.pressure.source}, ratio=${mem.pressure.ratio.toFixed(2)})`
         : null,
@@ -625,32 +725,47 @@ export function formatDaemonDiagnosticsSummary({
     lines.push('', 'Disk space:');
     if (!diskSpace.enabled) {
       lines.push('  disabled');
-    } else if (diskSpace.sampledAtMs === 0 && diskSpace.mounts.length === 0) {
-      // The monitor publishes `level: 'ok', mounts: []` before its first sample
-      // lands; that is not a measured host with no mounts.
-      lines.push('  Level: not yet sampled');
     } else {
-      const partialSuffix =
-        diskSpace.sampledAtMs === 0 ? ' (partial sample)' : '';
-      lines.push(
-        `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
-      );
-      for (const mount of diskSpace.mounts.slice(0, 6)) {
-        const freeText =
-          mount.freeBytes !== null && mount.totalBytes !== null
-            ? `${formatBytes(mount.freeBytes)} / ${formatBytes(mount.totalBytes)}`
-            : 'n/a';
-        // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
-        // byte figures alone do not explain the warning.
-        const inodeText =
-          mount.freeInodes !== null &&
-          mount.totalInodes !== null &&
-          mount.freeInodeRatio !== null
-            ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)`
-            : '';
+      // One authority for "how current is this snapshot": the same classifier
+      // the card renders from decides pending too, so a change to its pending
+      // predicate cannot leave this export classifying the snapshot differently.
+      const { state, tickAtMs } = getDiskFreshness(diskSpace);
+      if (state.kind === 'pending') {
+        // The monitor publishes `level: 'ok', mounts: []` before its first sample
+        // lands; that is not a measured host with no mounts. A monitor broken
+        // since boot still reports its attempts, so it cannot read like a fresh one.
         lines.push(
-          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
+          state.attempt
+            ? `  Level: not yet sampled (${ENGLISH_FRESHNESS_LABELS.lastAttempt(state.attempt)})`
+            : '  Level: not yet sampled',
         );
+      } else {
+        // A tick that carried every device must not export as a freshly sampled
+        // one, and a host that never completed a sample keeps its partial
+        // qualifier when it stalls.
+        const partialSuffix = diskFreshnessSuffix(state);
+        lines.push(
+          `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
+        );
+        for (const mount of diskSpace.mounts.slice(0, 6)) {
+          const freeText =
+            mount.freeBytes !== null && mount.totalBytes !== null
+              ? `${formatBytes(mount.freeBytes)} / ${formatBytes(mount.totalBytes)}`
+              : 'n/a';
+          // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
+          // byte figures alone do not explain the warning.
+          const inodeAge = formatDiskInodeAgeClause(mount);
+          const inodeText =
+            mount.freeInodes !== null &&
+            mount.totalInodes !== null &&
+            mount.freeInodeRatio !== null
+              ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)${inodeAge}`
+              : '';
+          const carriedAge = formatDiskCarriedAgeClause(mount, tickAtMs);
+          lines.push(
+            `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]${carriedAge}: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
+          );
+        }
       }
     }
   }
@@ -664,6 +779,11 @@ export function formatDaemonDiagnosticsSummary({
   lines.push(
     `  ACP: enabled=${acp.enabled ? 'yes' : 'no'}, connections=${acp.connections}, sessionStreams=${acp.sessionStreams}, sseStreams=${acp.sseStreams}, wsStreams=${acp.wsStreams}, pendingClientRequests=${acp.pendingClientRequests}`,
   );
+  if (acp.preAttach) {
+    lines.push(
+      `  ACP pre-attach: usedFrames=${acp.preAttach.usedFrames}, usedBytes=${acp.preAttach.usedBytes}, highWaterFrames=${acp.preAttach.highWaterFrames}, highWaterBytes=${acp.preAttach.highWaterBytes}, guardFailures=${acp.preAttach.guardFailures}`,
+    );
+  }
   const rejected = Object.entries(runtime.rateLimit.rejectedSinceStart)
     .map(([tier, count]) => `${tier}=${count}`)
     .join(', ');
@@ -695,7 +815,7 @@ export function formatDaemonDiagnosticsSummary({
     `  Security: tokenConfigured=${security.tokenConfigured ? 'yes' : 'no'}, requireAuth=${security.requireAuth ? 'yes' : 'no'}, loopbackBind=${security.loopbackBind ? 'yes' : 'no'}, allowOriginMode=${security.allowOriginMode}, sessionShellCommand=${security.sessionShellCommandEnabled ? 'yes' : 'no'}`,
   );
   lines.push(
-    `  Limits: maxSessions=${formatNullableLimit(limits.maxSessions)}, maxTotalSessions=${formatNullableLimit(limits.maxTotalSessions)}, maxConnections=${formatNullableLimit(limits.listenerMaxConnections)}, maxSseConnections=${formatNullableLimit(limits.maxSseConnections)}, promptDeadlineMs=${formatNullableLimit(limits.promptDeadlineMs)}, sessionIdleTimeoutMs=${limits.sessionIdleTimeoutMs}`,
+    `  Limits: maxSessions=${formatNullableLimit(limits.maxSessions)}, maxTotalSessions=${formatNullableLimit(limits.maxTotalSessions)}, maxSessionsPerChild=${formatNullableLimit(limits.maxSessionsPerChild)}, maxConnections=${formatNullableLimit(limits.listenerMaxConnections)}, maxSseConnections=${formatNullableLimit(limits.maxSseConnections)}, promptDeadlineMs=${formatNullableLimit(limits.promptDeadlineMs)}, sessionIdleTimeoutMs=${limits.sessionIdleTimeoutMs}`,
   );
 
   // Full diagnostics overview
@@ -707,6 +827,30 @@ export function formatDaemonDiagnosticsSummary({
     lines.push(
       `  Sessions (${full.sessions.length}), ACP connections (${full.acpConnections.length}), Auth pendingDeviceFlows=${full.auth.pendingDeviceFlowCount}`,
     );
+    if (full.workspaceTarget) {
+      lines.push(
+        `  Workspace target: id=${redactDiagnosticText(full.workspaceTarget.id)}, cwd=${redactDiagnosticText(full.workspaceTarget.cwd)}, primary=${full.workspaceTarget.primary ? 'yes' : 'no'}${full.workspaceTarget.displayName ? `, displayName=${redactDiagnosticText(full.workspaceTarget.displayName)}` : ''}`,
+      );
+    }
+    if (full.acpMounts) {
+      lines.push(`  ACP mounts (${full.acpMounts.length}):`);
+      for (const mount of full.acpMounts) {
+        lines.push(
+          `    - workspace=${redactDiagnosticText(mount.workspaceId ?? 'unknown')} primary=${mount.primary ? 'yes' : 'no'} activeAcpChildren=${mount.activeAcpChildren ?? 'n/a'} connections=${mount.connectionCount} wsStreams=${mount.wsStreams} preAttachGuardFailures=${mount.preAttachGuardFailures}`,
+        );
+      }
+    }
+    const backlogConnections = full.acpConnections.filter(
+      (connection) => connectionBacklogFrames(connection) > 0,
+    );
+    if (backlogConnections.length > 0) {
+      lines.push(`  Buffered ACP connections (${backlogConnections.length}):`);
+      for (const connection of backlogConnections.slice(0, 10)) {
+        lines.push(
+          `    - ${redactDiagnosticText(connection.connectionIdPrefix ?? connection.workspaceId ?? 'connection')} workspace=${redactDiagnosticText(connection.workspaceCwd ?? 'unknown')} bufferedConnectionFrames=${connection.bufferedConnectionFrames ?? 0} bufferedSessionFrames=${connection.bufferedSessionFrames ?? 0} pendingDeliveryFrames=${connection.pendingDeliveryFrames ?? 0}`,
+        );
+      }
+    }
     for (const session of full.sessions.slice(0, 10)) {
       const name = session.displayName
         ? ` "${redactDiagnosticText(session.displayName)}"`

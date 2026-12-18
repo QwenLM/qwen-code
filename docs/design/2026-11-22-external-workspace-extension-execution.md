@@ -26,6 +26,20 @@ pins and publication bindings remain authoritative. External storage is checked
 by its owning provider instead of being treated as a local control-plane mount.
 Shared Worker retirement requires the storage fence and drained members.
 
+A top-level Session may use the built-in Agent or a pinned custom definition.
+The custom definition must explicitly select a public Shell profile admitted by
+the deployment. Its ID, revision, digest, model, instructions and approval mode
+remain the Session's execution identity; the request cannot override that profile.
+Creation, Turn admission, Worker attachment and storage ownership all check that
+same identity and the registered extension capability. Files-only definitions
+remain files-only and cannot acquire package execution by supplying extension pins.
+
+Definition preparation and bootstrap download do not activate extensions. The
+embedding host resolves its authorized Suite references to exact package pins
+through the existing package import/publication APIs, then selects those pins at
+Session creation or through the existing extension configuration operation.
+The Harness and Worker retain the existing prepare/activate and recovery protocol.
+
 ## Enablement and compatibility
 
 Execution is opt-in through the complete existing configuration: the

@@ -316,6 +316,11 @@ export class ManagedRuntimeProviderWorker {
     identity: ManagedRuntimeProviderSession,
     operation: ManagedRuntimeProviderOperation,
   ): Promise<unknown> {
+    if (operation.kind === 'deliverable-file-chunk')
+      return this.executor.readDeliverableFileChunk(
+        identity.runtimeSessionId,
+        operation,
+      );
     if (operation.kind === 'raw-file-history')
       return this.executor.controlFileHistory(
         identity.harnessSessionId,
@@ -713,9 +718,12 @@ export function registerManagedRuntimeProviderRoute(
         const request = parseManagedRuntimeProviderRequest(req.body);
         if (
           sshForegroundOnly &&
-          !['raw-file-history', 'history', 'release'].includes(
-            request.operation.kind,
-          )
+          ![
+            'raw-file-history',
+            'history',
+            'deliverable-file-chunk',
+            'release',
+          ].includes(request.operation.kind)
         ) {
           throw new ManagedRuntimeProviderProtocolError(
             'SSH Runtime provider operation is unsupported.',
@@ -723,11 +731,14 @@ export function registerManagedRuntimeProviderRoute(
             'managed_runtime_provider_unsupported',
           );
         }
-        const raw: unknown = JSON.parse(
-          JSON.stringify(
-            await provider.control(request.session, request.operation),
-          ),
+        const controlResult = await provider.control(
+          request.session,
+          request.operation,
         );
+        const raw: unknown =
+          request.operation.kind === 'deliverable-file-chunk'
+            ? controlResult
+            : JSON.parse(JSON.stringify(controlResult));
         const limit = Math.min(
           MANAGED_RUNTIME_PROVIDER_ROUTE.responseBodyLimitBytes,
           managedRuntimeProviderLimit(request.operation.kind),

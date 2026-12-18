@@ -25,7 +25,7 @@ qwen:
       enabled: true
       workspace-files-enabled: true
       workspace-shell-enabled: true
-      approval-mode: 'default'
+      approval-mode: '${QWEN_MANAGED_AGENT_APPROVAL_MODE:default}'
     session-store:
       enabled: true
       base-url: '${QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL:http://127.0.0.1:${server.port:8080}}'

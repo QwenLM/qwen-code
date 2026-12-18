@@ -89,7 +89,15 @@ const { connection, workspace, workspaceActions, active, activity } =
         retry: vi.fn(),
         archive: vi.fn(),
         undo: vi.fn(),
-        loadPreview: vi.fn(),
+        loadPreview: vi.fn().mockResolvedValue(undefined),
+        options: undefined as
+          | {
+              open: boolean;
+              sortBy?: string;
+              groupByParent?: boolean;
+              sourceType?: string;
+            }
+          | undefined,
       },
     };
   });
@@ -134,8 +142,14 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
 vi.mock('./use-activity-catalog', () => ({
   activityKey: (workspaceCwd: string, sessionId: string) =>
     JSON.stringify([workspaceCwd, sessionId]),
-  useActivityCatalog: (options: { open: boolean }) => {
+  useActivityCatalog: (options: {
+    open: boolean;
+    sortBy?: string;
+    groupByParent?: boolean;
+    sourceType?: string;
+  }) => {
     activity.open = options.open;
+    activity.options = options;
     return activity;
   },
 }));
@@ -395,6 +409,132 @@ describe('WebShellSidebar session grouping', () => {
     await flushSidebar();
     expect(meta()).toBeNull();
     expect(localStorage.getItem(key)).toBe('compact');
+  });
+
+  it('keeps first-line action width reserved only for parent tree rows in detailed mode', async () => {
+    const key = 'web-shell:session-layout';
+    const updatedAt = new Date(Date.now() - 180_000).toISOString();
+    active.sessions = [
+      activityEntry('parent-row', '/tmp/project', { updatedAt }).session,
+      activityEntry('child-row', '/tmp/project', {
+        updatedAt,
+        parentSessionId: 'parent-row',
+      }).session,
+      activityEntry('pr-row', '/tmp/project', {
+        updatedAt,
+        prs: [
+          {
+            number: 42,
+            state: 'open',
+            url: 'https://github.com/QwenLM/qwen-code/pull/42',
+          },
+        ],
+      }).session,
+      activityEntry('goal-row', '/tmp/project', {
+        updatedAt,
+        goal: { status: 'active', objective: 'ship', updatedAt },
+      }).session,
+    ];
+    active.data = active.sessions;
+    localStorage.setItem(key, 'compact');
+    renderSidebar();
+    await flushSidebar();
+    const workspaceRow = (name: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-sidebar-workspace] [data-web-shell-session-title]',
+        ),
+      )
+        .find((el) => el.textContent === name)
+        ?.closest<HTMLElement>('[role="button"]');
+    const isReserved = (name: string) =>
+      Boolean(
+        workspaceRow(name)?.querySelector('[class*="sessionMetaSlotReserved"]'),
+      );
+    expect(isReserved('parent-row')).toBe(true);
+    expect(isReserved('pr-row')).toBe(true);
+    expect(isReserved('goal-row')).toBe(true);
+
+    await openDisplayMenu();
+    const layout = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.startsWith('Session layout'))!;
+    await act(async () => {
+      layout.focus();
+      layout.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const detailed = document.querySelector<HTMLElement>(
+      '[role="menuitemradio"][data-state="unchecked"]',
+    )!;
+    await act(async () => clickSidebarElement(detailed, true));
+    await flushSidebar();
+
+    expect(isReserved('parent-row')).toBe(true);
+    expect(isReserved('pr-row')).toBe(false);
+    expect(isReserved('goal-row')).toBe(false);
+  });
+
+  it('abbreviates time beside any secondary metadata in detailed mode and leaves standalone time unchanged', async () => {
+    const updatedAt = new Date(Date.now() - 180_000).toISOString();
+    localStorage.setItem('web-shell:session-layout', 'detailed');
+    active.sessions = [
+      activityEntry('continue-only', '/tmp/project', {
+        updatedAt,
+        needsContinuation: true,
+      }).session,
+      activityEntry('goal-only', '/tmp/project', {
+        updatedAt,
+        goal: { status: 'active', objective: 'ship', updatedAt },
+      }).session,
+      activityEntry('scheduled-only', '/tmp/project', {
+        updatedAt,
+        sourceType: 'scheduled_task',
+      }).session,
+      activityEntry('approval-only', '/tmp/project', {
+        updatedAt,
+        isWaitingForPermission: true,
+      }).session,
+      activityEntry('time-only', '/tmp/project', { updatedAt }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const rowTime = (name: string) => {
+      const row = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-sidebar-workspace] [data-web-shell-session-title]',
+        ),
+      )
+        .find((el) => el.textContent === name)
+        ?.closest<HTMLElement>('[role="button"]');
+      return row?.querySelector('time');
+    };
+    for (const name of [
+      'continue-only',
+      'goal-only',
+      'scheduled-only',
+      'approval-only',
+    ]) {
+      const time = rowTime(name);
+      expect({
+        name,
+        text: time?.textContent,
+        title: time?.title,
+        ariaLabel: time?.getAttribute('aria-label'),
+      }).toEqual({
+        name,
+        text: '3m',
+        title: '3 min ago',
+        ariaLabel: '3 min ago',
+      });
+    }
+    const standalone = rowTime('time-only');
+    expect(standalone?.textContent).toBe('3 min ago');
+    expect(standalone?.title).toBe('');
+    expect(standalone?.getAttribute('aria-label')).toBeNull();
   });
 
   it('displays the active sort timestamp in detailed rows instead of hardcoding updatedAt', async () => {
@@ -853,5 +993,51 @@ describe('WebShellSidebar session grouping', () => {
         document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
       ).some((item) => item.textContent?.startsWith('Group by')),
     ).toBe(false);
+  });
+
+  it('mirrors selected sort and source in activity-date requests and falls back when opened', async () => {
+    connection.capabilities = {
+      ...capabilities,
+      features: [
+        ...capabilities.features,
+        'session_source_metadata',
+        'session_recency_sort',
+        'session_last_user_prompt_sort',
+        'session_parent_activity_sort',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    localStorage.setItem(
+      `web-shell:session-group-by:${window.location.origin}`,
+      'activityDate',
+    );
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'lastUserPromptAt',
+    );
+    activity.entries = [activityEntry('alpha', '/tmp/project')];
+    renderSidebar();
+    await flushSidebar();
+    expect(activity.options).toMatchObject({
+      open: true,
+      sortBy: 'lastUserPromptAt',
+      groupByParent: true,
+      sourceType: 'default',
+    });
+    const openActivity = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(openActivity).not.toBeNull();
+    await act(async () => {
+      clickSidebarElement(openActivity!, true);
+      await Promise.resolve();
+    });
+    await flushSidebar();
+    expect(activity.options).toMatchObject({
+      open: true,
+      sortBy: 'recencyAt',
+      groupByParent: false,
+    });
+    expect(activity.options?.sourceType).toBeUndefined();
   });
 });

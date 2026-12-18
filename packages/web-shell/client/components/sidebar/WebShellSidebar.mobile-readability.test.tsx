@@ -13,6 +13,7 @@ import {
   useSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
 import { TOUCH_SIDEBAR_MEDIA_QUERY } from './use-touch-sidebar-actions';
+import styles from './WebShellSidebar.module.css';
 
 const mocks = createSidebarMocks({
   colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
@@ -263,6 +264,111 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     ).toBeNull();
   });
 
+  it.each([true, false])(
+    'prioritizes attention over concurrent work (approval=%s)',
+    async (approval) => {
+      setTouchMedia(true);
+      active.sessions = [
+        makeSession('waiting', {
+          displayName: 'Waiting row',
+          hasActivePrompt: true,
+          hasRunningBackgroundTasks: true,
+          isWaitingForPermission: approval,
+          isWaitingForUserQuestion: true,
+        }),
+      ];
+      active.data = active.sessions;
+      renderSidebar({ mobileOpen: true, layout: 'rail', containerWidth: 390 });
+      await flushSidebar();
+      const row = sessionRow('Waiting row')!;
+      const dots = row.querySelectorAll(`.${styles.sessionStatusDot}`);
+      expect(dots).toHaveLength(1);
+      expect(
+        dots[0]?.classList.contains(
+          approval ? styles.sessionApprovalDot : styles.sessionQuestionDot,
+        ),
+      ).toBe(true);
+      expect(
+        dots[0]?.classList.contains(styles.sessionConcurrentBackground),
+      ).toBe(true);
+      expect(
+        row
+          .querySelector(`.${styles.sessionAttention}`)
+          ?.getAttribute('aria-label'),
+      ).toBe(dots[0]?.getAttribute('title'));
+      expect(row.querySelector(`.${styles.sessionLoading}`)).toBeNull();
+    },
+  );
+
+  it('keeps attention ahead of an unread cue and leaves the attention-only dot decorative', async () => {
+    setTouchMedia(true);
+    const session = {
+      sessionId: 'attention-unread',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Attention unread mobile',
+    };
+    const props = {
+      mobileOpen: true,
+      layout: 'rail' as const,
+      containerWidth: 390,
+    };
+
+    active.sessions = [{ ...session, hasActivePrompt: true }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+
+    active.sessions = [{ ...session, hasActivePrompt: false }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(
+      sessionRow('Attention unread mobile')!.querySelector(
+        '[data-web-shell-session-completed-unread]',
+      ),
+    ).not.toBeNull();
+
+    active.sessions = [
+      { ...session, hasActivePrompt: true, isWaitingForPermission: true },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    const row = sessionRow('Attention unread mobile')!;
+    const dots = row.querySelectorAll(`.${styles.sessionStatusDot}`);
+    expect(dots).toHaveLength(1);
+    expect(dots[0]?.classList.contains(styles.sessionApprovalDot)).toBe(true);
+    expect(
+      row.querySelector('[data-web-shell-session-completed-unread]'),
+    ).toBeNull();
+    expect(row.querySelector(`.${styles.sessionLoading}`)).toBeNull();
+    expect(
+      row
+        .querySelector(`.${styles.sessionAttention}`)
+        ?.getAttribute('aria-label'),
+    ).toBe(dots[0]?.getAttribute('title'));
+
+    active.sessions = [
+      { ...session, hasActivePrompt: false, isWaitingForPermission: true },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    const decorative = sessionRow('Attention unread mobile')!.querySelector(
+      `.${styles.sessionStatusDot}`,
+    );
+    expect(decorative?.classList.contains(styles.sessionApprovalDot)).toBe(
+      true,
+    );
+    expect(decorative?.getAttribute('aria-hidden')).toBe('true');
+    expect(decorative?.hasAttribute('aria-label')).toBe(false);
+    expect(
+      sessionRow('Attention unread mobile')
+        ?.querySelector(`.${styles.sessionAttention}`)
+        ?.getAttribute('aria-label'),
+    ).toBeTruthy();
+  });
+
   it('switches navigation at the host boundary without losing status or custom actions', async () => {
     active.sessions[0]!.isWaitingForPermission = true;
     const onClick = vi.fn();
@@ -305,6 +411,9 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       menu()!.querySelector<HTMLButtonElement>(
         `[data-web-shell-sidebar-custom-item="${id}"]`,
       )!;
+    expect(
+      menu()!.querySelectorAll('[data-web-shell-sidebar-custom-item]'),
+    ).toHaveLength(2);
     expect(custom('disabled').disabled).toBe(true);
     act(() => custom('custom').click());
     expect(onClick).toHaveBeenCalledOnce();
@@ -711,4 +820,137 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       expect(preview!.hasAttribute('data-action-sheet')).toBe(coarse);
     },
   );
+
+  it('promotes Live in the phone navigation sheet only when realtime voice is enabled in capabilities', async () => {
+    const navLabels = () => {
+      const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+      return Array.from(sheet.querySelectorAll('nav button')).map((b) =>
+        b.getAttribute('aria-label'),
+      );
+    };
+    const openSheet = () =>
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-navigation-trigger]',
+          )!
+          .click(),
+      );
+
+    // Disabled baseline: Live stays in the tools section after Channels and Live monitor.
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      showLive: true,
+      onOpenLive: () => {},
+      onOpenEventInbox: () => {},
+      onOpenLiveMonitor: () => {},
+      canOpenSessionsOverview: true,
+      footer: { items: ['sessionsOverview'] },
+      primaryNav: {
+        items: [
+          'eventInbox',
+          'liveMonitor',
+          'channels',
+          'live',
+          'goals',
+          'plugins',
+        ],
+      },
+    });
+    await flushSidebar();
+    openSheet();
+    const disabledLabels = navLabels();
+    expect(disabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+    expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
+      disabledLabels.indexOf('Channels'),
+    );
+    expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
+      disabledLabels.indexOf('Live monitor'),
+    );
+
+    // Enabled via realtime_voice_web: Live moves right below Home / Session Overview.
+    workspace.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'realtime_voice_web'],
+      workspaceCwd: '/tmp/project',
+    };
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      showLive: true,
+      onOpenLive: () => {},
+      onOpenEventInbox: () => {},
+      onOpenLiveMonitor: () => {},
+      canOpenSessionsOverview: true,
+      footer: { items: ['sessionsOverview'] },
+      primaryNav: {
+        items: [
+          'eventInbox',
+          'liveMonitor',
+          'channels',
+          'live',
+          'goals',
+          'plugins',
+        ],
+      },
+    });
+    await flushSidebar();
+    const enabledLabels = navLabels();
+    expect(enabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+    expect(enabledLabels.indexOf('Live')).toBeLessThan(
+      enabledLabels.indexOf('Live monitor'),
+    );
+    expect(enabledLabels.indexOf('Live')).toBeLessThan(
+      enabledLabels.indexOf('Channels'),
+    );
+
+    // Multi-workspace fallback: when workspace-scoped capabilities omit
+    // daemon-global Live features, connection.capabilities still promotes Live.
+    workspace.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features],
+      workspaceCwd: '/tmp/project',
+    };
+    connection.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'realtime_voice_web'],
+      workspaceCwd: '/tmp/primary',
+    };
+    try {
+      renderSidebar({
+        layout: 'rail',
+        mobileOpen: true,
+        containerWidth: 390,
+        showLive: true,
+        onOpenLive: () => {},
+        onOpenEventInbox: () => {},
+        onOpenLiveMonitor: () => {},
+        canOpenSessionsOverview: true,
+        footer: { items: ['sessionsOverview'] },
+        primaryNav: {
+          items: [
+            'eventInbox',
+            'liveMonitor',
+            'channels',
+            'live',
+            'goals',
+            'plugins',
+          ],
+        },
+      });
+      await flushSidebar();
+      const connectionFallbackLabels = navLabels();
+      expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
+        connectionFallbackLabels.indexOf('Live monitor'),
+      );
+      expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
+        connectionFallbackLabels.indexOf('Channels'),
+      );
+    } finally {
+      connection.capabilities = undefined;
+    }
+  });
 });

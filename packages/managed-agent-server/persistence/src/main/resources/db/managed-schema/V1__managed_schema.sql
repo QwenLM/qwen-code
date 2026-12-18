@@ -199,6 +199,7 @@ CREATE TABLE ma_session_head (
     writer_generation BIGINT UNSIGNED COMMENT 'Writer generation fencing stale journal owners.',
     writer_id VARCHAR(128) COMMENT 'Identity of the private Session journal writer.',
     writer_lease_until BIGINT UNSIGNED COMMENT 'Writer lease expiry in Unix epoch milliseconds.',
+    writer_boot_epoch BIGINT UNSIGNED COMMENT 'Lease epoch of the writer''s Harness boot in ma_harness_boot at acquisition, or NULL when the writer is not boot-bounded.',
     lease_token_hash CHAR(64) COMMENT 'Hash of the credential authorizing the current journal writer.',
     journal_revision BIGINT UNSIGNED COMMENT 'Revision in the private Session transaction journal.',
     committed_sequence BIGINT UNSIGNED COMMENT 'Highest committed private journal event sequence.',
@@ -1667,6 +1668,19 @@ CREATE TABLE ma_harness_contract (
     CONSTRAINT pk_ma_harness_contract_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared Hosted Harness feature contract across control-plane replicas, leased in database time.';
 
+CREATE TABLE ma_harness_boot (
+    boot_id VARCHAR(64) NOT NULL COMMENT 'Boot identity of a Hosted Harness process that negotiated boot leases.',
+    instance_id VARCHAR(128) NOT NULL COMMENT 'Harness pool instance the boot polls as.',
+    lease_until BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds while the boot lease lasts.',
+    lease_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Boot lease generation, incremented when an extension finds the lease lapsed.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_harness_boot_business_key UNIQUE (boot_id),
+    CONSTRAINT ck_ma_harness_boot_epoch CHECK (lease_epoch >= 1),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_harness_boot_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Per-boot liveness lease of pull-mode Hosted Harness processes, renewed by their work polls and bounding the liveness of the Session heads they acquired.';
+
 CREATE TABLE ma_acp_connection (
     connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the ACP connection identifier, never the plaintext.',
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
@@ -1797,3 +1811,26 @@ CREATE TABLE ma_wake_recovery_proof (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_wake_recovery_proof_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared multi-replica partial and deferred wake-recovery journal proof checkpoints.';
+
+CREATE TABLE ma_recovery_image (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    workspace_id VARCHAR(512) NOT NULL COMMENT 'Workspace identity within the tenant.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
+    image_id VARCHAR(128) NOT NULL COMMENT 'Stable image identity chosen by the publishing writer.',
+    covered_journal_revision BIGINT UNSIGNED NOT NULL COMMENT 'Last journal revision the image covers.',
+    committed_sequence BIGINT UNSIGNED NOT NULL COMMENT 'Committed private event sequence at the covered revision.',
+    last_commit_digest CHAR(64) NOT NULL COMMENT 'Commit digest of the covered revision.',
+    activation_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Activation generation at the covered revision.',
+    latest_checkpoint_resource_id VARBINARY(2048) COMMENT 'Resource identity of the latest committed checkpoint at the covered revision.',
+    format VARCHAR(64) NOT NULL COMMENT 'Format of the image body.',
+    schema_version INT UNSIGNED NOT NULL COMMENT 'Version of the image body schema.',
+    byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Length of the image body in bytes.',
+    sha256 CHAR(64) NOT NULL COMMENT 'SHA-256 digest of the image body.',
+    image_bytes MEDIUMBLOB NOT NULL COMMENT 'Restore state of the covered journal prefix after restore-time eviction.',
+    writer_generation BIGINT UNSIGNED NOT NULL COMMENT 'Writer generation that published the image.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_recovery_image_business_key UNIQUE (tenant_id, session_id, image_id),
+    CONSTRAINT ck_ma_recovery_image_bytes CHECK (OCTET_LENGTH(image_bytes) = byte_length),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_recovery_image_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='The newest Harness-published recovery image of each Hosted Session, restored with the journal tail after it.';

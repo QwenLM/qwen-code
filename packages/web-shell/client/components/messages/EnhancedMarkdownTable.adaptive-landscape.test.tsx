@@ -1081,7 +1081,29 @@ describe('mobile portrait fullscreen landscape stage', () => {
     }
   });
 
-  it('keeps ResizeObserver subscribed across resize drag frames and reconciles capped aria-valuenow after auto-fit', () => {
+  const pickTableDensity = (
+    container: HTMLElement,
+    value: 'compact' | 'comfortable',
+  ) => {
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Table density"]',
+    )!;
+    act(() => {
+      trigger.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      trigger.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const option = document.querySelector<HTMLElement>(
+      `[role="menuitemradio"][data-value="${value}"]`,
+    )!;
+    act(() => {
+      option.click();
+    });
+  };
+
+  it('keeps ResizeObserver subscribed across resize drag frames and reconciles capped aria-valuenow after auto-fit and density switches', () => {
     vi.useFakeTimers();
     let constructs = 0;
     let disconnects = 0;
@@ -1209,9 +1231,11 @@ describe('mobile portrait fullscreen landscape stage', () => {
       expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
 
       // Double-click resets manual width back to adaptive baseWidth (> 200px),
-      // and a second double-click auto-fits even wider (> 200px), while the
-      // rendered offsetWidth remains capped at 200px and no RO entry fires.
-      // Reconciliation keeps aria-valuenow at 200 without re-subscribing.
+      // switching density recomputes an uncapped baseWidth (> 200px) via
+      // adaptiveColumnMetrics alone, and a second double-click auto-fits even
+      // wider (> 200px), while rendered offsetWidth stays capped at 200px and
+      // no RO entry fires. Reconciliation keeps aria-valuenow at 200 without
+      // re-subscribing.
       const widthBeforeDblClick = firstCol().style.width;
       act(() => {
         firstHandle.dispatchEvent(
@@ -1223,12 +1247,21 @@ describe('mobile portrait fullscreen landscape stage', () => {
       expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
 
       const widthAfterReset = firstCol().style.width;
+      pickTableDensity(container, 'compact');
+      expect(firstCol().style.width).not.toBe(widthAfterReset);
+      expect(firstHandle.getAttribute('aria-valuenow')).toBe('200');
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
+      expect(
+        observedTargets.filter((target) => target === scroller).length,
+      ).toBe(scrollerObservesAfterFreeze);
+
+      const widthAfterDensity = firstCol().style.width;
       act(() => {
         firstHandle.dispatchEvent(
           new MouseEvent('dblclick', { bubbles: true }),
         );
       });
-      expect(firstCol().style.width).not.toBe(widthAfterReset);
+      expect(firstCol().style.width).not.toBe(widthAfterDensity);
       expect(firstHandle.getAttribute('aria-valuenow')).toBe('200');
       expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
       expect(
@@ -1271,31 +1304,12 @@ describe('mobile portrait fullscreen landscape stage', () => {
       expect(measureText).toHaveBeenCalledWith('¢');
       const standardWidths = colWidths();
 
-      const pickDensity = (value: 'compact' | 'comfortable') => {
-        const trigger = container.querySelector<HTMLButtonElement>(
-          'button[aria-label="Table density"]',
-        )!;
-        act(() => {
-          trigger.dispatchEvent(
-            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-          );
-          trigger.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
-          trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        });
-        const option = document.querySelector<HTMLElement>(
-          `[role="menuitemradio"][data-value="${value}"]`,
-        )!;
-        act(() => {
-          option.click();
-        });
-      };
-
-      pickDensity('compact');
+      pickTableDensity(container, 'compact');
       const compactWidths = colWidths();
       expect(compactWidths).not.toEqual(standardWidths);
       expect(measureText).toHaveBeenCalledTimes(1);
 
-      pickDensity('comfortable');
+      pickTableDensity(container, 'comfortable');
       const comfortableWidths = colWidths();
       expect(comfortableWidths).not.toEqual(standardWidths);
       expect(comfortableWidths).not.toEqual(compactWidths);

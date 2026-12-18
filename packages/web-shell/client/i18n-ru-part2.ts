@@ -93,8 +93,10 @@ export const RU_PART2: Record<
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
   'timeline.outline': 'Оглавление беседы',
-  'turn.failedCalls': (v) => `Неудачных вызовов: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
+  'timeline.chapter': 'Глава беседы',
+  'timeline.chapterTurns': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',
   'timeline.kind.commentary': 'обновление ассистента',
@@ -137,6 +139,9 @@ export const RU_PART2: Record<
   'artifact.previewFailed': (v) =>
     `Не удалось загрузить предпросмотр: ${v?.message ?? ''}`,
   'artifact.showSource': 'Показать исходник',
+  'artifact.field.turn': 'Ход',
+  'artifact.field.revision': 'Версия',
+  'artifact.field.content': 'Содержимое',
   'common.na': 'н/д',
   'common.server': 'Сервер',
   'common.agent': 'Агент',
@@ -257,6 +262,7 @@ export const RU_PART2: Record<
   'composerAdd.trigger': 'Добавить в сообщение',
   'composerMobile.expand': 'Развернуть редактор',
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
+  'composerMobile.tapOrHold': 'Нажмите для ввода или удерживайте для диктовки',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
   'composerMobile.collapseComposer': 'Скрыть поле ввода',
@@ -336,6 +342,7 @@ export const RU_PART2: Record<
   'common.add': 'добавить',
   'common.cancel': 'отмена',
   'common.close': 'закрыть',
+  'common.done': 'Готово',
   'common.fullscreen': 'На весь экран',
   'common.exitFullscreen': 'Выйти из полноэкранного режима',
   'common.continue': 'продолжить',
@@ -353,6 +360,10 @@ export const RU_PART2: Record<
   'session.recovery.degraded_history':
     'История разговора неполная. Прерванную задачу продолжить нельзя.',
   'session.recovery.continue': 'Продолжить выполнение',
+  'session.recovery.switchRetry': 'Сменить модель и повторить',
+  'session.recovery.switchContinue': 'Сменить модель и продолжить',
+  'session.recovery.switchConfirm': (v) =>
+    `Переключить на ${v?.model} только в этом сеансе? Действия могут повториться.`,
   'session.recovery.confirmContinue': 'Подтвердить и продолжить',
   'session.recovery.continuing': 'Продолжение…',
   'session.recovery.failed': 'Не удалось продолжить разговор.',
@@ -366,6 +377,8 @@ export const RU_PART2: Record<
   'restartRecovery.hide': 'Скрыть',
   'restartRecovery.continue': 'Продолжить',
   'restartRecovery.continueAll': 'Продолжить все',
+  'restartRecovery.dismiss': 'Пропустить',
+  'restartRecovery.dismissAll': 'Пропустить все',
   'restartRecovery.confirmToolTurn': 'Подтвердить и продолжить',
   'restartRecovery.toolTurnHint':
     'Задача прервана во время вызова инструмента. Продолжение сначала закроет незавершённый вызов как ошибку.',
@@ -376,8 +389,11 @@ export const RU_PART2: Record<
     'Откройте разговор, чтобы подтвердить отмену.',
   'restartRecovery.notContinuable': 'Задача больше не ждёт восстановления.',
   'restartRecovery.failed': 'Не удалось продолжить',
+  'restartRecovery.dismissFailed': 'Не удалось пропустить',
   'restartRecovery.batchStopped':
     'Нет ответа daemon. Предыдущие сессии могут уже выполняться; проверьте их состояние перед повторной попыткой.',
+  'restartRecovery.dismissBatchStopped':
+    'Нет ответа daemon. Предыдущие пропуски могли уже сохраниться; обновите список перед повторной попыткой.',
   'restartRecovery.loadFailed': 'Не удалось прочитать прерванные задачи',
   'restartRecovery.retry': 'Повторить',
   'restartRecovery.truncated':
@@ -594,6 +610,10 @@ export const RU_PART2: Record<
     `Скрыть подробности строки ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Подробности строки',
   'markdownTable.cellDialogTitle': 'Значение текущего поля',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column
+      ? `Значение текущего поля · ${v.column}`
+      : 'Значение текущего поля',
   'markdownTable.copyCell': 'Копировать',
   'markdownTable.close': 'Закрыть',
   'markdownTable.actions': 'Действия',
@@ -673,13 +693,14 @@ export const RU_PART2: Record<
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'Системный промпт',
   'contextUsage.title': 'Использование контекста',
+  'contextUsage.sampledAt': (v) => `Замер в ${v?.time}`,
+  'contextUsage.samples': (v) => `Последние замеры: ${v?.count}`,
+  'contextUsage.beforeCompression': 'До автосжатия осталось',
+  'contextUsage.composition': 'Примерная разбивка',
+  'contextUsage.ofUsed': '% от использованных токенов',
   'contextUsage.tokens': 'токены',
   'contextUsage.used': 'Использовано',
-  'contextUsage.accessibleUsage': (v) =>
-    `Использовано ${v?.used} из ${v?.total} ${ruPlural(v?.total, 'токена', 'токенов', 'токенов')}`,
   'contextUsage.viewDetails': 'Подробности',
-  'contextUsage.viewInConversation':
-    'Нажмите, чтобы открыть разбивку в разговоре.',
   'daemon.title': 'Статус daemon',
   'daemon.connection.title': 'Подключения',
   'daemon.connection.target': 'Текущая цель',
@@ -788,7 +809,7 @@ export const RU_PART2: Record<
   'daemon.limits.maxConnections': 'Макс. подключений слушателя',
   'daemon.limits.eventRing': 'Размер кольца событий',
   'daemon.limits.promptDeadline': 'Дедлайн промпта',
-  'daemon.limits.sessionIdle': 'Таймаут простоя сессии',
+  'daemon.limits.sessionIdle': 'Тайм-аут простоя сессии',
   'daemon.capabilities.title': 'Возможности',
   'daemon.capabilities.titleCount': (v) => `Возможности (${v?.count ?? 0})`,
   'daemon.full.sessions.title': 'Сессии',

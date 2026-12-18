@@ -55,7 +55,13 @@ import type {
   TeammateIdentity,
   SwarmTask,
 } from './types.js';
-import { MAX_TEAMMATES, LEADER_NAME } from './types.js';
+import {
+  DEFAULT_SHUTDOWN_FORCE_TIMEOUT_MS,
+  DEFAULT_TEAMMATE_MAX_TIME_MINUTES,
+  DEFAULT_TEAMMATE_MAX_TURNS,
+  LEADER_NAME,
+  MAX_TEAMMATES,
+} from './types.js';
 import {
   formatAgentId,
   generateUniqueTeammateName,
@@ -83,7 +89,7 @@ import { buildTeammatePromptAddendum } from './promptAddendum.js';
 import { runWithTeammateIdentity } from './identity.js';
 import type { SubagentManager } from '../../subagents/subagent-manager.js';
 import type { SubagentModelRoute } from '../../subagents/types.js';
-import type { ToolConfig } from '../runtime/agent-types.js';
+import type { RunConfig, ToolConfig } from '../runtime/agent-types.js';
 import { runOutsideAgentContext } from '../runtime/agent-context.js';
 import { READ_ONLY_INSPECTION_TOOLS } from '../runtime/subagent-plan-tool-policy.js';
 import { ToolNames } from '../../tools/tool-names.js';
@@ -316,6 +322,12 @@ export class TeamManager {
    */
   private readonly shutdownLedgers = new Map<string, ShutdownLedger>();
 
+  /** Per-teammate force-stop fallback timers armed by `requestShutdown`. */
+  private readonly shutdownForceTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+
   /** Per-agent last activity timestamp (updated on events). */
   private readonly lastActivityAt = new Map<string, number>();
 
@@ -337,16 +349,21 @@ export class TeamManager {
   /** Maximum number of teammates this team will accept. */
   private readonly maxTeammates: number;
 
+  /** Grace window (ms) before an unresponsive shutdown request force-stops the teammate. */
+  private readonly shutdownForceTimeoutMs: number;
+
   constructor(
     backend: Backend,
     teamFile: TeamFile,
     subagentManager?: SubagentManager | null,
-    options?: { maxTeammates?: number },
+    options?: { maxTeammates?: number; shutdownForceTimeoutMs?: number },
   ) {
     this.backend = backend;
     this.teamFile = teamFile;
     this.subagentManager = subagentManager ?? null;
     this.maxTeammates = options?.maxTeammates ?? MAX_TEAMMATES;
+    this.shutdownForceTimeoutMs =
+      options?.shutdownForceTimeoutMs ?? DEFAULT_SHUTDOWN_FORCE_TIMEOUT_MS;
 
     // Subscribe to task updates so we can auto-claim for
     // idle agents when new tasks appear.
@@ -514,7 +531,7 @@ export class TeamManager {
       let subagentPrompt: string | undefined;
       let subagentModel: string | undefined;
       let subagentModelRoute: SubagentModelRoute | undefined;
-      let subagentRunConfig: Record<string, unknown> | undefined;
+      let subagentRunConfig: RunConfig | undefined;
       let toolConfig: ToolConfig | undefined;
       let subagentMcpServers: Record<string, unknown> | undefined;
       if (config.agentType && this.subagentManager) {
@@ -528,7 +545,7 @@ export class TeamManager {
           await this.subagentManager.convertToRuntimeConfig(subagentConfig);
         subagentPrompt = runtimeCfg.promptConfig.systemPrompt;
         subagentModel = runtimeCfg.modelConfig.model;
-        subagentRunConfig = runtimeCfg.runConfig as Record<string, unknown>;
+        subagentRunConfig = runtimeCfg.runConfig;
         toolConfig = runtimeCfg.toolConfig;
         subagentMcpServers =
           subagentConfig.mcpServers &&
@@ -634,13 +651,15 @@ export class TeamManager {
           teammateIdentity: identity,
           initialTask:
             config.prompt ??
-            (config.planModeRequired
-              ? 'You have joined the team in plan mode. Call task_list now to find pending tasks. Claim one with task_update(status: "in_progress"), investigate read-only, then call exit_plan_mode to submit your plan for leader approval before executing.'
-              : 'You have joined the team. Call task_list now to ' +
-                'find pending tasks. Claim one with task_update ' +
-                '(status: "in_progress"), do the work, report ' +
-                'via send_message(to: "leader"), then mark ' +
-                'completed with task_update.'),
+            (config.readOnly
+              ? 'You have joined the team as a read-only teammate. Wait for an assignment or message from the leader — do not poll task_list looking for work.'
+              : config.planModeRequired
+                ? 'You have joined the team in plan mode. Call task_list now to find pending tasks. Claim one with task_update(status: "in_progress"), investigate read-only, then call exit_plan_mode to submit your plan for leader approval before executing.'
+                : 'You have joined the team. Call task_list now to ' +
+                  'find pending tasks. Claim one with task_update ' +
+                  '(status: "in_progress"), do the work, report ' +
+                  'via send_message(to: "leader"), then mark ' +
+                  'completed with task_update.'),
           // The definition's resolved provider route (#10071). InProcess
           // backends build a dedicated per-agent ContentGenerator only
           // when authOverrides.authType is present; without this the
@@ -661,6 +680,11 @@ export class TeamManager {
             },
             runConfig: {
               ...subagentRunConfig,
+              max_turns:
+                subagentRunConfig?.max_turns ?? DEFAULT_TEAMMATE_MAX_TURNS,
+              max_time_minutes:
+                subagentRunConfig?.max_time_minutes ??
+                DEFAULT_TEAMMATE_MAX_TIME_MINUTES,
             },
             toolConfig,
           },
@@ -1003,11 +1027,50 @@ export class TeamManager {
       }
     }
 
-    // If agent is idle, flush immediately (shutdown has
-    // highest priority and will be picked up from mailbox).
+    // Deliver immediately when possible:
+    // - IDLE: flush from mailbox so shutdown wakes the agent with highest priority.
+    // - RUNNING (with mid-round injection): consume from mailbox and inject at the
+    //   next tool-round boundary so a busy/looping teammate sees it without waiting
+    //   for its entire reasoning loop to finish.
+    // In all non-terminal cases, arm a grace-period force-stop timer so a stuck or
+    // unresponsive teammate cannot ignore shutdown indefinitely.
     const agent = this.getAgentFromBackend(member.agentId);
-    if (agent && agent.getStatus() === AgentStatus.IDLE) {
-      await this.flushNextMessage(member.agentId, member.name);
+    if (agent && !isTerminalStatus(agent.getStatus())) {
+      if (agent.getStatus() === AgentStatus.IDLE) {
+        await this.flushNextMessage(member.agentId, member.name);
+      } else if (
+        agent.getStatus() === AgentStatus.RUNNING &&
+        agent.injectExternalMessage
+      ) {
+        try {
+          const shutdowns = await consumeUnread(
+            this.teamFile.name,
+            member.name,
+            'shutdown_request',
+          );
+          for (const shutdown of shutdowns) {
+            const delivered = agent.injectExternalMessage({
+              kind: 'notification',
+              text: shutdown.text,
+            });
+            if (!delivered && !isTerminalStatus(agent.getStatus())) {
+              this.enqueueWithIdentity(member.agentId, agent, shutdown.text);
+            }
+          }
+        } catch (err) {
+          // Leave the shutdown_request unread in the mailbox so the IDLE flush
+          // can still deliver it, and fall through to arm the force-stop timer.
+          debug.warn(
+            `shutdown[${member.name}]: mid-round delivery failed, will fall back to idle flush/force-stop: ${getErrorMessage(err)}`,
+          );
+        }
+      }
+      if (
+        this.hasShutdownWork(member.name) &&
+        !isTerminalStatus(agent.getStatus())
+      ) {
+        this.armShutdownForceTimer(member);
+      }
     }
   }
 
@@ -1052,9 +1115,12 @@ export class TeamManager {
       snapshot = await readInbox(this.teamFile.name, LEADER_NAME);
       this.leaderInboxReadFailures = 0;
     } catch (err) {
-      if (err instanceof SyntaxError) {
+      if (
+        err instanceof SyntaxError &&
+        !poll?.paused &&
+        (await this.quarantineLeaderInbox(err))
+      ) {
         this.leaderInboxReadFailures = 0;
-        if (!poll?.paused) await this.quarantineLeaderInbox(err);
         return undefined;
       }
       // Only failed snapshots can exhaust retries. A readable report must
@@ -1105,17 +1171,19 @@ export class TeamManager {
   /**
    * Move malformed leader inbox JSON aside so a fresh inbox can replace it.
    */
-  private async quarantineLeaderInbox(err: SyntaxError): Promise<void> {
+  private async quarantineLeaderInbox(err: SyntaxError): Promise<boolean> {
     const inboxPath = getInboxPath(this.teamFile.name, LEADER_NAME);
     debug.warn(
       `Quarantining corrupt leader inbox at ${inboxPath}: ${getErrorMessage(err)}`,
     );
     try {
       await fsPromises.rename(inboxPath, `${inboxPath}.corrupt-${Date.now()}`);
+      return true;
     } catch (renameErr) {
       debug.warn(
         `Failed to quarantine ${inboxPath}: ${getErrorMessage(renameErr)}`,
       );
+      return false;
     }
   }
 
@@ -1832,7 +1900,34 @@ export class TeamManager {
       ledger.responsesInFlight === 0
     ) {
       this.shutdownLedgers.delete(name);
+      this.clearShutdownForceTimer(name);
       debug.debug(`shutdown[${name}]: ledger drained and removed`);
+    }
+  }
+
+  private armShutdownForceTimer(member: TeamMember): void {
+    if (this.shutdownForceTimeoutMs <= 0) return;
+    if (this.shutdownForceTimers.has(member.name)) return;
+    const timer = setTimeout(() => {
+      this.shutdownForceTimers.delete(member.name);
+      if (!this.hasShutdownWork(member.name)) return;
+      const agent = this.getAgentFromBackend(member.agentId);
+      if (!agent || isTerminalStatus(agent.getStatus())) return;
+      debug.warn(
+        `shutdown[${member.name}]: no shutdown response after ` +
+          `${this.shutdownForceTimeoutMs}ms; force-stopping teammate.`,
+      );
+      this.backend.stopAgent(member.agentId);
+    }, this.shutdownForceTimeoutMs);
+    timer.unref?.();
+    this.shutdownForceTimers.set(member.name, timer);
+  }
+
+  private clearShutdownForceTimer(name: string): void {
+    const timer = this.shutdownForceTimers.get(name);
+    if (timer) {
+      clearTimeout(timer);
+      this.shutdownForceTimers.delete(name);
     }
   }
 
@@ -1894,6 +1989,10 @@ export class TeamManager {
 
   async cleanup(): Promise<void> {
     this.stopLeaderInboxPolling();
+    for (const timer of this.shutdownForceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.shutdownForceTimers.clear();
     this.rejectAllPlanApprovalRequests(
       new Error('Team was cleaned up before plan approval completed.'),
     );
@@ -2046,6 +2145,7 @@ export class TeamManager {
         this.lastActivityAt.delete(agentId);
         this.agentIdentities.delete(agentId);
         this.shutdownLedgers.delete(agentName);
+        this.clearShutdownForceTimer(agentName);
         this.rejectPendingPlanApprovalsForTeammate(
           agentName,
           new Error(

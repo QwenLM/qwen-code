@@ -9,6 +9,7 @@ import type { ClientSideConnection } from '@agentclientprotocol/sdk';
 import { SessionConflictError, SessionNotFoundError } from './bridgeErrors.js';
 import type {
   BridgeClientRequestContext,
+  BridgeSessionRecapResult,
   BridgeSessionTitleSuggestionReason,
   BridgeSessionTitleSuggestionResult,
   BridgeSuggestSessionTitleOptions,
@@ -128,7 +129,8 @@ export async function runGenerateSessionRecap<
 >(
   deps: SessionTitleSuggestionDeps<TEntry, TInfo>,
   sessionId: string,
-): Promise<{ sessionId: string; recap: string | null }> {
+  trigger?: 'automatic',
+): Promise<BridgeSessionRecapResult> {
   const entry = deps.getLiveEntry(sessionId);
   if (!entry) throw new SessionNotFoundError(sessionId);
   const info = deps.channelInfoForEntry(entry);
@@ -138,18 +140,19 @@ export async function runGenerateSessionRecap<
     'info',
   );
   const endSideRequest = deps.beginSideRequest(entry);
-  let response: { sessionId: string; recap: string | null };
+  let response: BridgeSessionRecapResult;
   try {
     response = (await deps.raceLongLived(
       deps.withTimeout(
         entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionRecap, {
           sessionId,
+          ...(trigger && { trigger }),
         }),
         deps.recapTimeoutMs,
         SERVE_CONTROL_EXT_METHODS.sessionRecap,
       ),
       deps.getTransportClosedReject(entry),
-    )) as { sessionId: string; recap: string | null };
+    )) as unknown as BridgeSessionRecapResult;
   } finally {
     endSideRequest();
   }
@@ -160,6 +163,8 @@ export async function runGenerateSessionRecap<
   return {
     sessionId: entry.sessionId,
     recap: response.recap ?? null,
+    ...(response.outcome && { outcome: response.outcome }),
+    ...(response.contentVersion && { contentVersion: response.contentVersion }),
   };
 }
 

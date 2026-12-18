@@ -68,7 +68,15 @@ import type {
   BridgePendingInteraction,
   MidTurnQueueEntry,
   PendingPromptEntry,
+  SessionRetryStatus,
 } from './bridgeTypes.js';
+import {
+  clearSessionRetryStatus,
+  parseRetryStatusNotification,
+  RETRY_STATUS_EVENT_TYPE,
+  RETRY_STATUS_NOTIFICATION_METHOD,
+  updateSessionRetryStatus,
+} from './retry-status.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import {
   isWorkflowAncestorTrustResponse,
@@ -100,10 +108,15 @@ import {
   LIVE_TASK_TOOL_NAMES,
   MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS,
   MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS,
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_NAME_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
   MAX_SUB_SESSION_PROMPT_CHARS,
 } from './bridgeOptions.js';
+import {
+  isValidSubSessionBaseRef,
+  mergeSubSessionDependencies,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import { CANCEL_VOTE_SENTINEL } from './permissionMediator.js';
 import {
@@ -804,6 +817,7 @@ export interface BridgeClientSessionEntry {
    * `extMethod` can splice it. See `SessionEntry.midTurnMessageQueue`.
    */
   midTurnMessageQueue: MidTurnQueueEntry[];
+  wakeUserInputWait?: () => void;
   /**
    * Bounded ring of drained mid-turn message ids. Owned by the full
    * `SessionEntry` in `bridge.ts`; surfaced on this narrowed view so the
@@ -831,6 +845,8 @@ export interface BridgeClientSessionEntry {
   /** Goal preempted by an RPC prompt, still owed its terminal event. */
   retiringGoalTurnId?: string;
   backgroundTurn?: BackgroundNotificationTurn;
+  /** Live model-retry backoff state; cleared on terminal/clear frames. */
+  retryStatus?: SessionRetryStatus;
   /** Bridge prompt that owns the child Guard wait for this FIFO. */
   todoStopGuardAwaitingQueuedPromptOwnerPromptId?: string;
   /** True while a prompt is executing for this session. */
@@ -1714,6 +1730,7 @@ export class BridgeClient implements Client {
       return;
     const backgroundTurn = entry.backgroundTurn;
     delete entry.backgroundTurn;
+    clearSessionRetryStatus(entry);
     // The turn's own permission requests are attributed to its turnId
     // (`requestPermission`). Ending the turn must cancel them: the child has
     // stopped waiting on the RPC, and with the mediator timer disabled an
@@ -1787,6 +1804,7 @@ export class BridgeClient implements Client {
         entry.backgroundTurn = turn;
       }
       if (alreadyStarted) return { accepted: true };
+      clearSessionRetryStatus(entry);
       entry.events.publish({
         type: 'session_update',
         promptId: turn.turnId,
@@ -1911,6 +1929,36 @@ export class BridgeClient implements Client {
           requestedPromptId !== entry.activePromptId))
     ) {
       return { messages: [], items: [], hasQueuedPrompt: false };
+    }
+    // Waiting observes the queue. Only the normal tool boundary takes and
+    // acknowledges input, even if the tool is cancelled while it waits.
+    if (params['waitForUserInput'] === true) {
+      if (
+        !entry.promptActive ||
+        !requestedPromptId ||
+        entry.wakeUserInputWait
+      ) {
+        return { available: false };
+      }
+      const hasInput = () =>
+        entry.midTurnMessageQueue.some((item) => !item.queueOnly);
+      if (!hasInput()) {
+        await new Promise<void>((resolve) => {
+          const wake = () => {
+            clearTimeout(timer);
+            delete entry.wakeUserInputWait;
+            resolve();
+          };
+          const timer = setTimeout(wake, 30_000);
+          entry.wakeUserInputWait = wake;
+        });
+      }
+      return {
+        available:
+          entry.promptActive &&
+          entry.activePromptId === requestedPromptId &&
+          hasInput(),
+      };
     }
     // The child knows which execution is draining during a prompt handoff.
     // Capture ownership before attachment I/O can yield to the next turn.
@@ -2661,9 +2709,81 @@ export class BridgeClient implements Client {
         'Only new local, unscheduled sub-sessions support isolation: "worktree".',
       );
     }
+    const baseSessionId = params['baseSessionId'];
+    const baseRef = params['baseRef'];
+    const rawDependencies = params['dependsOnSessionIds'];
+    if (
+      (baseSessionId !== undefined ||
+        baseRef !== undefined ||
+        rawDependencies !== undefined) &&
+      isolation !== 'worktree'
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseSessionId`, `baseRef` and `dependsOnSessionIds` require isolation: "worktree".',
+      );
+    }
+    if (baseSessionId !== undefined && baseRef !== undefined) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseSessionId` and `baseRef` are mutually exclusive',
+      );
+    }
+    if (
+      baseSessionId !== undefined &&
+      !isValidCronTaskRoutingId(baseSessionId)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`baseSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+      );
+    }
+    if (baseRef !== undefined && !isValidSubSessionBaseRef(baseRef)) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseRef` must be a single Git ref or commit SHA: no leading "-", no whitespace or control characters, and no "..", "@{" or "\\"',
+      );
+    }
+    let dependsOnSessionIds: string[] | undefined;
+    if (rawDependencies !== undefined) {
+      if (
+        !Array.isArray(rawDependencies) ||
+        rawDependencies.length === 0 ||
+        rawDependencies.length > MAX_SUB_SESSION_DEPENDENCIES
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          `\`dependsOnSessionIds\` must be a non-empty array of at most ${MAX_SUB_SESSION_DEPENDENCIES} session ids`,
+        );
+      }
+      const ids: string[] = [];
+      for (const id of rawDependencies) {
+        if (!isValidCronTaskRoutingId(id)) {
+          throw RequestError.invalidParams(
+            undefined,
+            `\`dependsOnSessionIds\` entries must be non-empty strings of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+          );
+        }
+        ids.push(id);
+      }
+      dependsOnSessionIds = ids;
+    }
+    const dependencies = mergeSubSessionDependencies(
+      dependsOnSessionIds,
+      typeof baseSessionId === 'string' ? baseSessionId : undefined,
+    );
+    if (dependencies && dependencies.length > MAX_SUB_SESSION_DEPENDENCIES) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`dependsOnSessionIds\` plus \`baseSessionId\` exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication`,
+      );
+    }
     const result = await this.onCreateSubSession({
       prompt,
       ...(isolation === 'worktree' ? { isolation } : {}),
+      ...(typeof baseSessionId === 'string' ? { baseSessionId } : {}),
+      ...(typeof baseRef === 'string' ? { baseRef } : {}),
+      ...(dependencies ? { dependsOnSessionIds: dependencies } : {}),
       completion,
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
@@ -3053,6 +3173,25 @@ export class BridgeClient implements Client {
     ) {
       return;
     }
+    if (method === RETRY_STATUS_NOTIFICATION_METHOD) {
+      const sessionId = params['sessionId'];
+      if (typeof sessionId !== 'string' || !this.ownsSession(sessionId)) {
+        return;
+      }
+      const parsed = parseRetryStatusNotification(params);
+      if (!parsed) return;
+      const entry = this.resolveEntry(sessionId);
+      if (!entry) return;
+      updateSessionRetryStatus(entry, parsed, (data) => {
+        this.publishExtNotification(
+          sessionId,
+          RETRY_STATUS_EVENT_TYPE,
+          data,
+          true,
+        );
+      });
+      return;
+    }
     if (method === 'qwen/notify/session/mcp-changed') {
       const sessionId = params['sessionId'];
       if (typeof sessionId !== 'string' || !this.ownsSession(sessionId)) return;
@@ -3117,6 +3256,7 @@ export class BridgeClient implements Client {
           ? turnId
           : undefined;
       if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
+      clearSessionRetryStatus(entry);
       entry.goalTurnActive = true;
       entry.goalTurnId = goalTurnId;
       this.onGoalTurnStart?.(sessionId);
@@ -3157,6 +3297,7 @@ export class BridgeClient implements Client {
           return;
         }
         if (retiringGoal) delete entry.retiringGoalTurnId;
+        clearSessionRetryStatus(entry);
         entry.events.publish({
           type: 'turn_complete',
           promptId,
@@ -3174,6 +3315,7 @@ export class BridgeClient implements Client {
         return;
       }
       if (entry.backgroundTurn) return;
+      clearSessionRetryStatus(entry);
       entry.events.publish({
         type: 'background_notification_turn_complete',
         data: { sessionId, reason },

@@ -161,6 +161,15 @@ describe('activity model', () => {
       ),
     ).toBe(true);
     expect(
+      isActivityEligible(
+        entry('waiting', {
+          sourceType: 'scheduled_task',
+          scheduledTaskPending: true,
+        }),
+        { ...defaults, scheduled: true },
+      ),
+    ).toBe(false);
+    expect(
       isActivityEligible(entry('scheduled', { sourceType: 'scheduled_task' }), {
         ...defaults,
         scheduled: true,

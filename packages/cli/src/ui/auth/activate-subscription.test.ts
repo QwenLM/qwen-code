@@ -37,7 +37,7 @@ vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
 vi.mock('@qwen-code/qwen-code-core/providers/install.js', () => ({
   applyProviderInstallPlan: mocks.apply,
 }));
-vi.mock('../../config/loadedSettingsAdapter.js', () => ({
+vi.mock('@qwen-code/serve/support/config/loadedSettingsAdapter.js', () => ({
   createLoadedSettingsAdapter: mocks.createAdapter,
 }));
 const settings = {
@@ -229,8 +229,8 @@ it.each<{ project: Settings; saveToProject: boolean }>([
   'uses the API Key settings scope for project $project',
   async ({ project, saveToProject }) => {
     const { createLoadedSettingsAdapter } = await vi.importActual<
-      typeof import('../../config/loadedSettingsAdapter.js')
-    >('../../config/loadedSettingsAdapter.js');
+      typeof import('@qwen-code/serve/support/config/loadedSettingsAdapter.js')
+    >('@qwen-code/serve/support/config/loadedSettingsAdapter.js');
     const { applyProviderInstallPlan } = await vi.importActual<
       typeof import('@qwen-code/qwen-code-core/providers/install.js')
     >('@qwen-code/qwen-code-core/providers/install.js');

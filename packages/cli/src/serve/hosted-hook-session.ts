@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { context as otelContext, trace as otelTrace } from '@opentelemetry/api';
 import { HookAggregator } from '@qwen-code/qwen-code-core/hooks/hookAggregator.js';
 import { applyHookOutputToInput } from '@qwen-code/qwen-code-core/hooks/hook-sequential-input.js';
 import {
@@ -36,7 +37,11 @@ import {
   type ManagedSessionSubject,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { managedHookRestoreActivationId } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import {
+  endHookSpan,
+  startHookSpan,
+} from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { ExtensionRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import {
@@ -64,6 +69,10 @@ import {
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
 import { hostedShellInputError } from './hosted-shell-input.js';
+import {
+  earlierFieldCandidates,
+  type HostedHookEarlierFields,
+} from './hosted-post-tool-response.js';
 
 export class HostedHookRecoveryRequiredError extends Error {
   constructor() {
@@ -579,6 +588,7 @@ export class HostedHookSession {
     broker?: HostedWorkspaceBroker,
     private readonly lifecycleV2: () => boolean = () => false,
     runtimeSessionId?: string,
+    private readonly requirePromptHooks = false,
   ) {
     this.ownsBroker = broker === undefined;
     const previous = lifecycleV2()
@@ -614,8 +624,8 @@ export class HostedHookSession {
           registration.registrationId,
         )!.record,
       );
-      this.catalog = await this.read<ManagedHookCatalog>(
-        registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(registration.catalogRef),
       );
       return;
     }
@@ -625,6 +635,25 @@ export class HostedHookSession {
       0,
       signal,
     );
+  }
+
+  get hasOnlyPromptHooks(): boolean {
+    return (
+      this.catalog?.hooks.every(
+        (hook) => hook.config.type === HookType.Prompt,
+      ) === true
+    );
+  }
+
+  private admitCatalog(catalog: ManagedHookCatalog): ManagedHookCatalog {
+    if (
+      this.requirePromptHooks &&
+      catalog.hooks.some((hook) => hook.config.type !== HookType.Prompt)
+    )
+      throw new Error(
+        'External package children cannot execute process Hooks.',
+      );
+    return catalog;
   }
 
   get selectedPin(): ManagedHookCatalogPin {
@@ -680,8 +709,10 @@ export class HostedHookSession {
             throw new HostedHookRecoveryRequiredError();
           await this.broker.acquire(expected);
         } else {
+          // The warm has just confirmed this binding; pinning the acquire to
+          // it spares the Broker a second confirmation (#20699).
           await this.broker.warm();
-          await this.broker.acquire();
+          await this.broker.acquire(this.broker.warmedRuntime);
         }
         if (!this.broker.runtime) throw new HostedHookRecoveryRequiredError();
         this.acquired = true;
@@ -1103,8 +1134,8 @@ export class HostedHookSession {
         .at(-1);
       if (!latest) throw new HostedHookRecoveryRequiredError();
       this.registration = parseHookRegistration(latest.record);
-      this.catalog = await this.read<ManagedHookCatalog>(
-        this.registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(this.registration.catalogRef),
       );
       return;
     }
@@ -1147,6 +1178,7 @@ export class HostedHookSession {
       )
     )
       throw new Error('Hook catalog unavailable.');
+    this.admitCatalog(catalog);
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,
@@ -1194,7 +1226,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown>,
+    earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     const key = hostedHookOccurrenceId(event, occurrenceId);
@@ -1237,7 +1269,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown>,
+    earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     await this.ensureReady(signal);
@@ -1254,7 +1286,9 @@ export class HostedHookSession {
       planInput = await readHostedHookPlanInput(this.session.resources, plan);
       if (
         (!plannedFor(plan, planInput, fields) &&
-          !(earlier && plannedFor(plan, planInput, earlier))) ||
+          !earlierFieldCandidates(earlier).some((candidate) =>
+            plannedFor(plan, planInput, candidate),
+          )) ||
         plan.toolInputOrder !== toolInputOrder
       )
         throw new HostedHookInputConflictError();
@@ -1484,43 +1518,83 @@ export class HostedHookSession {
       );
       return hookExecutionResult(result, hook, event);
     };
-    if (plan.sequential) {
-      const reservedBytes = await this.messagesByteLength(plan.messagesRef);
-      for (const [index, hook] of plan.hooks.entries()) {
-        if (exceedsHookInputBudget(effectiveInput, reservedBytes)) {
-          inputLimitExceeded = true;
-          break;
+    const runPlanHooks = async (): Promise<HookOutput | undefined> => {
+      if (plan.sequential) {
+        const reservedBytes = await this.messagesByteLength(plan.messagesRef);
+        for (const [index, hook] of plan.hooks.entries()) {
+          if (exceedsHookInputBudget(effectiveInput, reservedBytes)) {
+            inputLimitExceeded = true;
+            break;
+          }
+          const result = await execute(hook, index);
+          results.push(result);
+          const nextInput = sequentialInput(effectiveInput, result, event);
+          if (
+            !inputModified &&
+            nextInput !== effectiveInput &&
+            !isDeepStrictEqual(nextInput, effectiveInput)
+          )
+            inputModified = true;
+          effectiveInput = nextInput;
+          if (malformedShellInput(effectiveInput, event)) break;
         }
-        const result = await execute(hook, index);
-        results.push(result);
-        const nextInput = sequentialInput(effectiveInput, result, event);
-        if (
-          !inputModified &&
-          nextInput !== effectiveInput &&
-          !isDeepStrictEqual(nextInput, effectiveInput)
-        )
-          inputModified = true;
-        effectiveInput = nextInput;
-        if (malformedShellInput(effectiveInput, event)) break;
+      } else {
+        const settled = await Promise.allSettled(plan.hooks.map(execute));
+        for (const result of settled) {
+          if (result.status === 'rejected') throw result.reason;
+          results.push(result.value);
+        }
+      }
+      const cancelled =
+        this.cancelRequested(marker.hookExecutionId) || signal.aborted;
+      return cancelled
+        ? cancelledResult().output
+        : inputLimitExceeded
+          ? byteLimitOutput(event)
+          : shellRefusalOutput(
+              this.aggregateOutput(results, event),
+              effectiveInput,
+              event,
+            );
+    };
+    let output: HookOutput | undefined;
+    if (plan.hooks.length > 0) {
+      const hookSpan = startHookSpan({
+        hookEvent: event,
+        ...(typeof fields['tool_name'] === 'string'
+          ? { toolName: fields['tool_name'] }
+          : {}),
+        ...(typeof fields['tool_use_id'] === 'string'
+          ? { toolUseId: fields['tool_use_id'] }
+          : {}),
+      });
+      try {
+        output = otelTrace.isSpanContextValid(hookSpan.spanContext())
+          ? await otelContext.with(
+              otelTrace.setSpan(otelContext.active(), hookSpan),
+              runPlanHooks,
+            )
+          : await runPlanHooks();
+        const stopped = output?.continue === false;
+        const blocked =
+          output?.decision === 'block' || output?.decision === 'deny';
+        endHookSpan(hookSpan, {
+          success: true,
+          shouldProceed: !stopped && !blocked,
+          shouldStop: stopped,
+        });
+      } catch (error) {
+        endHookSpan(hookSpan, {
+          success: false,
+          error: error instanceof Error ? error.name : String(error),
+        });
+        throw error;
       }
     } else {
-      const settled = await Promise.allSettled(plan.hooks.map(execute));
-      for (const result of settled) {
-        if (result.status === 'rejected') throw result.reason;
-        results.push(result.value);
-      }
+      output = await runPlanHooks();
     }
     const cancelled =
       this.cancelRequested(marker.hookExecutionId) || signal.aborted;
-    const output = cancelled
-      ? cancelledResult().output
-      : inputLimitExceeded
-        ? byteLimitOutput(event)
-        : shellRefusalOutput(
-            this.aggregateOutput(results, event),
-            effectiveInput,
-            event,
-          );
     const resultRef = await this.publish('managed-hook-result', {
       ...(output ? { output: createHookOutput(event, output) } : {}),
     });

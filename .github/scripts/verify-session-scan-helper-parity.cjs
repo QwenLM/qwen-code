@@ -1316,7 +1316,7 @@ try {
     'aggregate-token-ledger must return fallback on FIFO without blocking',
   );
 
-  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 parity
+  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 / default-threads parity
   const prCmdFile = path.join(tmp, 'pr-cmd.jsonl');
   fs.writeFileSync(
     prCmdFile,
@@ -1469,6 +1469,104 @@ try {
     prByIdx,
     'rebuilt scan-pr-commands --threads 4 diverges from --threads 1',
   );
+  const prCommittedDefault = runHelper(
+    committed,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  const prRebuiltDefault = runHelper(
+    rebuilt,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  assert.deepEqual(
+    parsePrFrames(prCommittedDefault),
+    prByIdx,
+    'committed scan-pr-commands default threads diverges from --threads 1',
+  );
+  assert.deepEqual(
+    parsePrFrames(prRebuiltDefault),
+    prByIdx,
+    'rebuilt scan-pr-commands default threads diverges from --threads 1',
+  );
+
+  // scan-posted-comments parity: candidate framing, escaped-key escape hatch,
+  // oversized skip with consumed accounting, offset start, and partial tail.
+  const postedFiles = [
+    JSON.stringify({ type: 'ui_telemetry', note: 'plain prose' }),
+    JSON.stringify({
+      type: 'assistant',
+      message: { parts: [{ functionCall: { id: 'a' } }] },
+    }),
+    JSON.stringify({
+      type: 'user',
+      message: { parts: [{ functionCall: { id: 'b' } }] },
+    }).replace('"functionCall"', '"\\u0066unctionCall"'),
+    JSON.stringify({
+      type: 'tool_result',
+      message: { parts: [{ functionResponse: { id: 'a' } }] },
+    }),
+    `{"type":"ui_telemetry","pad":"${'x'.repeat(1200)}","functionCall":1}`,
+    JSON.stringify({ type: 'ui_telemetry', note: 'after oversized' }),
+  ];
+  const postedBody = `${postedFiles.join('\n')}\n`;
+  const postedPath = path.join(tmp, 'posted-comments.jsonl');
+  fs.writeFileSync(postedPath, `${postedBody}{"partial":`);
+  const runPosted = (bin, offset) =>
+    runHelper(
+      bin,
+      [
+        'scan-posted-comments',
+        postedPath,
+        '--offset',
+        String(offset),
+        '--max-line-bytes',
+        '1024',
+      ],
+      { encoding: 'utf8', timeout: helperTimeout },
+    );
+  const postedCommitted = runPosted(committed, 0);
+  const postedRebuilt = runPosted(rebuilt, 0);
+  assert.equal(
+    postedCommitted,
+    postedRebuilt,
+    'committed and rebuilt scan-posted-comments outputs differ',
+  );
+  const parsePosted = (raw) => {
+    const frames = raw
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(frames[0]?.version, 1);
+    assert.equal(frames[0]?.type, 'header');
+    assert.equal(frames[frames.length - 1]?.type, 'done');
+    return {
+      lines: frames.filter((f) => f.type === 'line').map((f) => f.text),
+      consumed: frames[frames.length - 1]?.consumed,
+    };
+  };
+  const postedParsed = parsePosted(postedCommitted);
+  assert.equal(postedParsed.consumed, Buffer.byteLength(postedBody));
+  assert.equal(postedParsed.lines.length, 3);
+  assert.ok(postedParsed.lines[0].includes('functionCall'));
+  assert.ok(postedParsed.lines[1].includes('\\u0066unctionCall'));
+  assert.ok(postedParsed.lines[2].includes('functionResponse'));
+  assert.ok(
+    postedParsed.lines.every((line) => !line.includes('functionCall":1')),
+    'oversized record must not be emitted',
+  );
+  const postedOffset = Buffer.byteLength(`${postedFiles[0]}\n`);
+  const postedCommittedOffset = runPosted(committed, postedOffset);
+  const postedRebuiltOffset = runPosted(rebuilt, postedOffset);
+  assert.equal(
+    postedCommittedOffset,
+    postedRebuiltOffset,
+    'committed and rebuilt scan-posted-comments offset outputs differ',
+  );
+  assert.deepEqual(parsePosted(postedCommittedOffset), {
+    lines: postedParsed.lines,
+    consumed: postedParsed.consumed - postedOffset,
+  });
 
   // project-export parity: active-chain projection, internal-system exclusion
   // (including microcompaction and the has-message conjunct), parent stitching,
@@ -2671,25 +2769,31 @@ try {
     ['dir-fingerprint', w10Dir, '--threads', '2'],
     { encoding: 'utf8', timeout: helperTimeout },
   );
-  const fpParsed = JSON.parse(fpCommitted);
-  const fpRebuiltParsed = JSON.parse(fpRebuilt);
-  assert.equal(fpParsed.version, 1);
-  assert.equal(fpParsed.kind, 'fingerprinted');
+  // dir-fingerprint is NDJSON: a header line plus one tuple per line.
+  const parseFingerprint = (text) => {
+    const lines = text.split('\n').filter((l) => l.trim() !== '');
+    const header = JSON.parse(lines[0]);
+    const entries = lines.slice(1).map((l) => JSON.parse(l));
+    assert.equal(
+      entries.length,
+      header.entryCount,
+      'dir-fingerprint entryCount does not match the emitted tuple lines',
+    );
+    return { header, entries };
+  };
+  const fpParsed = parseFingerprint(fpCommitted);
+  const fpRebuiltParsed = parseFingerprint(fpRebuilt);
+  assert.equal(fpParsed.header.version, 1);
+  assert.equal(fpParsed.header.kind, 'fingerprinted');
   assert.deepEqual(
     [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
     [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
     'committed and rebuilt dir-fingerprint entries differ',
   );
-  const fpNames = fpParsed.entries.map((e) => e[0]).sort();
-  assert.deepEqual(
-    fpNames,
-    [
-      `${w10None}.jsonl`,
-      `${w10None}.title.json`,
-      `${w10All}.jsonl`,
-      `${w10Snap}.jsonl`,
-    ].sort(),
-  );
+  // This lane has no built TS, so it must not grow a third hand-synced copy of
+  // the relevance predicate. Rust against the live exported JS predicate over a
+  // generated filename matrix is pinned by the TS suite instead.
+  assert.ok(fpParsed.entries.length > 0, 'dir-fingerprint emitted no entries');
 
   // select-restore & select-transcript-page parity across rebuilt/committed and 1T/4T
   const selSize = Buffer.byteLength(ptMtContent);

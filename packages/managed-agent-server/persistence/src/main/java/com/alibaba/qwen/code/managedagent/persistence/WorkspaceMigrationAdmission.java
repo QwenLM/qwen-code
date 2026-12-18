@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryP
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
@@ -142,7 +143,9 @@ final class WorkspaceMigrationAdmission {
                 || registered.registrationRevision() != registrationRevision.longValue()) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        var owners = jdbc.query("SELECT * FROM ma_storage_owner WHERE physical_id = ?" + lock,
+        var owners = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.STORAGE_OWNER.columns()
+                        + " FROM ma_storage_owner WHERE physical_id = ?" + lock,
                 (row, index) -> registered.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
                         && registered.storageKind().equals(row.getString("storage_kind"))
                         && tenant.equals(row.getString("tenant_id")) && storage.equals(row.getString("storage_id"))

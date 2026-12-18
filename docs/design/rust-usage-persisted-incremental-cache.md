@@ -2,7 +2,7 @@
 
 [English](rust-usage-persisted-incremental-cache.md) | [简体中文](rust-usage-persisted-incremental-cache.zh-CN.md)
 
-2026-12-13 · W8 · Proposed for integration after [#20131](https://github.com/QwenLM/qwen-code/pull/20131)
+2026-12-13 · W8 · Status: Implemented in [#20217](https://github.com/QwenLM/qwen-code/pull/20217) (`278d6990f5d9`, building on [#20131](https://github.com/QwenLM/qwen-code/pull/20131)); post-merge follow-ups tracked in [#20324](https://github.com/QwenLM/qwen-code/issues/20324)
 
 ## Problem and scope
 

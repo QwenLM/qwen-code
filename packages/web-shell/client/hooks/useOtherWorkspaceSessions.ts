@@ -48,6 +48,7 @@ export interface OtherWorkspaceSessionsResult {
    * is scheduled the moment the store becomes active again.
    */
   notReadyCwds: string[];
+  stale: boolean;
   reload: () => Promise<void>;
 }
 
@@ -155,11 +156,22 @@ export function useOtherWorkspaceSessions(
     });
     return notReady;
   }, [enabled, queries, snapshots]);
+  const stale = useMemo(
+    () =>
+      enabled &&
+      snapshots.some(
+        (snapshot) =>
+          snapshot.page !== undefined &&
+          snapshot.error !== undefined &&
+          snapshot.loading !== true,
+      ),
+    [enabled, snapshots],
+  );
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const reload = useCallback(async () => {
     if (queries.length === 0) return;
     await Promise.allSettled(queries.map((query) => store.refresh(query)));
   }, [queries, store]);
 
-  return { sessions, loading, queriedCwds, notReadyCwds, reload };
+  return { sessions, loading, queriedCwds, notReadyCwds, stale, reload };
 }

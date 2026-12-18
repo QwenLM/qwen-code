@@ -8,6 +8,14 @@ import type {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import { TokenUsagePanel } from './TokenUsagePanel';
+import {
+  legend,
+  modelStats,
+  rowCells,
+  rowDetails,
+  rows,
+  section,
+} from './token-usage-panel.test-helpers';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -150,48 +158,6 @@ async function renderLoaded(
   return container;
 }
 
-function section(
-  container: HTMLElement,
-  name: 'hero' | 'tokens' | 'time' | 'performance' | 'tools' | 'speed',
-): HTMLElement {
-  return container.querySelector<HTMLElement>(
-    `[data-testid="token-usage-${name}"]`,
-  )!;
-}
-
-function rows(scope: Element): Element[] {
-  return Array.from(scope.querySelectorAll('[data-share-color], [data-tool]'))
-    .filter((node) => node.matches('details, div'))
-    .filter(
-      (node) => node.parentElement?.closest('[data-share-color]') == null,
-    );
-}
-
-/** Name, caption, value and share as a row shows them. */
-function rowCells(row: Element): Array<string | null> {
-  const head = row.querySelector(':scope > summary, :scope > div')!;
-  const [, name, value, share] = Array.from(head.children);
-  return [
-    name!.children[0]!.textContent,
-    name!.children[1]?.textContent ?? null,
-    value!.textContent,
-    share!.textContent,
-  ];
-}
-
-function rowDetails(row: Element): Array<[string, string]> {
-  return Array.from(row.querySelectorAll('dl > div')).map((item) => [
-    item.querySelector('dt')?.textContent ?? '',
-    item.querySelector('dd')?.textContent ?? '',
-  ]);
-}
-
-function legend(scope: Element): string[] {
-  return Array.from(scope.querySelectorAll(':scope > div > ul > li')).map(
-    (item) => item.textContent ?? '',
-  );
-}
-
 async function showAgents(container: HTMLElement): Promise<Element[]> {
   const tokens = section(container, 'tokens');
   const button = Array.from(tokens.querySelectorAll('button')).find(
@@ -213,16 +179,6 @@ function speedSpread(container: HTMLElement, color: string) {
   return section(container, 'speed').querySelector(
     `[data-share-color="${color}"] [data-testid="token-usage-speed-spread"]`,
   )?.textContent;
-}
-
-function modelStats(card: Element): Array<[string, string]> {
-  // The first <dl> in a model card is its always-visible API timing grid.
-  return Array.from(
-    card.querySelectorAll(':scope > dl:first-of-type > div'),
-  ).map((row) => [
-    row.querySelector('dt')?.textContent ?? '',
-    row.querySelector('dd')?.textContent ?? '',
-  ]);
 }
 
 describe('TokenUsagePanel', () => {
@@ -1987,7 +1943,10 @@ describe('TokenUsagePanel', () => {
     await openSpeedDetails(container);
     const trend = container.querySelector('[data-testid="token-usage-trend"]')!;
 
-    expect(trend.querySelector('h3')?.textContent).toBe('Speed over time');
+    expect(trend.querySelector('h3')).toBeNull();
+    expect(
+      section(container, 'speed').querySelector('summary h3')?.textContent,
+    ).toBe('Speed trend');
     // Every sample has a speed, the 50 ms window included; colors follow
     // the model cards.
     expect(seriesDots(container)).toEqual(['0', '0', '0', '0', '1', '1']);
@@ -2010,7 +1969,7 @@ describe('TokenUsagePanel', () => {
       trend.querySelector('svg[role="img"]')?.getAttribute('aria-label'),
     ).toBe('Generation speed');
     expect(seriesDots(container)).toEqual(['0', '0', '0', '0', '1', '1']);
-    expect(trend.textContent).toContain('seconds');
+    expect(trend.textContent).toContain('0 – 1.5s');
 
     const legendButtons = Array.from(
       trend.querySelectorAll<HTMLButtonElement>('ul button'),
@@ -2057,6 +2016,7 @@ describe('TokenUsagePanel', () => {
     );
     const tooltip = trend.querySelector('[role="tooltip"]');
     expect(tooltip?.textContent).toContain('qwen-plus::hybrid');
+    expect(tooltip?.textContent).not.toContain('qwen-max::auto');
     expect(tooltip?.textContent).toContain('33.3 tok/s');
     expect(tooltip?.textContent).toContain('First token 1.0s');
     expect(tooltip?.textContent).toContain('100 output tokens in 3.0s');
@@ -2136,8 +2096,7 @@ describe('TokenUsagePanel', () => {
     expect(speedSpread(container, '1')).toBe('p50 97 · p10–p90 89–105 tok/s');
     expect(max?.textContent).not.toContain('失败：');
     expect(
-      container.querySelector('[data-testid="token-usage-trend"] h3')
-        ?.textContent,
+      section(container, 'speed').querySelector('summary h3')?.textContent,
     ).toBe('速度趋势');
   });
 

@@ -18,6 +18,15 @@ import {
   formatPressureRatio,
 } from './daemon-status-format';
 import { Card, Row, enumLabel } from './daemon-status-ui';
+import {
+  ChannelRecoveryAction,
+  type ChannelRecoveryFeedback,
+} from './daemon-ops/ChannelRecoveryAction';
+import {
+  isChannelWorkerUnhealthy,
+  resolveWorkerRecoveryTarget,
+  type ChannelRecoveryTarget,
+} from './daemon-ops/daemon-ops-model';
 import styles from './DaemonStatusDialog.module.css';
 
 const STANDARD_LISTENER_ORDER = [
@@ -45,14 +54,18 @@ function workerBadgeClass(state: string): string {
 export function MemoryPressureCard({
   processMemory,
   runtimeMemory,
+  hostMemory,
   memoryLimits,
 }: {
   processMemory: DaemonStatusReport['runtime']['process'];
   runtimeMemory?: DaemonStatusReport['runtime']['memory'];
+  hostMemory?: DaemonStatusReport['runtime']['hostMemory'];
   memoryLimits?: DaemonStatusReport['limits']['memory'];
 }) {
   const { t } = useI18n();
-  if (runtimeMemory === undefined && !memoryLimits) return null;
+  if (runtimeMemory === undefined && !memoryLimits && !hostMemory?.enabled) {
+    return null;
+  }
 
   const pressure = runtimeMemory?.pressure;
   const children = runtimeMemory?.children;
@@ -114,7 +127,36 @@ export function MemoryPressureCard({
   };
 
   return (
-    <Card title={t('daemon.memory.title')}>
+    <Card title={t('daemon.memory.title')} dataSection="memory">
+      {hostMemory?.enabled && hostMemory.sampledAtMs > 0 && (
+        <Row
+          label={t('daemon.memory.hostMemory')}
+          value={
+            <span className={styles.inlineValueGroup}>
+              {hostMemory.scope !== 'daemon_tree' && (
+                <span
+                  className={`${styles.badge} ${
+                    hostMemory.level === 'critical'
+                      ? styles.levelError
+                      : hostMemory.level === 'warning'
+                        ? styles.levelWarning
+                        : styles.levelOk
+                  }`}
+                >
+                  {`${Math.round(hostMemory.usedRatio * 100)}%`}
+                </span>
+              )}
+              <span>
+                {`${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)}`}
+              </span>
+              <span className={styles.mutedMeta}>
+                {`(${enumLabel(t, 'daemon.memory.hostScope', hostMemory.scope)})`}
+              </span>
+            </span>
+          }
+          valueClassName={styles.wrapRowValue}
+        />
+      )}
       {pressure && (
         <Row
           label={t('daemon.memory.pressure')}
@@ -132,6 +174,14 @@ export function MemoryPressureCard({
           valueClassName={styles.wrapRowValue}
         />
       )}
+      {runtimeMemory &&
+        runtimeMemory.committedAcpChildren !== undefined &&
+        runtimeMemory.committedAcpChildren !== null && (
+          <Row
+            label={t('daemon.memory.committedChildren')}
+            value={runtimeMemory.committedAcpChildren}
+          />
+        )}
       {childHeap && (
         <>
           <Row
@@ -458,8 +508,12 @@ export function WorkspacesCard({
 
 export function ChannelWorkersCard({
   workers,
+  channelRecoveryState,
+  onRestartChannelTarget,
 }: {
   workers?: DaemonStatusReport['runtime']['channelWorkers'];
+  channelRecoveryState?: Record<string, ChannelRecoveryFeedback>;
+  onRestartChannelTarget?: (target: ChannelRecoveryTarget) => void;
 }) {
   const { t } = useI18n();
   if (!workers || workers.length === 0) return null;
@@ -486,6 +540,10 @@ export function ChannelWorkersCard({
               : worker.enabled
                 ? t('daemon.none')
                 : undefined;
+          const target = onRestartChannelTarget
+            ? resolveWorkerRecoveryTarget(worker)
+            : null;
+          const unhealthy = isChannelWorkerUnhealthy(worker);
 
           return (
             <li
@@ -527,6 +585,14 @@ export function ChannelWorkersCard({
               {worker.error && (
                 <div className={styles.workspaceError}>{worker.error}</div>
               )}
+              {target && onRestartChannelTarget && (
+                <ChannelRecoveryAction
+                  target={target}
+                  variant={unhealthy ? 'retry' : 'restart'}
+                  feedback={channelRecoveryState?.[target.key]}
+                  onTrigger={onRestartChannelTarget}
+                />
+              )}
             </li>
           );
         })}
@@ -552,9 +618,11 @@ export function StaticConfigCollapsibleSection({
 
   const authSummary = security.requireAuth
     ? t('daemon.config.authRequired')
-    : security.tokenConfigured
-      ? t('daemon.config.tokenConfigured')
-      : t('daemon.config.authNone');
+    : security.oauthEnabled
+      ? t('daemon.config.oauthEnabled')
+      : security.tokenConfigured
+        ? t('daemon.config.tokenConfigured')
+        : t('daemon.config.authNone');
 
   return (
     <section className={styles.collapsibleSection}>
@@ -630,6 +698,12 @@ export function StaticConfigCollapsibleSection({
                 label={t('daemon.limits.maxSessions')}
                 value={formatLimit(limits.maxSessions)}
               />
+              {limits.maxSessionsPerChild !== undefined && (
+                <Row
+                  label={t('daemon.limits.maxSessionsPerChild')}
+                  value={formatLimit(limits.maxSessionsPerChild)}
+                />
+              )}
               <Row
                 label={t('daemon.limits.maxPendingPrompts')}
                 value={formatLimit(limits.maxPendingPromptsPerSession)}
@@ -681,5 +755,135 @@ export function StaticConfigCollapsibleSection({
         </div>
       )}
     </section>
+  );
+}
+
+export function ChannelQuarantineDetails({
+  channel,
+}: {
+  channel: DaemonStatusReport['runtime']['channel'];
+}) {
+  const { t } = useI18n();
+  const quarantined = channel.quarantined ?? [];
+  const quarantinedCount = channel.quarantinedCount ?? quarantined.length;
+  if (quarantinedCount <= 0 && quarantined.length === 0) return null;
+  return (
+    <div className={styles.quarantineBlock} data-daemon-quarantine="">
+      <Row
+        label={t('daemon.runtime.quarantineTitle')}
+        value={
+          <span className={`${styles.badge} ${styles.levelError}`}>
+            {t('daemon.runtime.channelQuarantinedCount', {
+              count: quarantinedCount,
+            })}
+          </span>
+        }
+        valueClassName={styles.wrapRowValue}
+      />
+      {quarantined.length > 0 && (
+        <ul className={styles.itemList}>
+          {quarantined.map((entry, index) => {
+            const cwd = entry.workspaceCwd;
+            const workspaceLabel = entry.internal
+              ? t('daemon.runtime.quarantineInternal')
+              : cwd
+                ? formatPathTail(cwd)
+                : t('daemon.none');
+            return (
+              <li
+                key={`${entry.channelId}-${index}`}
+                className={styles.itemRow}
+                data-daemon-quarantine-entry=""
+              >
+                <div className={styles.itemHead}>
+                  <span className={styles.itemName} title={cwd}>
+                    <bdi dir="ltr">{entry.channelId}</bdi>
+                    {workspaceLabel !== t('daemon.none') && (
+                      <span className={styles.mutedMeta}>
+                        {' · '}
+                        {workspaceLabel}
+                      </span>
+                    )}
+                  </span>
+                  <span className={styles.badgeGroup}>
+                    <span className={`${styles.badge} ${styles.levelError}`}>
+                      <bdi dir="ltr">{entry.reason}</bdi>
+                    </span>
+                    {entry.exitUnverified && (
+                      <span
+                        className={`${styles.badge} ${styles.levelWarning}`}
+                      >
+                        {t('daemon.runtime.quarantineExitUnverified')}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                {cwd && (
+                  <div className={styles.itemPath} title={cwd}>
+                    <bdi>{cwd}</bdi>
+                  </div>
+                )}
+                <div className={styles.itemMeta}>
+                  <span>
+                    {t('daemon.runtime.quarantineDeadline')}:{' '}
+                    <bdi dir="ltr">
+                      {entry.drainDeadlineAt ?? t('daemon.none')}
+                    </bdi>
+                  </span>
+                  {entry.executionEngine && (
+                    <span>
+                      {t('daemon.runtime.quarantineEngine')}:{' '}
+                      <bdi dir="ltr">{entry.executionEngine}</bdi>
+                    </span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function AcpPreAttachSummary({
+  preAttach,
+}: {
+  preAttach: NonNullable<
+    DaemonStatusReport['runtime']['transport']['acp']['preAttach']
+  >;
+}) {
+  const { t } = useI18n();
+  if (
+    preAttach.usedFrames <= 0 &&
+    preAttach.highWaterFrames <= 0 &&
+    preAttach.guardFailures <= 0
+  ) {
+    return null;
+  }
+  return (
+    <>
+      <Row
+        label={t('daemon.transport.preAttach')}
+        value={
+          <span className={styles.inlineValueGroup}>
+            <span>
+              {`${formatCount(preAttach.usedFrames)} / ${formatCount(preAttach.highWaterFrames)}`}
+            </span>
+            <span className={styles.mutedMeta}>
+              {`${formatBytes(preAttach.usedBytes)} / ${formatBytes(preAttach.highWaterBytes)}`}
+            </span>
+          </span>
+        }
+        valueClassName={styles.wrapRowValue}
+      />
+      {preAttach.guardFailures > 0 && (
+        <Row
+          label={t('daemon.transport.preAttachGuardFailures')}
+          value={formatCount(preAttach.guardFailures)}
+          valueClassName={`${styles.rowValue} ${styles.warningValue}`}
+        />
+      )}
+    </>
   );
 }

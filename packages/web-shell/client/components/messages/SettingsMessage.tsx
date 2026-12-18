@@ -13,6 +13,7 @@ import {
   ArchiveIcon,
   BotIcon,
   CableIcon,
+  ChevronDownIcon,
   DatabaseIcon,
   FileSearchIcon,
   FlaskConicalIcon,
@@ -41,6 +42,7 @@ import {
 } from '../../i18n';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
+import { ReadAloudSettingsRow } from '../../read-aloud/ReadAloudSettingsRow';
 import { LiveVoiceSettingsCard } from '../../live/LiveVoiceSettingsCard';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
 import {
@@ -50,9 +52,12 @@ import {
   LANGUAGE_SETTING_KEY,
   themeSettingToWebShellTheme,
   useTheme,
+  useThemePresets,
   webShellThemeToSettingValue,
   type WebShellTheme,
 } from '../../themeContext';
+import { AppearanceSettings } from '../../themes/AppearanceSettings';
+import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
 import {
   ModelManagementSection,
   WorkspaceModelSettings,
@@ -64,10 +69,16 @@ import {
   isUserOnlySetting,
 } from './settings-scope-policy';
 import { OutputLanguageCombobox } from './OutputLanguageCombobox';
+import { ApprovalModeCheckboxes } from './ApprovalModeCheckboxes';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '../ui/collapsible';
 import {
   Empty,
   EmptyContent,
@@ -96,13 +107,16 @@ import { Separator } from '../ui/separator';
 import { Spinner } from '../ui/spinner';
 import { Switch } from '../ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { CareModeQuickToggle, CareModeSettingsRow } from '../../care-mode';
 
 import {
   isItemVisible,
   isSettingVisible,
   OUTPUT_LANGUAGE_SETTING_KEY,
+  SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from '../../settings';
+import { FontSizeSettingsControl } from '../../typography/FontSizeSettingsControl';
 import {
   collectPendingRestartLabels,
   formatDefaultSettingValue,
@@ -183,10 +197,12 @@ export interface SettingsMessageSettingsState {
     key: string,
   ) => Promise<DaemonSettingUpdateResult>;
   liveSetup?: UseLiveVoiceSetupResult;
+  workspaceRecapWritable?: boolean;
 }
 
 const SUB_DIALOG_KEYS = new Set([
   'advisorModel',
+  'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
@@ -194,17 +210,11 @@ const SUB_DIALOG_KEYS = new Set([
   'modelFallbacks',
 ]);
 const HIDDEN_SETTING_KEYS = new Set([
-  'ui.allowedApprovalModes',
-  'ui.hideTips',
   'ui.enableUserFeedback',
   // Compact behavior is fixed on in the web shell; the daemon schema still
   // carries the retired setting, so keep it hidden from the panel.
   'ui.compactMode',
   'mcpServers',
-  'model.reasoningEffort',
-  // Read by the composer to default new sessions to worktree mode; the
-  // configuration surface is settings.json, not a panel row.
-  'worktree.defaultForNewSessions',
 ]);
 const LIVE_SETTING_KEYS = new Set([
   'experimental.liveVoice.enabled',
@@ -234,7 +244,10 @@ function formatSettingCategory(category: string, t: Translator): string {
 export function formatSettingLabel(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.shared');
   return translateSettingText(
     t,
     `settings.label.${setting.key}`,
@@ -245,7 +258,10 @@ export function formatSettingLabel(
 function formatSettingDescription(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string | undefined {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.sharedHint');
   if (!setting.description) return undefined;
   return translateSettingText(
     t,
@@ -274,7 +290,10 @@ function formatValue(
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
-  if (setting.key === 'advisorModel' && effective === '')
+  if (
+    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    effective === ''
+  )
     return t('model.useMain');
   if (setting.key === 'imageModel' && effective === '')
     return t('model.disabled');
@@ -340,9 +359,13 @@ interface CategoryGroup {
 }
 
 const LOCAL_SETTING_IDS = {
+  appearance: 'builtin:appearance',
+  careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
+  fontSize: 'builtin:font-size',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
+  readAloud: 'builtin:read-aloud',
 } as const;
 
 type LocalSettingItem = {
@@ -578,9 +601,30 @@ function SettingInput({
       return;
     }
     onClearError();
-    if (draft !== currentValue) {
-      applyCommitResult(onCommit(draft), () => setDraft(currentValue));
+    const nextValue =
+      name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
+        ? ''
+        : draft;
+    if (nextValue === currentValue) {
+      if (draft !== currentValue) setDraft(currentValue);
+      return;
     }
+    // Keep in sync with MAX_BRAND_NAME_LENGTH and EDITABLE_LOGO in
+    // packages/cli/src/services/web-shell-brand.ts; the daemon re-validates.
+    if (name === 'ui.brand.name' && nextValue.length > 80) {
+      onValidationError(t('settings.invalidBrandName'));
+      return;
+    }
+    if (
+      name === 'ui.brand.logoPath' &&
+      nextValue &&
+      !/^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/.test(nextValue)
+    ) {
+      onValidationError(t('settings.invalidBrandLogoPath'));
+      return;
+    }
+    if (nextValue !== draft) setDraft(nextValue);
+    applyCommitResult(onCommit(nextValue), () => setDraft(currentValue));
   };
 
   return (
@@ -615,6 +659,131 @@ function SettingInput({
   );
 }
 
+const AUTO_COMPACT_THRESHOLD_KEY = 'context.autoCompactThreshold';
+
+function formatThresholdPercent(fraction: number) {
+  return String(Number((fraction * 100).toFixed(2)));
+}
+
+function PercentThresholdInput({
+  name,
+  label,
+  value,
+  defaultValue,
+  minimum = 0.01,
+  maximum = 1,
+  disabled,
+  onCommit,
+  invalid,
+  onInvalid,
+  onClearError,
+  onClearValidationError,
+}: {
+  name: string;
+  label: string;
+  value: unknown;
+  defaultValue: number;
+  minimum?: number;
+  maximum?: number;
+  disabled: boolean;
+  onCommit: (value: number) => unknown;
+  invalid: boolean;
+  onInvalid: (message: string) => void;
+  onClearError: () => void;
+  onClearValidationError: () => void;
+}) {
+  const { t } = useI18n();
+  const invalidStoredValue =
+    typeof value === 'number' && !(value > 0 && value <= 1);
+  const fraction =
+    typeof value === 'number' && !invalidStoredValue ? value : defaultValue;
+  const currentPercent = formatThresholdPercent(fraction);
+  const [draft, setDraft] = useState(currentPercent);
+
+  const edited = useRef(false);
+  const clearValidationErrorRef = useRef(onClearValidationError);
+  clearValidationErrorRef.current = onClearValidationError;
+  useEffect(() => () => clearValidationErrorRef.current(), [value]);
+
+  useEffect(() => {
+    edited.current = false;
+    setDraft(currentPercent);
+  }, [value, currentPercent]);
+
+  const commit = () => {
+    // Older settings may have more precision or be below the editor minimum.
+    if (!edited.current) {
+      onClearValidationError();
+      return;
+    }
+    edited.current = false;
+    if (!invalidStoredValue && draft === currentPercent) return;
+    const trimmed = draft.trim().replace(/%\s*$/, '');
+    const parsed = Number(trimmed) / 100;
+    if (
+      !trimmed ||
+      !Number.isFinite(parsed) ||
+      parsed < minimum ||
+      parsed > maximum
+    ) {
+      setDraft(currentPercent);
+      onInvalid(
+        t('settings.autoCompactThreshold.invalid', {
+          min: formatThresholdPercent(minimum),
+          max: formatThresholdPercent(maximum),
+        }),
+      );
+      return;
+    }
+    const next = Number(parsed.toFixed(4));
+    if (invalidStoredValue || next !== fraction) {
+      applyCommitResult(onCommit(next), () => setDraft(currentPercent));
+    } else {
+      setDraft(currentPercent);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        type="text"
+        inputMode="decimal"
+        name={name}
+        autoComplete="off"
+        aria-label={`${label} (%)`}
+        aria-invalid={invalid || undefined}
+        value={draft}
+        disabled={disabled}
+        placeholder={formatThresholdPercent(defaultValue)}
+        className="w-[min(80px,50vw)] max-md:w-full"
+        onInput={() => {
+          edited.current = true;
+          onClearError();
+        }}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            onClearError();
+            edited.current = false;
+            setDraft(currentPercent);
+          }
+        }}
+      />
+      <span aria-hidden="true" className="text-muted-foreground">
+        %
+      </span>
+      {invalidStoredValue && (
+        <span className="text-xs text-muted-foreground" role="status">
+          {t('settings.invalidNumber')}{' '}
+          {t('settings.defaultValue', { value: currentPercent + '%' })}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function SettingsMessage({
   settingsState,
   presentation,
@@ -641,6 +810,10 @@ export function SettingsMessage({
   const settingsId = useId();
   const { language: selectedLanguage, t } = useI18n();
   const selectedTheme = useTheme();
+  const localAppearance = useContext(BrowserAppearanceContext) !== null;
+  const hasAppearance =
+    Boolean(useThemePresets().onThemePresetChange) &&
+    isItemVisible('builtin:appearance', presentation);
   const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
   const notifications = useBrowserNotificationSettings();
   const refreshNotificationPermission = notifications?.refreshPermission;
@@ -740,8 +913,12 @@ export function SettingsMessage({
         })),
       }));
       const localItems: LocalSettingItem[] = [
+        { type: 'local', localKey: 'careMode' },
         { type: 'local', localKey: 'chatWidth' },
+        { type: 'local', localKey: 'fontSize' },
       ];
+      if (hasAppearance)
+        localItems.unshift({ type: 'local', localKey: 'appearance' });
       if (hasArrowKeyHistory) {
         localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
       }
@@ -772,6 +949,10 @@ export function SettingsMessage({
           localKey: 'browserNotifications',
         });
       }
+      (uiGroup?.items ?? localItems).push({
+        type: 'local',
+        localKey: 'readAloud',
+      });
       if (liveSetup?.supported) {
         const experimental = groups.find(
           (group) => group.id === 'Experimental',
@@ -888,6 +1069,7 @@ export function SettingsMessage({
       liveSetup,
       settings,
       t,
+      hasAppearance,
       hasArrowKeyHistory,
       hasNotifications,
       hasModelManagement,
@@ -1221,7 +1403,11 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the override was already removed
           }
-          if (key === THEME_SETTING_KEY && scope === 'user') {
+          if (
+            !localAppearance &&
+            key === THEME_SETTING_KEY &&
+            scope === 'user'
+          ) {
             const effective = refreshed?.settings.find(
               (setting) => setting.key === THEME_SETTING_KEY,
             )?.values.effective;
@@ -1243,6 +1429,7 @@ export function SettingsMessage({
     [
       clearFieldError,
       finishKeyWork,
+      localAppearance,
       onThemeChange,
       reload,
       scope,
@@ -1309,8 +1496,9 @@ export function SettingsMessage({
               item.setting,
               normalizedQuery,
               t,
-              formatSettingLabel,
-              formatSettingDescription,
+              (setting, t) => formatSettingLabel(setting, t, hasAppearance),
+              (setting, t) =>
+                formatSettingDescription(setting, t, hasAppearance),
               formatSettingOption,
             )
           ) {
@@ -1341,6 +1529,7 @@ export function SettingsMessage({
     return matched;
   }, [
     categories,
+    hasAppearance,
     isFiltering,
     liveSetup,
     modifiedOnly,
@@ -1383,6 +1572,17 @@ export function SettingsMessage({
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
   );
+  const auxiliaryRows = showModelManagement
+    ? activeRows.filter(
+        (item) =>
+          item.type === 'setting' &&
+          SUB_DIALOG_KEYS.has(item.setting.key) &&
+          item.setting.key !== 'modelFallbacks',
+      )
+    : [];
+  const advancedRows = auxiliaryRows.length
+    ? activeRows.filter((item) => !auxiliaryRows.includes(item))
+    : [];
   const modelPreferencesCwd =
     showModelManagement &&
     modelManagementSectionProps &&
@@ -1404,6 +1604,7 @@ export function SettingsMessage({
     options: Array<{ value: string; label: string }>,
     ariaLabel: string,
     disabled = false,
+    placeholder?: string,
   ) => (
     <Select value={value} disabled={disabled} onValueChange={onChange}>
       <SelectTrigger
@@ -1411,7 +1612,7 @@ export function SettingsMessage({
         aria-label={ariaLabel}
         className="w-[min(160px,50vw)] bg-background max-md:w-full"
       >
-        <SelectValue />
+        <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent position="popper" align="end">
         <SelectGroup>
@@ -1433,7 +1634,11 @@ export function SettingsMessage({
     const isBusy = busyKeys.has(`${scope}:${setting.key}`);
     // User-scope settings are editable (this PR enables user-scope writes); the
     // daemon rejects disallowed keys regardless of scope.
-    const disabled = isBusy;
+    const disabled =
+      isBusy ||
+      (scope === 'workspace' &&
+        setting.key === SESSION_RECAP_SETTING_KEY &&
+        settingsState.workspaceRecapWritable === false);
 
     // Theme is a daemon-backed setting, so update both the live shell and the
     // settings API. Language is applied through the language callback (which
@@ -1447,14 +1652,16 @@ export function SettingsMessage({
           handleSetValue(
             THEME_SETTING_KEY,
             webShellThemeToSettingValue(theme),
-            scope === 'user' ? () => onThemeChange(theme) : undefined,
+            !localAppearance && scope === 'user'
+              ? () => onThemeChange(theme)
+              : undefined,
           );
         },
         WEB_SHELL_THEMES.map((theme) => ({
           value: theme,
-          label: t(`theme.${theme}`),
+          label: hasAppearance ? t('appearance.' + theme) : t(`theme.${theme}`),
         })),
-        formatSettingLabel(setting, t),
+        formatSettingLabel(setting, t, hasAppearance),
         disabled,
       );
     }
@@ -1491,6 +1698,17 @@ export function SettingsMessage({
       );
     }
 
+    if (setting.key === 'ui.allowedApprovalModes') {
+      return (
+        <ApprovalModeCheckboxes
+          label={formatSettingLabel(setting, t)}
+          value={value}
+          disabled={disabled || !isSettingWritableInScope(setting, scope)}
+          onChange={(next) => handleSetValue(setting.key, next)}
+        />
+      );
+    }
+
     if (SUB_DIALOG_KEYS.has(setting.key)) {
       return (
         <Button
@@ -1523,6 +1741,21 @@ export function SettingsMessage({
       );
     }
 
+    if (
+      setting.key === 'ui.followupSuggestionCount' &&
+      setting.type === 'number' &&
+      typeof value === 'number' &&
+      [1, 2, 3].includes(value)
+    ) {
+      return renderSelect(
+        String(value),
+        (next) => handleSetValue(setting.key, Number(next)),
+        ['1', '2', '3'].map((count) => ({ value: count, label: count })),
+        formatSettingLabel(setting, t),
+        disabled,
+      );
+    }
+
     if (setting.type === 'enum' && setting.options?.length) {
       const currentIndex = setting.options.findIndex(
         (option) => option.value === value,
@@ -1539,10 +1772,37 @@ export function SettingsMessage({
         })),
         formatSettingLabel(setting, t),
         disabled,
+        setting.key === 'model.reasoningEffort'
+          ? value === 'none'
+            ? t('reasoning.effort.none')
+            : String(value ?? t('settings.value.unset'))
+          : undefined,
       );
     }
 
     const scopedKey = `${scope}:${setting.key}`;
+    if (
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+    ) {
+      return (
+        <PercentThresholdInput
+          name={setting.key}
+          label={formatSettingLabel(setting, t)}
+          value={value}
+          defaultValue={setting.default}
+          minimum={setting.minimum}
+          maximum={setting.maximum}
+          disabled={disabled}
+          onCommit={(next) => handleSetValue(setting.key, next)}
+          invalid={Boolean(fieldErrors[scopedKey])}
+          onInvalid={(message) => setFieldError(setting.key, message, true)}
+          onClearError={() => clearFieldError(setting.key)}
+          onClearValidationError={() => clearLocalFieldError(scopedKey)}
+        />
+      );
+    }
+
     return (
       <SettingInput
         name={setting.key}
@@ -1599,6 +1859,22 @@ export function SettingsMessage({
     const separator = index > 0 && (
       <Separator className="mx-5 w-auto max-md:mx-4" />
     );
+    if (item.type === 'local' && item.localKey === 'appearance') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <AppearanceSettings />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'careMode') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <CareModeSettingsRow />
+        </div>
+      );
+    }
     if (
       item.type === 'local' &&
       item.localKey === 'arrowKeyHistory' &&
@@ -1695,6 +1971,22 @@ export function SettingsMessage({
         </div>
       );
     }
+    if (item.type === 'local' && item.localKey === 'fontSize') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <FontSizeSettingsControl />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'readAloud') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <ReadAloudSettingsRow />
+        </div>
+      );
+    }
     if (item.type === 'local') {
       return (
         <div key={item.localKey}>
@@ -1786,8 +2078,8 @@ export function SettingsMessage({
     }
 
     const setting = item.setting;
-    const label = formatSettingLabel(setting, t);
-    const description = formatSettingDescription(setting, t);
+    const label = formatSettingLabel(setting, t, hasAppearance);
+    const description = formatSettingDescription(setting, t, hasAppearance);
     const tightenHint =
       scope === 'workspace' && isTightenOnlySetting(setting)
         ? t('settings.tightenOnlyHint')
@@ -1800,11 +2092,11 @@ export function SettingsMessage({
       setting.key !== 'general.displayLanguage' &&
       isSettingHonoredInScope(setting, otherScope) &&
       scopeHasValue(setting, otherScope);
-    const defaultValueText = formatDefaultSettingValue(
-      setting,
-      t,
-      formatSettingOption,
-    );
+    const defaultValueText =
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+        ? formatThresholdPercent(setting.default) + '%'
+        : formatDefaultSettingValue(setting, t, formatSettingOption);
     const unsetBadgeId =
       setting.type === 'boolean' && resolveValue(setting, scope) === undefined
         ? `${settingsId}-unset-${setting.key}`
@@ -2106,6 +2398,9 @@ export function SettingsMessage({
                     {modifiedCount}
                   </span>
                 </Button>
+                {isItemVisible('builtin:care-mode', presentation) && (
+                  <CareModeQuickToggle />
+                )}
               </div>
             )}
           </div>
@@ -2279,25 +2574,8 @@ export function SettingsMessage({
             )}
             {activeGroup && (!isFiltering || !showFilterToolbar) && (
               <div className="mx-auto w-full max-w-5xl">
-                {activeRows.length > 0 && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <CategoryIcon category={activeGroup.id} />
-                        {activeGroup.label}
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="-mb-(--card-spacing) p-0">
-                      <FieldGroup className="gap-0">
-                        {activeRows.map((item, index) =>
-                          renderPageRowItem(item, index),
-                        )}
-                      </FieldGroup>
-                    </CardContent>
-                  </Card>
-                )}
                 {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
+                  <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
                     {modelPreferencesCwd ? (
                       <WorkspaceModelSettings
                         {...modelManagementSectionProps}
@@ -2310,6 +2588,42 @@ export function SettingsMessage({
                       />
                     )}
                   </div>
+                )}
+                {activeRows.length > 0 && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2">
+                        <CategoryIcon category={activeGroup.id} />
+                        {auxiliaryRows.length
+                          ? t('settings.models.auxiliary')
+                          : activeGroup.label}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="-mb-(--card-spacing) p-0">
+                      <FieldGroup className="gap-0">
+                        {(auxiliaryRows.length
+                          ? auxiliaryRows
+                          : activeRows
+                        ).map(renderPageRowItem)}
+                      </FieldGroup>
+                      {advancedRows.length > 0 && (
+                        <Collapsible className="border-t">
+                          <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between px-5 text-sm font-medium max-md:px-4">
+                            {t('settings.models.advanced')}
+                            <ChevronDownIcon
+                              aria-hidden
+                              className="size-4 group-data-[state=open]:rotate-180"
+                            />
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <FieldGroup className="gap-0">
+                              {advancedRows.map(renderPageRowItem)}
+                            </FieldGroup>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      )}
+                    </CardContent>
+                  </Card>
                 )}
                 {showConnections && connections}
                 {showArchivedSessions && (

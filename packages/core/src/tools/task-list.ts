@@ -132,7 +132,17 @@ class TaskListInvocation extends BaseToolInvocation<
     );
 
     const emptyDisplay = 'No tasks found.';
-    if (lines.length === 0) lines.push(emptyDisplay);
+    if (lines.length === 0) {
+      lines.push(emptyDisplay);
+      if (getTeamName()) {
+        lines.push(
+          '',
+          'NOTE: There are no tasks in the task list. Do NOT poll ' +
+            'task_list repeatedly — work on your assigned prompt or end ' +
+            'your turn and wait for instructions from the leader.',
+        );
+      }
+    }
 
     // Include unread leader messages if called by the
     // leader (no teammate identity = leader context).
