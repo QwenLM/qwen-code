@@ -1365,7 +1365,7 @@ function remoteUnreachable(): Record<string, unknown> {
   };
 }
 
-async function handleDaemonRoute(
+export async function handleDaemonRoute(
   route: Route,
   method: string,
   path: string,
@@ -2661,8 +2661,11 @@ async function handleDaemonRoute(
       return;
     }
     const startupConfig = getRecordValue(body, 'startupConfig');
-    let startupResponse:
-      | Pick<DaemonSession, 'modelApplied' | 'startupConfigApplied'>
+    let startupRequest:
+      | {
+          modelServiceId: string;
+          reasoningEffort?: 'none' | 'default' | MockTierEffort;
+        }
       | undefined;
     if (startupConfig !== undefined) {
       if (!isRecord(startupConfig)) {
@@ -2686,6 +2689,52 @@ async function handleDaemonRoute(
         await badRequest(route, 'Invalid startupConfig.');
         return;
       }
+      startupRequest = {
+        modelServiceId,
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      };
+    }
+    const cwd = readStringField(body, 'cwd');
+    // The primary keeps ONE snapshot (scenario.goalSnapshot) on both listing
+    // surfaces, so a primary-targeted allocation returns the primary session
+    // rather than a second copy that could disagree with it.
+    const primaryCwd =
+      (scenario.capabilities.workspaces ?? []).find((w) => w.primary)?.cwd ??
+      scenario.workspaceCwd;
+    const isPrimaryTarget =
+      cwd === undefined || cwd === scenario.workspaceCwd || cwd === primaryCwd;
+    if (!isPrimaryTarget) {
+      // Mirror the real daemon: validate workspace registration and trust
+      // before applying startupConfig or persisting reasoning.
+      const ws = (scenario.capabilities.workspaces ?? []).find(
+        (w) => w.cwd === cwd,
+      );
+      if (!ws) {
+        await json(
+          route,
+          {
+            error:
+              'Workspace mismatch: daemon is bound to the registered workspaces; none matched the requested workspace.',
+            code: 'workspace_mismatch',
+          },
+          400,
+        );
+        return;
+      }
+      if (!ws.trusted) {
+        await json(
+          route,
+          { error: 'Workspace is not trusted.', code: 'untrusted_workspace' },
+          403,
+        );
+        return;
+      }
+    }
+    let startupResponse:
+      | Pick<DaemonSession, 'modelApplied' | 'startupConfigApplied'>
+      | undefined;
+    if (startupRequest) {
+      const { modelServiceId, reasoningEffort } = startupRequest;
       applyScenarioCurrentModel(scenario, modelServiceId);
       if (reasoningEffort !== undefined) {
         if (Array.isArray(scenario.state.configOptions)) {
@@ -2713,47 +2762,11 @@ async function handleDaemonRoute(
         },
       };
     }
-    const cwd = readStringField(body, 'cwd');
-    // The primary keeps ONE snapshot (scenario.goalSnapshot) on both listing
-    // surfaces, so a primary-targeted allocation returns the primary session
-    // rather than a second copy that could disagree with it.
-    const primaryCwd =
-      (scenario.capabilities.workspaces ?? []).find((w) => w.primary)?.cwd ??
-      scenario.workspaceCwd;
-    if (
-      cwd === undefined ||
-      cwd === scenario.workspaceCwd ||
-      cwd === primaryCwd
-    ) {
+    if (isPrimaryTarget) {
       await json(route, {
         ...sessionEnvelope(scenario, { attached: false }),
         ...startupResponse,
       });
-      return;
-    }
-    // Mirror the real daemon: a session is allocated IN the requested
-    // workspace, with its own id and goal snapshot — not the primary's.
-    const ws = (scenario.capabilities.workspaces ?? []).find(
-      (w) => w.cwd === cwd,
-    );
-    if (!ws) {
-      await json(
-        route,
-        {
-          error:
-            'Workspace mismatch: daemon is bound to the registered workspaces; none matched the requested workspace.',
-          code: 'workspace_mismatch',
-        },
-        400,
-      );
-      return;
-    }
-    if (!ws.trusted) {
-      await json(
-        route,
-        { error: 'Workspace is not trusted.', code: 'untrusted_workspace' },
-        403,
-      );
       return;
     }
     const sessionId = `sess-alloc-${scenario.allocatedSessions.length + 1}`;

@@ -537,6 +537,60 @@ describe('persistModelReasoningPreference', () => {
     expect(readUser().model?.preferences).toBeUndefined();
   });
 
+  it('writes none to the workspace scope when workspace defines reasoning.enabled', () => {
+    const { settings, readUser, readWorkspace } = createTempSettings({
+      user: {},
+      workspace: {
+        model: {
+          preferences: {
+            [MODEL_A]: { reasoning: { enabled: true, effort: 'high' } },
+          },
+        },
+      },
+    });
+    const { config } = createMockConfig(MODEL_A);
+
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'none',
+        bestEffort: false,
+      }),
+    ).toEqual({ persisted: true, scope: 'workspace' });
+    expect(readWorkspace().model.preferences[MODEL_A].reasoning).toEqual({
+      enabled: false,
+      effort: 'high',
+    });
+    expect(readUser()).toEqual({});
+  });
+
+  it('reports the workspace scope cleared by a legacy reset', () => {
+    const { settings, readUser, readWorkspace } = createTempSettings({
+      user: { modelProviders: { p: { models: [] } } },
+      workspace: { model: { reasoningEffort: 'high' } },
+      trusted: true,
+    });
+    const { config } = createMockConfig(undefined);
+
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'default',
+        bestEffort: false,
+      }),
+    ).toEqual({
+      persisted: true,
+      scope: 'workspace',
+      settingsKey: 'model.reasoningEffort',
+    });
+    expect(readWorkspace().model?.reasoningEffort).toBeUndefined();
+    expect(readUser()).toEqual({
+      modelProviders: { p: { models: [] } },
+    });
+  });
+
   it('seeds the legacy default once and reports the written scope', () => {
     const first = createTempSettings();
     const { config } = createMockConfig(MODEL_A);

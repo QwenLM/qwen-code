@@ -7767,6 +7767,9 @@ export class Config {
 
     // Callers without model preferences keep the legacy live effort across
     // both the hot-update path and a full generator rebuild.
+    const priorKey = this.getModelPreferenceKey({ includeInactive: true });
+    const priorModelId = this.contentGeneratorConfig.model;
+    const priorAuthType = this.contentGeneratorConfig.authType;
     const priorWorkspacePreference =
       this.hasWorkspaceModelReasoningPreference();
     const priorReasoningEffort =
@@ -7801,10 +7804,21 @@ export class Config {
         config,
         sources,
       );
+      const routeChanged =
+        priorKey !== undefined && preferenceDefaults?.key !== undefined
+          ? priorKey !== preferenceDefaults.key
+          : config.model !== priorModelId || config.authType !== priorAuthType;
+      const resetToTargetDefault =
+        this.workspaceModelPreferences &&
+        routeChanged &&
+        preferenceDefaults?.key !== undefined &&
+        !this.modelPreferences?.[preferenceDefaults.key]?.reasoning &&
+        this.modelPreferenceDefaultEffort === undefined;
       this.modelPreferenceDefaults = preferenceDefaults;
       if (preferenceDefaults) {
         const applyReasoning =
           !this.workspaceModelPreferences ||
+          resetToTargetDefault ||
           priorWorkspacePreference ||
           this.hasWorkspaceModelReasoningPreference();
         this.applyModelPreferences(config, sources, preferenceDefaults, {
@@ -7895,6 +7909,7 @@ export class Config {
       }
       if (
         priorReasoningEffort &&
+        !resetToTargetDefault &&
         !this.hasWorkspaceModelReasoningPreference()
       ) {
         this.setReasoningEffort(priorReasoningEffort);
@@ -7913,7 +7928,22 @@ export class Config {
     // a no-op when the new model disables thinking (`reasoning: false`), since
     // setReasoningEffort() skips that case and never silently re-enables it.
     await this.refreshAuth(authType);
-    if (priorReasoningEffort && !this.hasWorkspaceModelReasoningPreference()) {
+    const nextPreferenceKey = this.modelPreferenceDefaults?.key;
+    const routeChanged =
+      priorKey !== undefined && nextPreferenceKey !== undefined
+        ? priorKey !== nextPreferenceKey
+        : this.contentGeneratorConfig?.model !== priorModelId ||
+          this.contentGeneratorConfig?.authType !== priorAuthType;
+    const resetToTargetDefault =
+      this.workspaceModelPreferences &&
+      routeChanged &&
+      !this.hasWorkspaceModelReasoningPreference() &&
+      this.modelPreferenceDefaultEffort === undefined;
+    if (
+      priorReasoningEffort &&
+      !resetToTargetDefault &&
+      !this.hasWorkspaceModelReasoningPreference()
+    ) {
       this.setReasoningEffort(priorReasoningEffort);
     }
   }

@@ -75,6 +75,23 @@ function readScopeModelReasoning(
     ?.reasoning;
 }
 
+function readOriginalScopeModelReasoning(
+  settings: LoadedSettings,
+  scope: SettingScope,
+  modelKey: string,
+): ModelPreference['reasoning'] {
+  return settings.forScope(scope).originalSettings?.model?.preferences?.[
+    modelKey
+  ]?.reasoning;
+}
+
+function readOriginalLegacyReasoningEffort(
+  settings: LoadedSettings,
+  scope: SettingScope,
+): unknown {
+  return settings.forScope(scope).originalSettings?.model?.reasoningEffort;
+}
+
 function cloneReasoning(
   reasoning: ModelPreference['reasoning'],
 ): ModelPreference['reasoning'] {
@@ -145,7 +162,7 @@ export function persistLegacyGlobalReasoningSelection(
       scope,
       key: LEGACY_REASONING_EFFORT_KEY,
       value: undefined as unknown,
-      previous: settings.forScope(scope).settings.model?.reasoningEffort,
+      previous: readOriginalLegacyReasoningEffort(settings, scope),
     }));
   const writes: ScopedWrite[] =
     selection === REASONING_EFFORT_DEFAULT
@@ -155,12 +172,17 @@ export function persistLegacyGlobalReasoningSelection(
             scope: persistScope,
             key: LEGACY_REASONING_EFFORT_KEY,
             value: selection,
-            previous:
-              settings.forScope(persistScope).settings.model?.reasoningEffort,
+            previous: readOriginalLegacyReasoningEffort(settings, persistScope),
           },
           ...clears,
         ];
   applyScopedWritesWithRollback(settings, writes);
+  if (
+    selection === REASONING_EFFORT_DEFAULT &&
+    clears.some((write) => write.scope === SettingScope.Workspace)
+  ) {
+    return 'workspace';
+  }
   return toScopeName(persistScope);
 }
 
@@ -229,7 +251,7 @@ export function planModelReasoningPreferenceWrites(
       scope: targetScope,
       key: enabledPath,
       value: false,
-      previous: readScopeModelReasoning(settings, targetScope, modelKey)
+      previous: readOriginalScopeModelReasoning(settings, targetScope, modelKey)
         ?.enabled,
     });
     return { writes, scope: toScopeName(targetScope) };
@@ -243,17 +265,21 @@ export function planModelReasoningPreferenceWrites(
         systemDefaultsReasoning?.enabled !== false;
       if (clearingLeavesEnabled) {
         for (const scope of writableScopes) {
-          const previous = readScopeModelReasoning(
+          const current = readScopeModelReasoning(
             settings,
             scope,
             modelKey,
           )?.enabled;
-          if (previous !== undefined) {
+          if (current !== undefined) {
             writes.push({
               scope,
               key: enabledPath,
               value: undefined,
-              previous,
+              previous: readOriginalScopeModelReasoning(
+                settings,
+                scope,
+                modelKey,
+              )?.enabled,
             });
           }
         }
@@ -274,22 +300,25 @@ export function planModelReasoningPreferenceWrites(
         scope: targetScope,
         key: enabledPath,
         value: true,
-        previous: readScopeModelReasoning(settings, targetScope, modelKey)
-          ?.enabled,
+        previous: readOriginalScopeModelReasoning(
+          settings,
+          targetScope,
+          modelKey,
+        )?.enabled,
       });
       return { writes, scope: toScopeName(targetScope) };
     }
 
     for (const scope of writableScopes) {
-      const previous = cloneReasoning(
-        readScopeModelReasoning(settings, scope, modelKey),
-      );
-      if (previous !== undefined) {
+      const current = readScopeModelReasoning(settings, scope, modelKey);
+      if (current !== undefined) {
         writes.push({
           scope,
           key: reasoningPath,
           value: undefined,
-          previous,
+          previous: cloneReasoning(
+            readOriginalScopeModelReasoning(settings, scope, modelKey),
+          ),
         });
       }
     }
@@ -311,7 +340,8 @@ export function planModelReasoningPreferenceWrites(
     scope: effortScope,
     key: effortPath,
     value: selection,
-    previous: readScopeModelReasoning(settings, effortScope, modelKey)?.effort,
+    previous: readOriginalScopeModelReasoning(settings, effortScope, modelKey)
+      ?.effort,
   });
 
   const needsExplicitEnable =
@@ -323,32 +353,37 @@ export function planModelReasoningPreferenceWrites(
           readScopeModelReasoning(settings, scope, modelKey)?.enabled !==
           undefined,
       ) ?? effortScope;
-    const previous = readScopeModelReasoning(
+    const current = readScopeModelReasoning(
       settings,
       enabledScope,
       modelKey,
     )?.enabled;
-    if (previous !== true) {
+    if (current !== true) {
       writes.push({
         scope: enabledScope,
         key: enabledPath,
         value: true,
-        previous,
+        previous: readOriginalScopeModelReasoning(
+          settings,
+          enabledScope,
+          modelKey,
+        )?.enabled,
       });
     }
   } else {
     for (const scope of writableScopes) {
-      const previous = readScopeModelReasoning(
+      const current = readScopeModelReasoning(
         settings,
         scope,
         modelKey,
       )?.enabled;
-      if (previous === false) {
+      if (current === false) {
         writes.push({
           scope,
           key: enabledPath,
           value: undefined,
-          previous,
+          previous: readOriginalScopeModelReasoning(settings, scope, modelKey)
+            ?.enabled,
         });
       }
     }

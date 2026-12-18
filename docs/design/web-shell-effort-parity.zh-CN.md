@@ -14,7 +14,7 @@
 - **关闭思考（`none`）**：写入 `model.preferences[routeKey].reasoning.enabled = false`，同时保留已保存的 `effort`，下次重新开启思考时回到该模型上次档位。
 - **恢复默认 / 开关型模型开启（`default`）**：开关型模型清除 `enabled: false`（若基线或全局回退关闭思考则写 `enabled: true`）；多档位模型移除 `model.preferences[routeKey].reasoning`，同时保留 `contextWindow` 等同级字段。
 - **切换模型不串味**：活动工作区会话与欢迎页在切换到另一模型时，都丢弃上一模型的临时推理选择，直接恢复目标模型自己记住的 `model.preferences[targetRouteKey].reasoning`（仅当目标模型无记录时才回退到旧全局 `model.reasoningEffort` 或模型内置默认）。
-- **多会话与欢迎页同步**：写入模型偏好后（包括经 ACP `config_option_update` 回传的已持久化 `/effort` 更新以及旧版 seed/回退写入），按实际写入的 key（通常为 `model.preferences`，旧版回退/seed 为 `model.reasoningEffort`）与 scope 广播 `settings_changed` 刷新欢迎页模型预览，并刷新同工作区其他空闲会话，同时保留已做独立会话选择的会话当前档位。
+- **多会话与实时同步**：写入模型偏好后（包括经 ACP `config_option_update` 回传的已持久化 `/effort` 更新以及旧版 seed/回退写入），按实际写入的 key（通常为 `model.preferences`，旧版回退/seed 为 `model.reasoningEffort`）与 scope 广播 `settings_changed`。发起持久化的客户端会根据写入确认更新当前模型的档位预览；同工作区其他空闲会话会重新加载模型偏好，同时保留已做独立会话选择的会话当前档位。没有活动工作区事件流的客户端（例如尚未建会话的欢迎页）继续显示缓存的模型预览，直到开始会话或刷新页面。
 - **CLI 跨端一致**：终端 `/effort <tier>` 写 `reasoning.effort` 时同样清除 Web Shell 可能写下的可写 `reasoning.enabled: false`，两端共用同一份 `model.preferences`。
 
 系统策略锁定的字段、独立（standalone）会话、托管会话、SSH 工作区与未信任工作区保持原有隔离边界：实时选择仅在内存中生效，不改写共享设置；设置文件繁忙或只读时也不影响当前会话继续使用。
