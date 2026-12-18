@@ -180,6 +180,30 @@ export function buildAskUserElicitationRequest(
   };
 }
 
+// Every question is required, and each answer must satisfy the property the
+// builder generated for it, so an incomplete or off-menu form never reaches
+// confirmation or trusted-answer recording.
+function readAcceptedAnswer(
+  question: AskUserQuestionItem,
+  value: unknown,
+): string | undefined {
+  const options = uniqueQuestionOptions(question.options);
+  if (options.length === 0) {
+    return typeof value === 'string' && value.trim().length > 0
+      ? value
+      : undefined;
+  }
+  const labels = new Set(options.map((option) => option.label));
+  if (!question.multiSelect) {
+    return typeof value === 'string' && labels.has(value) ? value : undefined;
+  }
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  for (const item of value) {
+    if (typeof item !== 'string' || !labels.has(item)) return undefined;
+  }
+  return value.join(', ');
+}
+
 export function resolveAskUserElicitationResult(
   questions: readonly AskUserQuestionItem[],
   response: CreateElicitationResponse | null | undefined,
@@ -199,36 +223,21 @@ export function resolveAskUserElicitationResult(
     return undefined;
   }
 
-  const answers: Record<string, string> = {};
   const content =
     response.content &&
     typeof response.content === 'object' &&
     !Array.isArray(response.content)
       ? response.content
       : undefined;
+  if (!content) return undefined;
 
-  if (content) {
-    questions.forEach((_question, index) => {
-      const key = `q${index}`;
-      if (!Object.hasOwn(content, key)) return;
-      const value = content[key];
-      const answerKey = String(index);
-      if (Array.isArray(value)) {
-        const selected = value.filter(
-          (item): item is string =>
-            typeof item === 'string' && item.trim().length > 0,
-        );
-        if (selected.length > 0) {
-          answers[answerKey] = selected.join(', ');
-        }
-      } else if (typeof value === 'string') {
-        if (value.trim().length > 0) {
-          answers[answerKey] = value;
-        }
-      } else if (typeof value === 'number' || typeof value === 'boolean') {
-        answers[answerKey] = String(value);
-      }
-    });
+  const answers: Record<string, string> = {};
+  for (let index = 0; index < questions.length; index++) {
+    const key = `q${index}`;
+    if (!Object.hasOwn(content, key)) return undefined;
+    const answer = readAcceptedAnswer(questions[index], content[key]);
+    if (answer === undefined) return undefined;
+    answers[String(index)] = answer;
   }
 
   return {

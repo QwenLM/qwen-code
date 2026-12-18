@@ -329,22 +329,65 @@ describe('ask-user-elicitation', () => {
       });
     });
 
-    it('returns undefined for malformed responses and ignores whitespace-only answers', () => {
+    it('returns undefined for malformed responses', () => {
       expect(resolveAskUserElicitationResult(questions, null)).toBeUndefined();
+    });
+
+    it('routes an accepted form with a missing or invalid answer to the fallback', () => {
+      // No content at all, although every question is required.
+      expect(
+        resolveAskUserElicitationResult(questions, { action: 'accept' }),
+      ).toBeUndefined();
+      // One required key absent while the other answer is valid.
       expect(
         resolveAskUserElicitationResult(questions, {
           action: 'accept',
-          content: {
-            q0: '   ',
-            q1: ['', 'Dark mode'],
-          },
+          content: { q1: ['Dark mode'] },
+        }),
+      ).toBeUndefined();
+      // Blank single-select answer and an empty multi-select entry.
+      expect(
+        resolveAskUserElicitationResult(questions, {
+          action: 'accept',
+          content: { q0: '   ', q1: ['', 'Dark mode'] },
+        }),
+      ).toBeUndefined();
+      // Values outside the offered choices.
+      expect(
+        resolveAskUserElicitationResult(questions, {
+          action: 'accept',
+          content: { q0: 'moment', q1: ['Dark mode', 'Notifications'] },
+        }),
+      ).toBeUndefined();
+      // Scalars are never coerced into an answer.
+      expect(
+        resolveAskUserElicitationResult(questions, {
+          action: 'accept',
+          content: { q0: 1, q1: true },
+        }),
+      ).toBeUndefined();
+    });
+
+    it('accepts a non-blank free-text answer and rejects a blank one', () => {
+      const freeText: ToolAskUserQuestionConfirmationDetails['questions'] = [
+        { header: 'Reason', question: 'Why?', options: [] },
+      ];
+
+      expect(
+        resolveAskUserElicitationResult(freeText, {
+          action: 'accept',
+          content: { q0: 'unblocking the release' },
         }),
       ).toEqual({
         outcome: ToolConfirmationOutcome.ProceedOnce,
-        answers: {
-          '1': 'Dark mode',
-        },
+        answers: { '0': 'unblocking the release' },
       });
+      expect(
+        resolveAskUserElicitationResult(freeText, {
+          action: 'accept',
+          content: { q0: '   ' },
+        }),
+      ).toBeUndefined();
     });
   });
 
@@ -536,6 +579,96 @@ describe('ask-user-elicitation', () => {
           optionId: ToolConfirmationOutcome.ProceedOnce,
         },
       });
+      expect(queue.hasPending()).toBe(false);
+    });
+
+    it('keeps a queued abort from letting the next prompt overtake the active one', async () => {
+      const queue = new SessionPermissionQueue();
+      const order: string[] = [];
+      const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const elicitationParams = buildAskUserElicitationRequest(
+        'session-1',
+        'call-1',
+        createDetails([
+          {
+            header: 'Color',
+            question: 'Pick a color',
+            options: [{ label: 'Blue', description: 'Cool' }],
+          },
+        ]),
+      );
+      const accepted = {
+        outcome: {
+          outcome: 'selected' as const,
+          optionId: ToolConfirmationOutcome.ProceedOnce,
+        },
+      };
+
+      let resolveActive!: (value: CreateElicitationResponse) => void;
+      const active = queue.runElicitation(
+        {
+          unstable_createElicitation: vi.fn().mockImplementation(() => {
+            order.push('active:start');
+            return new Promise<CreateElicitationResponse>((resolve) => {
+              resolveActive = resolve;
+            });
+          }),
+        },
+        elicitationParams,
+        new AbortController().signal,
+        vi.fn(),
+      );
+
+      const waitingController = new AbortController();
+      const waiting = queue.runElicitation(
+        {
+          unstable_createElicitation: vi.fn().mockImplementation(() => {
+            order.push('waiting:start');
+            return Promise.resolve({
+              action: 'accept',
+              content: { q0: 'Blue' },
+            });
+          }),
+        },
+        elicitationParams,
+        waitingController.signal,
+        vi.fn(),
+      );
+
+      const third = queue.run(
+        {
+          requestPermission: vi.fn().mockImplementation(async () => {
+            order.push('third:start');
+            return accepted;
+          }),
+        },
+        {
+          sessionId: 'session-1',
+          options: [],
+          toolCall: { toolCallId: 'call-3', status: 'pending' },
+        },
+        new AbortController().signal,
+        vi.fn(),
+      );
+
+      await flush();
+      expect(order).toEqual(['active:start']);
+
+      // Cancel the queued prompt while the first one is still on screen.
+      waitingController.abort(new Error('cancelled'));
+      await expect(waiting).rejects.toThrow('cancelled');
+      await flush();
+      expect(order).toEqual(['active:start']);
+
+      resolveActive({ action: 'accept', content: { q0: 'Blue' } });
+      await expect(active).resolves.toEqual({
+        action: 'accept',
+        content: { q0: 'Blue' },
+      });
+      await expect(third).resolves.toEqual(accepted);
+      // The cancelled prompt never reached the wire, and the third prompt
+      // started only after the active one finished.
+      expect(order).toEqual(['active:start', 'third:start']);
       expect(queue.hasPending()).toBe(false);
     });
   });

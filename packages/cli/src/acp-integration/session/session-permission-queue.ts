@@ -47,25 +47,27 @@ export class SessionPermissionQueue {
     const transportRequest = prior.then(() =>
       signal.aborted ? runWithAbort(start, signal) : start(),
     );
-    // Advance the queue when the transport settles OR when the caller's
-    // signal aborts — an orphaned RPC must not wedge later requests.
+    const transportSettled = transportRequest.then(
+      () => undefined,
+      () => undefined,
+    );
     let abortListener: (() => void) | undefined;
-    const tail = Promise.race([
-      transportRequest.then(
-        () => undefined,
-        () => undefined,
-      ),
-      new Promise<void>((resolve) => {
-        if (signal.aborted) return resolve();
-        abortListener = () => resolve();
-        signal.addEventListener('abort', abortListener, { once: true });
-      }),
-    ]).finally(() => {
+    const aborted = new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      abortListener = () => resolve();
+      signal.addEventListener('abort', abortListener, { once: true });
+    });
+    // Release the caller when its transport settles OR when its signal aborts —
+    // an orphaned RPC must not wedge later requests.
+    Promise.race([transportSettled, aborted]).finally(() => {
       decrementPending();
       onSettled();
       if (abortListener) signal.removeEventListener('abort', abortListener);
     });
-    this.#tail = tail;
+    // The queue, unlike the caller, only honours an abort once the predecessor
+    // has finished; otherwise a request queued behind an active prompt would
+    // let the next one overlap that prompt.
+    this.#tail = Promise.race([transportSettled, prior.then(() => aborted)]);
     return runWithAbort(() => transportRequest, signal).finally(
       decrementPending,
     );
