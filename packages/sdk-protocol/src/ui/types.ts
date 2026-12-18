@@ -5,7 +5,10 @@
  */
 
 import type { ShellResultDisplay } from '../shellResult.js';
-export type { DaemonTranscriptTimingMeta } from './utils.js';
+export type {
+  DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
+} from './utils.js';
 import type {
   DaemonAuthDeviceFlowSdkErrorKind,
   DaemonAuthProviderId,

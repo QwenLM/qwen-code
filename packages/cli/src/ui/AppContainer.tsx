@@ -34,7 +34,7 @@ import {
   type HistoryItemWithoutId,
 } from './types.js';
 import type { RestoreOption } from './components/RewindSelector.js';
-import { MessageType, StreamingState } from './types.js';
+import { AuthState, MessageType, StreamingState } from './types.js';
 import {
   type EditorType,
   type Config,
@@ -2366,6 +2366,15 @@ export const AppContainer = (props: AppContainerProps) => {
       config,
     ],
   );
+
+  useEffect(() => {
+    if (
+      process.env['QWEN_ACP_TERMINAL_AUTH'] === '1' &&
+      auth.authState === AuthState.Authenticated
+    ) {
+      slashCommandActions.quit([]);
+    }
+  }, [auth.authState, slashCommandActions]);
 
   const {
     handleSlashCommand,

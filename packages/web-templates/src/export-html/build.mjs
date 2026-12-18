@@ -551,7 +551,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // c644835e68ca row plus this PR measures 2,175,017 injected JS bytes on Node
 // 26.12.1 (component CSS 2,018,139), +1,859 over the 2,173,158 row above.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_017;
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+// Merging main c245228e00a7 (through #21306, including #21099 folded initial
+// displayName, #20280 PR comment excerpts, #20981 PR watch triage, #21280
+// navigation-rail smoke split) onto the c666e4de80f2 row plus this PR
+// measures 2,175,422 injected JS bytes on Node 26.12.1 (component CSS
+// 2,017,959), +405 over the 2,175,017 row above. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_422;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

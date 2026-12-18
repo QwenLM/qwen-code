@@ -205,6 +205,13 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
       ),
     );
 
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-compact-toggle"]',
+        )!
+        .click(),
+    );
     // R1-26: only verify task renders in top-level controls, not the Autofix task.
     expect(container.textContent).toContain('o/r#99');
     expect(container.textContent).not.toContain('t-fix');
@@ -262,6 +269,16 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
     expect(container.textContent).not.toContain('No scheduled check');
     expect(container.innerHTML).not.toContain('[object Object]');
 
+    expect(
+      container.querySelector('[data-testid="watch-compact-details"]'),
+    ).toBeNull();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-compact-toggle"]',
+        )!
+        .click(),
+    );
     const openBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Open session',
     );
@@ -270,7 +287,7 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
     expect(onOpenSession).toHaveBeenCalledWith(OWNER_SESSION, '/repo');
   });
 
-  it('keeps section header counts aligned when one PR has rows in two groups (R1-8)', async () => {
+  it('counts both clones in filters when one is active and one is finished (R1-8)', async () => {
     actions.listAutofixPrWatches.mockImplementation(async (wsId?: string) => ({
       available: true,
       watches:
@@ -328,26 +345,22 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
       ),
     );
 
-    const sectionSummaries = Array.from(
-      container.querySelectorAll('details > summary'),
-    )
-      .map((s) => s.textContent?.trim() ?? '')
-      .filter((text) => /^(Needs attention|Finished) \(/.test(text));
-    expect(sectionSummaries).toEqual(['Needs attention (1)', 'Finished (1)']);
-    const sectionDetails = Array.from(
-      container.querySelectorAll('details'),
-    ).filter((d) =>
-      /^(Needs attention|Finished) \(/.test(
-        d.querySelector(':scope > summary')?.textContent?.trim() ?? '',
-      ),
+    const filters = Array.from(
+      container.querySelectorAll('button[aria-pressed]'),
+      (button) => button.textContent,
     );
-    expect(sectionDetails).toHaveLength(2);
-    expect(sectionDetails[0]!.querySelectorAll('[data-pr-link]')).toHaveLength(
-      1,
+    expect(filters).toContain('Needs attention 1');
+    expect(filters).toContain('Finished 1');
+    const rows = container.querySelectorAll(
+      '[data-pr-link="github.com/o/r#7"]',
     );
-    expect(sectionDetails[1]!.querySelectorAll('[data-pr-link]')).toHaveLength(
-      1,
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.closest('details')).toBeNull();
+    const finished = rows[1]!.closest('details');
+    expect(finished?.querySelector('summary')?.textContent).toBe(
+      'Finished (1)',
     );
+    expect(finished?.open).toBe(false);
   });
 
   it('hoists and opens a deep-linked ended or link-only PR card to the top (R1-10) and never strands link-only cards when watches clear (R1-9)', async () => {
