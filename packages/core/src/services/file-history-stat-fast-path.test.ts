@@ -211,34 +211,38 @@ describe('FileHistoryService stat fast path and bounded concurrency', () => {
     ).toBe('22222');
   });
 
-  it('detects mode changes after a fast-path hit', async () => {
-    if (!arePermissionBitsEnforced()) return;
-    const file = at('mode.txt');
-    await fs.writeFile(file, 'script');
-    await fs.chmod(file, 0o644);
-    const oldDate = new Date(Date.now() - 60_000);
-    await fs.utimes(file, oldDate, oldDate);
+  it.skipIf(!arePermissionBitsEnforced())(
+    'detects mode changes after a fast-path hit',
+    async () => {
+      const file = at('mode.txt');
+      await fs.writeFile(file, 'script');
+      await fs.chmod(file, 0o644);
+      const oldDate = new Date(Date.now() - 60_000);
+      await fs.utimes(file, oldDate, oldDate);
 
-    const baseNow = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(
-      baseNow + FILE_HISTORY_STAT_SAFETY_WINDOW_MS + 5_000,
-    );
+      const baseNow = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(
+        baseNow + FILE_HISTORY_STAT_SAFETY_WINDOW_MS + 5_000,
+      );
 
-    await service.makeSnapshot('p1');
-    await service.trackEdit(file);
-    await service.makeSnapshot('p2');
+      await service.makeSnapshot('p1');
+      await service.trackEdit(file);
+      await service.makeSnapshot('p2');
 
-    const readFileSpy = vi.spyOn(fs, 'readFile');
-    readFileSpy.mockClear();
-    await service.makeSnapshot('p3');
-    expect(readFileSpy).not.toHaveBeenCalled();
+      const readFileSpy = vi.spyOn(fs, 'readFile');
+      readFileSpy.mockClear();
+      await service.makeSnapshot('p3');
+      expect(readFileSpy).not.toHaveBeenCalled();
 
-    await fs.chmod(file, 0o755);
-    await service.makeSnapshot('p4');
-    const p3Backup = service.getSnapshots()[2]!.trackedFileBackups['mode.txt']!;
-    const p4Backup = service.getSnapshots()[3]!.trackedFileBackups['mode.txt']!;
-    expect(p4Backup.version).toBe(p3Backup.version + 1);
-  });
+      await fs.chmod(file, 0o755);
+      await service.makeSnapshot('p4');
+      const p3Backup =
+        service.getSnapshots()[2]!.trackedFileBackups['mode.txt']!;
+      const p4Backup =
+        service.getSnapshots()[3]!.trackedFileBackups['mode.txt']!;
+      expect(p4Backup.version).toBe(p3Backup.version + 1);
+    },
+  );
 
   it('detects atomic file replacement (inode change) and external backup tampering', async () => {
     const { file } = await primeSafeCachedFile('replace.txt', 'hello');
@@ -353,11 +357,22 @@ describe('FileHistoryService stat fast path and bounded concurrency', () => {
     await service.makeSnapshot('p6');
     expect(readFileSpy).toHaveBeenCalled();
 
-    // Re-warm cache, then rewind must clear cache and always verify bytes.
+    // Re-warm cache, then a no-op rewind (working file already matches target
+    // backup so restoreBackup is skipped and timestamps stay untouched) must
+    // still clear verifiedStatCache so the next snapshot verifies bytes.
     readFileSpy.mockClear();
     await service.makeSnapshot('p7');
     expect(readFileSpy).not.toHaveBeenCalled();
 
+    const noopRewindResult = await service.rewind('p3', false);
+    expect(noopRewindResult.filesFailed).toEqual([]);
+    expect(noopRewindResult.filesChanged).toEqual([]);
+
+    readFileSpy.mockClear();
+    await service.makeSnapshot('p8');
+    expect(readFileSpy).toHaveBeenCalled();
+
+    // Also verify rewind after an actual modification restores bytes and clears cache.
     await fs.writeFile(file, 'world');
     const rewindResult = await service.rewind('p3', false);
     expect(rewindResult.filesFailed).toEqual([]);
@@ -365,8 +380,83 @@ describe('FileHistoryService stat fast path and bounded concurrency', () => {
     expect(await fs.readFile(file, 'utf8')).toBe('hello');
 
     readFileSpy.mockClear();
-    await service.makeSnapshot('p8');
+    await service.makeSnapshot('p9');
     expect(readFileSpy).toHaveBeenCalled();
+  });
+
+  it('rejects stale in-flight stat verifications when invalidatePath or clear races makeSnapshot', async () => {
+    const { file } = await primeSafeCachedFile('race.txt', 'steady');
+    // Force an uncached verification on the next snapshot so checkOriginFileChanged
+    // calls fs.readFile and then attempts verifiedStatCache.record(token).
+    await service.trackEdit(file);
+
+    const origReadFile = fs.readFile;
+    let firstReadStarted!: () => void;
+    const firstReadEntered = new Promise<void>((r) => {
+      firstReadStarted = r;
+    });
+    let releaseFirstRead!: () => void;
+    const firstReadGate = new Promise<void>((r) => {
+      releaseFirstRead = r;
+    });
+    let intercepted = false;
+
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (
+      p: Parameters<typeof fs.readFile>[0],
+      ...rest: unknown[]
+    ) => {
+      if (!intercepted && String(p) === file) {
+        intercepted = true;
+        firstReadStarted();
+        await firstReadGate;
+      }
+      return (origReadFile as (...a: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.readFile);
+
+    // 1. Race invalidatePath (via trackEdit) against in-flight makeSnapshot verification.
+    const snapInvalidate = service.makeSnapshot('p-race-inv');
+    await firstReadEntered;
+    await service.trackEdit(file);
+    releaseFirstRead();
+    await snapInvalidate;
+
+    readSpy.mockClear();
+    await service.makeSnapshot('p-after-inv');
+    expect(readSpy).toHaveBeenCalled();
+
+    // 2. Race clear() (via restoreFromSnapshots) against in-flight makeSnapshot
+    // starting from pathEpoch === 0 so ONLY clearEpoch rejects the stale write.
+    service.restoreFromSnapshots(service.getSnapshots());
+    let secondReadStarted!: () => void;
+    const secondReadEntered = new Promise<void>((r) => {
+      secondReadStarted = r;
+    });
+    let releaseSecondRead!: () => void;
+    const secondReadGate = new Promise<void>((r) => {
+      releaseSecondRead = r;
+    });
+    let interceptedSecond = false;
+    readSpy.mockImplementation((async (
+      p: Parameters<typeof fs.readFile>[0],
+      ...rest: unknown[]
+    ) => {
+      if (!interceptedSecond && String(p) === file) {
+        interceptedSecond = true;
+        secondReadStarted();
+        await secondReadGate;
+      }
+      return (origReadFile as (...a: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.readFile);
+
+    const snapClear = service.makeSnapshot('p-race-clear');
+    await secondReadEntered;
+    service.restoreFromSnapshots(service.getSnapshots());
+    releaseSecondRead();
+    await snapClear;
+
+    readSpy.mockClear();
+    await service.makeSnapshot('p-after-clear');
+    expect(readSpy).toHaveBeenCalled();
   });
 
   it('bounds makeSnapshot per-file concurrency to FILE_HISTORY_SNAPSHOT_CONCURRENCY', async () => {

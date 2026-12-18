@@ -8587,6 +8587,7 @@ export class Session implements SessionContext {
                     type: roundType,
                     options: {
                       interactionSpan: getActiveInteractionSpan(promptId),
+                      beforeStopHooks: settleFileHistorySnapshot,
                       ...(turnCount === 1 && { userTurn }),
                       // Every round: the client schedules the turn's memory
                       // work at whichever round's stop ends it.

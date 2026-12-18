@@ -295,11 +295,86 @@ describe('Session parallel file-history snapshot', () => {
 
     expect(result.stopReason).toBe('end_turn');
     expect(executeTool).toHaveBeenCalledOnce();
+    expect(
+      mockChatRecordingService.recordFileHistorySnapshot,
+    ).toHaveBeenCalledWith(snapshots[0]);
+    expect(events).toContain('recordSnapshot');
     expect(events.indexOf('llm:send:1')).toBeLessThan(
       events.indexOf('makeSnapshot:done'),
     );
     expect(events.indexOf('recordSnapshot')).toBeLessThan(
       events.indexOf('tool:execute'),
+    );
+  });
+
+  it('passes beforeStopHooks on the shared agent loop so Stop hooks wait for an in-flight makeSnapshot', async () => {
+    vi.mocked(mockConfig.isUnifiedAgentLoopEnabled).mockReturnValue(true);
+    const snapshotDeferred = createDeferred();
+    const stopHookEntered = createDeferred();
+    const snapshots: core.FileHistorySnapshot[] = [];
+    const events: string[] = [];
+
+    mockFileHistoryService.getSnapshots.mockImplementation(() => snapshots);
+    mockFileHistoryService.makeSnapshot.mockImplementation(
+      async (promptId: string) => {
+        events.push('makeSnapshot:start');
+        await snapshotDeferred.promise;
+        snapshots.push(makeLatestSnapshot(promptId));
+        events.push('makeSnapshot:done');
+      },
+    );
+    mockChatRecordingService.recordFileHistorySnapshot.mockImplementation(
+      () => {
+        events.push('recordSnapshot');
+      },
+    );
+
+    const send = vi
+      .fn()
+      .mockImplementation(
+        (
+          _req: unknown,
+          _signal: unknown,
+          _promptId: unknown,
+          options?: { beforeStopHooks?: () => Promise<void> },
+        ) =>
+          (async function* () {
+            events.push('llm:send:1');
+            stopHookEntered.resolve();
+            // Mirror LlmClient.sendMessageStream: await options.beforeStopHooks
+            // before dispatching the Stop hook.
+            await options?.beforeStopHooks?.();
+            events.push('stopHook:dispatch');
+            yield {
+              type: core.LlmEventType.Finished,
+              value: { reason: FinishReason.STOP },
+            };
+          })(),
+      );
+    Object.assign(mockLlmClient, { sendMessageStream: send });
+
+    const promptPromise = session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'shared text with stop hook' }],
+    });
+
+    await stopHookEntered.promise;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(events).not.toContain('stopHook:dispatch');
+    expect(events).toContain('llm:send:1');
+
+    snapshotDeferred.resolve();
+    const result = await promptPromise;
+
+    expect(result.stopReason).toBe('end_turn');
+    expect(send.mock.calls[0]?.[3]?.beforeStopHooks).toBeTypeOf('function');
+    expect(events).toContain('recordSnapshot');
+    expect(events).toContain('stopHook:dispatch');
+    expect(events.indexOf('llm:send:1')).toBeLessThan(
+      events.indexOf('makeSnapshot:done'),
+    );
+    expect(events.indexOf('recordSnapshot')).toBeLessThan(
+      events.indexOf('stopHook:dispatch'),
     );
   });
 
@@ -368,7 +443,9 @@ describe('Session parallel file-history snapshot', () => {
       };
 
       await runWithFailure('reject');
+      expect(mockFileHistoryService.makeSnapshot).toHaveBeenCalledTimes(1);
       await runWithFailure('throw');
+      expect(mockFileHistoryService.makeSnapshot).toHaveBeenCalledTimes(2);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       expect(executeTool).toHaveBeenCalledTimes(2);
@@ -617,5 +694,53 @@ describe('Session parallel file-history snapshot', () => {
     expect(session.getRewindDaemonPromptId(snapshots[0]!.promptId)).toBe(
       'daemon-async-1',
     );
+  });
+
+  it('settles an in-flight makeSnapshot via the outer finally when a pre-try step throws', async () => {
+    pinLegacyLoop();
+    const snapshotDeferred = createDeferred();
+    const snapshots: core.FileHistorySnapshot[] = [];
+
+    mockFileHistoryService.getSnapshots.mockImplementation(() => snapshots);
+    mockFileHistoryService.makeSnapshot.mockImplementation(
+      async (promptId: string) => {
+        await snapshotDeferred.promise;
+        snapshots.push(makeLatestSnapshot(promptId));
+      },
+    );
+
+    // Keep chatRecordingService enabled so the synchronous live-checkpoint
+    // settle does not run, and throw inside mods.startTurn before the inner try.
+    const throwingMods = {
+      admit: vi.fn().mockResolvedValue(undefined),
+      startTurn: vi.fn(() => {
+        throw new Error('pre-try mod failure');
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    (session as unknown as { mods?: unknown }).mods = throwingMods;
+
+    let promptSettled = false;
+    const promptPromise = session
+      .prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'pre-try fail' }],
+      })
+      .finally(() => {
+        promptSettled = true;
+      });
+    void promptPromise.catch(() => {});
+
+    await vi.waitFor(() => {
+      expect(throwingMods.startTurn).toHaveBeenCalledOnce();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(promptSettled).toBe(false);
+
+    snapshotDeferred.resolve();
+    await expect(promptPromise).rejects.toThrow('pre-try mod failure');
+    expect(
+      mockChatRecordingService.recordFileHistorySnapshot,
+    ).toHaveBeenCalledWith(snapshots[0]);
   });
 });
