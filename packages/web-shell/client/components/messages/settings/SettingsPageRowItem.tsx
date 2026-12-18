@@ -713,6 +713,8 @@ export function SettingsPageRowItem({
     hasScopeValue &&
     isSettingWritableInScope(setting, scope);
   const isBusy = busyKeys.has(`${scope}:${setting.key}`);
+  // User-scope settings are editable (this PR enables user-scope writes); the
+  // daemon rejects disallowed keys regardless of scope.
   const disabled =
     isBusy ||
     (scope === 'workspace' &&
