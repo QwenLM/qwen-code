@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { LucideIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -18,11 +19,15 @@ import { useI18n } from '../i18n';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import {
+  FollowupButton,
   FollowupSuggestionList,
   type FollowupSuggestionListEntry,
 } from './FollowupSuggestionList';
 
+export { FollowupButton };
+
 export interface FollowupSuggestionsProps {
+  readonly icon?: LucideIcon;
   readonly suggestions:
     | readonly string[]
     | readonly { label: string; prompt: string }[];
@@ -35,6 +40,7 @@ export interface FollowupSuggestionsProps {
 
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
+  icon,
   disabled = false,
   showSendControls = false,
   groupSource,
@@ -93,6 +99,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
       aria-label={t('chat.followupSuggestions')}
     >
       <FollowupSuggestionList
+        icon={icon}
         items={items}
         source={groupSource ?? suggestions}
         collapsible={typeof suggestions[0] === 'string'}

@@ -52,9 +52,10 @@ for (const mobile of [false, true]) {
             prs: [
               {
                 number: 42,
-                role: 'review',
                 url: 'https://github.com/example/repo/pull/42',
                 state: 'open',
+                // An author's PR would show repair shortcuts instead of the review drawer.
+                source: 'review',
                 activity: {
                   observedAt,
                   commentsObservedAt: observedAt,
@@ -114,15 +115,35 @@ for (const mobile of [false, true]) {
       ).toBeVisible();
       const group = page.getByRole('group', { name: 'From session status' });
       await expect(group).toBeVisible();
+      await daemon.sendEvent({
+        v: 1,
+        type: 'followup_suggestion',
+        data: { sessionId, promptId: 'turn', suggestion: 'Run tests' },
+      });
+      const inline = page.locator(
+        mobile
+          ? '[data-web-shell-mobile-followup-accept]'
+          : '.cm-followup-ghost',
+      );
+      await expect(inline).toHaveText('Run tests');
+      const dismiss = group.getByRole('button', {
+        name: 'Dismiss status suggestions',
+      });
+      await expect(dismiss).toHaveCSS('opacity', mobile ? '1' : '0');
       const button = group.getByRole('button', {
         name: 'View unresolved reviews · #42',
       });
       await expect(button).toBeInViewport();
+      if (!mobile) {
+        await button.focus();
+        await expect(dismiss).toHaveCSS('opacity', '1');
+      }
       await page.screenshot({ path: info.outputPath('actions.png') });
       if (mobile) await button.tap();
       else await button.click();
       await expect(page.getByRole('dialog')).toContainText('#42');
       await page.keyboard.press('Escape');
+      await expect(inline).toHaveText('Run tests');
       const draft = group.getByRole('button', {
         name: 'Insert draft: summarize results',
       });
@@ -138,9 +159,9 @@ for (const mobile of [false, true]) {
           ),
         )
         .toContain('Summarize the completed subtasks');
-      await group
-        .getByRole('button', { name: 'Dismiss status suggestions' })
-        .click();
+      await expect(inline).toHaveCount(0);
+      if (!mobile) await group.hover();
+      await dismiss.click();
       await expect(group).toHaveCount(0);
       expect(prompts).toEqual([]);
     });

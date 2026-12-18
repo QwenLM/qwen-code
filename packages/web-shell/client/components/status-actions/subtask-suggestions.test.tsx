@@ -265,6 +265,9 @@ it('fills drafts from completed and partial subtasks without sending', () => {
     render({ tasks: [completed, other] });
     expect(button(text.draft)).toBeDefined();
     expect(button(text.integration)).toBeDefined();
+    expect(
+      button(text.integration)!.querySelector('.lucide-list-checks'),
+    ).not.toBeNull();
     expect(button(text.analyze)).toBeUndefined();
     expect(button(text.retry)).toBeUndefined();
     act(() => button(text.integration)!.click());
@@ -293,6 +296,10 @@ it('fills drafts from completed and partial subtasks without sending', () => {
     expect(button(text.failed)).toBeDefined();
     expect(button(text.analyze)).toBeDefined();
     expect(button(text.retry)).toBeDefined();
+    expect(
+      button(text.analyze)!.querySelector('.lucide-list-x'),
+    ).not.toBeNull();
+    expect(button(text.retry)!.querySelector('.lucide-list-x')).not.toBeNull();
     expect(button(text.draft)).toBeUndefined();
     act(() => button(text.analyze)!.click());
     expect(editor.insertText).toHaveBeenLastCalledWith(

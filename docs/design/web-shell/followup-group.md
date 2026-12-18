@@ -8,7 +8,7 @@ Desktop turns with multiple model follow-ups rendered only a chip list, while si
 
 ## Scope
 
-Client-only change in Web Shell. Generation, model calls, settings, the default suggestion count and the visible-remainder acceptance rule from the follow-up interaction design stay unchanged. Status-action priority remains UI-only: hiding predictions never clears cached groups.
+Client-only change in Web Shell. Generation, model calls, settings, the default suggestion count and the visible-remainder acceptance rule from the follow-up interaction design stay unchanged. Status actions replace only the reply list while leaving the composer's single completion available; hiding the list remains UI-only and never clears cached groups.
 
 ## Decisions
 
@@ -25,7 +25,7 @@ Client-only change in Web Shell. Generation, model calls, settings, the default 
 - Escape closes an open `@` or slash menu before it may dismiss a suggestion group, in the desktop editor keymap, the touch textarea handler and the blurred-composer window path.
 - Explicit dismissal removes the cached group. Keep up to 128 scoped turn digests for 30 minutes to suppress replay, including single suggestions. Restore only on same-tab reload; if session storage is unavailable, protection lasts only in memory. New turns remain eligible.
 - A selection or a caret inside a prefix returns the primary to the list. Shell mode suspends predictions and task drafts without dismissing them. With several composers, Escape on the document body must not guess which group to dismiss.
-- Ignoring never edits the draft or attachments. Hiding predictions for status actions does not invoke ignore and keeps the cache for later display.
+- Ignoring never edits the draft or attachments. Hiding the list for status actions does not invoke ignore and keeps the cache for later display.
 
 ## Acceptance
 

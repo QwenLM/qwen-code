@@ -10,10 +10,12 @@ import {
   ChevronUpIcon,
   MessageCircleIcon,
   X,
+  type LucideIcon,
 } from 'lucide-react';
-import { useState, useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { useI18n } from '../i18n';
 import type { WebShellLanguage } from '../i18n-language';
+import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { FollowupEditor } from './FollowupEditor';
 
@@ -65,6 +67,60 @@ function getCoarsePointer(): boolean {
   );
 }
 
+export function FollowupButton({
+  icon: Icon = MessageCircleIcon,
+  label,
+  showSendControls,
+  truncate = false,
+  ...props
+}: Pick<
+  ComponentProps<typeof Button>,
+  'disabled' | 'onClick' | 'onMouseDown'
+> & {
+  icon?: LucideIcon;
+  label: string;
+  showSendControls?: boolean;
+  truncate?: boolean;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      {...props}
+      title={label}
+      className={cn(
+        'h-auto min-w-0 max-w-full shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:text-foreground',
+        showSendControls
+          ? 'py-1 hover:bg-[#f3f4f6] dark:hover:bg-accent'
+          : 'py-0 hover:bg-transparent dark:hover:bg-transparent',
+      )}
+    >
+      {!showSendControls && (
+        <Icon
+          size={16}
+          aria-hidden="true"
+          className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-[#808598] dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
+        />
+      )}
+      <span
+        className={
+          truncate ? 'min-w-0 truncate' : 'line-clamp-2 min-w-0 break-words'
+        }
+      >
+        {label}
+      </span>
+      {showSendControls && (
+        <ArrowUpRightIcon
+          size={16}
+          strokeWidth={1.8}
+          aria-hidden="true"
+          className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
+        />
+      )}
+    </Button>
+  );
+}
+
 export interface FollowupSuggestionListEntry {
   readonly key: string;
   readonly text: string;
@@ -73,6 +129,7 @@ export interface FollowupSuggestionListEntry {
 }
 
 export interface FollowupSuggestionListProps {
+  readonly icon?: LucideIcon;
   readonly items: readonly FollowupSuggestionListEntry[];
   readonly source: unknown;
   readonly collapsible: boolean;
@@ -83,6 +140,7 @@ export interface FollowupSuggestionListProps {
 }
 
 export function FollowupSuggestionList({
+  icon,
   items,
   source,
   collapsible,
@@ -108,54 +166,26 @@ export function FollowupSuggestionList({
   return (
     <ul
       role="list"
-      className={`m-0 flex list-none flex-col p-0 ${
-        showSendControls ? 'gap-0.5' : 'gap-1.5'
-      }`}
+      className={cn(
+        'm-0 flex list-none flex-col p-0',
+        showSendControls ? 'gap-0.5' : 'gap-1.5',
+      )}
     >
       {visibleItems.map(({ key, text, prompt, editorSource }, index) => (
         <li key={key} className="flex min-w-0 items-center">
-          <Button
-            type="button"
-            variant="ghost"
+          <FollowupButton
+            icon={icon}
+            label={text}
+            showSendControls={showSendControls}
+            truncate={canCollapse && !expanded}
             disabled={disabled}
-            title={text}
             data-web-shell-followup-chip
-            className={`h-auto min-w-0 shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:text-foreground ${
-              showSendControls
-                ? 'py-1 hover:bg-[#f3f4f6] dark:hover:bg-accent'
-                : 'py-0 hover:bg-transparent dark:hover:bg-transparent'
-            }`}
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.stopPropagation();
               onSelect(text);
             }}
-          >
-            {!showSendControls && (
-              <MessageCircleIcon
-                size={16}
-                aria-hidden="true"
-                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-[#808598] dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-              />
-            )}
-            <span
-              className={
-                canCollapse && !expanded
-                  ? 'min-w-0 truncate'
-                  : 'line-clamp-2 min-w-0 break-words'
-              }
-            >
-              {text}
-            </span>
-            {showSendControls && (
-              <ArrowUpRightIcon
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-              />
-            )}
-          </Button>
+          />
           {showSendControls && (
             <FollowupEditor
               key={prompt}
