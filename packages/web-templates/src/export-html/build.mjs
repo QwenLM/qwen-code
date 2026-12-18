@@ -468,7 +468,39 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // dismissal keys measures 2,160,166 injected JS bytes on both Node 22.23.4 and
 // 26.12.1 (component CSS 1,994,617), +14 over the 2,160,152 row above.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_166;
+// Merging main 0556a31d3d8d (thinking-effort tooltip removed, disabled
+// reasoning labels hidden) plus the S2 user-shell card fixes measures
+// 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
+// tracked with the same 713 / 1,713 margins.
+// Rebased onto main f72a1b0d0158 (after #20961 and #21061) with desktop icon
+// turn headers and TurnSummaryTooltip stubbed out of transcript mode measures
+// 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
+// unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
+// margins.
+// Merging main 4db6d30716b5 (the 2,170,010 row plus main's own growth since
+// f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
+// component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
+// inlined into the managed-session export entry measures 2,173,789 injected
+// JS bytes on Node 26.12.1. Re-track with the same 713 / 1,713 margins.
+// Merging main up to 5d89fe194a9c plus the model-retry visibility UI and its
+// five locale catalogs (including the Channels activity-log transcript stubs)
+// measures 2,170,188 injected JS bytes on Node 22.23.4 (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+// Merging main up to 31cac98697a2 (Watch and Fix transcript folding, OAuth
+// re-login, and the dialog scaling ratchet) plus the model-retry visibility UI
+// and its five locale catalogs measures 2,170,740 injected JS bytes on Node
+// 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
+// margins.
+// Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
+// transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 6ad7a9fe7532 (through #20963) with this PR's compact
+// background-task completion row (a ChevronRightIcon import, expand/collapse
+// state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
+// measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
+// 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_843;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -33,6 +33,7 @@ export interface StartWatchRestInput {
   mode: AutofixPrStartWorkspaceMode;
   autonomous: boolean;
   auditOnStart: boolean;
+  strict?: boolean;
 }
 
 export type StartWatchRestResult =
@@ -302,6 +303,7 @@ export function createAutofixPrStartClient(args: {
             mode: input.mode,
             autonomous: input.autonomous,
             auditOnStart: input.auditOnStart,
+            ...(input.strict === true ? { strict: true } : {}),
           }),
         });
         if (isUnsupportedStatus(res.status)) {
@@ -503,7 +505,7 @@ export async function executeBatchWatchStarts(args: {
     outcome: AutofixPrStartOutcome,
   ) => {
     completed += 1;
-    if (outcome.ok) {
+    if (outcome.ok && !outcome.alreadyInFlight) {
       started += 1;
       if (outcome.queued) queued += 1;
       if (outcome.degraded) degradedCount += 1;
@@ -511,7 +513,7 @@ export async function executeBatchWatchStarts(args: {
       failed.push({
         prNumber: target.prNumber,
         prUrl: target.prUrl,
-        error: outcome.error ?? 'Failed to start watch',
+        error: outcome.error ?? 'Already starting',
       });
     }
     onProgress?.(completed, total);

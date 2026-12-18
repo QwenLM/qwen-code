@@ -47,7 +47,7 @@ import {
   getReasoningRowLabel,
 } from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
-import { useComposerHover, revealDesktopModel } from './use-composer-hover';
+import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -76,6 +76,7 @@ import {
 import {
   useComposerCore,
   type ComposerSubmitMetadata,
+  type ContinuationDraft,
   type EditorHandle,
   type SlashMenuState,
   getComposerTagDisplay,
@@ -112,6 +113,7 @@ import { ModeIcon } from './ModeIcon';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
+import type { ComposerModelHint } from '../utils/composerModels';
 import { getContextUsageLevel } from '../utils/contextUsage';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
@@ -402,12 +404,7 @@ interface ChatEditorProps {
     WebShellModelPickerContext,
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
-  availableModels?: Array<{
-    id: string;
-    label?: string;
-    description?: string;
-    reasoningPreview?: DaemonReasoningControls;
-  }>;
+  availableModels?: ComposerModelHint[];
   onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
@@ -467,6 +464,7 @@ interface ChatEditorProps {
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
   sessionId?: string;
+  continuationDraft?: ContinuationDraft;
   sessionName?: string;
   composerInput?: WebShellComposerInput;
   composerInputVersion?: number;
@@ -964,6 +962,7 @@ function ToolbarPopover({
     onSelectEffort,
     popoverHoverContent: hover?.content,
   });
+  useDesktopModelReveal(popoverElement, hoverEnabled);
 
   useEffect(() => {
     if (!open || !searchable) setSearchQuery('');
@@ -986,6 +985,10 @@ function ToolbarPopover({
       className={styles.modelPickerContent}
     />
   );
+  const positioned = useRef(false);
+  useLayoutEffect(() => {
+    if (!open || !mobileSheet) positioned.current = false;
+  }, [open, mobileSheet]);
   const renderDropdownItem = (item: DropdownItem, previous?: DropdownItem) => {
     const rowReasoning =
       !pickerContext || item.disabled
@@ -1035,6 +1038,24 @@ function ToolbarPopover({
   };
   const dropdownItems = (
     <div
+      ref={(list) => {
+        if (!list || !open || !mobileSheet || modePopover || positioned.current)
+          return;
+        const row = list.querySelector<HTMLElement>(
+          '[data-model-id][aria-pressed="true"]',
+        );
+        if (!row || searchQuery) return;
+        // The drawer portal and its rows can mount separately. Position once per opening.
+        positioned.current = true;
+        const bounds = list.getBoundingClientRect();
+        const selected = row.getBoundingClientRect();
+        if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
+          list.scrollTop +=
+            selected.top -
+            bounds.top -
+            (list.clientHeight - selected.height) / 2;
+        }
+      }}
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
       data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
       onScroll={hoverEnabled ? hoverCard.handleListScroll : undefined}
@@ -1249,7 +1270,6 @@ function ToolbarPopover({
         onOpenAutoFocus={(event) => {
           if (!pickerContext) return;
           event.preventDefault();
-          revealDesktopModel(event.target as HTMLElement);
           if (!hover?.active)
             (searchInputRef.current ?? (event.target as HTMLElement)).focus();
         }}
@@ -2161,6 +2181,7 @@ export const ChatEditor = memo(
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
     const core = useComposerCore({
+      continuationDraft: props.continuationDraft,
       onSubmit,
       // Only install the finalizer while a capture is active (voiceActive
       // stays true through transcribing), so plain typed sends keep the
@@ -2799,7 +2820,6 @@ export const ChatEditor = memo(
       workspace: false,
       gitBranchDetails: false,
       gitBranch: false,
-      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -3042,6 +3062,7 @@ export const ChatEditor = memo(
         modelItems.some((item) => item.id === modelId && item.disabled)
       )
         return;
+      if (source === 'sheet' && modelId === currentModel) return;
       void choices.selectModel(modelId);
       if (source !== 'sheet') {
         setModelDropdownOpen(false);
@@ -3661,14 +3682,6 @@ export const ChatEditor = memo(
                 },
               ]
             : []),
-          ...(showModeAction
-            ? [
-                {
-                  id: 'mode',
-                  expansionWidth: expansionWidth('mode'),
-                },
-              ]
-            : []),
           ...(showPlanToolbarControl
             ? [{ id: 'plan', expansionWidth: expansionWidth('plan') }]
             : []),
@@ -3737,7 +3750,6 @@ export const ChatEditor = memo(
           workspace: itemVisibility.workspace ?? false,
           gitBranchDetails: itemVisibility.gitBranchDetails ?? false,
           gitBranch: itemVisibility.gitBranch ?? false,
-          mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
           model: itemVisibility.model ?? false,
@@ -3809,7 +3821,6 @@ export const ChatEditor = memo(
       isSimple,
       isMobile,
       showMobileControlsRow,
-      modeLabel,
       planLabel,
       normalizedModelChipLabel,
       sessionName,
@@ -3966,9 +3977,7 @@ export const ChatEditor = memo(
       <>
         {showModeAction && (
           <div
-            className={`${styles.dropdownWrapper} ${
-              mobileControls.showModeLabel ? '' : styles.dropdownWrapperCompact
-            }`}
+            className={`${styles.dropdownWrapper} ${styles.dropdownWrapperCompact}`}
             onFocus={(event) => {
               modeControlHadFocusRef.current = true;
               if (event.target instanceof HTMLElement) {
@@ -4002,9 +4011,7 @@ export const ChatEditor = memo(
               tooltip={modeLabel}
               trigger={
                 <button
-                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
-                    mobileControls.showModeLabel ? '' : styles.toolBtnCompact
-                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact} ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
                   {...touchDownGuard}
                   disabled={modeControlGone}
@@ -4015,15 +4022,10 @@ export const ChatEditor = memo(
                     core.closeAtMenu();
                   }}
                   aria-label={t('status.mode')}
+                  aria-description={modeLabel}
                 >
                   <span className={styles.toolBtnModeIcon}>
                     <ModeIcon mode={currentMode} />
-                  </span>
-                  {mobileControls.showModeLabel && (
-                    <span className={styles.toolBtnText}>{modeLabel}</span>
-                  )}
-                  <span className={styles.toolBtnArrow}>
-                    <ChevronDownIcon />
                   </span>
                 </button>
               }
@@ -5539,30 +5541,6 @@ export const ChatEditor = memo(
                   {renderGitBranchMeasure(false, true, 'gitBranch:expanded')}
                 </>
               )}
-              <span
-                data-toolbar-measure="mode:collapsed"
-                className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact}`}
-              >
-                <span className={styles.toolBtnModeIcon}>
-                  <ModeIcon mode={currentMode} />
-                </span>
-                <span className={styles.toolBtnText}>{modeLabel}</span>
-                <span className={styles.toolBtnArrow}>
-                  <ChevronDownIcon />
-                </span>
-              </span>
-              <span
-                data-toolbar-measure="mode:expanded"
-                className={`${styles.toolBtn} ${styles.modeToolBtn}`}
-              >
-                <span className={styles.toolBtnModeIcon}>
-                  <ModeIcon mode={currentMode} />
-                </span>
-                <span className={styles.toolBtnText}>{modeLabel}</span>
-                <span className={styles.toolBtnArrow}>
-                  <ChevronDownIcon />
-                </span>
-              </span>
               {showPlanChip && (
                 <>
                   <span

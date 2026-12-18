@@ -57,7 +57,7 @@ import {
   SettingScope,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/settings.js';
-import { WorkspaceVoiceError } from '../../services/voice-service.js';
+import { WorkspaceVoiceError } from '@qwen-code/serve/support/services/voice-service.js';
 import {
   clearPersistedSessionListCacheForTest,
   listWorkspaceSessionsForResponse,
@@ -618,7 +618,12 @@ class FakeBridge {
       ...(context !== undefined ? { context } : {}),
     });
     if (this.shellError !== undefined) throw this.shellError;
-    return { exitCode: 0, output: `$ ${command}`, aborted: false };
+    return {
+      exitCode: 0,
+      output: `$ ${command}`,
+      aborted: false,
+      timedOut: false,
+    };
   }
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };

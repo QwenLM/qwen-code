@@ -66,6 +66,8 @@ storageKey，旧 scope 沿用的 ID 会先丢弃，再由宿主显式给出新�
 
 已有 Managed 会话的工作区、相对目录、Agent 预设和环境状态在会话上下文中查看。模型和工作区仍由 Java 授权，界面复用不改变后端工具范围或审批策略。导出的 `ManagedAgentWebShell` 独立入口保持兼容。
 
+Managed 会话操作菜单中的 Hooks 入口由可选的 `managedAgentProvider.hooks.list` 提供。内置 Java provider 按需请求公共 REST `GET /v1/agents/sessions/{sessionId}/hook-catalog`，沿用当前身份与会话读取权限；仅展示服务端返回的最新已注册 Hooks 摘要，不提供编辑、启停或执行操作。没有实现该 provider 槽位的宿主不会显示入口。
+
 `ManagedAgentWebShell` 可通过 `enableWorkspaceBinding` 启用 Java 授权工作区列表，并通过 `modelPresets={[{ agentId: 'agent-model-a', label: 'Model A' }]}` 提供新建会话的模型预设。每个 `agentId` 必须由宿主预先发布为模型专属 AgentDefinition；服务端模型允许列表和定义中的工具、审批设置决定实际准入。浏览器不发布定义或传入模型凭证。模型预设名称是宿主展示数据；已有会话的初始 AgentDefinition 及工具、审批配置保留，模型选择由独立的 Java 会话接口管理。
 
 Java 新建页直接复用标准 Web Shell 的欢迎标题、输入框、原生模型菜单和工作区底栏。选择工作区、相对目录和模型后输入任务并发送，一次请求创建会话与首个 Turn；响应丢失保留冻结请求，已创建后的读回重试不会再次发送输入。旧 provider 的空创建能力保持兼容。更换工作区需新建会话；支持模型切换的会话可在空闲时选择服务端允许的模型，绑定工作区内切换目录仍使用已有修订校验流程。对话复用标准消息列表及输入框布局，保留 Managed 审批、取消、结果与未确认请求重试；不提供 daemon 附件、文件引用或斜杠命令。
@@ -374,13 +376,19 @@ Tailwind 或额外引入全局 CSS。
 
 `defaultEnabled` 默认 `false`；设为 `true` 时仅对没有保存通知偏好的浏览器站点默认开启。用户明确开启或关闭的选择优先，刷新后也保留；挂载后修改默认值不会覆盖当前选择。不传 `browserNotifications` 时保持嵌入入口原有行为，不接入通知。仅挂载不会申请权限；首次出现审批或提问面板时，若权限尚未决定且没有明确保存关闭选择，会为此浏览器站点自动尝试一次授权。浏览器可能拦截没有用户手势的申请；面板右上角的通知图标可悬停或点击查看状态、手动授权，以及 macOS／Windows 系统设置指引。不会重复自动申请，刷新后也保留尝试记录；存储不可用时只在当前挂载实例内去重。网页无法检测系统通知是否开启。修改品牌值不会重新加载当前会话。通知点击只导航所属实例，并遵守其当前锁定工作区。
 
+宿主可传入 `browserNotifications.onDiagnostic` 接收[诊断事件](../../docs/design/web-shell/web-shell-notification-diagnostics.zh-CN.md)。`setting` 记录设置结果，`delivery` 记录跳过原因、创建结果、浏览器回执和点击。`browser_show` 不能确认系统横幅已出现。Web Shell 不上传这些事件。
+
 低层 `WebShell` 的 daemon providers 由宿主管理，不支持这个配置属性；qwen serve 内置页面继续使用默认品牌。本配置仅影响通知，不改变侧边栏品牌、Chrome 来源地址或浏览器标志。
+
+## 外观与主题
+
+独立网页的「设置 → 界面 → 外观」可选择跟随系统、浅色或深色，并为每种模式选择预设。强调色、背景、前景和菜单字体按预设保存在本浏览器。高级选项可单独恢复当前主题，或重新沿用共享的 `ui.theme`。侧栏和 `/theme light`、`/theme dark` 仍可直接指定明暗模式。
+
+嵌入时，`theme` 仍只取 `light` 或 `dark`。可为 `WebShell`、`ManagedAgentWebShell` 和 `WebShellTranscript` 指定 `themePresets={{ light: 'classic-light', dark: 'ink-dark' }}`。缺省或模式不匹配时分别使用 `graphite-light` 和 `qwen-dark`。交互式 `WebShell` 设置 `onThemePresetChange(mode, id)` 后才显示选择器，宿主收到选择后需更新 `themePresets`。可通过 `builtin:appearance` 控制外观设置项的可见性。独立代码高亮支持可选的 `presetId`。
 
 ## Tailwind 与 shadcn/ui
 
-Web Shell 已配置 Tailwind CSS v4 和 shadcn/ui。shadcn 的 token 仅用于新增的
-Tailwind/shadcn 组件；现有 CSS Modules 的主题色值保持不变。组件代码在仓库内，
-可直接修改。
+Web Shell 使用 Tailwind CSS v4 和 shadcn/ui。默认主题保留现有 CSS Modules 的色值，附加预设在 `client/themes/presets.ts` 中定义差异，构建时生成限定到实例的样式。
 
 ### 新增 UI 的约定
 
@@ -391,8 +399,8 @@ Tailwind/shadcn 组件；现有 CSS Modules 的主题色值保持不变。组件
   将生成的选择器限制在 Web Shell root 和 portal root，并为全局动画、CSS property
   注册增加 Web Shell 前缀，避免与接入方样式冲突。
 - shadcn 颜色必须使用 `background`、`primary`、`muted` 等语义 token，不要直接
-  引用 Web Shell 原有颜色变量。原有 CSS Modules 继续使用原来的 token，两套色值
-  各自维护。
+  引用 Web Shell 原有颜色变量。CSS Modules 可按用途引用组件变量，例如用户气泡的
+  `--message-user-bg` 和代码块的 `--code-block-bg`。
 - Dialog、Popover、DropdownMenu、Tooltip 等包含 Portal 的组件，必须将内容挂载到
   Web Shell 的 portal root。新增 shadcn 组件后，应参考现有 `dialog.tsx`，使用
   `useWebShellPortalRoot()` 向 Radix Portal 传入 `container`。这样主题、旧 CSS
@@ -969,8 +977,7 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 
 ### 品牌（白标）
 
-独立部署（`qwen serve` 打开的 Web Shell）用 `settings.json` 换名换 Logo，嵌入宿主用
-`brand` 属性覆盖：
+独立部署（`qwen serve` 打开的 Web Shell）可在设置页的用户范围修改品牌名称和 Logo，保存后立即刷新品牌。Logo 不是文件上传：先在服务器用户配置文件旁的 `brand/` 目录放置不超过 32 KiB 的 SVG，再填写 `brand/logo.svg`。其他路径仍可在 `settings.json` 中手动配置。嵌入宿主用 `brand` 属性覆盖：
 
 ```json
 {

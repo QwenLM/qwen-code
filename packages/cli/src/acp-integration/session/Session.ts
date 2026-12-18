@@ -12,6 +12,10 @@ import {
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
+import {
+  createSessionRetryNotifier,
+  type RetryStatusNotifier,
+} from './retry-status-notifier.js';
 import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -86,7 +90,7 @@ import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTa
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
-  findApiHistoryPromptIndex,
+  findRewindCutPoint,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
   getLastApiPromptCancellation,
@@ -2514,6 +2518,7 @@ export class Session implements SessionContext {
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
   private permissionQueue = new SessionPermissionQueue();
+  private readonly retryStatusNotifier: RetryStatusNotifier;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2552,6 +2557,7 @@ export class Session implements SessionContext {
     this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
+    this.retryStatusNotifier = createSessionRetryNotifier(id, this.client);
     // Config releases the restore projection after this Session is created.
     this.restoredHistoryGaps = config.getSessionRestoreRuntime?.()?.historyGaps;
     this.workflowHistory = [...workflowHistory];
@@ -5302,6 +5308,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    this.retryStatusNotifier.clear();
     disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
@@ -5412,6 +5419,9 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.(undefined);
+    this.config
+      .getChatRecordingService()
+      ?.setSummaryCountChangedCallback?.(undefined);
     this.config.getChatRecordingService()?.setTitleRecordedCallback(undefined);
     this.config.getSessionService().setSessionPrBoundCallback(undefined);
     this.config.getSessionService().setSessionGoalChangedCallback(undefined);
@@ -5722,11 +5732,14 @@ export class Session implements SessionContext {
       return -1;
     // Read-only resolve. The snapshot listing calls this once per row, and
     // capturing here would overwrite the boundary `restoreHistory` compares.
-    const history = this.config.getLlmClient()!.getChat().getHistoryShallow();
-    return findApiHistoryPromptIndex(
+    const chat = this.config.getLlmClient()!.getChat();
+    const history = chat.getHistoryShallow();
+    return findRewindCutPoint(
       history,
       promptId,
       getStartupContextLength(history, { includeCompressed: true }),
+      recorder,
+      chat.getRejectedPromptCutPoint?.(promptId),
     );
   }
 
@@ -9184,6 +9197,9 @@ export class Session implements SessionContext {
     responseInterrupt.begin();
     // Whether the round's request reached history, on every exit.
     let pushed = false;
+    const releaseModelSend = this.retryStatusNotifier.beginModelSend(
+      round.modelOverride,
+    );
     try {
       ({ stop: roundStop } = await sendRound(
         this.config.getLlmClient(),
@@ -9242,6 +9258,7 @@ export class Session implements SessionContext {
               responseOpened = true;
               responseInterrupt.begin();
             }
+            this.retryStatusNotifier.observeLlmEvent(event);
             switch (event.type) {
               case LlmEventType.Content:
                 if (!event.value) break;
@@ -9378,6 +9395,8 @@ export class Session implements SessionContext {
         };
       }
     } finally {
+      releaseModelSend();
+      this.retryStatusNotifier.clear();
       await this.messageEmitter.flushBestEffort();
       this.mods?.settleModelText(
         modelTextAttempt,
@@ -11543,10 +11562,9 @@ export class Session implements SessionContext {
       return { responseStream: null, stopReason: 'cancelled' };
     }
 
-    const model =
-      options.getModelOverride?.() ??
-      options.modelOverride ??
-      this.config.getModel();
+    const requestModelOverride =
+      options.getModelOverride?.() ?? options.modelOverride;
+    const model = requestModelOverride ?? this.config.getModel();
     const requestRouteKey = await this.#requestRouteKeyForModel(model);
     if (abortSignal.aborted) {
       debugLogger.debug(
@@ -11658,6 +11676,13 @@ export class Session implements SessionContext {
       );
     }
 
+    if (options.newTurn && !message.some((part) => part.functionResponse)) {
+      const promptText = message
+        .map((part) => (typeof part.text === 'string' ? part.text : ''))
+        .join('\n');
+      await this.config.enableAutofixPrToolForPrompt?.(promptText);
+    }
+
     const chat = this.#getCurrentChat();
     const request = {
       message,
@@ -11724,6 +11749,7 @@ export class Session implements SessionContext {
     }
     const config = this.config;
     const callResponses = this.#callResponses;
+    const retryStatusNotifier = this.retryStatusNotifier;
     const responseStream = (async function* () {
       let committed = false;
       let receivedChunk = false;
@@ -11740,6 +11766,7 @@ export class Session implements SessionContext {
       };
       try {
         for await (const event of sourceStream) {
+          retryStatusNotifier.observeStreamEvent(event);
           if (event.type === StreamEventType.CHUNK) {
             receivedChunk = true;
             for (const call of event.value.functionCalls ?? []) {
@@ -11768,6 +11795,7 @@ export class Session implements SessionContext {
           commitMemoryDelivery();
         }
       } finally {
+        retryStatusNotifier.clear();
         if (!committed && receivedChunk && abortSignal.aborted) {
           commitMemoryDelivery();
         }
@@ -14099,6 +14127,22 @@ export class Session implements SessionContext {
           .catch(() => undefined);
       });
 
+    this.config
+      .getChatRecordingService()
+      ?.setSummaryCountChangedCallback?.((contextSummaryCount) => {
+        void this.messageEmitter
+          .runNonCoalesced(() =>
+            this.client.sessionUpdate({
+              sessionId: this.getId(),
+              update: {
+                sessionUpdate: 'session_info_update',
+                _meta: { contextSummaryCount },
+              },
+            }),
+          )
+          .catch(() => undefined);
+      });
+
     // Session title recorded (auto-generated after a turn, or an in-process
     // /rename) → notify attached clients. Keep the Qwen notification for the
     // bridge's HTTP session metadata event, and also emit the standard ACP
@@ -14249,9 +14293,7 @@ export class Session implements SessionContext {
     void this.#emitBackgroundNotificationDisplay(
       item,
       'background_task_completed',
-    ).catch((error) => {
-      debugLogger.warn('Failed to publish background task completion:', error);
-    });
+    );
     this.#activeWorkChanged();
     void this.#drainNotificationQueue();
   }
@@ -14649,14 +14691,7 @@ export class Session implements SessionContext {
             [{ text: droppedSummary.modelText }],
             droppedSummary.displayText,
           );
-        try {
-          await this.#emitDroppedNotificationSummary(droppedSummary);
-        } catch (error) {
-          debugLogger.warn(
-            'Failed to display dropped notification summary:',
-            error,
-          );
-        }
+        await this.#emitDroppedNotificationSummary(droppedSummary);
       }
       const recorder = this.config.getChatRecordingService();
       if (recorder && item.recordedBy === recorder) {
@@ -14676,14 +14711,7 @@ export class Session implements SessionContext {
         );
       }
       parts.push({ text: item.modelText });
-      try {
-        await this.#emitBackgroundNotificationDisplay(item);
-      } catch (error) {
-        debugLogger.warn(
-          'Failed to display consumed background result:',
-          error,
-        );
-      }
+      await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
     return parts;
@@ -15455,6 +15483,8 @@ export class Session implements SessionContext {
     );
   }
 
+  // Notices are best-effort: one the client fails to show must not keep what
+  // it announces from the model or the session record (#21116).
   async #emitDroppedNotificationSummary(summary: {
     displayText: string;
     status: 'dropped' | 'recorded';
@@ -15467,6 +15497,11 @@ export class Session implements SessionContext {
         qwenDiscreteMessage: true,
         backgroundTask: { kind: 'queue', status: summary.status },
       },
+    }).catch((error: unknown) => {
+      debugLogger.warn(
+        'Failed to display dropped notification summary:',
+        error,
+      );
     });
   }
 
@@ -15489,6 +15524,8 @@ export class Session implements SessionContext {
           ...item.structured,
         },
       },
+    }).catch((error: unknown) => {
+      debugLogger.warn(`Failed to display ${source}:`, error);
     });
   }
 
@@ -15879,6 +15916,10 @@ export class Session implements SessionContext {
       });
   }
 
+  skipRetryDelay(): boolean {
+    return this.retryStatusNotifier.skipRetryDelay();
+  }
+
   /**
    * Sets the model for the current session.
    * Validates the model ID and switches the model via Config.
@@ -16012,6 +16053,13 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });
+    const nextRuntimeModelId =
+      this.config.getActiveRuntimeModelSnapshot?.()?.id ?? effectiveModelId;
+    this.retryStatusNotifier.skipIfModelChanged(
+      previousModelId !== nextRuntimeModelId ||
+        previousAuthType !== effectiveAuthType ||
+        previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
+    );
     void recordDaemonSessionModel(this.config, {
       modelId: isRuntime
         ? (resolvedRoute?.modelId ?? parsed.modelId)

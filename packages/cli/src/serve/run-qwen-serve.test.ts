@@ -124,7 +124,7 @@ import {
 import type {
   ServiceInfo,
   ServiceInfoWorker,
-} from '../commands/channel/pidfile.js';
+} from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js';
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {
@@ -14482,6 +14482,7 @@ describe('runQwenServe runtime startup failures', () => {
           QWEN_DEFERRED_WEBHOOK_SECRET: 'workspace-secret',
         }),
         overlayKeys: Object.freeze(['QWEN_DEFERRED_WEBHOOK_SECRET']),
+        workspaceOverlayKeys: Object.freeze([]),
         envFilePaths: Object.freeze([]),
         envFileReadFailed: false,
         envFileReadFailures: Object.freeze([]),
@@ -22797,6 +22798,7 @@ describe('runQwenServe channel worker supervisor', () => {
               : 'primary-secret',
         }),
         overlayKeys: Object.freeze(['QWEN_SHARED_WEBHOOK_SECRET']),
+        workspaceOverlayKeys: Object.freeze(['QWEN_SHARED_WEBHOOK_SECRET']),
         envFilePaths: Object.freeze([]),
         envFileReadFailed: false,
         envFileReadFailures: Object.freeze([]),

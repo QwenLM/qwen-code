@@ -617,7 +617,7 @@ describe('autofix-pr round helpers', () => {
     it('never discards for --in-place: blocks on dirty/diverged checkout and preserves clean unpushed commits', async () => {
       writeState(
         autofixPrPaths(root, 12).statePath,
-        makeState(root, { inPlace: true, inPlaceWatch: true }),
+        makeState(root, { inPlace: true, inPlaceWatch: true, strict: true }),
       );
 
       // Explicit --discard is refused immediately.
@@ -638,7 +638,7 @@ describe('autofix-pr round helpers', () => {
         action: 'blocked',
         synced: false,
         reason: 'checkout has uncommitted changes',
-        watch: { inPlace: true },
+        watch: { inPlace: true, strict: true },
       });
       expect(mocks.runSync).toHaveBeenCalledTimes(1);
       expect(mocks.takeSnapshot).not.toHaveBeenCalled();
@@ -658,7 +658,7 @@ describe('autofix-pr round helpers', () => {
         action: 'fix',
         synced: true,
         unpushed: 2,
-        watch: { inPlace: true },
+        watch: { inPlace: true, strict: true },
       });
       expect(ok.autoDiscarded).toBeUndefined();
       expect(mocks.runSync).toHaveBeenCalledTimes(2);

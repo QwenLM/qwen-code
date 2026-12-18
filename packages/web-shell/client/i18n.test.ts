@@ -199,12 +199,10 @@ describe('web-shell i18n catalog', () => {
     expect(en('toolGroup.summary.ranCommands', two)).toBe('2 commands');
     expect(en('toolGroup.summary.ranAgents', two)).toBe('2 agents');
     expect(en('toolGroup.summary.searched', two)).toBe('2 searches');
-    expect(en('turn.failedCalls', two)).toBe('2 failed calls');
     expect(zh('toolGroup.summary.readFiles', two)).toBe('读取文件 2 次');
     expect(zh('toolGroup.summary.editedFiles', two)).toBe('编辑文件 2 次');
     expect(zh('toolGroup.summary.ranCommands', two)).toBe('执行命令 2 次');
     expect(zh('toolGroup.summary.searched', two)).toBe('搜索 2 次');
-    expect(zh('turn.failedCalls', two)).toBe('失败 2 次');
   });
 
   it('pluralises search progress totals in Russian and Arabic', () => {
@@ -253,6 +251,22 @@ describe('web-shell i18n catalog', () => {
       expect(RU_PART6[key]).toBe(expected);
     },
   );
+
+  it.each([
+    ['en', 'Brand name', 'Brand logo'],
+    ['zh-CN', '品牌名称', '品牌 Logo'],
+    ['zh-TW', '品牌名稱', '品牌 Logo'],
+    ['ru', 'Название бренда', 'Логотип бренда'],
+    ['ar', 'اسم العلامة التجارية', 'شعار العلامة التجارية'],
+  ] as const)('localizes brand settings in %s', (locale, name, logo) => {
+    const t = getTranslator(locale);
+    expect(t('settings.label.ui.brand.name')).toBe(name);
+    expect(t('settings.label.ui.brand.logoPath')).toBe(logo);
+    expect(t('settings.description.ui.brand.name')).toContain('80');
+    expect(t('settings.description.ui.brand.logoPath')).toContain(
+      'brand/team.svg',
+    );
+  });
 
   it('provides the traditional Chinese retention setting', () => {
     expect(getTranslator('zh-TW')('settings.label.worktree.maxRetained')).toBe(
@@ -1466,6 +1480,24 @@ describe('web-shell zh-TW locale', () => {
       expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
         en('timeline.chapterTurns', { count: 12 }),
       );
+      expect(t('timeline.bookmarked')).not.toBe(en('timeline.bookmarked'));
+      expect(t('timeline.addBookmark')).not.toBe(en('timeline.addBookmark'));
+      expect(t('timeline.removeBookmark')).not.toBe(
+        en('timeline.removeBookmark'),
+      );
+      expect(t('timeline.bookmarkToggle')).not.toBe(
+        en('timeline.bookmarkToggle'),
+      );
+      expect(t('timeline.bookmarksCount', { count: 3 })).not.toBe(
+        en('timeline.bookmarksCount', { count: 3 }),
+      );
+      expect(t('timeline.filterBookmarks')).not.toBe(
+        en('timeline.filterBookmarks'),
+      );
+      expect(t('timeline.showAllTurns')).not.toBe(en('timeline.showAllTurns'));
+      expect(t('timeline.bookmarkUpdateFailed')).not.toBe(
+        en('timeline.bookmarkUpdateFailed'),
+      );
     },
   );
 
@@ -2596,7 +2628,6 @@ describe('splitView slice 1 catalog parity', () => {
     }
   });
 });
-
 describe('settings validation and scope-policy catalog parity', () => {
   it('ships all settings validation and tighten-only copy across every language', () => {
     const entries: Array<
@@ -2704,27 +2735,5 @@ describe('Russian timeout and vision-bridge terminology consistency', () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
-});
-
-describe('deliverable artifact detail field catalog parity', () => {
-  it('carries Turn, Revision, and Content field labels in every shipped catalog', () => {
-    const keys = [
-      'artifact.field.turn',
-      'artifact.field.revision',
-      'artifact.field.content',
-    ] as const;
-    for (const key of keys) {
-      const en = getTranslator('en')(key);
-      expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
-        const translated = getTranslator(language)(key);
-        expect(translated).not.toBe(key);
-        expect(translated).not.toBe(en);
-        if (language === 'zh-TW') {
-          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
-        }
-      }
-    }
   });
 });

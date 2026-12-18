@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ReactNode } from 'react';
 import type {
   DaemonStatusReport,
   DaemonStatusReportSection,
@@ -19,7 +20,9 @@ import {
   resolveRelativeAnchorMs,
 } from './daemon-status-format';
 import { Card, Row, levelClass } from './daemon-status-ui';
+import { DaemonStatusAcpDiagnosticsCard } from './DaemonStatusAcpDiagnostics';
 import { DiagnosticsSessionControls } from './daemon-ops/DiagnosticsSessionControls';
+import type { DiagnosticsSessionFilter } from './daemon-ops/daemon-ops-model';
 import styles from './DaemonStatusDialog.module.css';
 
 function preheatBadgeClass(status: string): string {
@@ -233,16 +236,23 @@ export function LogsAndStartupCard({
 
 export function DaemonStatusDiagnosticsDetail({
   report,
+  workspaceSwitch,
   currentSessionId,
   onOpenSession,
   onCancelSession,
   onReleaseSession,
+  requestedSessionFilter,
 }: {
   report: DaemonStatusReport;
+  workspaceSwitch?: ReactNode;
   currentSessionId?: string;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onCancelSession?: (session: DaemonStatusReportSession) => Promise<void>;
   onReleaseSession?: (session: DaemonStatusReportSession) => Promise<void>;
+  requestedSessionFilter?: {
+    filter: DiagnosticsSessionFilter;
+    key: number;
+  };
 }) {
   const { t } = useI18n();
   const full = report.full;
@@ -291,7 +301,7 @@ export function DaemonStatusDiagnosticsDetail({
   );
   return (
     <>
-      <Card title={t('daemon.full.sessions.title')}>
+      <Card title={t('daemon.full.sessions.title')} dataSection="sessions">
         <DiagnosticsSessionControls
           sessions={full.sessions}
           currentSessionId={currentSessionId}
@@ -300,10 +310,12 @@ export function DaemonStatusDiagnosticsDetail({
           onOpenSession={onOpenSession}
           onCancelSession={onCancelSession}
           onReleaseSession={onReleaseSession}
+          requestedFilter={requestedSessionFilter}
         />
       </Card>
 
-      <Card title={t('daemon.full.workspace.title')}>
+      <Card title={t('daemon.full.workspace.title')} dataSection="workspace">
+        {workspaceSwitch}
         {workspaceEntries.length === 0 ? (
           <div className={styles.empty}>{t('daemon.full.workspace.empty')}</div>
         ) : (
@@ -312,6 +324,8 @@ export function DaemonStatusDiagnosticsDetail({
           ))
         )}
       </Card>
+
+      <DaemonStatusAcpDiagnosticsCard report={report} />
 
       <Card title={t('daemon.full.auth.title')}>
         <Row
