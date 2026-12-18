@@ -470,6 +470,12 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR resolve route',
   ),
+  workspace_github_pr_decision: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR decision route',
+  ),
+  workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR maintainer actions route',
+  ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
   ),
