@@ -430,6 +430,8 @@ describe('registerDaemonLogsRoutes', () => {
       '-----BEGIN RSA PRIVATE KEY-----',
       'UnterminatedPemSecretLine',
       '2026-12-18T00:00:09.000Z [INFO] [DAEMON] runId=e1 pid=9 port=4170 recovered after unterminated pem',
+      '2026-12-18T00:00:10.000Z [WARN] [DAEMON] runId=e1 pid=9 port=4170 truncated={"password":"unclosedJsonSecret999',
+      '2026-12-18T00:00:11.000Z [WARN] [DAEMON] runId=e1 pid=9 port=4170 Cookie: sid="unclosedCookieSecret888',
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
@@ -453,6 +455,8 @@ describe('registerDaemonLogsRoutes', () => {
       'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7PemSecretBodyLine1',
       'SecondPemSecretBodyLine2',
       'UnterminatedPemSecretLine',
+      'unclosedJsonSecret999',
+      'unclosedCookieSecret888',
     ]) {
       expect(combined).not.toContain(leaked);
     }

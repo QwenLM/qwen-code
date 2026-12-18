@@ -364,4 +364,18 @@ describe('DaemonLogsViewerCard', () => {
     expect(container.textContent).toContain('凭据已脱敏');
     expect(container.textContent).toContain('复制当前日志');
   });
+
+  it('catches synchronous throws from getDaemonLogs and renders generic error notice', async () => {
+    const getDaemonLogs = vi.fn(() => {
+      throw new Error('sync client crash');
+    });
+    await render(<DaemonLogsViewerCard client={{ getDaemonLogs }} />);
+
+    await act(async () => {
+      clickButton('View recent logs').click();
+    });
+    expect(
+      container.querySelector('[data-daemon-logs-state="error"]')?.textContent,
+    ).toContain('sync client crash');
+  });
 });

@@ -175,8 +175,8 @@ export function DaemonLogsViewerCard({
       ...(committedSearch.length > 0 ? { search: committedSearch } : {}),
     };
 
-    void fetchLogs
-      .call(client, query, controller.signal)
+    void Promise.resolve()
+      .then(() => fetchLogs.call(client, query, controller.signal))
       .then((data) => {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         setResponse(data);

@@ -48,9 +48,10 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 // Linear-time redaction patterns (no nested quantifiers or catastrophic
 // backtracking). Applied BEFORE search filtering so callers cannot probe
-// secret values via `?search=`.
+// secret values via `?search=`. Closing quotes are optional at end-of-line so
+// truncated log lines with unclosed quotes still redact through the line end.
 const ESCAPED_QUOTED_VALUE =
-  '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*"|\'(?:[^\'\\\\\\r\\n]|\\\\.)*\')';
+  '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|$))';
 const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
 // linear even on adversarial hyphenated text with no `://`.
