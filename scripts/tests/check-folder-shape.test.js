@@ -631,16 +631,6 @@ describe('check-folder-shape git integration', () => {
       );
       expect(hardStrictRes.stdout).toContain(BYPASS_LABEL);
 
-      // Env-driven workflow invocation (no CLI flags) measures BASE_SHA..HEAD_SHA
-      const envMeasuredRes = runCli([], {
-        BASE_SHA: softSha,
-        HEAD_SHA: hardSha,
-      });
-      expect(envMeasuredRes.status, envMeasuredRes.stderr).toBe(0);
-      expect(envMeasuredRes.stdout).toContain(
-        '::warning file=packages/core/src/hard/h61.ts',
-      );
-
       // 5. Prefix-family clustering: adding cache-c.ts completes cache.ts + 3 cache-*.ts
       writeFileSync(
         join(tmp, 'packages/core/src/family/cache-c.ts'),
@@ -730,33 +720,6 @@ describe('check-folder-shape git integration', () => {
         );
         expect(gitCalls).not.toContain('merge-base');
 
-        // A Compare API payload without a merge base fails explicitly
-        await expect(
-          measureDiff({
-            runGit: async (...args) => git(...args),
-            fetchJson: async () => ({}),
-            repo: 'o/r',
-            baseSha: baseTipSha,
-            headSha: hardSha,
-          }),
-        ).rejects.toThrow('compare API returned no merge base');
-
-        // Positive --base=<sha> / --head=<sha> forms
-        const eqRes = runCli([
-          `--base=${noAddSha}`,
-          `--head=${greenSha}`,
-          '--strict',
-          '--json',
-        ]);
-        expect(eqRes.status, eqRes.stdout).toBe(0);
-        expect(JSON.parse(eqRes.stdout).green).toEqual([
-          {
-            dir: 'packages/core/src/small',
-            fileCount: 2,
-            netAdded: 1,
-          },
-        ]);
-
         // Direct measureDiff returns exact counts without needing working-tree files
         const measured = await measureDiff({
           runGit: async (...args) => git(...args),
@@ -813,20 +776,9 @@ describe('check-folder-shape git integration', () => {
       );
       git('commit', '-m', 'same-dir rename');
       const renameSha = git('rev-parse', 'HEAD');
-      const renameRes = runCli([
-        '--base',
-        baseSha,
-        '--head',
-        renameSha,
-        '--strict',
-        '--json',
-      ]);
-      expect(renameRes.status, renameRes.stderr).toBe(0);
-      const renameJson = JSON.parse(renameRes.stdout);
-      expect(renameJson.hard).toEqual([]);
-      expect(renameJson.green.map((d) => d.dir)).not.toContain(
-        'packages/core/src/hard',
-      );
+      expect(
+        runCli(['--base', baseSha, '--head', renameSha, '--strict']).status,
+      ).toBe(0);
 
       // Copy into 60-file dir + spaces in path -> hard blocks & spaced dir measured
       copyFileSync(
@@ -1013,36 +965,5 @@ describe('check-folder-shape git integration', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  });
-
-  it('runs --report and --report --json on the live repository within 2 seconds', () => {
-    const t0 = performance.now();
-    const textRes = spawnSync(
-      process.execPath,
-      [resolve(REPO_ROOT, 'scripts/check-folder-shape.mjs'), '--report'],
-      { cwd: REPO_ROOT, encoding: 'utf8' },
-    );
-    const elapsedMs = performance.now() - t0;
-    expect(textRes.status, textRes.stderr).toBe(0);
-    expect(textRes.stdout).toContain('Scanned');
-    expect(elapsedMs).toBeLessThan(2000);
-
-    const jsonRes = spawnSync(
-      process.execPath,
-      [
-        resolve(REPO_ROOT, 'scripts/check-folder-shape.mjs'),
-        '--report',
-        '--json',
-      ],
-      { cwd: REPO_ROOT, encoding: 'utf8' },
-    );
-    expect(jsonRes.status, jsonRes.stderr).toBe(0);
-    const payload = JSON.parse(jsonRes.stdout);
-    expect(payload.totalFiles).toBeGreaterThan(0);
-    expect(payload.totalDirs).toBeGreaterThan(0);
-    expect(payload.softLimit).toBe(SOFT_DIR_FILES);
-    expect(payload.hardLimit).toBe(HARD_DIR_FILES);
-    expect(Array.isArray(payload.wideDirs)).toBe(true);
-    expect(Array.isArray(payload.prefixFamilies)).toBe(true);
   });
 });

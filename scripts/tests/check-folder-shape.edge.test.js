@@ -452,6 +452,18 @@ describe('check-folder-shape boundary and review regressions', () => {
     }
   });
 
+  it('fails explicitly when the Compare API payload has no merge base', async () => {
+    await expect(
+      measureDiff({
+        runGit: async () => '',
+        fetchJson: async () => ({}),
+        repo: 'o/r',
+        baseSha: 'abc',
+        headSha: 'def',
+      }),
+    ).rejects.toThrow('compare API returned no merge base');
+  });
+
   it('handles git typechanges, symlink deletions, symlink additions at the hard boundary, and net-shrinking directories', () => {
     const { tmp, git, runCli } = createTempGitFixture('folder-shape-edge-');
     try {
@@ -506,6 +518,50 @@ describe('check-folder-shape boundary and review regressions', () => {
       expect(shrinkRes.status, shrinkRes.stderr).toBe(0);
       expect(JSON.parse(shrinkRes.stdout)).toEqual(
         expect.objectContaining({ hard: [], soft: [], green: [] }),
+      );
+
+      // Same-dir rename is net 0 and stays out of green findings.
+      git('checkout', '-q', '--detach', baseSha);
+      git(
+        'mv',
+        'packages/core/src/shrink/s62.ts',
+        'packages/core/src/shrink/s62-renamed.ts',
+      );
+      git('commit', '-m', 'same-dir rename');
+      const renameSha = git('rev-parse', 'HEAD');
+      const renameRes = runCli([
+        '--base',
+        baseSha,
+        '--head',
+        renameSha,
+        '--strict',
+        '--json',
+      ]);
+      expect(renameRes.status, renameRes.stderr).toBe(0);
+      expect(JSON.parse(renameRes.stdout)).toEqual(
+        expect.objectContaining({ hard: [], green: [] }),
+      );
+
+      // Positive --base=<sha> / --head=<sha> forms
+      const eqRes = runCli([
+        `--base=${baseSha}`,
+        `--head=${renameSha}`,
+        '--strict',
+        '--json',
+      ]);
+      expect(eqRes.status, eqRes.stdout).toBe(0);
+      expect(JSON.parse(eqRes.stdout).green).toEqual([]);
+
+      // Env-driven workflow invocation (no CLI flags) measures BASE_SHA..HEAD_SHA
+      git('checkout', '-q', '--detach', baseSha);
+      writeFileSync(join(hardDir, 'h61.ts'), 'export const h61 = 61;\n');
+      git('add', '.');
+      git('commit', '-m', 'hard breadth from base');
+      const hardHeadSha = git('rev-parse', 'HEAD');
+      const envRes = runCli([], { BASE_SHA: baseSha, HEAD_SHA: hardHeadSha });
+      expect(envRes.status, envRes.stderr).toBe(0);
+      expect(envRes.stdout).toContain(
+        '::warning file=packages/core/src/hard/h61.ts',
       );
 
       if (process.platform !== 'win32') {
@@ -630,5 +686,36 @@ describe('check-folder-shape boundary and review regressions', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('runs --report and --report --json on the live repository within 2 seconds', () => {
+    const t0 = performance.now();
+    const textRes = spawnSync(
+      process.execPath,
+      [resolve(REPO_ROOT, 'scripts/check-folder-shape.mjs'), '--report'],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+    const elapsedMs = performance.now() - t0;
+    expect(textRes.status, textRes.stderr).toBe(0);
+    expect(textRes.stdout).toContain('Scanned');
+    expect(elapsedMs).toBeLessThan(2000);
+
+    const jsonRes = spawnSync(
+      process.execPath,
+      [
+        resolve(REPO_ROOT, 'scripts/check-folder-shape.mjs'),
+        '--report',
+        '--json',
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+    expect(jsonRes.status, jsonRes.stderr).toBe(0);
+    const payload = JSON.parse(jsonRes.stdout);
+    expect(payload.totalFiles).toBeGreaterThan(0);
+    expect(payload.totalDirs).toBeGreaterThan(0);
+    expect(payload.softLimit).toBe(SOFT_DIR_FILES);
+    expect(payload.hardLimit).toBe(HARD_DIR_FILES);
+    expect(Array.isArray(payload.wideDirs)).toBe(true);
+    expect(Array.isArray(payload.prefixFamilies)).toBe(true);
   });
 });
