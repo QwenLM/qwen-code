@@ -102,6 +102,13 @@ describe('SettingsSchema', () => {
         showInDialog: true,
       });
     }
+    expect(sidebar.properties?.showResourceStrip).toMatchObject({
+      type: 'boolean',
+      default: false,
+      category: 'UI',
+      requiresRestart: false,
+      showInDialog: true,
+    });
   });
 
   describe('getSettingsSchema', () => {
@@ -436,6 +443,14 @@ describe('SettingsSchema', () => {
       ).toEqual({
         anyOf: [{ type: 'boolean' }, { type: 'string' }],
       });
+    });
+
+    it('keeps auto-compaction write bounds aligned with the published schema', () => {
+      const threshold =
+        getSettingsSchema().context.properties.autoCompactThreshold;
+      const bounds = { minimum: 0.01, maximum: 1 };
+      expect(threshold).toMatchObject(bounds);
+      expect(threshold.jsonSchemaOverride).toMatchObject(bounds);
     });
 
     // Type and bounds mirror resolveWebSearchTimeoutMs, which accepts only
@@ -1029,6 +1044,24 @@ describe('SettingsSchema', () => {
       );
       expect(serve.autofixPr.properties.maxConcurrentRounds.minimum).toBe(1);
       expect(serve.autofixPr.properties.maxConcurrentRounds.maximum).toBe(16);
+      const audit = serve.autofixPr.properties.audit.properties;
+      expect(audit.enabled.default).toBe(false);
+      expect(audit.modelServiceId.default).toBe('');
+      expect(audit.fallbackModelServiceIds.jsonSchemaOverride.maxItems).toBe(8);
+      expect(audit.reasoningEffort.default).toBe('max');
+      expect(audit.openEndedCleanRounds.default).toBe(2);
+      expect(audit.openEndedCleanRounds.minimum).toBe(1);
+      expect(audit.openEndedCleanRounds.maximum).toBe(5);
+      expect(audit.maxAuditRounds.default).toBe(5);
+      expect(audit.maxAuditRounds.minimum).toBe(1);
+      expect(audit.maxAuditRounds.maximum).toBe(10);
+      expect(audit.adversarial.default).toBe(true);
+      expect(audit.maxConcurrentAudits.default).toBe(2);
+      expect(audit.maxConcurrentAudits.minimum).toBe(1);
+      expect(audit.maxConcurrentAudits.maximum).toBe(8);
+      expect(audit.auditTimeoutMs.default).toBe(900_000);
+      expect(audit.auditTimeoutMs.minimum).toBe(60_000);
+      expect(audit.auditTimeoutMs.maximum).toBe(3_600_000);
     });
 
     it('should infer Settings type correctly', () => {

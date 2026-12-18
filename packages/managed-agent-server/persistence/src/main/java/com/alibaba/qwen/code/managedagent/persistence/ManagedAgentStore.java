@@ -673,12 +673,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
         turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
     }
@@ -748,7 +746,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.bindRecoveredHarness(tenantId, sessionId, turnId, owner, expectedHarnessBootId, harnessBootId);
     }
 
-    @Transactional
     public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
         turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
     }

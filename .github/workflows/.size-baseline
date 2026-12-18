@@ -77,6 +77,7 @@
 6777 serve-ab-publish.yml
 20096 serve-ab.yml
 2641 stale.yml
+2400 sync-ci-base-images.yml
 14791 sync-desktop-to-oss.yml
 11908 sync-live-host-to-oss.yml
 18853 sync-release-to-oss.yml

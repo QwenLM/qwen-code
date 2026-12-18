@@ -20,7 +20,7 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { HOST_PROTOCOL_VERSION } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import { issueAgentHostEnrollment } from '@qwen-code/qwen-code-core/agents/workspace-agents/store.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isLoopbackBind } from '../loopback-binds.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { AgentHostConnectionLookup } from '../agent-host-connections.js';

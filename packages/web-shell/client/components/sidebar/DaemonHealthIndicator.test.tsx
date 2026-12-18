@@ -165,4 +165,30 @@ describe('DaemonStatusFooterButton', () => {
       reset();
     }
   });
+
+  it('appends live resource summary to hover title without bloating aria-label', () => {
+    const { button } = mount({
+      healthStatus: 'ok',
+      issueCount: 0,
+      resourceSummaryText: 'Load 0.8x · MEM 62% · DSK 132G',
+    });
+    expect(button.getAttribute('aria-label')).toBe('Daemon Status');
+    expect(button.getAttribute('title')).toBe(
+      'Daemon Status\nLoad 0.8x · MEM 62% · DSK 132G',
+    );
+  });
+
+  it('keeps the degraded health label in the hover title when a resource summary is present', () => {
+    const { button } = mount({
+      healthStatus: 'warning',
+      issueCount: 2,
+      resourceSummaryText: 'Load 0.8x · MEM 62%',
+    });
+    expect(button.getAttribute('aria-label')).toBe(
+      'Daemon Status — Warning (2 issues)',
+    );
+    expect(button.getAttribute('title')).toBe(
+      'Daemon Status — Warning (2 issues)\nLoad 0.8x · MEM 62%',
+    );
+  });
 });

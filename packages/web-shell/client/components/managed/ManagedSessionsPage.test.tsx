@@ -3984,6 +3984,10 @@ describe('ManagedSessionsPage', () => {
     await escape({}, document.body);
     expect(mocks.client.cancel).not.toHaveBeenCalled();
     await render('s1', 'en', provider, null);
+    // First Escape arms the confirmation window without cancelling yet.
+    await escape({}, document.body);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // Second Escape within the window confirms cancellation.
     await escape({}, document.body);
     expect(mocks.client.cancel).toHaveBeenCalledOnce();
   });
@@ -6139,9 +6143,10 @@ describe('ManagedSessionsPage', () => {
       );
       await render('bound');
 
-      // Without workspaceTurns the composer stays hidden, but Cancel does not.
+      // Without workspaceTurns the composer stays hidden, but Cancel does not;
+      // with workspaceTurns the standard composer stop button owns cancellation.
       expect(container.querySelector('textarea') !== null).toBe(workspaceTurns);
-      await click('Cancel turn');
+      await click(workspaceTurns ? 'Stop managed task' : 'Cancel turn');
 
       expect(mocks.client.cancel).toHaveBeenCalledWith(
         'bound',
@@ -8016,7 +8021,7 @@ describe('ManagedSessionsPage', () => {
     );
     await render('s1');
     expect(container.querySelector('textarea')?.disabled).toBe(true);
-    await click('Cancel turn');
+    await click('Stop managed task');
     expect(mocks.client.cancel).toHaveBeenCalledWith(
       's1',
       'p1',

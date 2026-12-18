@@ -74,13 +74,13 @@ import {
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
-} from '../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   getWorkspaceTrustStatus,
   loadTrustedFolders,
   TrustLevel,
 } from '@qwen-code/settings/config/trustedFolders.js';
-import { buildPermissionSettings } from '../../config/permission-settings.js';
+import { buildPermissionSettings } from '@qwen-code/serve/support/config/permission-settings.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
   buildWorkspaceVoiceStatus,
@@ -88,12 +88,12 @@ import {
   voiceSettingsScopeToWire,
   WorkspaceVoiceError,
   type WorkspaceVoiceSettingsWrite,
-} from '../../services/voice-service.js';
+} from '@qwen-code/serve/support/services/voice-service.js';
 import { WorkspaceVoiceStatusCache } from '../voice/voice-status-cache.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   enrichWorkspaceHooksStatus,
   sanitizeChildHooksStatus,
