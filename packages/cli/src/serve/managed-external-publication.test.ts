@@ -27,7 +27,13 @@ import {
   ManagedToolExecutor,
   type ManagedShellCapturePublisher,
 } from './managed-runtime-tool-executor.js';
-import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
+import {
+  WORKSPACE_ACTIVATION_ROUTE,
+  WORKSPACE_CAPABILITY_DIGEST,
+  WORKSPACE_CONTEXT_CONFIG_REF,
+  WORKSPACE_EXECUTION_PROFILE,
+} from './managed-workspace-activation.js';
+import { computeManagedContextDigest } from './managed-workspace-binding.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
 import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
@@ -242,6 +248,19 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     ).rejects.toThrow('admission failed');
   });
 
+  it('rejects the reserved publication port before opening the external control listener', async () => {
+    await descriptor();
+    const parsed = await readManagedExternalBoot(
+      boot,
+      path.join(root, 'boot.json'),
+    );
+    const listen = vi.spyOn(Server.prototype, 'listen');
+    await expect(
+      startManagedRuntimeAttestationWorker(parsed, undefined, undefined, 43191),
+    ).rejects.toThrow('boot payload is invalid');
+    expect(listen).not.toHaveBeenCalled();
+  });
+
   it('rejects writable-by-others and symlinked mount roots', async () => {
     const parsed = await admitted();
     await fs.mkdir(boot.mountRoot, { mode: 0o755 });
@@ -270,10 +289,10 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       parsed,
       undefined,
       undefined,
-      true,
+      4096,
     );
     closers.push(worker.close);
-    expect(listen).toHaveBeenNthCalledWith(1, 43190, '0.0.0.0');
+    expect(listen).toHaveBeenNthCalledWith(1, 4096, '0.0.0.0');
     expect(listen).toHaveBeenNthCalledWith(
       2,
       43191,
@@ -301,6 +320,134 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     return { worker, headers };
   }
 
+  it('preserves the other Session directory when one shared external Workspace context is released', async () => {
+    boot = { ...boot, isolationClass: 'workspace' };
+    const { worker, headers: publicationHeaders } = await startWorker();
+    const headers = {
+      authorization: `Bearer ${boot.token}`,
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'x-qwen-managed-lease-id': boot.leaseId,
+      'x-qwen-managed-lease-epoch': String(boot.epoch),
+    };
+    const post = async (
+      route: string,
+      body: unknown,
+      wireHeaders: Record<string, string> = headers,
+    ) => {
+      const response = await fetch(worker.ready.url + route, {
+        method: 'POST',
+        headers: wireHeaders,
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const install = async (sessionId: string) => {
+      const cwdRelative = `conversations/${sessionId}`;
+      await fs.mkdir(path.join(boot.mountRoot, cwdRelative), {
+        recursive: true,
+      });
+      const binding = {
+        tenantId: boot.tenantId,
+        workspaceId: boot.workspaceId,
+        workspaceGeneration: boot.workspaceGeneration,
+        storageId: boot.storageId,
+        cwdRelative,
+        contextRevision: '1',
+        contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+      };
+      const contextDigest = computeManagedContextDigest(binding);
+      await post('/internal/managed-runtime/v3/context', {
+        protocolVersion: 3,
+        managedContext: 'managed-context/1',
+        operationId: `install-${sessionId}`,
+        sessionId,
+        binding,
+        contextDigest,
+      });
+      const activation = {
+        protocolVersion: 1,
+        sessionId,
+        contextDigest,
+        contextConfigRef: binding.contextConfigRef,
+        profile: WORKSPACE_EXECUTION_PROFILE,
+      };
+      await post(WORKSPACE_ACTIVATION_ROUTE.path, {
+        ...activation,
+        operation: 'activate',
+      });
+      return activation;
+    };
+    const references: Array<typeof request.reference> = [];
+    const execute = async (
+      sessionId: string,
+      toolName: string,
+      input: Record<string, string>,
+    ) => {
+      const reference = {
+        sessionId,
+        promptId: 'prompt',
+        callId: `${toolName}-${sessionId}`,
+        argsDigest: managedToolDigest(input),
+      };
+      const result = await post('/internal/managed-runtime/v2/execute', {
+        protocolVersion: 2,
+        reference,
+        toolName,
+        input,
+      });
+      expect(result.result.executionStatus).toBe('success');
+      references.push(reference);
+      return result;
+    };
+    const first = await install('alpha');
+    const second = await install('bravo');
+    for (const id of ['alpha', 'bravo']) {
+      await execute(id, 'write_file', { file_path: 'note.txt', content: id });
+      expect(
+        await fs.readFile(
+          path.join(boot.mountRoot, 'conversations', id, 'note.txt'),
+          'utf8',
+        ),
+      ).toBe(id);
+    }
+    await post(WORKSPACE_ACTIVATION_ROUTE.path, {
+      ...first,
+      operation: 'release',
+    });
+    const remaining = await execute('bravo', 'read_file', {
+      file_path: 'note.txt',
+    });
+    expect(JSON.stringify(remaining.result)).toContain('bravo');
+    await post(WORKSPACE_ACTIVATION_ROUTE.path, {
+      ...second,
+      operation: 'release',
+    });
+    const stop = () =>
+      post(
+        '/internal/managed-runtime/v2/publication:stop-drained',
+        { protocolVersion: 2, channel: 'all' },
+        publicationHeaders,
+      );
+    expect(await stop()).toEqual({ protocolVersion: 2, state: 'unknown' });
+    for (const reference of references) {
+      expect(
+        await post('/internal/managed-runtime/v2/acknowledge', {
+          protocolVersion: 2,
+          reference,
+        }),
+      ).toMatchObject({ state: 'acknowledged' });
+    }
+    const stopped = await stop();
+    expect(stopped).toMatchObject({
+      state: 'drained',
+      proof: { kind: 'external-publication' },
+      receipts: [],
+    });
+    expect(await stop()).toEqual(stopped);
+  });
+
   it('registers Shell and Monitor for the external extension Worker', async () => {
     boot = {
       ...boot,
@@ -325,6 +472,174 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ code });
     }
+  });
+
+  it('routes foreground Shell on a shared external extension Worker through ManagedExternalPublication and retires cleanly', async () => {
+    boot = {
+      ...boot,
+      isolationClass: 'workspace',
+      capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+      managedExtensions: {
+        enabled: true,
+        mode: 'developer-process-group',
+        cacheDirectory: path.join(root, 'extension-cache'),
+      },
+    };
+    const { worker, headers: publicationHeaders } = await startWorker();
+    const headers = {
+      authorization: `Bearer ${boot.token}`,
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'x-qwen-managed-lease-id': boot.leaseId,
+      'x-qwen-managed-lease-epoch': String(boot.epoch),
+    };
+    const post = async (
+      route: string,
+      body: unknown,
+      wireHeaders: Record<string, string> = headers,
+    ) => {
+      const response = await fetch(worker.ready.url + route, {
+        method: 'POST',
+        headers: wireHeaders,
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const cwdRelative = 'conversations/ext-shell';
+    await fs.mkdir(path.join(boot.mountRoot, cwdRelative), { recursive: true });
+    const binding = {
+      tenantId: boot.tenantId,
+      workspaceId: boot.workspaceId,
+      workspaceGeneration: boot.workspaceGeneration,
+      storageId: boot.storageId,
+      cwdRelative,
+      contextRevision: '1',
+      contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+    };
+    const contextDigest = computeManagedContextDigest(binding);
+    await post('/internal/managed-runtime/v3/context', {
+      protocolVersion: 3,
+      managedContext: 'managed-context/1',
+      operationId: 'install-ext-shell',
+      sessionId: 'runtime-session-ext',
+      binding,
+      contextDigest,
+    });
+    const activation = {
+      protocolVersion: 1,
+      sessionId: 'runtime-session-ext',
+      contextDigest,
+      contextConfigRef: binding.contextConfigRef,
+      profile: WORKSPACE_EXECUTION_PROFILE,
+    };
+    await post(WORKSPACE_ACTIVATION_ROUTE.path, {
+      ...activation,
+      operation: 'activate',
+    });
+
+    const input = { command: 'printf broker-pull-ext-witness' };
+    const reference = {
+      sessionId: 'runtime-session-ext',
+      promptId: 'prompt-ext',
+      callId: 'call-ext',
+      argsDigest: managedToolDigest(input),
+    };
+    const capture = {
+      tenantId: boot.tenantId,
+      sessionId: 'harness-session-ext',
+      turnId: 'prompt-ext',
+      executionCallId: 'exec-ext-1',
+      bindingGeneration: '1',
+      capturePolicy: 'complete_required' as const,
+    };
+    const began = await post(
+      '/internal/managed-runtime/v2/publication:begin',
+      {
+        protocolVersion: 2,
+        reference,
+        capture,
+        expiresAt: Date.now() + 60_000,
+        captureId: 'capture-ext-1',
+      },
+      publicationHeaders,
+    );
+    const channelId = began.channelId as string;
+    const executed = await post('/internal/managed-runtime/v3/execute', {
+      protocolVersion: 3,
+      toolResult: 'managed-tool-result/1',
+      reference,
+      toolName: 'run_shell_command',
+      input,
+      capture,
+    });
+    expect(['executing', 'settled']).toContain(executed.state);
+    let settled = executed;
+    await vi.waitFor(
+      async () => {
+        if (settled.state === 'settled') return;
+        settled = await post('/internal/managed-runtime/v3/status', {
+          protocolVersion: 3,
+          toolResult: 'managed-tool-result/1',
+          reference,
+          afterSequence: 0,
+        });
+        expect(settled.state).toBe('settled');
+      },
+      { timeout: 10_000 },
+    );
+    expect(settled.result.capture?.captureStatus).toBe('complete');
+
+    let stdout = '';
+    for (const streamId of ['stdout', 'stderr'] as const) {
+      let sequence = 0;
+      for (;;) {
+        const read = await post(
+          '/internal/managed-runtime/v2/publication:read',
+          {
+            protocolVersion: 2,
+            channelId,
+            streamId,
+            sequence,
+            acknowledgedSequence: sequence - 1,
+          },
+          publicationHeaders,
+        );
+        expect(read.state).toBe('ready');
+        if (streamId === 'stdout')
+          stdout += Buffer.from(read.bytes as string, 'base64').toString();
+        if (read.receipt.eof) {
+          await post(
+            '/internal/managed-runtime/v2/publication:read',
+            {
+              protocolVersion: 2,
+              channelId,
+              streamId,
+              sequence,
+              acknowledgedSequence: sequence,
+            },
+            publicationHeaders,
+          );
+          break;
+        }
+        sequence++;
+      }
+    }
+    expect(stdout).toBe('broker-pull-ext-witness');
+
+    await post(WORKSPACE_ACTIVATION_ROUTE.path, {
+      ...activation,
+      operation: 'release',
+    });
+    const stopped = await post(
+      '/internal/managed-runtime/v2/publication:stop-drained',
+      { protocolVersion: 2, channel: 'all' },
+      publicationHeaders,
+    );
+    expect(stopped).toMatchObject({
+      state: 'drained',
+      proof: { kind: 'external-publication' },
+    });
   });
 
   it('shares publication channels across main and legacy listeners with closed identity checks', async () => {
@@ -1183,6 +1498,108 @@ it.skipIf(process.platform === 'win32')(
     );
     await expect(
       publication.prepare({ ...request, reference }),
+    ).rejects.toThrow('publication is closed');
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'allows stopDrained after an already-drained channel horizon lapses but still refuses an undrained lapsed channel',
+  async () => {
+    publication = new ManagedExternalPublication(root, {
+      ...boot,
+      isolationClass: 'workspace',
+    });
+    const ledger = ManagedRuntimeLedger.create({
+      workFile: path.join(root, 'ledger-expired.json'),
+      worker: {
+        pid: process.pid,
+        pgid: process.pid,
+        hostPid: process.ppid,
+        incarnation: boot.runtimeIncarnation,
+        startedAt: Date.now(),
+      },
+    });
+    const executor = new ManagedToolExecutor(
+      async () => createManagedToolSet(root, 'runtime-session-a'),
+      publication,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ledger, sshForegroundOnly: true },
+    );
+    closers.push(() => executor.close());
+    const input = { command: 'printf drained-before-expiry' };
+    const reference = {
+      ...request.reference,
+      argsDigest: managedToolDigest(input),
+    };
+    const horizon = Date.now() + 5_000;
+    const channelId = await publication.begin(
+      { ...request, reference },
+      horizon,
+      captureId,
+    );
+    await executor.executeV3({
+      reference,
+      input,
+      toolName: 'run_shell_command',
+      capture: request.capture,
+    });
+    await vi.waitFor(
+      () => expect(executor.statusV3(reference).state).toBe('settled'),
+      { timeout: 10_000 },
+    );
+    for (const streamId of ['stdout', 'stderr'] as const) {
+      let sequence = 0;
+      for (;;) {
+        const read = await publication.read(
+          channelId,
+          streamId,
+          sequence,
+          sequence - 1,
+        );
+        if (read.state !== 'ready') throw new Error('capture not ready');
+        if (read.receipt.eof) {
+          await publication.read(channelId, streamId, sequence, sequence);
+          break;
+        }
+        sequence++;
+      }
+    }
+    vi.spyOn(Date, 'now').mockReturnValue(horizon + 60_000);
+    const drained = await publication.stopDrained(executor);
+    expect(drained).toMatchObject({ state: 'drained' });
+
+    const undrainedPublication = new ManagedExternalPublication(root, {
+      ...boot,
+      isolationClass: 'workspace',
+    });
+    const undrainedExecutor = new ManagedToolExecutor(
+      async () => createManagedToolSet(root, 'runtime-session-a'),
+      undrainedPublication,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ledger, sshForegroundOnly: true },
+    );
+    closers.push(() => undrainedExecutor.close());
+    closers.push(() => undrainedPublication.close());
+    vi.restoreAllMocks();
+    const shortHorizon = Date.now() + 1_000;
+    await undrainedPublication.begin(
+      { ...request, reference },
+      shortHorizon,
+      captureId,
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(shortHorizon + 60_000);
+    await expect(
+      undrainedPublication.stopDrained(undrainedExecutor),
     ).rejects.toThrow('publication is closed');
   },
 );
