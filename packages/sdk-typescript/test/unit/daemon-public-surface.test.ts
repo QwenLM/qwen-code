@@ -132,6 +132,8 @@ import type {
   DaemonRestartRecoveryDismissBatchResult,
   DaemonRestartRecoveryDismissRequest,
   DaemonRestartRecoveryDismissResult,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -426,6 +428,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionTurnIndexPage['chapters']>().toEqualTypeOf<
       DaemonSessionTurnChapter[] | undefined
     >();
+    expectTypeOf<DaemonSessionTurnIndexPage['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[] | undefined
+    >();
+    expectTypeOf<DaemonSessionTurnBookmarksResult['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[]
+    >();
     expectTypeOf<
       DaemonSessionTurnChapterTitleRequest['chapterTimeZone']
     >().toEqualTypeOf<string>();
@@ -672,6 +680,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
       includeMetrics?: boolean;
       metricsSince?: number;
+      workspace?: string;
     }>();
     const detailVar = 'summary' as DaemonStatusReportDetail;
     const typedClient = {
