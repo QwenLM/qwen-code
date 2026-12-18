@@ -416,7 +416,7 @@ class ManagedActionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command",
+    @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command", "record_artifact",
             "todo_write", "loop_wakeup", "cron_create", "cron_list", "cron_delete", "context_search", "context_remember", "context_get", "context_forget",
             "team_create", "task_create", "task_update", "workflow",
             "request_shutdown", "exit_plan_mode", "team_plan_approval"})
@@ -429,6 +429,7 @@ class ManagedActionsTest {
             case "write_file" -> "{ \"file_path\" : \"notes.md\", \"content\" : \"\\u4e2d\\n\" }";
             case "edit" -> "{ \"file_path\" : \"notes.md\", \"old_string\" : \"a\", \"new_string\" : \"b\" }";
             case "run_shell_command" -> "{ \"command\" : \"printf 'text'\" }";
+            case "record_artifact" -> "{ \"title\" : \"PR 42\", \"kind\" : \"link\", \"url\" : \"https://example.com/pr/42\" }";
             // #15076: the task list is the only preview this profile adds.
             case "todo_write" -> "{ \"todos\" : [ { \"id\" : \"1\", \"content\" : \"audit\", \"status\" : \"pending\" } ] }";
             case "loop_wakeup" -> "{ \"delaySeconds\" : 60, \"prompt\" : \"/loop tick\" }";
@@ -462,6 +463,34 @@ class ManagedActionsTest {
         }
         mvc.perform(auth(get(path(session, journal.id)), tenant(), "owner"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void previewsOnlyTheArgumentsOfTheMcpOperationBoundToTheActionAlias() throws Exception {
+        String alias = "mcp_972792a18f81d1657032366472aa818b";
+        for (int generation : List.of(4, 5)) {
+            String tenant = tenant();
+            String session = session(tenant);
+            ObjectNode payload = json.createObjectNode().put("toolName", "managed_mcp_call");
+            ObjectNode input = payload.putObject("input").put("kind", "mcp-invoke").put("serverId", "suite:echo")
+                    .put("serverRevision", 2).put("configRevision", 1).put("catalogRevision", 3).put("connectionGeneration", generation);
+            input.putObject("sessionKey").put("tenantId", tenant).put("sessionId", session).put("workspaceId", "private-workspace");
+            input.putObject("grant").put("ownerId", "private-owner").put("token", "private-token");
+            input.putObject("request").put("kind", "tool_call").put("name", "ping").putObject("arguments").put("message", "hello");
+            ActionJournal journal = inputJournal(tenant, session, payload.toString());
+            journal.options.put("toolName", alias);
+            journal.change("requested", null);
+            if (generation != 4) {
+                assertNoInputPreview(tenant, session, journal.id);
+                continue;
+            }
+            for (JsonNode view : inputViews(tenant, session, journal.id)) {
+                String preview = view.path(view.has("actionId") ? "inputPreview" : "input_preview").path("text").asText();
+                assertThat(json.readTree(preview)).isEqualTo(json.readTree("""
+                        {"toolName":"managed_mcp_call","input":{"serverId":"suite:echo","operation":"ping","arguments":{"message":"hello"}}}
+                        """));
+            }
+        }
     }
 
     @Test
