@@ -830,7 +830,10 @@ export type {
 } from './types.js';
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';

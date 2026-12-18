@@ -27,6 +27,7 @@ import {
   type ManagedLocalServeOptions,
 } from './managed-local-frontdoor-options.js';
 import {
+  readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
 } from './managed-local-runtime.js';
@@ -556,6 +557,7 @@ export async function runManagedLocalServe(
       process.env['QWEN_SERVER_TOKEN'],
       state.publicToken,
     );
+    const runtimeMetadata = await readManagedLocalRuntimeMetadata(runtime);
     frontDoor = await runQwenServe(
       buildFrontDoorRunQwenServeOptions(
         options,
@@ -587,6 +589,14 @@ export async function runManagedLocalServe(
               state.writerBindingKey,
               state.runtimeCredentialKey,
             ],
+            runtimeInfo: {
+              ...runtimeMetadata,
+              approvalMode,
+              modelCount: models.length,
+              ...(defaultModelId ? { defaultModelId } : {}),
+              mcpManifestActive: Boolean(assetManifestPaths.mcpManifestPath),
+              hookManifestActive: Boolean(assetManifestPaths.hookManifestPath),
+            },
           },
         },
       },

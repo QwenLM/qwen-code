@@ -8,7 +8,9 @@ import type {
   DaemonStatusReport,
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
+  ManagedLocalOpsStatusResponse,
 } from '@qwen-code/sdk/daemon';
+import { formatManagedLocalOpsExportLines } from '../managed/managed-local-ops-diagnostics';
 import type { DiskFreshnessState } from './daemon-disk-copy';
 import {
   ENGLISH_FRESHNESS_LABELS,
@@ -74,6 +76,10 @@ export interface DaemonDiagnosticsExportInput {
    * full report, so the clipboard cannot show a healthier reading than the card.
    */
   summaryErrored?: boolean;
+  /** Optional local Managed runtime ops snapshot (when running `qwen serve --managed`). */
+  managedLocalOps?: ManagedLocalOpsStatusResponse | null;
+  /** Optional error from fetching local Managed runtime diagnostics. */
+  managedLocalOpsError?: string | null;
 }
 
 const REDACTED = '[REDACTED]';
@@ -480,6 +486,8 @@ export function formatDaemonDiagnosticsSummary({
   issues,
   overloadHint,
   summaryErrored = false,
+  managedLocalOps,
+  managedLocalOpsError,
 }: DaemonDiagnosticsExportInput): string {
   const { daemon, runtime, security, limits } = report;
   // Live fields must come from whichever report is newer, not from the full
@@ -893,6 +901,14 @@ export function formatDaemonDiagnosticsSummary({
       }
     }
   }
+
+  lines.push(
+    ...formatManagedLocalOpsExportLines(
+      managedLocalOps,
+      managedLocalOpsError,
+      redactDiagnosticText,
+    ),
+  );
 
   return lines.join('\n');
 }

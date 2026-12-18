@@ -78,7 +78,13 @@ import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
-import { hasManagedAppMarker } from '../../ManagedStandaloneApp';
+import {
+  combineDaemonStatusWithManagedOps,
+  deriveManagedLocalOpsIssues,
+  useManagedLocalOps,
+  type ManagedLocalOpsSyncUpdate,
+} from '../managed/managed-local-ops-diagnostics';
+import { hasManagedAppMarker } from '../../utils/managed-app-marker';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -1029,6 +1035,7 @@ function DaemonStatusDialogInner({
   overloadHint,
   overloadHintSource,
   onSummarySync,
+  onManagedLocalOpsSync,
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
@@ -1044,6 +1051,7 @@ function DaemonStatusDialogInner({
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onManagedLocalOpsSync?: (update: ManagedLocalOpsSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
@@ -1175,6 +1183,27 @@ function DaemonStatusDialogInner({
   const [autoRefreshPaused, setAutoRefreshPaused] = useState(false);
   const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
 
+  const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
+  const [managedOpsPollKey, setManagedOpsPollKey] = useState(0);
+  const managedOpsClient = (workspace as { client?: DaemonClient }).client;
+  const managedOpsRequester = useMemo(
+    () =>
+      createDaemonRestRequest(
+        workspace.baseUrl,
+        workspace.token || getDaemonToken(),
+        managedOpsClient,
+      ),
+    [workspace.baseUrl, workspace.token, managedOpsClient],
+  );
+  const managedOpsActive = !connectionsOnly && Boolean(managedLocalOpsEnabled);
+  const managedOps = useManagedLocalOps({
+    enabled: managedOpsActive,
+    requester: managedOpsRequester,
+    refreshKey: managedOpsRefreshKey,
+    pollKey: managedOpsPollKey,
+    onSync: onManagedLocalOpsSync,
+  });
+
   // Skip a tick when auto-refresh is paused, when the tab is backgrounded
   // (matching the sidebar poll), or when the previous poll is still
   // outstanding: useDaemonResource discards stale completions but does not
@@ -1186,18 +1215,20 @@ function DaemonStatusDialogInner({
     const timer = window.setInterval(() => {
       if (document.hidden || summaryPollInFlightRef.current) return;
       summaryPollInFlightRef.current = true;
+      if (managedOpsActive) setManagedOpsPollKey((count) => count + 1);
       void summaryReload().finally(() => {
         summaryPollInFlightRef.current = false;
       });
     }, DAEMON_HEALTH_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [connectionsOnly, autoRefreshPaused, summaryReload]);
+  }, [connectionsOnly, autoRefreshPaused, summaryReload, managedOpsActive]);
 
   const toggleAutoRefresh = useCallback(() => {
     if (autoRefreshPaused) {
       setAutoRefreshPaused(false);
       if (!document.hidden && !summaryPollInFlightRef.current) {
         summaryPollInFlightRef.current = true;
+        if (managedOpsActive) setManagedOpsPollKey((count) => count + 1);
         void summaryReload().finally(() => {
           summaryPollInFlightRef.current = false;
         });
@@ -1205,7 +1236,7 @@ function DaemonStatusDialogInner({
     } else {
       setAutoRefreshPaused(true);
     }
-  }, [autoRefreshPaused, summaryReload]);
+  }, [autoRefreshPaused, summaryReload, managedOpsActive]);
 
   const onSummarySyncRef = useRef(onSummarySync);
   onSummarySyncRef.current = onSummarySync;
@@ -1234,7 +1265,6 @@ function DaemonStatusDialogInner({
     };
   }, [connectionsOnly, autoRefreshPaused]);
 
-  const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
   const refreshAll = useCallback(() => {
     void summaryReload();
     void fullReload();
@@ -2145,13 +2175,28 @@ function DaemonStatusDialogInner({
       ),
     ];
   })();
+  const managedLocalIssues = managedOpsActive
+    ? deriveManagedLocalOpsIssues(
+        managedOps.status,
+        managedOps.error,
+        managedOps.hidden,
+      )
+    : [];
+  const allDisplayedIssues =
+    managedLocalIssues.length > 0
+      ? [...displayedIssues, ...managedLocalIssues]
+      : displayedIssues;
+  const allExportIssues =
+    managedLocalIssues.length > 0
+      ? [...exportIssues, ...managedLocalIssues]
+      : exportIssues;
   const liveDiskCritical = Boolean(
     liveDiskSpace?.enabled && liveDiskSpace.level === 'critical',
   );
   // Combine full-report status with live overload/hint/disk transitions and any
   // live issues reported by the fresher summary so the toolbar badge never
   // contradicts the diagnostics cards, issues list, or runtime rows.
-  const effectiveStatus: DaemonStatusReportLevel =
+  const baseEffectiveStatus: DaemonStatusReportLevel =
     resolvedOverloadReport !== rollupReport
       ? liveDiskCritical ||
         displayedIssues.some((issue) => issue.severity === 'error') ||
@@ -2174,6 +2219,14 @@ function DaemonStatusDialogInner({
               displayedIssues.length === 0
             ? 'ok'
             : rollupReport.status;
+  const effectiveStatus: DaemonStatusReportLevel = managedOpsActive
+    ? combineDaemonStatusWithManagedOps(
+        baseEffectiveStatus,
+        managedOps.status,
+        managedOps.error,
+        managedOps.hidden,
+      )
+    : baseEffectiveStatus;
   const acp = runtime.transport.acp;
   const rateRejected = Object.values(
     runtime.rateLimit.rejectedSinceStart,
@@ -2227,9 +2280,17 @@ function DaemonStatusDialogInner({
                 report,
                 fullReport: fullTargetMatchesSelection ? fullReport : undefined,
                 effectiveStatus,
-                issues: exportIssues,
+                issues: allExportIssues,
                 overloadHint,
                 summaryErrored: Boolean(summary.error),
+                managedLocalOps:
+                  managedOpsActive && !managedOps.hidden
+                    ? managedOps.status
+                    : undefined,
+                managedLocalOpsError:
+                  managedOpsActive && !managedOps.hidden
+                    ? managedOps.error
+                    : undefined,
               });
               void writeClipboardText(text).then(
                 flashDiagnosticsCopied,
@@ -2286,9 +2347,9 @@ function DaemonStatusDialogInner({
         />
       )}
 
-      {displayedIssues.length > 0 && (
+      {allDisplayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {displayedIssues.map((issue, index) => {
+          {allDisplayedIssues.map((issue, index) => {
             const recoveryTarget = handleRestartChannelTarget
               ? resolveRecoverableChannelIssue(issue, resolvedOverloadReport)
               : null;
@@ -2644,7 +2705,7 @@ function DaemonStatusDialogInner({
                 </div>
               }
             >
-              <ManagedLocalOpsCard refreshKey={managedOpsRefreshKey} />
+              <ManagedLocalOpsCard controller={managedOps} />
             </ErrorBoundary>
           )}
 
@@ -2794,6 +2855,7 @@ export function DaemonStatusDialog({
   overloadHint,
   overloadHintSource,
   onSummarySync,
+  onManagedLocalOpsSync,
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
@@ -2807,6 +2869,7 @@ export function DaemonStatusDialog({
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onManagedLocalOpsSync?: (update: ManagedLocalOpsSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
@@ -2833,6 +2896,7 @@ export function DaemonStatusDialog({
         overloadHint={overloadHint}
         overloadHintSource={overloadHintSource}
         onSummarySync={onSummarySync}
+        onManagedLocalOpsSync={onManagedLocalOpsSync}
         onPollingActiveChange={onPollingActiveChange}
         onOpenDaemonSettings={onOpenDaemonSettings}
         onOpenSession={onOpenSession}

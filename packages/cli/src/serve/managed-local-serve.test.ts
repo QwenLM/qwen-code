@@ -46,6 +46,7 @@ vi.mock('./managed-local-runtime.js', () => ({
     serverJar: '/package/server.jar',
     cliEntry: '/package/cli.js',
   }),
+  readManagedLocalRuntimeMetadata: async () => ({}),
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
