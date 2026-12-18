@@ -4,4 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const MAX_REMEMBER_CONTENT_BYTES = 64 * 1024;
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/runtime/workspace-memory-remember-constants.js';

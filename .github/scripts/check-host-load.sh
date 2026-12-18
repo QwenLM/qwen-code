@@ -15,7 +15,7 @@
 # The gate does not queue: GitHub has already placed this job, and only a
 # re-run can move it to another host. What it changes is WHEN the job fails.
 # Breaching before the suites start costs a minute and says "re-run to land on
-# a host with headroom"; breaching during them costs the step's whole 45-minute
+# a host with headroom"; breaching during them costs the step's whole 55-minute
 # budget and reports a test failure that no PR authored. The five-minute load
 # average is the input, not the one-minute one: the latter spikes on a
 # neighbour's collection phase and would refuse hosts that are about to idle.

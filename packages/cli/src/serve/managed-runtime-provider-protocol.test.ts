@@ -15,7 +15,6 @@ import {
   MAX_PROVIDER_MEDIA_RESULT_BYTES,
   ManagedRuntimeProviderProtocolError,
   MANAGED_RUNTIME_PROVIDER_ROUTE,
-  MANAGED_WORKSPACE_CONTEXT_FILE_CHARS,
   fitManagedRuntimeProviderResult,
   managedRuntimeProviderLimit,
   parseManagedRuntimeProviderOperation,
@@ -304,39 +303,11 @@ describe('managed-runtime-provider/1', () => {
     ).toThrow('digest changed');
   });
 
-  it('admits only the known context files, in order and within the cap', () => {
-    const operation = { kind: 'workspace-context' } as const;
-    const parse = (files: unknown) =>
-      parseManagedRuntimeProviderResult(operation, { files }, session);
-    const files = [
-      { name: 'QWEN.md', text: 'rules' },
-      { name: 'AGENTS.md', text: '' },
-    ];
-    expect(parse(files)).toEqual(files);
-    expect(parse([])).toEqual([]);
-    expect(
-      parseManagedRuntimeProviderOperation(
-        { kind: 'workspace-context' },
-        session,
-      ),
-    ).toEqual(operation);
-    for (const invalid of [
-      [{ name: '../etc/passwd', text: 'x' }],
-      [files[1], files[0]],
-      [files[0], files[0]],
-      [{ name: 'QWEN.md', text: 1 }],
-      [{ name: 'QWEN.md', text: 'x', path: '/etc' }],
-      [
-        {
-          name: 'QWEN.md',
-          text: 'x'.repeat(MANAGED_WORKSPACE_CONTEXT_FILE_CHARS + 1),
-        },
-      ],
-    ])
-      expect(() => parse(invalid)).toThrow();
+  it('refuses the retired workspace-context control', () => {
+    // Instructions are pinned in the Managed store; no turn reads them here.
     expect(() =>
       parseManagedRuntimeProviderOperation(
-        { kind: 'workspace-context', path: '/' },
+        { kind: 'workspace-context' },
         session,
       ),
     ).toThrow();
@@ -1314,24 +1285,40 @@ it('refuses rewind outcomes that cannot form a valid stored receipt', () => {
     expect(
       parseManagedRuntimeProviderResult(operation, valid, session),
     ).toEqual(valid);
-  for (const invalid of [
-    { ...outcome, filesChanged: ['a.txt', 'a.txt'] },
-    { ...outcome, filesChanged: ['missing.txt'] },
-    { ...outcome, filesChanged: ['constructor'] },
-    { ...outcome, conflict: true },
-    {
-      ...outcome,
-      state: {
-        ...state,
-        snapshots: [
-          { ...state.snapshots[0], promptId: session.harnessSessionId },
-        ],
+  for (const [invalid, expected] of [
+    [
+      { ...outcome, filesChanged: ['a.txt', 'a.txt'] },
+      'filesChanged contains duplicate paths',
+    ],
+    [
+      { ...outcome, filesChanged: ['missing.txt'] },
+      'filesChanged must contain only tracked paths',
+    ],
+    [
+      { ...outcome, filesChanged: ['constructor'] },
+      'filesChanged must contain only tracked paths',
+    ],
+    [{ ...outcome, conflict: true }, 'conflict must have no changed paths'],
+    [
+      {
+        ...outcome,
+        state: {
+          ...state,
+          snapshots: [
+            { ...state.snapshots[0], promptId: session.harnessSessionId },
+          ],
+        },
       },
-    },
-  ])
+      'promptId is not a retained snapshot',
+    ],
+  ] as const) {
     expect(() =>
       parseManagedRuntimeProviderResult(operation, invalid, session),
     ).toThrow(ManagedRuntimeProviderProtocolError);
+    expect(() =>
+      parseManagedRuntimeProviderResult(operation, invalid, session),
+    ).toThrow(expected);
+  }
   for (const filesChanged of [['./a.txt'], [null]])
     expect(() =>
       parseManagedRuntimeProviderResult(

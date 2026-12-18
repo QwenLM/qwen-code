@@ -35,6 +35,7 @@ export interface Palette {
   borderFocused: string;
   borderDefault: string;
   hover: string;
+  surface?: string;
   /** Mode background; lets selection colors keep contrast on light themes. */
   bg?: string;
   selectionBg?: string;
@@ -145,6 +146,7 @@ function buildSyntax(
  */
 export function markdownMarkupTokens(
   mode: 'dark' | 'light',
+  textFg?: string,
 ): Record<
   string,
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
@@ -152,6 +154,7 @@ export function markdownMarkupTokens(
   const heading = mode === 'light' ? '#0550ae' : '#7aa2f7';
   const inlineCode = mode === 'light' ? '#0a3069' : '#9ece6a';
   const link = mode === 'light' ? '#0969da' : '#7aa2f7';
+  const text = textFg || (mode === 'light' ? '#1f2328' : '#e6edf3');
   const headingStyle = { fg: heading, bold: true };
   return {
     'markup.heading': headingStyle,
@@ -162,8 +165,8 @@ export function markdownMarkupTokens(
     'markup.heading.5': headingStyle,
     'markup.heading.6': headingStyle,
     'markup.raw': { fg: inlineCode },
-    'markup.italic': { italic: true },
-    'markup.strong': { bold: true },
+    'markup.italic': { fg: text, italic: true },
+    'markup.strong': { fg: text, bold: true },
     'markup.link': { fg: link },
     'markup.link.label': { fg: link },
     'markup.link.url': { fg: link, underline: true },
@@ -188,7 +191,12 @@ function dimThoughtTokens(
 ): Record<string, StyleDefinitionInput> {
   const dimmed = { ...styles };
   for (const token of Object.keys(dimmed)) {
-    if (token === 'default' || token.startsWith('markup.heading')) {
+    if (
+      token === 'default' ||
+      token === 'markup.strong' ||
+      token === 'markup.italic' ||
+      token.startsWith('markup.heading')
+    ) {
       dimmed[token] = { ...dimmed[token], fg: C.dim };
     }
   }
@@ -229,6 +237,7 @@ export function applyThemeMode(
   // The dark surface has no `bg` (terminal transparency); Object.assign
   // never deletes keys, so a previous light `bg` must be cleared explicitly.
   C.bg = surface.bg;
+  C.surface = undefined;
   GRADIENT = DEFAULT_GRADIENT;
   setSyntax(buildSyntax(m));
 }
@@ -249,17 +258,20 @@ export function applyOpenTuiTheme(definition: OpenTuiThemeDefinition): void {
   THEME_REVISION++;
   const light = definition.type === 'light';
   const surface = light ? LIGHT : DARK;
-  // Empty-string palette values mean "no color" in ink themes (the NoColor
-  // theme is all empty strings) and must stay unset like unresolvable ones.
+  // Missing and empty palette values stay unset like unresolvable colors.
   const palette = Object.fromEntries(
     Object.entries(definition.palette)
-      .map(([key, value]) => [key, value === '' ? undefined : toHex(value)])
+      .map(([key, value]) => [
+        key,
+        typeof value === 'string' && value !== '' ? toHex(value) : undefined,
+      ])
       .filter(([, hex]) => hex !== undefined),
   ) as Partial<Palette>;
   Object.assign(C, surface, palette);
   // The dark surface intentionally has no `bg` (keeps terminal transparency);
   // Object.assign never clears keys, so reset it explicitly.
   C.bg = surface.bg;
+  C.surface = palette.surface;
   // Same parseColor reason as the palette: resolve the stops to #rrggbb.
   // Fewer than two survivors means no ramp at all — ink renders the logo
   // uncolored in that case rather than painting a single stop.
@@ -287,6 +299,6 @@ export function applyOpenTuiTheme(definition: OpenTuiThemeDefinition): void {
     ...syntaxStyles,
     // Markdown structure tokens are not part of the ink hljs maps; keep
     // headings/inline styling alive on the theme's dark/light family.
-    ...markdownMarkupTokens(light ? 'light' : 'dark'),
+    ...markdownMarkupTokens(light ? 'light' : 'dark', palette.text),
   });
 }

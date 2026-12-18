@@ -1,23 +1,27 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.sql.DataSource;
 
 /** Runs the placement/grant/release cases against the real canonical MySQL schema. */
+@Execution(ExecutionMode.SAME_THREAD)
 public class HarnessPlacementMySqlIT extends HarnessPlacementStoreTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource source() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
+        return database.initializedSource();
     }
 
-    @AfterEach
-    void cleanup() {
-        if (database != null) {
-            database.close();
-        }
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLifecycleClaimNamesAHeldTenantGuardWithinItsBound(boolean placementGuard) throws Exception {
+        requireBoundedLifecycleGuardWait(placementGuard);
     }
 }

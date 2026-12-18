@@ -66,8 +66,17 @@ vi.mock('../hooks/atCommandProcessor.js', () => ({
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
   runVisionBridge: (options: unknown) => control.vision(options),
-  finalizeToolResponses: (...args: unknown[]) => control.finalize(...args),
 }));
+// Where the shared loop's batch finalizes its results.
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/tools/tool-response-finalizer.js')
+    >()),
+    finalizeToolResponses: (...args: unknown[]) => control.finalize(...args),
+  }),
+);
 
 type Frame = CLIMessage | ControlMessage;
 const content = (value: string): ServerLlmStreamEvent => ({
@@ -172,9 +181,12 @@ function setup(
     isInitialized: () => true,
     getChat: () => ({ getGenerationConfig: () => ({ tools: [] }) }),
     addHistory: vi.fn(async () => {}),
+    getHistoryToolCallFingerprints: () => [],
+    recordCompletedToolCall: vi.fn(),
   };
   const config = {
     initialize: vi.fn(async () => {}),
+    isEventBusAgentLoopEnabled: () => true,
     getGeminiClient: () => client,
     getSessionId: () => 'session-output',
     getModel: () => 'test-model',
@@ -826,12 +838,20 @@ describe('logical tools and actual permission transitions', () => {
     const h = setup(toolHop());
     await h.run();
     const frames = await h.frames();
-    expect(
-      frames.filter((frame) => frame.type === 'control_request'),
-    ).toHaveLength(1);
-    expect(
-      frames.filter((frame) => frame.type === 'control_response'),
-    ).toHaveLength(0);
+    const requests = frames.filter((frame) => frame.type === 'control_request');
+    expect(requests).toHaveLength(1);
+    // On the kernel, a batch that ends without a decision closes the request
+    // as denied.
+    const responses = frames.filter(
+      (frame) => frame.type === 'control_response',
+    );
+    expect(responses).toHaveLength(1);
+    expect(responses[0]).toMatchObject({
+      response: {
+        request_id: requests[0].request_id,
+        response: { allowed: false },
+      },
+    });
   });
 
   it.each([false, true])(
@@ -929,18 +949,27 @@ describe('logical tools and actual permission transitions', () => {
         await options.onAllToolCallsComplete([call]);
       });
       const h = setup(toolHop());
+      const markAllReadsEvictedFromHistory = vi.fn();
+      Object.assign(h.config, {
+        getFileReadCache: () => ({ markAllReadsEvictedFromHistory }),
+      });
       const emitToolResult = vi.spyOn(h.bridge, 'emitToolResult');
       await h.run();
 
+      // The finalized parts replace the read's body in the model's history.
+      expect(markAllReadsEvictedFromHistory).toHaveBeenCalledOnce();
       expect(control.finalize).toHaveBeenCalledOnce();
-      expect(control.finalize).toHaveBeenCalledWith(h.config, [
-        {
-          callId: request.callId,
-          toolName: request.name,
-          responseParts: call.response.responseParts,
-          persistedOutputFiles: undefined,
-          artifacts: undefined,
-        },
+      expect(control.finalize.mock.calls[0].slice(0, 2)).toEqual([
+        h.config,
+        [
+          {
+            callId: request.callId,
+            toolName: request.name,
+            responseParts: call.response.responseParts,
+            persistedOutputFiles: undefined,
+            artifacts: undefined,
+          },
+        ],
       ]);
       expect(emitToolResult).toHaveBeenCalledOnce();
       expect(emitToolResult).toHaveBeenCalledWith(
@@ -956,7 +985,6 @@ describe('logical tools and actual permission transitions', () => {
       expect(h.recorder.recordToolResult).toHaveBeenCalledWith(
         finalParts,
         expect.objectContaining({ callId: request.callId, resultDisplay }),
-        undefined,
       );
 
       const frames = await h.frames();

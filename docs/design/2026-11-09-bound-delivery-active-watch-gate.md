@@ -121,7 +121,15 @@ keyed `sessionId` → set of PR keys, the union of:
    word, the first non-flag positional is the PR number (an empty string
    is `Number('') === 0`, which the script rejects), and a gate carrying
    `--check`/`--claim`/`--release` is a one-shot probe invocation, never a
-   standing watch. The script word must be the EXECUTED command — the
+   standing watch. Every argv shape the script rejects is `none` here too:
+   an unknown flag, a second positional, a value flag whose value is
+   missing, empty or flag-shaped, a relative `--state-root`, and
+   `--reset-cursor` without `--release`. Reading such a gate as a watch
+   would stamp `watching: true` on a gate that exits 2 on every tick,
+   gating off bound delivery for a watch that never fires. Refusals that
+   depend on the filesystem rather than argv (a `--state-root` that is not
+   the clone's main worktree) cannot be mirrored here and stay `watch`.
+   The script word must be the EXECUTED command — the
    command word itself, or the word right after the `node` interpreter,
    skipping leading environment assignments: a lookalike script
    (`not-verify-pr-watch-gate.mjs`) or the name inside another command's

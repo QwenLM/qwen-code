@@ -313,4 +313,55 @@ describe('scripts/dev.js launcher', () => {
       existsSyncMock.mockImplementation(defaultExists);
     }
   });
+
+  it.each([
+    {
+      name: 'serve',
+      load: () => import('../dev.js?serve-source-map'),
+      source: 'packages/serve/src/support/runtime/workspace-remember-errors.ts',
+      deepPath: '@qwen-code/serve/support/runtime/workspace-remember-errors.js',
+    },
+    {
+      name: 'settings',
+      load: () => import('../dev.js?settings-source-map'),
+      source: 'packages/settings/src/config/environment-snapshot.ts',
+      deepPath: '@qwen-code/settings/config/environment-snapshot.js',
+    },
+  ])(
+    'resolves $name package deep paths to its src',
+    async ({ load, source, deepPath }) => {
+      // The package exports `./*` from dist/, which dev runs never build.
+      const defaultExists = existsSyncMock.getMockImplementation();
+      try {
+        existsSyncMock.mockImplementation((filePath) =>
+          normalizePath(filePath).endsWith(source),
+        );
+
+        await load();
+
+        const loaderCall = writeFileSyncMock.mock.calls.find(([filePath]) =>
+          normalizePath(filePath).endsWith('loader.mjs'),
+        );
+        const loader = await import(
+          `data:text/javascript;base64,${Buffer.from(loaderCall[1]).toString('base64')}`
+        );
+        const nextResolve = (specifier) => ({
+          url: `fallthrough:${specifier}`,
+          format: 'module',
+          shortCircuit: false,
+        });
+
+        const resolved = loader.resolve(deepPath, {}, nextResolve);
+        expect(resolved.shortCircuit).toBe(true);
+        expect(normalizePath(fileURLToPath(resolved.url))).toContain(source);
+        // A path with no source file is left to Node.
+        const missing = deepPath.replace(/[^/]+$/, 'missing.js');
+        expect(loader.resolve(missing, {}, nextResolve).url).toBe(
+          `fallthrough:${missing}`,
+        );
+      } finally {
+        existsSyncMock.mockImplementation(defaultExists);
+      }
+    },
+  );
 });
