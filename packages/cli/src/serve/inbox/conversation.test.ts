@@ -267,6 +267,12 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
           baseUrl: 'https://api.anthropic.com',
         },
         {
+          id: 'claude-subdomain',
+          name: 'Subdomain',
+          envKey: 'ANT_NATIVE_KEY',
+          baseUrl: 'https://us.api.anthropic.com',
+        },
+        {
           id: 'claude-proxy',
           name: 'Proxy',
           envKey: 'ANT_PROXY_KEY',
@@ -293,6 +299,11 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
       'claude-native(anthropic)',
       'anthropic',
       'https://api.anthropic.com/v1/messages',
+    ],
+    [
+      'claude-subdomain(anthropic)',
+      'anthropic',
+      'https://us.api.anthropic.com/v1/messages',
     ],
     [
       'claude-proxy(anthropic)',
@@ -358,6 +369,20 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   expect(proxyHeaders['User-Agent']).toMatch(
     /^claude-cli\/.* \(external, cli\)$/,
   );
+
+  const subdomainRoute = routes.find((r) => r.model === 'claude-subdomain')!;
+  await expect(
+    complete(
+      subdomainRoute,
+      [{ role: 'user', content: 'hello' }],
+      new AbortController().signal,
+    ),
+  ).resolves.toBe('anthropic ok');
+  const subdomainHeaders = calls[2].init.headers as Record<string, string>;
+  expect(subdomainHeaders['x-api-key']).toBe('native-secret');
+  expect(subdomainHeaders['Authorization']).toBeUndefined();
+  expect(subdomainHeaders['x-app']).toBeUndefined();
+  expect(subdomainHeaders['User-Agent']).toMatch(/^QwenCode\//);
 
   const sentBody = JSON.parse(String(calls[1].init.body));
   expect(sentBody).toEqual({

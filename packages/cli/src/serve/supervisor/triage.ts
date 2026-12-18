@@ -61,7 +61,7 @@ const evidence = reference.extend({
   excerpted: z.literal(true).optional(),
   goal: dialogue(goalBytes),
   lastReply: dialogue(replyBytes),
-  prSignals: z.array(field).max(4),
+  prSignals: z.array(field).max(10),
 });
 export const followUpIntent = z.enum(['clarify_blocker', 'check_delivery']);
 const categorySchema = z.enum([
@@ -249,7 +249,7 @@ export function createSupervisorTriage({
         session.state !== 'idle' ||
         session.incomplete !== false ||
         duplicates.has(session.sessionId) ||
-        session.prSignals?.length > 4
+        session.prSignals?.length > 10
       )
         continue;
       const parsed = evidence.safeParse({

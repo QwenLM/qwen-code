@@ -73,7 +73,7 @@
 - `packages/cli/src/serve/inbox/conversation-model.ts` 中的 `inboxRoutes` 通过 `buildAcpModelOptions` 同时发现 `AuthType.USE_OPENAI` 与 `AuthType.USE_ANTHROPIC`，保持与 `workspace-providers-status.ts` 完全一致的 `modelId` 与 `registryRouteKey` 映射。
 - 两种协议复用同一套 URL 与凭据守卫：拒绝 `visionOnly`、缺失显式 `registryBaseUrl` 或 `envKey`、URL 含凭据／查询串／片段、重定向（`redirect: 'error'`），且仅允许 `https:` 或回环 `127.0.0.1` / `[::1]`。
 - Anthropic 端点按 `${pathname.replace(/\/$/, '')}/v1/messages` 拼接。
-- Anthropic 请求头与 `packages/core/src/core/anthropicContentGenerator` 对齐：
+- Anthropic 请求头与 `packages/core/src/core/anthropicContentGenerator/` 对齐：
   - 始终发送 `Content-Type: application/json` 与 `anthropic-version: 2023-06-01`。
   - 原生 Anthropic 域名（`api.anthropic.com` 或 `*.anthropic.com`）：发送 `x-api-key: <apiKey>` 与真实 `QwenCode` `User-Agent`，不发送 `Authorization` 与 `x-app`。
   - 非原生代理（如 IdeaLab、本地回环）：发送 `Authorization: Bearer <apiKey>`、`x-app: cli` 与 `claude-cli/<version> (external, cli)` `User-Agent`，不发送 `x-api-key`。
@@ -99,16 +99,16 @@
 
 - `packages/sdk-typescript/src/daemon/session-supervisor.ts` 导出 `SESSION_SUPERVISOR_LIMIT`（24）、`SESSION_SUPERVISOR_CATEGORIES`、`SessionSupervisorRequest`、`SessionSupervisorFollowUpRequest`、`SessionSupervisorItem`、`validateSupervisorResult` 以及请求实现 `triageSessions` 与 `followUpSession`。
 - `packages/sdk-typescript/src/daemon/DaemonClient.ts` 仅保留薄委托方法（`triageSessions` 与 `followUpSession`）转发至 `session-supervisor.ts`，使 `DaemonClient.ts` 净增长严格控制在生产文件行数棘轮内，同时 100% 保持既有公开方法签名与行为不变。
-- 客户端校验拒绝非法工作区 ID（`.`、`..`、空白）、缺失路由键、空/重复/超限 `sessionIds`、非法 `roundId` 响应、畸形条目、非 `unknown` 上的 `diagnostic`、`excerpted: true` 与 `canFollowUp: true` 组合、非 `followup` 上的 `canFollowUp` 或 `followUpIntent`，以及未确认或长度非法的跟进文本。跟进请求的 HTTP 409 统一映射为 `'stale'`。
+- 客户端校验拒绝非法工作区 ID（`.`、`..`、空白）、缺失路由键、空/重复/超限 `sessionIds`、不完整 `items`（无论是否携带 `roundId`，必须与请求会话一一对应）、非法 `roundId` 响应、畸形条目、非 `unknown` 上的 `diagnostic`、`excerpted: true` 与 `canFollowUp: true` 组合、非 `followup` 上的 `canFollowUp` 或 `followUpIntent`，以及未确认或长度非法的跟进文本。跟进请求的 HTTP 409 统一映射为 `'stale'`。
 
 ## 验证与验收标准
 
 - 单元测试（`packages/cli` 与 `packages/sdk-typescript`）：
   - `snapshot.test.ts`：用隔离真实 JSONL 文件与仅列举桥接器验证 64 KiB 倒读、16 MiB / 4 MiB 上限、中文及转义字节边界、脱敏、`analysisOnly`、安静会话、等长编辑、状态变更与工作区隔离。
-  - `triage.test.ts`：假时钟单批超时（`25_000` ms）、`6/6/6/6` 分批（`batchSize * 4 = 24`）、并行健康批隔离、客户端中止、单条坏数据不连坐其余缓存兄弟条目、重复 ID 拒绝、全部 7 种 `SupervisorInvalidReason`、行首角色冒号注入检测、`excerpted: true` 的 `completed` 门控、`followUpIntent`、429 停调度、缓存隔离与零工具。
+  - `triage.test.ts`：假时钟单批超时（`25_000` ms）、`6/6/6/6` 分批（`batchSize * 4 = 24`）、并行健康批隔离、客户端中止、单条坏数据不连坐其余缓存兄弟条目、重复 ID 拒绝、接受 5–10 个 PR 信号并跳过超过 10 个、全部 7 种 `SupervisorInvalidReason`、行首角色冒号注入检测、`excerpted: true` 的 `completed` 门控、`followUpIntent`、429 停调度、缓存隔离与零工具。
   - `scope.test.ts`：可信运行时作用域、OpenAI 与 Anthropic 路由解析、凭证轮换、SSH/独立/临时工作区拒绝。
   - `conversation.test.ts`：Anthropic 原生与代理请求头、`max_tokens: 8192`、`thinking`/`redacted_thinking` 过滤与纯 `text` 拼接，以及纯 `thinking`/混入 `tool_use`/`server_tool_use`/`mcp_tool_use`/`max_tokens`/超限/重定向拒判。
   - `session-supervisor.test.ts` 与 `admit-follow-up.test.ts`：真实 HTTP 监听器验证严格鉴权、75 秒路由超时、轮次（15 分钟过期、100 上限、可重试重开、新轮替换）、`analysisOnly` 签发与准入拒绝、过期 409、重放拒绝与归档守卫核查。
-  - `DaemonClient.session-supervisor.test.ts`：作用域/确认守卫、`roundId` 续批、`excerpted` + `completed` 放行、`excerpted` + `canFollowUp` 拒绝、诊断码、`followUpIntent` 与 409 → `'stale'`。
+  - `DaemonClient.session-supervisor.test.ts`：作用域/确认守卫、`roundId` 续批、省略 `roundId` 时的完整响应校验、`excerpted` + `completed` 放行、`excerpted` + `canFollowUp` 拒绝、诊断码、`followUpIntent` 与 409 → `'stale'`。
 - 端到端验证：独立打包 `dist/cli.js` daemon 配本地回环 OpenAI + Anthropic 桩与合成会话（不读取真实用户会话，不调用外部真实模型）。
 - 遗留限制：外部真实模型在真实用户会话上的准确率与延迟评测不在本离线验证范围内。

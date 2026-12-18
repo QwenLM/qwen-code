@@ -112,6 +112,8 @@ describe('Supervisor follow-up admission', () => {
     { scheduledTaskPending: true },
     { hasTurnError: true },
     { pendingInteractions: [{}] },
+    { isWaitingForPermission: true },
+    { isWaitingForUserQuestion: true },
     { sessionId: 'other' },
   ])('rechecks live state after asynchronous reads: %o', async (change) => {
     const { live, dispatch, sendPrompt, currentVersion } = fixture();

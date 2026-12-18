@@ -89,8 +89,10 @@ it('posts only explicit identifiers to the authenticated scoped route', async ()
   }
   expect(fetch).not.toHaveBeenCalled();
   const body = { ...request, sessionIds };
+  const expected = sessionIds.map((sessionId) => ({ ...item, sessionId }));
+  fetch.mockResolvedValue(Response.json({ items: expected }));
   expect(await client.triageSessions(item.workspaceId, body)).toEqual({
-    items: [item],
+    items: expected,
   });
   const [url, init] = fetch.mock.calls[0]!;
   expect(url).toBe(
@@ -127,6 +129,24 @@ it('requires a matching round and complete response for batched requests', async
   expect(
     fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).roundId),
   ).toEqual(['new', roundId, roundId, roundId]);
+  client.dispose();
+});
+
+it('requires one result per requested session even without a round', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+  for (const [sessionIds, response] of [
+    [['s'], { items: [] }],
+    [['s', 'second'], { items: [item] }],
+  ] as const) {
+    fetch.mockResolvedValueOnce(Response.json(response));
+    await expect(
+      client.triageSessions(item.workspaceId, {
+        ...request,
+        sessionIds: [...sessionIds],
+      }),
+    ).rejects.toThrow('result');
+  }
   client.dispose();
 });
 

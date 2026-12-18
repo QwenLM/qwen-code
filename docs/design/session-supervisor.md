@@ -73,7 +73,7 @@ Out of scope: background polling, scheduled inference, autonomous dispatch, dura
 - In `packages/cli/src/serve/inbox/conversation-model.ts`, `inboxRoutes` discovers both `AuthType.USE_OPENAI` and `AuthType.USE_ANTHROPIC` via `buildAcpModelOptions`, preserving identical `modelId` and `registryRouteKey` mapping with `workspace-providers-status.ts`.
 - Both protocols enforce the same URL and credential guards: reject `visionOnly`, missing explicit `registryBaseUrl` or `envKey`, credentials/query/hash in URL, redirects (`redirect: 'error'`), and any non-HTTPS URL except loopback `127.0.0.1` / `[::1]`.
 - Construct the Anthropic endpoint as `${pathname.replace(/\/$/, '')}/v1/messages`.
-- Align Anthropic request headers with `packages/core/src/core/anthropicContentGenerator`:
+- Align Anthropic request headers with `packages/core/src/core/anthropicContentGenerator/`:
   - Always send `Content-Type: application/json` and `anthropic-version: 2023-06-01`.
   - Native Anthropic hosts (`api.anthropic.com` or `*.anthropic.com`): send `x-api-key: <apiKey>` and a truthful `QwenCode` `User-Agent`, omitting `Authorization` and `x-app`.
   - Non-native proxies (e.g. IdeaLab, loopback): send `Authorization: Bearer <apiKey>`, `x-app: cli`, and `claude-cli/<version> (external, cli)` `User-Agent`, omitting `x-api-key`.
@@ -99,16 +99,16 @@ Out of scope: background polling, scheduled inference, autonomous dispatch, dura
 
 - `packages/sdk-typescript/src/daemon/session-supervisor.ts` exports `SESSION_SUPERVISOR_LIMIT` (24), `SESSION_SUPERVISOR_CATEGORIES`, `SessionSupervisorRequest`, `SessionSupervisorFollowUpRequest`, `SessionSupervisorItem`, `validateSupervisorResult`, and the request helpers `triageSessions` and `followUpSession`.
 - `packages/sdk-typescript/src/daemon/DaemonClient.ts` keeps thin delegation methods (`triageSessions` and `followUpSession`) forwarding to `session-supervisor.ts`, keeping `DaemonClient.ts` growth strictly within the production file-size ratchet while preserving the exact public method signatures and behavior.
-- Client-side validation rejects invalid workspace IDs (`.`, `..`, blank), missing route keys, empty/duplicate/over-limit `sessionIds`, invalid `roundId` replies, malformed items, `diagnostic` on non-`unknown` items, `excerpted: true` combined with `canFollowUp: true`, `canFollowUp` or `followUpIntent` on non-`followup` items, and unconfirmed or invalid-length follow-up prompts. HTTP 409 on follow-up maps to `'stale'`.
+- Client-side validation rejects invalid workspace IDs (`.`, `..`, blank), missing route keys, empty/duplicate/over-limit `sessionIds`, incomplete `items` (not exactly one per requested session, regardless of `roundId`), invalid `roundId` replies, malformed items, `diagnostic` on non-`unknown` items, `excerpted: true` combined with `canFollowUp: true`, `canFollowUp` or `followUpIntent` on non-`followup` items, and unconfirmed or invalid-length follow-up prompts. HTTP 409 on follow-up maps to `'stale'`.
 
 ## Validation and acceptance criteria
 
 - Unit tests (`packages/cli` and `packages/sdk-typescript`):
   - `snapshot.test.ts`: isolated JSONL files and list-only bridge verifying backward 64 KiB scanning, 16 MiB / 4 MiB bounds, Chinese and escaped byte boundaries, redaction, `analysisOnly`, quiet sessions, same-size edits, state transitions, and workspace isolation.
-  - `triage.test.ts`: fake-timer per-batch timeout (`25_000` ms), `6/6/6/6` sub-batching (`batchSize * 4 = 24`), sibling batch isolation, client abort, single-item invalidation preserving valid cached siblings, duplicate-ID rejection, all 7 `SupervisorInvalidReason` values, line-start role-colon injection detection, `excerpted: true` `completed` gating, `followUpIntent`, 429 halt, cache isolation, and zero tools.
+  - `triage.test.ts`: fake-timer per-batch timeout (`25_000` ms), `6/6/6/6` sub-batching (`batchSize * 4 = 24`), sibling batch isolation, client abort, single-item invalidation preserving valid cached siblings, duplicate-ID rejection, 5–10 PR signals accepted and >10 skipped, all 7 `SupervisorInvalidReason` values, line-start role-colon injection detection, `excerpted: true` `completed` gating, `followUpIntent`, 429 halt, cache isolation, and zero tools.
   - `scope.test.ts`: trusted runtime scoping, OpenAI and Anthropic route resolution, credential rotation, SSH/standalone/scratch rejection.
   - `conversation.test.ts`: Anthropic native vs proxy headers, `max_tokens: 8192`, `thinking`/`redacted_thinking` filtering with text-only concatenation, rejection of `thinking`-only / mixed `tool_use` / `server_tool_use` / `mcp_tool_use` / `max_tokens` / oversize / redirects.
   - `session-supervisor.test.ts` and `admit-follow-up.test.ts`: real HTTP listener tests covering strict auth, 75 s route timeout, rounds (15-minute expiry, 100-ID cap, retryable reopening, replacement), `analysisOnly` issuance/admission refusal, stale 409, replay rejection, and archive guard checks.
-  - `DaemonClient.session-supervisor.test.ts`: scope/confirmation guards, `roundId` continuation, `excerpted` + `completed` acceptance, `excerpted` + `canFollowUp` rejection, diagnostics, `followUpIntent`, and 409 → `'stale'`.
+  - `DaemonClient.session-supervisor.test.ts`: scope/confirmation guards, `roundId` continuation, complete-response enforcement without `roundId`, `excerpted` + `completed` acceptance, `excerpted` + `canFollowUp` rejection, diagnostics, `followUpIntent`, and 409 → `'stale'`.
 - End-to-end verification: isolated packaged `dist/cli.js` daemon with local loopback OpenAI + Anthropic stubs and synthetic sessions (no real user sessions or external live models).
 - Open limits: live external model accuracy and latency on real user sessions remain outside this offline verification scope.
