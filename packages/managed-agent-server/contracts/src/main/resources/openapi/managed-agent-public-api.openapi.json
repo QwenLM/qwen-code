@@ -8255,6 +8255,113 @@
         }
       }
     },
+    "/v1/agents/sessions/{sessionId}/component-timings": {
+      "parameters": [
+        {
+          "name": "sessionId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionComponentTimings"
+      }
+    },
+    "/api/agent/web-shell/v1/session-component-timings/query": {
+      "post": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionComponentTimings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/stats": {
       "parameters": [
         {
@@ -13057,6 +13164,160 @@
             "default": false,
             "description": "Browser local-files registration is available for this Session: the Session is bound to a Workspace, the caller holds current execution authority, the deployment enables the client-files relay and the Harness supports it. A Workspace-less Session never advertises this capability. Registration admission still checks the actor grant and idle state separately.",
             "x-qwen-implementation-status": "implemented"
+          },
+          "componentTimings": {
+            "type": "boolean",
+            "description": "Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled.",
+            "x-qwen-implementation-status": "implemented"
+          }
+        }
+      },
+      "WebShellComponentTimingPhase": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "count", "totalMs", "maxMs"],
+        "properties": {
+          "key": { "type": "string" },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 }
+        }
+      },
+      "WebShellComponentTimingGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "count", "errorCount", "totalMs", "maxMs", "phases"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "errorCount": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingPhase"
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingSlowCall": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "spanName",
+          "groupId",
+          "route",
+          "startedAt",
+          "durationMs",
+          "outcome",
+          "traceId",
+          "turnId",
+          "phasesMs"
+        ],
+        "properties": {
+          "spanName": { "type": "string" },
+          "groupId": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "route": { "type": ["string", "null"] },
+          "startedAt": { "type": "integer", "format": "int64" },
+          "durationMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "outcome": { "type": "string" },
+          "traceId": { "type": ["string", "null"] },
+          "turnId": { "type": ["string", "null"] },
+          "phasesMs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingTurn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "traceId",
+          "traceUrl"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64" },
+          "completedAt": { "type": ["integer", "null"], "format": "int64" },
+          "traceId": { "type": ["string", "null"] },
+          "traceUrl": { "type": ["string", "null"] }
+        }
+      },
+      "WebShellSessionComponentTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "scope",
+          "capturedSince",
+          "updatedAt",
+          "truncated",
+          "groups",
+          "slowCalls",
+          "recentTurns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "not_recorded", "disabled"]
+          },
+          "scope": { "type": "string", "const": "process_memory" },
+          "capturedSince": { "type": ["integer", "null"], "format": "int64" },
+          "updatedAt": { "type": ["integer", "null"], "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "groups": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingGroup"
+            }
+          },
+          "slowCalls": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingSlowCall"
+            }
+          },
+          "recentTurns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingTurn"
+            }
           }
         }
       },

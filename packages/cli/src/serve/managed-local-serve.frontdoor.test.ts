@@ -164,6 +164,39 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
     expect(springJson['qwen.managed-agent.harness.approval-mode']).toBe(
       'auto-edit',
     );
+    expect(
+      springJson[
+        'qwen.managed-agent.telemetry.session-component-timings-enabled'
+      ],
+    ).toBe(true);
+  });
+
+  it('lets an explicit QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED env override the default', () => {
+    vi.stubEnv(
+      'QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED',
+      'false',
+    );
+    const env = managedLocalJavaEnvironment(
+      sampleState(),
+      '/private/data',
+      {
+        java: '/package/jre/bin/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      },
+      [],
+      'default',
+    );
+    expect(
+      env['QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED'],
+    ).toBe('false');
+    const springJson = JSON.parse(env['SPRING_APPLICATION_JSON']!) as Record<
+      string,
+      unknown
+    >;
+    expect(springJson).not.toHaveProperty(
+      'qwen.managed-agent.telemetry.session-component-timings-enabled',
+    );
   });
 
   it('rejects unsupported approval modes before building Java env', () => {
