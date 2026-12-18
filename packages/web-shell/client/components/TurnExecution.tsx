@@ -84,7 +84,7 @@ function tokenMetricText(
   if (cachedTokens > 0 && collapse.inputTokens > 0) {
     const pct = Math.round((cachedTokens / collapse.inputTokens) * 100);
     cached = compact
-      ? ` (${pct}% ${t('turn.cached')})`
+      ? ` (${pct}%)`
       : ` (${formatContextTokens(cachedTokens)} ${t('turn.cached')}, ${pct}%)`;
   }
   return `↑${formatContextTokens(collapse.inputTokens)}${cached} ↓${formatContextTokens(
@@ -381,7 +381,6 @@ export function TurnCollapseLabel({
   displayElapsedMs,
   isLive,
   narrow = false,
-  expanded = false,
   interactiveParent = false,
   rowFocusVisible = false,
   desktopSummaryData,
@@ -391,7 +390,6 @@ export function TurnCollapseLabel({
   displayElapsedMs: number | undefined;
   isLive: boolean;
   narrow?: boolean;
-  expanded?: boolean;
   interactiveParent?: boolean;
   rowFocusVisible?: boolean;
   desktopSummaryData?: DesktopTurnSummaryData;
@@ -406,9 +404,7 @@ export function TurnCollapseLabel({
     const fullTitle = turnMetricParts(turnCollapse, t, fullDuration, true).join(
       ' · ',
     );
-    const narrowTokenMetric = expanded
-      ? tokenMetricText(turnCollapse, t, true)
-      : '';
+    const narrowTokenMetric = tokenMetricText(turnCollapse, t, true);
     return (
       <span
         className={`${turnCollapseStyles.processedLabel} ${turnCollapseStyles.processedLabelNarrow}`}
@@ -422,6 +418,14 @@ export function TurnCollapseLabel({
               </span>
             )}
             {tools.length > 0 && <TurnExecution tools={tools} compactIcons />}
+            {narrowTokenMetric && (
+              <span
+                className={turnCollapseStyles.narrowTokenMetric}
+                data-turn-token-metric
+              >
+                {narrowTokenMetric}
+              </span>
+            )}
           </span>
           {displayDuration && (
             <span
@@ -432,13 +436,6 @@ export function TurnCollapseLabel({
             </span>
           )}
         </span>
-        {narrowTokenMetric && (
-          <span
-            className={`${turnCollapseStyles.summaryMetrics} ${turnCollapseStyles.summaryMetricsNarrow}`}
-          >
-            <TurnSummaryItems items={[narrowTokenMetric]} />
-          </span>
-        )}
       </span>
     );
   }

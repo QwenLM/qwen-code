@@ -203,6 +203,14 @@ describe('TUI product evidence', () => {
       ['component', 'render'],
     ],
     [
+      'packages/serve/src/support/utils/terminal-text.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/terminal-text.test.ts',
+      ['component', 'render'],
+    ],
+    [
       'packages/serve/src/support/ui/voice/voice-stream-session.ts',
       ['component', 'recovery'],
     ],
