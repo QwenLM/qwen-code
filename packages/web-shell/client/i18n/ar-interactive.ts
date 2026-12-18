@@ -2186,7 +2186,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.more': 'المزيد',
   'sidebar.navigation': 'التنقل الرئيسي',
   'sidebar.toggleMenu': 'تبديل القائمة',
-  'sidebar.newChat': 'دردشة جديدة',
   'sidebar.newTask': 'جلسة جديدة',
   'sidebar.newWorktreeTask': 'جلسة شجرة عمل جديدة',
   'sidebar.moveWorkspaceUp': 'تحريك لأعلى',
