@@ -2793,6 +2793,8 @@ export default {
   // ============================================================================
 
   // statsCommand non-interactive output
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}',
   'Session duration: {{duration}}': 'Session duration: {{duration}}',
   'Prompts: {{count}}': 'Prompts: {{count}}',
   'API requests: {{count}}': 'API requests: {{count}}',
