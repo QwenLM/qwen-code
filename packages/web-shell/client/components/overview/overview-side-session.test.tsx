@@ -1508,4 +1508,73 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       )!.disabled,
     ).toBe(true);
   });
+
+  it('keeps the hidden lineage parent in cards-mode side navigation under search', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-parent', {
+          displayName: 'Parent alpha',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-child', {
+          displayName: 'Child beta',
+          hasActivePrompt: true,
+          parentSessionId: 's-parent',
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const search = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Search title, branch, PR or ID…"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(search, 'Child beta');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() =>
+      click(container!.querySelector('[data-testid="monitor-view-lineage"]')!),
+    );
+    expect(
+      container!.querySelector('[data-session-id="s-parent"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-session-id="s-child"]'),
+    ).not.toBeNull();
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-child');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('2 / 2');
+    const previous = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-prev]',
+    )!;
+    expect(previous.disabled).toBe(false);
+    act(() => click(previous));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-parent');
+  });
 });

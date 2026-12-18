@@ -1004,6 +1004,22 @@ describe('useWorkspaceSessionLiveState', () => {
     expect(container.textContent).toBe('false:undefined:no-group');
   });
 
+  it('surfaces a live-state failure as a workspace error until a later poll recovers', async () => {
+    const store = getSessionCatalogStore(client);
+    getLiveState.mockRejectedValueOnce(new Error('live down'));
+    listSessions.mockRejectedValueOnce(new Error('catalog down'));
+    await renderProbe();
+    expect(store.getLiveStateError('/work')?.message).toContain('live down');
+
+    getLiveState.mockResolvedValueOnce(liveState(1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(
+        SESSION_LIVE_STATE_ERROR_RETRY_MS + SESSION_LIVE_STATE_POLL_MS,
+      );
+    });
+    expect(store.getLiveStateError('/work')).toBeUndefined();
+  });
+
   it('rate-limits sustained lifecycle invalidations to one reconcile per window', async () => {
     const pollIntervalMs = 2_000;
     await renderProbe(false, undefined, pollIntervalMs);

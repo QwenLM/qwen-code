@@ -112,7 +112,10 @@ catalog.
   loading skeletons are decided from that catalog signal, so a search with no
   match stays an empty result rather than looking unloaded; the failure banner
   only reports workspaces whose fetch actually errored, and cards view owns the
-  single load-error alert.
+  single load-error alert. Live-state request and reconciliation failures are
+  recorded per workspace so a failing secondary workspace still reaches that
+  alert when the daemon advertises `workspace_session_live_state`, and the same
+  workspaces are treated as not-ready for split-pane pruning.
 
 ### 3. Managed-Only Boundary
 

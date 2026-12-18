@@ -412,6 +412,30 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     expect(sessionCatalogController.refreshWorkspace).not.toHaveBeenCalled();
   });
 
+  it('surfaces a settled other-workspace error in cards view', async () => {
+    sessionsState.sessions = [
+      makeSession('s-local', {
+        displayName: 'Local task',
+        hasActivePrompt: true,
+      }),
+    ];
+    otherState.erroredCwds = ['/ws-secondary'];
+    renderPanel();
+    await flushAsync();
+    act(() => click(viewSwitchButton('cards')));
+    await flushAsync();
+    expect(
+      container.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    const alerts = Array.from(
+      container.querySelectorAll(
+        '[data-web-shell-session-panel] [role="alert"]',
+      ),
+    );
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.textContent).toContain('Failed to load sessions.');
+  });
+
   it('localizes the view switch and monitor cards in zh-CN while keeping mobile touch targets', async () => {
     sessionsState.sessions = [
       makeSession('s-zh', {

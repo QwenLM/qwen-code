@@ -276,6 +276,9 @@ export class SessionCatalogStore {
     Map<string, number>
   >();
   private readonly liveStateFailureStreaks = new Map<string, number>();
+  private readonly liveStateErrors = new Map<string, Error>();
+  private liveStateErrorsSnapshot: ReadonlyMap<string, Error> = new Map();
+  private readonly liveStateErrorListeners = new Set<() => void>();
   private liveSessionRevision = 0;
   private readonly liveSessionRevisions = new Map<string, number>();
   private readonly liveSessionRequestTimes = new Map<string, number>();
@@ -680,6 +683,10 @@ export class SessionCatalogStore {
           this.liveStateWorkspaceRefreshRequests.delete(workspaceCwd);
           this.liveStatePendingActivity.delete(workspaceCwd);
           this.liveStateFailureStreaks.delete(workspaceCwd);
+          const hadLiveStateError = this.liveStateErrors.delete(workspaceCwd);
+          if (hadLiveStateError) {
+            this.liveStateErrorsSnapshot = new Map(this.liveStateErrors);
+          }
           this.clearLiveSessions(workspaceCwd);
           for (const entry of this.entries.values()) {
             if (entry.query.workspaceCwd !== workspaceCwd) continue;
@@ -698,6 +705,7 @@ export class SessionCatalogStore {
             }
           }
           this.notifyWorkspaceLiveStateListeners();
+          if (hadLiveStateError) this.notifyLiveStateErrorListeners();
         });
       }
     };
@@ -1179,6 +1187,40 @@ export class SessionCatalogStore {
     return streak;
   }
 
+  recordLiveStateError(workspaceCwd: string, error: unknown): void {
+    const normalized = normalizeError(error);
+    const previous = this.liveStateErrors.get(workspaceCwd);
+    if (previous?.message === normalized.message) return;
+    this.liveStateErrors.set(workspaceCwd, normalized);
+    this.liveStateErrorsSnapshot = new Map(this.liveStateErrors);
+    this.notifyLiveStateErrorListeners();
+  }
+
+  clearLiveStateError(workspaceCwd: string): void {
+    if (!this.liveStateErrors.delete(workspaceCwd)) return;
+    this.liveStateErrorsSnapshot = new Map(this.liveStateErrors);
+    this.notifyLiveStateErrorListeners();
+  }
+
+  getLiveStateError(workspaceCwd: string): Error | undefined {
+    return this.liveStateErrors.get(workspaceCwd);
+  }
+
+  getLiveStateErrors(): ReadonlyMap<string, Error> {
+    return this.liveStateErrorsSnapshot;
+  }
+
+  subscribeLiveStateErrors(listener: () => void): () => void {
+    this.liveStateErrorListeners.add(listener);
+    return () => {
+      this.liveStateErrorListeners.delete(listener);
+    };
+  }
+
+  private notifyLiveStateErrorListeners(): void {
+    for (const listener of [...this.liveStateErrorListeners]) listener();
+  }
+
   subscribeLiveSessions(
     workspaceCwd: string,
     listener: () => void,
@@ -1599,6 +1641,9 @@ export class SessionCatalogStore {
     this.liveStateWorkspaceRefreshRequests.clear();
     this.liveStatePendingActivity.clear();
     this.liveStateFailureStreaks.clear();
+    this.liveStateErrors.clear();
+    this.liveStateErrorsSnapshot = new Map();
+    this.liveStateErrorListeners.clear();
     this.liveSessionRevisions.clear();
     this.liveSessionRequestTimes.clear();
     this.liveSessionsByWorkspace.clear();

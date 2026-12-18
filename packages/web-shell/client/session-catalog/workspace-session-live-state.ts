@@ -297,7 +297,11 @@ export function useWorkspaceSessionLiveState(
       state: WorkspacePollState,
     ): Promise<boolean> => {
       const [stagedCatalog, groups] = await stageCatalogBundle(state);
-      if (disposed || !catalogStore.commitWorkspaceRefresh(stagedCatalog)) {
+      if (
+        disposed ||
+        stagedCatalog.pages.length === 0 ||
+        !catalogStore.commitWorkspaceRefresh(stagedCatalog)
+      ) {
         return false;
       }
       publishGroups(state.workspaceCwd, groups);
@@ -440,11 +444,13 @@ export function useWorkspaceSessionLiveState(
         catalogStore.markWorkspaceLiveStateUnavailable(state.workspaceCwd);
       }
       console.warn('[session-live-state] request failed:', error);
+      let fallbackLoaded = false;
       if (!state.acceptedVersion && !state.fallbackAttempted) {
         try {
           // Only a committed fallback latches; a failed or uncommitted
           // attempt stays retryable on the next live-state failure.
           state.fallbackAttempted = await loadFallbackBundle(state);
+          fallbackLoaded = state.fallbackAttempted;
         } catch (fallbackError) {
           if (
             !disposed &&
@@ -456,6 +462,13 @@ export function useWorkspaceSessionLiveState(
               fallbackError,
             );
           }
+        }
+      }
+      if (!disposed) {
+        if (fallbackLoaded) {
+          catalogStore.clearLiveStateError(state.workspaceCwd);
+        } else {
+          catalogStore.recordLiveStateError(state.workspaceCwd, error);
         }
       }
       finishPoll(state);
@@ -509,6 +522,7 @@ export function useWorkspaceSessionLiveState(
         if (liveDigestChanged) {
           onCatalogVersionChangeRef.current?.(state.workspaceCwd);
         }
+        catalogStore.clearLiveStateError(state.workspaceCwd);
         finishPoll(state);
         return;
       }
@@ -537,6 +551,7 @@ export function useWorkspaceSessionLiveState(
         }
         await reconcile(state, live, true);
         state.reconcileRetryAt = 0;
+        catalogStore.clearLiveStateError(state.workspaceCwd);
       } catch (error) {
         if (
           !disposed &&
@@ -550,6 +565,7 @@ export function useWorkspaceSessionLiveState(
           }
           state.reconcileRetryAt =
             Date.now() + SESSION_LIVE_STATE_ERROR_RETRY_MS;
+          catalogStore.recordLiveStateError(state.workspaceCwd, error);
           console.warn('[session-live-state] reconciliation failed:', error);
         }
       } finally {

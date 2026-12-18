@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
@@ -54,6 +60,8 @@ export interface OtherWorkspaceSessionsResult {
 }
 
 const EMPTY: DaemonSessionSummary[] = [];
+const EMPTY_LIVE_STATE_ERRORS: ReadonlyMap<string, Error> = new Map();
+const SERVER_LIVE_STATE_ERRORS = () => EMPTY_LIVE_STATE_ERRORS;
 
 export function useOtherWorkspaceSessions(
   enabled = true,
@@ -94,6 +102,20 @@ export function useOtherWorkspaceSessions(
       : {}),
   });
   const reportedErrors = useRef(new Map<string, Error>());
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const subscribeLiveStateErrors = useCallback(
+    (listener: () => void) => store.subscribeLiveStateErrors(listener),
+    [store],
+  );
+  const getLiveStateErrors = useCallback(
+    () => store.getLiveStateErrors(),
+    [store],
+  );
+  const liveStateErrors = useSyncExternalStore(
+    subscribeLiveStateErrors,
+    getLiveStateErrors,
+    SERVER_LIVE_STATE_ERRORS,
+  );
 
   useEffect(() => {
     const activeCwds = new Set(queries.map((query) => query.workspaceCwd));
@@ -147,6 +169,7 @@ export function useOtherWorkspaceSessions(
       if (!cwd) return;
       const page = snapshot.page;
       const ready =
+        !liveStateErrors.has(cwd) &&
         snapshot.error === undefined &&
         snapshot.stale !== true &&
         page !== undefined &&
@@ -156,17 +179,18 @@ export function useOtherWorkspaceSessions(
       if (!ready) notReady.push(cwd);
     });
     return notReady;
-  }, [enabled, queries, snapshots]);
+  }, [enabled, liveStateErrors, queries, snapshots]);
   const erroredCwds = useMemo(() => {
     if (!enabled) return [] as string[];
     const errored: string[] = [];
     snapshots.forEach((snapshot, index) => {
       const cwd = queries[index]?.workspaceCwd;
-      if (cwd && snapshot.error !== undefined) errored.push(cwd);
+      if (cwd && (snapshot.error !== undefined || liveStateErrors.has(cwd))) {
+        errored.push(cwd);
+      }
     });
     return errored;
-  }, [enabled, queries, snapshots]);
-  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  }, [enabled, liveStateErrors, queries, snapshots]);
   const reload = useCallback(async () => {
     if (queries.length === 0) return;
     await Promise.allSettled(queries.map((query) => store.refresh(query)));
