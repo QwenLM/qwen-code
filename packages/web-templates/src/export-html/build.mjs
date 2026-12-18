@@ -459,7 +459,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // interactive catalogs remain transcript-stubbed (their new splitView.* keys
 // are absent from transcript.js), the third-party input mix is unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-// Merging the model-hover-effort branch on top of that baseline measures
+// Merging the model-hover-effort branch on top of the 2,157,587 row measures
 // 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
 // keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
@@ -476,7 +476,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging main 775bbd39b7e7 (the 2,159,505 model-hover-effort row) on top of
 // the 2,159,098 row plus this PR's restart-recovery dismissal keys measures
 // 2,160,152 injected JS bytes on both Node 22.23.4 and 26.12.1 (component CSS
-// 1,994,617), +647 over the 2,159,505 row above. The four dismissal keys
+// 1,994,617), +647 over the 2,159,505 model-hover-effort row. The four dismissal keys
 // remain this PR's catalog delta in the document entry and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
 // Merging main 93a7bbdb7732 (#20818 task-notification XML filter, #20938
@@ -517,7 +517,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging latest main ccc65fa28da4 (#20989 retry visibility) into Split View
 // slice 2 measures 2,170,768 injected JS bytes on Node 22.23.4 x64 (component
 // CSS 2,009,288, separate; first-party pre-minify 2,198,958), +28 over main's
-// 2,170,740 row above. The Split View slice 2 interactive catalogs remain
+// 2,170,740 row. The Split View slice 2 interactive catalogs remain
 // transcript-stubbed, third-party input mix is unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
 // Merging latest main 812d5fc9092e (#21109 typography tokens, #21068 browser
@@ -538,13 +538,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 713 / 1,713 margins.
 // Merging main 665c1bee1bab (through #21109) with turn-bookmark transcript
 // stubs and catalog entries measures 2,170,952 injected JS bytes on
-// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row.
 // Re-track with the same 713 / 1,713 margins.
 // Merging latest main c3709123f441 (turn bookmarks, mobile Session Overview,
 // core auto-compaction, SDK 0.22.1, a11y scale follow-ups) into Split View
 // slice 2 with both split-view and turn-bookmark transcript stubs measures
 // 2,170,980 injected JS bytes on Node 22.23.4 x64 (component CSS 2,013,369,
-// separate; first-party pre-minify 2,199,414), +28 over the 2,170,952 row
+// separate; first-party pre-minify 2,200,257), +28 over the 2,170,952 row
 // above. The Split View slice 2 interactive catalogs remain transcript-stubbed,
 // third-party input mix is unchanged and FORBIDDEN_DOCUMENT_INPUTS passes.
 // Re-track with the same 713 / 1,713 margins.

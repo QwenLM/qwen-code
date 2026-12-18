@@ -165,7 +165,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 ### 3.13 重排被动副作用后焦点保持与切片 3 集成
 
 - 列布局重排时，被挤开的兄弟窗格可能在提交的 layout effect 之后重放被动副作用（例如 React 19 `<StrictMode>` 对发生 `Placement` 位移的子树重跑 CodeMirror 挂载 `view.focus()`）。`SplitPaneDragHandle` 与 `SplitPaneMoveButtons` 共用 `useRestoreGripFocus`：先在 `useLayoutEffect` 同步聚焦被移动窗格的抓手，再在 `useEffect([focusTick])` 中调度可取消的 `queueMicrotask` 于同批被动副作用结束后复核聚焦，并立即消费 `pendingTickRef`，确保先前移动过的窗格在后续被动副作用重放时不再抢焦。该不变量已由永久 `@smoke` 浏览器规格（`web-shell.split-reorder-focus.spec.ts`）与 `<StrictMode>` 单测双重钉住。
-- `enforcePaneWidthFloor` 直接按像素下限计算，不再叠加 `SPLIT_MIN_WEIGHT_FLOOR` 包装：调宽入口已强制 `SPLIT_MIN_WEIGHT_FLOOR`，而 `reconcilePaneWeights` 在新增窗格时不会缩小既有权重，该外层包装在新增路径上不可达。
+- `enforcePaneWidthFloor` 同时执行像素下限与手势下限（`Math.max(SPLIT_MIN_WEIGHT_FLOOR, minWeightByPx)`）：调宽入口已强制 `SPLIT_MIN_WEIGHT_FLOOR`，但移除窗格时在超宽行上可能把幸存窗格归一化到该下限以下，因此共享包装仍可达且必要。
 - `SplitView` 已与切片 3 的外层 SSE 去重（`PaneLiveReporter` 与 `useSuspendDaemonSessionEventStream`）完整融合，在保留外层流挂起与崩溃恢复的同时提供切片 2 的布局、调宽、重排、新建窗格与分享能力。
 
 ### 3.14 工具栏选择器几何与控件无障碍
