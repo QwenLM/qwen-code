@@ -47,14 +47,8 @@ it('rotates a bounded backlog after observation, protects pinned, active and sur
   snapshot.set('pinned/a.md', doc);
   const now = Date.now();
   const entries = new Map([
-    [
-      '0.md',
-      { readCount: 1, lastReadAt: now, surfacedCount: 0, lastSurfacedAt: 0 },
-    ],
-    [
-      '1.md',
-      { readCount: 0, lastReadAt: 0, surfacedCount: 1, lastSurfacedAt: now },
-    ],
+    ['0.md', { readCount: 1, lastReadAt: now, lastSurfacedAt: 0 }],
+    ['1.md', { readCount: 0, lastReadAt: 0, lastSurfacedAt: now }],
   ]);
   const batch = (round: number, since = 1) =>
     planUserBatch(snapshot, { entries, since }, round, 120, now);
