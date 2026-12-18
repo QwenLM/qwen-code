@@ -24,7 +24,7 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
-import { loadSettingsCached } from '../config/settings-cache.js';
+import { loadSessionSettings } from './workspace-settings.js';
 
 const debugLogger = createDebugLogger('ACP_AGENT');
 
@@ -43,6 +43,11 @@ export interface LiveForkSource {
  */
 export interface ForkSessionHost {
   readonly hostExecutionEngine: SessionExecutionEngine;
+  /**
+   * The daemon's own workspace root. A fork names a wire-supplied cwd, so a
+   * foreign one must resolve settings without publishing its `.env`.
+   */
+  daemonWorkspaceRoot(): string;
   getLiveSession(sessionId: string): LiveForkSource | undefined;
   requestedExecutionEngine(
     meta: Record<string, unknown> | null | undefined,
@@ -92,7 +97,7 @@ export async function forkSession(
   );
 
   const newSessionId = randomUUID();
-  const settings = loadSettingsCached(params.cwd);
+  const settings = loadSessionSettings(host.daemonWorkspaceRoot(), params.cwd);
   const liveSource = host.getLiveSession(sourceSessionId);
 
   const deriveForkTitle = async (

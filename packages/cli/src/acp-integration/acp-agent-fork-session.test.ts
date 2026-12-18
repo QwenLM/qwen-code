@@ -48,6 +48,8 @@ interface MockSessionHandle {
 
 const sessionRegistry = vi.hoisted(() => new Map<string, MockSessionHandle>());
 
+const settingsCache = vi.hoisted(() => ({ loadSettingsCached: vi.fn() }));
+
 vi.mock('@agentclientprotocol/sdk', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@agentclientprotocol/sdk')>()),
   AgentSideConnection: class {
@@ -94,9 +96,10 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => ({
 
 vi.mock('../config/settings-cache.js', async () => {
   const settings = await import('@qwen-code/settings/config/settings.js');
-  return {
-    loadSettingsCached: (cwd: string) => settings.loadSettings(cwd),
-  };
+  settingsCache.loadSettingsCached.mockImplementation((cwd: string) =>
+    settings.loadSettings(cwd),
+  );
+  return { loadSettingsCached: settingsCache.loadSettingsCached };
 });
 
 vi.mock('../config/config.js', async (importOriginal) => ({
@@ -319,9 +322,11 @@ describe('ACP agent session lifecycle: unstable_forkSession', () => {
 
   it('forks an idle live session through its write barrier without disturbing it', async () => {
     const liveIds = new Set<string>();
+    const barrierOrder: string[] = [];
     const forkSpy = vi
       .spyOn(SessionService.prototype, 'forkSession')
       .mockImplementation(async (_src, targetId) => {
+        barrierOrder.push('fork');
         liveIds.add(targetId);
         return { filePath: join(cwd, `${targetId}.jsonl`), copiedCount: 3 };
       });
@@ -342,6 +347,26 @@ describe('ACP agent session lifecycle: unstable_forkSession', () => {
     const created = await agent.newSession({ cwd, mcpServers: [] });
     liveIds.add(created.sessionId);
 
+    const runWithWriteBarrier = vi.fn(
+      async (operation: () => Promise<unknown>) => {
+        barrierOrder.push('barrier-enter');
+        const result = await operation();
+        barrierOrder.push('barrier-exit');
+        return result;
+      },
+    );
+    // The source session records, so its fork must run inside its own barrier.
+    const sourceHandle = sessionRegistry.get(created.sessionId)!;
+    const recordingHost = sourceHandle.config as unknown as {
+      getChatRecordingService: () => unknown;
+    };
+    const recording = {
+      runWithWriteBarrier,
+      getCurrentCustomTitle: () => undefined,
+      flush: vi.fn().mockResolvedValue(undefined),
+    };
+    recordingHost.getChatRecordingService = () => recording;
+
     const forked = await agent.unstable_forkSession!({
       sessionId: created.sessionId,
       cwd,
@@ -354,13 +379,67 @@ describe('ACP agent session lifecycle: unstable_forkSession', () => {
       forked.sessionId,
       expect.objectContaining({ title: 'Live session(1)' }),
     );
-    const sourceHandle = sessionRegistry.get(created.sessionId)!;
+    expect(runWithWriteBarrier).toHaveBeenCalledTimes(1);
+    expect(barrierOrder).toEqual(['barrier-enter', 'fork', 'barrier-exit']);
     expect(sourceHandle.assertCanStartTurn).toHaveBeenCalledTimes(1);
     expect(sourceHandle.beginHistoryMutation).toHaveBeenCalledTimes(1);
     expect(sessionRegistry.has(forked.sessionId)).toBe(true);
 
     transport.close();
     await agentPromise;
+  });
+
+  it('never publishes a foreign workspace .env while forking', async () => {
+    const foreignCwd = await mkdtemp(join(tmpdir(), 'qwen-acp-foreign-'));
+    const sourceSessionId = '550e8400-e29b-41d4-a716-446655440003';
+    const knownIds = new Set<string>([sourceSessionId]);
+    const forkSpy = vi
+      .spyOn(SessionService.prototype, 'forkSession')
+      .mockImplementation(async (_src, targetId) => {
+        knownIds.add(targetId);
+        return {
+          filePath: join(foreignCwd, `${targetId}.jsonl`),
+          copiedCount: 1,
+        };
+      });
+    spies.push(
+      forkSpy,
+      vi
+        .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
+        .mockImplementation(async (id) => (knownIds.has(id) ? id : undefined)),
+      vi
+        .spyOn(SessionService.prototype, 'getSessionDisplayName')
+        .mockResolvedValue('Foreign title'),
+      vi
+        .spyOn(SessionService.prototype, 'findSessionTitlesByPrefix')
+        .mockResolvedValue([]),
+    );
+
+    const { agent, agentPromise } = await bootAgent();
+    const forked = await agent.unstable_forkSession!({
+      sessionId: sourceSessionId,
+      cwd: foreignCwd,
+      mcpServers: [],
+    });
+
+    expect(forkSpy).toHaveBeenCalledWith(
+      sourceSessionId,
+      forked.sessionId,
+      expect.objectContaining({ title: 'Foreign title(1)' }),
+    );
+    const foreignLoads = (
+      settingsCache.loadSettingsCached.mock.calls as Array<
+        [string, { skipLoadEnvironment?: boolean }?]
+      >
+    ).filter(([dir]) => dir === foreignCwd);
+    expect(foreignLoads.length).toBeGreaterThan(0);
+    for (const load of foreignLoads) {
+      expect(load[1]).toEqual({ skipLoadEnvironment: true });
+    }
+
+    transport.close();
+    await agentPromise;
+    await rm(foreignCwd, { recursive: true, force: true });
   });
 
   it('rejects forking a busy live session and returns resource not found for missing sessions', async () => {

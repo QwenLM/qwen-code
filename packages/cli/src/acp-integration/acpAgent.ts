@@ -7425,6 +7425,7 @@ class QwenAgent implements Agent {
         hostExecutionEngine: this.hostExecutionEngine,
         requestedExecutionEngine,
         resolvePersistedSessionIdForRestore,
+        daemonWorkspaceRoot: () => this.config.getTargetDir(),
         getLiveSession: (sessionId) => this.sessions.get(sessionId),
         assertLiveSessionScope: (config, settings, cwd) =>
           this.assertLiveSessionScope(config, settings, cwd),
