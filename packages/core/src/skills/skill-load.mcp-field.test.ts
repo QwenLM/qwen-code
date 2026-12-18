@@ -70,9 +70,9 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     ]);
   });
 
-  it('reads a name the simple parser hands over with its quotes or comment', () => {
-    // #17323 R16-1: the fallback keeps a single-quoted scalar's quotes and a
-    // trailing comment, and leaves a quoted flow list inside its quotes.
+  it('reads a name the simple parser was handed with quotes or a comment', () => {
+    // #17323 R16-1: the fallback parser splits a value off its line as text,
+    // so it has to decode a quoted scalar and drop a comment itself.
     const tabIndented = 'x:\n\ty: 1';
     expect(mcpServers("mcp:\n  - 'jira'\n" + tabIndented)).toEqual(['jira']);
     expect(mcpServers('mcp: jira # note\n' + tabIndented)).toEqual(['jira']);
@@ -84,5 +84,13 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     expect(
       mcpServers('mcp: ["jira", "confluence"] # note\n' + tabIndented),
     ).toEqual(['jira', 'confluence']);
+  });
+
+  it('keeps a name the full parser decoded as it is', () => {
+    // #17323 R16-1: a `#` or a quote inside a decoded name is data, so the
+    // repair for the fallback must not touch it.
+    expect(mcpServers('mcp: ["jira #1"]')).toEqual(['jira #1']);
+    expect(mcpServers('mcp: "jira #1"')).toEqual(['jira #1']);
+    expect(mcpServers('mcp: ["#ops"]')).toEqual(['#ops']);
   });
 });

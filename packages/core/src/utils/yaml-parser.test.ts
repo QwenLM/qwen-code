@@ -129,6 +129,45 @@ describe('yaml-parser', () => {
       expect(Object.getPrototypeOf(result)).toBeNull();
     });
 
+    it('should read a quoted scalar or a comment in the fallback as the full parse does', () => {
+      // Unclosed flow forces the fallback. Its values are split off a line
+      // as text, so a single-quoted value used to keep its quotes and a
+      // comment stayed in the value.
+      const input = [
+        "single: 'jira, confluence'",
+        'double: "jira" # note',
+        'comment: jira # note',
+        'typed: true # note',
+        'none: # note',
+        'list:',
+        "  - 'jira'",
+        '  - "confluence" # note',
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['single']).toBe('jira, confluence');
+      expect(result['double']).toBe('jira');
+      expect(result['comment']).toBe('jira');
+      expect(result['typed']).toBe(true);
+      expect(result['none']).toBe('');
+      expect(result['list']).toEqual(['jira', 'confluence']);
+    });
+
+    it('should keep a value the fallback cannot decode as written', () => {
+      const input = [
+        "unclosed: 'jira",
+        "inner: it's",
+        'hash: a#b',
+        'regex: "^\\d+$"',
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['unclosed']).toBe("'jira");
+      expect(result['inner']).toBe("it's");
+      expect(result['hash']).toBe('a#b');
+      expect(result['regex']).toBe('^\\d+$');
+    });
+
     it('should handle empty input gracefully', () => {
       const result = parse('');
       expect(result).toEqual({});

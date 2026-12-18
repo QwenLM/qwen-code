@@ -275,24 +275,51 @@ export function stringify(
  * Parses a value string into appropriate JavaScript type.
  */
 function parseValue(value: string): unknown {
-  if (value === 'true') return true;
-  if (value === 'false') return false;
-  if (value === 'null') return null;
-  if (value === '') return '';
+  const text = stripComment(value);
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+  if (text === 'null') return null;
+  if (text === '') return '';
 
   // Handle quoted strings
-  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
-    const unquoted = value.slice(1, -1);
+  if (text.startsWith('"') && text.endsWith('"') && text.length >= 2) {
+    const unquoted = text.slice(1, -1);
     // Unescape quotes and backslashes
     return unquoted.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
   }
 
+  // A single-quoted scalar, or a quoted one with a comment after it, is
+  // decoded by the YAML parser so it reaches the caller as the full parse
+  // would have delivered it.
+  if (/^["']/.test(text)) {
+    try {
+      const scalar: unknown = yaml.parse(text, PARSE_OPTIONS);
+      if (typeof scalar === 'string') return scalar;
+    } catch {
+      // Not a scalar as written, an unclosed quote say: it stays as text.
+    }
+    return text;
+  }
+
   // Try to parse as number
-  const num = Number(value);
+  const num = Number(text);
   if (!isNaN(num) && isFinite(num)) {
     return num;
   }
 
   // Return as string
-  return value;
+  return text;
+}
+
+/**
+ * A value without the comment after it: a `#` at the start or after
+ * whitespace opens one, unless the value is a quoted scalar, which ends at
+ * its closing quote.
+ */
+function stripComment(value: string): string {
+  if (/^["']/.test(value)) {
+    return value;
+  }
+  const comment = value.search(/\s#|^#/);
+  return comment === -1 ? value : value.slice(0, comment).trim();
 }
