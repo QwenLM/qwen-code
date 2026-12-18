@@ -934,6 +934,7 @@ describe('session-event-stream helpers', () => {
           claimCreatedPanePageHideHandoff({
             sessionId: 'another-session',
             clientId: attachment.clientId,
+            baseUrl: 'http://provider.invalid',
           }),
         ).toBe(false);
         expect(creatorState.inFlightSessions.has(attachment)).toBe(true);
