@@ -132,6 +132,8 @@ import type {
   DaemonRestartRecoveryDismissBatchResult,
   DaemonRestartRecoveryDismissRequest,
   DaemonRestartRecoveryDismissResult,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -425,6 +427,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionTurnIndexEntry>().not.toBeNever();
     expectTypeOf<DaemonSessionTurnIndexPage['chapters']>().toEqualTypeOf<
       DaemonSessionTurnChapter[] | undefined
+    >();
+    expectTypeOf<DaemonSessionTurnIndexPage['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[] | undefined
+    >();
+    expectTypeOf<DaemonSessionTurnBookmarksResult['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[]
     >();
     expectTypeOf<
       DaemonSessionTurnChapterTitleRequest['chapterTimeZone']
@@ -900,6 +908,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       hasActivePrompt: boolean;
       activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
       backgroundTurn?: Public.DaemonBackgroundTurn;
+      retryStatus?: Public.DaemonSessionRetryStatus;
       hasRunningBackgroundTasks?: boolean;
       isWaitingForPermission: boolean;
       isWaitingForUserQuestion: boolean;

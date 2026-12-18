@@ -22,6 +22,7 @@ import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-m
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
@@ -1328,6 +1329,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'common.add': '新增',
   'common.cancel': '取消',
   'common.close': '關閉',
+  'common.done': '完成',
   'common.fullscreen': '全屏',
   'common.exitFullscreen': '退出全屏',
   'common.continue': '繼續',
@@ -2975,6 +2977,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `重試中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': '有活動任務',
   'sidebar.activityUnknown': '後臺活動狀態未知',
   'sidebar.waitingForApproval': '等待批准',
@@ -4723,6 +4729,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'status.disconnected': '斷開連線',
   'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.retryNow': '立即重試',
+  'stream.retryStatus': (v) =>
+    `重試中 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `重試中（第 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} 次），${v?.remaining ?? '0s'} 後重試`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -6702,21 +6713,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.actions': '模型操作',
   'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
-  'settings.models.on': '開',
-  'settings.models.off': '關',
+  'settings.models.defaults': '模型預設設定',
+  'settings.models.name': '模型名稱',
+  'settings.models.thinking': '思考',
+  'settings.models.modified': (v) => `已修改 ${v?.count ?? 0} 個模型`,
   'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
   'settings.models.endpoint': '端點',
   'settings.models.edit': '修改',
-  'settings.models.save': '儲存',
-  'settings.modelPreferences.inheritedWindow': (v) =>
-    `${v?.tokens ?? ''}（繼承）`,
+  'settings.models.save': '儲存設定',
   'settings.modelPreferences.windowHint': (v) =>
-    `留空則使用繼承值。上限 ${v?.tokens ?? ''}。`,
+    `上下文視窗上限為 ${v?.tokens ?? ''} tokens，留空繼承。`,
   'settings.models.credentialEnv': '金鑰環境變數',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
-  'settings.models.setCurrent': '設為當前',
-  'settings.models.current': '當前',
+  'settings.models.providerConfiguration': '供應商設定',
   'settings.models.runtime': '執行時',
   'settings.models.savedConfiguration': '已儲存配置',
   'settings.models.ambiguousWindow':
@@ -7486,6 +7496,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
+  ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
   'appearance.shared': '預設明暗模式',
