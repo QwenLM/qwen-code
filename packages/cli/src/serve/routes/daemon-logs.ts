@@ -73,7 +73,7 @@ const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
   'gi',
 );
 const SENSITIVE_KEY_ALT =
-  '(?:secret[_-]?key|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
   `((?:["']|(?<![A-Za-z0-9]))${SENSITIVE_KEY_ALT}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
@@ -88,12 +88,14 @@ const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
 const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+// RFC 4716 SSH2 armor uses four dashes and a space; only private-key armor is
+// secret, so `---- BEGIN SSH2 PUBLIC KEY ----` must stay untouched.
 const PEM_PRIVATE_KEY_BEGIN_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/i;
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/i;
 const PEM_PRIVATE_KEY_BEGIN_SCAN_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/gi;
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/gi;
 const PEM_PRIVATE_KEY_END_SCAN_RE =
-  /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/gi;
+  /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- END SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/gi;
 
 function findFrom(
   re: RegExp,

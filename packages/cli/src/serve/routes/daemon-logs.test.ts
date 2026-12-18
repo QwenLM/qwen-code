@@ -550,6 +550,124 @@ describe('registerDaemonLogsRoutes', () => {
     }
   });
 
+  it('redacts prefixed camelCase and *_base secret-key aliases while keeping lookalike benign keys', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'secret-key-aliases.log');
+    const header = '2026-12-19T00:00:0';
+    const lines = [
+      `${header}1.000Z [WARN] [DAEMON] awsSecretKey=awsCamelSecretVal secret_key_base=railsSecretBaseVal secretKeyBase=camelRailsBaseVal awsSecretKeyBase=awsCamelBaseVal aws_secret_key_base=awsSnakeBaseVal`,
+      `${header}2.000Z [WARN] [DAEMON] payload={"secret_key_base":"quotedRailsBaseVal","awsSecretKey":"quotedAwsCamelVal"}`,
+      `${header}3.000Z [INFO] [DAEMON] secret_keyboard=keyboardLayout secret_key_base_count=7 awsSecretKeyId=keyIdOnly client_secret_id=clientIdOnly`,
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    const secrets = [
+      'awsCamelSecretVal',
+      'railsSecretBaseVal',
+      'camelRailsBaseVal',
+      'awsCamelBaseVal',
+      'awsSnakeBaseVal',
+      'quotedRailsBaseVal',
+      'quotedAwsCamelVal',
+    ];
+    for (const secret of secrets) {
+      expect(combined).not.toContain(secret);
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      const probeBody = (await probeRes.json()) as DaemonLogsResponse;
+      expect(probeBody.returnedCount).toBe(0);
+    }
+
+    expect(combined).toContain('secret_keyboard=keyboardLayout');
+    expect(combined).toContain('secret_key_base_count=7');
+    expect(combined).toContain('awsSecretKeyId=keyIdOnly');
+    expect(combined).toContain('client_secret_id=clientIdOnly');
+  });
+
+  it('redacts SSH2 armored private-key blocks in multiline, inline, and CRLF form while keeping public keys', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'ssh2-armor.log');
+    const header = '2026-12-19T00:00:1';
+    const lines = [
+      `${header}0.000Z [ERROR] [DAEMON] ssh2 dump:`,
+      '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----',
+      'SSH2SecretBodyLine',
+      '---- END SSH2 ENCRYPTED PRIVATE KEY ----',
+      `${header}1.000Z [ERROR] [DAEMON] inlineSsh2=---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ---- SSH2InlineSecret ---- END SSH2 ENCRYPTED PRIVATE KEY ---- ssh2Tail`,
+      `${header}2.000Z [INFO] [DAEMON] public=---- BEGIN SSH2 PUBLIC KEY ---- ssh2PublicKeyBody ---- END SSH2 PUBLIC KEY ---- pgp=-----BEGIN PGP PUBLIC KEY BLOCK----- pgpPublicKeyBody -----END PGP PUBLIC KEY BLOCK-----`,
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    for (const secret of ['SSH2SecretBodyLine', 'SSH2InlineSecret']) {
+      expect(combined).not.toContain(secret);
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      const probeBody = (await probeRes.json()) as DaemonLogsResponse;
+      expect(probeBody.returnedCount).toBe(0);
+    }
+    expect(combined).toContain('ssh2Tail');
+    expect(combined).toContain('ssh2PublicKeyBody');
+    expect(combined).toContain('pgpPublicKeyBody');
+
+    const crlf = [
+      '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----',
+      'SSH2CrlfSecretBody',
+      '---- END SSH2 ENCRYPTED PRIVATE KEY ----',
+    ].join('\r\n');
+    expect(redactDaemonLogText(crlf)).not.toContain('SSH2CrlfSecretBody');
+    const unencrypted = [
+      '---- BEGIN SSH2 PRIVATE KEY ----',
+      'SSH2PlainSecretBody',
+      '---- END SSH2 PRIVATE KEY ----',
+    ].join('\n');
+    expect(redactDaemonLogText(unencrypted)).not.toContain(
+      'SSH2PlainSecretBody',
+    );
+  });
+
+  it('rescans the suffix after an in-block END marker so a new same-line block stays redacted', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'end-then-begin.log');
+    const lines = [
+      '2026-12-19T00:00:20.000Z [ERROR] [DAEMON] pem dump:',
+      '-----BEGIN PRIVATE KEY-----',
+      'FirstBodyLine',
+      '-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY----- AfterEndSecret',
+      '2026-12-19T00:00:21.000Z [INFO] [DAEMON] after-block benign ok',
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    expect(combined).not.toContain('FirstBodyLine');
+    expect(combined).not.toContain('AfterEndSecret');
+    expect(combined).toContain('after-block benign ok');
+    const probeRes = await fetch(
+      `${url}/daemon/logs?search=${encodeURIComponent('AfterEndSecret')}`,
+    );
+    expect(((await probeRes.json()) as DaemonLogsResponse).returnedCount).toBe(
+      0,
+    );
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
     const adversarial = [
       `Authorization:${' '.repeat(50_000)}x`,
