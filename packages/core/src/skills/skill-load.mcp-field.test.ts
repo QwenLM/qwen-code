@@ -69,4 +69,20 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
       'confluence',
     ]);
   });
+
+  it('reads a name the simple parser hands over with its quotes or comment', () => {
+    // #17323 R16-1: the fallback keeps a single-quoted scalar's quotes and a
+    // trailing comment, and leaves a quoted flow list inside its quotes.
+    const tabIndented = 'x:\n\ty: 1';
+    expect(mcpServers("mcp:\n  - 'jira'\n" + tabIndented)).toEqual(['jira']);
+    expect(mcpServers('mcp: jira # note\n' + tabIndented)).toEqual(['jira']);
+    expect(mcpServers('mcp: "jira" # note\n' + tabIndented)).toEqual(['jira']);
+    expect(
+      mcpServers('mcp: \'["jira", "confluence"]\'\n' + tabIndented),
+    ).toEqual(['jira', 'confluence']);
+    expect(mcpServers('mcp: # note\n' + tabIndented)).toBeUndefined();
+    expect(
+      mcpServers('mcp: [jira, confluence] # note\n' + tabIndented),
+    ).toEqual(['jira', 'confluence']);
+  });
 });

@@ -6,7 +6,6 @@
 
 import { parse as parseYaml } from 'yaml';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
-import { stripMatchingQuotes } from '../tools/select-query.js';
 
 /**
  * Represents the storage level for a skill configuration.
@@ -327,8 +326,10 @@ export function parseAllowedToolsField(
  * string is a flow-style list (`[jira, confluence]`, which the simple parser
  * used as a fallback hands over verbatim, quotes included) or the documented
  * comma-separated shorthand (`mcp: "github, notion"`), and padding never
- * becomes part of a name (#17323 F4, R14-1). Anything else, a malformed list
- * included, is ignored so it never breaks skill loading.
+ * becomes part of a name (#17323 F4, R14-1). Whatever parser produced the
+ * frontmatter, a name carries neither the quotes it was written in nor a
+ * trailing comment (#17323 R16-1). Anything else, a malformed list included,
+ * is ignored so it never breaks skill loading.
  */
 export function parseMcpServersField(
   frontmatter: Record<string, unknown>,
@@ -336,7 +337,9 @@ export function parseMcpServersField(
   const raw = frontmatter['mcp'];
   const names = (values: unknown[]): string[] =>
     values
-      .flatMap((value) => (typeof value === 'string' ? [value.trim()] : []))
+      .flatMap((value) =>
+        typeof value === 'string' ? [scalarText(value)] : [],
+      )
       .filter((name) => name.length > 0);
   const parsed = Array.isArray(raw)
     ? names(raw)
@@ -348,16 +351,15 @@ export function parseMcpServersField(
 
 /**
  * A string `mcp:` value as a list: a flow-style list is parsed as YAML, any
- * other string is the comma-separated shorthand. Under the simple parser
- * fallback a scalar arrives with its quotes, so one matching pair is
- * stripped before the split (#17323 R15).
+ * other string is the comma-separated shorthand.
  */
 function parseMcpList(value: string): unknown[] {
-  if (!value.trimStart().startsWith('[')) {
-    return stripMatchingQuotes(value).split(',');
+  const text = scalarText(value);
+  if (!text.startsWith('[')) {
+    return text.split(',');
   }
   try {
-    const list: unknown = parseYaml(value, { schema: 'core' });
+    const list: unknown = parseYaml(text, { schema: 'core' });
     if (Array.isArray(list)) {
       return list;
     }
@@ -365,6 +367,33 @@ function parseMcpList(value: string): unknown[] {
     // A bracketed value that is not a list is malformed; no names follow.
   }
   return [];
+}
+
+/**
+ * One value as the YAML scalar it was written as. The full parser has done
+ * that already; the simple fallback hands a value over with a single-quoted
+ * scalar's quotes and a trailing comment still in it, and leaves a quoted
+ * flow list inside its quotes (#17323 R16-1).
+ */
+function scalarText(value: string): string {
+  let text = value.trim();
+  // A `#` at the start or after whitespace opens a comment only outside a
+  // quoted scalar or a flow collection; there the YAML parser draws the line.
+  if (!/^["'[{]/.test(text)) {
+    const comment = text.search(/\s#|^#/);
+    if (comment !== -1) {
+      text = text.slice(0, comment).trim();
+    }
+  }
+  if (!/["']/.test(text)) {
+    return text;
+  }
+  try {
+    const scalar: unknown = parseYaml(text, { schema: 'core' });
+    return typeof scalar === 'string' ? scalar.trim() : text;
+  } catch {
+    return text;
+  }
 }
 
 /**
