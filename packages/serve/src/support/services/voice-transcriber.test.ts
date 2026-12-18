@@ -2122,6 +2122,13 @@ describe('voice-transcriber', () => {
       " Use '{' and '}' when writing objects.",
       " Review the plan: [step one] and 'next' items.",
       " Use { and } for objects: 'TypeScript' is the schema.",
+      " Use { and } with note: 'TypeScript' and label: 'JSON'.",
+      " Use { and } and She said: 'hello' and he replied: 'world'.",
+      " Use { and } where x = 'alpha' and y = 'beta'.",
+      ' Use { and } and the arrow => notation.',
+      " Use { and } and note: 'TypeScript';",
+      " Note: 'TypeScript'; tag: 'JSON';",
+      ' Use { and }\nstatus: ready;',
     ]) {
       expect(
         isKeytermEcho(`${denseTechnicalDictation}${suffix}`, globalKeyterms),
@@ -2174,6 +2181,48 @@ describe('voice-transcriber', () => {
       '}',
     ].join('\n');
     expect(isKeytermEcho(scaffoldHallucination, globalKeyterms)).toBe(true);
+    const unquotedInterfaceHallucination = [
+      'interface KeytermRegistry {',
+      ...globalKeyterms
+        .split(' ')
+        .slice(0, 15)
+        .map((k) => `  ${k.toLowerCase()}: string;`),
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(unquotedInterfaceHallucination, globalKeyterms)).toBe(
+      true,
+    );
+    expect(
+      isKeytermEcho(
+        `{\n  qwen: string;\n  grep: string;\n} ${denseTechnicalDictation}`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    expect(
+      isKeytermEcho(
+        `{ ${denseTechnicalDictation} note: 'TypeScript'; tag: 'JSON'; }`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    const semicolonCommentHallucination = [
+      '{',
+      '  // generated qwen; mcp; grep; regex; localhost; codebase; typescript; javascript;',
+      '  // manifest json; yaml; oauth; webhook; grpc; dotfiles; subagent; worktree;',
+      '  // placeholder draft record entry value constant default note field temp copy marker sample',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(semicolonCommentHallucination, globalKeyterms)).toBe(
+      true,
+    );
+    const jsonManifestHallucination = [
+      '{',
+      '  "generated": "manifest placeholder draft record entry value constant default note field temp copy marker sample alpha beta gamma",',
+      '  "qwen": "mcp", "grep": "regex", "localhost": "codebase",',
+      '  "typescript": "javascript", "json": "yaml", "oauth": "webhook",',
+      '  "grpc": "dotfiles", "subagent": "worktree", "stdout": "stderr",',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(jsonManifestHallucination, globalKeyterms)).toBe(true);
 
     // 4. transcriptRatio < 0.55 floor (14/25 = 0.56 passes the floor;
     //    14/26 = 0.538 drops below it).

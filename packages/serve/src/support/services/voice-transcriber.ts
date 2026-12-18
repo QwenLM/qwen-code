@@ -776,10 +776,18 @@ export function isKeytermEcho(
     transcriptRatio >= 0.9 &&
     (keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO ||
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
+  const fieldDeclarations =
+    transcript.match(
+      /^[ \t]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$]*)[ \t]*:[ \t]*[A-Za-z_$][\w$<>[\]|. ]*;[ \t]*$/gm,
+    )?.length ?? 0;
+  const quotedFieldValues =
+    transcript.match(/[:=]\s*['"`][^'"`\n]+['"`]\s*[,;}\]]/g)?.length ?? 0;
   const hasCodeSyntax =
     /[{}[\]]/.test(transcript) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|=>)/.test(transcript) ||
-      (transcript.match(/[:=]\s*['"`]/g)?.length ?? 0) >= 2);
+    (/(?:[:=]\s*[[{]\s*['"`]|\)\s*=>)/.test(transcript) ||
+      fieldDeclarations >= 2 ||
+      quotedFieldValues >= 2 ||
+      /\/[/*][^\n]*;/.test(transcript));
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
