@@ -1,0 +1,86 @@
+# Daemon Status 在线日志查看器（`GET /daemon/logs`）
+
+[English](daemon-status-logs-viewer.md) | [简体中文](daemon-status-logs-viewer.zh-CN.md)
+
+状态：已实现（本地分支 `feat/web-shell-daemon-logs-viewer`）  
+日期：2026-12-18
+
+## 问题背景
+
+当 Daemon 上报 `daemon_log_degraded` 或运维人员在 Web Shell 的 **Daemon Status → Diagnostics** 标签页排查运行故障时，`LogsAndStartupCard` 仅展示元数据（`logHealth`、`logMode`、`logPath`、丢弃计数），无法直接查看最近日志，必须离开浏览器通过终端手动 `tail` 磁盘文件。与此同时，通过 HTTP 暴露日志文件存在三类明确风险：非主连接/未授权读取、大日志文件引发的内存峰值、以及日志中明文凭据外泄。
+
+## 目标
+
+1. 提供受控、只读的 `GET /daemon/logs` 端点，严格限制仅允许主 Daemon 连接与运行时凭据访问。
+2. 通过固定尾部字节窗口与行数上限控制磁盘与内存开销，并拒绝符号链接与非常规文件。
+3. 在服务端执行过滤与响应输出前强制完成凭据脱敏。
+4. 在 **Daemon Status → Diagnostics** 中提供默认折叠、零常驻轮询的在线日志查看面板，在 `detail=full` 失败时仍可用，并对老版本 Daemon 优雅降级。
+
+## 范围边界
+
+- 范围内：`GET /daemon/logs` 后端路由、telemetry 路由归一化、Vite 开发代理配置、`@qwen-code/sdk` / `@qwen-code/web-shell/daemon-react-sdk` 类型与 `DaemonClient.getDaemonLogs`，以及 Diagnostics 中的 `DaemonLogsViewerCard`。
+- 范围外：实时 SSE 日志流、归档轮转日志浏览、内存压力/性能/工作区卡片及诊断导出改动（由 W3-S2 负责）。
+
+## 设计方案
+
+### 1. 路由所有权与安全门控
+
+- **路由**：`GET /daemon/logs`
+- **所有权**：`process-global`（读取共享 Daemon 进程日志）。
+- **访问控制**：复用 `createPrimaryRuntimeCredentialGate(deps.runtimeToken)`，与 `/daemon/cleanup`、`/daemon/update` 一致。非主监听器（`remote-access`、`local-control`）及缺少/错误运行时 Bearer 凭据的请求统一返回 `403` 与 `code: "logs_connection_unsupported"`。
+- **缓存控制**：所有响应均设置 `Cache-Control: no-store`。
+
+### 2. 查询参数与严格校验
+
+非法参数一律返回 `400` 及明确错误码，绝不静默容错：
+
+| 参数        | 类型 / 约束                                                       | 默认值 | 错误码               |
+| ----------- | ----------------------------------------------------------------- | ------ | -------------------- |
+| `tailLines` | 正十进制整数，`1 <= tailLines <= 500`                             | `200`  | `invalid_tail_lines` |
+| `level`     | 枚举 `INFO` \| `WARN` \| `ERROR`（大小写不敏感）                  | 未设置 | `invalid_log_level`  |
+| `search`    | 字符串，长度 `<= 200`，禁止 ASCII 控制字符（`0x00–0x1F`、`0x7F`） | 未设置 | `invalid_log_search` |
+
+重复查询键（Express 解析为数组）按对应 `400` 错误码拒绝。`search` 仅做纯字面、大小写不敏感子串匹配（`String.prototype.includes`），绝不将用户输入编译为 `RegExp`。
+
+### 3. 有界尾读与符号链接防护
+
+- 仅读取 `daemonLog.getLogPath()` 指向的活跃日志文件。
+- 当 `daemonLog` 缺失、`mode === 'stderr-only'`、`logPath` 为空或文件 `ENOENT` 时，返回 `200` 结构化响应（`available: false`、`reason: 'stderr_only' | 'log_unavailable'`），不返回 `500`。
+- 打开前用 `lstat` 校验目标为普通文件而非符号链接；打开时传入 `O_RDONLY | O_NOFOLLOW`（原子拒绝软链返回 `ELOOP`），打开后再对句柄执行 `handle.stat()` 确认仍是普通文件。违规路径返回 `403` 与 `code: "log_path_rejected"`，绝不读取目标内容。
+- 最多读取文件尾部 `512 KiB`（`MAX_DAEMON_LOG_READ_BYTES = 524288`）。当 `fileSizeBytes > 512 KiB` 时丢弃首个 `\n` 及之前的不完整残片，避免窗口边界出现半行或截断的 UTF-8 多字节字符。
+- 按 `daemon-logger.ts` 标准头（`ISO-8601 [LEVEL] [DAEMON] ...`）切分条目，将后续缩进堆栈或续行合并到上一条记录，使 `ERROR` 级别过滤与堆栈帧检索都能保留完整上下文。
+
+### 4. 服务端凭据脱敏
+
+`redactDaemonLogText` 在 `?search=` 过滤**之前**执行，彻底封堵通过搜索侧信道探测明文凭据的路径。全部规则均采用无嵌套量词的线性时间模式（无 ReDoS 风险）：
+
+- `Bearer` / `Basic` 令牌及 `Authorization` / `Proxy-Authorization` 请求头
+- 带引号与不带引号的敏感键值对：`api_key`、`access_token`、`refresh_token`、`id_token`、`auth_token`、`runtime_token`、`session_token`、`bearer_token`、`csrf_token`、`token`、`password`、`passwd`、`pwd`、`secret`、`client_secret`、`private_key`、`cookie`、`set-cookie`、`x-api-key`、`x-auth-token`
+- 独立令牌前缀（`sk-...`、`ghp_...`/`gho_...`/`ghu_...`/`ghs_...`/`ghr_...`、`github_pat_...`、`AKIA`/`ASIA` AWS Key ID、三段式 JWT）与 URL 中的 `user:pass@` 凭据
+
+非敏感统计字段（如 `tokens=1500`、`max_tokens=4096`）保持原样不被误杀。
+
+### 5. SDK 契约
+
+- 新建 `packages/sdk-typescript/src/daemon/logs-types.ts`，定义 `DaemonLogLevelFilter`、`DaemonLogEntryLevel`、`DaemonLogsUnavailableReason`、`DaemonLogEntry`、`DaemonLogsQuery` 与 `DaemonLogsResponse`，并从 `@qwen-code/sdk/daemon`、`@qwen-code/sdk` 和 `@qwen-code/web-shell/daemon-react-sdk` 统一再导出。
+- 在 `DaemonClient` 新增 `getDaemonLogs(query?, signal?)`，通过 `daemonLogsQuerySuffix(query)` 经 REST 通道请求 `GET /daemon/logs`。
+
+### 6. Web Shell 界面与优雅降级
+
+- `DaemonLogsViewerCard` 挂载于 `data-daemon-section="logs"` 内 `LogsAndStartupCard` 下方，且位于 `fullReport?.full` 门控之外，确保 `detail=full` 超时或失败时依然能在线查看日志。
+- **默认折叠、零常驻轮询**：仅在用户点击「查看最近日志」展开后才发请求；收起或卸载时中止在途请求。
+- **工具栏交互**：窄屏单行横向可滚的级别芯片（`All` / `INFO` / `WARN` / `ERROR`）、防抖且支持回车提交的关键词搜索框（带清空按钮）、手动「刷新」按钮，以及「复制当前日志」按钮（复用 `writeClipboardText` + `useCopiedFlash`）。
+- **并发与竞态守卫**：每次新请求先 `abort()` 前一个 `AbortController` 并递增请求序号，防止旧响应覆盖新筛选结果。
+- **优雅降级**：
+  - 老版本 Daemon 返回 `404` 或客户端缺失该方法 → 展示升级/本地查看提示（不崩溃）。
+  - `403 logs_connection_unsupported` → 提示需主 Daemon 连接与运行时凭据。
+  - `403 log_path_rejected` → 提示日志路径安全校验未通过。
+  - `200 { available: false, reason: 'stderr_only' | 'log_unavailable' }` → 清晰展示对应状态说明。
+- **样式与多语言**：独立 CSS Module 全部采用 `--web-shell-text-*` 字号缩放 token（零裸 `px` 字号），日志等宽视口独立横纵滚动（`max-height: 360px`），在 `390px` 移动端无外层横向溢出。文案独立存放于 `daemon-logs-messages.ts`（覆盖 `en` / `zh-CN` / `zh-TW` / `ru` / `ar` 5 套语言），并在 `vite.lib.config.ts` 注册 transcript stub。
+
+## 验证计划与验收标准
+
+- 后端单测（`packages/cli/src/serve/routes/daemon-logs.test.ts`）：主连接与凭据 `403`、参数校验 `400`、`stderr-only`/缺失文件 `200`、软链与目录 `403`、`512 KiB` UTF-8 尾读截断、多行堆栈解析、级别与字面搜索、凭据脱敏正负断言/防侧信道/线性耗时断言。
+- SDK 单测（`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`）：REST 通道、参数编码、`AbortSignal` 与 HTTP 错误码透传。
+- Web Shell 单测（`DaemonLogsViewerCard.test.tsx`、`daemon-logs-contracts.test.ts`、`raw-px-font-size-ratchet.test.ts`）：默认折叠零请求、展开/过滤/中止竞态、复制日志、404/403/`stderr-only` 降级、非英语 locale 渲染、5 语言与 transcript stub 一致性、零裸 `px` 字号违规。
+- 全仓构建、typecheck、Prettier、Oxlint/ESLint，以及隔离真实 `qwen serve` + Chromium 桌面/移动（`390px`）端到端验证。

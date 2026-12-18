@@ -28,6 +28,7 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
+import type * as Logs from './logs-types.js';
 import {
   validateInboxState,
   validateInboxAnalysis,
@@ -57,6 +58,7 @@ import {
 } from './session-artifacts.js';
 import {
   channelEventsQuerySuffix,
+  daemonLogsQuerySuffix,
   daemonStatusQuerySuffix,
   sessionListPageSuffix,
   sessionSortCapability,
@@ -1701,6 +1703,18 @@ export class DaemonClient {
       timeoutMs: 120_000,
       validate: validateInboxAnalysis,
     });
+  }
+
+  /** Read a bounded, redacted tail of the active daemon log file. */
+  async getDaemonLogs(
+    query?: Logs.DaemonLogsQuery,
+    signal?: AbortSignal,
+  ): Promise<Logs.DaemonLogsResponse> {
+    return await this.jsonRequest<Logs.DaemonLogsResponse>(
+      `/daemon/logs${daemonLogsQuerySuffix(query)}`,
+      'GET /daemon/logs',
+      { mode: 'rest', ...(signal ? { signal } : {}) },
+    );
   }
 
   /** Read the daemon cleanup controller status and supported categories. */

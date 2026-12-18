@@ -412,6 +412,18 @@ export type {
   DaemonCleanupSnapshot,
   /** Response body of `GET /daemon/cleanup`. */
   DaemonCleanupStatusResponse,
+  /** Single parsed log entry returned by `GET /daemon/logs`. */
+  DaemonLogEntry,
+  /** Severity level of a parsed daemon log entry. */
+  DaemonLogEntryLevel,
+  /** Filterable daemon log level (`INFO` | `WARN` | `ERROR`). */
+  DaemonLogLevelFilter,
+  /** Query parameters for `GET /daemon/logs`. */
+  DaemonLogsQuery,
+  /** Bounded, redacted log tail response from `GET /daemon/logs`. */
+  DaemonLogsResponse,
+  /** Structured reason when the daemon log file cannot be served. */
+  DaemonLogsUnavailableReason,
   /** Severity level reported by the daemon host/cgroup memory monitor. */
   DaemonHostMemoryLevel,
   /** Memory measurement scope (`cgroup`, `host`, or `daemon_tree`). */

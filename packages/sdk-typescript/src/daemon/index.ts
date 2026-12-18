@@ -21,6 +21,14 @@ export type {
   DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
 export type {
+  DaemonLogEntry,
+  DaemonLogEntryLevel,
+  DaemonLogLevelFilter,
+  DaemonLogsQuery,
+  DaemonLogsResponse,
+  DaemonLogsUnavailableReason,
+} from './logs-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,

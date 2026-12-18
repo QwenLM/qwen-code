@@ -12,6 +12,7 @@ import {
 } from './daemon-cleanup.js';
 import { DISK_SPACE_SAMPLE_MS } from './disk-space-monitor.js';
 import { registerDaemonCleanupRoutes } from './routes/daemon-cleanup.js';
+import { registerDaemonLogsRoutes } from './routes/daemon-logs.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
@@ -50,6 +51,10 @@ export function registerDaemonControlRoutes(
     runtimeToken: statusDeps.opts.token,
     restartForUpdate,
     mutate,
+  });
+  registerDaemonLogsRoutes(app, {
+    daemonLog: statusDeps.daemonLog,
+    runtimeToken: statusDeps.opts.token,
   });
 
   if (hostedHarness) {

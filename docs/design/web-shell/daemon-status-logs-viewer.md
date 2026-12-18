@@ -1,0 +1,86 @@
+# Daemon Status Online Log Viewer (`GET /daemon/logs`)
+
+[English](daemon-status-logs-viewer.md) | [简体中文](daemon-status-logs-viewer.zh-CN.md)
+
+Status: Implemented (local branch `feat/web-shell-daemon-logs-viewer`)  
+Date: 2026-12-18
+
+## Problem Statement
+
+When the daemon reports `daemon_log_degraded` or an operator is triaging runtime issues inside Web Shell's **Daemon Status → Diagnostics** tab, `LogsAndStartupCard` only surfaces metadata (`logHealth`, `logMode`, `logPath`, drop counters). Operators had to leave the browser, SSH or open a terminal, and manually tail the log file on disk. At the same time, exposing raw log files over HTTP carries three clear hazards: unauthorized remote/non-primary reads, unbounded memory spikes on multi-megabyte log files, and plaintext credential leakage.
+
+## Goals
+
+1. Expose a controlled, read-only `GET /daemon/logs` endpoint restricted to the primary daemon connection and its runtime credential.
+2. Bound disk and memory usage with a fixed trailing byte window and line cap while refusing symlinks and non-regular files.
+3. Redact sensitive credentials on the server before filtering or returning log text.
+4. Provide a collapsed-by-default, zero-polling online log viewer card inside **Daemon Status → Diagnostics** that works even when `detail=full` fails and degrades gracefully against older daemons.
+
+## Scope Boundaries
+
+- In scope: `GET /daemon/logs` backend route, telemetry route normalization, Vite dev proxy entry, `@qwen-code/sdk` / `@qwen-code/web-shell/daemon-react-sdk` types & `DaemonClient.getDaemonLogs`, and `DaemonLogsViewerCard` in Diagnostics.
+- Out of scope: live SSE log streaming, archive/rotated log browsing, memory pressure / perf / workspaces cards, and diagnostic export changes (owned by W3-S2).
+
+## Design
+
+### 1. Route Ownership and Security Gate
+
+- **Route**: `GET /daemon/logs`
+- **Ownership**: `process-global` (serves the shared daemon process log).
+- **Access control**: Uses `createPrimaryRuntimeCredentialGate(deps.runtimeToken)`, matching `/daemon/cleanup` and `/daemon/update`. Non-primary listeners (`remote-access`, `local-control`) and missing or invalid runtime bearer tokens are rejected with `403` and `code: "logs_connection_unsupported"`.
+- **Caching**: Every response sets `Cache-Control: no-store`.
+
+### 2. Query Parameters and Strict Validation
+
+Invalid parameters always return `400` with an explicit error code (never silently coerced):
+
+| Parameter   | Type / Constraint                                                     | Default | Error Code           |
+| ----------- | --------------------------------------------------------------------- | ------- | -------------------- |
+| `tailLines` | Positive decimal integer, `1 <= tailLines <= 500`                     | `200`   | `invalid_tail_lines` |
+| `level`     | Enum `INFO` \| `WARN` \| `ERROR` (case-insensitive)                   | unset   | `invalid_log_level`  |
+| `search`    | String, length `<= 200`, no ASCII control chars (`0x00–0x1F`, `0x7F`) | unset   | `invalid_log_search` |
+
+Repeated query keys (parsed by Express as arrays) are rejected with the corresponding `400` code. `search` uses literal, case-insensitive substring matching (`String.prototype.includes`) — user input is never compiled into a `RegExp`.
+
+### 3. Bounded Tail Read and Symlink Defense
+
+- Reads only the active path reported by `daemonLog.getLogPath()`.
+- When `daemonLog` is absent, `mode === 'stderr-only'`, `logPath` is empty, or the file returns `ENOENT`, the endpoint returns `200` with `available: false` and `reason: 'stderr_only' | 'log_unavailable'` instead of `500`.
+- Before opening, `lstat` verifies the target is a regular file and not a symlink. Opening uses `O_RDONLY | O_NOFOLLOW` (atomic symlink defense returning `ELOOP`), followed by `handle.stat()` to confirm the open descriptor is still a regular file. Violations return `403` with `code: "log_path_rejected"` without reading target bytes.
+- Reads at most the trailing `512 KiB` (`MAX_DAEMON_LOG_READ_BYTES = 524288`). When `fileSizeBytes > 512 KiB`, bytes up to and including the first `\n` are discarded so partial lines and split UTF-8 code points at the window edge are never emitted.
+- Standard `daemon-logger.ts` lines (`ISO-8601 [LEVEL] [DAEMON] ...`) start a structured entry; subsequent indented stack-trace or continuation lines attach to the preceding entry so filtering by `ERROR` or searching a stack frame preserves full context.
+
+### 4. Server-Side Credential Redaction
+
+`redactDaemonLogText` runs **before** `?search=` filtering so callers cannot probe secret values via search side channels. All rules use linear-time patterns without nested quantifiers (ReDoS-free):
+
+- `Bearer` / `Basic` tokens and `Authorization` / `Proxy-Authorization` headers
+- Quoted and unquoted key/value pairs for `api_key`, `access_token`, `refresh_token`, `id_token`, `auth_token`, `runtime_token`, `session_token`, `bearer_token`, `csrf_token`, `token`, `password`, `passwd`, `pwd`, `secret`, `client_secret`, `private_key`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token`
+- Standalone token prefixes (`sk-...`, `ghp_...`/`gho_...`/`ghu_...`/`ghs_...`/`ghr_...`, `github_pat_...`, `AKIA`/`ASIA` AWS key IDs, three-segment JWTs) and URL `user:pass@` credentials
+
+Non-sensitive fields such as `tokens=1500` or `max_tokens=4096` remain untouched.
+
+### 5. SDK Contract
+
+- New `packages/sdk-typescript/src/daemon/logs-types.ts` defines `DaemonLogLevelFilter`, `DaemonLogEntryLevel`, `DaemonLogsUnavailableReason`, `DaemonLogEntry`, `DaemonLogsQuery`, and `DaemonLogsResponse`, re-exported from `@qwen-code/sdk/daemon`, `@qwen-code/sdk`, and `@qwen-code/web-shell/daemon-react-sdk`.
+- `DaemonClient.getDaemonLogs(query?, signal?)` sends an authenticated REST `GET /daemon/logs` request using `daemonLogsQuerySuffix(query)`.
+
+### 6. Web Shell UI and Graceful Degradation
+
+- `DaemonLogsViewerCard` mounts directly below `LogsAndStartupCard` inside `data-daemon-section="logs"`, outside the `fullReport?.full` gate so operators can inspect logs even when `detail=full` times out or fails.
+- **Collapsed by default, zero polling**: No request is sent until the user clicks **View recent logs**. Collapsing or unmounting aborts any in-flight request.
+- **Controls**: Horizontally scrollable level chips (`All` / `INFO` / `WARN` / `ERROR`), debounced/Enter-submittable keyword search with a clear button, manual **Refresh**, and **Copy logs** (`writeClipboardText` + `useCopiedFlash`).
+- **Concurrency guard**: Each query aborts the previous `AbortController` and increments a sequence counter so stale responses never overwrite newer filter results.
+- **Graceful degradation**:
+  - Older daemon `404` or missing client method → friendly unsupported notice (no crash).
+  - `403 logs_connection_unsupported` → primary-connection/credential notice.
+  - `403 log_path_rejected` → safety-verification error notice.
+  - `200 { available: false, reason: 'stderr_only' | 'log_unavailable' }` → clear mode/availability notice.
+- **Styling & i18n**: Dedicated CSS module using only `--web-shell-text-*` scale tokens (zero raw-px font-size declarations) and an isolated horizontally/vertically scrollable monospace viewport (`max-height: 360px`) safe at `390px` mobile width. Strings live in `daemon-logs-messages.ts` across all 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with a transcript stub registered in `vite.lib.config.ts`.
+
+## Validation Plan & Acceptance Criteria
+
+- Backend unit tests (`packages/cli/src/serve/routes/daemon-logs.test.ts`): primary/credential `403`, parameter validation `400`, `stderr-only` / missing file `200`, symlink/directory `403`, bounded `512 KiB` UTF-8 tail read, multiline stack parsing, level/literal search, positive/negative redaction + anti-probe search + linear-time ReDoS budget.
+- SDK unit tests (`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`): REST transport, query encoding, `AbortSignal`, HTTP error code preservation.
+- Web Shell unit tests (`DaemonLogsViewerCard.test.tsx`, `daemon-logs-contracts.test.ts`, `raw-px-font-size-ratchet.test.ts`): collapsed zero-request baseline, expand/filter/abort race, clipboard copy, 404/403/`stderr-only` degradation, non-English locale rendering, 5-locale + transcript stub parity, zero raw-px font-size regressions.
+- Full workspace build, typecheck, Prettier, Oxlint/ESLint, and real isolated `qwen serve` + Chromium desktop/mobile (`390px`) end-to-end check.

@@ -1,0 +1,431 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import * as fs from 'node:fs/promises';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { DaemonLogsResponse } from '@qwen-code/sdk/daemon';
+import { afterEach, describe, expect, it } from 'vitest';
+import type {
+  DaemonLogHealth,
+  DaemonLogMode,
+  DaemonLogger,
+} from '../daemon-logger.js';
+import { tagListener } from '../local-control/listener-identity.js';
+import {
+  MAX_DAEMON_LOG_READ_BYTES,
+  MAX_DAEMON_LOG_SEARCH_LENGTH,
+  MAX_DAEMON_LOG_TAIL_LINES,
+  redactDaemonLogText,
+  registerDaemonLogsRoutes,
+} from './daemon-logs.js';
+
+function makeLogger(opts: {
+  logPath: string;
+  mode?: DaemonLogMode;
+  health?: DaemonLogHealth;
+}): DaemonLogger {
+  const mode = opts.mode ?? 'stable';
+  const health = opts.health ?? 'ok';
+  return {
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    raw: () => {},
+    setPort: () => {},
+    getLogPath: () => opts.logPath,
+    getDaemonId: () => 'daemon:1',
+    getStatus: () => ({
+      runId: 'run-test',
+      mode,
+      health,
+      issues: [],
+      droppedRecords: 0,
+      droppedBytes: 0,
+    }),
+    flush: async () => {},
+    close: async () => {},
+  };
+}
+
+describe('registerDaemonLogsRoutes', () => {
+  const servers: http.Server[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map(
+        (server) =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+          }),
+      ),
+    );
+    await Promise.all(
+      tempDirs
+        .splice(0)
+        .map((dir) => fs.rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  async function makeTempDir(): Promise<string> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'daemon-logs-test-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  async function startApp(opts: {
+    daemonLog?: DaemonLogger;
+    runtimeToken?: string;
+    listenerKind?: 'primary' | 'local-control' | 'remote-access';
+  }) {
+    const app = express();
+    registerDaemonLogsRoutes(app, {
+      daemonLog: opts.daemonLog,
+      runtimeToken: opts.runtimeToken,
+    });
+    const server = http.createServer(app);
+    if (opts.listenerKind) {
+      tagListener(server, { kind: opts.listenerKind });
+    }
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    servers.push(server);
+    const { port } = server.address() as AddressInfo;
+    return { url: `http://127.0.0.1:${port}` };
+  }
+
+  it('rejects non-primary listeners and missing/wrong runtime credentials with 403 logs_connection_unsupported', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'daemon.log');
+    await fs.writeFile(
+      logPath,
+      '2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=a pid=1 ready\n',
+    );
+    const daemonLog = makeLogger({ logPath });
+
+    for (const listenerKind of ['remote-access', 'local-control'] as const) {
+      const { url } = await startApp({ daemonLog, listenerKind });
+      const res = await fetch(`${url}/daemon/logs`);
+      expect(res.status).toBe(403);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(((await res.json()) as { code: string }).code).toBe(
+        'logs_connection_unsupported',
+      );
+    }
+
+    const { url } = await startApp({ daemonLog, runtimeToken: 'secret-token' });
+    const noAuth = await fetch(`${url}/daemon/logs`);
+    expect(noAuth.status).toBe(403);
+    expect(((await noAuth.json()) as { code: string }).code).toBe(
+      'logs_connection_unsupported',
+    );
+
+    const wrongAuth = await fetch(`${url}/daemon/logs`, {
+      headers: { Authorization: 'Bearer wrong-token' },
+    });
+    expect(wrongAuth.status).toBe(403);
+    expect(((await wrongAuth.json()) as { code: string }).code).toBe(
+      'logs_connection_unsupported',
+    );
+
+    const okAuth = await fetch(`${url}/daemon/logs`, {
+      headers: { Authorization: 'Bearer secret-token' },
+    });
+    expect(okAuth.status).toBe(200);
+    expect(okAuth.headers.get('cache-control')).toBe('no-store');
+    const body = (await okAuth.json()) as DaemonLogsResponse;
+    expect(body.available).toBe(true);
+    expect(body.returnedCount).toBe(1);
+  });
+
+  it('rejects invalid tailLines, level, and search parameters with 400 and explicit error codes', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'daemon.log');
+    await fs.writeFile(logPath, '');
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+
+    for (const query of [
+      'tailLines=0',
+      'tailLines=-5',
+      'tailLines=1.5',
+      `tailLines=${MAX_DAEMON_LOG_TAIL_LINES + 1}`,
+      'tailLines=abc',
+      'tailLines=1e2',
+      'tailLines=10&tailLines=20',
+    ]) {
+      const res = await fetch(`${url}/daemon/logs?${query}`);
+      expect({ query, status: res.status }).toEqual({ query, status: 400 });
+      expect(((await res.json()) as { code: string }).code).toBe(
+        'invalid_tail_lines',
+      );
+    }
+
+    for (const query of [
+      'level=',
+      'level=DEBUG',
+      'level=TRACE',
+      'level=INFO&level=WARN',
+    ]) {
+      const res = await fetch(`${url}/daemon/logs?${query}`);
+      expect({ query, status: res.status }).toEqual({ query, status: 400 });
+      expect(((await res.json()) as { code: string }).code).toBe(
+        'invalid_log_level',
+      );
+    }
+
+    const tooLong = 'x'.repeat(MAX_DAEMON_LOG_SEARCH_LENGTH + 1);
+    for (const query of [
+      `search=${tooLong}`,
+      'search=line1%0Aline2',
+      'search=null%00byte',
+      'search=esc%1Bseq',
+      'search=a&search=b',
+    ]) {
+      const res = await fetch(`${url}/daemon/logs?${query}`);
+      expect({ query, status: res.status }).toEqual({ query, status: 400 });
+      expect(((await res.json()) as { code: string }).code).toBe(
+        'invalid_log_search',
+      );
+    }
+  });
+
+  it('returns structured 200 responses for stderr-only, missing logger, and missing log file', async () => {
+    const noLogger = await startApp({});
+    const noLoggerRes = await fetch(`${noLogger.url}/daemon/logs`);
+    expect(noLoggerRes.status).toBe(200);
+    expect((await noLoggerRes.json()) as DaemonLogsResponse).toMatchObject({
+      available: false,
+      reason: 'log_unavailable',
+      entries: [],
+    });
+
+    const stderrOnly = await startApp({
+      daemonLog: makeLogger({
+        logPath: '',
+        mode: 'stderr-only',
+        health: 'ok',
+      }),
+    });
+    const stderrRes = await fetch(`${stderrOnly.url}/daemon/logs`);
+    expect(stderrRes.status).toBe(200);
+    expect((await stderrRes.json()) as DaemonLogsResponse).toMatchObject({
+      available: false,
+      reason: 'stderr_only',
+      mode: 'stderr-only',
+      health: 'ok',
+      entries: [],
+    });
+
+    const dir = await makeTempDir();
+    const missingPath = path.join(dir, 'does-not-exist.log');
+    const missingFile = await startApp({
+      daemonLog: makeLogger({
+        logPath: missingPath,
+        mode: 'fallback',
+        health: 'degraded',
+      }),
+    });
+    const missingRes = await fetch(`${missingFile.url}/daemon/logs`);
+    expect(missingRes.status).toBe(200);
+    expect((await missingRes.json()) as DaemonLogsResponse).toMatchObject({
+      available: false,
+      reason: 'log_unavailable',
+      mode: 'fallback',
+      health: 'degraded',
+      entries: [],
+    });
+  });
+
+  it('rejects symlink and directory log paths with 403 and never leaks target contents', async () => {
+    const dir = await makeTempDir();
+    const target = path.join(dir, 'secret-target.txt');
+    await fs.writeFile(target, 'TOP_SECRET_TARGET_CONTENT\n');
+    const linkPath = path.join(dir, 'daemon.log');
+    await fs.symlink(target, linkPath);
+
+    const symlinkApp = await startApp({
+      daemonLog: makeLogger({ logPath: linkPath }),
+    });
+    const symlinkRes = await fetch(`${symlinkApp.url}/daemon/logs`);
+    expect(symlinkRes.status).toBe(403);
+    const symlinkText = await symlinkRes.text();
+    expect(symlinkText).not.toContain('TOP_SECRET_TARGET_CONTENT');
+    expect((JSON.parse(symlinkText) as { code: string }).code).toBe(
+      'log_path_rejected',
+    );
+
+    const dirApp = await startApp({
+      daemonLog: makeLogger({ logPath: dir }),
+    });
+    const dirRes = await fetch(`${dirApp.url}/daemon/logs`);
+    expect(dirRes.status).toBe(403);
+    expect(((await dirRes.json()) as { code: string }).code).toBe(
+      'log_path_rejected',
+    );
+  });
+
+  it('parses multiline stack traces, filters by level and literal search, and slices to tailLines', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'daemon.log');
+    const lines = [
+      '2026-12-18T00:00:01.000Z [INFO] [DAEMON] runId=r1 pid=10 port=4170 route=/health ok',
+      '2026-12-18T00:00:02.000Z [WARN] [DAEMON] runId=r1 pid=10 port=4170 slow route=([a-z]+)*$',
+      '2026-12-18T00:00:03.000Z [ERROR] [DAEMON] runId=r1 pid=10 port=4170 acp crash',
+      '  Error: boom in worker',
+      '    at handleCrash (/app/worker.js:42:5)',
+      '2026-12-18T00:00:04.000Z [ERROR] [DAEMON] runId=r1 pid=10 port=4170 second error',
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+
+    // Case-insensitive level filter preserves multiline stack trace on ERROR
+    const errRes = await fetch(`${url}/daemon/logs?level=error`);
+    expect(errRes.status).toBe(200);
+    const errBody = (await errRes.json()) as DaemonLogsResponse;
+    expect(errBody.totalMatched).toBe(2);
+    expect(errBody.returnedCount).toBe(2);
+    expect(errBody.truncated).toBe(false);
+    expect(errBody.entries[0]?.message).toContain('handleCrash');
+    expect(errBody.entries[0]?.level).toBe('ERROR');
+
+    // Literal search with regex metacharacters matches verbatim without RegExp
+    const literalRes = await fetch(
+      `${url}/daemon/logs?search=${encodeURIComponent('([a-z]+)*$')}`,
+    );
+    expect(literalRes.status).toBe(200);
+    const literalBody = (await literalRes.json()) as DaemonLogsResponse;
+    expect(literalBody.returnedCount).toBe(1);
+    expect(literalBody.entries[0]?.level).toBe('WARN');
+
+    // Search inside stack trace continuation line (case-insensitive)
+    const stackRes = await fetch(`${url}/daemon/logs?search=HANDLECRASH`);
+    const stackBody = (await stackRes.json()) as DaemonLogsResponse;
+    expect(stackBody.returnedCount).toBe(1);
+    expect(stackBody.entries[0]?.message).toContain('boom in worker');
+
+    // tailLines slices from the end and sets truncated=true
+    const slicedRes = await fetch(`${url}/daemon/logs?tailLines=2`);
+    const slicedBody = (await slicedRes.json()) as DaemonLogsResponse;
+    expect(slicedBody.totalMatched).toBe(4);
+    expect(slicedBody.returnedCount).toBe(2);
+    expect(slicedBody.truncated).toBe(true);
+    expect(slicedBody.entries[0]?.message).toContain('acp crash');
+    expect(slicedBody.entries[1]?.message).toContain('second error');
+  });
+
+  it('bounds reads to the trailing byte window on large files without corrupting UTF-8 lines', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'large-daemon.log');
+    const chunks: string[] = [];
+    for (let i = 0; i < 6500; i += 1) {
+      chunks.push(
+        `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=big pid=1 port=4170 seq=${i} 中文负载测试数据-${'a'.repeat(40)}\n`,
+      );
+    }
+    const content = chunks.join('');
+    expect(Buffer.byteLength(content, 'utf8')).toBeGreaterThan(
+      MAX_DAEMON_LOG_READ_BYTES,
+    );
+    await fs.writeFile(logPath, content, 'utf8');
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs?tailLines=5`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.available).toBe(true);
+    expect(body.truncated).toBe(true);
+    expect(body.fileSizeBytes).toBe(Buffer.byteLength(content, 'utf8'));
+    expect(body.returnedCount).toBe(5);
+    expect(body.entries[4]?.message).toContain('seq=6499');
+    // Earliest line is outside the 512 KiB window so search cannot find it.
+    const oldRes = await fetch(`${url}/daemon/logs?search=seq%3D0`);
+    const oldBody = (await oldRes.json()) as DaemonLogsResponse;
+    expect(oldBody.returnedCount).toBe(0);
+    expect(oldBody.truncated).toBe(true);
+    // No replacement characters from mid-codepoint slicing
+    for (const entry of body.entries) {
+      expect(entry.raw).not.toContain('\uFFFD');
+    }
+  });
+
+  it('redacts credentials before search filtering and preserves non-sensitive log fields', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'secrets.log');
+    const jwt =
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+    const secretLines = [
+      `2026-12-18T00:00:01.000Z [INFO] [DAEMON] runId=s1 pid=9 port=4170 Authorization: Bearer superSecretBearer123456`,
+      `2026-12-18T00:00:02.000Z [WARN] [DAEMON] runId=s1 pid=9 port=4170 api_key=myApiKey999 token=rt_secret_val password=hunter2 secret=top_secret_val Cookie: sid=sid_98765; secondary=second_cookie_val status=200`,
+      `2026-12-18T00:00:03.000Z [ERROR] [DAEMON] runId=s1 pid=9 port=4170 payload={"client_secret":"jsonSecretVal","x-api-key":"hdrKeyVal"} sk-proj-AbCdEfGhIjKlMnOpQrSt ghp_1234567890abcdefghij123456 AKIAIOSFODNN7EXAMPLE ${jwt} https://alice:myPass99@example.com/path`,
+      `2026-12-18T00:00:04.000Z [INFO] [DAEMON] runId=s1 pid=9 port=4170 route=/daemon/status tokens=1500 max_tokens=4096 durationMs=12 ok`,
+    ];
+    await fs.writeFile(logPath, `${secretLines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    for (const leaked of [
+      'superSecretBearer123456',
+      'myApiKey999',
+      'rt_secret_val',
+      'hunter2',
+      'top_secret_val',
+      'sid_98765',
+      'second_cookie_val',
+      'jsonSecretVal',
+      'hdrKeyVal',
+      'sk-proj-AbCdEfGhIjKlMnOpQrSt',
+      'ghp_1234567890abcdefghij123456',
+      'AKIAIOSFODNN7EXAMPLE',
+      jwt,
+      'myPass99',
+    ]) {
+      expect(combined).not.toContain(leaked);
+    }
+
+    // Non-sensitive fields remain untouched, including trailing fields after Cookie headers
+    expect(body.entries[1]?.raw).toContain('status=200');
+    const normalEntry = body.entries[3]!;
+    expect(normalEntry.raw).toContain('route=/daemon/status');
+    expect(normalEntry.raw).toContain('tokens=1500');
+    expect(normalEntry.raw).toContain('max_tokens=4096');
+    expect(normalEntry.raw).toContain('durationMs=12 ok');
+
+    // Secret values cannot be probed via ?search= because redaction runs first
+    const probeRes = await fetch(
+      `${url}/daemon/logs?search=superSecretBearer123456`,
+    );
+    const probeBody = (await probeRes.json()) as DaemonLogsResponse;
+    expect(probeBody.returnedCount).toBe(0);
+  });
+
+  it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
+    const adversarial = [
+      `Authorization:${' '.repeat(50_000)}x`,
+      `Bearer${' '.repeat(50_000)}!`,
+      `Cookie: ${'a=1; '.repeat(10_000)}b=2`,
+      `token=${'a'.repeat(50_000)}`,
+      `"api_key":${' '.repeat(50_000)}"val"`,
+      `sk-${'a'.repeat(50_000)}!`,
+    ].join('\n');
+
+    const started = performance.now();
+    const out = redactDaemonLogText(adversarial);
+    const elapsedMs = performance.now() - started;
+
+    expect(out).toContain('token=[REDACTED]');
+    expect(elapsedMs).toBeLessThan(500);
+  });
+});
