@@ -500,12 +500,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
 // measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
 // 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
-// Merging main 8aa5ee62ecc8, which carries the 2,172,843 row above, with this
-// PR's remote-connection diagnostics i18n keys (EN in i18n.tsx, ZH-CN in
-// i18n-zh-cn.ts, both inlined into the transcript export) measures 2,174,449
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+// Merging main f2f7374f503a, which carries the rows above, with this PR's
+// remote-connection diagnostics i18n keys (EN in i18n.tsx, ZH-CN in
+// i18n-zh-cn.ts, both inlined into the transcript export) measures 2,174,965
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,787; forbidden-input
 // guard passes). Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_449;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_965;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
