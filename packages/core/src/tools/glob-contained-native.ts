@@ -147,9 +147,14 @@ function resolveCaseInsensitiveEntries(
   } catch {
     return [];
   }
-  const lower = segment.toLowerCase();
+  // `minimatch` nocase uses Unicode simple case folding, so `toLowerCase()`
+  // misses equivalents such as ς/Σ, ſ/s and µ/μ.
+  const matcher = new RegExp(
+    `^${segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+    'iu',
+  );
   return entries
-    .filter((entry) => entry.name.toLowerCase() === lower)
+    .filter((entry) => matcher.test(entry.name))
     .map((entry) => path.join(parentDir, entry.name));
 }
 

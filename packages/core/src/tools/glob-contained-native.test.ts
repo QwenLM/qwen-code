@@ -646,7 +646,22 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     await put(sessionDir, 'a/real2/x.ts', 'x');
     await put(sessionDir, 'src/a.ts', 'a');
     await put(sessionDir, 'other/b.ts', 'b');
+    await put(sessionDir, 'uni-real/index.ts', 'u');
+    await put(sessionDir, 'uni-other/b.ts', 'ub');
+    await put(sessionDir, 'µdir/a.ts', 'm');
     await put(outsideDir, 'secret.txt', 'secret');
+    await fs.symlink(
+      path.join(sessionDir, 'uni-real'),
+      path.join(sessionDir, 'Σdir'),
+    );
+    await fs.symlink(
+      path.join(sessionDir, 'uni-real'),
+      path.join(sessionDir, 'ſdir'),
+    );
+    await fs.symlink(
+      path.join(sessionDir, 'uni-other'),
+      path.join(sessionDir, 'μdir'),
+    );
     await fs.symlink(
       path.join(sessionDir, 'real'),
       path.join(sessionDir, 'inlink'),
@@ -686,6 +701,13 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       'src/*.ts',
       'src/**',
       'SRC/*.ts',
+      'ςdir/*.ts',
+      'ςdir/**',
+      'sdir/*.ts',
+      'Sdir/*.ts',
+      'μdir/*.ts',
+      'Μdir/*.ts',
+      '{ςdir,top}/*.ts',
     ];
     for (const pattern of containedPatterns) {
       const tool = new GlobTool(makeConfig(sessionDir), {
@@ -717,6 +739,9 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       'peek/**',
       'INLINK/*.ts',
       'src/**',
+      'ςdir/*.ts',
+      'sdir/*.ts',
+      'μdir/*.ts',
     ]) {
       const tool = new GlobTool(makeConfig(sessionDir), {
         executionTimeoutMs: 5_000,
