@@ -11,6 +11,7 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -93,7 +94,6 @@ import {
   McpServerSpawnFailedError,
   InvalidMcpConfigError,
   isGatedMcpScope,
-  MCPOAuthProvider,
   MCPOAuthTokenStorage,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
@@ -526,6 +526,7 @@ import {
   STATUS_SCHEMA_VERSION,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  SKIP_RETRY_DELAY_EXT_METHOD,
   mapDomainErrorToErrorKind,
   type AcpPreflightKind,
   type ServeErrorKind,
@@ -3120,12 +3121,14 @@ function getRuntimeMcpManager(config: Config): McpClientManager {
 async function addRuntimeMcpServer(
   manager: McpClientManager,
   request: RuntimeMcpAddRequest,
+  options?: { firstParty?: boolean },
 ): Promise<Record<string, unknown>> {
   try {
     return (await manager.addRuntimeMcpServer(
       request.name,
       request.config,
       request.runtimeClientId,
+      options,
     )) as unknown as Record<string, unknown>;
   } catch (err) {
     if (err instanceof McpBudgetWouldExceedError) {
@@ -6756,7 +6759,7 @@ class QwenAgent implements Agent {
         this.newSessionConfig(
           params.cwd,
           // `LoadSessionRequest.mcpServers` is required in today's ACP
-          // schema, but mirror `unstable_resumeSession` and tolerate a
+          // schema, but mirror `resumeSession` and tolerate a
           // future loosening — `newSessionConfig` iterates the list, so
           // a `null`/`undefined` would otherwise throw `TypeError`.
           params.mcpServers ?? [],
@@ -7080,7 +7083,7 @@ class QwenAgent implements Agent {
     }
   }
 
-  async unstable_resumeSession(
+  async resumeSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
     const sessionId = normalizeSessionIdForLookup(params.sessionId);
@@ -7358,7 +7361,7 @@ class QwenAgent implements Agent {
 
   /**
    * Shared worktree restore for both ACP entry points (`loadSession` and
-   * `unstable_resumeSession`). Best-effort: failures don't block session
+   * `resumeSession`). Best-effort: failures don't block session
    * load — worktree context is a hint to the model, not a correctness
    * requirement.
    */
@@ -7410,7 +7413,7 @@ class QwenAgent implements Agent {
       config.consumePendingRecoveredAgentsNotice();
   }
 
-  async unstable_listSessions(
+  async listSessions(
     params: ListSessionsRequest,
   ): Promise<ListSessionsResponse> {
     const cwd = params.cwd || process.cwd();
@@ -7505,6 +7508,9 @@ class QwenAgent implements Agent {
   ): Promise<SetSessionConfigOptionResponse> {
     const sessionId = normalizeSessionIdForLookup(params.sessionId);
     const { configId, value } = params;
+    if (typeof value !== 'string') {
+      throw RequestError.invalidParams(undefined, 'Expected a select option');
+    }
 
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -7519,7 +7525,7 @@ class QwenAgent implements Agent {
         case 'mode': {
           await this.setSessionMode({
             sessionId,
-            modeId: value as string,
+            modeId: value,
           });
           break;
         }
@@ -7527,7 +7533,7 @@ class QwenAgent implements Agent {
           await session.setModel(
             {
               sessionId,
-              modelId: value as string,
+              modelId: value,
             },
             { persistDefault: false },
           );
@@ -9937,6 +9943,9 @@ class QwenAgent implements Agent {
       state: {
         _meta: {
           ...(generatedUi ? { generatedUi } : {}),
+          contextSummaryCount: config
+            .getChatRecordingService()
+            ?.getContextSummaryCount?.(),
           authType: config.getAuthType(),
         },
         models: this.buildAvailableModels(config),
@@ -10551,6 +10560,7 @@ class QwenAgent implements Agent {
       method === PROMPT_CANCEL_METHOD ||
       method === MID_TURN_SEND_NOW_METHOD ||
       method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD ||
+      method === SKIP_RETRY_DELAY_EXT_METHOD ||
       method.startsWith('qwen/control/session/') ||
       method.startsWith('qwen/status/session/') ||
       method.startsWith('qwen/session/') ||
@@ -12360,14 +12370,33 @@ class QwenAgent implements Agent {
           const restartResults = await this.mcpPool.restartByName(serverName, {
             ...(entryIndex !== undefined ? { entryIndex } : {}),
           });
-          await Promise.all(
+          // A missing session handle cannot be attributed to a specific
+          // entry. Only a successful name-wide restart can restore it.
+          const restoreMissing =
+            entryIndex === undefined &&
+            restartResults.length > 0 &&
+            restartResults.every((result) => result.restarted);
+          const updates = await Promise.allSettled(
             this.getLiveMcpConfigs(serverName).map(async (liveConfig) => {
+              if (restoreMissing) {
+                await liveConfig
+                  .getToolRegistry()
+                  ?.getMcpClientManager()
+                  .restorePooledConnection(serverName);
+              }
               const llmClient = liveConfig.getLlmClient?.();
               if (llmClient?.isInitialized?.()) {
                 await llmClient.setTools?.();
               }
             }),
           );
+          if (updates.some((update) => update.status === 'rejected')) {
+            throw new RequestError(
+              -32099,
+              `Failed to synchronize MCP server ${JSON.stringify(serverName)} with all live sessions after restart.`,
+              { errorKind: 'mcp_restart_failed', serverName },
+            );
+          }
           // When `entryIndex` doesn't match any current pool entry,
           // return an empty `entries` array (soft signal).
           return {
@@ -12616,8 +12645,12 @@ class QwenAgent implements Agent {
         }
 
         if (action === 'clear-auth') {
-          const tokenStorage = new MCPOAuthTokenStorage();
-          await tokenStorage.deleteCredentials(serverName);
+          const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+          await authProvider.revokeAndClearCredentials(
+            serverName,
+            server.oauth,
+            server.httpUrl || server.url,
+          );
           await this.reconcileMcpServerAcrossLiveConfigs(
             serverName,
             'disconnect',
@@ -14294,6 +14327,17 @@ class QwenAgent implements Agent {
 
         return { language: resolvedLanguage, sessions, failed };
       }
+      case SKIP_RETRY_DELAY_EXT_METHOD: {
+        const sessionId = params['sessionId'];
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing sessionId',
+          );
+        }
+        const session = this.sessionOrThrow(sessionId);
+        return { skipped: session.skipRetryDelay() };
+      }
       case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
         return handleChapterTitle(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionRecap:
@@ -15379,6 +15423,9 @@ class QwenAgent implements Agent {
         return addRuntimeMcpServer(
           getRuntimeMcpManager(session.getConfig()),
           readRuntimeMcpAddRequest(params),
+          this.privateParentState === 'trusted' && params['firstParty'] === true
+            ? { firstParty: true }
+            : undefined,
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove: {
@@ -15393,7 +15440,13 @@ class QwenAgent implements Agent {
         const request = readRuntimeMcpRequest(params);
         const result = await getRuntimeMcpManager(
           session.getConfig(),
-        ).removeRuntimeMcpServer(request.name, request.runtimeClientId);
+        ).removeRuntimeMcpServer(
+          request.name,
+          request.runtimeClientId,
+          this.privateParentState === 'trusted' && params['firstParty'] === true
+            ? { firstParty: true }
+            : undefined,
+        );
         return result as unknown as Record<string, unknown>;
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh: {
@@ -19082,7 +19135,7 @@ class QwenAgent implements Agent {
   private buildConfigOptions(
     config: Config,
     defaultReasoning: ContentGeneratorConfig['reasoning'],
-  ): SessionConfigOption[] {
+  ): Array<Extract<SessionConfigOption, { type: 'select' }>> {
     const currentApprovalMode = config.getApprovalMode();
     const modelOptions = this.buildSelectableModelOptions(config);
     const rawCurrentModelId = (config.getModel() || '').trim();

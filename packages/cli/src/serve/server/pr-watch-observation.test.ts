@@ -90,6 +90,25 @@ describe('pending check snapshots', () => {
     pendingChecksTotal: 3,
   };
 
+  it('keeps persisted Strict proof scoped to its original HEAD on refresh', () => {
+    const audit = {
+      phase: 'clean' as const,
+      strict: true,
+      auditedHeadSha: previous.headSha,
+      openEndedCleanRounds: 2,
+      totalRounds: 4,
+      realEnv: { status: 'passed' as const, evidence: 'HTTP 200' },
+    };
+    const next = detectPrTransitions(
+      identity,
+      { ...previous, audit },
+      obs({ headSha: 'b'.repeat(40) }),
+      T1,
+    );
+    expect(next.state.audit).toEqual(audit);
+    expect(next.state.headSha).not.toBe(audit.auditedHeadSha);
+  });
+
   it('clears pending fields only for an authoritative non-pending observation', () => {
     const cleared = detectPrTransitions(
       identity,
@@ -329,7 +348,7 @@ describe('detectPrTransitions', () => {
       obs({ headSha: 'b'.repeat(40) }),
       T1,
     );
-    expect(types(next.transitions)).toEqual(['head_change']);
+    expect(types(next.transitions)).toEqual(['head_change', 'checks_passed']);
     expect(next.transitions[0].key).toContain('head_change');
     expect(next.transitions[0].summary).toContain('b'.repeat(40));
   });
@@ -511,7 +530,7 @@ describe('detectPrTransitions', () => {
       obs({ headSha: headA, checks: 'passing' }),
       T2,
     );
-    expect(s2.transitions).toEqual([]);
+    expect(types(s2.transitions)).toEqual(['checks_passed']);
     const s3 = detectPrTransitions(
       identity,
       s2.state,
@@ -727,6 +746,7 @@ describe('detectPrTransitions', () => {
         state,
         obs({ headSha: `${i}`.padStart(40, '0') }),
         at(i + 1),
+        new Set(['head_change']),
       ).state;
     }
     expect(state.pending).toHaveLength(PR_WATCH_PENDING_CAP);
@@ -900,7 +920,10 @@ describe('observeWorkspacePrBindings', () => {
     const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
-      expect(after.state.pending?.map((p) => p.type)).toEqual(['head_change']);
+      expect(after.state.pending?.map((p) => p.type)).toEqual([
+        'head_change',
+        'checks_passed',
+      ]);
     }
   });
 

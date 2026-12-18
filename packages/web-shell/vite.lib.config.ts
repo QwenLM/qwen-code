@@ -1,6 +1,7 @@
 import { pierreResources } from './pierre-build';
 import { exceljsBrowser } from './exceljs-build';
 import { defineConfig, normalizePath, type Plugin } from 'vite';
+import { webShellThemes } from './theme-build';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -296,6 +297,30 @@ function injectCssModules(): Plugin {
 export const TRANSCRIPT_STUBS = new Map(
   [
     [
+      './client/components/WatchFixCheckCollapseRow.tsx',
+      './client/components/WatchFixCheckCollapseRow.transcript-stub.ts',
+    ],
+    [
+      './client/components/watch-fix-check-messages.ts',
+      './client/components/watch-fix-check-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-tool.ts',
+      './client/components/messages/autofix-pr-tool.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-tool-messages.ts',
+      './client/components/messages/autofix-pr-tool-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/AutofixPrCommandMessage.tsx',
+      './client/components/messages/AutofixPrCommandMessage.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-command.ts',
+      './client/components/messages/autofix-pr-command.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/AssistantMessageRow.tsx',
       './client/components/messages/AssistantMessageRow.transcript-stub.tsx',
     ],
@@ -316,8 +341,20 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/HookStatistics.transcript-stub.tsx',
     ],
     [
+      './client/components/TurnSummaryTooltip.tsx',
+      './client/components/TurnSummaryTooltip.transcript-stub.tsx',
+    ],
+    [
       './client/components/message-deletion-messages.ts',
       './client/components/message-deletion-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/turn-bookmarks-messages.ts',
+      './client/components/turn-bookmarks-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/MessageBookmarkButton.tsx',
+      './client/components/MessageBookmarkButton.transcript-stub.tsx',
     ],
     [
       './client/trajectory/TrajectoryLink.tsx',
@@ -355,6 +392,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/token-usage-messages.ts',
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/composer/context-compression-modes-messages.ts',
+      './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
     ],
     [
       './client/voice/messages.ts',
@@ -540,6 +581,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/event-inbox/event-inbox-messages.ts',
       './client/components/event-inbox/event-inbox-messages.transcript-stub.ts',
     ],
+    [
+      './client/components/channels/channel-events-messages.ts',
+      './client/components/channels/channel-events-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/channels/channels-hub-messages.ts',
+      './client/components/channels/channels-hub-messages.transcript-stub.ts',
+    ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
     ['./client/i18n-ru-part1.ts', './client/i18n-ru-part1.transcript-stub.ts'],
@@ -576,6 +625,7 @@ function stubTranscriptModules(): Plugin {
 
 export default defineConfig(({ mode }) => ({
   plugins: [
+    webShellThemes(mode),
     pierreResources(),
     exceljsBrowser(),
     ...(mode === 'transcript' ? [stubTranscriptModules()] : []),

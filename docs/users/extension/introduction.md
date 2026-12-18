@@ -405,6 +405,8 @@ Extensions can provide custom subagents by placing agent configuration files in 
 
 Extension subagents appear in the subagent manager dialog under "Extension Agents" section.
 
+As with manifest `mcpServers`, `trust` is not supported in an extension subagent's `mcpServers` frontmatter and is stripped when the subagent is loaded.
+
 ### Custom workflows
 
 Extensions can ship workflow scripts by placing `.js` files in a `workflows/` subdirectory, or in the directories and files the manifest lists in `workflows`. They appear only when Workflows are enabled with the [`tools.workflowsEnabled`](../configuration/settings.md) setting, which is off by default; the install consent prompt lists them either way.

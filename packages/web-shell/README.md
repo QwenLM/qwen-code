@@ -374,13 +374,19 @@ Tailwind 或额外引入全局 CSS。
 
 `defaultEnabled` 默认 `false`；设为 `true` 时仅对没有保存通知偏好的浏览器站点默认开启。用户明确开启或关闭的选择优先，刷新后也保留；挂载后修改默认值不会覆盖当前选择。不传 `browserNotifications` 时保持嵌入入口原有行为，不接入通知。仅挂载不会申请权限；首次出现审批或提问面板时，若权限尚未决定且没有明确保存关闭选择，会为此浏览器站点自动尝试一次授权。浏览器可能拦截没有用户手势的申请；面板右上角的通知图标可悬停或点击查看状态、手动授权，以及 macOS／Windows 系统设置指引。不会重复自动申请，刷新后也保留尝试记录；存储不可用时只在当前挂载实例内去重。网页无法检测系统通知是否开启。修改品牌值不会重新加载当前会话。通知点击只导航所属实例，并遵守其当前锁定工作区。
 
+宿主可传入 `browserNotifications.onDiagnostic` 接收[诊断事件](../../docs/design/web-shell/web-shell-notification-diagnostics.zh-CN.md)。`setting` 记录设置结果，`delivery` 记录跳过原因、创建结果、浏览器回执和点击。`browser_show` 不能确认系统横幅已出现。Web Shell 不上传这些事件。
+
 低层 `WebShell` 的 daemon providers 由宿主管理，不支持这个配置属性；qwen serve 内置页面继续使用默认品牌。本配置仅影响通知，不改变侧边栏品牌、Chrome 来源地址或浏览器标志。
+
+## 外观与主题
+
+独立网页的「设置 → 界面 → 外观」可选择跟随系统、浅色或深色，并为每种模式选择预设。强调色、背景、前景和菜单字体按预设保存在本浏览器。高级选项可单独恢复当前主题，或重新沿用共享的 `ui.theme`。侧栏和 `/theme light`、`/theme dark` 仍可直接指定明暗模式。
+
+嵌入时，`theme` 仍只取 `light` 或 `dark`。可为 `WebShell`、`ManagedAgentWebShell` 和 `WebShellTranscript` 指定 `themePresets={{ light: 'classic-light', dark: 'ink-dark' }}`。缺省或模式不匹配时分别使用 `graphite-light` 和 `qwen-dark`。交互式 `WebShell` 设置 `onThemePresetChange(mode, id)` 后才显示选择器，宿主收到选择后需更新 `themePresets`。可通过 `builtin:appearance` 控制外观设置项的可见性。独立代码高亮支持可选的 `presetId`。
 
 ## Tailwind 与 shadcn/ui
 
-Web Shell 已配置 Tailwind CSS v4 和 shadcn/ui。shadcn 的 token 仅用于新增的
-Tailwind/shadcn 组件；现有 CSS Modules 的主题色值保持不变。组件代码在仓库内，
-可直接修改。
+Web Shell 使用 Tailwind CSS v4 和 shadcn/ui。默认主题保留现有 CSS Modules 的色值，附加预设在 `client/themes/presets.ts` 中定义差异，构建时生成限定到实例的样式。
 
 ### 新增 UI 的约定
 
@@ -391,8 +397,8 @@ Tailwind/shadcn 组件；现有 CSS Modules 的主题色值保持不变。组件
   将生成的选择器限制在 Web Shell root 和 portal root，并为全局动画、CSS property
   注册增加 Web Shell 前缀，避免与接入方样式冲突。
 - shadcn 颜色必须使用 `background`、`primary`、`muted` 等语义 token，不要直接
-  引用 Web Shell 原有颜色变量。原有 CSS Modules 继续使用原来的 token，两套色值
-  各自维护。
+  引用 Web Shell 原有颜色变量。CSS Modules 可按用途引用组件变量，例如用户气泡的
+  `--message-user-bg` 和代码块的 `--code-block-bg`。
 - Dialog、Popover、DropdownMenu、Tooltip 等包含 Portal 的组件，必须将内容挂载到
   Web Shell 的 portal root。新增 shadcn 组件后，应参考现有 `dialog.tsx`，使用
   `useWebShellPortalRoot()` 向 Radix Portal 传入 `container`。这样主题、旧 CSS
@@ -969,8 +975,7 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 
 ### 品牌（白标）
 
-独立部署（`qwen serve` 打开的 Web Shell）用 `settings.json` 换名换 Logo，嵌入宿主用
-`brand` 属性覆盖：
+独立部署（`qwen serve` 打开的 Web Shell）可在设置页的用户范围修改品牌名称和 Logo，保存后立即刷新品牌。Logo 不是文件上传：先在服务器用户配置文件旁的 `brand/` 目录放置不超过 32 KiB 的 SVG，再填写 `brand/logo.svg`。其他路径仍可在 `settings.json` 中手动配置。嵌入宿主用 `brand` 属性覆盖：
 
 ```json
 {
@@ -1311,7 +1316,7 @@ const modelPicker: WebShellModelPickerOptions = {
 `hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，
 仅保留移动端的长按交互；若宿主暂未接入 `mountItemDetails`，Web Shell 会检测 `overlayContainer`
 中的可见宿主浮层并自动翻转或错位避让，避免双浮层重叠。支持深度思考的模型行还会通过
-`WebShellModelPickerItemContext.reasoningLabel` 传入已本地化的当前思考强度文案（例如 `高` / `High` / `关闭`），便于自定义行在未悬停时同步展示（原生行默认在模型名右侧紧邻展示）。`mountItemDetails` 返回
+`WebShellModelPickerItemContext.reasoningLabel` 传入已本地化的当前思考强度文案（例如 `高` / `High`），便于自定义行在未悬停时同步展示（原生行默认在模型名右侧紧邻展示）；思考关闭时不传入该文案。`mountItemDetails` 返回
 `null`/`undefined` 或同步抛错时回退到原生模型详情（`hasReasoningControls` 表示卡片下方是否展示思考强度）。
 
 Web Shell 在模型行左侧显示模型图标或勾号，在不可用行末尾显示锁。宿主可以在

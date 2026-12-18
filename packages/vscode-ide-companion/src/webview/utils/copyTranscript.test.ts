@@ -139,6 +139,83 @@ describe('getBlockCopyText', () => {
   });
 });
 
+describe('user shell copy status', () => {
+  it('appends the shell result outcome line', () => {
+    const failed: DaemonTranscriptBlock = {
+      ...userShellBlock('us-1', 'make test', 'boom'),
+      status: 'failed',
+      exitCode: 7,
+    };
+    expect(getBlockCopyText(failed)).toBe(
+      'make test\nboom\nShell command exited with code 7',
+    );
+
+    const timedOut: DaemonTranscriptBlock = {
+      ...userShellBlock('us-2', 'sleep 100', 'partial'),
+      status: 'timed_out',
+      exitCode: 0,
+      timedOut: true,
+      signal: 15,
+    };
+    expect(getBlockCopyText(timedOut)).toBe(
+      'sleep 100\npartial\nShell command timed out',
+    );
+
+    const aborted: DaemonTranscriptBlock = {
+      ...userShellBlock('us-3', 'sleep 100', ''),
+      aborted: true,
+    };
+    expect(getBlockCopyText(aborted)).toBe(
+      'sleep 100\nShell command was aborted',
+    );
+
+    const running: DaemonTranscriptBlock = {
+      ...userShellBlock('us-4', 'make test', 'running out'),
+      status: 'running',
+      exitCode: 7,
+    };
+    expect(getBlockCopyText(running)).toBe('make test\nrunning out');
+
+    const completed: DaemonTranscriptBlock = {
+      ...userShellBlock('us-5', 'make test', 'ok'),
+      status: 'completed',
+      exitCode: 0,
+    };
+    expect(getBlockCopyText(completed)).toBe(
+      'make test\nok\nShell command exited with code 0',
+    );
+
+    const signalled: DaemonTranscriptBlock = {
+      ...userShellBlock('us-6', 'make test', 'out'),
+      status: 'failed',
+      exitCode: null,
+      signal: 9,
+    };
+    expect(getBlockCopyText(signalled)).toBe(
+      'make test\nout\nShell command killed by signal 9',
+    );
+
+    const errored: DaemonTranscriptBlock = {
+      ...userShellBlock('us-7', 'make test', 'out'),
+      status: 'failed',
+      exitCode: null,
+      error: 'spawn failed',
+    };
+    expect(getBlockCopyText(errored)).toBe(
+      'make test\nout\nShell command failed: spawn failed',
+    );
+
+    const bareFailed: DaemonTranscriptBlock = {
+      ...userShellBlock('us-8', 'make test', 'out'),
+      status: 'failed',
+      exitCode: null,
+    };
+    expect(getBlockCopyText(bareFailed)).toBe(
+      'make test\nout\nShell command failed',
+    );
+  });
+});
+
 describe('formatBlocksForCopyAll', () => {
   it('labels conversation blocks like the pre-PR timeline, including tool and shell output', () => {
     const blocks = [
