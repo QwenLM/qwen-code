@@ -3,6 +3,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_EN } from './components/managed/managed-life
 import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
@@ -3165,6 +3166,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `Retrying (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'Active work',
   'sidebar.activityUnknown': 'Background activity unknown',
   'sidebar.waitingForApproval': 'Waiting for approval',
@@ -4696,6 +4701,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.disconnected': 'Disconnected',
   'stream.cancel': 'esc to cancel',
   'stream.cancelArmed': 'Press Esc again to stop',
+  'stream.retryNow': 'Retry now',
+  'stream.retryStatus': (v) =>
+    `Retrying ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Retrying attempt ${v?.attempt ?? 0} of ${v?.maxRetries ?? 0} in ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -4933,6 +4943,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'userMessage.edit': 'Edit message',
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
+  ...TURN_BOOKMARKS_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',
