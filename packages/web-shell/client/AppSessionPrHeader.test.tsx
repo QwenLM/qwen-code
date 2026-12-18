@@ -599,7 +599,11 @@ describe('App conversation header PR entry', () => {
         view.container.querySelector('[data-web-shell-session-pr-summary]'),
       ).toBeNull();
       expect(view.container.textContent).not.toContain('Run tests');
-      expect(chips()[0]!.textContent).toContain('#314');
+      expect(
+        view.container.querySelector('[data-web-shell-pr-suggestions-header]')
+          ?.textContent,
+      ).toContain('PR #314');
+      expect(chips()[0]!.textContent).toBe('Fix all & push');
     } finally {
       view.unmount();
       globalThis.ResizeObserver = originalResizeObserver;
