@@ -284,9 +284,10 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     // The differential bound above is blind to a per-BOOT regression: dropping
     // the snapshot at a single boot-time call site adds one read to both arms
     // and leaves the difference untouched. Pin the absolute boot budget too
-    // (measured: 10 reads for 1 workspace, 10 for 6 with current $version).
-    expect(readsFor6Ws).toBeLessThanOrEqual(10);
-    expect(readsFor1Ws).toBeLessThanOrEqual(10);
+    // (measured: 12 reads for 1 workspace, 12 for 6 with current $version;
+    // upstream daemon cleanup adds one boot-time loadSettings = 2 reads).
+    expect(readsFor6Ws).toBeLessThanOrEqual(12);
+    expect(readsFor1Ws).toBeLessThanOrEqual(12);
     // Idle multi-workspace startup starts 0 session reapers and writes 0 reaper logs.
     expect(joinedStderr).not.toContain('session reaper started');
     // Pin CONSTRUCTION, not the log: the startup line only fires on an
