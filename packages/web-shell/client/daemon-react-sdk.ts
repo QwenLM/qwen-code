@@ -420,6 +420,14 @@ export type {
   DaemonHostMemorySnapshot,
   /** Underlying memory probe source (`cgroup_v2`, `cgroup_v1`, `meminfo`, `daemon_tree`). */
   DaemonHostMemorySource,
+  /** Available-memory denominator source (`constrained` cgroup limit vs bare-metal `host`). */
+  DaemonAvailableMemorySource,
+  /** Daemon memory pressure severity (`normal`, `soft`, `hard`, `critical`). */
+  DaemonMemoryPressureLevel,
+  /** Which ratio side produced a pressure reading (`rss`, `heap`, or `unknown`). */
+  DaemonMemoryPressureSource,
+  /** Additive process-tree memory pressure snapshot on `runtime.memory.treePressure`. */
+  DaemonTreeMemoryPressure,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

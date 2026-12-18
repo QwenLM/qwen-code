@@ -1206,4 +1206,11 @@ export type {
   DaemonHostMemorySource,
 } from './host-memory-types.js';
 
+export type {
+  DaemonAvailableMemorySource,
+  DaemonMemoryPressureLevel,
+  DaemonMemoryPressureSource,
+  DaemonTreeMemoryPressure,
+} from './memory-pressure-types.js';
+
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';
