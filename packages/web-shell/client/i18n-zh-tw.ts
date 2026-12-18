@@ -1644,7 +1644,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '檢視明細',
-  'contextUsage.compactionSettings': '壓縮設定',
   'contextUsage.viewInConversation': '點選在對話中檢視上下文組成。',
   'daemon.title': 'Daemon 狀態',
   'daemon.connection.title': '遠端連線',
