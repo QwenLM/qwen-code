@@ -491,69 +491,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and its five locale catalogs measures 2,170,740 injected JS bytes on Node
 // 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
 // margins.
-// Merging main 575070c67b (OAuth login #20478, standby prewarm #20133, table
-// controls #20404, composer shell #20432, in-memory timelines #20494, overview
-// triage #20483, ops controls #20427, timed first tick #20405 and the rest of
-// that batch) on top of the 2,145,223 row measures 2,147,502 injected JS
-// bytes: +2,279. Re-tracked to the measurement with the same margins, which
-// clears the build the way the 2,145,223 row did.
-// Merging main 96f6b408b4e0 on top of this branch measures 2,149,157 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,964,353); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main a70e5c8b37 on top of this branch measures 2,148,947 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,969,643); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main bc3a9e50369d on top of this branch measures 2,149,418 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,976,972); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 633b8d4e83 on top of this branch measures 2,149,478 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,977,014); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 0a3d68a86d57 on top of this branch measures 2,153,530 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,982,444); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 46019f36e8f5 on top of this branch measures 2,153,639 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,982,586); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 6ec4a58d9188 on top of this branch measures 2,156,044 injected
-// JS bytes on Node 26.12.1 x64 (component CSS 1,989,916); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 304ac586d181 on top of this branch measures 2,158,579 injected
-// JS bytes on Node 26.12.1 x64 (component CSS 1,989,916); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 23a95c196bad on top of this branch measures 2,159,159 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,993,156); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main ad44566a9327 on top of this branch measures 2,159,633 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,993,676); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 93a7bbdb7732 on top of this branch measures 2,159,647 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,995,271); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main 6da4f8700606 on top of this branch measures 2,159,767 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,995,271); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main ccc65fa28da4 on top of this branch measures 2,170,740 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 2,009,942); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-// Merging main b4dbe928d721 on top of this branch measures 2,170,741 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 2,012,526); the build's
-// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
-// the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_741;
+// Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
+// transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_952;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

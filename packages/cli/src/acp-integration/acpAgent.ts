@@ -6759,7 +6759,7 @@ class QwenAgent implements Agent {
         this.newSessionConfig(
           params.cwd,
           // `LoadSessionRequest.mcpServers` is required in today's ACP
-          // schema, but mirror `unstable_resumeSession` and tolerate a
+          // schema, but mirror `resumeSession` and tolerate a
           // future loosening — `newSessionConfig` iterates the list, so
           // a `null`/`undefined` would otherwise throw `TypeError`.
           params.mcpServers ?? [],
@@ -7083,7 +7083,7 @@ class QwenAgent implements Agent {
     }
   }
 
-  async unstable_resumeSession(
+  async resumeSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
     const sessionId = normalizeSessionIdForLookup(params.sessionId);
@@ -7361,7 +7361,7 @@ class QwenAgent implements Agent {
 
   /**
    * Shared worktree restore for both ACP entry points (`loadSession` and
-   * `unstable_resumeSession`). Best-effort: failures don't block session
+   * `resumeSession`). Best-effort: failures don't block session
    * load — worktree context is a hint to the model, not a correctness
    * requirement.
    */
@@ -7413,7 +7413,7 @@ class QwenAgent implements Agent {
       config.consumePendingRecoveredAgentsNotice();
   }
 
-  async unstable_listSessions(
+  async listSessions(
     params: ListSessionsRequest,
   ): Promise<ListSessionsResponse> {
     const cwd = params.cwd || process.cwd();
@@ -7508,6 +7508,9 @@ class QwenAgent implements Agent {
   ): Promise<SetSessionConfigOptionResponse> {
     const sessionId = normalizeSessionIdForLookup(params.sessionId);
     const { configId, value } = params;
+    if (typeof value !== 'string') {
+      throw RequestError.invalidParams(undefined, 'Expected a select option');
+    }
 
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -7522,7 +7525,7 @@ class QwenAgent implements Agent {
         case 'mode': {
           await this.setSessionMode({
             sessionId,
-            modeId: value as string,
+            modeId: value,
           });
           break;
         }
@@ -7530,7 +7533,7 @@ class QwenAgent implements Agent {
           await session.setModel(
             {
               sessionId,
-              modelId: value as string,
+              modelId: value,
             },
             { persistDefault: false },
           );
@@ -19132,7 +19135,7 @@ class QwenAgent implements Agent {
   private buildConfigOptions(
     config: Config,
     defaultReasoning: ContentGeneratorConfig['reasoning'],
-  ): SessionConfigOption[] {
+  ): Array<Extract<SessionConfigOption, { type: 'select' }>> {
     const currentApprovalMode = config.getApprovalMode();
     const modelOptions = this.buildSelectableModelOptions(config);
     const rawCurrentModelId = (config.getModel() || '').trim();
