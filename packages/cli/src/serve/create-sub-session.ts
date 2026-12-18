@@ -812,7 +812,7 @@ function readLinkedCompletionResult(modelText: unknown): string | undefined {
   if (
     typeof modelText !== 'string' ||
     modelText.length > MAX_SENT_COMPLETION_MODEL_TEXT_CHARS ||
-    !modelText.startsWith('<task-notification>') ||
+    !modelText.startsWith(TASK_NOTIFICATION_OPEN) ||
     !modelText.endsWith(SENT_COMPLETION_RESULT_SUFFIX)
   ) {
     return undefined;
@@ -866,7 +866,7 @@ function linkedCompletionNotification(
           ? 'was cancelled'
           : 'failed';
   const modelTextPrefix = [
-    '<task-notification>',
+    TASK_NOTIFICATION_OPEN,
     `<task-id>${escapeXml(taskId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined
