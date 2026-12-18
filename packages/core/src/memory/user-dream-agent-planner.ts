@@ -52,7 +52,7 @@ ${MEMORY_FRONTMATTER_EXAMPLE.join('\n')}`;
 
 export function buildUserConsolidationTaskPrompt(
   memoryRoot: string,
-  options: { keywordVocabularySnapshot?: string } = {},
+  options: { keywordVocabularySnapshot?: string; batch?: string } = {},
 ): string {
   return [
     `User Memory directory: \`${memoryRoot}\``,
@@ -61,7 +61,7 @@ export function buildUserConsolidationTaskPrompt(
     '',
     '## Inspect and consolidate',
     '',
-    '- List the directory and read relevant topic files.',
+    options.batch ?? '- List the directory and read relevant topic files.',
     '- Backfill missing `description`, `category`, `usage_scenarios`, and `keywords` from the complete body.',
     '',
     ...MEMORY_CATEGORY_SECTION,
@@ -85,7 +85,7 @@ export function buildUserConsolidationTaskPrompt(
     '- `dedupe` lists redundant sources merged into a surviving target.',
     '- `split` lists one old source replaced by at least two surviving targets.',
     '- Every `dedupe` source and `split` source must also appear in `delete`; the runtime rejects the whole manifest otherwise.',
-    '- Use an empty operations array for a plain stale-file deletion.',
+    '- Never delete a stale file without a replacement. For eligible obsolete candidates only, add an `archive` array alongside `delete` and `operations`. Keep archived paths out of `delete`. Use empty arrays for `delete` and `operations` when only archiving.',
     '- Never schedule or modify files under the top-level `pinned/` directory.',
     `- Never schedule or modify files under the top-level \`${AUTO_MEMORY_ARCHIVE_DIRNAME}/\` directory.`,
     `- Never schedule \`${AUTO_MEMORY_INDEX_FILENAME}\`, the operations file, an absolute path, or a path outside User Memory.`,
@@ -99,6 +99,7 @@ export async function planUserAutoMemoryDreamByAgent(
   config: Config,
   projectRoot: string,
   abortSignal?: AbortSignal,
+  batch?: string,
 ): Promise<ForkedAgentResult> {
   const memoryRoot = getUserAutoMemoryRoot();
   const docs = await scanUserAutoMemoryTopicDocuments().catch(() => []);
@@ -112,6 +113,7 @@ export async function planUserAutoMemoryDreamByAgent(
     name: 'managed-user-memory-dreamer',
     config: scopedConfig,
     taskPrompt: buildUserConsolidationTaskPrompt(memoryRoot, {
+      batch,
       keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(docs, {
         scopes: ['user'],
       }),
