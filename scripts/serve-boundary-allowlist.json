@@ -12,7 +12,6 @@
     "packages/cli/src/commands/channel/runtime.ts",
     "packages/cli/src/commands/serve.ts",
     "packages/cli/src/config/config.ts",
-    "packages/cli/src/config/hook-approvals.ts",
     "packages/cli/src/services/web-shell-brand.ts",
     "packages/cli/src/test-utils/hosted-approval-hold.ts",
     "packages/cli/src/test-utils/worktree-session-retention-fixtures.ts",

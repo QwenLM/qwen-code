@@ -780,6 +780,10 @@ export interface CreateSessionRequest {
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
   sourceId?: string;
+  /** Optional initial display title applied atomically on fresh spawns (`attached: false`). */
+  displayName?: string;
+  /** Optional provenance paired with `displayName` (`'auto'` by default). */
+  titleSource?: 'manual' | 'auto';
   /**
    * Create the session in an isolated git worktree. The daemon creates
    * a worktree under `<repoRoot>/.qwen/worktrees/<slug>` and relocates
@@ -3859,6 +3863,12 @@ export class DaemonClient {
             ? { sourceType: req.sourceType }
             : {}),
           ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
+          ...(req.displayName !== undefined
+            ? { displayName: req.displayName }
+            : {}),
+          ...(req.titleSource !== undefined
+            ? { titleSource: req.titleSource }
+            : {}),
           ...(req.worktree !== undefined ? { worktree: req.worktree } : {}),
           ...(req.branch !== undefined ? { branch: req.branch } : {}),
         }),

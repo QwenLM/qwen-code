@@ -169,11 +169,15 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
   await expect(execution.locator('[data-turn-stat]')).toHaveCount(6);
   await expect(duration).toHaveText('6小时11分');
   await expect(metrics).toHaveCount(0);
-  await expect(toggle).not.toContainText('↑337.4M');
+  const tokenMetric = toggle.locator('[data-turn-token-metric]');
+  await expect(tokenMetric).toHaveText('↑337.4M (98%) ↓921.5k');
+  await expect(tokenMetric).not.toContainText('缓存');
   await expect(toggle).not.toContainText('思考');
   await expect(label).toHaveAttribute('title', /6小时11分22秒/);
   await expect(label).toHaveAttribute('title', /331\.0M 缓存, 98%/);
   await expect(label).toHaveAttribute('title', /思考 1 次/);
+  await expect(toggle).toHaveAttribute('aria-description', /6小时11分22秒/);
+  await expect(toggle).toHaveAttribute('aria-description', /思考 1 次/);
 
   const collapsedGeometry = await toggle.evaluate((row) => {
     const rowRect = row.getBoundingClientRect();
@@ -184,11 +188,13 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
       '[data-turn-execution-mode="icons"]',
     )!;
     const durationEl = row.querySelector<HTMLElement>('[data-turn-duration]')!;
+    const tokenEl = row.querySelector<HTMLElement>('[data-turn-token-metric]')!;
     const execRect = execEl.getBoundingClientRect();
     const durationRect = durationEl.getBoundingClientRect();
+    const tokenRect = tokenEl.getBoundingClientRect();
     const itemOverflows = [
       ...row.querySelectorAll<HTMLElement>(
-        '[data-turn-stat], [class*="summaryItem"]',
+        '[data-turn-stat], [data-turn-token-metric]',
       ),
     ].filter(
       (el) => el.getBoundingClientRect().right > rowRect.right + 1,
@@ -203,6 +209,9 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
       durationRight: durationRect.right,
       durationTop: durationRect.top,
       execTop: execRect.top,
+      execBottom: execRect.bottom,
+      tokenTop: tokenRect.top,
+      tokenRight: tokenRect.right,
       itemOverflows,
     };
   });
@@ -219,8 +228,16 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
   expect(
     Math.abs(collapsedGeometry.durationTop - collapsedGeometry.execTop),
   ).toBeLessThanOrEqual(4);
+  // Six tool kinds plus the token metric exceed the narrow first line, so the
+  // token metric wraps inside the left column while duration stays top-right.
+  expect(collapsedGeometry.tokenRight).toBeLessThanOrEqual(
+    collapsedGeometry.rowRight + 1,
+  );
+  expect(collapsedGeometry.tokenTop).toBeGreaterThanOrEqual(
+    collapsedGeometry.execTop - 1,
+  );
   expect(collapsedGeometry.rowHeight).toBeGreaterThanOrEqual(43.5);
-  expect(collapsedGeometry.rowHeight).toBeLessThanOrEqual(46);
+  expect(collapsedGeometry.rowHeight).toBeLessThanOrEqual(70);
 
   await toggle.click();
   const expandedToggle = page.getByRole('button', {
@@ -228,39 +245,27 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
     exact: true,
   });
   await expect(expandedToggle).toBeVisible();
-  const expandedMetrics = expandedToggle.locator('[class*="summaryMetrics"]');
-  await expect(expandedMetrics).toHaveText('↑337.4M (98% 缓存) ↓921.5k');
-  await expect(expandedMetrics).not.toContainText('思考');
+  await expect(expandedToggle.locator('[class*="summaryMetrics"]')).toHaveCount(
+    0,
+  );
+  await expect(expandedToggle.locator('[data-turn-token-metric]')).toHaveText(
+    '↑337.4M (98%) ↓921.5k',
+  );
 
   const expandedGeometry = await expandedToggle.evaluate((row) => {
     const rowRect = row.getBoundingClientRect();
-    const execEl = row.querySelector<HTMLElement>(
-      '[data-turn-execution-mode="icons"]',
-    )!;
-    const metricsEl = row.querySelector<HTMLElement>(
-      '[class*="summaryMetrics"]',
-    )!;
-    const execRect = execEl.getBoundingClientRect();
-    const metricsRect = metricsEl.getBoundingClientRect();
-    const metricsLineHeight =
-      parseFloat(getComputedStyle(metricsEl).lineHeight) || 16;
+    const tokenEl = row.querySelector<HTMLElement>('[data-turn-token-metric]')!;
+    const tokenRect = tokenEl.getBoundingClientRect();
     return {
       rowHeight: Math.round(rowRect.height * 10) / 10,
       rowRight: rowRect.right,
-      execBottom: execRect.bottom,
-      metricsTop: metricsRect.top,
-      metricsLines: Math.round(metricsRect.height / metricsLineHeight),
-      metricsRight: metricsRect.right,
+      tokenRight: tokenRect.right,
     };
   });
 
-  expect(expandedGeometry.metricsRight).toBeLessThanOrEqual(
+  expect(expandedGeometry.tokenRight).toBeLessThanOrEqual(
     expandedGeometry.rowRight + 1,
   );
-  expect(expandedGeometry.metricsTop).toBeGreaterThanOrEqual(
-    expandedGeometry.execBottom - 1,
-  );
-  expect(expandedGeometry.metricsLines).toBe(1);
   expect(expandedGeometry.rowHeight).toBeGreaterThanOrEqual(43.5);
   expect(expandedGeometry.rowHeight).toBeLessThanOrEqual(70);
 
@@ -315,6 +320,13 @@ test('live mobile turn header and described generic shell stay single-row on iPh
     stampedUpdate(6, firstTurnStart + 63_000, {
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: '已完成第一轮检查。' },
+      _meta: {
+        usage: {
+          inputTokens: 154_200,
+          cachedReadTokens: 134_100,
+          outputTokens: 5_800,
+        },
+      },
     }),
     turnCompleteEvent('prev-turn', { id: 7 }),
     stampedUpdate(8, liveTurnStart, {
@@ -384,6 +396,12 @@ test('live mobile turn header and described generic shell stay single-row on iPh
   );
   await expect(expandToggle).not.toContainText('thoughts');
   await expect(collapseToggle).not.toContainText('thoughts');
+  await expect(expandToggle.locator('[data-turn-token-metric]')).toHaveText(
+    '↑154.2k (87%) ↓5.8k',
+  );
+  await expect(collapseToggle.locator('[data-turn-token-metric]')).toHaveCount(
+    0,
+  );
 
   const liveCommandButton = page.locator('button', {
     hasText: '在 Web Shell 打包产物中查找磁盘告警文案',
@@ -406,7 +424,17 @@ test('live mobile turn header and described generic shell stay single-row on iPh
     )!;
     const liveTime = liveBtn.querySelector<HTMLElement>('time')!;
     const liveDesc = liveBtn.querySelector<HTMLElement>('bdi')!;
+    const expandToken = expandRow.querySelector<HTMLElement>(
+      '[data-turn-token-metric]',
+    )!;
+    const expandDuration = expandRow.querySelector<HTMLElement>(
+      '[data-turn-duration]',
+    )!;
     return {
+      expandTokenDurationDelta: Math.abs(
+        expandToken.getBoundingClientRect().top -
+          expandDuration.getBoundingClientRect().top,
+      ),
       expandHeight:
         Math.round(expandRow.getBoundingClientRect().height * 10) / 10,
       collapseHeight:
@@ -420,6 +448,7 @@ test('live mobile turn header and described generic shell stay single-row on iPh
     };
   });
 
+  expect(layout.expandTokenDurationDelta).toBeLessThanOrEqual(4);
   expect(layout.expandHeight).toBeGreaterThanOrEqual(43.5);
   expect(layout.expandHeight).toBeLessThanOrEqual(46);
   expect(layout.collapseHeight).toBeGreaterThanOrEqual(43.5);

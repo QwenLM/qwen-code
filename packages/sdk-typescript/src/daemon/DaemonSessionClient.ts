@@ -710,6 +710,10 @@ export class DaemonSessionClient {
     return this.session.planModeApplied;
   }
 
+  get displayName(): DaemonSession['displayName'] {
+    return this.session.displayName;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
@@ -1756,11 +1760,15 @@ export class DaemonSessionClient {
     initialDisplayName?: string;
     pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
   }): Promise<SessionMetadataResult> {
-    return await this.client.updateSessionMetadata(
+    const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,
       this.clientId,
     );
+    if (result.displayName !== undefined) {
+      this.session.displayName = result.displayName;
+    }
+    return result;
   }
 
   events(

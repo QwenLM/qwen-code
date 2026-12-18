@@ -760,6 +760,17 @@ describe('indexAutofixPrWatches and helpers', () => {
       resolveSessionAutofixPrAction({
         prUrl: url,
         prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: idleIndex,
+        sessionWatchList: idleList,
+        watchStateReady: false,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
         sessionId: 'sess-sibling',
         watchIndex: idleIndex,
         sessionWatchList: idleList,
@@ -811,6 +822,17 @@ describe('indexAutofixPrWatches and helpers', () => {
       kind: 'start',
       prompt: `/autofix-pr ${url} --every 10 --no-reply --no-resolve keep api`,
     });
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: indexAutofixPrWatches(new Map([['', endedWorktreeList]])),
+        sessionWatchList: endedWorktreeList,
+        watchStateReady: false,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
 
     const endedInPlace = watch({
       session: 'sess-own',
