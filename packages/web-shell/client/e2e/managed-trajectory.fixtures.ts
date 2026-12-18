@@ -243,6 +243,10 @@ export async function routeManagedTrajectoryApi(page: Page) {
       return route.fulfill({ json: TRAJECTORY_ACTIVITY });
     if (path.endsWith('/session-stats/query'))
       return route.fulfill({ json: TRAJECTORY_STATS });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     if (path.endsWith('/events/stream'))
       return route.fulfill({
         contentType: 'text/event-stream',
