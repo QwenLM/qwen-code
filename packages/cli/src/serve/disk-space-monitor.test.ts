@@ -35,13 +35,13 @@ function statFsBytes(
 }
 
 describe('disk-space-monitor thresholds and hysteresis', () => {
-  it('caps large drives at 5/6/1/1.5 GiB and scales small containers by ratio', () => {
+  it('scales large drives with capacity and keeps ratio scaling for small containers', () => {
     const large = computeByteThresholds(2048 * GIB);
     expect(large).toEqual({
-      warnEnter: 5 * GIB,
-      warnExit: 6 * GIB,
-      critEnter: 1 * GIB,
-      critExit: 1.5 * GIB,
+      warnEnter: 50 * GIB,
+      warnExit: 60 * GIB,
+      critEnter: 20 * GIB,
+      critExit: 25 * GIB,
     });
 
     const small = computeByteThresholds(10 * GIB);
@@ -74,35 +74,41 @@ describe('disk-space-monitor thresholds and hysteresis', () => {
 
   it('applies full hysteresis transitions without boundary flicker', () => {
     const thresholds = computeByteThresholds(200 * GIB);
+    expect(thresholds).toEqual({
+      warnEnter: 10 * GIB,
+      warnExit: 12 * GIB,
+      critEnter: 4 * GIB,
+      critExit: 6 * GIB,
+    });
     // ok stays ok at exact warnEnter boundary, flips strictly below
-    expect(advanceDiskMetricLevel('ok', 5 * GIB, thresholds)).toBe('ok');
-    expect(advanceDiskMetricLevel('ok', 5 * GIB - 1, thresholds)).toBe(
+    expect(advanceDiskMetricLevel('ok', 10 * GIB, thresholds)).toBe('ok');
+    expect(advanceDiskMetricLevel('ok', 10 * GIB - 1, thresholds)).toBe(
       'warning',
     );
-    // warning holds inside [5 GiB, 6 GiB) and clears at >= 6 GiB
-    expect(advanceDiskMetricLevel('warning', 5.5 * GIB, thresholds)).toBe(
+    // warning holds inside [10 GiB, 12 GiB) and clears at >= 12 GiB
+    expect(advanceDiskMetricLevel('warning', 11 * GIB, thresholds)).toBe(
       'warning',
     );
-    expect(advanceDiskMetricLevel('warning', 6 * GIB - 1, thresholds)).toBe(
+    expect(advanceDiskMetricLevel('warning', 12 * GIB - 1, thresholds)).toBe(
       'warning',
     );
-    expect(advanceDiskMetricLevel('warning', 6 * GIB, thresholds)).toBe('ok');
-    // warning escalates to critical strictly below 1 GiB
-    expect(advanceDiskMetricLevel('warning', 1 * GIB, thresholds)).toBe(
+    expect(advanceDiskMetricLevel('warning', 12 * GIB, thresholds)).toBe('ok');
+    // warning escalates to critical strictly below 4 GiB
+    expect(advanceDiskMetricLevel('warning', 4 * GIB, thresholds)).toBe(
       'warning',
     );
-    expect(advanceDiskMetricLevel('warning', 1 * GIB - 1, thresholds)).toBe(
+    expect(advanceDiskMetricLevel('warning', 4 * GIB - 1, thresholds)).toBe(
       'critical',
     );
-    // critical holds below 1.5 GiB, steps down to warning at [1.5 GiB, 6 GiB),
-    // and recovers directly to ok at >= 6 GiB
-    expect(advanceDiskMetricLevel('critical', 1.4 * GIB, thresholds)).toBe(
+    // critical holds below 6 GiB, steps down to warning at [6 GiB, 12 GiB),
+    // and recovers directly to ok at >= 12 GiB
+    expect(advanceDiskMetricLevel('critical', 5.9 * GIB, thresholds)).toBe(
       'critical',
     );
-    expect(advanceDiskMetricLevel('critical', 1.5 * GIB, thresholds)).toBe(
+    expect(advanceDiskMetricLevel('critical', 6 * GIB, thresholds)).toBe(
       'warning',
     );
-    expect(advanceDiskMetricLevel('critical', 6 * GIB, thresholds)).toBe('ok');
+    expect(advanceDiskMetricLevel('critical', 12 * GIB, thresholds)).toBe('ok');
     // direct ok -> critical jump
     expect(advanceDiskMetricLevel('ok', 500 * MIB, thresholds)).toBe(
       'critical',
@@ -123,7 +129,7 @@ describe('createDiskSpaceMonitor', () => {
           total: 2_000_000,
         });
       }
-      return statFsBytes(3 * GIB, 200 * GIB, {
+      return statFsBytes(6 * GIB, 200 * GIB, {
         free: 400_000,
         total: 2_000_000,
       });
@@ -196,7 +202,7 @@ describe('createDiskSpaceMonitor', () => {
     expect(apfsMount?.totalInodes).toBeNull();
 
     // Freeing bytes while inodes are in hysteresis band steps down to warning
-    reading = statFsBytes(3 * GIB, 200 * GIB, {
+    reading = statFsBytes(5 * GIB, 200 * GIB, {
       free: 20_000,
       total: 2_000_000,
     });
@@ -205,7 +211,7 @@ describe('createDiskSpaceMonitor', () => {
     expect(second.mounts[0]?.reason).toBe('both');
 
     // Recover both past exit thresholds
-    reading = statFsBytes(8 * GIB, 200 * GIB, {
+    reading = statFsBytes(15 * GIB, 200 * GIB, {
       free: 80_000,
       total: 2_000_000,
     });
@@ -294,7 +300,7 @@ describe('createDiskSpaceMonitor', () => {
 
   it('prunes hysteresis state for removed workspaces so re-added mounts start clean', async () => {
     let includeSecond = true;
-    let secondFree = 2 * GIB;
+    let secondFree = 5 * GIB;
     const monitor = createDiskSpaceMonitor({
       autoStart: false,
       getTargets: () =>
@@ -320,10 +326,10 @@ describe('createDiskSpaceMonitor', () => {
     expect(s2.level).toBe('ok');
     expect(s2.mounts).toHaveLength(1);
 
-    // Re-add /b inside hysteresis band (5.5 GiB): because state was pruned it
+    // Re-add /b inside hysteresis band (11 GiB): because state was pruned it
     // starts fresh at ok instead of reviving warning
     includeSecond = true;
-    secondFree = 5.5 * GIB;
+    secondFree = 11 * GIB;
     const s3 = await monitor.refresh();
     expect(s3.level).toBe('ok');
     monitor.dispose();
@@ -331,7 +337,7 @@ describe('createDiskSpaceMonitor', () => {
 
   it('preserves hysteresis across a transient probe failure for a device still monitored', async () => {
     const GIB = 1024 ** 3;
-    let freeBytes = 2 * GIB;
+    let freeBytes = 5 * GIB;
     let failure: Error | undefined;
     const monitor = createDiskSpaceMonitor({
       autoStart: false,
@@ -353,9 +359,9 @@ describe('createDiskSpaceMonitor', () => {
     expect(failedTick.mounts[0]?.level).toBe('warning');
     failure = undefined;
 
-    // 5.5 GiB is inside [warnEnter, warnExit): only an already-established
+    // 11 GiB is inside [warnEnter, warnExit): only an already-established
     // warning survives; a reset state would read ok here.
-    freeBytes = 5.5 * GIB;
+    freeBytes = 11 * GIB;
     const afterRecovery = await monitor.refresh();
     expect(afterRecovery.level).toBe('warning');
     expect(afterRecovery.mounts[0]?.level).toBe('warning');
@@ -390,9 +396,9 @@ describe('createDiskSpaceMonitor', () => {
     expect(failedTick.mounts[0]?.level).toBe('critical');
     invalidReading = false;
 
-    // 1.2 GiB is BELOW critExit (1.5 GiB), so preserved critical cannot step
+    // 5 GiB is BELOW critExit (6 GiB), so preserved critical cannot step
     // down to warning; wiping it would restart at ok and report warning.
-    freeBytes = 1.2 * GIB;
+    freeBytes = 5 * GIB;
     const afterRecovery = await monitor.refresh();
     expect(afterRecovery.level).toBe('critical');
     expect(afterRecovery.mounts[0]?.level).toBe('critical');
@@ -437,7 +443,7 @@ describe('createDiskSpaceMonitor', () => {
 
   it('preserves warning when the path resolution stage itself fails transiently', async () => {
     const GIB = 1024 ** 3;
-    let freeBytes = 2 * GIB;
+    let freeBytes = 5 * GIB;
     let statFailure: Error | undefined;
     const monitor = createDiskSpaceMonitor({
       autoStart: false,
@@ -458,7 +464,7 @@ describe('createDiskSpaceMonitor', () => {
     await monitor.refresh();
     statFailure = undefined;
 
-    freeBytes = 5.5 * GIB;
+    freeBytes = 11 * GIB;
     const afterRecovery = await monitor.refresh();
     expect(afterRecovery.level).toBe('warning');
     expect(afterRecovery.mounts[0]?.level).toBe('warning');
@@ -467,7 +473,7 @@ describe('createDiskSpaceMonitor', () => {
 
   it('preserves hysteresis across several consecutive resolution failures', async () => {
     const GIB = 1024 ** 3;
-    let freeBytes = 2 * GIB;
+    let freeBytes = 5 * GIB;
     let failing = false;
     const monitor = createDiskSpaceMonitor({
       autoStart: false,
@@ -488,7 +494,7 @@ describe('createDiskSpaceMonitor', () => {
 
     // The remembered device must survive repeated failing ticks, not just one:
     // pruning it on any of them would restart hysteresis at ok.
-    freeBytes = 5.5 * GIB;
+    freeBytes = 11 * GIB;
     expect((await monitor.refresh()).level).toBe('warning');
     monitor.dispose();
   });
@@ -497,7 +503,7 @@ describe('createDiskSpaceMonitor', () => {
     const GIB = 1024 ** 3;
     let includeSecond = true;
     let failFirst = false;
-    let secondFree = 2 * GIB;
+    let secondFree = 5 * GIB;
     const monitor = createDiskSpaceMonitor({
       autoStart: false,
       getTargets: () =>
@@ -526,11 +532,11 @@ describe('createDiskSpaceMonitor', () => {
 
     // Preservation applies only to still-targeted paths. Re-add inside the
     // [warnEnter, warnExit) band: a resurrected warning would stay warning,
-    // whereas a correctly pruned device starts fresh at ok. (2 GiB would be
+    // whereas a correctly pruned device starts fresh at ok. (5 GiB would be
     // below warnEnter and prove nothing, since both arms warn there.)
     includeSecond = true;
     failFirst = false;
-    secondFree = 5.5 * GIB;
+    secondFree = 11 * GIB;
     expect((await monitor.refresh()).level).toBe('ok');
     monitor.dispose();
   });
@@ -573,8 +579,8 @@ describe('createDiskSpaceMonitor', () => {
     expect(returnedWhileFailing.mounts).toEqual([]);
 
     failAll = false;
-    freeBytes = 1.2 * GIB;
-    // 1.2 GiB is below critExit: a resurrected critical would stay critical,
+    freeBytes = 5 * GIB;
+    // 5 GiB is below critExit: a resurrected critical would stay critical,
     // but a fresh device only reaches warning at this reading.
     const afterRecovery = await monitor.refresh();
     expect(afterRecovery.level).toBe('warning');
@@ -640,7 +646,7 @@ describe('createDiskSpaceMonitor', () => {
   it('starts fresh when a path is re-mounted onto a different device', async () => {
     const GIB = 1024 ** 3;
     let dev = 1;
-    let freeBytes = 2 * GIB;
+    let freeBytes = 5 * GIB;
     const monitor = createDiskSpaceMonitor({
       autoStart: false,
       getTargets: () => [{ path: '/work', role: 'workspace' }],
@@ -650,7 +656,7 @@ describe('createDiskSpaceMonitor', () => {
 
     expect((await monitor.refresh()).level).toBe('warning');
     dev = 2;
-    freeBytes = 5.5 * GIB;
+    freeBytes = 11 * GIB;
     // Same path, different filesystem: the old device's band must not leak.
     expect((await monitor.refresh()).level).toBe('ok');
     monitor.dispose();
@@ -676,7 +682,7 @@ describe('createDiskSpaceMonitor', () => {
     await monitor.refresh();
     statFailure = undefined;
 
-    freeBytes = 1.2 * GIB;
+    freeBytes = 5 * GIB;
     const afterRecovery = await monitor.refresh();
     expect(afterRecovery.level).toBe('critical');
     expect(afterRecovery.mounts[0]?.level).toBe('critical');
