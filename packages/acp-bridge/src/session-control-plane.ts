@@ -14137,7 +14137,12 @@ export function createSessionControlPlane(
         const nextDisplayName = metadata.displayName || undefined;
         const titleSource = metadata.titleSource ?? 'manual';
         const wasUntitled = entry.displayName === undefined;
-        if (entry.displayName !== nextDisplayName) {
+        // A folded initial automatic title must never clobber a title that
+        // already exists (for example a manual rename that landed while the
+        // fresh spawn was still attaching).
+        const skipInitialTitleClobber =
+          metadata.initialTitle === true && !wasUntitled;
+        if (!skipInitialTitleClobber && entry.displayName !== nextDisplayName) {
           entry.displayName = nextDisplayName;
           // The catalog exposes display names; an actual rename is a
           // static-metadata change. Mark before the SSE publish so the

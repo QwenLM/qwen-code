@@ -52,4 +52,49 @@ describe('updateSessionMetadata folded initial title', () => {
     await drain;
     await bridge.shutdown();
   });
+
+  it('does not clobber an existing title with a late folded initial auto title', async () => {
+    const titleUpdates: unknown[] = [];
+    const bridge = makeBridge({
+      channelFactory: async () =>
+        makeChannel({
+          extMethodImpl: (method, params) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionTitle) {
+              titleUpdates.push(params);
+            }
+            return { persisted: true };
+          },
+        }).channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    bridge.updateSessionMetadata(session.sessionId, {
+      displayName: 'Manual rename',
+      titleSource: 'manual',
+    });
+    await vi.waitFor(() => expect(titleUpdates).toHaveLength(1));
+
+    const events: BridgeEvent[] = [];
+    const sub = bridge.subscribeEvents(session.sessionId);
+    const drain = (async () => {
+      for await (const event of sub) events.push(event);
+    })();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const effective = bridge.updateSessionMetadata(session.sessionId, {
+      displayName: 'Late folded auto title',
+      titleSource: 'auto',
+      initialTitle: true,
+    });
+
+    expect(effective.displayName).toBe('Manual rename');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(titleUpdates).toHaveLength(1);
+    expect(
+      events.filter((event) => event.type === 'session_metadata_updated'),
+    ).toHaveLength(0);
+
+    await bridge.closeSession(session.sessionId);
+    await drain;
+    await bridge.shutdown();
+  });
 });

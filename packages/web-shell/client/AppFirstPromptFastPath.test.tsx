@@ -112,20 +112,19 @@ describe('App first-prompt fast path (S3)', () => {
     );
     expect(updateMetadata).not.toHaveBeenCalled();
     expect(mockSessionActions.renameSession).not.toHaveBeenCalled();
-    expect(sessionCatalogController.renamed).toHaveBeenCalledWith(
+    expect(
+      sessionCatalogController.clearPendingSessionTitle,
+    ).toHaveBeenCalledWith(expect.any(String), 'session-fast-2');
+    expect(sessionCatalogController.renamed).not.toHaveBeenCalled();
+    expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
       expect.any(String),
       'session-fast-2',
-      'Carried Manual Title',
+      { displayName: 'Carried Manual Title' },
     );
     expect(
       mockSessionActions.sendPrompt.mock.invocationCallOrder[0],
     ).toBeLessThan(
       sessionCatalogController.sessionCreated.mock.invocationCallOrder[0],
-    );
-    expect(
-      mockSessionActions.sendPrompt.mock.invocationCallOrder[0],
-    ).toBeLessThan(
-      sessionCatalogController.renamed.mock.invocationCallOrder[0],
     );
   });
 
@@ -480,5 +479,44 @@ describe('App first-prompt fast path (S3)', () => {
       { displayName: 'Idempotent title' },
     );
     expect(renamed).not.toHaveBeenCalled();
+  });
+
+  it('seeds the catalog with the daemon-applied manual title instead of a separate rename', () => {
+    const sessionCreated = vi.fn();
+    const renamed = vi.fn();
+    const clearPendingSessionTitle = vi.fn();
+    const pendingManualTitle = { displayName: 'M'.repeat(250) };
+    const controller = createFirstPromptPostCreateController({
+      pendingManualTitle,
+      pendingManualTitleRef: { current: pendingManualTitle },
+      initialTitle: undefined,
+      catalogWorkspaceCwd: '/workspace',
+      isStandaloneContext: false,
+      externalOnSessionCreated: undefined,
+      sessionActions: { renameSession: vi.fn() },
+      sessionCatalogController: {
+        renamed,
+        sessionCreated,
+        clearPendingSessionTitle,
+      },
+      reloadStandaloneSessions: vi.fn(),
+    });
+    const applied = 'M'.repeat(200);
+    controller.createSessionOptions.onSessionMetadataFallback(
+      'session-truncated',
+      undefined,
+      { sessionId: 'session-truncated', displayName: applied },
+    );
+    controller.createFlush('session-truncated')();
+    expect(clearPendingSessionTitle).toHaveBeenCalledWith(
+      '/workspace',
+      'session-truncated',
+    );
+    expect(renamed).not.toHaveBeenCalled();
+    expect(sessionCreated).toHaveBeenCalledExactlyOnceWith(
+      '/workspace',
+      'session-truncated',
+      { displayName: applied },
+    );
   });
 });

@@ -80,6 +80,8 @@ describe('session-create-requests', () => {
       approvalMode: 'yolo' as const,
       sourceType: 'default',
       planMode: true,
+      displayName: 'x',
+      titleSource: 'auto' as const,
       worktree: { slug: 'wt' },
       branch: { name: 'feature' },
     };

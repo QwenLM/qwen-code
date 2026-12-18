@@ -60,8 +60,8 @@ describe('POST /session optional initial displayName', () => {
       context?: { clientId?: string },
     ) => { displayName?: string };
   }) {
-    const baseDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'session-route-initial-title-'),
+    const baseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'session-route-initial-title-')),
     );
     tempDirs.push(baseDir);
     const workspaceCwd = path.join(baseDir, 'project');

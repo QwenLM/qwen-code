@@ -165,10 +165,9 @@ export function createFirstPromptPostCreateController({
       if (postCreateFlushed || !allocatedSessionId) return;
       postCreateFlushed = true;
       if (daemonAppliedManualTitle !== undefined && catalogWorkspaceCwd) {
-        sessionCatalogController.renamed(
+        sessionCatalogController.clearPendingSessionTitle?.(
           catalogWorkspaceCwd,
           allocatedSessionId,
-          daemonAppliedManualTitle,
         );
       }
       if (catalogWorkspaceCwd) {
@@ -177,7 +176,10 @@ export function createFirstPromptPostCreateController({
           catalogWorkspaceCwd,
           allocatedSessionId,
           {
-            pendingManualTitle,
+            pendingManualTitle:
+              daemonAppliedManualTitle !== undefined
+                ? { displayName: daemonAppliedManualTitle }
+                : pendingManualTitle,
             initialTitle,
             detachedSession: created?.detachedSession,
             createdSession: created?.createdSession,
