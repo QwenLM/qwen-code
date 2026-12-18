@@ -640,6 +640,16 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
       'CCCCCCCCCCCCCCCC',
       'https://user:…@host/x',
     ],
+    [
+      'tool --signing-key supersecretkey https://example.invalid',
+      'supersecretkey',
+      'tool --signing-key … https://example.invalid',
+    ],
+    ['signing_key=supersecretkey', 'supersecretkey', 'signing_key=…'],
+    ['Cookie: session=abc123secret', 'abc123secret', 'Cookie: …'],
+    ['Set-Cookie: session=abc123secret', 'abc123secret', 'Set-Cookie: …'],
+    ['cmd:--token hunter2', 'hunter2', 'cmd:--token …'],
+    ['cmd --other,--token hunter2', 'hunter2', 'cmd --other,--token …'],
   ] as const;
   for (const [line, secret, expected] of secrets) {
     const tail = renderTail(line);
@@ -651,11 +661,15 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
     'https://example.invalid:8443/path?x=1',
     'https://example.invalid:8443/path?email=a@b',
     'https://example.invalid:8443#a@b',
+    'https://example.invalid:8443/path?tokenize=yes',
     'ssh://git@github.com/repo.git',
     'ssh://git@github.com:22/org/repo.git',
     'Authorization required',
     'token expiry in 5m',
     'password policy updated',
+    'prompt_tokens=123 completion_tokens=45',
+    'passwordless=true',
+    'docker run -u 1000:1000 image',
     'curl -u alice https://example.invalid',
     'curl --user-agent agent https://example.invalid',
     'curl --user-agent:foo https://example.invalid',

@@ -25,21 +25,22 @@ function redactLiveTail(line: string) {
       /(?<![\w-])(?=[\w-]*authorization)([\w-]+)(?![\w-])(["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?)[^"\r\n]+/gi,
       '$1$2…',
     )
+    .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^"\r\n]+/gi, '$1…')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
     .replace(
       /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:?#]*):[^/\s?#]+@/gi,
       '$1:…@',
     )
     .replace(
-      /(^|[\s"'=(])(?=--?[\w-]*(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|authorization|credential))(--?[\w-]+)(?![\w-])([ \t]+)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;"]+)/gi,
+      /(^|[\s"'=(,:])(?=--?(?:[\w-]*[_-])?(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|signing[-_]?key|authorization|credential)(?:[_-][\w-]*)?(?![\w-]))(--?[\w-]+)(?![\w-])([ \t]+)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;"]+)/gi,
       '$1$2$3…',
     )
     .replace(
-      /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
+      /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))(?!\d+:\d+(?:[\s,;]|$))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
       '$1$2…',
     )
     .replace(
-      /(?<![\w-])(?=[\w-]*(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|credential))([\w-]+)(?![\w-])(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;]+)/gi,
+      /(?<![\w-])(?=(?:[\w-]*[_-])?(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|signing[-_]?key|credential)(?:[_-][\w-]*)?(?![\w-]))([\w-]+)(?![\w-])(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;]+)/gi,
       '$1$2…',
     )
     .replace(
