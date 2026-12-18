@@ -7,6 +7,8 @@ import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
@@ -73,27 +75,6 @@ class ManagedLocalH2MigrationTest {
     }
 
     @Test
-    void upgradesFrozenCatalogWithThePackagedMigrations(@TempDir Path tempDir) throws Exception {
-        Path dataDir = prepareLocalDataDir(tempDir);
-        DataSource source = fileH2DataSource(dataDir);
-        var factory = new ManagedSchemaConfiguration();
-        factory.freshManagedSchema(source, v1Chain()).migrate(
-                Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
-                        .target("1").load());
-        seedHistoricalLocalData(source);
-
-        DataSource reopened = fileH2DataSource(dataDir);
-        var flyway = Flyway.configure().dataSource(reopened).locations(ManagedSchema.FLYWAY_LOCATION).load();
-        factory.freshManagedSchema(reopened).migrate(flyway);
-        ManagedSchema.validate(reopened);
-        assertThat(new JdbcTemplate(reopened).queryForObject(
-                "SELECT COUNT(*) FROM ma_recovery_image", Integer.class)).isZero();
-        assertThat(new JdbcTemplate(reopened).queryForObject(
-                "SELECT COUNT(*) FROM ma_session WHERE session_id = 'sess-v1' AND external_package_child_proof_json IS NULL",
-                Integer.class)).isEqualTo(1);
-    }
-
-    @Test
     void upgradesRealFileBackedH2CatalogFromV1ToV2WithoutLosingHistoricalSessions(
             @TempDir Path tempDir) throws Exception {
         Path dataDir = prepareLocalDataDir(tempDir);
@@ -102,13 +83,7 @@ class ManagedLocalH2MigrationTest {
         DataSource v1Source = fileH2DataSource(dataDir);
 
         var strategyFactory = new ManagedSchemaConfiguration();
-        Flyway v1Flyway =
-                Flyway.configure()
-                        .dataSource(v1Source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .target("1")
-                        .load();
-        strategyFactory.freshManagedSchema(v1Source, v1Chain()).migrate(v1Flyway);
+        migrateV1(v1Source, tempDir);
         seedHistoricalLocalData(v1Source);
         assertThat(ManagedSchema.schemaVersion(v1Source, v1Chain(), ManagedSchema.canonicalTargetTables(v1Chain()))).isEqualTo(1);
         assertThat(Files.exists(dataDir.resolve("database").resolve("managed.mv.db"))).isTrue();
@@ -283,13 +258,7 @@ class ManagedLocalH2MigrationTest {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);
         var strategyFactory = new ManagedSchemaConfiguration();
-        Flyway v1Flyway =
-                Flyway.configure()
-                        .dataSource(source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .target("1")
-                        .load();
-        strategyFactory.freshManagedSchema(source, v1Chain()).migrate(v1Flyway);
+        migrateV1(source, tempDir);
         seedHistoricalLocalData(source);
 
         String tamperedV1 = ManagedSchema.ddl() + "\n-- accidental in-place baseline edit\n";
@@ -333,13 +302,7 @@ class ManagedLocalH2MigrationTest {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);
         var strategyFactory = new ManagedSchemaConfiguration();
-        Flyway v1Flyway =
-                Flyway.configure()
-                        .dataSource(source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .target("1")
-                        .load();
-        strategyFactory.freshManagedSchema(source, v1Chain()).migrate(v1Flyway);
+        migrateV1(source, tempDir);
 
         JdbcTemplate jdbc = new JdbcTemplate(source);
         jdbc.execute("ALTER TABLE ma_session DROP CONSTRAINT ck_ma_public_child_agents");
@@ -463,15 +426,43 @@ class ManagedLocalH2MigrationTest {
         strategyFactory.freshManagedSchema(source, v2MigrationChain()).migrate(v2Flyway);
 
         // Simulate booting an older distribution that only ships V1 against the V2 H2 database.
-        Flyway v1OnlyFlyway =
-                Flyway.configure()
-                        .dataSource(source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .target("1")
-                        .load();
-        assertThatThrownBy(() -> strategyFactory.freshManagedSchema(source, v1Chain()).migrate(v1OnlyFlyway))
+        assertThatThrownBy(() -> migrateV1(source, tempDir))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Database schema version 2 is newer than or unsupported");
+    }
+
+    private static List<ManagedSchema.MigrationScript> v1Chain() {
+        return List.of(ManagedSchema.migrations().getFirst());
+    }
+
+    private static void migrateV1(DataSource source, Path tempDir) throws Exception {
+        Path dir = Files.createDirectories(tempDir.resolve("migrations-v1"));
+        Files.writeString(dir.resolve("V1__managed_schema.sql"), ManagedSchema.ddl());
+        Flyway flyway = Flyway.configure().dataSource(source)
+                .locations("filesystem:" + dir.toAbsolutePath()).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(source, v1Chain()).migrate(flyway);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4})
+    void upgradesFileBackedCatalogToTheShippedSchema(int version, @TempDir Path tempDir) throws Exception {
+        Path dataDir = prepareLocalDataDir(tempDir);
+        DataSource source = fileH2DataSource(dataDir);
+        Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                .target(Integer.toString(version)).load().migrate();
+        seedHistoricalLocalData(source);
+
+        DataSource reopened = fileH2DataSource(dataDir);
+        Flyway flyway = Flyway.configure().dataSource(reopened)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(6);
+        assertThat(new JdbcTemplate(reopened).queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6");
+        assertThat(new JdbcTemplate(reopened).queryForObject(
+                "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
+                .isEqualTo("qwen-code");
     }
 
     private static Path prepareLocalDataDir(Path tempDir) throws Exception {
@@ -494,10 +485,6 @@ class ManagedLocalH2MigrationTest {
         Files.writeString(dir.resolve("V1__managed_schema.sql"), v1Sql, StandardCharsets.UTF_8);
         Files.writeString(dir.resolve(V2_FILE), v2Sql, StandardCharsets.UTF_8);
         return dir;
-    }
-
-    private static List<ManagedSchema.MigrationScript> v1Chain() {
-        return List.of(ManagedSchema.migrations().getFirst());
     }
 
     private static List<ManagedSchema.MigrationScript> v2MigrationChain() {

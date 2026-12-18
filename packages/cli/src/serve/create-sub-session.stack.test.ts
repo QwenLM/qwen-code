@@ -92,7 +92,7 @@ async function makeStackHarness() {
       ) as Record<string, unknown>,
     worktreeList: () => git(root, 'worktree', 'list', '--porcelain'),
     dispose: async () => {
-      launcher.stop();
+      await launcher.stop();
       await rm(root, { recursive: true, force: true });
     },
   };

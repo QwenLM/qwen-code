@@ -34,11 +34,11 @@ import {
 
 const debugLogger = createDebugLogger('HOSTED_DELIVERABLE_PUBLISHER');
 
-export const DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
-export const HOSTED_DELIVERABLE_CHUNK_BYTES =
-  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES;
-export const HOSTED_DELIVERABLE_MAX_ARTIFACTS = 20;
+const DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
+const HOSTED_DELIVERABLE_CHUNK_BYTES = MANAGED_DELIVERABLE_MAX_CHUNK_BYTES;
+const HOSTED_DELIVERABLE_MAX_ARTIFACTS = 20;
 const MAX_CACHED_UNTRACKED_PATHS = 2048;
+const MAX_METADATA_BATCH_SIZE = 100;
 // Reserve 1 slot below the 64-entry Java transport/server cap for core
 // RecordArtifactTool derived markers (derivedFromTitle / expandedFromDirectory).
 export const HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS = 63;
@@ -236,7 +236,9 @@ export function checkHostedRecordArtifactInput(raw: Record<string, unknown>): {
   let workspacePath: string | undefined;
   if (typeof workspacePathRaw === 'string' && workspacePathRaw.trim()) {
     try {
-      workspacePath = normalizeWorkspaceRelativePath(workspacePathRaw.trim());
+      workspacePath = normalizeWorkspaceRelativePath(
+        workspacePathRaw.trim().replaceAll('\\', '/'),
+      );
     } catch (cause) {
       if (!(cause instanceof InvalidWorkspaceRelativePathError)) throw cause;
       return {
@@ -502,44 +504,91 @@ export class HostedDeliverablePublisher {
     }
     if (artifacts.length === 0) return;
 
+    const readChunk =
+      this.readChunk && this.options.canReadWorkspace?.() !== false
+        ? this.readChunk
+        : undefined;
+
+    const prepared: Array<{
+      artifact: ToolArtifact;
+      item: ManagedDeliverableRecordItem;
+      needsWorkspaceRead: boolean;
+    }> = [];
     for (const artifact of artifacts) {
-      if (signal?.aborted) break;
+      const item = this.buildBaseItem(context, artifact);
+      if (!item) continue;
+      const needsWorkspaceRead = Boolean(
+        item.storage === 'workspace' && item.workspacePath && readChunk,
+      );
+      prepared.push({ artifact, item, needsWorkspaceRead });
+    }
+    if (prepared.length === 0) return;
+
+    // Batch consecutive non-updateOnly metadata-only deliverables (capped to the
+    // server's 100-item request limit) while preserving sequential order across
+    // workspace-read and updateOnly items and falling back per item on error.
+    let index = 0;
+    while (index < prepared.length && !signal?.aborted) {
+      const current = prepared[index]!;
+      if (!current.needsWorkspaceRead && current.item.updateOnly !== true) {
+        const batchStart = index;
+        while (
+          index < prepared.length &&
+          index - batchStart < MAX_METADATA_BATCH_SIZE &&
+          !prepared[index]!.needsWorkspaceRead &&
+          prepared[index]!.item.updateOnly !== true
+        ) {
+          index++;
+        }
+        const batch = prepared.slice(batchStart, index);
+        await this.publishMetadataBatch(context, batch, signal);
+        continue;
+      }
+      index++;
       try {
-        await this.publishOne(context, artifact, signal);
+        if (current.needsWorkspaceRead) {
+          await this.publishWorkspaceOne(
+            context,
+            current.item,
+            readChunk!,
+            signal,
+          );
+        } else {
+          await this.publishMetadataUpdateOnly(context, current.item, signal);
+        }
       } catch (cause) {
         if (signal?.aborted) break;
         debugLogger.warn('Failed to publish hosted deliverable artifact', {
           toolName: context.toolName,
           toolCallId: context.toolCallId,
           source: context.source,
-          title: artifact.title,
+          title: current.artifact.title,
           error: cause instanceof Error ? cause.message : String(cause),
         });
       }
     }
   }
 
-  private async publishOne(
+  private buildBaseItem(
     context: HostedDeliverablePublishContext,
     artifact: ToolArtifact,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  ): ManagedDeliverableRecordItem | undefined {
     const storage = inferArtifactStorage(artifact);
-    if (!storage) return;
+    if (!storage) return undefined;
     let normalizedWorkspacePath: string | undefined;
     if (artifact.workspacePath && artifact.workspacePath.trim()) {
       try {
         const candidate = normalizeWorkspaceRelativePath(
           artifact.workspacePath.trim().replaceAll('\\', '/'),
         );
-        if (candidate === '.') return;
+        if (candidate === '.') return undefined;
         normalizedWorkspacePath = candidate;
       } catch (cause) {
         if (!(cause instanceof InvalidWorkspaceRelativePathError)) throw cause;
-        return;
+        return undefined;
       }
     }
-    const baseItem: ManagedDeliverableRecordItem = {
+    return {
       title: artifact.title.trim(),
       ...(artifact.kind ? { kind: artifact.kind } : {}),
       storage,
@@ -562,33 +611,81 @@ export class HostedDeliverablePublisher {
         : {}),
       ...(artifact.updateOnly === true ? { updateOnly: true } : {}),
     };
+  }
 
-    const readChunk =
-      this.readChunk && this.options.canReadWorkspace?.() !== false
-        ? this.readChunk
-        : undefined;
-    if (storage !== 'workspace' || !baseItem.workspacePath || !readChunk) {
-      if (
-        baseItem.updateOnly === true &&
-        baseItem.workspacePath &&
-        this.shouldSkipUpdateOnly(baseItem.workspacePath)
-      ) {
-        return;
-      }
-      const recorded = await this.store.recordDeliverables({
-        promptId: context.promptId,
-        deliverables: [baseItem],
-        signal,
-      });
-      if (recorded.deliverables.length === 0) {
-        if (baseItem.updateOnly === true && baseItem.workspacePath) {
-          this.markUntracked(baseItem.workspacePath);
-        }
-        return;
-      }
-      this.markTracked(recorded.deliverables, baseItem.workspacePath);
+  private async publishMetadataUpdateOnly(
+    context: HostedDeliverablePublishContext,
+    baseItem: ManagedDeliverableRecordItem,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (
+      baseItem.workspacePath &&
+      this.shouldSkipUpdateOnly(baseItem.workspacePath)
+    ) {
       return;
     }
+    const recorded = await this.store.recordDeliverables({
+      promptId: context.promptId,
+      deliverables: [baseItem],
+      signal,
+    });
+    if (recorded.deliverables.length === 0) {
+      if (baseItem.workspacePath) {
+        this.markUntracked(baseItem.workspacePath);
+      }
+      return;
+    }
+    this.markTracked(recorded.deliverables, baseItem.workspacePath);
+  }
+
+  private async publishMetadataBatch(
+    context: HostedDeliverablePublishContext,
+    batch: ReadonlyArray<{
+      artifact: ToolArtifact;
+      item: ManagedDeliverableRecordItem;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (batch.length === 0 || signal?.aborted) return;
+    try {
+      const recorded = await this.store.recordDeliverables({
+        promptId: context.promptId,
+        deliverables: batch.map((entry) => entry.item),
+        signal,
+      });
+      if (recorded.deliverables.length > 0) {
+        this.markTracked(
+          recorded.deliverables,
+          ...batch.map((entry) => entry.item.workspacePath),
+        );
+      }
+      return;
+    } catch (cause) {
+      if (signal?.aborted) return;
+      if (batch.length === 1) {
+        debugLogger.warn('Failed to publish hosted deliverable artifact', {
+          toolName: context.toolName,
+          toolCallId: context.toolCallId,
+          source: context.source,
+          title: batch[0]!.artifact.title,
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
+        return;
+      }
+    }
+    for (const entry of batch) {
+      if (signal?.aborted) break;
+      await this.publishMetadataBatch(context, [entry], signal);
+    }
+  }
+
+  private async publishWorkspaceOne(
+    context: HostedDeliverablePublishContext,
+    baseItem: ManagedDeliverableRecordItem,
+    readChunk: HostedDeliverableChunkReader,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!baseItem.workspacePath) return;
 
     // Probe updateOnly workspace edits with a minimal locator-only payload
     // before reading disk chunks so untracked source edits incur zero worker
@@ -727,14 +824,44 @@ export class HostedDeliverablePublisher {
         return;
       }
 
-      const stream = this.createChunkStream(first, signal);
-      await this.store.uploadDeliverableContent({
-        deliverableId: saved.id,
-        body: stream,
-        expectedRevision: saved.revision,
-        mimeType: effectiveMimeType,
-        signal,
-      });
+      const streamMaxAttempts = 5;
+      for (let attempt = 1; ; attempt++) {
+        const stream = this.createChunkStream(first, signal);
+        try {
+          await this.store.uploadDeliverableContent({
+            deliverableId: saved.id,
+            body: stream,
+            expectedRevision: saved.revision,
+            mimeType: effectiveMimeType,
+            signal,
+          });
+          break;
+        } catch (uploadError) {
+          void stream.cancel().catch(() => undefined);
+          const retryable503 =
+            !signal?.aborted &&
+            attempt < streamMaxAttempts &&
+            uploadError instanceof ManagedSessionStoreHttpError &&
+            uploadError.status === 503 &&
+            (uploadError.remoteCode === 'tenant_guard_contended' ||
+              uploadError.remoteCode === 'deliverable_upload_busy');
+          if (!retryable503) {
+            throw uploadError;
+          }
+          const delayMs = Math.min(250 * attempt, 1000);
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal?.reason ?? new Error('Aborted'));
+            };
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, delayMs);
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+      }
     } catch (cause) {
       if (signal?.aborted) return;
       if (cause instanceof ManagedSessionStoreHttpError) {
@@ -794,9 +921,28 @@ export class HostedDeliverablePublisher {
         if (!firstSent) {
           firstSent = true;
           const chunk = Buffer.from(first.bytesBase64, 'base64');
+          if (chunk.byteLength === 0 && !first.eof) {
+            controller.error(
+              new Error(
+                'Workspace deliverable stream returned an empty chunk.',
+              ),
+            );
+            return;
+          }
+          if (chunk.byteLength > maxContentBytes) {
+            controller.error(
+              new Error(
+                'Workspace deliverable exceeded maximum size during upload.',
+              ),
+            );
+            return;
+          }
           offset = chunk.byteLength;
           if (chunk.byteLength > 0) {
             controller.enqueue(chunk);
+          }
+          if (first.eof) {
+            controller.close();
           }
           return;
         }
@@ -818,10 +964,24 @@ export class HostedDeliverablePublisher {
           );
           return;
         }
+        if (next.offset !== offset) {
+          controller.error(
+            new Error('Workspace deliverable chunk offset mismatch.'),
+          );
+          return;
+        }
         const chunk = Buffer.from(next.bytesBase64, 'base64');
         if (chunk.byteLength === 0 && !next.eof) {
           controller.error(
             new Error('Workspace deliverable stream returned an empty chunk.'),
+          );
+          return;
+        }
+        if (offset + chunk.byteLength > maxContentBytes) {
+          controller.error(
+            new Error(
+              'Workspace deliverable exceeded maximum size during upload.',
+            ),
           );
           return;
         }

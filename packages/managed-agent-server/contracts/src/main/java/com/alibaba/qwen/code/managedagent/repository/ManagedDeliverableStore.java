@@ -120,6 +120,11 @@ public interface ManagedDeliverableStore {
     public Optional<DeliverableRecord> findDeliverable(String tenantId,
             String sessionId, String deliverableId);
 
+    public default Optional<DeliverableRecord> findDeliverableMetadata(String tenantId,
+            String sessionId, String deliverableId) {
+        return findDeliverable(tenantId, sessionId, deliverableId);
+    }
+
     public DeliverablePage listDeliverables(String tenantId, String sessionId,
             List<String> turnIds, boolean includeRemoved,
             Long beforeUpdatedAt, String beforeDeliverableId, int limit);

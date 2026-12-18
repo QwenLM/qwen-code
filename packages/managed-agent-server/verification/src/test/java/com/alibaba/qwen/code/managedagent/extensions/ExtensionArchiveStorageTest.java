@@ -13,19 +13,12 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.nio.file.Files;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 class ExtensionArchiveStorageTest {
     @Test
@@ -44,7 +37,7 @@ class ExtensionArchiveStorageTest {
         assertThat(archives.put("tenant", "workspace", digest, new ByteArrayInputStream(bytes))).isEqualTo(bytes.length);
         var leases = new java.util.ArrayList<com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.Archive>();
         try {
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < ManagedExtensionArchiveStore.DEFAULT_MAX_STAGING_PERMITS; i++) {
                 leases.add(archives.verify("tenant", "workspace", digest, bytes.length));
             }
             assertThat(storage.objects).hasSize(1);
@@ -75,10 +68,11 @@ class ExtensionArchiveStorageTest {
         archives.put("tenant", "workspace", digest, new ByteArrayInputStream(bytes));
         var leases = new java.util.ArrayList<com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.Archive>();
         try {
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < ManagedExtensionArchiveStore.DEFAULT_MAX_STAGING_PERMITS; i++) {
                 leases.add(archives.verify("tenant", "workspace", digest, bytes.length));
             }
             assertThatThrownBy(() -> archives.verify("tenant", "workspace", digest, bytes.length)).isInstanceOf(ManagedAgentException.class);
+            assertThat(archives.putVerified("tenant", "workspace", digest, bytes)).isEqualTo(bytes.length);
             var path = leases.getFirst().path();
             assertThat(Files.readAllBytes(path)).isEqualTo(bytes);
             leases.getFirst().close();
@@ -102,32 +96,6 @@ class ExtensionArchiveStorageTest {
                     assertThat(error.getStatus()).isEqualTo(503);
                     assertThat(error.getCode()).isEqualTo("extension_package_unavailable");
                 });
-    }
-
-    @Test
-    void signsOnlyThePinnedObjectWithItsVerifiedLengthWithoutOpeningTheArchive() throws Exception {
-        var storage = mock(ExtensionArchiveStorage.class);
-        var signer = mock(ExtensionArchiveStorage.SignedGetProvider.class);
-        when(storage.signedGetProvider()).thenReturn(Optional.of(signer));
-        var archives = new ManagedExtensionArchiveStore(storage);
-        var key = new ExtensionArchiveStorage.Key("tenant", "workspace", "a".repeat(64));
-        long limit = 32L * 1024 * 1024;
-        var url = URI.create("https://storage.example/archive?signature=secret");
-        when(storage.stat(key)).thenReturn(Optional.of(new ExtensionArchiveStorage.Info(limit)));
-        when(signer.sign(key, limit)).thenReturn(url);
-
-        assertThatThrownBy(() -> archives.signedDownload("tenant", "workspace", key.digest(), limit + 1))
-                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(413));
-        verify(storage, never()).stat(any());
-        assertThatThrownBy(() -> archives.signedDownload("tenant", "workspace", key.digest(), limit - 1))
-                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_package_unavailable"));
-        verify(signer, never()).sign(any(), org.mockito.ArgumentMatchers.anyLong());
-
-        var descriptor = archives.signedDownload("tenant", "workspace", key.digest(), limit).orElseThrow();
-        assertThat(descriptor.signedGetUrl()).isEqualTo(url);
-        assertThat(descriptor.expectedBytes()).isEqualTo(limit);
-        assertThat(descriptor.toString()).doesNotContain("secret");
-        verify(storage, never()).open(any());
     }
 
     private static final class MemoryStorage implements ExtensionArchiveStorage {

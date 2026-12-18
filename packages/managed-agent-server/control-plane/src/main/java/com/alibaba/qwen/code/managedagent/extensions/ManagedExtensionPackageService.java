@@ -37,6 +37,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -82,14 +83,20 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     private static final int MAX_COMPILED_CACHE_ENTRIES = 64;
     private static final long MAX_COMPILED_CACHE_TOTAL_BYTES = 64L * 1024 * 1024;
     private static final long MAX_COMPILED_CACHE_ENTRY_BYTES = 16L * 1024 * 1024;
+    private static final long COMPILED_CACHE_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
+    private static final int MAX_INLINE_IMPORT_SOURCE_BYTES = 256 * 1024;
 
     private record CompiledSourceKey(
             String providerId, String kind, String sourceDigest, String targetPlatform, String targetArch, String capabilityDigest) {
     }
 
-    private record CompiledSourceArtifact(byte[] descriptorJson, byte[] archiveBytes) {
+    private record CompiledSourceArtifact(byte[] descriptorJson, byte[] archiveBytes, long cachedAtNanos) {
         long totalBytes() {
             return (long) descriptorJson.length + archiveBytes.length;
+        }
+
+        boolean isExpired(long nowNanos) {
+            return nowNanos - cachedAtNanos > COMPILED_CACHE_TTL_NANOS;
         }
     }
 
@@ -337,10 +344,8 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         decodeImportMetadata(encode(new ManagedExtensionPackages.ImportMetadata(command.reference().kind(), command.target(), "0".repeat(64), 1, null)));
         String requestDigest = DigestUtils.sha256Hex(encode(command));
         String operationId = operationId(tenant, actor, workspace, sessionDefault ? "skill-default" : "source-import", key);
-        repository.prepareSourceImport(tenant, actor, workspace, operationId, requestDigest, command,
-                write -> requireAccess(tenant, actor, workspace, write));
-        Operation recorded = repository.findOperation(tenant, actor, workspace, operationId, requestDigest,
-                write -> requireAccess(tenant, actor, workspace, write));
+        Operation recorded = repository.prepareSourceImportOrFindSettled(tenant, actor, workspace, operationId,
+                requestDigest, command, write -> requireAccess(tenant, actor, workspace, write));
         if (recorded != null && "settled".equals(recorded.state())) {
             return sourceResult(tenant, workspace, recorded);
         }
@@ -421,8 +426,14 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                             resolved.reference(), sourceDigest, descriptor, sessionDefault,
                             () -> uploadPreparedArchive(tenant, workspace, descriptor.path("packageDigest").asText(),
                                     prepared.archive(), cacheKey != null, capturedArchive));
-                    if (cacheKey != null && capturedArchive[0] != null) {
-                        producedArtifact = cacheCompiledArtifact(cacheKey, descriptor, capturedArchive[0]);
+                    if (cacheKey != null) {
+                        byte[] archiveBytes = capturedArchive[0];
+                        if (archiveBytes == null) {
+                            archiveBytes = readBoundedBytes(prepared.archive(), (int) MAX_COMPILED_CACHE_ENTRY_BYTES);
+                        }
+                        if (archiveBytes != null) {
+                            producedArtifact = cacheCompiledArtifact(cacheKey, descriptor, archiveBytes);
+                        }
                     }
                     return result;
                 }
@@ -452,16 +463,23 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         JsonNode descriptor = json.readTree(cached.descriptorJson());
         return publishPreparedSource(tenant, actor, workspace, operationId, requestDigest, command,
                 reference, sourceDigest, descriptor, sessionDefault,
-                () -> archives.put(tenant, workspace, descriptor.path("packageDigest").asText(),
-                        new ByteArrayInputStream(cached.archiveBytes())));
+                () -> archives.putVerified(tenant, workspace, descriptor.path("packageDigest").asText(),
+                        cached.archiveBytes()));
     }
 
     private CompiledSourceArtifact cachedCompiledArtifact(CompiledSourceKey key) {
         if (key == null) {
             return null;
         }
+        long now = System.nanoTime();
         synchronized (compiledSourceCacheLock) {
-            return compiledSourceCache.get(key);
+            CompiledSourceArtifact cached = compiledSourceCache.get(key);
+            if (cached != null && cached.isExpired(now)) {
+                compiledSourceCache.remove(key);
+                compiledSourceCacheBytes -= cached.totalBytes();
+                return null;
+            }
+            return cached;
         }
     }
 
@@ -582,8 +600,30 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             long bytes = uploader.upload();
             operation = repository.finishPublish(tenant, actor, workspace, id, operation.packageDigest(), operationId,
                     bytes, operation, write -> requireAccess(tenant, actor, workspace, write));
+            return new ManagedExtensionPackages.SourceImportResult(operation, origin,
+                    new Pin(operation.extensionId(), operation.revision(), operation.packageDigest(), null));
         }
         return sourceResult(tenant, workspace, operation);
+    }
+
+    private static byte[] readBoundedBytes(InputStream source, int maxBytes) {
+        if (source == null) {
+            return null;
+        }
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16 * 1024];
+            int count;
+            while ((count = source.read(buffer)) != -1) {
+                if ((long) out.size() + count > maxBytes) {
+                    return null;
+                }
+                out.write(buffer, 0, count);
+            }
+            return out.size() > 0 ? out.toByteArray() : null;
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private CompiledSourceArtifact cacheCompiledArtifact(
@@ -592,8 +632,13 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             if (archiveBytes.length == 0) {
                 return null;
             }
+            String expectedDigest = descriptor.path("packageDigest").asText("");
+            if (!DigestUtils.sha256Hex(archiveBytes).equals(expectedDigest)) {
+                return null;
+            }
             byte[] descriptorBytes = json.writeValueAsBytes(descriptor);
-            var artifact = new CompiledSourceArtifact(descriptorBytes, archiveBytes);
+            long now = System.nanoTime();
+            var artifact = new CompiledSourceArtifact(descriptorBytes, archiveBytes, now);
             long size = artifact.totalBytes();
             if (size > MAX_COMPILED_CACHE_ENTRY_BYTES) {
                 return null;
@@ -601,7 +646,11 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             synchronized (compiledSourceCacheLock) {
                 var existing = compiledSourceCache.get(key);
                 if (existing != null) {
-                    return existing;
+                    if (!existing.isExpired(now)) {
+                        return existing;
+                    }
+                    compiledSourceCache.remove(key);
+                    compiledSourceCacheBytes -= existing.totalBytes();
                 }
                 var entries = compiledSourceCache.entrySet().iterator();
                 while (entries.hasNext() && (compiledSourceCache.size() >= MAX_COMPILED_CACHE_ENTRIES
@@ -718,20 +767,79 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             throw new ManagedAgentException(413, "payload_too_large", "Extension input exceeds 100 MiB.");
         }
         requirePreparation();
-        try (var prepared = prepareCall(() -> harness.preparePackage(envelope(tenant, actor, workspace, input), source))) {
-            JsonNode descriptor = json.valueToTree(prepared.descriptor());
-            String digest = descriptor.path("packageDigest").asText();
-            requireDigest(digest);
-            var manifest = decodeManifest(Base64.getUrlEncoder().withoutPadding()
-                    .encodeToString(json.writeValueAsBytes(descriptor.get("manifest"))));
-            if (!input.target().equals(manifest.target())) {
-                throw new ManagedAgentException(409, "package_target_mismatch", "Prepared package target differs.");
+        InputStream prepareStream = source;
+        CompiledSourceKey cacheKey = null;
+        if (source != null && length <= MAX_INLINE_IMPORT_SOURCE_BYTES) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            boolean overflow = false;
+            int read;
+            while ((read = source.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+                if (out.size() > MAX_INLINE_IMPORT_SOURCE_BYTES) {
+                    overflow = true;
+                    break;
+                }
             }
-            String permissionDeclarationsJson = skillGrantAuthorizer == null
-                    ? null : skillGrantAuthorizer.extractPermissionDeclarationsJson(descriptor);
-            return publish(tenant, actor, workspace, extensionId, digest, key, manifest, prepared.archive(),
-                    standaloneSkill(descriptor, input.sourceKind(), manifest), permissionDeclarationsJson);
+            if (overflow) {
+                prepareStream = new SequenceInputStream(new ByteArrayInputStream(out.toByteArray()), source);
+            } else {
+                byte[] bufferedSource = out.toByteArray();
+                prepareStream = new ByteArrayInputStream(bufferedSource);
+                String actualDigest = DigestUtils.sha256Hex(bufferedSource);
+                if (actualDigest.equals(input.sourceDigest())) {
+                    String capabilityDigest = properties != null && properties.getHarness() != null
+                            ? Objects.toString(properties.getHarness().getCapabilityDigest(), "") : "";
+                    cacheKey = new CompiledSourceKey(
+                            "import:" + tenant,
+                            input.sourceKind() + ":" + Objects.toString(input.packageName(), ""),
+                            actualDigest,
+                            input.target().platform(),
+                            input.target().arch(),
+                            capabilityDigest);
+                    CompiledSourceArtifact cached = cachedCompiledArtifact(cacheKey);
+                    if (cached != null) {
+                        return publishPreparedImport(tenant, actor, workspace, extensionId, key, input,
+                                json.readTree(cached.descriptorJson()),
+                                digest -> archives.putVerified(tenant, workspace, digest, cached.archiveBytes()));
+                    }
+                }
+            }
         }
+        InputStream effectiveStream = prepareStream;
+        try (var prepared = prepareCall(() -> harness.preparePackage(envelope(tenant, actor, workspace, input), effectiveStream))) {
+            JsonNode descriptor = json.valueToTree(prepared.descriptor());
+            byte[][] capturedArchive = new byte[1][];
+            boolean capture = cacheKey != null;
+            Operation settled = publishPreparedImport(tenant, actor, workspace, extensionId, key, input, descriptor,
+                    digest -> uploadPreparedArchive(tenant, workspace, digest, prepared.archive(), capture, capturedArchive));
+            if (cacheKey != null && capturedArchive[0] != null) {
+                cacheCompiledArtifact(cacheKey, descriptor, capturedArchive[0]);
+            }
+            return settled;
+        }
+    }
+
+    private Operation publishPreparedImport(String tenant, String actor, String workspace, String extensionId,
+            String key, ManagedExtensionPackages.ImportMetadata input, JsonNode descriptor,
+            DigestArchiveUploader uploader) throws IOException {
+        String digest = descriptor.path("packageDigest").asText();
+        requireDigest(digest);
+        var manifest = decodeManifest(Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(json.writeValueAsBytes(descriptor.get("manifest"))));
+        if (!input.target().equals(manifest.target())) {
+            throw new ManagedAgentException(409, "package_target_mismatch", "Prepared package target differs.");
+        }
+        String permissionDeclarationsJson = skillGrantAuthorizer == null
+                ? null : skillGrantAuthorizer.extractPermissionDeclarationsJson(descriptor);
+        return publishWithUploader(tenant, actor, workspace, extensionId, digest, key, manifest,
+                () -> uploader.upload(digest),
+                standaloneSkill(descriptor, input.sourceKind(), manifest), permissionDeclarationsJson);
+    }
+
+    @FunctionalInterface
+    private interface DigestArchiveUploader {
+        long upload(String digest) throws IOException;
     }
 
     public JsonNode inspection(String tenant, String actor, String workspace, Pin pin) throws IOException {
@@ -889,11 +997,12 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     public Operation publish(String tenant, String actor, String workspace, String extensionId,
             String digest, String idempotencyKey, Manifest manifest, InputStream archive) throws IOException {
-        return publish(tenant, actor, workspace, extensionId, digest, idempotencyKey, manifest, archive, null, null);
+        return publishWithUploader(tenant, actor, workspace, extensionId, digest, idempotencyKey, manifest,
+                () -> archives.put(tenant, workspace, digest, archive), null, null);
     }
 
-    private Operation publish(String tenant, String actor, String workspace, String extensionId,
-            String digest, String idempotencyKey, Manifest manifest, InputStream archive,
+    private Operation publishWithUploader(String tenant, String actor, String workspace, String extensionId,
+            String digest, String idempotencyKey, Manifest manifest, ArchiveUploader uploader,
             ManagedExtensionPackages.StandaloneSkill skill, String permissionDeclarationsJson) throws IOException {
         ManagedAgentService.validateIdempotencyKey(idempotencyKey);
         requireDigest(digest);
@@ -919,7 +1028,7 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         if ("settled".equals(operation.state())) {
             return operation;
         }
-        long length = archives.put(tenant, workspace, digest, archive);
+        long length = uploader.upload();
         return repository.finishPublish(tenant, actor, workspace, id, digest, operationId, length, operation,
                 write -> requireAccess(tenant, actor, workspace, write));
     }
@@ -998,16 +1107,24 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     }
 
     @Override
-    public boolean supportsSignedDownload() { return archives.supportsSignedDownload(); }
-
-    @Override
-    public PreparedPackage resolveExternalPin(String tenant, String workspace, Pin pin) throws IOException {
-        Package saved = repository.get(tenant, workspace, pin);
-        var download = archives.signedDownload(tenant, workspace, pin.packageDigest(), saved.byteLength());
-        if (download.isPresent()) {
-            return new SignedPackage(saved, download.get(), pinSettings(tenant, workspace, pin));
+    public Map<String, PinMetadata> resolvePinMetadataBatch(
+            String tenant, String workspace, List<Pin> pins) {
+        if (pins.isEmpty()) {
+            return Map.of();
         }
-        return stagedPin(tenant, workspace, pin, saved);
+        if (pins.size() == 1) {
+            Pin only = pins.getFirst();
+            return Map.of(only.extensionId(), resolvePinMetadata(tenant, workspace, only));
+        }
+        Map<String, Package> descriptors = repository.getAll(tenant, workspace, pins);
+        Map<String, Map<String, String>> settings = repository.settingsValuesBatch(tenant, workspace, pins);
+        Map<String, PinMetadata> result = new LinkedHashMap<>();
+        for (Pin pin : pins) {
+            result.put(pin.extensionId(), new PinMetadata(
+                    descriptors.get(pin.extensionId()),
+                    settings.getOrDefault(pin.extensionId(), Map.of())));
+        }
+        return result;
     }
 
     private ResolvedPackage stagedPin(String tenant, String workspace, Pin pin, Package saved) throws IOException {

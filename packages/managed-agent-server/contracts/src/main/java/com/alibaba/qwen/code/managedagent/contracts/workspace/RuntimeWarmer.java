@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.managedagent.contracts.workspace;
 
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -100,5 +102,13 @@ public interface RuntimeWarmer {
      */
     public default ChildWorkspaceProvider childWorkspaces() {
         return null;
+    }
+
+    /** Records extension package digests already verified on a prewarmed Worker binding. */
+    public default void recordPrewarmedDigests(RuntimeBindingRecord binding, Collection<String> digests) {
+    }
+
+    /** Clears cached package-presence assumptions for a restarted or retired Worker lease. */
+    public default void invalidateConfirmedDigests(String leaseId) {
     }
 }

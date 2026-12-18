@@ -18,6 +18,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
@@ -60,9 +62,17 @@ public class JdbcChildResultRelayStore
 
     private JdbcJournalPacks packs;
 
-    public JdbcChildResultRelayStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+    public JdbcChildResultRelayStore(JdbcTemplate jdbc) {
+        this(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()));
+    }
+
+    @Autowired
+    public JdbcChildResultRelayStore(
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
-        this.transactions = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.dispatchRelay = new ChildDispatchRuntimeRelay(jdbc, transactions);
     }
 

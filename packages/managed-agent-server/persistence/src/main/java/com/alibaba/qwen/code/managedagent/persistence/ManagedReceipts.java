@@ -2,12 +2,12 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -65,7 +65,7 @@ final class ManagedReceipts {
             String scopeId,
             String idempotencyKey) {
         return find(jdbc, namespace, tenant, scopeKind, scopeId, idempotencyKey,
-                shareLockClause(jdbc));
+                JdbcLockClauses.share(jdbc));
     }
 
     private static Receipt find(
@@ -134,7 +134,7 @@ final class ManagedReceipts {
                 turn, state, previousStatus, workspaceBound, null, now);
     }
 
-    private static void insert(
+    static void insert(
             JdbcTemplate jdbc,
             ReceiptNamespace namespace,
             String tenant,
@@ -287,13 +287,6 @@ final class ManagedReceipts {
                 ReceiptScope.TENANT,
                 operation,
                 key);
-    }
-
-    private static String shareLockClause(JdbcTemplate jdbc) {
-        // H2 has no FOR SHARE syntax; MySQL keeps a shared current read without S->X upgrades.
-        Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection ->
-                "H2".equals(connection.getMetaData().getDatabaseProductName()));
-        return Boolean.TRUE.equals(h2) ? " FOR UPDATE" : " FOR SHARE";
     }
 
     static void pinExternalPackageChildAdmission(JdbcTemplate jdbc, String tenant, String session) {

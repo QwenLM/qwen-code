@@ -70,14 +70,15 @@ class ManagedAgentEventSequenceConcurrencyTest {
         try (var executor = Executors.newSingleThreadExecutor()) {
             Future<?> waiting = transactions.execute(status -> {
                 Long blockerId = currentSessionId(jdbc);
-                jdbc.queryForObject("SELECT version FROM ma_session WHERE"
-                                + " tenant_id = ? AND session_id = ? FOR UPDATE",
-                        Long.class, TENANT, turn.sessionId());
+                // An ordinary batch queues on its Turn row; the Session row is left alone (#20962).
+                jdbc.queryForObject("SELECT version FROM ma_turn WHERE"
+                                + " tenant_id = ? AND session_id = ? AND turn_id = ? FOR UPDATE",
+                        Long.class, TENANT, turn.sessionId(), turn.turnId());
                 Future<?> pending = executor.submit(() -> transactions.executeWithoutResult(
                         ignored -> store.recordHarnessEvents(TENANT, turn.sessionId(),
                                 turn.turnId(), OWNER, EPOCH,
                                 List.of(event(2, projected)))));
-                awaitSessionLockWait(jdbc, blockerId);
+                awaitTurnLockWait(jdbc, blockerId);
                 store.recordHarnessEvents(TENANT, turn.sessionId(), turn.turnId(),
                         OWNER, EPOCH, List.of(event(1, true)));
                 return pending;
@@ -122,14 +123,14 @@ class ManagedAgentEventSequenceConcurrencyTest {
         return template.queryForObject("SELECT SESSION_ID()", Long.class);
     }
 
-    protected void awaitSessionLockWait(JdbcTemplate template, Long blockerId) {
+    protected void awaitTurnLockWait(JdbcTemplate template, Long blockerId) {
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 assertThat(template.queryForList("SELECT executing_statement FROM"
                                         + " information_schema.sessions WHERE blocker_id = ?"
                                         + " AND session_state = 'BLOCKED'",
                                 String.class, blockerId))
                         .singleElement().satisfies(statement ->
-                                assertThat(statement).contains("ma_session", "FOR UPDATE")));
+                                assertThat(statement).contains("ma_turn", "FOR UPDATE")));
     }
 
     private Admission createTurn() {

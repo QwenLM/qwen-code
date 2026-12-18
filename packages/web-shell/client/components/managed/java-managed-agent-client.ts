@@ -1014,6 +1014,7 @@ export class JavaManagedAgentClient {
     deliverableId: string,
     options?: ManagedDeliverableContentOptions,
   ): Promise<Blob> {
+    const maxBytes = options?.maxBytes ?? 32 * 1024 * 1024;
     const headers = new Headers(await this.options.getHeaders?.());
     headers.set('accept', 'application/octet-stream');
     const path = `/v1/agents/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(deliverableId)}/content`;
@@ -1029,7 +1030,42 @@ export class JavaManagedAgentClient {
       redirect: 'error',
     });
     if (!response.ok) throw await toHttpError(response);
-    return response.blob();
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader != null) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await response.body?.cancel?.().catch(() => undefined);
+        throw createDeliverableSizeLimitError(maxBytes);
+      }
+    }
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw createDeliverableSizeLimitError(maxBytes);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const contentType =
+        response.headers?.get?.('content-type') || 'application/octet-stream';
+      return new Blob(chunks as BlobPart[], { type: contentType });
+    }
+    const blob = await response.blob();
+    if (blob.size > maxBytes) {
+      throw createDeliverableSizeLimitError(maxBytes);
+    }
+    return blob;
   }
 
   async readArtifactRange(
@@ -1553,4 +1589,12 @@ async function toHttpError(
     requestId,
     traceId,
   );
+}
+
+function createDeliverableSizeLimitError(maxBytes: number): Error {
+  const error = new Error(
+    `Deliverable content exceeds size limit (${maxBytes} bytes).`,
+  );
+  error.name = 'DeliverableSizeLimitError';
+  return error;
 }

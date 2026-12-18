@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -120,8 +121,7 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
             return;
         }
         if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
-                && com.alibaba.qwen.code.runtimebroker.HarnessOwnership
-                        .sharesRuntimeSessions(request)) {
+                && HarnessOwnership.sharesRuntimeSessions(request)) {
             resolver.requireExternalWorkspaceCurrent(
                     request.getScope(), request.getStorageId());
             return;

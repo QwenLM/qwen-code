@@ -3,15 +3,21 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.DeliverableRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.TurnAttributionRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 
 import java.io.IOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -153,8 +159,13 @@ final class DeliverableRowMappers {
         for (int attempt = 1; ; attempt++) {
             try {
                 return action.get();
-            } catch (DuplicateKeyException | DeadlockLoserDataAccessException
+            } catch (DuplicateKeyException | PessimisticLockingFailureException
                     | OptimisticConflictException error) {
+                if (error instanceof PessimisticLockingFailureException
+                        && !(error instanceof DeadlockLoserDataAccessException)
+                        && !JournalFencing.deadlockVictim(error)) {
+                    throw error;
+                }
                 if (attempt >= MAX_WRITE_ATTEMPTS) {
                     if (error instanceof OptimisticConflictException) {
                         throw new ManagedAgentException(409,
@@ -172,6 +183,61 @@ final class DeliverableRowMappers {
                 }
             }
         }
+    }
+
+    static Map<String, List<TurnAttributionRecord>> loadAttributions(
+            JdbcTemplate jdbc,
+            RowMapper<TurnAttributionRow> attributionMapper,
+            String tenantId,
+            String sessionId,
+            List<String> deliverableIds,
+            int maxAttributions) {
+        if (deliverableIds.isEmpty()) {
+            return Map.of();
+        }
+        if (deliverableIds.size() == 1) {
+            String singleId = deliverableIds.getFirst();
+            List<TurnAttributionRow> rows = jdbc.query(
+                    "SELECT " + ManagedSchemaProjection.SESSION_DELIVERABLE_TURN.columns()
+                            + " FROM ma_session_deliverable_turn"
+                            + " WHERE tenant_id = ? AND session_id = ?"
+                            + " AND deliverable_id = ?"
+                            + " ORDER BY occurred_at DESC, id DESC LIMIT ?",
+                    attributionMapper, tenantId, sessionId, singleId, maxAttributions);
+            if (rows.isEmpty()) {
+                return Map.of();
+            }
+            List<TurnAttributionRecord> records = new ArrayList<>(rows.size());
+            for (int index = rows.size() - 1; index >= 0; index--) {
+                records.add(rows.get(index).record());
+            }
+            return Map.of(singleId, List.copyOf(records));
+        }
+        String columns = ManagedSchemaProjection.SESSION_DELIVERABLE_TURN.columns();
+        String placeholders = String.join(", ",
+                Collections.nCopies(deliverableIds.size(), "?"));
+        List<Object> args = new ArrayList<>(deliverableIds.size() + 3);
+        args.add(tenantId);
+        args.add(sessionId);
+        args.addAll(deliverableIds);
+        args.add(maxAttributions);
+        List<TurnAttributionRow> rows = jdbc.query(
+                "SELECT " + columns + " FROM ("
+                        + "SELECT " + columns + ", id,"
+                        + " ROW_NUMBER() OVER (PARTITION BY deliverable_id"
+                        + " ORDER BY occurred_at DESC, id DESC) AS rn"
+                        + " FROM ma_session_deliverable_turn"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " AND deliverable_id IN (" + placeholders + ")"
+                        + ") ranked WHERE rn <= ? ORDER BY occurred_at ASC, id ASC",
+                attributionMapper, args.toArray());
+        Map<String, List<TurnAttributionRecord>> grouped = new LinkedHashMap<>();
+        for (TurnAttributionRow row : rows) {
+            grouped.computeIfAbsent(row.deliverableId(), ignored -> new ArrayList<>())
+                    .add(row.record());
+        }
+        grouped.replaceAll((id, list) -> List.copyOf(list));
+        return grouped;
     }
 
     static ManagedAgentException notFound() {
@@ -223,6 +289,65 @@ final class DeliverableRowMappers {
                     sizeBytes, sha256, objectKey, metadata, revision,
                     latestTurnId, toolName, toolCallId, hookEventName,
                     createdAt, updatedAt, version, list);
+        }
+
+        RawDeliverable withRemoved(long nextRevision, String nextTurnId,
+                String nextSource, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, kind, storage, nextSource, "removed", contentStatus,
+                    title, description, workspacePath, managedId, url, mimeType,
+                    sizeBytes, sha256, objectKey, metadata, nextRevision,
+                    nextTurnId, toolName, toolCallId, hookEventName,
+                    createdAt, now, version + 1);
+        }
+
+        RawDeliverable withAttachedContent(String nextObjectKey, String nextSha256,
+                long nextSizeBytes, String nextMimeType, long nextRevision, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, kind, storage, source, status, "available",
+                    title, description, workspacePath, managedId, url, nextMimeType,
+                    nextSizeBytes, nextSha256, nextObjectKey, metadata, nextRevision,
+                    latestTurnId, toolName, toolCallId, hookEventName,
+                    createdAt, now, version + 1);
+        }
+
+        RawDeliverable withReferenced(String nextTurnId, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, kind, storage, source, status, contentStatus,
+                    title, description, workspacePath, managedId, url, mimeType,
+                    sizeBytes, sha256, objectKey, metadata, revision,
+                    nextTurnId, toolName, toolCallId, hookEventName,
+                    createdAt, now, version + 1);
+        }
+
+        RawDeliverable withRestored(String nextKind, String nextStorage,
+                String nextSource, String nextContentStatus, String nextTitle,
+                String nextDescription, String nextWorkspacePath, String nextManagedId,
+                String nextUrl, String nextMimeType, Long nextSizeBytes,
+                Map<String, Object> nextMetadata, long nextRevision, String nextTurnId,
+                String nextToolName, String nextToolCallId, String nextHookEventName,
+                long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, nextKind, nextStorage, nextSource, "available",
+                    nextContentStatus, nextTitle, nextDescription, nextWorkspacePath,
+                    nextManagedId, nextUrl, nextMimeType, nextSizeBytes, null, null,
+                    nextMetadata, nextRevision, nextTurnId, nextToolName,
+                    nextToolCallId, nextHookEventName, createdAt, now, version + 1);
+        }
+
+        RawDeliverable withUpdated(String nextKind, String nextSource,
+                String nextContentStatus, String nextTitle, String nextDescription,
+                String nextMimeType, Long nextSizeBytes, String nextSha256,
+                String nextObjectKey, Map<String, Object> nextMetadata,
+                long nextRevision, String nextTurnId, String nextToolName,
+                String nextToolCallId, String nextHookEventName, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, nextKind, storage, nextSource, status,
+                    nextContentStatus, nextTitle, nextDescription, workspacePath,
+                    managedId, url, nextMimeType, nextSizeBytes, nextSha256,
+                    nextObjectKey, nextMetadata, nextRevision, nextTurnId,
+                    nextToolName, nextToolCallId, nextHookEventName,
+                    createdAt, now, version + 1);
         }
     }
 }

@@ -903,19 +903,17 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('.npmrc');
     rmSync(join(root, '.npmrc'), { force: true });
 
-    // The target must exist on every platform: `/etc/hostname` is absent on
-    // macOS, which turns this case into a dangling link instead.
-    const outsideNpmrcDir = mkdtempSync(join(tmpdir(), 'outside-npmrc-'));
+    const outsideConfigDir = mkdtempSync(join(tmpdir(), 'outside-npmrc-'));
     try {
-      const outsideNpmrc = join(outsideNpmrcDir, '.npmrc');
-      writeFileSync(outsideNpmrc, 'registry=https://example.invalid/\n');
-      symlinkSync(outsideNpmrc, join(root, '.npmrc'));
+      const outsideConfig = join(outsideConfigDir, '.npmrc');
+      writeFileSync(outsideConfig, '');
+      symlinkSync(outsideConfig, join(root, '.npmrc'));
       expect(checkOnlineInstallSafety(root, 'pnpm')).toContain(
         'outside the repository root',
       );
     } finally {
       rmSync(join(root, '.npmrc'), { force: true });
-      rmSync(outsideNpmrcDir, { recursive: true, force: true });
+      rmSync(outsideConfigDir, { recursive: true, force: true });
     }
 
     // `pnpm-lock.yaml` `configDependencies:` -> fail closed.

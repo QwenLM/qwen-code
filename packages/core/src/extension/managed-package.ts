@@ -866,6 +866,7 @@ export async function prepareManagedExtensionPackage(
     target: ManagedPackageTarget;
     destination: string;
     signal?: AbortSignal;
+    onCompiled?: (compiled: CompiledManagedPackage, files: string[]) => void;
   },
 ): Promise<{
   archivePath: string;
@@ -990,8 +991,9 @@ export async function prepareManagedExtensionPackage(
         portable: true,
         noMtime: true,
       },
-      files.sort(),
+      [...files].sort(),
     );
+    options.onCompiled?.(compiled, files);
     if ((await fs.stat(archivePath)).size > MANAGED_PACKAGE_MAX_ARCHIVE_BYTES)
       throw new ManagedPackageCompatibilityError([
         'compressed package limit exceeded',

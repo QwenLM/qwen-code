@@ -22,6 +22,7 @@ import type {
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
 import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
+import { parseDaemonRetryStatusEvent } from './retry-status.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -85,10 +86,15 @@ export function mapProviderStatus(
       if (seen.has(modelKey)) continue;
       seen.add(modelKey);
       const reasoningPreview = mapReasoningControls(model.configOptions);
+      const description =
+        typeof model.description === 'string' && model.description.trim()
+          ? model.description.trim()
+          : undefined;
       models.push({
         id: model.modelId,
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
+        ...(description ? { description } : {}),
         authType: provider.authType,
         ...(model.contextLimit !== undefined
           ? { contextWindow: model.contextLimit }
@@ -158,6 +164,10 @@ export function mapSessionContextModels(
       ) {
         contextWindow = modelContextWindow;
       }
+      const description = getString(model, 'description')?.trim();
+      const reasoningPreview = mapReasoningControls(
+        meta?.['configOptions'] ?? model?.['configOptions'],
+      );
       models.push({
         id: modelId,
         baseModelId:
@@ -165,6 +175,7 @@ export function mapSessionContextModels(
           getString(model, 'baseModelId') ??
           stripAcpAuthSuffix(modelId),
         label: getString(model, 'name') ?? getString(model, 'label') ?? modelId,
+        ...(description ? { description } : {}),
         ...(getString(meta, 'authType') !== undefined
           ? { authType: getString(meta, 'authType') }
           : {}),
@@ -181,6 +192,7 @@ export function mapSessionContextModels(
         ...(typeof meta?.['isRuntime'] === 'boolean'
           ? { isRuntime: meta['isRuntime'] }
           : {}),
+        ...(reasoningPreview ? { reasoningPreview } : {}),
       });
     }
   }
@@ -326,6 +338,55 @@ export function applyConfigOptions(
   };
 }
 
+export function mergeModelMetadata(
+  models: DaemonModelInfo[],
+  fallbackModels: readonly DaemonModelInfo[] | undefined,
+): DaemonModelInfo[] {
+  if (models.length === 0 || !fallbackModels || fallbackModels.length === 0) {
+    return models;
+  }
+  const byId = new Map<string, DaemonModelInfo>();
+  for (const candidate of fallbackModels) {
+    if (!candidate.reasoningPreview && !candidate.description) continue;
+    const existing = byId.get(candidate.id);
+    if (!existing) {
+      byId.set(candidate.id, candidate);
+      continue;
+    }
+    if (!existing.reasoningPreview && candidate.reasoningPreview) {
+      byId.set(candidate.id, {
+        ...existing,
+        reasoningPreview: candidate.reasoningPreview,
+      });
+    }
+    if (!existing.description && candidate.description) {
+      byId.set(candidate.id, {
+        ...byId.get(candidate.id)!,
+        description: candidate.description,
+      });
+    }
+  }
+  if (byId.size === 0) return models;
+  return models.map((model) => {
+    const fallback = byId.get(model.id);
+    if (!fallback) return model;
+    const description = model.description ?? fallback.description;
+    const reasoningPreview =
+      model.reasoningPreview ?? fallback.reasoningPreview;
+    if (
+      description === model.description &&
+      reasoningPreview === model.reasoningPreview
+    ) {
+      return model;
+    }
+    return {
+      ...model,
+      ...(description ? { description } : {}),
+      ...(reasoningPreview ? { reasoningPreview } : {}),
+    };
+  });
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
@@ -335,15 +396,26 @@ export function applySessionConfigContext(
     current.models === modelsAtReadStart
       ? mapSessionContextModels(context)
       : undefined;
+  const fallbackModels =
+    models && models.models.length > 0
+      ? [
+          ...(current.providers
+            ? mapProviderStatus(current.providers).models
+            : []),
+          ...(current.models ?? []),
+        ]
+      : undefined;
+  const mergedModels =
+    models &&
+    (models.models.length > 0 ||
+      Array.isArray(getRecord(context.state.models)?.['availableModels']))
+      ? mergeModelMetadata(models.models, fallbackModels)
+      : undefined;
   const mode = getCurrentMode(context);
   return applyConfigOptions(
     {
       ...current,
-      ...(models &&
-      (models.models.length > 0 ||
-        Array.isArray(getRecord(context.state.models)?.['availableModels']))
-        ? { models: models.models }
-        : {}),
+      ...(mergedModels ? { models: mergedModels } : {}),
       currentModel: models?.currentModel ?? current.currentModel,
       currentMode: mode ?? current.currentMode,
       planExecutionMode:
@@ -479,13 +551,44 @@ export function mergeCommands(
   return [...byName.values()];
 }
 
+function clearConnectionRetryStatus(
+  setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
+): void {
+  setConnection((current) =>
+    current.retryStatus === undefined
+      ? current
+      : { ...current, retryStatus: null },
+  );
+}
+
 export function updateConnectionFromDaemonEvent(
   event: DaemonEvent,
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
 ): void {
   if (event.type === 'session_update') {
     const update = getRecord(getRecord(event.data)?.['update']);
+    const sessionUpdateType = getString(update, 'sessionUpdate');
+    if (
+      sessionUpdateType === 'agent_message_chunk' ||
+      sessionUpdateType === 'agent_thought_chunk' ||
+      sessionUpdateType === 'tool_call' ||
+      sessionUpdateType === 'tool_call_update'
+    ) {
+      clearConnectionRetryStatus(setConnection);
+    }
     const meta = getRecord(update?.['_meta']);
+    if (
+      update?.['sessionUpdate'] === 'session_info_update' &&
+      meta?.['parentToolCallId'] === undefined
+    ) {
+      const count = getNumber(meta, 'contextSummaryCount');
+      if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
+        setConnection((current) => ({
+          ...current,
+          contextSummaryCount: count,
+        }));
+      }
+    }
     const backgroundTurn = parseDaemonBackgroundTurn(meta?.['backgroundTurn']);
     if (
       backgroundTurn &&
@@ -528,7 +631,7 @@ export function updateConnectionFromDaemonEvent(
         goalState: selectGoalState(current.goalState, goalState),
       }));
     }
-    if (getString(update, 'sessionUpdate') === 'available_commands_update') {
+    if (sessionUpdateType === 'available_commands_update') {
       const { commands, skills } = mapAvailableCommandsUpdate(update);
       // An available_commands_update is the daemon's authoritative snapshot of
       // the current slash commands, so assign it directly (matching `skills`)
@@ -545,6 +648,31 @@ export function updateConnectionFromDaemonEvent(
   }
 
   switch (event.type) {
+    case 'retry_status': {
+      const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
+      setConnection((current) => {
+        if (
+          eventSessionId &&
+          current.sessionId &&
+          eventSessionId !== current.sessionId
+        ) {
+          return current;
+        }
+        const parsed = parseDaemonRetryStatusEvent(data);
+        if (!parsed) return current;
+        if (!parsed.active) {
+          return current.retryStatus === null
+            ? current
+            : { ...current, retryStatus: null };
+        }
+        return { ...current, retryStatus: parsed.status };
+      });
+      break;
+    }
+    case 'prompt_cancelled':
+      clearConnectionRetryStatus(setConnection);
+      break;
     case 'turn_complete':
     case 'turn_error': {
       const data = getRecord(event.data);
@@ -555,9 +683,11 @@ export function updateConnectionFromDaemonEvent(
           : undefined;
       setConnection((current) => {
         const clearBackground = current.backgroundTurn?.turnId === promptId;
-        if (!clearBackground && !usageUpdate) return current;
+        const clearRetry = current.retryStatus !== undefined;
+        if (!clearBackground && !usageUpdate && !clearRetry) return current;
         return {
           ...current,
+          ...(clearRetry ? { retryStatus: null } : {}),
           ...(clearBackground
             ? {
                 backgroundTurn: undefined,

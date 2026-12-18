@@ -48,12 +48,12 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { loadSettings } from '../../config/settings.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   lookupSkillDisablement,
   resolveSkillSettings,
-} from '../../config/skill-settings.js';
+} from '@qwen-code/serve/support/config/skill-settings.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { createFifoTaskQueue } from '../extension-operation-scheduler.js';
 import { isBlockedAuthProviderHost } from '../server/auth-provider-helpers.js';
@@ -1702,6 +1702,10 @@ export function registerWorkspaceExtensionRoutes(
               await ctrl.preparationQueue.run(task, {
                 signal: deadline.signal,
               }),
+            // These routes update the workspace-selected copy, so they must
+            // not report the state of a shadowed global primary that the
+            // update routes cannot reach.
+            extensionManager.getLoadedExtensions(),
           );
           const states = updateStates;
           res.status(200).json({ states });
@@ -2707,6 +2711,10 @@ export function registerWorkspaceExtensionRoutes(
             },
             signal,
             async (task) => await context!.prepare(async () => await task()),
+            // Same contract as the workspace route: `/extensions/:id/update`
+            // resolves through `getLoadedExtensions()`, so the reported state
+            // has to describe that same copy.
+            extensionManager.getLoadedExtensions(),
           );
           return { status: 'checked', states };
         },

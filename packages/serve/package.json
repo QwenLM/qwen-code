@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/serve",
   "private": true,
-  "version": "0.30.3",
+  "version": "0.30.6",
   "description": "The daemon behind qwen serve",
   "repository": {
     "type": "git",
@@ -19,11 +19,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^0.22.1",
+    "@google/genai": "2.6.0",
     "@qwen-code/acp-bridge": "file:../acp-bridge",
     "@qwen-code/qwen-code-core": "file:../core",
+    "@qwen-code/settings": "file:../settings",
     "ansi-regex": "^6.2.2",
     "proper-lockfile": "^4.1.2",
     "remark-parse": "^11.0.0",
+    "strip-json-comments": "^3.1.1",
     "undici": "^7.30.2",
     "unified": "^11.0.0",
     "ws": "^8.23.0",

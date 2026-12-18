@@ -661,7 +661,7 @@ public class JdbcWorkspaceExecutionStore
         return external(null, saved, repository,
                 saved.getRequest().getScope(), shared ? null : saved.getRequest().getIsolationKey(), false,
                 (connection, owner, current) -> {
-                if (shared && !JdbcExternalWorkspaceOwnership.storageFenced(connection, current.getRequest())) {
+                if (shared && !owner.fenced()) {
                     return false;
                 }
                 JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);

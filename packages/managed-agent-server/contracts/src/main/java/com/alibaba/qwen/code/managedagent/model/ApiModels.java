@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -259,7 +260,7 @@ public final class ApiModels {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PublicSessionCloseProof(PublicCommandOperation operation,
-            @JsonProperty("drain_receipts") List<com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt> drainReceipts) {
+            @JsonProperty("drain_receipts") List<RuntimeDrainReceipt> drainReceipts) {
     }
 
     public record PublicList<T>(String object, List<T> data,
@@ -544,13 +545,21 @@ public final class ApiModels {
             @JsonProperty("session_id") String sessionId, String type, String status,
             @JsonProperty("expected_compaction_revision") long expectedCompactionRevision,
             @JsonProperty("compaction_revision") Long compactionRevision,
-            String outcome, @JsonProperty("failure_code") String failureCode, boolean replayed) {
+            String outcome, @JsonProperty("failure_code") String failureCode,
+            @JsonProperty("api_error_detail") String apiErrorDetail, boolean replayed) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellContextCompressionOperation(String operationId,
             String sessionId, String type, String status, long expectedCompactionRevision,
-            Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            Long compactionRevision, String outcome, String failureCode,
+            String apiErrorDetail, boolean replayed) {
+        public WebShellContextCompressionOperation(String operationId,
+                String sessionId, String type, String status, long expectedCompactionRevision,
+                Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            this(operationId, sessionId, type, status, expectedCompactionRevision,
+                    compactionRevision, outcome, failureCode, null, replayed);
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

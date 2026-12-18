@@ -75,16 +75,25 @@ final class ChildResultRelaySettlement {
         String delivery = lockedDeliveryState(jdbc, row.tenantId(), row.parentSessionId(), row.childRunId());
         String reception = Set.of("accepted", "consumed").contains(delivery == null ? "" : delivery) ? "accepted" : "pending";
         String consumption = "consumed".equals(delivery) ? "consumed" : "pending";
-        jdbc.update("INSERT INTO ma_delivery (delivery_kind, tenant_id, source_scope_id, source_session_id,"
-                        + " target_session_id, delivery_id, creation_key, payload_json, transport_state, reception_state,"
-                        + " consumption_state, gmt_create, gmt_modified) VALUES ('CHILD_RESULT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                        + " ON DUPLICATE KEY UPDATE transport_state = VALUES(transport_state),"
-                        + " reception_state = VALUES(reception_state), consumption_state = VALUES(consumption_state),"
-                        + " gmt_modified = VALUES(gmt_modified)",
-                row.tenantId(), ManagedSchemaKeys.identity(row.parentSessionId()),
-                child == null ? row.parentSessionId() : child, row.parentSessionId(),
-                row.childRunId(), row.creationKey(), JdbcChildResultRelayStore.resultBody(child, null),
-                transport, reception, consumption, now, now);
+        byte[] sourceScopeId = ManagedSchemaKeys.identity(row.parentSessionId());
+        int updated = jdbc.update("UPDATE ma_delivery SET transport_state = ?, reception_state = ?,"
+                        + " consumption_state = ?, gmt_modified = ?"
+                        + " WHERE delivery_kind = 'CHILD_RESULT' AND tenant_id = ?"
+                        + " AND source_scope_id = ? AND delivery_id = ?",
+                transport, reception, consumption, now,
+                row.tenantId(), sourceScopeId, row.childRunId());
+        if (updated == 0) {
+            jdbc.update("INSERT INTO ma_delivery (delivery_kind, tenant_id, source_scope_id, source_session_id,"
+                            + " target_session_id, delivery_id, creation_key, payload_json, transport_state, reception_state,"
+                            + " consumption_state, gmt_create, gmt_modified) VALUES ('CHILD_RESULT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                            + " ON DUPLICATE KEY UPDATE transport_state = VALUES(transport_state),"
+                            + " reception_state = VALUES(reception_state), consumption_state = VALUES(consumption_state),"
+                            + " gmt_modified = VALUES(gmt_modified)",
+                    row.tenantId(), sourceScopeId,
+                    child == null ? row.parentSessionId() : child, row.parentSessionId(),
+                    row.childRunId(), row.creationKey(), JdbcChildResultRelayStore.resultBody(child, null),
+                    transport, reception, consumption, now, now);
+        }
     }
 
     private static String lockedDeliveryState(JdbcTemplate jdbc, String tenantId,

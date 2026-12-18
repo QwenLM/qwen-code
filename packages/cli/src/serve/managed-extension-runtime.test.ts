@@ -779,4 +779,115 @@ describe('content-only component degradation', () => {
     expect(warmed[0]!.digest).toBe(archive.digest);
     expect(warmed[0]!.directory).toContain(archive.digest);
   });
+
+  it('reclaims disk clones and persisted receipts when releaseSession runs after admission closes', async () => {
+    let admitted = true;
+    const superseded: Array<{
+      sessionId: string;
+      ops: readonly string[];
+      roots: readonly string[];
+    }> = [];
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      admitted: async () => admitted,
+      onSuperseded: (sessionId, ops, roots) => {
+        superseded.push({ sessionId, ops, roots });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('release-cleanup');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const op1 = {
+      ...command(),
+      extensions: [
+        {
+          extensionId: 'release-cleanup',
+          packageRevision: 1,
+          packageDigest: archive.digest,
+        },
+      ],
+    };
+    await runtime.prepare('sess-rel', op1);
+    await runtime.activate('sess-rel', op1.operationId);
+
+    // Simulate WorkspaceActivations marking session inactive BEFORE invoking onRelease.
+    admitted = false;
+    await expect(runtime.releaseSession('sess-rel')).resolves.toBeUndefined();
+
+    expect(superseded).toHaveLength(1);
+    expect(superseded[0]!.sessionId).toBe('sess-rel');
+    expect(superseded[0]!.ops).toContain(op1.operationId);
+    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
+    for (const root of superseded[0]!.roots) {
+      await expect(fs.access(root)).rejects.toThrow();
+    }
+    const sessionsDir = path.join(deps.directory, 'sessions');
+    const remaining = await fs.readdir(sessionsDir).catch(() => []);
+    expect(remaining).toEqual([]);
+  });
+
+  it('repairs drifted materialized template directories during restoreMaterialized', async () => {
+    const deps = dependencies();
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('template-repair');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const dir1 = await runtime.cache.materialize(archive.digest);
+
+    // Corrupt BOTH the session clone and the cached template directory on disk.
+    await fs.writeFile(path.join(dir1, 'qwen-extension.json'), 'corrupted');
+    const templateDir = path.join(
+      runtime.cache.directory,
+      'materialized',
+      archive.digest,
+    );
+    await fs.writeFile(
+      path.join(templateDir, 'qwen-extension.json'),
+      'corrupted-template',
+    );
+
+    await expect(
+      runtime.cache.restoreMaterialized(archive.digest, dir1),
+    ).resolves.toBeUndefined();
+    await expect(
+      runtime.cache.verifyMaterialized(archive.digest, dir1),
+    ).resolves.toBeUndefined();
+  });
+
+  it('cleans up materialized roots and notifies onSuperseded when prepare stage throws', async () => {
+    const superseded: Array<{
+      ops: readonly string[];
+      roots: readonly string[];
+    }> = [];
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      stage: async () => {
+        throw new Error('stage failed');
+      },
+      onSuperseded: (_sessionId, ops, roots) => {
+        superseded.push({ ops, roots });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('stage-fail');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const op = {
+      ...command(),
+      extensions: [
+        {
+          extensionId: 'stage-fail',
+          packageRevision: 1,
+          packageDigest: archive.digest,
+        },
+      ],
+    };
+    await expect(runtime.prepare('sess-fail', op)).rejects.toThrow(
+      'stage failed',
+    );
+    expect(superseded).toHaveLength(1);
+    expect(superseded[0]!.ops).toEqual([op.operationId]);
+    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
+    for (const root of superseded[0]!.roots) {
+      await expect(fs.access(root)).rejects.toThrow();
+    }
+  });
 });

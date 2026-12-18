@@ -13,12 +13,9 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
-import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
-import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
-import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
@@ -30,13 +27,11 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionReposito
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -44,7 +39,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
-import java.net.http.HttpClient;
 import java.util.concurrent.CompletableFuture;
 
 @Configuration
@@ -160,25 +154,6 @@ public class RuntimeBrokerConfiguration {
     public WorkspaceRuntimeResolver workspaceRuntimeResolver(
             EmbeddedRuntimeBroker broker) {
         return broker.workspaceRuntimeResolver();
-    }
-
-    // The composer command surface is servlet-only: UserShellController is the
-    // sole consumer and the terminal relay it shells through is published by
-    // TerminalWebSocketConfig, which only the servlet configuration imports.
-    // Non-web embeds (EmbeddedManagedAgentBootstrap, control-plane contexts)
-    // must keep booting with the Broker on but no terminal endpoint.
-    @Bean
-    @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
-            name = "enabled", havingValue = "true")
-    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-    public WorkspaceUserShellService workspaceUserShellService(
-            ManagedAgentService sessions,
-            RuntimeBrokerService broker,
-            WorkspaceTerminalRelayService terminal,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
-            ObjectProvider<HttpClient> httpClient) {
-        return new WorkspaceUserShellService(sessions, broker, terminal, json,
-                httpClient.getIfAvailable());
     }
 
     @Bean

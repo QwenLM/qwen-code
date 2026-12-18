@@ -28,7 +28,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
 const loadSettings = vi.fn();
 const loadSettingsCached = vi.fn();
 const reloadEnvironment = vi.fn();
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: (...args: unknown[]) => loadSettings(...args),
   reloadEnvironment: (...args: unknown[]) => reloadEnvironment(...args),
 }));
@@ -156,7 +156,15 @@ describe('workspace-settings boundary', () => {
     const result = { updatedKeys: ['SENTINEL'], removedKeys: [] };
     reloadEnvironment.mockReturnValueOnce(result);
     expect(reloadWorkspaceEnvironment(root, sub, merged)).toBe(result);
-    expect(reloadEnvironment).toHaveBeenCalledWith(merged, sub);
+    expect(reloadEnvironment).toHaveBeenCalledWith(merged, sub, undefined, {
+      workspaceSettingsEnv: undefined,
+    });
+    const scope = { SENTINEL: '2' };
+    reloadEnvironment.mockReturnValueOnce(result);
+    expect(reloadWorkspaceEnvironment(root, sub, merged, scope)).toBe(result);
+    expect(reloadEnvironment).toHaveBeenLastCalledWith(merged, sub, undefined, {
+      workspaceSettingsEnv: scope,
+    });
 
     reloadEnvironment.mockClear();
     expect(reloadWorkspaceEnvironment(root, worktree, {})).toEqual({

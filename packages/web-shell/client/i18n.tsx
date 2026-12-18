@@ -3,9 +3,11 @@ import { MANAGED_LIFECYCLE_MESSAGES_EN } from './components/managed/managed-life
 import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_EN } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_EN } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
@@ -27,22 +29,31 @@ import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-li
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
+import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_EN } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN } from './components/managed/local-workspace-managed-import-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
+import { OAUTH_SESSION_MESSAGES_EN } from './components/oauth-session-messages.js';
 import {
   createContext,
   useContext,
@@ -208,21 +219,6 @@ const EN: Messages = {
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
 
-  'oauthSession.title': 'OAuth login sessions',
-  'oauthSession.description':
-    'Signed-in browser sessions issued through third-party OAuth.',
-  'oauthSession.signedInAs': 'Signed in as',
-  'oauthSession.viaBearer':
-    'This tab is authenticated with a bearer token. Active OAuth browser sessions are listed below.',
-  'oauthSession.currentDevice': 'Current session',
-  'oauthSession.signOut': 'Sign out',
-  'oauthSession.signOutOthers': 'Sign out other sessions',
-  'oauthSession.revoke': 'Revoke',
-  'oauthSession.noSessions': 'No active OAuth browser sessions.',
-  'oauthSession.actionFailed': 'Could not update OAuth sessions.',
-  'oauthSession.provider': 'Provider',
-  'oauthSession.expiresAt': 'Expires',
-
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
   'capacityChoice.title': 'Choose a workspace to stop',
@@ -381,8 +377,6 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
-  'managed.userShell.timedOut': 'Timed out',
-  'managed.userShell.exitCode': (v) => `Exit code: ${v?.code}`,
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -1091,7 +1085,6 @@ const EN: Messages = {
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
   'timeline.outline': 'Conversation outline',
-  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.chapter': 'Conversation chapter',
   'timeline.chapterTurns': (v) => {
@@ -1477,6 +1470,10 @@ const EN: Messages = {
   'session.recovery.degraded_history':
     'Conversation history is incomplete. The interrupted task cannot be continued.',
   'session.recovery.continue': 'Continue execution',
+  'session.recovery.switchRetry': 'Switch model and retry',
+  'session.recovery.switchContinue': 'Switch model and continue',
+  'session.recovery.switchConfirm': (v) =>
+    `Switch to ${v?.model} for this session only? Actions may repeat.`,
   'session.recovery.confirmContinue': 'Confirm and continue',
   'session.recovery.continuing': 'Continuing…',
   'session.recovery.failed': 'Could not continue the conversation.',
@@ -1490,6 +1487,8 @@ const EN: Messages = {
   'restartRecovery.hide': 'Hide',
   'restartRecovery.continue': 'Continue',
   'restartRecovery.continueAll': 'Continue all',
+  'restartRecovery.dismiss': 'Dismiss',
+  'restartRecovery.dismissAll': 'Dismiss all',
   'restartRecovery.confirmToolTurn': 'Confirm and continue',
   'restartRecovery.toolTurnHint':
     'This task stopped during a tool call. Continuing closes the unfinished call as failed before the model resumes.',
@@ -1501,8 +1500,11 @@ const EN: Messages = {
   'restartRecovery.notContinuable':
     'This task is no longer waiting for recovery.',
   'restartRecovery.failed': 'Could not continue',
+  'restartRecovery.dismissFailed': 'Could not dismiss',
   'restartRecovery.batchStopped':
     'No reply from the daemon. Earlier sessions may already be running; check their state before retrying.',
+  'restartRecovery.dismissBatchStopped':
+    'No reply from the daemon. Earlier dismissals may already have been saved; refresh before retrying.',
   'restartRecovery.loadFailed': 'Could not read interrupted tasks',
   'restartRecovery.retry': 'Retry',
   'restartRecovery.truncated':
@@ -1805,11 +1807,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
-  'contextUsage.accessibleUsage': (v) =>
-    `${v?.used} of ${v?.total} tokens used`,
   'contextUsage.viewDetails': 'View details',
-  'contextUsage.viewInConversation':
-    'Click to view the breakdown in the conversation.',
   'daemon.title': 'Daemon Status',
   'daemon.connection.title': 'Connections',
   'daemon.connection.target': 'Current target',
@@ -2169,6 +2167,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyCancel': 'Cancel',
   'editor.historyDeletePrompt': 'Remove this entry from history?',
   'editor.historyDeleteConfirm': 'Remove',
+  'editor.longSessionHintShort': 'Long chat. Try a new one.',
+  'editor.longSessionHint':
+    'This chat is long. A new chat may give better results.',
+  'editor.continuationTitle': 'Reference this chat and continue in a new one',
+  'editor.continuationPrompt':
+    'Please read the previous chat and continue where we left off.',
+  'editor.continuationUnavailable':
+    'Could not read the previous chat. Retry or remove the reference.',
+  'editor.continuationAttachments':
+    'Only text and file references can move to a new chat. Keep other attachments in this chat.',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2750,6 +2758,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       : 'Local files need to be reconnected. Open Local files to grant access again.',
   ...FILES_MESSAGES_EN,
   ...ACTIVITY_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'runningCommands.history.succeeded': (v) => `${v?.count} succeeded`,
+        'runningCommands.history.failed': (v) => `${v?.count} failed`,
+        'runningCommands.history.cancelled': (v) => `${v?.count} cancelled`,
+        'runningCommands.history.unknown': (v) => `${v?.count} unknown`,
+        'runningCommands.history.first': 'Go to first failed command',
+        'runningCommands.history.poll': (v) =>
+          `${v?.waits} ${v?.waits === 1 ? 'wait' : 'waits'} · ${v?.checks} ${v?.checks === 1 ? 'check' : 'checks'}`,
+      } satisfies Messages)),
   'rightPanel.add': 'Add panel',
   'attachment.showPreview': 'Preview',
   'attachment.showSource': 'Source',
@@ -2800,7 +2819,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.more': 'More',
   'sidebar.navigation': 'Main navigation',
   'sidebar.toggleMenu': 'Toggle menu',
-  'sidebar.newChat': 'New chat',
   'sidebar.newTask': 'New session',
   'sidebar.overloadPaused': 'System overloaded — new tasks paused',
   'sidebar.overloadDetail': (v) =>
@@ -3149,6 +3167,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `Retrying (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'Active work',
   'sidebar.activityUnknown': 'Background activity unknown',
   'sidebar.waitingForApproval': 'Waiting for approval',
@@ -3273,6 +3295,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',
+  'queue.dragToReorder': 'Drag to reorder',
+  'queue.reorderFailed': 'Failed to reorder queued messages',
   'queue.footer':
     'Press ↑ to edit the latest queued message · Esc to clear queue',
   'queue.imageCount': (v) => `(+${v?.count ?? 0} images)`,
@@ -3439,6 +3463,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'shell.result.empty': 'No output',
   'shell.result.unavailable': 'Output is unavailable for this tool call.',
   'shell.result.exited': (v) => `Exited with code ${v?.code}`,
+  'shell.card.aborted': 'Aborted',
+  'shell.card.timedOut': 'Timed out',
+  'shell.card.failed': 'Failed',
+  'shell.card.exitCode': (v) => `exit ${v?.code}`,
+  'shell.card.rerun': 'Run again',
+  'shell.card.edit': 'Edit command',
+  'shell.card.stop': 'Stop',
+  'shell.card.openTerminal': 'Open in terminal',
+  'shell.card.expand': 'Show all',
+  'shell.card.collapse': 'Show less',
+  'shell.card.copyOutput': 'Copy output',
   'turnCalls.open': 'View tool calls',
   'turnCalls.title': 'Tool calls',
   'turnCalls.count': (v) => `${v?.count ?? 0} tool calls`,
@@ -3668,9 +3703,25 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'recap.title': 'Last turn recap',
   'recap.lastTurn': 'Latest turn started',
   'recap.dismiss': 'Dismiss recap',
+  'recap.regenerate': 'Regenerate recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'recap.unavailable': 'No recap available.',
+        'recap.goal': 'Goal (request)',
+        'recap.done': 'Completed',
+        'recap.blocked': 'Blockers',
+        'recap.next': 'Next step',
+        'recap.request': 'Show request',
+        'recap.answer': 'Show answer',
+        'recap.draft': 'Draft next step',
+        'recap.sourceMissing': 'Source no longer available. Run /recap again.',
+        'recap.draftBlocked':
+          'Draft unchanged. Check the source and use an empty message box.',
+      }),
   'rewind.action': 'Rewind',
   'rewind.confirm': 'Confirm rewind',
   'rewind.empty': 'No rewind snapshots are available for this session.',
@@ -4236,12 +4287,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Models are unavailable; the daemon default will be used.',
   'model.none': 'No models available',
   'model.select': 'Select Model',
+  'model.favorites': 'Favorites',
+  'model.recent': 'Recently used',
+  'model.pin': 'Add to favorites',
+  'model.unpin': 'Remove from favorites',
   'model.section': 'Model',
   'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
   'reasoning.thinkingOff': 'Thinking Off',
   'reasoning.effort': 'Effort',
+  'reasoning.effort.none': 'Off',
+  'reasoning.effort.default': 'On',
   'reasoning.effort.low': 'Low',
   'reasoning.effort.medium': 'Medium',
   'reasoning.effort.high': 'High',
@@ -4521,6 +4578,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.unknown':
     'Context usage has not been observed for this session yet.',
   ...TOKEN_USAGE_MESSAGES_EN,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_EN,
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
   'trajectory.description': 'View time and tokens',
@@ -4644,6 +4702,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.disconnected': 'Disconnected',
   'stream.cancel': 'esc to cancel',
   'stream.cancelArmed': 'Press Esc again to stop',
+  'stream.retryNow': 'Retry now',
+  'stream.retryStatus': (v) =>
+    `Retrying ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Retrying attempt ${v?.attempt ?? 0} of ${v?.maxRetries ?? 0} in ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -4881,6 +4944,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'userMessage.edit': 'Edit message',
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
+  ...TURN_BOOKMARKS_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',
@@ -4912,6 +4976,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turn.stopped': 'You cancelled this request',
   'turn.stoppedAfter': (v) =>
     `You cancelled this request after ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'Request stopped',
+  'turn.stoppedNeutralAfter': (v) =>
+    `Request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout':
+    'Timed out waiting for approval; request stopped',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `Timed out waiting for approval; request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout':
+    'Timed out waiting for your answer; request stopped',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `Timed out waiting for your answer; request stopped after ${v?.duration ?? '0s'}`,
   'message.renderError': 'This message could not be displayed.',
   'tasks.title': 'Background tasks',
   'tasks.empty': 'No tasks currently running',
@@ -5898,12 +5973,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
-  'welcome.explore': 'Explore project',
-  'welcome.explorePrompt':
-    'Explain what this project does and point out its main files. Do not change any files.',
-  'welcome.run': 'How to run',
-  'welcome.runPrompt':
-    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': 'Explore project',
+        'welcome.explorePrompt':
+          'Explain what this project does and point out its main files. Do not change any files.',
+        'welcome.run': 'How to run',
+        'welcome.runPrompt':
+          'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+      } satisfies Messages)),
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
@@ -5929,21 +6008,30 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...SESSION_STACK_MESSAGES_EN,
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
+  ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...DAEMON_CLEANUP_MESSAGES_EN,
+  ...FONT_SCALE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
   ...SPREADSHEET_MESSAGES_EN,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN,
+  ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
+  ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
+  ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
 

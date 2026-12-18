@@ -47,6 +47,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -531,6 +532,41 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.read(dataSource, connection -> findByStorage(connection, tenantId, storageId, afterBindingId, limit));
     }
 
+    @Override
+    public Optional<RuntimeBindingRecord> findActiveByLeaseId(String tenantId, String storageId, String leaseId) {
+        if (tenantId == null || storageId == null || leaseId == null) {
+            return Optional.empty();
+        }
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("SELECT " + BINDING_COLUMNS
+                    + " FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ?"
+                    + " AND (runtime_lease_id = ? OR runtime_lease_id IS NULL)"
+                    + " AND binding_state NOT IN ('FAILED','RELEASED')"
+                    + " AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048))"
+                    + " AND CAST(storage_id AS BINARY(2048)) = CAST(? AS BINARY(2048))")) {
+                JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
+                JdbcRepositorySupport.setIdentity(statement, 2, storageId);
+                JdbcRepositorySupport.setIdentity(statement, 3, leaseId);
+                JdbcRepositorySupport.setIdentity(statement, 4, tenantId);
+                JdbcRepositorySupport.setIdentity(statement, 5, storageId);
+                RuntimeBindingRecord match = null;
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        RuntimeBindingRecord r = mapBinding(rows);
+                        if ((r.getLease() != null && leaseId.equals(r.getLease().getLeaseId()))
+                                || (r.getProvisionSeed() != null && leaseId.equals(r.getProvisionSeed().getLeaseId()))) {
+                            if (match != null) {
+                                return Optional.empty();
+                            }
+                            match = r;
+                        }
+                    }
+                }
+                return Optional.ofNullable(match);
+            }
+        });
+    }
+
     /** Read the registered storage's original generations on the caller's placement transaction. */
     public List<RuntimeBindingRecord> findByStorage(Connection connection, String tenantId, String storageId,
             String afterBindingId, int limit) throws SQLException {
@@ -940,48 +976,22 @@ public final class JdbcRuntimeBindingRepository
     @Override
     public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
         requireRequest(request);
-        // One transaction snapshot: under autoCommit the slot and binding
-        // reads straddle a concurrent release and the locked-read consistency
-        // check would throw on a legally retired generation.
-        return JdbcRepositorySupport.transaction(dataSource, connection -> {
-            Slot slot = selectSlot(connection, JdbcRepositorySupport.requestKey(request), false);
-            if (slot != null) {
-                requireSlotIdentity(slot, request);
-                if (slot.activeBindingId != null) {
-                    RuntimeBindingRecord active =
-                            selectById(connection, slot.activeBindingId, false);
-                    if (active == null || !active.getRequest().equals(request)) {
-                        throw new IllegalStateException(
-                                "Runtime binding slot is inconsistent");
-                    }
-                    if (active.isActive()) {
-                        return active;
-                    }
-                    // A release committed between the two statements: fall
-                    // through to the durable latest generation, which this
-                    // contract must return even when retired.
-                }
-            }
+        return JdbcRepositorySupport.read(dataSource, connection -> {
             try (PreparedStatement statement = connection.prepareStatement(
                     "SELECT " + BINDING_COLUMNS
                             + " FROM ma_runtime_binding WHERE request_id = ?"
-                            + " ORDER BY runtime_generation DESC LIMIT 2")) {
+                            + " ORDER BY runtime_generation DESC LIMIT 1")) {
                 JdbcRepositorySupport.setIdentity(statement, 1, JdbcRepositorySupport.requestKey(request));
-                try (ResultSet result = statement.executeQuery()) {
-                    if (!result.next()) {
+                try (ResultSet rows = statement.executeQuery()) {
+                    if (!rows.next()) {
                         return null;
                     }
-                    RuntimeBindingRecord record = mapBinding(result);
-                    if (result.next() && result.getLong("runtime_generation")
-                            == record.getGeneration()) {
-                        throw new IllegalStateException(
-                                "Runtime binding generation is ambiguous");
-                    }
-                    if (!record.getRequest().equals(request)) {
+                    RuntimeBindingRecord binding = mapBinding(rows);
+                    if (!request.equals(binding.getRequest())) {
                         throw new IllegalStateException(
                                 "Runtime binding request identity is inconsistent");
                     }
-                    return record;
+                    return binding;
                 }
             }
         });

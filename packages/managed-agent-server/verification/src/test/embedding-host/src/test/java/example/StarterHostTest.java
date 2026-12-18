@@ -2,7 +2,6 @@ package example;
 
 import com.alibaba.druid.pool.DruidDataSource;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
-import com.alibaba.qwen.code.managedagent.config.EmbeddedManagedAgentBootstrap;
 import com.alibaba.qwen.code.managedagent.contracts.definitions.ManagedAgentDefinitionPreparation;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
@@ -34,42 +33,9 @@ class StarterHostTest {
         try (var context = start("--qwen.managed-agent.datasource.url=" + url())) {
             assertNormalSessionRead(context);
             assertThat(AopUtils.isAopProxy(context.getBean(TransactionalHostBean.class))).isTrue();
-            assertThat(context.getBean(EmbeddedManagedAgentBootstrap.class).isAvailable()).isTrue();
-            assertThat(context.containsBean("managedAgentExecutor")).isFalse();
-            assertThat(context.containsBean("managedJdbcTemplate")).isFalse();
             assertThat(context.getBeansWithAnnotation(RestController.class)).isEmpty();
             assertThat(context.getBeansOfType(TenantContextFilter.class)).isEmpty();
             assertThat(context.getBean(ManagedAgentDefinitionPreparation.class)).isNotNull();
-        }
-    }
-
-    @Test
-    void failuresAreDeferredInsteadOfStoppingTheHost() {
-        try (var context = start()) {
-            var service = context.getBean(ManagedAgentService.class);
-            var definitions = context.getBean(ManagedAgentDefinitionPreparation.class);
-            assertThat(service.toString()).contains(ManagedAgentService.class.getName());
-            assertThat(definitions.toString()).contains(ManagedAgentDefinitionPreparation.class.getName());
-            assertUnavailable(service).hasStackTraceContaining("qwen.managed-agent.datasource.url");
-            assertThatThrownBy(() -> definitions.prepare(null))
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasStackTraceContaining("qwen.managed-agent.datasource.url");
-            assertThat(context.getBean(EmbeddedManagedAgentBootstrap.class).isAvailable()).isFalse();
-            assertThat(context.getBean(TransactionalHostBean.class).value()).isEqualTo("host");
-        }
-    }
-
-    @Test
-    void partialSchemaReturnsFailureProxiesWithoutStoppingHostBusiness() throws Exception {
-        String url = url();
-        try (var connection = DriverManager.getConnection(url); var statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE ma_session (id BIGINT)");
-        }
-        try (var context = start("--qwen.managed-agent.datasource.url=" + url)) {
-            assertUnavailable(context.getBean(ManagedAgentService.class))
-                    .hasRootCauseInstanceOf(SQLException.class)
-                    .hasStackTraceContaining("must contain exactly");
-            assertThat(context.getBean(TransactionalHostBean.class).value()).isEqualTo("host");
         }
     }
 
@@ -80,19 +46,19 @@ class StarterHostTest {
         try (var context = application.run(
                 "--qwen.managed-agent.enabled=true", "--qwen.managed-agent.schema.initialize-enabled=false")) {
             assertNormalSessionRead(context);
-            assertThat(ManagedSchema.schemaVersion(context.getBean("managedAgentDataSource", DataSource.class))).isEqualTo(2);
+            assertThat(ManagedSchema.schemaVersion(context.getBean("managedAgentDataSource", DataSource.class))).isEqualTo(6);
         }
     }
 
     @Test
-    void callsAfterShutdownRejectWithoutRawContextFailure() {
-        ManagedAgentService service;
-        try (var context = start("--qwen.managed-agent.datasource.url=" + url())) {
-            service = context.getBean(ManagedAgentService.class);
+    void partialSchemaFailsStartupWithoutMutatingTables() throws Exception {
+        String url = url();
+        try (var connection = DriverManager.getConnection(url); var statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE ma_session (id BIGINT)");
         }
-        assertThatThrownBy(() -> service.getPublicSession("tenant", "owner", "missing"))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("Embedded Managed Agent is unavailable");
+        assertThatThrownBy(() -> start("--qwen.managed-agent.datasource.url=" + url))
+                .hasRootCauseInstanceOf(SQLException.class)
+                .hasStackTraceContaining("must contain exactly");
     }
 
     private static ConfigurableApplicationContext start(String... arguments) {
@@ -112,36 +78,6 @@ class StarterHostTest {
                     assertThat(error.getStatus()).isEqualTo(404);
                     assertThat(error.getCode()).isEqualTo("session_not_found");
                 });
-    }
-
-    private static org.assertj.core.api.AbstractThrowableAssert<?, ?> assertUnavailable(ManagedAgentService service) {
-        return assertThatThrownBy(() -> service.getPublicSession("tenant", "owner", "missing"))
-                .isInstanceOf(IllegalStateException.class);
-    }
-
-    @Test
-    void earlyInvocationDoesNotInitializeManagedAgentTooEarly() {
-        var application = new SpringApplication(EarlyInvocationHost.class);
-        application.setWebApplicationType(WebApplicationType.NONE);
-        try (var context = application.run("--qwen.managed-agent.enabled=true",
-                "--qwen.managed-agent.datasource.url=" + url())) {
-            assertThat(context.getBean("earlyFailure", IllegalStateException.class))
-                    .hasMessage("Embedded Managed Agent is unavailable")
-                    .matches(failure -> failure.getCause() == null);
-            assertNormalSessionRead(context);
-        }
-    }
-
-    @SpringBootConfiguration
-    @EnableAutoConfiguration
-    static class EarlyInvocationHost extends Host {
-        @Bean
-        IllegalStateException earlyFailure(@Qualifier("managedAgentService") ManagedAgentService service) {
-            return (IllegalStateException) assertThatThrownBy(() -> service.getPublicSession("tenant", "owner", "missing"))
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessage("Embedded Managed Agent is unavailable")
-                    .actual();
-        }
     }
 
     private static String url() {

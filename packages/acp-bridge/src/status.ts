@@ -190,6 +190,9 @@ export type BridgeModRowAnswer =
   | { status: 'unanswered' }
   | { status: 'answered'; props?: Record<string, unknown> };
 
+/** Wake an active model-retry backoff wait in the child session runtime. */
+export const SKIP_RETRY_DELAY_EXT_METHOD = '_qwencode/skip_retry_delay';
+
 /**
  * Control-plane (mutation) ACP extMethods introduced in Mutation control.
  * Distinct from `SERVE_STATUS_EXT_METHODS` so reviewers can grep mutation
@@ -732,6 +735,8 @@ export interface ServeWorkspaceProvidersStatus {
 
 export interface ServeSessionContextStatus {
   v: typeof STATUS_SCHEMA_VERSION;
+  /** Bridge-owned live workspace and catalog snapshot, not the agent's target directory. */
+  modelSwitchGuard?: { workspaceCwd: string; token: string };
   sessionId: string;
   workspaceCwd: string;
   /** Whether the session can durably accept a daemon completion notification. */

@@ -25,6 +25,16 @@ public interface RuntimeBrokerOperations {
     public RuntimeBindingRecord findLatestBindingByHarnessSessionAnyState(
             String tenantId, String harnessSessionId);
 
+    /**
+     * Read-only lookup of a Session's live READY binding across both
+     * session-isolated and workspace-isolated scopes without warming.
+     */
+    public default CompletionStage<RuntimeBindingRecord> findBindingForHarnessSession(
+            String tenantId, String harnessSessionId) {
+        return CompletableFuture.completedFuture(
+                findLatestBindingByHarnessSession(tenantId, harnessSessionId));
+    }
+
     /** Looks up the original Turn member. Only a unique Session-private binding may stand in for a missing member. */
     RuntimeBindingRecord findChildDispatchBinding(String tenantId, String harnessSessionId, String promptId,
             boolean turnDispatched, boolean historical, boolean soleTurn);

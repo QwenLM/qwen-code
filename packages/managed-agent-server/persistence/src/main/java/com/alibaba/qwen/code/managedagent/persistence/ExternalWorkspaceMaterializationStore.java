@@ -6,6 +6,8 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
@@ -74,14 +76,17 @@ public final class ExternalWorkspaceMaterializationStore {
                 }
                 return decode(prior.resultJson(), Receipt.class);
             }
-            var registrations = jdbc.queryForList("SELECT registration_json FROM ma_storage"
-                    + " WHERE tenant_id = ? AND storage_id = ?"
-                    + " AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
-                    + " AND registration_state = 'REGISTERED' FOR UPDATE",
-                    String.class, tenant, registeredAliasId);
+            String shareLock = JdbcLockClauses.share(jdbc);
+            var registrations = jdbc.query("SELECT registration_json, physical_id, registration_revision, storage_kind"
+                            + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
+                            + " AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
+                            + " AND registration_state = 'REGISTERED'" + shareLock,
+                    (row, index) -> ManagedSchemaRows.read(row),
+                    tenant, registeredAliasId);
             if (registrations.size() != 1) {
                 throw conflict("external_workspace_conflict");
             }
+            var storageRow = registrations.getFirst();
             // The shared strict decoder is the one every other reader of this
             // column uses; a lenient scalar coercion here would commit an
             // ACTIVE Workspace that every later consumer permanently refuses.
@@ -91,7 +96,7 @@ public final class ExternalWorkspaceMaterializationStore {
             final ExternalStorageRegistry.RegisteredExternalStorage registration;
             try {
                 registration = ExternalStorageRegistry
-                        .decodeRegistration(registrations.getFirst());
+                        .decodeRegistration((String) storageRow.get("registration_json"));
             } catch (RuntimeException unreadable) {
                 throw conflict("external_workspace_conflict");
             }
@@ -99,28 +104,25 @@ public final class ExternalWorkspaceMaterializationStore {
             long revision = registration.registrationRevision();
             if (registration.ephemeral() && !tenant.equals(registration.ephemeralTenantId())
                     || !registeredAliasId.equals(registration.tenantWorkspaceId())
-                    || jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage"
-                            + " WHERE tenant_id = ? AND storage_id = ? AND physical_id = ?"
-                            + " AND registration_revision = ? AND storage_kind = ?",
-                            Long.class, tenant, registeredAliasId,
-                            ManagedSchemaKeys.identity(physical), revision,
-                            registration.storageKind()) != 1
+                    || !physical.equals(storageRow.get("physical_id"))
+                    || !(storageRow.get("registration_revision") instanceof Number rowRevision
+                            && rowRevision.longValue() == revision)
+                    || !registration.storageKind().equals(storageRow.get("storage_kind"))
                     || jdbc.queryForList("SELECT physical_id FROM ma_storage_owner WHERE physical_id = ?"
                             + " AND tenant_id = ? AND storage_id = ? AND storage_kind = ?"
                             + " AND mount_revision = ? AND mount_root = ? AND mount_state = 'UNVERIFIED'"
                             + " AND holder_id IS NULL AND binding_id IS NULL AND runtime_generation IS NULL"
-                            + " AND runtime_session_id IS NULL AND maintenance_id IS NULL AND maintenance_generation IS NULL FOR UPDATE",
+                            + " AND runtime_session_id IS NULL AND maintenance_id IS NULL AND maintenance_generation IS NULL"
+                            + shareLock,
                             String.class, ManagedSchemaKeys.identity(physical), tenant,
                             registeredAliasId, registration.storageKind(), revision,
                             registration.mountRoot()).size() != 1
-                    || !jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE tenant_id = ?"
-                            + " AND (workspace_id = ? OR storage_id = ?)", tenant,
+                    || !jdbc.queryForList("SELECT 1 FROM ma_workspace WHERE tenant_id = ?"
+                            + " AND (workspace_id = ? OR storage_id = ?) LIMIT 1", tenant,
                             registeredAliasId, registeredAliasId).isEmpty()
-                    || !jdbc.queryForList("SELECT binding_id FROM ma_runtime_binding"
-                            + " WHERE (tenant_id = ? AND storage_id = ?)"
-                            + " OR (tenant_id = ? AND (workspace_id = ? OR storage_id = ?))",
-                            tenant, registeredAliasId, tenant,
-                            registeredAliasId, registeredAliasId).isEmpty()) {
+                    || !jdbc.queryForList("SELECT 1 FROM ma_runtime_binding"
+                            + " WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?) LIMIT 1",
+                            tenant, registeredAliasId, registeredAliasId).isEmpty()) {
                 throw conflict("external_workspace_conflict");
             }
             long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
@@ -137,39 +139,37 @@ public final class ExternalWorkspaceMaterializationStore {
             jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                     + " VALUES (?, ?, ?, 'OWNER')", tenant, registeredAliasId, ownerActorId);
             ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
-                    digest, "MATERIALIZE_EXTERNAL_WORKSPACE", null, null, null, "COMPLETED", null, null, now);
-            jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE receipt_key = ?", encode(receipt), receiptKey);
+                    digest, "MATERIALIZE_EXTERNAL_WORKSPACE", null, null, null, "COMPLETED", null, null,
+                    encode(receipt), now);
             return receipt;
         });
     }
 
     public Optional<Receipt> findByPhysicalKey(String tenant, String providerId, String physicalKey) {
         String owner = new ExternalStorageIdentity(providerId, physicalKey, 1).ownerKey();
-        return transaction.execute(status -> {
-            List<String> records = jdbc.queryForList("SELECT r.result_json FROM ma_workspace w"
-                    + " JOIN ma_request_receipt r ON r.receipt_key = w.materialization_receipt_key"
-                    + " AND r.tenant_id = w.tenant_id AND r.namespace = ? AND r.scope_kind = ?"
-                    + " JOIN ma_storage s ON s.tenant_id = w.tenant_id"
-                    + " AND s.storage_id = w.storage_id AND s.physical_id = ?"
-                    + " AND s.registration_state = 'REGISTERED'"
-                    + " JOIN ma_storage_owner o ON o.tenant_id = s.tenant_id"
-                    + " AND o.physical_id = s.physical_id AND o.storage_kind = s.storage_kind"
-                    + " WHERE w.tenant_id = ? AND w.state = 'ACTIVE' AND w.workspace_kind = 'ROOT'",
-                    String.class, NAMESPACE.name(), ReceiptScope.TENANT.name(), ManagedSchemaKeys.identity(owner), tenant);
-            if (records.isEmpty()) {
-                return Optional.empty();
-            }
-            if (records.size() != 1) {
-                throw new RuntimeBrokerException(409, "external_workspace_conflict",
-                        "External Workspace storage ownership is ambiguous.", false);
-            }
-            Receipt receipt = decode(records.getFirst(), Receipt.class);
-            if (!receipt.storageId().equals(receipt.workspaceId())) {
-                throw new RuntimeBrokerException(409, "external_workspace_conflict",
-                        "External Workspace receipt does not match its registered alias.", false);
-            }
-            return Optional.of(receipt);
-        });
+        List<String> records = jdbc.queryForList("SELECT r.result_json FROM ma_workspace w"
+                + " JOIN ma_request_receipt r ON r.receipt_key = w.materialization_receipt_key"
+                + " AND r.tenant_id = w.tenant_id AND r.namespace = ? AND r.scope_kind = ?"
+                + " JOIN ma_storage s ON s.tenant_id = w.tenant_id"
+                + " AND s.storage_id = w.storage_id AND s.physical_id = ?"
+                + " AND s.registration_state = 'REGISTERED'"
+                + " JOIN ma_storage_owner o ON o.tenant_id = s.tenant_id"
+                + " AND o.physical_id = s.physical_id AND o.storage_kind = s.storage_kind"
+                + " WHERE w.tenant_id = ? AND w.state = 'ACTIVE' AND w.workspace_kind = 'ROOT'",
+                String.class, NAMESPACE.name(), ReceiptScope.TENANT.name(), ManagedSchemaKeys.identity(owner), tenant);
+        if (records.isEmpty()) {
+            return Optional.empty();
+        }
+        if (records.size() != 1) {
+            throw new RuntimeBrokerException(409, "external_workspace_conflict",
+                    "External Workspace storage ownership is ambiguous.", false);
+        }
+        Receipt receipt = decode(records.getFirst(), Receipt.class);
+        if (!receipt.storageId().equals(receipt.workspaceId())) {
+            throw new RuntimeBrokerException(409, "external_workspace_conflict",
+                    "External Workspace receipt does not match its registered alias.", false);
+        }
+        return Optional.of(receipt);
     }
 
     private String encode(Object value) {

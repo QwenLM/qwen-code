@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.repository;
 
 import com.alibaba.qwen.code.managedagent.model.ApiModels.AgentDefinition;
 
+import java.util.Base64;
 import java.util.Optional;
 
 public interface ManagedDefinitionPreparationStore {
@@ -28,6 +29,6 @@ public interface ManagedDefinitionPreparationStore {
             String requestDigest);
 
     default String actorScope(byte[] actorKey) {
-        return java.util.Base64.getEncoder().encodeToString(actorKey);
+        return Base64.getEncoder().encodeToString(actorKey);
     }
 }

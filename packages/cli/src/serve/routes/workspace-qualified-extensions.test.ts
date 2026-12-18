@@ -31,7 +31,7 @@ import {
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { ConversationWorkspace } from '../conversations/conversation-workspace.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import * as settingsModule from '../../config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 
 const extensionId = 'a'.repeat(64);
 const secondExtensionId = 'b'.repeat(64);
@@ -3010,6 +3010,27 @@ describe('extension management v2 REST', () => {
       expect(operation.status).toBe('succeeded');
       expect(Object.hasOwn(operation.result.states, '__proto__')).toBe(true);
       expect(operation.result.states['__proto__']).toBe('update available');
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('checks the workspace-selected copy on both update-check routes', async () => {
+    const h = await makeHarness();
+    const slot = mockExtensionManager();
+    const checked = vi
+      .spyOn(ExtensionManager.prototype, 'checkForAllExtensionUpdates')
+      .mockImplementation(async () => {});
+    try {
+      await auth(request(h.app).post('/workspace/extensions/check-updates'));
+      const started = await auth(
+        request(h.app).post('/extensions/check-updates'),
+      );
+      await pollOperation(h.app, started.body.operationId);
+      // Both routes update the workspace-selected copy, so neither may fall
+      // back to the manager default, which prefers a shadowed global primary.
+      expect(checked).toHaveBeenCalledTimes(2);
+      for (const call of checked.mock.calls) expect(call[3]).toEqual([slot]);
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }

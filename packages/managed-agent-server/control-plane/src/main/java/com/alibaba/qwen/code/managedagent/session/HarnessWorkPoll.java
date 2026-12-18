@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -61,9 +62,8 @@ public class HarnessWorkPoll {
     // The tick wakes a waiter as soon as it has work; a waiter still checks this often on its own, which covers
     // what no tick reads, such as a writer lease that lapses under recorded demand.
     private static final long RECHECK_MILLIS = 5_000;
-    private static final long TICK_MILLIS = 50;
+    private static final long TICK_MILLIS = 250;
     private static final int MAX_SLOTS = 100;
-    private static final int ATTEMPT_THREADS = 4;
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
@@ -105,11 +105,13 @@ public class HarnessWorkPoll {
     private DemandMark demand;
     private volatile PackagePreparationLinks links;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
-    private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
+    private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
         return thread;
     });
+    private final ExecutorService attempts = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("managed-harness-work-attempt-", 0).factory());
 
     public record SuspensionReport(
             long cleanSuspensions,
@@ -280,6 +282,7 @@ public class HarnessWorkPoll {
     @PreDestroy
     void shutdown() {
         poller.shutdownNow();
+        attempts.shutdownNow();
     }
 
     /** Answers with claims at once when there are any, otherwise when one appears or the wait elapses. */
@@ -310,7 +313,7 @@ public class HarnessWorkPoll {
         if (older != null) {
             older.reply().complete(Reply.EMPTY);
         }
-        poller.execute(() -> attempt(waiter));
+        submitAttempt(() -> attempt(waiter));
         return bootEpoch == null ? waiter.reply()
                 : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
     }
@@ -347,18 +350,7 @@ public class HarnessWorkPoll {
         if (links != null && waiting != null && waiting.poll().preparationSlots() == 0
                 && waiting.poll().features().contains(PackagePreparationLinks.FEATURE)
                 && waiting.refresh().compareAndSet(false, true)) {
-            execute(() -> check(waiting));
-        }
-    }
-
-    private void execute(Runnable task) {
-        if (poller.isShutdown()) {
-            return;
-        }
-        try {
-            poller.execute(task);
-        } catch (RejectedExecutionException ignored) {
-            // Shutting down via @PreDestroy; any open waiter times out or exits with the process.
+            submitAttempt(() -> check(waiting));
         }
     }
 
@@ -445,12 +437,20 @@ public class HarnessWorkPoll {
         }
     }
 
+    private void submitAttempt(Runnable task) {
+        try {
+            attempts.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Shutting down; open waiters are already completed or cancelled.
+        }
+    }
+
     private void wake() {
         // One pending sweep at a time; it only adds checks, so each waiter's recheck chain stays single.
         if (wakePending.compareAndSet(false, true)) {
-            poller.execute(() -> {
+            submitAttempt(() -> {
                 wakePending.set(false);
-                waiters.values().forEach(this::check);
+                waiters.values().forEach(waiter -> submitAttempt(() -> check(waiter)));
             });
         }
     }
@@ -459,7 +459,7 @@ public class HarnessWorkPoll {
     private void wake(String bootId) {
         for (Waiter waiter : waiters.values()) {
             if (waiter.key().bootId().equals(bootId)) {
-                poller.execute(() -> check(waiter));
+                submitAttempt(() -> check(waiter));
             }
         }
     }
@@ -491,7 +491,7 @@ public class HarnessWorkPoll {
             demand = mark;
             for (Waiter waiter : waiters.values()) {
                 if (demanded || pending.contains(waiter.key().bootId()) || preparations && preparing(waiter.poll())) {
-                    poller.execute(() -> check(waiter));
+                    submitAttempt(() -> check(waiter));
                 }
             }
         } catch (RuntimeException failure) {
@@ -502,7 +502,11 @@ public class HarnessWorkPoll {
 
     private void attempt(Waiter waiter) {
         if (!check(waiter)) {
-            poller.schedule(() -> attempt(waiter), RECHECK_MILLIS, TimeUnit.MILLISECONDS);
+            try {
+                poller.schedule(() -> submitAttempt(() -> attempt(waiter)), RECHECK_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ignored) {
+                // Shutting down; waiter will be aborted.
+            }
         }
     }
 
@@ -564,7 +568,7 @@ public class HarnessWorkPoll {
                 // What woke the skipped check may have come after this one read the store.
                 Waiter current = waiters.get(waiter.key());
                 if (current != null) {
-                    execute(() -> check(current));
+                    submitAttempt(() -> check(current));
                 }
             }
         }

@@ -853,6 +853,10 @@ export function registerManagedContextRoutes(
         arch: process.arch as 'x64' | 'arm64',
       };
     };
+    const compilingRawPackages = new Map<
+      string,
+      Promise<CompiledManagedPackage>
+    >();
     const getOrCompileRawPackage = async (
       directory: string,
       digest: string,
@@ -866,21 +870,35 @@ export function registerManagedContextRoutes(
         compiledRawPackages.set(cacheKey, cached);
         return cached;
       }
-      const raw = await compileManagedExtensionPackage(directory, {
-        target,
-        resolveRecipes: false,
-      });
-      if (
-        Buffer.byteLength(JSON.stringify(raw.contributions)) >
-        2 * 1024 * 1024
-      )
-        throw new Error('Extension contributions exceed their size limit.');
-      compiledRawPackages.set(cacheKey, raw);
-      if (compiledRawPackages.size > MAX_COMPILED_RAW_PACKAGES) {
-        const oldest = compiledRawPackages.keys().next().value;
-        if (oldest !== undefined) compiledRawPackages.delete(oldest);
+      const inFlight = compilingRawPackages.get(cacheKey);
+      if (inFlight) {
+        return await inFlight;
       }
-      return raw;
+      const run = (async () => {
+        const raw = await compileManagedExtensionPackage(directory, {
+          target,
+          resolveRecipes: false,
+        });
+        if (
+          Buffer.byteLength(JSON.stringify(raw.contributions)) >
+          2 * 1024 * 1024
+        )
+          throw new Error('Extension contributions exceed their size limit.');
+        compiledRawPackages.set(cacheKey, raw);
+        if (compiledRawPackages.size > MAX_COMPILED_RAW_PACKAGES) {
+          const oldest = compiledRawPackages.keys().next().value;
+          if (oldest !== undefined) compiledRawPackages.delete(oldest);
+        }
+        return raw;
+      })();
+      compilingRawPackages.set(cacheKey, run);
+      try {
+        return await run;
+      } finally {
+        if (compilingRawPackages.get(cacheKey) === run) {
+          compilingRawPackages.delete(cacheKey);
+        }
+      }
     };
     extensionRuntime = new ManagedExtensionRuntime({
       agentsEnabled:
@@ -1022,7 +1040,7 @@ export function registerManagedContextRoutes(
           contributions: hydratedContributions,
           environment,
         });
-        return project(raw.contributions);
+        return projectedContributions;
       },
       stage: async (sessionId, command, packages, base) => {
         await extensionProcesses.coverSession(
@@ -1082,6 +1100,14 @@ export function registerManagedContextRoutes(
           throw new Error('Original extension owners require reconciliation.');
         mcp.installSessionDefinitions(sessionId, manifests.mcpManifest);
         hooks.installSessionManifest(sessionId, manifests.hookManifest);
+      },
+      onSuperseded: (sessionId, operationIds, removedAssetRoots) => {
+        for (const operationId of operationIds) {
+          staged.delete(`${sessionId}\0${operationId}`);
+        }
+        for (const assetRoot of removedAssetRoots) {
+          hydrated.delete(assetRoot);
+        }
       },
     });
     executor.attachExtensionLifecycle({

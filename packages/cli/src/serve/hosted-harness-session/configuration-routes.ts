@@ -21,7 +21,7 @@ import { ManagedSessionCommitRejectedError } from '@qwen-code/qwen-code-core/man
 import type { Application, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HostedClientFilesSession } from '../hosted-client-files-session.js';
 import { hostedChildExtensionApplyCommand } from '../hosted-extension-agent.js';
 import {

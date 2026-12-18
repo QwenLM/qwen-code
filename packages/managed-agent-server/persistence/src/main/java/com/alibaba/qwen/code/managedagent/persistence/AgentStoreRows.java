@@ -264,15 +264,23 @@ final class AgentStoreRows {
                         + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
     }
 
+    record LockedSessionPolicy(SessionRecord session, boolean planEnabled,
+            String effectiveApprovalMode, Long approvalRevision) {
+    }
+
+    LockedSessionPolicy requireSessionPolicyForUpdate(String tenantId, String sessionId) {
+        return requireSessionPolicyForUpdate(tenantId, sessionId, false);
+    }
+
     SessionRecord requireSessionForUpdate(String tenantId, String sessionId) {
-        return requireSessionForUpdate(tenantId, sessionId, false);
+        return requireSessionPolicyForUpdate(tenantId, sessionId, false).session();
     }
 
     SessionRecord requireSessionWithStreamForUpdate(String tenantId, String sessionId) {
-        return requireSessionForUpdate(tenantId, sessionId, true);
+        return requireSessionPolicyForUpdate(tenantId, sessionId, true).session();
     }
 
-    private SessionRecord requireSessionForUpdate(String tenantId, String sessionId, boolean lockStream) {
+    private LockedSessionPolicy requireSessionPolicyForUpdate(String tenantId, String sessionId, boolean lockStream) {
         try {
             return jdbc.queryForObject(
                     "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session")
@@ -293,7 +301,11 @@ final class AgentStoreRows {
                         if (streams.isEmpty()) {
                             throw new IllegalStateException("Session stream is unavailable.");
                         }
-                        return readSession(rows, streams.getFirst());
+                        SessionRecord session = readSession(rows, streams.getFirst());
+                        String selected = rows.getString("selected_approval_mode");
+                        String effectiveMode = selected != null ? selected : rows.getString("approval_mode");
+                        return new LockedSessionPolicy(session, rows.getBoolean("is_plan_enabled"),
+                                effectiveMode, nullableLong(rows, "approval_revision"));
                     },
                     tenantId,
                     sessionId);
@@ -340,10 +352,37 @@ final class AgentStoreRows {
         return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
     }
 
+    // Session, then Turn, then stream: the order every Turn writer takes, so an ordinary Harness
+    // event batch can lock only its Turn and the stream (#20962).
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,
             String turnId, boolean lockStream) {
-        return new LockedSessionTurn(requireSessionForUpdate(tenantId, sessionId, lockStream),
-                requireTurnForUpdate(tenantId, sessionId, turnId));
+        SessionRecord session = requireSessionForUpdate(tenantId, sessionId);
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedSessionTurn(lockStream ? requireSessionWithStreamForUpdate(tenantId, sessionId) : session, turn);
+    }
+
+    record LockedIngestTurn(TurnRecord turn, long lastSequence) {
+    }
+
+    // Only a batch that ends its Turn writes the Session row.
+    LockedIngestTurn requireIngestTurnForUpdate(String tenantId, String sessionId, String turnId,
+            boolean appends, boolean ends) {
+        if (ends) {
+            var locked = requireSessionTurnForUpdate(tenantId, sessionId, turnId, appends);
+            return new LockedIngestTurn(locked.turn(), locked.session().lastSequence());
+        }
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedIngestTurn(turn, appends ? lockSessionSequence(tenantId, sessionId) : 0);
+    }
+
+    long lockSessionSequence(String tenantId, String sessionId) {
+        List<Long> sequence = jdbc.queryForList("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
+                + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
+                Long.class, tenantId, sessionId);
+        if (sequence.isEmpty()) {
+            throw new IllegalStateException("Session stream is unavailable.");
+        }
+        return sequence.getFirst();
     }
 
     TurnRecord requireTurn(String tenantId, String sessionId,

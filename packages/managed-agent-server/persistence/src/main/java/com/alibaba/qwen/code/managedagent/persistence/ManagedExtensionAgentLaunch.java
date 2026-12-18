@@ -5,11 +5,13 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,6 +34,12 @@ public final class ManagedExtensionAgentLaunch {
     static WorkspaceAttachmentAuthorizer.PackageChildProof require(JdbcTemplate jdbc,
             JdbcManagedExtensionRecordStore records, SessionRecord parent, JsonNode launch,
             ExtensionPackages extensionPackages) {
+        return require(jdbc, records, parent, null, null, launch, extensionPackages);
+    }
+
+    static WorkspaceAttachmentAuthorizer.PackageChildProof require(JdbcTemplate jdbc,
+            JdbcManagedExtensionRecordStore records, SessionRecord parent, String parentMode,
+            Long approvalRevision, JsonNode launch, ExtensionPackages extensionPackages) {
         try {
             ManagedExtensionRecords.closed(launch, Set.of("version", "sourcePromptId", "approvalMode", "approvalRevision",
                     "modelId", "modelRevision", "modelRoute", "skillsRef", "extensionAgent"), "Package agent launch");
@@ -101,14 +109,19 @@ public final class ManagedExtensionAgentLaunch {
             if (hasMcpGrants) {
                 ExternalPackageMcpGrants.require(jdbc, records, parent, owner, bundle, contributions, agent, allow, deny);
             }
-            var policies = jdbc.queryForList("SELECT COALESCE(selected_approval_mode, approval_mode) AS mode, approval_revision"
-                    + " FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE", parent.tenantId(), parent.sessionId());
-            if (policies.size() != 1
-                    || !(policies.getFirst().get("approval_revision") instanceof Number revision)
-                    || launch.path("approvalRevision").asLong(-1) != revision.longValue()) {
+            if (approvalRevision == null) {
+                var policies = jdbc.queryForList("SELECT COALESCE(selected_approval_mode, approval_mode) AS mode, approval_revision"
+                        + " FROM ma_session WHERE tenant_id=? AND session_id=?" + JdbcLockClauses.share(jdbc),
+                        parent.tenantId(), parent.sessionId());
+                if (policies.size() != 1 || !(policies.getFirst().get("approval_revision") instanceof Number revision)) {
+                    throw refused();
+                }
+                parentMode = String.valueOf(policies.getFirst().get("mode"));
+                approvalRevision = revision.longValue();
+            }
+            if (launch.path("approvalRevision").asLong(-1) != approvalRevision.longValue()) {
                 throw refused();
             }
-            String parentMode = String.valueOf(policies.getFirst().get("mode"));
             String expectedMode = effectiveApprovalMode(parentMode, null, "default");
             JsonNode declaredNode = descriptor.get("approvalMode");
             if (declaredNode != null && !declaredNode.isNull()) {
@@ -250,12 +263,13 @@ public final class ManagedExtensionAgentLaunch {
                 + " OR (" + WorkspaceAttachmentAuthorizer.SHARED_PACKAGE_OWNER
                 + " AND EXISTS (SELECT 1 FROM ma_request_receipt r WHERE r.tenant_id=b.tenant_id AND r.session_id=?"
                 + " AND r.namespace='SESSION_CREATE_ACTOR' AND r.operation=? AND r.state='COMPLETED'))) AND b.binding_state='READY'"
-                + " AND b.is_drain_requested=FALSE AND b.runtime_instance_id IS NOT NULL AND b.runtime_lease_id IS NOT NULL FOR UPDATE",
+                + " AND b.is_drain_requested=FALSE AND b.runtime_instance_id IS NOT NULL AND b.runtime_lease_id IS NOT NULL"
+                + JdbcLockClauses.share(jdbc),
                 String.class, runtime.path("bindingId").asText(), selectedGeneration, parent.tenantId(),
                 parent.workspace().getWorkspaceId(), Long.toString(parent.workspace().getWorkspaceGeneration()),
                 parent.workspace().getStorageId(), parent.sessionId(), ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
                 parent.sessionId(), memberId, parent.sessionId(),
-                com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
         if (capabilities.size() != 1) {
             throw refused();
         }

@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import type { SettingScope } from '../config/settings.js';
+import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import {
   configureRetention,
   makeRetainedSession,

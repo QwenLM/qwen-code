@@ -572,8 +572,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             throw new RuntimeBrokerException(400, "runtime_control_operation_invalid",
                     "Extensions require the metadata control route.", false);
         }
+        Context selected = null;
         if (managed(session)) {
-            Context selected = context(lease, session, false);
+            selected = context(lease, session, false);
             // Recovery of an existing user-shell hold must reach its original worker,
             // even after public shell admission is disabled or the binding is draining.
             boolean externalUserShellRecovery = ManagedTerminalProtocol.isRecovery(operation)
@@ -582,7 +583,8 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                     && !externalUserShellRecovery) {
                 requireExternalControl(operation, session);
                 // Snapshot settles capture debt on the original holder even after public admission is disabled.
-                Context original = "snapshot".equals(operation.get("action")) ? selected : context(lease, session, true);
+                Context original = "snapshot".equals(operation.get("action"))
+                        ? selected : authorizeContext(selected, session, false);
                 if ("snapshot".equals(operation.get("action"))) {
                     if (!isHeld(original)) {
                         throw WorkspaceExecutionStore.unavailable();
@@ -630,7 +632,8 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                     || ManagedShellProtocol.isRecovery(operation)
                     || ManagedMonitorProtocol.isRecovery(operation)
                     || ManagedTerminalProtocol.isRecovery(operation);
-            Context context = context(lease, session, !recovery, ManagedHookProtocol.isOperation(operation));
+            Context context = recovery
+                    ? selected : authorizeContext(selected, session, ManagedHookProtocol.isOperation(operation));
             if (context.runtime().getState() != RuntimeBindingRecord.State.READY
                     && !(recovery && context.runtime().getState() == RuntimeBindingRecord.State.DRAINING)) {
                 throw WorkspaceExecutionStore.unavailable();
@@ -644,7 +647,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 assertHeld(context);
             }
         } else if (managed(session) && !"history".equals(operation.get("kind"))) {
-            Context context = context(lease, session, true);
+            Context context = authorizeContext(selected, session, false);
             assertHeld(context);
             if ("raw-file-history".equals(operation.get("kind")) && "rewind".equals(operation.get("action"))) {
                 ownership.beginRewind(context.binding(), context.session());
@@ -901,6 +904,25 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     private static String detachKey(Context context) {
         return context.runtime().getBindingId() + '\0' + context.session().getRuntimeGeneration()
                 + '\0' + context.session().getRuntimeSessionId();
+    }
+
+    private Context authorizeContext(Context selected, RuntimeSession session, boolean hook) {
+        var resolved = hook
+                ? resolver.resolveHook(session.getHarnessSessionId(), session.getScope().getLifecycleAuthority())
+                : resolver.resolve(session.getHarnessSessionId(), session.getScope().getLifecycleAuthority());
+        if (!WorkspaceRuntimeResolver.matchesRecordedScope(resolved.scope(), session.getScope())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        ContextBinding binding = resolved.binding();
+        RuntimeBindingRecord runtime = selected.runtime();
+        if (!binding.getStorageId().equals(runtime.getRequest().getStorageId())
+                || !binding.getTenantId().equals(session.getScope().getTenantId())
+                || !binding.getWorkspaceId().equals(session.getScope().getWorkspaceId())
+                || !Long.toString(binding.getWorkspaceGeneration()).equals(
+                        session.getScope().getWorkspaceGeneration())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        return new Context(binding, selected.session(), runtime);
     }
 
     private Context context(RuntimeLease lease, RuntimeSession session, boolean authorize) {

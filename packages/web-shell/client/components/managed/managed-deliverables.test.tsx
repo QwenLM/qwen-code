@@ -282,7 +282,12 @@ describe('ManagedDeliverablePanel', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /download/i }));
-    await waitFor(() => expect(onDownload).toHaveBeenCalledWith(downloadable));
+    await waitFor(() =>
+      expect(onDownload).toHaveBeenCalledWith(
+        downloadable,
+        expect.any(AbortSignal),
+      ),
+    );
   });
 
   it('groups deliverables and references when role=reference items exist and supports lazy text preview', async () => {
@@ -717,12 +722,33 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
     const blob = await client.fetchDeliverableContent('sess-1', 'deliv-1', {
       revision: 2,
     });
-    expect(await blob.text()).toBe('file-bytes');
+    const text =
+      typeof blob.text === 'function'
+        ? await blob.text()
+        : await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () =>
+              reject(reader.error ?? new Error('Failed to read blob'));
+            reader.readAsText(blob);
+          });
+    expect(text).toBe('file-bytes');
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       'https://ma.example.com/v1/agents/sessions/sess-1/deliverables/deliv-1/content?revision=2',
       expect.objectContaining({ method: 'GET', redirect: 'error' }),
     );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response('0123456789', {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      }),
+    );
+    await expect(
+      client.fetchDeliverableContent('sess-1', 'deliv-1', { maxBytes: 4 }),
+    ).rejects.toMatchObject({ name: 'DeliverableSizeLimitError' });
   });
 
   it('enforces clickable:false in ManagedDeliverablePanel list rows and detail external links', () => {

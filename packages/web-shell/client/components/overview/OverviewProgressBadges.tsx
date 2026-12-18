@@ -16,11 +16,13 @@ import {
   ShieldQuestionIcon,
 } from 'lucide-react';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { formatRetryStatusLabel } from '../sidebar/retry-status-label';
 import styles from '../SessionOverviewPanel.module.css';
-import type {
-  OverviewChildAggregate,
-  OverviewPrSummary,
-  SessionCard,
+import {
+  isRetryingCard,
+  type OverviewChildAggregate,
+  type OverviewPrSummary,
+  type SessionCard,
 } from './overview-model';
 
 type Translate = (
@@ -80,6 +82,48 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   }
 }
 
+export function OverviewRowStatusCue({
+  card,
+  t,
+}: {
+  card: SessionCard;
+  t: Translate;
+}) {
+  if (card.status === 'idle') return null;
+  const retrying = isRetryingCard(card);
+  const retryLabel =
+    retrying && card.retryStatus
+      ? formatRetryStatusLabel(card.retryStatus, t)
+      : undefined;
+  return (
+    <span
+      className={cx(
+        'inline-flex shrink-0',
+        card.status === 'error' ? styles.errorText : styles.attention,
+      )}
+      data-web-shell-session-status-cue={retrying ? 'retrying' : card.status}
+      aria-hidden="true"
+      title={
+        retrying && retryLabel
+          ? retryLabel
+          : t(`sessionsOverview.status.${card.status}`)
+      }
+    >
+      {retrying ? (
+        <span className={styles.retryingDot} aria-hidden="true" />
+      ) : card.status === 'running' ? (
+        <span className={styles.loading} aria-hidden="true" />
+      ) : card.status === 'needsApproval' ? (
+        <ShieldQuestionIcon className="size-3.5" aria-hidden="true" />
+      ) : card.status === 'error' ? (
+        <AlertCircleIcon className="size-3.5" aria-hidden="true" />
+      ) : (
+        <CircleHelpIcon className="size-3.5" aria-hidden="true" />
+      )}
+    </span>
+  );
+}
+
 export function OverviewStatusCell({
   card,
   t,
@@ -89,6 +133,12 @@ export function OverviewStatusCell({
 }) {
   const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
     card;
+  const retrying = isRetryingCard(card);
+  const retryLabel =
+    retrying && card.retryStatus
+      ? formatRetryStatusLabel(card.retryStatus, t)
+      : undefined;
+  const statusKey = retrying ? 'retrying' : status;
   const StatusIcon =
     status === 'needsApproval'
       ? ShieldQuestionIcon
@@ -104,15 +154,27 @@ export function OverviewStatusCell({
     <span
       className={cx(
         'inline-flex max-w-full items-center gap-1.5 truncate text-xs',
-        (status === 'needsApproval' || status === 'askUserQuestion') &&
+        (retrying ||
+          status === 'needsApproval' ||
+          status === 'askUserQuestion') &&
           styles.attention,
         status === 'error' && styles.errorText,
         status === 'idle' && 'text-muted-foreground',
       )}
-      data-web-shell-session-status={status}
-      title={t(`sessionsOverview.status.${status}`)}
+      data-web-shell-session-status={statusKey}
+      title={
+        retrying && retryLabel
+          ? retryLabel
+          : t(`sessionsOverview.status.${status}`)
+      }
     >
-      {status === 'running' ? (
+      {retrying ? (
+        <span
+          className={styles.retryingDot}
+          data-web-shell-session-retrying
+          aria-hidden="true"
+        />
+      ) : status === 'running' ? (
         <span
           className={styles.loading}
           data-web-shell-session-loading
@@ -121,7 +183,9 @@ export function OverviewStatusCell({
       ) : (
         <StatusIcon className="size-3.5" aria-hidden="true" />
       )}
-      <span className="truncate">{t(`sessionsOverview.status.${status}`)}</span>
+      <span className="truncate">
+        {t(`sessionsOverview.status.${statusKey}`)}
+      </span>
     </span>
   );
 
@@ -197,6 +261,12 @@ export function OverviewMobileProgressStrip({
 }) {
   const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
     card;
+  const retrying = isRetryingCard(card);
+  const retryLabel =
+    retrying && card.retryStatus
+      ? formatRetryStatusLabel(card.retryStatus, t)
+      : undefined;
+  const statusKey = retrying ? 'retrying' : status;
   const relativeTime = card.updatedAt
     ? formatRelativeTime(card.updatedAt, t)
     : '';
@@ -210,15 +280,18 @@ export function OverviewMobileProgressStrip({
           styles.progressPill,
           status === 'error'
             ? styles.progressPillError
-            : status === 'needsApproval' || status === 'askUserQuestion'
+            : retrying ||
+                status === 'needsApproval' ||
+                status === 'askUserQuestion'
               ? styles.progressPillWarning
               : status === 'running'
                 ? styles.progressPillInfo
                 : styles.progressPillMuted,
         )}
-        data-web-shell-overview-mobile-status={status}
+        data-web-shell-overview-mobile-status={statusKey}
+        title={retrying && retryLabel ? retryLabel : undefined}
       >
-        {t(`sessionsOverview.status.${status}`)}
+        {t(`sessionsOverview.status.${statusKey}`)}
       </span>
       {pendingPromptCount > 0 && (
         <span
@@ -270,14 +343,41 @@ export function OverviewGroupBadges({
   t: Translate;
   mobile?: boolean;
 }) {
+  const summary = [
+    t('sessionsOverview.childCount', { count: aggregate.total }),
+    aggregate.attention > 0
+      ? t('sessionsOverview.childAttentionCount', {
+          count: aggregate.attention,
+        })
+      : null,
+    aggregate.error > 0
+      ? t('sessionsOverview.childErrorCount', { count: aggregate.error })
+      : null,
+    aggregate.running > 0
+      ? t('sessionsOverview.childRunningCount', { count: aggregate.running })
+      : null,
+    aggregate.background > 0
+      ? t('sessionsOverview.childBackgroundCount', {
+          count: aggregate.background,
+        })
+      : null,
+    aggregate.prAttention > 0
+      ? t('sessionsOverview.childPrAttentionCount', {
+          count: aggregate.prAttention,
+        })
+      : null,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(' · ');
   return (
     <span
       className={cx(
         'items-center gap-1',
         mobile
-          ? 'inline-flex flex-wrap'
+          ? 'inline-flex shrink-0 flex-nowrap'
           : cx('shrink-0', styles.desktopGroupBadges),
       )}
+      title={mobile ? summary : undefined}
       data-web-shell-overview-child-alerts={mobile ? undefined : ''}
       data-web-shell-overview-mobile-child-alerts={mobile ? '' : undefined}
     >

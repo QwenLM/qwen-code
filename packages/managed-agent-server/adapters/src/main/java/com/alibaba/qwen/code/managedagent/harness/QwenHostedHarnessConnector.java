@@ -684,8 +684,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
      */
     boolean serves(String tenantId, String sessionId, LifecycleClaim lifecycle) {
         SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        var childContext = new PublicChildContext(session);
         if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()
-                || session.publicChildAgentsVersion() == 1 && sessions.hasExternalPackageChildAdmission(tenantId, sessionId)
+                || session.publicChildAgentsVersion() == 1 && childContext.externalPackageAdmitted()
                         && !supportsExternalPackageChildAgents()
                 || session.modelConfigDigest() != null && !supportsModelConfiguration()
                 || session.memoryStoreId() != null && !supportsPersonalMemory()
@@ -695,7 +696,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             return false;
         }
         try {
-            mcpServers(session, compiledDefinition(session));
+            mcpServers(session, compiledDefinition(session, childContext));
             if (lifecycle == null) {
                 requireApprovalSelectionSupport(session);
                 return true;
@@ -1255,7 +1256,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             String promptId,
             List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
         SessionRecord session = requireReadyForNewWork(tenantId, sessionId, false);
-        HarnessSessionRef ref = attachment(tenantId, sessionId, true);
+        HarnessSessionRef ref = checkedAttachment(tenantId, sessionId, true);
         SubmitHarnessTurn.Builder builder = SubmitHarnessTurn.builder()
                 .session(ref)
                 .promptId(promptId)
@@ -1936,6 +1937,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private HarnessSessionRef attachment(String tenantId, String sessionId, boolean newWork) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        return checkedAttachment(tenantId, sessionId, newWork);
+    }
+
+    /** For a caller that has just read the Session and checked its Shell approval. */
+    private HarnessSessionRef checkedAttachment(String tenantId, String sessionId, boolean newWork) {
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef attachment = attachments.get(key);
         if (attachment == null || newWork && attachment.isRecoveryCleanupOnly()) {

@@ -181,7 +181,7 @@ public final class DeliverableApiModels {
             @Min(1) long writerGeneration,
             @Size(max = 64) String promptId,
             @Size(max = 64) String turnId,
-            @NotNull @Size(min = 1, max = 100) List<@Valid InternalDeliverableItem> deliverables) {
+            @NotNull @Size(min = 1, max = 100) List<@NotNull @Valid InternalDeliverableItem> deliverables) {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException(

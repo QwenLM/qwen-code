@@ -1631,7 +1631,11 @@ export class HostedWorkspaceBroker {
           !requestSignal?.aborted &&
           deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
         ) {
-          await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, retrySignal);
+          const sleepSignal =
+            retrySignal && requestSignal
+              ? AbortSignal.any([retrySignal, requestSignal])
+              : (retrySignal ?? requestSignal);
+          await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, sleepSignal);
           // A late retry timer can also leave too little budget for the next
           // attempt to be answered inside the broker's guard window, where it
           // would abort on its own timeout and turn a confirmed refusal into

@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.transport;
 
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.SignedDownload;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -19,7 +18,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
@@ -145,39 +143,6 @@ class ManagedExtensionTransportTest {
         }
     }
 
-    @ParameterizedTest
-    @CsvSource({"204,1,supported", "404,,unsupported", "405,,unsupported", "204,,invalid", "401,,invalid", "503,,invalid"})
-    void negotiatesFetchOnlyOnAnExplicitPrivateWorkerResponse(int status, String marker, String outcome) throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        var probe = new AtomicReference<List<String>>();
-        server.createContext("/", exchange -> {
-            var headers = exchange.getRequestHeaders();
-            probe.set(List.of(exchange.getRequestMethod(), exchange.getRequestURI().getRawPath(),
-                    headers.getFirst("Authorization"), headers.getFirst("X-Qwen-Managed-Lease-Id"),
-                    headers.getFirst("X-Qwen-Managed-Lease-Epoch")));
-            if (marker != null) {
-                exchange.getResponseHeaders().set("X-Qwen-Managed-Extension-Fetch", marker);
-            }
-            exchange.sendResponseHeaders(status, -1);
-            exchange.close();
-        });
-        server.start();
-        try {
-            var lease = new RuntimeLease("worker", URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "token", "lease", 1);
-            var binding = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(SCOPE, "harness"), 1,
-                    RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 0, Instant.now(), Instant.now());
-            var result = new HttpRuntimeTransport().supportsExtensionFetch(binding).toCompletableFuture();
-            if ("invalid".equals(outcome)) {
-                assertThrows(java.util.concurrent.ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
-            } else {
-                assertEquals("supported".equals(outcome), result.get(5, TimeUnit.SECONDS));
-            }
-            assertEquals(List.of("HEAD", "/internal/managed-runtime/v3/extensions/packages/fetch-capability", "Bearer token", "lease", "1"), probe.get());
-        } finally {
-            server.stop(0);
-        }
-    }
-
     @Test
     void streamsBinaryBytesAndInjectsPrivateSettingsOnEveryExactPreparation(@TempDir Path directory) throws Exception {
         AtomicReference<byte[]> requestBytes = new AtomicReference<>();
@@ -218,16 +183,9 @@ class ManagedExtensionTransportTest {
             assertEquals("application/gzip", contentType.get());
             assertArrayEquals(binary, requestBytes.get());
 
-            var signed = new SignedDownload(URI.create("https://storage.example/archive?signature=test"), binary.length);
-            transport.fetchExtensionPackage(binding, digest, signed).toCompletableFuture().get(5, TimeUnit.SECONDS);
-            assertEquals("POST", method.get());
-            assertEquals("/internal/managed-runtime/v3/extensions/packages/" + digest + "/fetch", path.get());
-            assertEquals("application/json", contentType.get());
-            assertEquals(Map.of("signedGetUrl", signed.signedGetUrl().toString(), "expectedBytes", binary.length),
-                    JSON.readValue(requestBytes.get(), Map.class));
             response.set(JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", "0".repeat(64))));
             var rejected = assertThrows(java.util.concurrent.ExecutionException.class, () ->
-                    transport.fetchExtensionPackage(binding, digest, signed).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                    transport.installExtensionPackage(binding, digest, archive).toCompletableFuture().get(5, TimeUnit.SECONDS));
             assertEquals("Extension package installation digest conflicts.", rejected.getCause().getMessage());
 
             AtomicInteger resolutions = new AtomicInteger();
@@ -387,6 +345,174 @@ class ManagedExtensionTransportTest {
             var fallback = transport.probeExtensionPackages(binding, List.of(digestA, digestB), false)
                     .toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals(java.util.Set.of(), fallback);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void retriesExtensionPrepareOnceAfter409WhenConfirmedDigestsWereCachedAndInvalidatesViaAttestationBridge() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger prepares = new AtomicInteger();
+        AtomicInteger invalidations = new AtomicInteger();
+        AtomicReference<Boolean> cacheHadEntries = new AtomicReference<>(true);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            int attempt = posts.incrementAndGet();
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            byte[] reply;
+            int status;
+            if (attempt == 1 || !cacheHadEntries.get()) {
+                status = 409;
+                reply = JsonCodec.encode(Map.of("code", "managed_extension_configuration_unavailable"));
+            } else {
+                status = 200;
+                reply = JsonCodec.encode(Map.of("protocolVersion", 1,
+                        "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"),
+                        "result", Map.of("operationId", OPERATION, "state", "prepared", "revision", 1, "executionMode", "developer-process-group")));
+            }
+            exchange.sendResponseHeaders(status, reply.length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(reply);
+            }
+        });
+        server.start();
+        try {
+            var lease = new RuntimeLease("worker", URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "token", "lease", 1);
+            var binding = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(SCOPE, "harness"), 1,
+                    RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 0, Instant.now(), Instant.now());
+            var transport = new HttpRuntimeTransport();
+            transport.configureExtensionPreparation(new com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport.ExtensionPreparation() {
+                @Override
+                public java.util.concurrent.CompletionStage<Map<String, Object>> prepare(RuntimeBindingRecord owner,
+                        String harnessSessionId, Map<String, Object> operation) {
+                    prepares.incrementAndGet();
+                    var prepared = new LinkedHashMap<>(operation);
+                    prepared.put("settings", Map.of());
+                    prepared.put("packageManifests", Map.of());
+                    prepared.put("toolProfile", "SHELL");
+                    return CompletableFuture.completedFuture(prepared);
+                }
+
+                @Override
+                public boolean invalidateConfirmedDigests(String leaseId) {
+                    invalidations.incrementAndGet();
+                    return Boolean.TRUE.equals(cacheHadEntries.get());
+                }
+            });
+            var operation = new LinkedHashMap<String, Object>();
+            operation.put("kind", "extension-prepare");
+            operation.put("operationId", OPERATION);
+            operation.put("command", Map.of("operationId", OPERATION, "actorKey", "a".repeat(64), "expectedRevision", 0, "extensions", List.of()));
+            operation.put("expectedRevision", 0);
+            operation.put("extensions", List.of());
+            operation.put("baseMcpServers", List.of());
+            operation.put("baseHookCatalog", null);
+            var context = new ContextBinding("tenant", "workspace", 1, "storage", "nested/project", "context-config", 3);
+
+            Map<String, Object> recovered = transport.extensionControl(binding, "harness", context, operation)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(2, posts.get());
+            assertEquals(2, prepares.get());
+            assertEquals(1, invalidations.get());
+            assertEquals("prepared", recovered.get("state"));
+
+            // When cache had no confirmed entries, 409 must not loop or retry.
+            cacheHadEntries.set(false);
+            posts.set(0);
+            prepares.set(0);
+            invalidations.set(0);
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> transport.extensionControl(binding, "harness", context, operation).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals("managed_extension_configuration_unavailable", ((RuntimeBrokerException) failure.getCause()).getCode());
+            assertEquals(1, posts.get());
+            assertEquals(1, prepares.get());
+            assertEquals(1, invalidations.get());
+
+            // Calling invalidateAttestationCache(leaseId) also invalidates confirmed digests even when attestation cache is empty.
+            transport.invalidateAttestationCache("lease");
+            assertEquals(2, invalidations.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void concurrent409RetriesBothSucceedWithoutClobberingNewerConfirmedEpoch() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        var currentEpoch = new java.util.concurrent.atomic.AtomicLong(1L);
+        var evictedEpochs = new java.util.concurrent.CopyOnWriteArrayList<Long>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            int attempt = posts.incrementAndGet();
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            int status = attempt <= 2 ? 409 : 200;
+            byte[] reply = status == 409
+                    ? JsonCodec.encode(Map.of("code", "managed_extension_configuration_unavailable"))
+                    : JsonCodec.encode(Map.of("protocolVersion", 1,
+                            "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"),
+                            "result", Map.of("operationId", OPERATION, "state", "prepared", "revision", 1, "executionMode", "developer-process-group")));
+            exchange.sendResponseHeaders(status, reply.length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(reply);
+            }
+        });
+        server.start();
+        try {
+            var lease = new RuntimeLease("worker", URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "token", "lease", 1);
+            var binding = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(SCOPE, "harness"), 1,
+                    RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 0, Instant.now(), Instant.now());
+            var transport = new HttpRuntimeTransport();
+            transport.configureExtensionPreparation(new com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport.ExtensionPreparation() {
+                @Override
+                public java.util.concurrent.CompletionStage<Map<String, Object>> prepare(RuntimeBindingRecord owner,
+                        String harnessSessionId, Map<String, Object> operation) {
+                    var prepared = new LinkedHashMap<>(operation);
+                    prepared.put("settings", Map.of());
+                    prepared.put("packageManifests", Map.of());
+                    prepared.put("toolProfile", "SHELL");
+                    if (currentEpoch.get() == 0L) {
+                        currentEpoch.set(2L);
+                    }
+                    return CompletableFuture.completedFuture(prepared);
+                }
+
+                @Override
+                public long confirmedDigestsEpoch(String leaseId) {
+                    return currentEpoch.get();
+                }
+
+                @Override
+                public boolean invalidateConfirmedDigests(String leaseId, long expectedEpoch) {
+                    if (expectedEpoch <= 0L) {
+                        return false;
+                    }
+                    evictedEpochs.add(expectedEpoch);
+                    currentEpoch.compareAndSet(expectedEpoch, 0L);
+                    return true;
+                }
+            });
+            var operation = new LinkedHashMap<String, Object>();
+            operation.put("kind", "extension-prepare");
+            operation.put("operationId", OPERATION);
+            operation.put("command", Map.of("operationId", OPERATION, "actorKey", "a".repeat(64), "expectedRevision", 0, "extensions", List.of()));
+            operation.put("expectedRevision", 0);
+            operation.put("extensions", List.of());
+            operation.put("baseMcpServers", List.of());
+            operation.put("baseHookCatalog", null);
+            var context = new ContextBinding("tenant", "workspace", 1, "storage", "nested/project", "context-config", 3);
+
+            var first = transport.extensionControl(binding, "harness", context, operation).toCompletableFuture();
+            var second = transport.extensionControl(binding, "harness", context, operation).toCompletableFuture();
+            assertEquals("prepared", first.get(5, TimeUnit.SECONDS).get("state"));
+            assertEquals("prepared", second.get(5, TimeUnit.SECONDS).get("state"));
+            assertEquals(4, posts.get());
+            assertEquals(2L, currentEpoch.get());
+            assertEquals(List.of(1L, 1L), evictedEpochs);
         } finally {
             server.stop(0);
         }

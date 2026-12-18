@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -63,8 +64,8 @@ public interface SessionLifecycleStore {
     /** A trusted embedding confirms that its original external Workspace was permanently deleted. */
     record RetiredWorkspace(String workspaceId, long generation, String storageFenceOperationId) {
         public RetiredWorkspace {
-            com.alibaba.qwen.code.runtimebroker.BrokerValues.requireId(workspaceId, "workspaceId");
-            com.alibaba.qwen.code.runtimebroker.BrokerValues.requireOperationId(storageFenceOperationId, "storageFenceOperationId");
+            BrokerValues.requireId(workspaceId, "workspaceId");
+            BrokerValues.requireOperationId(storageFenceOperationId, "storageFenceOperationId");
             if (generation < 1) {
                 throw new IllegalArgumentException("Invalid Workspace generation");
             }

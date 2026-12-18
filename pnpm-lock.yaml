@@ -412,8 +412,8 @@ importers:
   packages/acp-bridge:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
@@ -485,8 +485,8 @@ importers:
   packages/channels/base:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1(supports-color@7.2.0)
@@ -769,8 +769,8 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0(@grpc/grpc-js@1.14.5)(express@5.2.1(supports-color@7.2.0))
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@alcalzone/ansi-tokenize':
         specifier: 0.3.0
         version: 0.3.0
@@ -1972,8 +1972,8 @@ importers:
   packages/qwen-live:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@node-rs/jieba':
         specifier: 2.0.2
         version: 2.0.2
@@ -2082,12 +2082,21 @@ importers:
 
   packages/serve:
     dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
+      '@google/genai':
+        specifier: 2.6.0
+        version: 2.6.0(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.6))(supports-color@7.2.0)
       '@qwen-code/acp-bridge':
         specifier: workspace:*
         version: link:../acp-bridge
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2
@@ -2097,6 +2106,9 @@ importers:
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
+      strip-json-comments:
+        specifier: ^3.1.1
+        version: 3.1.1
       undici:
         specifier: 7.30.2
         version: 7.30.2
@@ -2122,9 +2134,15 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      dotenv:
+        specifier: ^17.1.0
+        version: 17.4.2
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
+      proper-lockfile:
+        specifier: ^4.1.2
+        version: 4.1.2
       strip-json-comments:
         specifier: ^3.1.1
         version: 3.1.1
@@ -2142,8 +2160,8 @@ importers:
   packages/vscode-ide-companion:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.6)
@@ -2523,11 +2541,6 @@ packages:
         optional: true
       express:
         optional: true
-
-  '@agentclientprotocol/sdk@0.14.1':
-    resolution: {integrity: sha512-b6r3PS3Nly+Wyw9U+0nOr47bV8tfS476EgyEMhoKvJCZLbgqoDFN7DJwkxL88RR0aiOqOYV1ZnESHqb+RmdH8w==}
-    peerDependencies:
-      zod: 4.6.6
 
   '@agentclientprotocol/sdk@0.22.1':
     resolution: {integrity: sha512-DfqXtl/8gO9NImq094MTaCXEU2vkhh6v7q/kT+9UjZxUqj8hYaya2OjLVIqn16MzNHcXEpShTR2RIauLSYeDQQ==}
@@ -13003,7 +13016,7 @@ snapshots:
       '@grpc/grpc-js': 1.14.5
       express: 5.2.1(supports-color@7.2.0)
 
-  '@agentclientprotocol/sdk@0.14.1(zod@4.6.6)':
+  '@agentclientprotocol/sdk@0.22.1(zod@4.6.6)':
     dependencies:
       zod: 4.6.6
 

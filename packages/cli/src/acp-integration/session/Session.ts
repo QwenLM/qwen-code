@@ -12,6 +12,10 @@ import {
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
+import {
+  createSessionRetryNotifier,
+  type RetryStatusNotifier,
+} from './retry-status-notifier.js';
 import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -86,7 +90,7 @@ import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTa
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
-  findApiHistoryPromptIndex,
+  findRewindCutPoint,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
   getLastApiPromptCancellation,
@@ -534,6 +538,7 @@ import {
   resolveAcpModelOption,
 } from '../../utils/acpModelUtils.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
+import { assertGuardedModelSwitchRoute } from './model-switch-route.js';
 import {
   getPersistScopeForModelSelection,
   getWritableScopes,
@@ -548,6 +553,7 @@ import {
   settingExistsInScope,
 } from '../../config/settingsUtils.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,
@@ -564,6 +570,7 @@ import {
   type ReasoningSelection,
 } from '../model-configuration.js';
 import { emitHookArtifactsNotification } from './session-hook-artifacts.js';
+import { applyPostToolUseResult } from './post-tool-use-result.js';
 import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
@@ -626,6 +633,7 @@ import {
 import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
+  managedOutcomeUnknownError,
   resetAcpToolRetryCounts,
   runAcpToolBatch,
   startAcpSharedLoopRound,
@@ -1101,20 +1109,6 @@ function recordDaemonLoopDetected(
     }
   }
   return true;
-}
-
-/**
- * A Managed session whose Runtime tool call ended without a known outcome:
- * the turn fails, and so does every later one.
- */
-function managedOutcomeUnknownError(error: Error): RequestError {
-  // The cause, such as the socket failure, is what tells an operator why.
-  const cause = error.cause instanceof Error ? error.cause.message : undefined;
-  return new RequestError(
-    -32603,
-    cause ? `${error.message} (${cause})` : error.message,
-    { errorKind: MANAGED_RUNTIME_OUTCOME_UNKNOWN },
-  );
 }
 
 /** The error a model stream reported, thrown as a failed send throws it. */
@@ -2524,6 +2518,7 @@ export class Session implements SessionContext {
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
   private permissionQueue = new SessionPermissionQueue();
+  private readonly retryStatusNotifier: RetryStatusNotifier;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2562,6 +2557,7 @@ export class Session implements SessionContext {
     this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
+    this.retryStatusNotifier = createSessionRetryNotifier(id, this.client);
     // Config releases the restore projection after this Session is created.
     this.restoredHistoryGaps = config.getSessionRestoreRuntime?.()?.historyGaps;
     this.workflowHistory = [...workflowHistory];
@@ -5312,6 +5308,8 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    this.retryStatusNotifier.clear();
+    disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
     this.followupAbort?.abort();
@@ -5421,6 +5419,9 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.(undefined);
+    this.config
+      .getChatRecordingService()
+      ?.setSummaryCountChangedCallback?.(undefined);
     this.config.getChatRecordingService()?.setTitleRecordedCallback(undefined);
     this.config.getSessionService().setSessionPrBoundCallback(undefined);
     this.config.getSessionService().setSessionGoalChangedCallback(undefined);
@@ -5731,11 +5732,14 @@ export class Session implements SessionContext {
       return -1;
     // Read-only resolve. The snapshot listing calls this once per row, and
     // capturing here would overwrite the boundary `restoreHistory` compares.
-    const history = this.config.getLlmClient()!.getChat().getHistoryShallow();
-    return findApiHistoryPromptIndex(
+    const chat = this.config.getLlmClient()!.getChat();
+    const history = chat.getHistoryShallow();
+    return findRewindCutPoint(
       history,
       promptId,
       getStartupContextLength(history, { includeCompressed: true }),
+      recorder,
+      chat.getRejectedPromptCutPoint?.(promptId),
     );
   }
 
@@ -6613,6 +6617,9 @@ export class Session implements SessionContext {
         throw new RequestError(error.rpcCode, error.message, {
           errorKind: error.errorKind,
         });
+      }
+      if (error instanceof ManagedRuntimeOutcomeUnknownError) {
+        throw managedOutcomeUnknownError(error);
       }
       rejectedByLoopProtection = isLoopDetectedTurnError(error);
       // Preserve error.cause (e.g. UND_ERR_SOCKET: other side closed) across
@@ -9248,6 +9255,7 @@ export class Session implements SessionContext {
               responseOpened = true;
               responseInterrupt.begin();
             }
+            this.retryStatusNotifier.observeLlmEvent(event);
             switch (event.type) {
               case LlmEventType.Content:
                 if (!event.value) break;
@@ -9384,6 +9392,7 @@ export class Session implements SessionContext {
         };
       }
     } finally {
+      this.retryStatusNotifier.clear();
       await this.messageEmitter.flushBestEffort();
       this.mods?.settleModelText(
         modelTextAttempt,
@@ -11333,6 +11342,7 @@ export class Session implements SessionContext {
       response._meta = {
         ...response._meta,
         'qwen.promptCancelled': {
+          reason: 'user',
           cancelledAt,
           elapsedMs: Math.max(
             0,
@@ -11548,10 +11558,9 @@ export class Session implements SessionContext {
       return { responseStream: null, stopReason: 'cancelled' };
     }
 
-    const model =
-      options.getModelOverride?.() ??
-      options.modelOverride ??
-      this.config.getModel();
+    const requestModelOverride =
+      options.getModelOverride?.() ?? options.modelOverride;
+    const model = requestModelOverride ?? this.config.getModel();
     const requestRouteKey = await this.#requestRouteKeyForModel(model);
     if (abortSignal.aborted) {
       debugLogger.debug(
@@ -11677,6 +11686,8 @@ export class Session implements SessionContext {
     // marks. Only the ledger key is normalized — promptId keeps its prompt
     // identity.
     const ledgerTurnKey = deriveLedgerTurnKey(promptId);
+    const releaseModelSend =
+      this.retryStatusNotifier.beginModelSend(requestModelOverride);
     let sourceStream: AsyncGenerator<StreamEvent>;
     try {
       const historyPromptId = options.historyPromptId ?? options.promptId;
@@ -11720,15 +11731,18 @@ export class Session implements SessionContext {
         },
       );
     } catch (error) {
+      releaseModelSend();
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       throw error;
     }
     if (!sourceStream) {
+      releaseModelSend();
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       return { responseStream: null, stopReason: 'end_turn' };
     }
     const config = this.config;
     const callResponses = this.#callResponses;
+    const retryStatusNotifier = this.retryStatusNotifier;
     const responseStream = (async function* () {
       let committed = false;
       let receivedChunk = false;
@@ -11745,6 +11759,7 @@ export class Session implements SessionContext {
       };
       try {
         for await (const event of sourceStream) {
+          retryStatusNotifier.observeStreamEvent(event);
           if (event.type === StreamEventType.CHUNK) {
             receivedChunk = true;
             for (const call of event.value.functionCalls ?? []) {
@@ -11773,6 +11788,8 @@ export class Session implements SessionContext {
           commitMemoryDelivery();
         }
       } finally {
+        releaseModelSend();
+        retryStatusNotifier.clear();
         if (!committed && receivedChunk && abortSignal.aborted) {
           commitMemoryDelivery();
         }
@@ -14104,6 +14121,22 @@ export class Session implements SessionContext {
           .catch(() => undefined);
       });
 
+    this.config
+      .getChatRecordingService()
+      ?.setSummaryCountChangedCallback?.((contextSummaryCount) => {
+        void this.messageEmitter
+          .runNonCoalesced(() =>
+            this.client.sessionUpdate({
+              sessionId: this.getId(),
+              update: {
+                sessionUpdate: 'session_info_update',
+                _meta: { contextSummaryCount },
+              },
+            }),
+          )
+          .catch(() => undefined);
+      });
+
     // Session title recorded (auto-generated after a turn, or an in-process
     // /rename) → notify attached clients. Keep the Qwen notification for the
     // bridge's HTTP session metadata event, and also emit the standard ACP
@@ -14445,6 +14478,7 @@ export class Session implements SessionContext {
       subtype: request.kind,
       payload: request.payload,
       timestamp: written.timestamp,
+      recordKey: request.recordKey,
     });
     if (update) {
       try {
@@ -14458,11 +14492,12 @@ export class Session implements SessionContext {
     // A send receipt can be written after its reply was accepted. The
     // reply already carries its context into the caller's model history.
     if (
-      request.kind !== 'agent_mention' ||
-      !request.payload.sentTo ||
-      !this.persistedBackgroundNotificationTaskIds.has(
-        request.recordKey.slice('send:'.length),
-      )
+      request.payload.includeInModelContext !== false &&
+      (request.kind !== 'agent_mention' ||
+        !request.payload.sentTo ||
+        !this.persistedBackgroundNotificationTaskIds.has(
+          request.recordKey.slice('send:'.length),
+        ))
     ) {
       this.pendingExternalAgentContext.set(
         request.recordKey,
@@ -15882,6 +15917,10 @@ export class Session implements SessionContext {
       });
   }
 
+  skipRetryDelay(): boolean {
+    return this.retryStatusNotifier.skipRetryDelay();
+  }
+
   /**
    * Sets the model for the current session.
    * Validates the model ID and switches the model via Config.
@@ -15907,6 +15946,7 @@ export class Session implements SessionContext {
       );
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
+    assertGuardedModelSwitchRoute(params, resolvedRoute?.routeMeta);
     const previousAuthType = this.config.getAuthType?.();
     const previousModelId =
       this.config.getActiveRuntimeModelSnapshot?.()?.id ??
@@ -16014,6 +16054,13 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });
+    const nextRuntimeModelId =
+      this.config.getActiveRuntimeModelSnapshot?.()?.id ?? effectiveModelId;
+    this.retryStatusNotifier.skipIfModelChanged(
+      previousModelId !== nextRuntimeModelId ||
+        previousAuthType !== effectiveAuthType ||
+        previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
+    );
     void recordDaemonSessionModel(this.config, {
       modelId: isRuntime
         ? (resolvedRoute?.modelId ?? parsed.modelId)
@@ -16152,6 +16199,29 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(this.config.getModel(), {
       persist: !this.requiresManagedConversationBinding,
     });
+  }
+
+  notifyModelUpdated(): void {
+    const authType = this.config.getAuthType();
+    if (!authType) return;
+    const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
+    const currentModelId = getCurrentAcpModelId(
+      buildAcpModelOptions(this.config.getAllConfiguredModels()),
+      activeRuntimeSnapshot?.id ?? this.config.getModel(),
+      activeRuntimeSnapshot?.authType ?? authType,
+      activeRuntimeSnapshot
+        ? undefined
+        : this.config.getCurrentModelRegistryBaseUrl?.(),
+    );
+    void this.client
+      .extNotification('qwen/notify/session/model-update', {
+        v: 1,
+        sessionId: this.sessionId,
+        currentModelId,
+      })
+      .catch((error) => {
+        debugLogger.debug('model-update extNotification failed', error);
+      });
   }
 
   setSessionReasoningSelection(
@@ -20701,18 +20771,17 @@ export class Session implements SessionContext {
               });
             }
 
-            // Add additional context from PostToolUse hook if provided
-            if (postHookResult.additionalContext) {
-              // Append additional context to the tool response
-              const contextPart = { text: postHookResult.additionalContext };
-              responseParts.push(contextPart);
+            // Files the tool saved hold its original output.
+            if (postHookResult.updatedToolOutput !== undefined) {
+              settledPersistedOutputFiles = undefined;
             }
-            await emitHookArtifactsNotification(this.client, this.sessionId, {
-              hookEventName: 'PostToolUse',
-              toolName,
-              toolCallId: callId,
-              artifacts: postHookResult.artifacts,
-            });
+            responseParts = await applyPostToolUseResult(
+              this.client,
+              this.sessionId,
+              { toolName, modelFacingToolName, callId },
+              responseParts,
+              postHookResult,
+            );
           } else if (
             hooksEnabledForTool &&
             messageBusForTool &&

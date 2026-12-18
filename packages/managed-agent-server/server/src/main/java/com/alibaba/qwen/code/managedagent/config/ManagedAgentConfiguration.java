@@ -46,6 +46,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.stereotype.Controller;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 
@@ -61,7 +62,10 @@ import java.util.Optional;
 @EnableConfigurationProperties(ManagedAgentProperties.class)
 @EnableScheduling
 @EnableTransactionManagement(proxyTargetClass = true)
-@ImportAutoConfiguration(ExtensionArchiveStorageAutoConfiguration.class)
+@ImportAutoConfiguration({
+    ExtensionArchiveStorageAutoConfiguration.class,
+    AliyunToolPublicationStorageAutoConfiguration.class
+})
 @Import({
     ManagedAgentConfiguration.PersistenceImport.class,
     ManagedTelemetryConfiguration.class,
@@ -74,8 +78,7 @@ import java.util.Optional;
     ToolPublicationConfiguration.class,
     SessionResourceGcConfiguration.class,
     EventTransportConfiguration.class,
-    ManagedMemoryConfiguration.class,
-    AliyunToolPublicationStorageAutoConfiguration.class
+    ManagedMemoryConfiguration.class
 })
 @ComponentScan(
         basePackages = {
@@ -179,8 +182,9 @@ public class ManagedAgentConfiguration {
 
     @Bean
     public ChannelRouteRepository managedChannelRoutes(
-            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        return new JdbcChannelRouteRepository(jdbc);
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        return new JdbcChannelRouteRepository(jdbc, manager);
     }
 
     @Bean
@@ -200,8 +204,9 @@ public class ManagedAgentConfiguration {
 
     @Bean
     public PrWatchInjectionRepository managedPrWatchInjections(
-            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        return new JdbcPrWatchInjectionRepository(jdbc);
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        return new JdbcPrWatchInjectionRepository(jdbc, manager);
     }
 
     @Bean

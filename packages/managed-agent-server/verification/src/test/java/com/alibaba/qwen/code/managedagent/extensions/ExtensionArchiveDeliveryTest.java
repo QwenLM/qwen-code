@@ -126,14 +126,22 @@ class ExtensionArchiveDeliveryTest {
                 "packageDigest", pin.packageDigest()));
         List<String> saved = granted ? List.of("docs") : List.of();
         when(sessions.externalPackageChildMcpServers(session, binding, selected)).thenReturn(java.util.Optional.of(saved));
-        when(packages.supportsSignedDownload()).thenReturn(true);
-        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(true));
-        var download = new ExtensionArchives.SignedDownload(URI.create("https://storage.example/archive"), 3);
-        when(packages.resolveExternalPin("tenant", "workspace", pin)).thenReturn(new ExtensionPackages.SignedPackage(descriptor, download, Map.of()));
-        when(transport.fetchExtensionPackage(binding, pin.packageDigest(), download)).thenReturn(CompletableFuture.completedFuture(Map.of()));
+        Path file = Files.createTempFile("extension-child-test-", ".archive");
+        Files.write(file, new byte[] {1, 2, 3});
+        var lease = new ExtensionArchives.Archive(file, () -> {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        when(packages.resolvePin("tenant", "workspace", pin)).thenReturn(new ExtensionPackages.ResolvedPackage(descriptor, lease, Map.of()));
+        when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file)))
+                .thenReturn(CompletableFuture.completedFuture(Map.of()));
         var prepared = preparation.get().prepare(binding, "session", Map.of("extensions", selected,
                 "externalPackageChildMcpServers", List.of("forged"))).toCompletableFuture().join();
         assertThat(prepared).containsEntry("externalPackageChildMcpServers", saved);
+        assertThat(Files.exists(file)).isFalse();
     }
 
     @ParameterizedTest
@@ -150,14 +158,10 @@ class ExtensionArchiveDeliveryTest {
             }
         });
         when(packages.resolvePin("tenant", "workspace", pin)).thenReturn(new ExtensionPackages.ResolvedPackage(descriptor, lease, Map.of()));
-        when(packages.supportsSignedDownload()).thenReturn(true);
-        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(false));
         var upload = new CompletableFuture<Map<String, Object>>();
         when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file))).thenReturn(upload);
         try {
             var delivered = prepare();
-            verify(transport, "workspace".equals(isolation) ? org.mockito.Mockito.times(1) : never()).supportsExtensionFetch(binding);
-            verify(packages, never()).resolveExternalPin(any(), any(), any());
             assertThat(Files.exists(file)).isTrue();
             assertThat(delivered.isDone()).isFalse();
             if ("consumer-cancelled".equals(outcome)) {
@@ -179,41 +183,50 @@ class ExtensionArchiveDeliveryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"success", "worker-failure", "stale-before-fetch", "stale-after-fetch"})
-    void externalFetchRequiresCurrentBindingAndNeverFallsBackToUpload(String outcome) throws Exception {
+    @ValueSource(strings = {"success", "worker-failure", "stale-before-upload", "stale-after-upload"})
+    void uploadRequiresCurrentBindingBeforeAndAfterDelivery(String outcome) throws Exception {
         configurePreparation("workspace");
-        when(packages.supportsSignedDownload()).thenReturn(true);
-        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(true));
-        var signed = new ExtensionArchives.SignedDownload(URI.create("https://storage.example/archive?signature=test"), 3);
-        var resolved = new ExtensionPackages.SignedPackage(descriptor, signed, Map.of("setting", "value"));
-        when(packages.resolveExternalPin("tenant", "workspace", pin)).thenReturn(resolved);
-        var fetch = new CompletableFuture<Map<String, Object>>();
-        when(transport.fetchExtensionPackage(binding, pin.packageDigest(), signed)).thenReturn(fetch);
-        if ("stale-before-fetch".equals(outcome)) {
-            when(bindings.findById("binding")).thenReturn(null);
-        }
-        var prepared = prepare();
-        if ("stale-before-fetch".equals(outcome)) {
-            verify(transport, never()).fetchExtensionPackage(any(), any(), any());
-        } else {
-            assertThat(prepared.isDone()).isFalse();
-            if ("stale-after-fetch".equals(outcome)) {
+        Path file = Files.createTempFile("extension-binding-test-", ".archive");
+        Files.write(file, new byte[] {1, 2, 3});
+        var lease = new ExtensionArchives.Archive(file, () -> {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        var resolved = new ExtensionPackages.ResolvedPackage(descriptor, lease, Map.of("setting", "value"));
+        when(packages.resolvePin("tenant", "workspace", pin)).thenReturn(resolved);
+        var upload = new CompletableFuture<Map<String, Object>>();
+        when(transport.installExtensionPackage(binding, pin.packageDigest(), file)).thenReturn(upload);
+        try {
+            if ("stale-before-upload".equals(outcome)) {
                 when(bindings.findById("binding")).thenReturn(null);
             }
-            if ("worker-failure".equals(outcome)) {
-                fetch.completeExceptionally(new IOException("Worker fetch outcome unknown"));
+            var prepared = prepare();
+            if ("stale-before-upload".equals(outcome)) {
+                verify(transport, never()).installExtensionPackage(any(), any(), any());
             } else {
-                fetch.complete(Map.of("protocolVersion", 1, "packageDigest", pin.packageDigest()));
+                assertThat(prepared.isDone()).isFalse();
+                if ("stale-after-upload".equals(outcome)) {
+                    when(bindings.findById("binding")).thenReturn(null);
+                }
+                if ("worker-failure".equals(outcome)) {
+                    upload.completeExceptionally(new IOException("Worker upload outcome unknown"));
+                } else {
+                    upload.complete(Map.of("protocolVersion", 1, "packageDigest", pin.packageDigest()));
+                }
+                verify(transport).installExtensionPackage(binding, pin.packageDigest(), file);
             }
-            verify(transport).fetchExtensionPackage(binding, pin.packageDigest(), signed);
+            if ("success".equals(outcome)) {
+                assertThat(prepared.join()).containsEntry("settings", Map.of(pin.extensionId(), resolved.settings()));
+            } else {
+                assertThat(prepared.isCompletedExceptionally()).isTrue();
+            }
+        } finally {
+            upload.completeExceptionally(new IOException("test cleanup"));
+            lease.close();
         }
-        if ("success".equals(outcome)) {
-            assertThat(prepared.join()).containsEntry("settings", Map.of(pin.extensionId(), resolved.settings()));
-            assertThat(prepared.join().toString()).doesNotContain("signature");
-        } else {
-            assertThat(prepared.isCompletedExceptionally()).isTrue();
-        }
-        verify(transport, never()).installExtensionPackage(any(), any(), any());
     }
 
     @Test
@@ -241,5 +254,24 @@ class ExtensionArchiveDeliveryTest {
         } finally {
             lease.close();
         }
+    }
+
+    @Test
+    void invalidateConfirmedDigestsForcesReprobeAfterWorkerCacheLoss() throws Exception {
+        configurePreparation("workspace");
+        when(packages.resolvePinMetadata("tenant", "workspace", pin))
+                .thenReturn(new ExtensionPackages.PinMetadata(descriptor, Map.of()));
+        when(transport.probeExtensionPackages(eq(binding), any(), eq(false)))
+                .thenReturn(CompletableFuture.completedFuture(java.util.Set.of(pin.packageDigest())));
+
+        prepare().toCompletableFuture().join();
+        prepare().toCompletableFuture().join();
+        verify(transport, org.mockito.Mockito.times(1)).probeExtensionPackages(eq(binding), any(), eq(false));
+
+        assertThat(preparation.get().invalidateConfirmedDigests(binding.getLease().getLeaseId())).isTrue();
+        assertThat(preparation.get().invalidateConfirmedDigests(binding.getLease().getLeaseId())).isFalse();
+
+        prepare().toCompletableFuture().join();
+        verify(transport, org.mockito.Mockito.times(2)).probeExtensionPackages(eq(binding), any(), eq(false));
     }
 }

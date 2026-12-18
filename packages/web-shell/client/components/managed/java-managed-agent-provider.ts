@@ -874,9 +874,6 @@ export function createJavaManagedAgentProvider(
             sessionId,
             ...(request.turnId ? { turnId: request.turnId } : {}),
             ...(request.turnIds ? { turnIds: [...request.turnIds] } : {}),
-            ...(request.includeRemoved !== undefined
-              ? { includeRemoved: request.includeRemoved }
-              : {}),
             ...(request.cursor ? { cursor: request.cursor } : {}),
             ...(request.limit !== undefined ? { limit: request.limit } : {}),
           },

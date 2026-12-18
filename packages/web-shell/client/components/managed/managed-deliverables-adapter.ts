@@ -153,6 +153,9 @@ export function createManagedDeliverablesArtifactsProvider(
       return deliverables.downloadContent(sessionId, artifact.id, {
         revision: artifact.revision,
         signal: options?.signal,
+        ...(options?.maxBytes !== undefined
+          ? { maxBytes: options.maxBytes }
+          : {}),
       });
     },
   };

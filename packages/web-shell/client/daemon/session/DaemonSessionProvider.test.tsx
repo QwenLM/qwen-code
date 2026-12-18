@@ -3841,7 +3841,7 @@ describe('DaemonSessionProvider', () => {
     expect(connection?.models?.[0]?.reasoningPreview?.effort).toBe('xhigh');
   });
 
-  it('restores workspace reasoning preview after clearing live context models', async () => {
+  it('keeps the workspace reasoning preview separate from live session effort across clear', async () => {
     sdkMocks.workspaceProviders.mockResolvedValue(
       workspaceProvidersWithReasoningPreview(),
     );
@@ -3887,7 +3887,11 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(connection?.context?.sessionId).toBe('lazy-session');
-    expect(connection?.models?.[0]?.reasoningPreview).toBeUndefined();
+    expect(connection?.reasoning?.effort).toBe('medium');
+    expect(connection?.models?.[0]).toMatchObject({
+      contextWindow: 131_072,
+      reasoningPreview: { effort: 'xhigh' },
+    });
 
     await act(async () => {
       await actions?.clearSession();
@@ -3895,6 +3899,8 @@ describe('DaemonSessionProvider', () => {
 
     expect(connection?.sessionId).toBeUndefined();
     expect(connection?.context).toBeUndefined();
+    expect(connection?.reasoning).toBeUndefined();
+    expect(connection?.models?.[0]?.contextWindow).toBeUndefined();
     expect(connection?.models?.[0]?.reasoningPreview).toEqual({
       enabled: true,
       effort: 'xhigh',
@@ -4925,6 +4931,36 @@ describe('DaemonSessionProvider', () => {
     expect(connection?.capabilities?.features).toContain(
       'workspace_runtime_removal',
     );
+  });
+
+  it.each([
+    ['session-1', undefined, 12],
+    ['session-b', undefined, undefined],
+    ['session-1', '/other-workspace', undefined],
+  ] as const)('summary count for %s (%s)', async (id, cwd, expected) => {
+    sdkMocks.sessions.push(
+      createMockSession({
+        context: async () => ({
+          ...sessionContextWithModels('session-1'),
+          state: { _meta: { contextSummaryCount: 12 } },
+        }),
+      }),
+      createMockSession({ sessionId: id, workspaceCwd: cwd }),
+    );
+    let actions: DaemonSessionActions | undefined;
+    let count: number | undefined;
+    function Harness() {
+      actions = useDaemonActions();
+      count = useDaemonConnection().contextSummaryCount;
+      return null;
+    }
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    let load!: Promise<void>;
+    act(() => {
+      load = requireActions(actions).loadSession(id, { workspaceCwd: cwd });
+    });
+    await act(() => load);
+    expect(count).toBe(expected);
   });
 
   it('uses session context models over workspace provider defaults', async () => {
@@ -9860,7 +9896,7 @@ describe('DaemonSessionProvider', () => {
       autoConnect: true,
       reconnectDelayMs: 1,
       maxReconnectDelayMs: 1,
-      historyPageSize: 40,
+      historyPageSize: 100,
     });
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
     expect(session.getTranscriptPage).not.toHaveBeenCalled();
@@ -9888,7 +9924,7 @@ describe('DaemonSessionProvider', () => {
       session.sessionId,
       {
         beforeRecordId: 'record-retained',
-        limit: 40,
+        limit: 100,
         clientId: session.clientId,
       },
     );
@@ -19934,8 +19970,10 @@ describe('DaemonSessionProvider', () => {
       }),
     );
     let connection: DaemonConnectionState | undefined;
+    let actions: DaemonSessionActions | undefined;
 
     function Harness() {
+      actions = useDaemonActions();
       connection = useDaemonConnection();
       return null;
     }
@@ -19956,9 +19994,36 @@ describe('DaemonSessionProvider', () => {
         'Transcript snapshot for session big-1 is too large to index (1073741825 bytes, max 1073741824 bytes)',
       errorStatus: 413,
     });
+    expect(connection?.transcriptTooLarge?.sessionId).toBe('big-1');
+    expect(connection?.transcriptTooLarge?.snapshotSize).toBe(1073741825);
     expect(connection?.missingSession).not.toBe(true);
     expect(connection?.sessionId).toBeUndefined();
     expect(eventsCalls).toBe(1);
+    act(() => void requireActions(actions).newSession());
+    expect(connection?.transcriptTooLarge).toBeUndefined();
+    act(() => root?.unmount());
+    root = null;
+  });
+
+  it('leaves transcriptTooLarge unset for an untyped 413', async () => {
+    sdkMocks.capabilities.mockResolvedValue({ features: [] });
+    const untyped = new DaemonHttpError(413, { error: 'x' }, 'x');
+    sdkMocks.sessions.push(
+      createMockSession({
+        async *events() {
+          yield* [];
+          throw untyped;
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await act(async () => wait(100));
+    expect(connection?.transcriptTooLarge).toBeUndefined();
   });
 
   it('retries a memory-pressure 413 rather than dropping the session', async () => {

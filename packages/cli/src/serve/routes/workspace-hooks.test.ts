@@ -15,7 +15,7 @@ import {
   loadSettings,
   readSettingsSnapshot,
   SETTINGS_VERSION,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { createMutationGate } from '../auth.js';
 import {

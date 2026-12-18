@@ -889,6 +889,9 @@ function makeBridge(
       });
       return { removed: workspaceCwd === SECONDARY_CWD };
     },
+    reorderMidTurnMessages: vi.fn(() => ({
+      reordered: workspaceCwd === SECONDARY_CWD,
+    })),
     sendMidTurnMessagesNow(
       sessionId: string,
       context?: BridgeClientRequestContext,
@@ -1058,7 +1061,12 @@ function makeBridge(
       if (options.shellImpl) {
         return options.shellImpl(sessionId, command, signal, context);
       }
-      return { exitCode: 0, output: workspaceCwd, aborted: false };
+      return {
+        exitCode: 0,
+        output: workspaceCwd,
+        aborted: false,
+        timedOut: false,
+      };
     },
     async branchSession(sessionId: string) {
       primaryOnlyMutationCalls.push({ route: 'branch', sessionId });
@@ -1110,6 +1118,9 @@ function makeBridge(
     },
     async cancelSession(sessionId: string) {
       cancelCalls.push(sessionId);
+    },
+    async skipRetryDelay() {
+      return { skipped: false };
     },
     recordHeartbeat(sessionId: string) {
       heartbeatCalls.push(sessionId);
@@ -1339,6 +1350,16 @@ async function makeHarness(opts?: {
 
 function host() {
   return `127.0.0.1:${baseOpts.port}`;
+}
+
+function reorderMessages(
+  app: Awaited<ReturnType<typeof makeHarness>>['app'],
+  id = '22222222-2222-4222-a222-222222222222',
+) {
+  return request(app)
+    .post(`/session/${id}/mid-turn-messages/reorder`)
+    .set('Host', host())
+    .send({ messageId: 'a', targetId: 'b', position: 'after' });
 }
 
 describe('multi-workspace session dispatch', () => {
@@ -1952,7 +1973,12 @@ describe('multi-workspace session dispatch', () => {
             { once: true },
           );
         });
-        return { exitCode: null, output: '', aborted: true };
+        return {
+          exitCode: null,
+          output: '',
+          aborted: true,
+          timedOut: false,
+        };
       },
     });
     const pending = request(app)
@@ -4225,6 +4251,19 @@ describe('multi-workspace session dispatch', () => {
     expect(sendNowRes.status).toBe(200);
     expect(sendNowRes.body).toEqual({ requested: true });
 
+    await reorderMessages(app)
+      .set('Authorization', TEST_AUTHORIZATION)
+      .set('X-Qwen-Client-Id', 'secondary-client')
+      .expect(200, { reordered: true });
+    expect(secondaryBridge.reorderMidTurnMessages).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      'a',
+      'b',
+      'after',
+      { clientId: 'secondary-client' },
+    );
+    expect(primaryBridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+
     const taskCancelRes = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/tasks/task-1/cancel')
       .set('Host', host())
@@ -4769,9 +4808,10 @@ describe('multi-workspace session dispatch', () => {
       )
         .set('X-Qwen-Client-Id', 'secondary-client')
         .send({}),
+      auth(reorderMessages(missing.app, 'missing')),
     ]);
     expect(missingResponses.map((response) => response.status)).toEqual([
-      404, 404, 404, 404, 404, 404,
+      404, 404, 404, 404, 404, 404, 404,
     ]);
     for (const response of missingResponses) {
       expect(response.body.code).toBe('session_not_found');
@@ -4783,6 +4823,7 @@ describe('multi-workspace session dispatch', () => {
       expect(bridge.removeArtifactCalls).toEqual([]);
       expect(bridge.removeMidTurnMessageCalls).toEqual([]);
       expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
     }
 
     const duplicate = makeSummary('duplicate-session', PRIMARY_CWD);
@@ -4808,21 +4849,21 @@ describe('multi-workspace session dispatch', () => {
           '/session/duplicate-session/mid-turn-messages/send-now',
         ),
       ).send({}),
+      auth(reorderMessages(ambiguous.app, 'duplicate-session')),
     ]);
     expect(ambiguousResponses.map((response) => response.status)).toEqual([
-      500, 500, 500, 500,
+      500, 500, 500, 500, 500,
     ]);
     for (const response of ambiguousResponses) {
       expect(response.body.code).toBe('ambiguous_session_owner');
     }
-    expect(ambiguous.primaryBridge.languageCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.languageCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.continueCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.continueCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.sendMidTurnNowCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.sendMidTurnNowCalls).toEqual([]);
+    for (const bridge of [ambiguous.primaryBridge, ambiguous.secondaryBridge]) {
+      expect(bridge.languageCalls).toEqual([]);
+      expect(bridge.continueCalls).toEqual([]);
+      expect(bridge.removeMidTurnMessageCalls).toEqual([]);
+      expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+    }
   });
 
   it('preserves primary routing for remaining mutations', async () => {
@@ -4958,21 +4999,20 @@ describe('multi-workspace session dispatch', () => {
         )
         .set('Host', host())
         .send({}),
+      reorderMessages(app),
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([
-      401, 401, 401, 401, 401,
+      401, 401, 401, 401, 401, 401,
     ]);
-    expect(primaryBridge.metadataCalls).toEqual([]);
-    expect(secondaryBridge.metadataCalls).toEqual([]);
-    expect(primaryBridge.taskCancelCalls).toEqual([]);
-    expect(secondaryBridge.taskCancelCalls).toEqual([]);
-    expect(primaryBridge.goalClearCalls).toEqual([]);
-    expect(secondaryBridge.goalClearCalls).toEqual([]);
-    expect(primaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(secondaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(primaryBridge.sendMidTurnNowCalls).toEqual([]);
-    expect(secondaryBridge.sendMidTurnNowCalls).toEqual([]);
+    for (const bridge of [primaryBridge, secondaryBridge]) {
+      expect(bridge.metadataCalls).toEqual([]);
+      expect(bridge.taskCancelCalls).toEqual([]);
+      expect(bridge.goalClearCalls).toEqual([]);
+      expect(bridge.removeMidTurnMessageCalls).toEqual([]);
+      expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+    }
   });
 
   it('advertises streaming BTW only when every runtime bridge supports it', async () => {
@@ -5245,10 +5285,11 @@ describe('multi-workspace session dispatch', () => {
         .set('Host', host())
         .set('Authorization', TEST_AUTHORIZATION)
         .send({}),
+      reorderMessages(app).set('Authorization', TEST_AUTHORIZATION),
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([
-      403, 403, 403, 403, 403, 403, 403, 403, 403,
+      403, 403, 403, 403, 403, 403, 403, 403, 403, 403,
     ]);
     for (const response of responses) {
       expect(response.body.code).toBe('untrusted_workspace');
@@ -5261,6 +5302,7 @@ describe('multi-workspace session dispatch', () => {
       expect(bridge.getMidTurnMessagesCalls).toEqual([]);
       expect(bridge.removeMidTurnMessageCalls).toEqual([]);
       expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
       expect(bridge.taskCancelCalls).toEqual([]);
       expect(bridge.goalClearCalls).toEqual([]);
     }
@@ -7125,6 +7167,37 @@ describe('multi-workspace session dispatch', () => {
         first.body.sessions[0].sessionId,
       );
       expect(second.body.nextCursor).toBeUndefined();
+      expect(secondaryBridge.listCalls).toEqual([]);
+    });
+  });
+
+  it('promotes a persisted secondary parent before paging without live merge', async () => {
+    await withRuntimeDir(async () => {
+      const parent = '550e8400-e29b-41d4-a716-446655440189';
+      const child = '550e8400-e29b-41d4-a716-446655440181';
+      const old = '2026-07-08T00:00:00.000Z';
+      const recent = '2026-07-08T01:00:00.000Z';
+      for (const sessionId of [parent, child]) {
+        const timestamp = sessionId === child ? recent : old;
+        await writeStoredSession({
+          sessionId,
+          timestamp,
+          cwd: SECONDARY_CWD,
+          prompt: sessionId,
+          mtime: new Date(timestamp),
+          parentSessionId: sessionId === child ? parent : undefined,
+        });
+      }
+      const { app, secondaryBridge } = await makeHarness({
+        secondaryTrusted: false,
+      });
+      const first = await request(app)
+        .get('/workspaces/secondary-id/sessions?size=1&groupByParent=true')
+        .set('Host', host())
+        .expect(200);
+      expect(first.body.sessions).toMatchObject([
+        { sessionId: parent, updatedAt: old, groupSortAt: recent },
+      ]);
       expect(secondaryBridge.listCalls).toEqual([]);
     });
   });

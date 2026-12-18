@@ -13,8 +13,11 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
-import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
-import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
+import {
+  loadSettings,
+  SETTINGS_VERSION,
+} from '@qwen-code/settings/config/settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import {
   createWorkspaceRegistry,
@@ -136,6 +139,36 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(
       (await request(app).get('/capabilities')).body.firstTaskAvailable,
     ).toBeUndefined();
+  });
+
+  it('hides first tasks while another non-live workspace is registered', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'first-task-'));
+    tmpDirs.push(home);
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 2 });
+    Object.assign(runtimes[0]!, { sessionRuntimeBaseDir: home });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(res.body.firstTaskAvailable).toBeUndefined();
+  });
+
+  it('keeps first tasks while the only other workspace is a live conversation', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'first-task-'));
+    tmpDirs.push(home);
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 2 });
+    Object.assign(runtimes[0]!, { sessionRuntimeBaseDir: home });
+    Object.assign(runtimes[1]!, { provenance: 'live-conversation' as const });
+    const live = await request(app).get('/capabilities').expect(200);
+    expect(live.body.firstTaskAvailable).toBe(true);
+    Object.assign(runtimes[1]!, { provenance: undefined });
+    const persistent = await request(app)
+      .get('/capabilities')
+      .set('If-None-Match', live.headers['etag'] as string)
+      .expect(200);
+    expect(persistent.body.firstTaskAvailable).toBeUndefined();
+    expect(persistent.headers['etag']).not.toBe(live.headers['etag']);
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {

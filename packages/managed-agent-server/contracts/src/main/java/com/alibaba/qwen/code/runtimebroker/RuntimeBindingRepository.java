@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** Persistence boundary for physical Runtime generations. */
 public interface RuntimeBindingRepository {
@@ -145,6 +146,41 @@ public interface RuntimeBindingRepository {
     public boolean isStorageFenced(String tenantId, String storageId, String operationId);
 
     public List<RuntimeBindingRecord> findByStorage(String tenantId, String storageId, String afterBindingId, int limit);
+
+    /**
+     * Finds the active binding matching {@code leaseId} within the given tenant
+     * and storage without scanning and decrypting unrelated historical rows.
+     */
+    public default Optional<RuntimeBindingRecord> findActiveByLeaseId(
+            String tenantId, String storageId, String leaseId) {
+        if (tenantId == null || storageId == null || leaseId == null) {
+            return Optional.empty();
+        }
+        String cursor = null;
+        RuntimeBindingRecord match = null;
+        for (int page = 0; page < 10; page++) {
+            List<RuntimeBindingRecord> batch = findByStorage(tenantId, storageId, cursor, 100);
+            if (batch.isEmpty()) {
+                break;
+            }
+            for (RuntimeBindingRecord record : batch) {
+                boolean matchesLease = record != null && record.isActive()
+                        && ((record.getLease() != null && leaseId.equals(record.getLease().getLeaseId()))
+                                || (record.getProvisionSeed() != null && leaseId.equals(record.getProvisionSeed().getLeaseId())));
+                if (matchesLease) {
+                    if (match != null) {
+                        return Optional.empty();
+                    }
+                    match = record;
+                }
+            }
+            if (batch.size() < 100) {
+                break;
+            }
+            cursor = batch.get(batch.size() - 1).getBindingId();
+        }
+        return Optional.ofNullable(match);
+    }
 
     public RuntimeBindingRecord findOrCreate(RuntimeProvisionRequest request);
 

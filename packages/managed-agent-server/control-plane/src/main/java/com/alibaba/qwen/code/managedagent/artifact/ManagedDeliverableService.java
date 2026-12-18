@@ -38,6 +38,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -58,6 +59,8 @@ public class ManagedDeliverableService {
     public static final long DEFAULT_MAX_CONTENT_BYTES = 32L * 1024 * 1024;
     public static final String DEFAULT_OSS_KEY_PREFIX = "managed-deliverables/";
     private static final int DEFAULT_MAX_CONCURRENT_READS = 4;
+    private static final int DEFAULT_MAX_CONCURRENT_UPLOADS = 8;
+    private static final int INLINE_UPLOAD_MAX_BYTES = 512 * 1024;
     private static final Duration DEFAULT_READ_TIMEOUT = Duration.ofMinutes(2);
     private static final Duration DEFAULT_READ_REVALIDATION = Duration.ofSeconds(5);
     private static final int STREAM_BUFFER_BYTES = 64 * 1024;
@@ -75,6 +78,7 @@ public class ManagedDeliverableService {
     private final Duration readTimeout;
     private final Duration readRevalidationInterval;
     private final Semaphore readers;
+    private final Semaphore uploads = new Semaphore(DEFAULT_MAX_CONCURRENT_UPLOADS);
 
     @Autowired
     public ManagedDeliverableService(
@@ -240,7 +244,7 @@ public class ManagedDeliverableService {
         try {
             requireDownloadableSession(tenant, sessionId);
             String id = DeliverableValidation.validateDeliverableId(deliverableId);
-            DeliverableRecord record = store.findDeliverable(tenant.tenantId(),
+            DeliverableRecord record = store.findDeliverableMetadata(tenant.tenantId(),
                             sessionId, id)
                     .orElseThrow(ManagedDeliverableService::notFound);
             if ("removed".equals(record.status())) {
@@ -295,15 +299,17 @@ public class ManagedDeliverableService {
             long started = System.nanoTime();
             long timeoutNanos = readTimeout.toNanos();
             long revalidationNanos = readRevalidationInterval.toNanos();
-            long[] nextAccessCheck = {Long.MIN_VALUE};
+            boolean[] accessChecked = {false};
+            long[] lastAccessCheck = {0L};
             Runnable guard = () -> {
                 long now = System.nanoTime();
                 if (now - started > timeoutNanos) {
                     throw unavailable();
                 }
-                if (now >= nextAccessCheck[0]) {
+                if (!accessChecked[0] || now - lastAccessCheck[0] >= revalidationNanos) {
                     requireDownloadableSession(tenant, sessionId);
-                    nextAccessCheck[0] = now + revalidationNanos;
+                    lastAccessCheck[0] = now;
+                    accessChecked[0] = true;
                 }
             };
             try {
@@ -353,13 +359,23 @@ public class ManagedDeliverableService {
                         byte[] buffer = new byte[STREAM_BUFFER_BYTES];
                         int count = input.read(buffer);
                         guard.run();
+                        if (count > size) {
+                            throw unavailable();
+                        }
                         writeContentHeaders(response, record, etag, selection, size);
                         response.flushBuffer();
+                        OutputStream output = response.getOutputStream();
                         while (count != -1) {
-                            guard.run();
-                            response.getOutputStream().write(buffer, 0, count);
+                            if (sent + count > size) {
+                                throw new IOException(
+                                        "Deliverable stream exceeded expected " + size + " bytes");
+                            }
+                            output.write(buffer, 0, count);
                             sent += count;
                             count = input.read(buffer);
+                            if (count != -1) {
+                                guard.run();
+                            }
                         }
                         if (sent != size) {
                             throw new IOException(
@@ -397,8 +413,14 @@ public class ManagedDeliverableService {
                 ? null : request.promptId().trim();
         String explicitTurnId = DeliverableValidation.validateOptionalTurnId(
                 request.turnId());
+        if (request.deliverables() == null || request.deliverables().isEmpty()) {
+            throw badRequest("invalid_deliverable", "At least one deliverable item is required.");
+        }
         List<UpsertCommand> commands = new ArrayList<>(request.deliverables().size());
         for (InternalDeliverableItem item : request.deliverables()) {
+            if (item == null) {
+                throw badRequest("invalid_deliverable", "Deliverable item is required.");
+            }
             commands.add(DeliverableValidation.validateUpsert(
                     item.title(), item.kind(), item.storage(),
                     StringUtils.isBlank(item.source()) ? "tool" : item.source(),
@@ -432,7 +454,7 @@ public class ManagedDeliverableService {
                 expectedSha256);
         String mimeType = DeliverableValidation.validateOptionalMimeType(
                 rawMimeType);
-        DeliverableRecord existing = store.findDeliverable(tenantId, sessionId, id)
+        DeliverableRecord existing = store.findDeliverableMetadata(tenantId, sessionId, id)
                 .orElseThrow(ManagedDeliverableService::notFound);
         if ("removed".equals(existing.status())) {
             throw notFound();
@@ -450,9 +472,14 @@ public class ManagedDeliverableService {
 
         WriterAuthorization writerAuth = new WriterAuthorization(writerToken,
                 workspaceId, writerId, writerGeneration);
-        Path tempFile = Files.createTempFile("qwen-deliverable-", ".tmp");
+        if (!uploads.tryAcquire()) {
+            throw new ManagedAgentException(503, "deliverable_upload_busy",
+                    "Deliverable content upload capacity is busy.");
+        }
+        Path tempFile = null;
         try {
-            StreamedUpload streamed = spoolBoundedUpload(body, tempFile);
+            StreamedUpload streamed = bufferOrSpoolUpload(body);
+            tempFile = streamed.tempFile();
             if (normalizedSha256 != null
                     && !normalizedSha256.equals(streamed.sha256())) {
                 throw badRequest("invalid_deliverable_digest",
@@ -462,7 +489,11 @@ public class ManagedDeliverableService {
                     ? expectedRevision : existing.revision();
             String objectKey = buildObjectKey(tenantId, sessionId, id,
                     revisionSlot);
-            objects.putIfAbsent(objectKey, tempFile);
+            if (streamed.inlineBytes() != null) {
+                objects.putIfAbsent(objectKey, streamed.inlineBytes());
+            } else {
+                objects.putIfAbsent(objectKey, tempFile);
+            }
             AttachContentOutcome outcome;
             try {
                 outcome = store.attachContent(tenantId, sessionId, id,
@@ -481,16 +512,23 @@ public class ManagedDeliverableService {
             }
             return toPublic(outcome.deliverable());
         } finally {
-            Files.deleteIfExists(tempFile);
+            if (tempFile != null) {
+                Files.deleteIfExists(tempFile);
+            }
+            uploads.release();
         }
     }
 
-    private StreamedUpload spoolBoundedUpload(InputStream body, Path tempFile)
+    private StreamedUpload bufferOrSpoolUpload(InputStream body)
             throws IOException {
         MessageDigest digest = DigestUtils.getSha256Digest();
         long total = 0;
+        int inlineCap = (int) Math.min(INLINE_UPLOAD_MAX_BYTES, maxContentBytes);
         byte[] buffer = new byte[STREAM_BUFFER_BYTES];
-        try (OutputStream out = Files.newOutputStream(tempFile)) {
+        ByteArrayOutputStream memory = new ByteArrayOutputStream(Math.min(inlineCap, STREAM_BUFFER_BYTES));
+        Path tempFile = null;
+        OutputStream fileOut = null;
+        try {
             int read;
             while ((read = body.read(buffer)) != -1) {
                 total += read;
@@ -501,10 +539,39 @@ public class ManagedDeliverableService {
                                     + maxContentBytes + " bytes.");
                 }
                 digest.update(buffer, 0, read);
-                out.write(buffer, 0, read);
+                if (fileOut == null) {
+                    if (total <= inlineCap) {
+                        memory.write(buffer, 0, read);
+                    } else {
+                        tempFile = Files.createTempFile("qwen-deliverable-", ".tmp");
+                        fileOut = Files.newOutputStream(tempFile);
+                        memory.writeTo(fileOut);
+                        memory = null;
+                        fileOut.write(buffer, 0, read);
+                    }
+                } else {
+                    fileOut.write(buffer, 0, read);
+                }
             }
+            if (fileOut != null) {
+                fileOut.close();
+                fileOut = null;
+                return new StreamedUpload(total, HexFormat.of().formatHex(digest.digest()), null, tempFile);
+            }
+            return new StreamedUpload(total, HexFormat.of().formatHex(digest.digest()), memory.toByteArray(), null);
+        } catch (IOException | RuntimeException failure) {
+            if (fileOut != null) {
+                try {
+                    fileOut.close();
+                } catch (IOException ignored) {
+                    // Best effort close before deleting partial temp file.
+                }
+            }
+            if (tempFile != null) {
+                Files.deleteIfExists(tempFile);
+            }
+            throw failure;
         }
-        return new StreamedUpload(total, HexFormat.of().formatHex(digest.digest()));
     }
 
     private String buildObjectKey(String tenantId, String sessionId,
@@ -730,6 +797,6 @@ public class ManagedDeliverableService {
     private record DecodedCursor(long updatedAt, String deliverableId) {
     }
 
-    private record StreamedUpload(long sizeBytes, String sha256) {
+    private record StreamedUpload(long sizeBytes, String sha256, byte[] inlineBytes, Path tempFile) {
     }
 }

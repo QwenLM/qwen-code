@@ -40,8 +40,12 @@ export interface ManagedDeliverablesState {
   readArtifactContent?: (
     artifact: WebShellSessionArtifact,
     signal?: AbortSignal,
+    maxBytes?: number,
   ) => Promise<Blob>;
-  downloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
+  downloadArtifact?: (
+    artifact: WebShellSessionArtifact,
+    signal?: AbortSignal,
+  ) => Promise<void>;
 }
 
 interface ManagedDeliverablesRecord {
@@ -160,12 +164,12 @@ export function useManagedDeliverables({
       if (controller.signal.aborted || requestIdRef.current !== requestId) {
         return;
       }
-      completedVersionRef.current = {
-        sessionId,
-        provider: activeProvider,
-        version: requestedVersion,
-      };
       if (isUnsupportedEndpointError(caught)) {
+        completedVersionRef.current = {
+          sessionId,
+          provider: activeProvider,
+          version: requestedVersion,
+        };
         setRecord({
           sessionId,
           provider: activeProvider,
@@ -174,6 +178,7 @@ export function useManagedDeliverables({
           truncated: false,
         });
       } else {
+        completedVersionRef.current = null;
         const message =
           caught instanceof Error ? caught.message : String(caught);
         setRecord((current) => {
@@ -287,6 +292,7 @@ export function useManagedDeliverables({
     return async (
       artifact: WebShellSessionArtifact,
       signal?: AbortSignal,
+      maxBytes?: number,
     ): Promise<Blob> => {
       const targetSessionId = artifact.sessionId ?? sessionId;
       if (!targetSessionId || isArtifactContentReadBlocked(artifact)) {
@@ -295,6 +301,7 @@ export function useManagedDeliverables({
       return reader.call(activeProvider, artifact, {
         sessionId: targetSessionId,
         signal,
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
       });
     };
   }, [activeProvider, sessionId]);

@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.PackageChildGrant;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -71,7 +72,7 @@ final class PackageChildGrantAdmission {
         if (!ActionAdmissionGuards.ownerIdentityAdmits(ActionAdmissionGuards.ownerRow(jdbc, tenant, parent), actorId)) {
             return Optional.empty();
         }
-        String suffix = lock ? " FOR UPDATE" : "";
+        String suffix = lock ? JdbcLockClauses.share(jdbc) : "";
         var pointers = jdbc.queryForList("SELECT record_resource_id FROM ma_session_record WHERE tenant_id=? AND session_id=?"
                         + " AND record_kind='DOMAIN' AND domain='child_run' AND record_id=?" + suffix, String.class, tenant, parent, runId);
         if (pointers.size() != 1) {
