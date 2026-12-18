@@ -127,73 +127,90 @@ export function useStatusTail(options: Options) {
   }, [deadline]);
   const pr = items.find((item) => item.number !== undefined);
   useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
-  if (!items.length && !quick)
-    return {
-      leadingTail: leading,
-      prDetails: undefined,
-      hasStatusActions: false,
-    };
-  const leadingTail = (
-    <>
-      {leading}
-      {items.length > 0 ? (
-        <div
-          role="group"
-          aria-label={text.title}
-          className="group/status relative mt-3 flex min-w-0 flex-col items-start gap-1.5 pe-8 *:mt-0 pointer-coarse:pe-[44px]"
-        >
-          {quick?.tail}
-          {items.map(({ kind, number, expires }) => (
-            <FollowupButton
-              key={kind}
-              icon={statusIcons[kind]}
-              label={
-                number === undefined ? text[kind] : `${text[kind]} · #${number}`
-              }
-              onClick={(event) => {
-                event.stopPropagation();
-                if (Date.now() >= expires) return;
-                if (kind === 'git') options.onGit();
-                else if (kind === 'failed') onTasks?.();
-                else if (kind === 'draft') {
-                  const editor = editorRef.current;
-                  if (!editor || editor.getText() !== '') return;
-                  options.expand();
-                  editor.insertText(text.prompt);
-                } else setTrigger(event.currentTarget);
-              }}
-            />
-          ))}
-          <Button
-            variant="ghost"
-            type="button"
-            className="absolute end-0 top-0 size-6 text-muted-foreground opacity-0 group-hover/status:opacity-100 group-focus-within/status:opacity-100 pointer-coarse:size-[44px] pointer-coarse:opacity-100"
-            aria-label={text.dismiss}
-            onClick={() => setDismissed(sessionKey)}
-          >
-            <X aria-hidden="true" />
-          </Button>
-        </div>
-      ) : (
-        quick?.tail
-      )}
-      {pr && summary && trigger && (
-        <SessionActionSheet
-          open
-          onOpenChange={(open) => {
-            if (!open) setTrigger(null);
-          }}
-          session={summary}
-          label={summary.displayName || summary.sessionId}
-          time=""
-          completedUnread={false}
-          showDetails
-          readOnly
-          actions={[]}
-          returnFocusEl={trigger}
-        />
-      )}
-    </>
+  const draft = items.find(({ kind }) => kind === 'draft');
+  const views = items.filter(({ kind }) => kind !== 'draft');
+  const dismiss = (
+    <Button
+      variant="ghost"
+      type="button"
+      className="absolute end-0 top-0 size-6 text-muted-foreground opacity-0 group-hover/status:opacity-100 group-focus-within/status:opacity-100 pointer-coarse:size-[44px] pointer-coarse:opacity-100"
+      aria-label={text.dismiss}
+      onClick={() => setDismissed(sessionKey)}
+    >
+      <X aria-hidden="true" />
+    </Button>
   );
-  return { leadingTail, prDetails: quick?.details, hasStatusActions: true };
+  const prompts = draft ? (
+    <div
+      role="group"
+      aria-label={text.title}
+      className="group/status relative mt-3 flex min-w-0 flex-col items-start gap-1.5 pe-8 *:mt-0 pointer-coarse:pe-[44px]"
+    >
+      {quick?.tail}
+      <FollowupButton
+        icon={statusIcons.draft}
+        label={text.draft}
+        onClick={(event) => {
+          event.stopPropagation();
+          const editor = editorRef.current;
+          if (Date.now() >= draft.expires || !editor || editor.getText() !== '')
+            return;
+          options.expand();
+          editor.insertText(text.prompt);
+        }}
+      />
+      {!views.length && dismiss}
+    </div>
+  ) : (
+    quick?.tail
+  );
+  const intents = views.length
+    ? {
+        title: text.title,
+        dismiss,
+        items: views.map(({ kind, number, expires }) => ({
+          kind,
+          icon: statusIcons[kind],
+          label:
+            number === undefined ? text[kind] : `${text[kind]} · #${number}`,
+          onSelect(button: HTMLButtonElement) {
+            if (Date.now() >= expires) return;
+            if (kind === 'git') options.onGit();
+            else if (kind === 'failed') onTasks?.();
+            else setTrigger(button);
+          },
+        })),
+      }
+    : undefined;
+  const sheet = pr && summary && trigger && (
+    <SessionActionSheet
+      open
+      onOpenChange={(open) => {
+        if (!open) setTrigger(null);
+      }}
+      session={summary}
+      label={summary.displayName || summary.sessionId}
+      time=""
+      completedUnread={false}
+      showDetails
+      readOnly
+      actions={[]}
+      returnFocusEl={trigger}
+    />
+  );
+  return {
+    leadingTail:
+      prompts || sheet ? (
+        <>
+          {leading}
+          {prompts}
+          {sheet}
+        </>
+      ) : (
+        leading
+      ),
+    intents,
+    prDetails: quick?.details,
+    hasStatusActions: !!quick || items.length > 0,
+  };
 }
