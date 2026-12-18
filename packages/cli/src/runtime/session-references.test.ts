@@ -278,14 +278,14 @@ describe('session references', () => {
     const scope = new SessionReferenceScope(config, 'turn', () => true);
     const part = createSessionReferencePart(config, [{ session_id: id }]);
     const prepared = await scope.prepare([part]);
-    expect(prepared?.parts).toEqual([
-      {
-        text: expect.stringMatching(
-          /tool_search.*select:read_session.*tool_call/,
-        ),
-      },
-      part,
-    ]);
+    const preparedParts = prepared?.parts as Array<typeof part>;
+    expect(preparedParts).toHaveLength(1);
+    expect(preparedParts[0]!.text).toMatch(
+      /tool_search.*select:read_session.*tool_call/,
+    );
+    expect(preparedParts[0]!.text).toContain(
+      JSON.stringify([{ session_id: id }]),
+    );
     prepared!.accept();
     expect(registry.getFunctionDeclarations()).toEqual(before);
     const envelope = { name: 'read_session', arguments: { session_id: id } };
@@ -302,13 +302,11 @@ describe('session references', () => {
     const ids = scope.getAuthorizedIds();
     await scope.close();
     expect(registry.getTool('read_session')).toBeUndefined();
-    const history = [
-      { role: 'user', parts: prepared!.parts as Array<typeof part> },
-    ];
-    expect(
-      projectSessionReferenceHistory(history, config, 'turn')[0].parts?.[1]
-        .text,
-    ).toContain('expired');
+    const history = [{ role: 'user', parts: preparedParts }];
+    const expired = projectSessionReferenceHistory(history, config, 'turn')[0]
+      .parts?.[0];
+    expect(expired?.text).toContain('expired');
+    expect(expired?.text).not.toContain('tool_search');
     const retry = new SessionReferenceScope(config, 'retry', () => true);
     const pending = await retry.prepare([], ids);
     expect(retry.getAuthorizedIds()).toEqual([]);

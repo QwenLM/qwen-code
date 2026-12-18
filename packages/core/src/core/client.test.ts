@@ -93,6 +93,7 @@ import {
 import type { ModelsConfig } from '../models/modelsConfig.js';
 import { UnauthorizedError } from '../utils/errors.js';
 import { retryWithBackoff } from '../utils/retry.js';
+import { BuiltinAgentRegistry } from '../subagents/builtin-agents.js';
 import {
   CompressionStatus,
   LlmEventType,
@@ -17074,6 +17075,7 @@ Other open files:
       vi.mocked(toolReg.getFunctionDeclarations).mockReturnValue([
         { name: ToolNames.AGENT },
       ]);
+      promptAgentReachable = true;
       priv().announcedAgents = new Map([['old-agent', 'Old agent']]);
       vi.mocked(buildChangedAgentsReminder).mockClear();
     });
@@ -17109,6 +17111,7 @@ Other open files:
     });
 
     it('announces a deferred roster only with both bridge declarations', async () => {
+      promptAgentReachable = undefined;
       const registry = mockConfig.getToolRegistry();
       vi.mocked(registry.getDeferredToolSummary).mockReturnValue([
         { name: ToolNames.AGENT, description: 'delegate' },
@@ -17127,16 +17130,16 @@ Other open files:
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
-    it('returns early when listing agents fails', async () => {
+    it('announces the builtin roster when listing agents fails', async () => {
       const addHistorySpy = await drainListing(
         vi.fn().mockRejectedValue(new Error('agent list failed')),
       );
-
-      expect(new Set(priv().announcedAgents.keys())).toEqual(
-        new Set(['old-agent']),
+      expect([...priv().announcedAgents.keys()].sort()).toEqual(
+        BuiltinAgentRegistry.getBuiltinAgents()
+          .map(({ name }) => name)
+          .sort(),
       );
-      expect(buildChangedAgentsReminder).not.toHaveBeenCalled();
-      expect(addHistorySpy).not.toHaveBeenCalled();
+      expect(addHistorySpy).toHaveBeenCalled();
     });
 
     it('emits no reminder when agents are unchanged', async () => {

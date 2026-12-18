@@ -30,7 +30,10 @@ import type {
 } from '@google/genai';
 import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
-import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
+import {
+  hasDeferredToolBridge,
+  isDeferredToolBridgeAvailable,
+} from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
 import type { Span } from '@opentelemetry/api';
 import process from 'node:process';
@@ -210,6 +213,7 @@ import {
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
 import type { DeferredToolSummary } from '../tools/tool-registry.js';
+import { BuiltinAgentRegistry } from '../subagents/builtin-agents.js';
 import { replayUiTelemetryFromConversation } from '../services/sessionService.js';
 import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 import { markApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
@@ -876,8 +880,7 @@ export class LlmClient {
     return (
       declared.has(ToolNames.AGENT) ||
       (this.config.getToolMode?.() !== ToolMode.CodeModeOnly &&
-        declared.has(ToolNames.TOOL_SEARCH) &&
-        declared.has(ToolNames.TOOL_CALL) &&
+        hasDeferredToolBridge(declared) &&
         this.config
           .getToolRegistry()
           .getDeferredToolSummary()
@@ -908,7 +911,9 @@ export class LlmClient {
       return agents.map(({ name, description }) => ({ name, description }));
     } catch (error) {
       debugLogger.warn('visibleAgents: listSubagents failed', error);
-      return undefined;
+      return BuiltinAgentRegistry.getBuiltinAgents().map(
+        ({ name, description }) => ({ name, description }),
+      );
     }
   }
 
@@ -3059,7 +3064,9 @@ export class LlmClient {
   }
 
   private async drainAgentReminders(): Promise<void> {
-    const agents = await this.visibleAgents();
+    const agents = await this.visibleAgents(
+      this.config.getPromptAgentReachable?.(),
+    );
     if (!agents) return;
     const currentNames = new Set(agents.map(({ name }) => name));
     const removedAgentNames = [...this.announcedAgents.keys()].filter(

@@ -279,11 +279,13 @@ export class ReadSessionTool extends BaseDeclarativeTool<
 export function createSessionReferencePart(
   config: Config,
   references: readonly SessionReference[],
+  directBridge = false,
 ): Part {
   const part = {
     text: renderSessionReferences(
       references,
       config.getToolMode?.() === ToolMode.CodeModeOnly,
+      directBridge,
     ),
   };
   referenceParts.set(part, references);
@@ -396,16 +398,14 @@ export class SessionReferenceScope {
         return true;
       });
       if (allowed.length > 0) {
-        if (
-          firstBlock &&
-          isDirectToolBridgeAvailable(this.config.getToolRegistry())
-        ) {
-          // Keep the reference block intact so history projection can expire it.
-          preparedParts.push({
-            text: 'If read_session is not declared for this turn, use tool_search with query "select:read_session", then tool_call with name "read_session" and arguments containing session_id.',
-          });
-        }
-        preparedParts.push(createSessionReferencePart(this.config, allowed));
+        preparedParts.push(
+          createSessionReferencePart(
+            this.config,
+            allowed,
+            firstBlock &&
+              isDirectToolBridgeAvailable(this.config.getToolRegistry()),
+          ),
+        );
       }
     }
     return {

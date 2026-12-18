@@ -7864,7 +7864,7 @@ export class Session implements SessionContext {
               modelPrompt === undefined &&
               promptText.includes(`@${SESSION_MENTION_PREFIX}`)
             ) {
-              const reference = await raceWithAbort(pendingSend.signal, () =>
+              const references = await raceWithAbort(pendingSend.signal, () =>
                 this.#prepareSessionReferencePart(
                   promptText,
                   pendingSend.signal,
@@ -7878,7 +7878,7 @@ export class Session implements SessionContext {
                 }
                 throw error;
               });
-              if (reference) parts = [reference, ...parts];
+              if (references.length > 0) parts = [...references, ...parts];
             }
 
             // On the shared round `LlmClient` starts the recall itself.
@@ -12835,13 +12835,13 @@ export class Session implements SessionContext {
           !this.servesChannel &&
           userText.includes(`@${SESSION_MENTION_PREFIX}`)
         ) {
-          const reference = await withTimeoutSignal(
+          const references = await withTimeoutSignal(
             abortSignal,
             MID_TURN_QUEUE_RESOLVE_TIMEOUT_MS,
             (signal) =>
               this.#prepareSessionReferencePart(userText, abortSignal, signal),
-          ).catch(() => undefined);
-          if (reference) built.push(reference);
+          ).catch((): Part[] => []);
+          if (references.length > 0) built.push(...references);
         }
       }
       recordMidTurnMessage(
@@ -12860,7 +12860,7 @@ export class Session implements SessionContext {
     text: string,
     turnSignal: AbortSignal,
     signal = turnSignal,
-  ): Promise<Part | undefined> {
+  ): Promise<Part[]> {
     const promptId = promptIdContext.getStore();
     const ownsTurn = () =>
       this.pendingPrompt?.signal === turnSignal && !turnSignal.aborted;
@@ -12869,14 +12869,14 @@ export class Session implements SessionContext {
       !ownsTurn() ||
       this.requiresManagedConversationBinding
     )
-      return;
+      return [];
 
     const references = await resolveSessionReferences(
       extractAtPathCommands(text),
       this.config,
       signal,
     );
-    if (references.length === 0 || !ownsTurn() || signal.aborted) return;
+    if (references.length === 0 || !ownsTurn() || signal.aborted) return [];
 
     const owner = (this.sessionReferenceScope ??= {
       signal: turnSignal,
@@ -12887,15 +12887,18 @@ export class Session implements SessionContext {
         deriveLedgerTurnKey,
       ),
     });
-    if (owner.signal !== turnSignal) return;
+    if (owner.signal !== turnSignal) return [];
     const prepared = await owner.scope.prepare([
       createSessionReferencePart(this.config, references),
     ]);
-    if (!prepared || !ownsTurn() || signal.aborted) return;
+    if (!prepared || !ownsTurn() || signal.aborted) return [];
     prepared.accept();
-    return Array.isArray(prepared.parts)
-      ? (prepared.parts[0] as Part | undefined)
-      : undefined;
+    const preparedParts = Array.isArray(prepared.parts)
+      ? prepared.parts
+      : [prepared.parts];
+    return preparedParts.map((part) =>
+      typeof part === 'string' ? { text: part } : (part as Part),
+    );
   }
 
   async #clearSessionReferenceTool(signal: AbortSignal): Promise<void> {

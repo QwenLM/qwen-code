@@ -271,9 +271,27 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
     // check above can fail. Image generation is deferred, so it is advertised
     // in the legacy request's deferred-tools reminder rather than its top-level
     // declaration list.
-    expect(
-      JSON.stringify(modelRequests[beforeLegacy]?.messages ?? []),
-    ).toContain('image_gen');
+    const legacyMessages = (modelRequests[beforeLegacy]?.messages ??
+      []) as Array<{
+      role?: string;
+      content?: string | Array<{ type?: string; text?: string }>;
+    }>;
+    const deferredReminder = legacyMessages
+      .filter((message) => message.role === 'user')
+      .flatMap((message) =>
+        typeof message.content === 'string'
+          ? [message.content]
+          : (message.content ?? [])
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text ?? ''),
+      )
+      .find((text) =>
+        text.startsWith(
+          '<system-reminder>\nThe following tools are reachable through `tool_search` and `tool_call`.',
+        ),
+      );
+    expect(deferredReminder).toContain('\n### Bundled\n');
+    expect(deferredReminder).toContain('- "image_gen"');
     const replacement = await bridge!.spawnOrAttach({
       workspaceCwd: workspace,
       sessionScope: 'thread',
