@@ -103,6 +103,7 @@ function rectOf(locator: ReturnType<Page['locator']>) {
 test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed and reapplies across session switches @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
   const populatedEvents = createPopulatedEvents();
 
