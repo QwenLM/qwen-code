@@ -45,6 +45,7 @@ export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
   compact: boolean;
   preparing?: boolean;
+  fill: (prompt: string) => boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
 }
@@ -163,14 +164,21 @@ function PrSuggestionsBar({
             className={cn(
               'inline-flex shrink-0 items-stretch rounded-full border border-border bg-background text-xs text-foreground transition-colors hover:border-foreground/25 dark:border-input dark:bg-input/25 dark:hover:border-foreground/30',
               isDetails && 'max-w-full shrink',
-              '[&_[data-web-shell-followup-edit]]:h-auto [&_[data-web-shell-followup-edit]]:w-7 [&_[data-web-shell-followup-edit]]:self-stretch',
-              '[&_[data-web-shell-followup-edit]]:rounded-s-none [&_[data-web-shell-followup-edit]]:rounded-e-full',
-              '[&_[data-web-shell-followup-edit]]:border-y-0 [&_[data-web-shell-followup-edit]]:border-e-0 [&_[data-web-shell-followup-edit]]:border-s [&_[data-web-shell-followup-edit]]:border-border/80',
-              '[&_[data-web-shell-followup-edit]]:px-0 [&_[data-web-shell-followup-edit]]:text-muted-foreground',
-              '[&_[data-web-shell-followup-edit]]:hover:bg-muted [&_[data-web-shell-followup-edit]]:hover:text-foreground',
-              '[&_[data-web-shell-followup-edit]]:active:translate-y-0',
-              '[&_[data-web-shell-followup-edit]_svg]:size-3.5',
-              '[&_[data-web-shell-followup-edit]]:pointer-coarse:min-h-[44px] [&_[data-web-shell-followup-edit]]:pointer-coarse:w-[44px]',
+              isDetails &&
+                '[&_[data-web-shell-followup-edit]]:h-auto [&_[data-web-shell-followup-edit]]:w-7 [&_[data-web-shell-followup-edit]]:self-stretch',
+              isDetails &&
+                '[&_[data-web-shell-followup-edit]]:rounded-s-none [&_[data-web-shell-followup-edit]]:rounded-e-full',
+              isDetails &&
+                '[&_[data-web-shell-followup-edit]]:border-y-0 [&_[data-web-shell-followup-edit]]:border-e-0 [&_[data-web-shell-followup-edit]]:border-s [&_[data-web-shell-followup-edit]]:border-border/80',
+              isDetails &&
+                '[&_[data-web-shell-followup-edit]]:px-0 [&_[data-web-shell-followup-edit]]:text-muted-foreground',
+              isDetails &&
+                '[&_[data-web-shell-followup-edit]]:hover:bg-muted [&_[data-web-shell-followup-edit]]:hover:text-foreground',
+              isDetails &&
+                '[&_[data-web-shell-followup-edit]]:active:translate-y-0',
+              isDetails && '[&_[data-web-shell-followup-edit]_svg]:size-3.5',
+              isDetails &&
+                '[&_[data-web-shell-followup-edit]]:pointer-coarse:min-h-[44px] [&_[data-web-shell-followup-edit]]:pointer-coarse:w-[44px]',
             )}
           >
             <Button
@@ -180,10 +188,10 @@ function PrSuggestionsBar({
               title={action.label}
               data-web-shell-followup-chip=""
               className={cn(
-                'h-auto min-h-7 cursor-pointer gap-1 rounded-s-full rounded-e-none border-0 ps-2.5 pe-2 py-1 text-start text-xs font-normal leading-tight text-foreground hover:bg-muted hover:text-foreground active:translate-y-0 disabled:opacity-55 pointer-coarse:min-h-[44px]',
+                'h-auto min-h-7 cursor-pointer gap-1 border-0 py-1 text-start text-xs font-normal leading-tight text-foreground hover:bg-muted hover:text-foreground active:translate-y-0 disabled:opacity-55 pointer-coarse:min-h-[44px]',
                 isDetails
-                  ? 'min-w-0 shrink whitespace-normal break-words'
-                  : 'whitespace-nowrap',
+                  ? 'min-w-0 shrink rounded-s-full rounded-e-none ps-2.5 pe-2 whitespace-normal break-words'
+                  : 'rounded-full px-2.5 whitespace-nowrap',
               )}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
@@ -192,21 +200,25 @@ function PrSuggestionsBar({
               }}
             >
               <span>{action.label}</span>
-              <ArrowUpRightIcon
-                size={14}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="size-3.5 shrink-0 text-muted-foreground/70 transition-colors group-hover/button:text-foreground rtl:-scale-x-100"
-              />
+              {isDetails ? (
+                <ArrowUpRightIcon
+                  size={14}
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground/70 transition-colors group-hover/button:text-foreground rtl:-scale-x-100"
+                />
+              ) : null}
             </Button>
-            <FollowupEditor
-              key={action.prompt}
-              label={action.label}
-              prompt={action.prompt}
-              disabled={disabled}
-              source={action.prompt}
-              onSend={(edited) => handleSelect(action.kind, edited)}
-            />
+            {isDetails ? (
+              <FollowupEditor
+                key={action.prompt}
+                label={action.label}
+                prompt={action.prompt}
+                disabled={disabled}
+                source={action.prompt}
+                onSend={(edited) => handleSelect(action.kind, edited)}
+              />
+            ) : null}
           </li>
         ))}
       </ul>
@@ -328,9 +340,14 @@ export function usePrSuggestionsState(
         prompt: prPrompt(text, kind, target.url),
       }));
     const summary = prAttentionSummary(text, attention);
-    const select = (kind: PrSuggestionKind, edited?: string) => {
+    const select = (
+      variant: 'tail' | 'details',
+      kind: PrSuggestionKind,
+      edited?: string,
+    ) => {
       const action = actions.find((item) => item.kind === kind);
       if (!action || Date.now() >= expires) return false;
+      if (variant === 'tail') return options.fill(action.prompt);
       return submit(edited ?? action.prompt, () => {
         const value = action.kind === 'analyze' ? `analysis:${key}` : key;
         setHandled((previous) => new Map(previous).set(owner, value));
@@ -350,7 +367,7 @@ export function usePrSuggestionsState(
         actions={actions}
         disabled={options.preparing}
         variant={variant}
-        onSelect={select}
+        onSelect={(kind, edited) => select(variant, kind, edited)}
         onDismiss={variant === 'tail' ? dismiss : undefined}
       />
     );

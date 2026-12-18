@@ -56,6 +56,7 @@ describe('PrSuggestions compact pill bar', () => {
   });
 
   function createStatusHarness(language: WebShellLanguage = 'en') {
+    const fill = vi.fn((_prompt: string) => true);
     const submit = vi.fn((_prompt: string, commit: () => void) => {
       commit();
       return true;
@@ -64,6 +65,7 @@ describe('PrSuggestions compact pill bar', () => {
     const prOptions: PrSuggestionOptions = {
       watch: null,
       compact: true,
+      fill,
       submit,
       clear,
     };
@@ -121,10 +123,17 @@ describe('PrSuggestions compact pill bar', () => {
       );
     }
 
-    return { render, submit, clear, prOptions, getState: () => latestState };
+    return {
+      render,
+      fill,
+      submit,
+      clear,
+      prOptions,
+      getState: () => latestState,
+    };
   }
 
-  it('renders a single PR header with concise multi-signal summary and deduplicated split-pill actions', () => {
+  it('renders a single PR header with concise multi-signal summary, draft-filling tail pills, and split-pill details', () => {
     const harness = createStatusHarness('en');
     harness.render(
       {
@@ -154,7 +163,7 @@ describe('PrSuggestions compact pill bar', () => {
       'conflict · 1 CI failed · running · changes requested · 2 unresolved reviews',
     );
 
-    // Compact mode keeps all 3 actions without truncating the 3rd.
+    // Compact mode keeps all 3 actions without truncating the 3rd, and omits edit controls below a reply.
     const tailChips = tail.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
     );
@@ -164,17 +173,18 @@ describe('PrSuggestions compact pill bar', () => {
       prMessages.en.labels.analyze,
       prMessages.en.labels.deep,
     ]);
+    expect(
+      tail.querySelectorAll('[data-web-shell-followup-edit]'),
+    ).toHaveLength(0);
     for (const chip of tailChips) {
       expect(chip.textContent).not.toContain('PR #42');
-      // Each chip shares its <li> split-pill container with its own edit button.
-      const li = chip.closest('li');
-      expect(li).not.toBeNull();
-      expect(
-        li!.querySelectorAll('[data-web-shell-followup-edit]'),
-      ).toHaveLength(1);
     }
+    act(() => tailChips[0]!.click());
+    expect(harness.fill).toHaveBeenCalledOnce();
+    expect(harness.fill.mock.calls[0]![0]).toContain(prUrl);
+    expect(harness.submit).not.toHaveBeenCalled();
 
-    // Details surface omits repeated header and dismiss button while keeping clean pill actions.
+    // Details surface omits repeated header and dismiss button while keeping split-pill edit actions.
     const details = host.querySelector('[data-testid="details"]')!;
     expect(
       details.querySelector('[data-web-shell-pr-suggestions-header]'),
@@ -191,6 +201,13 @@ describe('PrSuggestions compact pill bar', () => {
       prMessages.en.labels.analyze,
       prMessages.en.labels.deep,
     ]);
+    for (const chip of detailChips) {
+      const li = chip.closest('li');
+      expect(li).not.toBeNull();
+      expect(
+        li!.querySelectorAll('[data-web-shell-followup-edit]'),
+      ).toHaveLength(1);
+    }
   });
 
   it('shows running indicator alongside single failing CI and surfaces new comment summary', () => {
@@ -375,6 +392,7 @@ describe('PrSuggestions compact pill bar', () => {
       observedResult = usePrSuggestions(summaryWithConflict, 'en', {
         watch: null,
         compact: true,
+        fill: () => true,
         submit: () => true,
         clear: () => {},
       });

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowUpRightIcon } from 'lucide-react';
+import { ArrowUpRightIcon, MessageCircleIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -14,7 +14,9 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useI18n } from '../i18n';
+import { cn } from '../lib/utils';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { Button } from './ui/button';
@@ -25,18 +27,14 @@ export interface FollowupSuggestionsProps {
     | readonly string[]
     | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
+  readonly showSendControls?: boolean;
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
-/**
- * Clickable follow-up prompt list rendered directly beneath the latest
- * completed assistant turn (inside the transcript tail). Clicking an option
- * submits it immediately while leaving any unsent composer draft intact; the
- * list clears as soon as a follow-up is clicked or a new turn begins.
- */
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
   disabled = false,
+  showSendControls = false,
   onSelect,
 }: FollowupSuggestionsProps) {
   const { t } = useI18n();
@@ -103,34 +101,52 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
               disabled={disabled}
               title={text}
               data-web-shell-followup-chip
-              className="relative isolate h-auto min-h-8 min-w-0 flex-1 shrink cursor-pointer justify-between gap-2 rounded-none rounded-s-[calc(var(--radius-lg)-1px)] border-0 bg-transparent ps-3 pe-2 py-1.5 text-start text-sm font-normal leading-[1.43] text-foreground/80 whitespace-normal transition-colors before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-s-[calc(var(--radius-lg)-1px)] before:content-[''] before:transition-colors hover:bg-transparent hover:text-foreground hover:before:bg-muted/80 active:not-aria-[haspopup]:translate-y-0 active:before:bg-muted focus-visible:border-transparent focus-visible:ring-0 focus-visible:before:ring-2 focus-visible:before:ring-ring/50 focus-visible:before:ring-inset disabled:opacity-55 pointer-coarse:-my-[5px] pointer-coarse:min-h-[44px] pointer-coarse:py-[11px] pointer-coarse:before:inset-y-[5px] dark:hover:bg-transparent dark:hover:before:bg-muted/60"
+              className={cn(
+                "relative isolate h-auto min-h-8 min-w-0 flex-1 shrink cursor-pointer gap-2 border-0 bg-transparent py-1.5 text-start text-sm font-normal leading-[1.43] text-foreground/80 whitespace-normal transition-colors before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:content-[''] before:transition-colors hover:bg-transparent hover:text-foreground hover:before:bg-muted/80 active:not-aria-[haspopup]:translate-y-0 active:before:bg-muted focus-visible:border-transparent focus-visible:ring-0 focus-visible:before:ring-2 focus-visible:before:ring-ring/50 focus-visible:before:ring-inset disabled:opacity-55 pointer-coarse:-my-[5px] pointer-coarse:min-h-[44px] pointer-coarse:py-[11px] pointer-coarse:before:inset-y-[5px] dark:hover:bg-transparent dark:hover:before:bg-muted/60",
+                showSendControls
+                  ? 'justify-between rounded-none rounded-s-[calc(var(--radius-lg)-1px)] ps-3 pe-2 before:rounded-s-[calc(var(--radius-lg)-1px)]'
+                  : 'justify-start rounded-[calc(var(--radius-lg)-1px)] px-3 before:rounded-[calc(var(--radius-lg)-1px)]',
+              )}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation();
                 select(text);
               }}
             >
+              {!showSendControls && (
+                <MessageCircleIcon
+                  size={16}
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-muted-foreground/75 transition-colors group-hover/button:text-foreground"
+                />
+              )}
               <span className="line-clamp-2 min-w-0 break-words">{text}</span>
-              <ArrowUpRightIcon
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="size-4 shrink-0 text-muted-foreground/75 transition-colors group-hover/button:text-foreground rtl:-scale-x-100"
-              />
+              {showSendControls && (
+                <ArrowUpRightIcon
+                  size={16}
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-muted-foreground/75 transition-colors group-hover/button:text-foreground rtl:-scale-x-100"
+                />
+              )}
             </Button>
-            <span
-              aria-hidden="true"
-              className="my-1.5 w-px shrink-0 bg-border/70"
-            />
-            <FollowupEditor
-              key={prompt}
-              label={text}
-              prompt={prompt}
-              disabled={disabled}
-              source={typeof suggestions[0] === 'string' ? suggestions : prompt}
-              attached
-              onSend={(edited) => select(text, edited)}
-            />
+            {showSendControls && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="my-1.5 w-px shrink-0 bg-border/70"
+                />
+                <FollowupEditor
+                  key={prompt}
+                  label={text}
+                  prompt={prompt}
+                  disabled={disabled}
+                  source={prompt}
+                  attached
+                  onSend={(edited) => select(text, edited)}
+                />
+              </>
+            )}
           </li>
         ))}
       </ul>
@@ -138,13 +154,38 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   );
 });
 
+export function useFillFollowup(
+  editorRef: RefObject<EditorHandle | null>,
+  expand?: () => void,
+) {
+  return useCallback(
+    (text: string) => {
+      const editor = editorRef.current;
+      if (!editor || editor.isShellMode()) return false;
+      const draft = editor.getText();
+      // The submit path also treats command prefixes in prompt mode specially.
+      if (/^\s*[!/]/.test(draft)) return false;
+      // The hidden textarea must be visible before insertText focuses it.
+      if (expand) flushSync(expand);
+      if (draft === text || draft.endsWith('\n' + text)) {
+        editor.focus();
+        return true;
+      }
+      const prefix = draft && !draft.endsWith('\n') ? '\n' : '';
+      editor.insertText(prefix + text, { position: 'end' });
+      return true;
+    },
+    [editorRef, expand],
+  );
+}
+
 export interface UseFollowupTranscriptTailOptions {
   readonly leadingTail?: ReactNode;
   readonly leadingTailKey?: string;
   readonly suggestions: readonly string[] | undefined;
   readonly hidden?: boolean;
   readonly disabled?: boolean;
-  readonly editorRef: RefObject<EditorHandle | null>;
+  readonly onFill: (text: string) => boolean;
   readonly onCommitFollowup: () => void;
 }
 
@@ -160,28 +201,13 @@ export function useFollowupTranscriptTail({
   suggestions,
   hidden = false,
   disabled = false,
-  editorRef,
+  onFill,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
   tailContent: ReactNode | undefined;
   tailKey: string;
 } {
   const hasFollowups = !hidden && (suggestions?.length ?? 0) > 0;
-  const onSelect = useCallback(
-    (text: string, edited?: string) => {
-      const fromKeyboardFocus = Boolean(
-        typeof document !== 'undefined' &&
-          document.activeElement?.closest?.('[data-web-shell-followup-chip]'),
-      );
-      const submitted = editorRef.current?.selectFollowupChip(
-        edited ?? text,
-        onCommitFollowup,
-      );
-      if (fromKeyboardFocus && submitted) editorRef.current?.focus();
-      return submitted ?? false;
-    },
-    [editorRef, onCommitFollowup],
-  );
   const effectiveDisabled = hasFollowups && disabled;
   const tailContent = useMemo(() => {
     if (!hasFollowups) return leadingTail ?? undefined;
@@ -191,10 +217,19 @@ export function useFollowupTranscriptTail({
         <FollowupSuggestions
           suggestions={suggestions ?? []}
           disabled={effectiveDisabled}
-          onSelect={onSelect}
+          onSelect={(text) => {
+            if (onFill(text)) onCommitFollowup();
+          }}
         />
       </>
     );
-  }, [leadingTail, hasFollowups, suggestions, effectiveDisabled, onSelect]);
+  }, [
+    leadingTail,
+    hasFollowups,
+    suggestions,
+    effectiveDisabled,
+    onFill,
+    onCommitFollowup,
+  ]);
   return { tailContent, tailKey: leadingTailKey };
 }
