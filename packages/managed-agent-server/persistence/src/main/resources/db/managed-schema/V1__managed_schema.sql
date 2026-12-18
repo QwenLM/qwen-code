@@ -1208,12 +1208,11 @@ CREATE INDEX idx_ma_storage_owner_binding ON ma_storage_owner (binding_id, runti
 
 CREATE TABLE ma_tenant_guard (
     tenant_id VARCHAR(96) NOT NULL COMMENT 'Readable lock scope: tenant identity or an explicit cross-tenant/host sentinel.',
-    guard_domain VARCHAR(32) NOT NULL COMMENT 'Lock domain: runtime_placement or output_publication.',
-    -- Order guard_domain DESC so 'runtime_placement' sorts before 'output_publication',
-    -- matching the placement-before-publication lock order so secondary-index duplicate
-    -- next-key waits on 'runtime_placement' do not block inserting 'output_publication' (#21129).
-    CONSTRAINT uk_ma_tenant_guard_business_key UNIQUE (tenant_id, guard_domain DESC),
-    CONSTRAINT ck_ma_guard_domain CHECK ((CASE guard_domain WHEN 'runtime_placement' THEN 17 WHEN 'output_publication' THEN 18 ELSE -1 END = CHAR_LENGTH(guard_domain))),
+    -- Ascending order ('placement' < 'publication') matches the global
+    -- placement-before-publication lock order without requiring DESC indexes (#21129).
+    guard_domain VARCHAR(32) NOT NULL COMMENT 'Lock domain: placement or publication.',
+    CONSTRAINT uk_ma_tenant_guard_business_key UNIQUE (tenant_id, guard_domain),
+    CONSTRAINT ck_ma_guard_domain CHECK ((CASE guard_domain WHEN 'placement' THEN 9 WHEN 'publication' THEN 11 ELSE -1 END = CHAR_LENGTH(guard_domain))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_tenant_guard_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Tenant-scoped lock rows coordinating Runtime placement and output publication.';
