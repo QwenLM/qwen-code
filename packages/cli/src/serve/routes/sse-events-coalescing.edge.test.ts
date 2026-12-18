@@ -377,6 +377,198 @@ describe('SSE coalescing edge guards, ACP cadence, and queue-overflow relief', (
     expect(cleared500Timers.size).toBe(1);
   });
 
+  it('flushes the pending coalesced delta before stream_error when the session iterator throws (M23)', async () => {
+    const daemonLog = makeFakeDaemonLog();
+    const beforeActive = getActiveSseCount();
+    const { baseUrl } = await startRouteServer({
+      daemonLog,
+      sseCoalesceWindowMs: 12,
+      customSubscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          for (const [id, text] of [
+            [1, 'e1-'],
+            [2, 'e2-'],
+            [3, 'e3-'],
+          ] as const) {
+            yield {
+              id,
+              v: 1,
+              type: 'session_update',
+              promptId: 'p-m23',
+              data: {
+                sessionId: 'sess-m23',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text },
+                },
+              },
+            };
+          }
+          throw new Error('boom-iterator');
+        },
+      }),
+    });
+
+    const res = await fetch(`${baseUrl}/session/sess-m23/events`, {
+      headers: { Accept: 'text/event-stream' },
+    });
+    expect(res.status).toBe(200);
+    const frames = parseSseFramesFromText(await res.text());
+    const deltaFrames = frames.filter(
+      (frame) => extractSessionUpdate(frame.data) === 'agent_message_chunk',
+    );
+    expect(deltaFrames).toHaveLength(1);
+    expect(extractText(deltaFrames[0]!.data)).toBe('e1-e2-e3-');
+    const errorIndex = frames.findIndex(
+      (frame) => frame.data['type'] === 'stream_error',
+    );
+    expect(errorIndex).toBe(frames.length - 1);
+    expect(frames[errorIndex]!.data).toMatchObject({
+      type: 'stream_error',
+      data: { error: 'boom-iterator' },
+    });
+
+    await vi.waitFor(() => {
+      expect(getActiveSseCount()).toBe(beforeActive);
+    });
+    const closedCall = vi
+      .mocked(daemonLog.info)
+      .mock.calls.find(([message]) => message === 'SSE stream closed');
+    expect(closedCall?.[1]).toEqual(
+      expect.objectContaining({ closeReason: 'iterator_error' }),
+    );
+  });
+
+  it('flushes the pending coalesced mux delta before stream_error and mux_subscription_closed (M26)', async () => {
+    const { baseUrl } = await startRouteServer({
+      sseCoalesceWindowMs: 12,
+      customSubscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          for (const [id, text] of [
+            [1, 'm1-'],
+            [2, 'm2-'],
+            [3, 'm3-'],
+          ] as const) {
+            yield {
+              id,
+              v: 1,
+              type: 'session_update',
+              promptId: 'p-m26',
+              data: {
+                sessionId: 'sess-m26',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text },
+                },
+              },
+            };
+          }
+          throw new Error('mux-boom');
+        },
+      }),
+    });
+
+    const controller = new AbortController();
+    const muxRes = await fetch(`${baseUrl}/events/multiplex`, {
+      headers: { Accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+    expect(muxRes.status).toBe(200);
+    const streamId = muxRes.headers.get('x-qwen-sse-stream-id')!;
+    const streamToken = muxRes.headers.get(
+      MUX_STREAM_TOKEN_HEADER.toLowerCase(),
+    )!;
+
+    const reader = muxRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let raw = '';
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          raw += decoder.decode(value, { stream: true });
+        }
+      } catch {
+        /* closed */
+      }
+    })();
+    cleanups.push(async () => {
+      controller.abort();
+      await reader.cancel().catch(() => {});
+      await pump.catch(() => {});
+    });
+
+    const subRes = await fetch(
+      `${baseUrl}/events/multiplex/${streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-m26',
+          sessionId: 'sess-m26',
+          workspace: '/work/primary',
+        }),
+      },
+    );
+    expect(subRes.status).toBe(200);
+
+    await vi.waitFor(
+      () => {
+        const frames = parseSseFramesFromText(raw).map((f) => f.data);
+        expect(
+          frames.some(
+            (f) =>
+              f['type'] === 'mux_subscription_closed' &&
+              f['subscriptionId'] === 'sub-m26',
+          ),
+        ).toBe(true);
+      },
+      { timeout: 3000 },
+    );
+    controller.abort();
+    await pump.catch(() => {});
+
+    const frames = parseSseFramesFromText(raw).map((f) => f.data);
+    const deltaFrames = frames.filter(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-m26' &&
+        extractSessionUpdate(f['event'] as Record<string, unknown>) ===
+          'agent_message_chunk',
+    );
+    expect(deltaFrames).toHaveLength(1);
+    expect(
+      extractText(deltaFrames[0]!['event'] as Record<string, unknown>),
+    ).toBe('m1-m2-m3-');
+
+    const deltaIndex = frames.indexOf(deltaFrames[0]!);
+    const errorIndex = frames.findIndex(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-m26' &&
+        (f['event'] as Record<string, unknown>)['type'] === 'stream_error',
+    );
+    const closedIndex = frames.findIndex(
+      (f) =>
+        f['type'] === 'mux_subscription_closed' &&
+        f['subscriptionId'] === 'sub-m26',
+    );
+    expect(deltaIndex).toBeLessThan(errorIndex);
+    expect(errorIndex).toBeLessThan(closedIndex);
+    expect(frames[errorIndex]!['event']).toMatchObject({
+      type: 'stream_error',
+      data: { error: 'mux-boom' },
+    });
+    expect(frames[closedIndex]).toMatchObject({
+      reason: 'iterator_error',
+      error: 'mux-boom',
+    });
+  });
+
   it('delivers pre-batched 24ms ACP-cadence chunks without adding an egress window hold penalty (F1)', async () => {
     const bus = new EventBus(512, 16);
     // Use an 80ms window so a fixed-delay implementation would hold the first
