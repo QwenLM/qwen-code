@@ -374,6 +374,7 @@ function parseManifest(value: unknown): ManagedHookManifest {
         'eventName',
         'matcher',
         'sequential',
+        'sequentialGroup',
         'onceKey',
         'failClosed',
         'async',
@@ -423,6 +424,8 @@ function parseManifest(value: unknown): ManagedHookManifest {
         !['sequential', 'failClosed', 'async'].every(
           (key) => typeof hook[key] === 'boolean',
         ) ||
+        (hook['sequentialGroup'] !== undefined &&
+          (hook['sequential'] !== true || !text(hook['sequentialGroup']))) ||
         !(hook['onceKey'] === null || text(hook['onceKey'])) ||
         (hook['matcher'] !== undefined &&
           typeof hook['matcher'] !== 'string') ||

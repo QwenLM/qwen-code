@@ -260,6 +260,7 @@ describe('AutofixPrActionButton', () => {
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
   });
 
@@ -339,7 +340,42 @@ describe('AutofixPrActionButton', () => {
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/w/b',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
+  });
+
+  it('withholds retained resume and restart actions while watch state is not ready', () => {
+    const idle = makeWatch({ checkedRecently: false });
+    expect(
+      renderButton(makeContext([idle], { isWatchStateReady: () => false })),
+    ).toBeNull();
+    act(() => root?.unmount());
+    expect(
+      renderButton(
+        makeContext(
+          [
+            makeWatch({
+              checkedRecently: false,
+              watch: null,
+              ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+            }),
+          ],
+          { isWatchStateReady: () => false },
+        ),
+      ),
+    ).toBeNull();
+    act(() => root?.unmount());
+    expect(
+      renderButton(makeContext([idle], { isWatchStateReady: () => false }), {
+        targetSession: { sessionId: idle.session },
+      }),
+    ).toBeNull();
+    act(() => root?.unmount());
+    expect(
+      renderButton(
+        makeContext([makeWatch()], { isWatchStateReady: () => false }),
+      )?.textContent,
+    ).toBe('Watching');
   });
 
   it('suppresses start buttons when watch state is merged/closed, still loading, errored, or URL is malformed, and canonicalizes sub-page URLs', async () => {
@@ -488,6 +524,7 @@ describe('AutofixPrActionButton', () => {
         sessionId: 'sess-owner',
         workspaceCwd: '/repo',
         failureFallback: 'Could not resume the watch',
+        surfaceFailure: true,
       });
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
 
@@ -947,6 +984,48 @@ describe('AutofixPrActionButton', () => {
       });
       expect(ctx.startInSession).not.toHaveBeenCalled();
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
+    });
+
+    it('marks locally started only for fresh direct starts, not already-in-flight outcomes', async () => {
+      const markLocallyStarted = vi.fn();
+      const onStarted = vi.fn();
+      const inFlight = makeFleetContext([], {
+        startWatchNonPreemptive: vi.fn().mockResolvedValue({
+          ok: true,
+          transport: 'rest',
+          queued: false,
+          alreadyInFlight: true,
+        }),
+      });
+      const inFlightBtn = renderButton(
+        { ...inFlight.ctx, markLocallyStarted },
+        { targetSession: { sessionId: 'sess-bg' }, onStarted },
+      );
+      await act(async () => {
+        inFlightBtn!.click();
+        await Promise.resolve();
+      });
+      expect(markLocallyStarted).not.toHaveBeenCalled();
+      expect(onStarted).not.toHaveBeenCalled();
+
+      act(() => root?.unmount());
+      root = null;
+      container?.remove();
+      container = null;
+
+      const freshMark = vi.fn();
+      const freshStarted = vi.fn();
+      const fresh = makeFleetContext();
+      const freshBtn = renderButton(
+        { ...fresh.ctx, markLocallyStarted: freshMark },
+        { targetSession: { sessionId: 'sess-bg' }, onStarted: freshStarted },
+      );
+      await act(async () => {
+        freshBtn!.click();
+        await Promise.resolve();
+      });
+      expect(freshMark).toHaveBeenCalledWith('github.com/acme/widgets#42');
+      expect(freshStarted).toHaveBeenCalledOnce();
     });
   });
 });
