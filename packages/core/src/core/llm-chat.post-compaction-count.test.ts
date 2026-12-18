@@ -18,6 +18,7 @@ import type {
   GenerateContentConfig,
   GenerateContentResponse,
   Part,
+  Tool,
 } from '@google/genai';
 
 import { AuthType, type ContentGenerator } from './contentGenerator.js';
@@ -39,7 +40,11 @@ import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 
 import { ChatCompressionService } from '../services/chatCompressionService.js';
-import { estimateContentTokens } from '../services/tokenEstimation.js';
+import {
+  estimateContentTokens,
+  estimateSystemInstructionTokens,
+  estimateToolTokens,
+} from '../services/tokenEstimation.js';
 
 import { MIN_CLAMPED_OUTPUT_TOKENS } from './tokenLimits.js';
 import { getAutoMemorySnapshot } from '../memory/request-context.js';
@@ -913,6 +918,137 @@ describe('LlmChat post-compaction prompt count (#15486)', async () => {
           parts: [{ text: 'continue' }],
         });
         expect(payload.info.newTokenCount).toBe(30_000);
+      });
+    });
+
+    describe('output floor on a request rebuilt after compaction (#15486)', () => {
+      // A 16K window and an estimated count of 4,805: the 20K pad alone is
+      // larger than the window. Each rebuild re-clamps the output cap and
+      // overwrites the first send's, so each has to keep the same floor.
+      const maxOutputTokensAt = (index: number) =>
+        (requestAt(index).config as { maxOutputTokens?: number })
+          .maxOutputTokens;
+
+      /** History compacted to 4,805 estimated tokens before the send. */
+      async function compactedSmallWindowChat(
+        ...sendCompressions: Array<ReturnType<typeof compressResult>>
+      ) {
+        mockGeneratorConfig({ contextWindowSize: 16_000 });
+        mockCompressOnce(
+          compressed(25_668, 4_805, [userText('summary'), modelText('ok')]),
+          ...sendCompressions,
+        );
+        const target = newChat({
+          history: [userText('history'), modelText('response')],
+        });
+        await target.tryCompress('prompt-rebuild-floor-setup', true);
+        return target;
+      }
+
+      const compactedWithTurn = () => [
+        userText('summary'),
+        modelText('ok'),
+        userText('hi'),
+      ];
+
+      it('keeps it on the send that compacts', async () => {
+        mockGeneratorConfig({ contextWindowSize: 16_000 });
+        mockCompressOnce(
+          compressed(25_668, 4_805, [userText('summary'), modelText('ok')]),
+        );
+        mockStream(textStream('first send after compression'));
+        const target = newChat({
+          history: [userText('history'), modelText('response')],
+        });
+
+        const events = await sendCollect('hi', 'prompt-rebuild-auto', target);
+
+        expectCompressedEvent(events);
+        expect(maxOutputTokensAt(0)).toBe(MIN_CLAMPED_OUTPUT_TOKENS);
+      });
+
+      it('keeps it on the retry after a repetitive tool-call rejection', async () => {
+        const target = await compactedSmallWindowChat(
+          noop(4_805),
+          compressed(4_805, 4_805, compactedWithTurn()),
+        );
+        mockRequests(
+          Object.assign(
+            new Error(
+              '400 Repetitive tool calls detected in the conversation history.',
+            ),
+            { status: 400 },
+          ),
+          textStream('answer after compact'),
+        );
+
+        await sendCollect('hi', 'prompt-rebuild-repetitive', target);
+
+        expect(maxOutputTokensAt(0)).toBe(MIN_CLAMPED_OUTPUT_TOKENS);
+        expect(maxOutputTokensAt(1)).toBe(MIN_CLAMPED_OUTPUT_TOKENS);
+      });
+
+      it('caps it by the instructions and tools a count compacted from a walk leaves out', async () => {
+        // The count was a history walk when it was compacted, so 4,805 lacks
+        // the ~10,000-token system instruction and ~4,000-token tool
+        // declaration this request carries. The floor stops at what the
+        // request visibly sends, which fills the window instead of
+        // overflowing it by the 4,000 floor.
+        mockGeneratorConfig({ contextWindowSize: 16_000 });
+        mockCompressOnce(
+          compressed(25_668, 4_805, [userText('summary'), modelText('ok')]),
+          noop(4_805),
+        );
+        mockStream(textStream('first send after compression'));
+        const tools: Tool[] = [
+          {
+            functionDeclarations: [
+              { name: 'lookup', description: 'd'.repeat(4_000 * 4) },
+            ],
+          },
+        ];
+        const target = newChat({
+          history: [userText('history'), modelText('response')],
+          chatConfig: { systemInstruction: 's'.repeat(10_000 * 4), tools },
+        });
+        await target.tryCompress('prompt-walk-compaction-setup', true);
+
+        await sendDrain('hi', 'prompt-walk-compaction-floor', target);
+
+        const request = requestAt(0) as {
+          contents: Content[];
+          config: GenerateContentConfig & { maxOutputTokens: number };
+        };
+        expect(request.config.maxOutputTokens).toBeLessThan(
+          MIN_CLAMPED_OUTPUT_TOKENS,
+        );
+        expect(
+          estimateContentTokens(request.contents) +
+            estimateSystemInstructionTokens(request.config.systemInstruction) +
+            estimateToolTokens(request.config.tools) +
+            request.config.maxOutputTokens,
+        ).toBe(16_000);
+      });
+
+      it('keeps capping it by the padded estimate on the retry after a size rejection', async () => {
+        // The provider counted 17,000 where the count-based estimate said
+        // about 4,805: the under-count the pad insures against, so the pad
+        // still caps the floor, as before #15486.
+        const target = await compactedSmallWindowChat(
+          noop(4_805),
+          compressed(17_000, 4_805, compactedWithTurn()),
+        );
+        mockRequests(
+          new Error(
+            "This model's maximum context length is 16000 tokens. However, your messages resulted in 17000 tokens.",
+          ),
+          textStream('answer after compact'),
+        );
+
+        await sendCollect('hi', 'prompt-rebuild-overflow', target);
+
+        expect(maxOutputTokensAt(0)).toBe(MIN_CLAMPED_OUTPUT_TOKENS);
+        expect(maxOutputTokensAt(1)).toBeLessThan(MIN_CLAMPED_OUTPUT_TOKENS);
       });
     });
   });

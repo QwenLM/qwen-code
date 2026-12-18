@@ -151,16 +151,19 @@ export function recompressedRetryOutputTokens(
   contextWindow: number,
   firstSendPromptEstimate: number,
   compression: ChatCompressionInfo,
+  floorPadExclusion: number,
 ): number {
+  const prompt = Math.max(
+    0,
+    firstSendPromptEstimate -
+      compression.originalTokenCount +
+      compression.newTokenCount,
+  );
   return clampOutputTokensToWindow(
     outputCeiling,
     contextWindow,
-    Math.max(
-      0,
-      firstSendPromptEstimate -
-        compression.originalTokenCount +
-        compression.newTokenCount,
-    ),
+    prompt,
+    Math.max(0, prompt - floorPadExclusion),
   );
 }
 

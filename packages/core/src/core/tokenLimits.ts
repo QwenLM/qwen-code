@@ -143,11 +143,12 @@ export function clampOutputTokensToWindow(
   // the request goes out at 4000, i.e. 9000 > 8192 (#13252). Still ≥ 1 so
   // `max_tokens` stays provider-valid when the prompt already fills the
   // window. The caller of a count-based estimate passes it unpadded as
-  // `floorPromptTokens` (#15486): the 20K pad stands for overhead that count
-  // already carries, and on a window smaller than the pad a padded cap is
-  // negative for any prompt, so the request went out with max_tokens 1
-  // although the prompt fit. A fresh history walk really misses that
-  // overhead, so its padded estimate still sets the cap.
+  // `floorPromptTokens` (#15486), raised to what the request visibly carries:
+  // the 20K pad stands for overhead a count from provider usage already
+  // carries, and on a window smaller than the pad a padded cap is negative
+  // for any prompt, so the request went out with max_tokens 1 although the
+  // prompt fit. A fresh history walk really misses that overhead, so its
+  // padded estimate still sets the cap.
   const floor = Math.max(
     1,
     Math.min(MIN_CLAMPED_OUTPUT_TOKENS, contextWindowSize - floorPromptTokens),

@@ -83,6 +83,7 @@ import * as rr from './llm-chat-repetitive-recovery.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
   fitRestoredStartupContext,
+  floorPadExclusionFor,
   getHardRescueFailureMessage,
   reactiveRetryBudget,
   shouldStopAfterHardRescue,
@@ -3616,6 +3617,8 @@ export class LlmChat {
     const contextWindowForClamp =
       cgConfigForThresholds?.contextWindowSize ?? DEFAULT_TOKEN_LIMIT;
     let promptTokensForClamp = 0;
+    // The pad the first-send clamp kept off its floor; rebuilds reuse it.
+    let floorPadExclusion = 0;
 
     const previousGenerationConfig = options?.preparedRequest
       ? this.generationConfig
@@ -4376,10 +4379,18 @@ export class LlmChat {
         // shrink its grant but must not also cap the floor: on a window
         // smaller than the pad that left max_tokens 1 for a prompt that fits
         // (#15486). A fresh walk misses that overhead, so its padded estimate
-        // still caps the floor.
-        const floorPromptTokensForClamp =
-          this.lastPromptTokenCount > 0 ? promptTokensForClamp : undefined;
+        // still caps the floor, and so does what a count compacted from a walk
+        // leaves out (floorPadExclusionFor). The rebuilds after a compaction
+        // re-clamp and overwrite this cap, so they reuse the exclusion.
+        requestContents = buildRequestContents();
         if (this.promptCountIsEstimateDerived()) {
+          if (this.lastPromptTokenCount > 0)
+            floorPadExclusion = floorPadExclusionFor(
+              promptTokensForClamp,
+              requestContents,
+              { ...this.generationConfig, ...params.config },
+              imageTokenEstimate,
+            );
           promptTokensForClamp += ESTIMATE_CLAMP_OVERHEAD_PAD;
           debugLogger.debug(
             `[clamp] estimate-derived prompt count; padded by ` +
@@ -4392,7 +4403,7 @@ export class LlmChat {
           outputCeiling,
           contextWindowForClamp,
           promptTokensForClamp,
-          floorPromptTokensForClamp,
+          promptTokensForClamp - floorPadExclusion,
         );
         this.lastRequestMaxOutputTokens = clampedMaxOutputTokens;
         params = {
@@ -4402,7 +4413,6 @@ export class LlmChat {
             maxOutputTokens: clampedMaxOutputTokens,
           },
         };
-        requestContents = buildRequestContents();
       }
     } catch (error) {
       if (userContentAdded) {
@@ -4456,6 +4466,7 @@ export class LlmChat {
             promptEstimate: promptTokensForClamp - estimationPad,
             window: contextWindowForClamp,
             estimationPad,
+            floorPadExclusion,
           });
         }
 
@@ -5326,6 +5337,7 @@ export class LlmChat {
                         contextOverflow,
                         repetitiveToolCalls.isRepetitiveToolCalls,
                         outputCeiling,
+                        floorPadExclusion,
                       ),
                     );
                     // Drop the stale continuation before telling the UI to
