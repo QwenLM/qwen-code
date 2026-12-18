@@ -1366,6 +1366,7 @@ async function runPreparedHostedHarnessTextTurn(
               turnId: input.promptId,
               contextWindowSize,
               autoCompactThreshold: config.getAutoCompactThreshold(),
+              autoCompactTokenLimit: config.autoCompactTokenLimit,
               mcpToolNames:
                 input.toolTurn?.diagnosticMcpToolNames?.() ?? new Set(),
               origins: [
