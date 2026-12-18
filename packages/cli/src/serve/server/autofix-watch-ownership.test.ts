@@ -12,6 +12,8 @@ import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { writeCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { upsertSessionPr } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { autofixPrPaths } from '../../commands/autofix-pr/state.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
@@ -306,6 +308,35 @@ it('retains a first observed head change across the start lease and terminates o
   );
   expect((await readAutofixWatch(pr))?.disabled).toBe(true);
   expect(admit).toHaveBeenCalledTimes(1);
+});
+
+it('skips a superseded legacy cron generation for the PR but rejects an active one', async () => {
+  const { input } = await fixture(false);
+  const writeCron = (gateTask: string) =>
+    Storage.runWithResolvedRuntimeBaseDir(
+      input.runtime.sessionRuntimeBaseDir,
+      () =>
+        writeCronTasks(dir, [
+          {
+            id: 'job1',
+            cron: '*/2 * * * *',
+            prompt: 'Run /autofix-pr tick example/fixture#42',
+            recurring: true,
+            createdAt: Date.now(),
+            lastFiredAt: null,
+            sessionId,
+            gate: `qwen autofix-pr snapshot 42 --gate --repo example/fixture --host github.com --session ${sessionId} --task ${gateTask}`,
+          },
+        ]),
+    );
+
+  await writeCron('111111abcdef');
+  await expect(registerAutofixWatch(input)).resolves.toBeUndefined();
+
+  await writeCron(task);
+  await expect(registerAutofixWatch(input)).rejects.toThrow(
+    'active legacy schedule',
+  );
 });
 
 it('retries a failed native turn and does not acknowledge signals arriving during its successor', async () => {

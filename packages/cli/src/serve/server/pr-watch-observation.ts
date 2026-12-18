@@ -2277,6 +2277,7 @@ export async function observeWorkspacePrBindings(
       const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
+          !deps.nativeKeys?.has(target.key) &&
           !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
         (retry !== undefined && now() < retry) ||
         rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
@@ -2362,19 +2363,24 @@ export async function observeWorkspacePrBindings(
         const isLinked = Boolean(
           deps.linked?.keys.has(lifecyclePrKey(target.url) ?? ''),
         );
-        if (!plan.detail && !plan.comments) {
+        // A native watch advances its observedAt and delivers comment signals
+        // only through the full-view observation hook, so its quiet and
+        // comment-only fast paths would stale its health or drop the signal.
+        const detail =
+          plan.detail || (deps.nativeKeys?.has(target.key) ?? false);
+        if (!detail && !plan.comments) {
           remaining.delete(target);
           consumed += 1;
           deps.viewFailures?.delete(target.key);
           options.viewedThisTick?.add(target.key);
-        } else if (!plan.detail && plan.comments && !isLinked) {
+        } else if (!detail && plan.comments && !isLinked) {
           remaining.delete(target);
           commentsOnlyQueue.push({
             target,
             scopeKey,
             fingerprint: fpResult.fingerprint,
           });
-        } else if (plan.detail && !plan.comments) {
+        } else if (detail && !plan.comments) {
           skipCommentsForKey.add(target.key);
         }
       }

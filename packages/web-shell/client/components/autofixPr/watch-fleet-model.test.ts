@@ -82,6 +82,24 @@ describe('watch health', () => {
     expect(selectBatchWatchTargets(items)).toEqual([]);
     if (health && items.length) expect(items[0]?.isAutonomous).toBe(false);
   });
+
+  it('prefers the derived fixing phase when paused health reports a fresh fix', () => {
+    const watchEntry = makeWatchEntry({
+      health: 'paused',
+      fix: { attempt: 'a1', startedAt: '2026-12-15T00:00:00Z', fresh: true },
+    });
+    expect(watchEntry.phase).toBe('fixing');
+    const [item] = classifyOpenPrFleet([
+      {
+        prUrl: watchEntry.watch.url,
+        prNumber: 42,
+        watchEntry,
+        prState: 'open',
+      },
+    ]);
+    expect(item?.bucket).toBe('fixing');
+    expect(item?.isActivelyWatched).toBe(true);
+  });
 });
 
 describe('Strict watch readiness', () => {

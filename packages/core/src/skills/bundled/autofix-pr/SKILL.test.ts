@@ -323,8 +323,29 @@ describe('bundled autofix-pr skill', () => {
     // made from what schedule printed before the round, which nothing the
     // round's fix agent did can change.
     expect(body).toContain(
-      'For a standing watch proceed only after successful registration in step 7',
+      'For a standing watch proceed only after successful registration in step 6 (daemon) or step 7 (terminal)',
     );
+    // A daemon start/resume schedules once through the tool (which registers
+    // natively); verification never invokes schedule a second time, or the
+    // second task would supersede the one the round's --task names.
+    const startStep6 = body.slice(
+      body.indexOf('\n6. **Unless `--once`'),
+      body.indexOf('\n7. **Unless `--once`'),
+    );
+    const startStep7 = body.slice(
+      body.indexOf('\n7. **Unless `--once`'),
+      body.indexOf('\n8. **Run one round now**'),
+    );
+    expect(startStep6).toContain('run the `autofix_pr` tool for `schedule`');
+    expect(startStep6).toContain(
+      '`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`',
+    );
+    expect(startStep7).toContain('do not call `schedule` again');
+    const resume = body.slice(body.indexOf('## Resume'));
+    expect(resume).toContain(
+      'run this through the `autofix_pr` tool (`command: "schedule"`, `pr`, `again: true`) instead',
+    );
+    expect(resume).toContain('without calling `schedule` again');
     expect(body).toContain(
       "create the task with `cron_create` from step 6's `cron`, `recurring`, `gate` and `prompt`",
     );

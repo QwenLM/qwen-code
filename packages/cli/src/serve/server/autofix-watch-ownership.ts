@@ -451,6 +451,47 @@ function sameCronPr(
   return true;
 }
 
+async function cronGateSuperseded(
+  target: WorkspaceRuntime,
+  gate: Extract<ReturnType<typeof parseAutofixGate>, { kind: 'snapshot' }>,
+  pr: PrWatchIdentity,
+): Promise<boolean> {
+  if (!gate.session) return false;
+  const roots = new Set<string>([target.workspaceCwd]);
+  try {
+    const ownerWorktree = target.bridge.getSessionSummary(gate.session).worktree
+      ?.path;
+    if (ownerWorktree) roots.add(ownerWorktree);
+  } catch {
+    // Original owner session may already be cold/evicted.
+  }
+  try {
+    for (const wt of await cloneWorktreesOf(target.workspaceCwd)) roots.add(wt);
+  } catch {
+    // Not a git checkout (or worktree enumeration failed): the workspace root
+    // is still checked, and an unseen state fails closed below.
+  }
+  let sawState = false;
+  for (const root of roots) {
+    let state: ReturnType<typeof readState>;
+    try {
+      state = readState(autofixPrPaths(root, pr.number).statePath);
+    } catch {
+      return false;
+    }
+    if (!state || state.prNumber !== pr.number) continue;
+    sawState = true;
+    const live =
+      !state.ended &&
+      state.sessionId === gate.session &&
+      (gate.task === undefined
+        ? state.watch?.task === undefined
+        : state.watch?.task === gate.task);
+    if (live) return false;
+  }
+  return sawState;
+}
+
 async function checkCron(
   registry: WorkspaceRegistry,
   runtime: WorkspaceRuntime,
@@ -474,6 +515,7 @@ async function checkCron(
       const gate = parseAutofixGate(task.gate);
       if (gate.kind === 'none') continue;
       if (gate.kind === 'snapshot' && sameCronPr(gate, pr)) {
+        if (await cronGateSuperseded(target, gate, pr)) continue;
         throw new AutofixOwnershipConflict(
           'Watch conflicts with an active legacy schedule for this PR',
         );

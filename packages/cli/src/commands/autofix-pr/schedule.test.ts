@@ -540,4 +540,75 @@ describe('runSchedule', () => {
       undefined,
     );
   });
+
+  it('rejects malformed rollback snapshots and task ids without mutating the watch', () => {
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'abcdef123456',
+    };
+    write({ watch });
+    const encode = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
+    expect(() => runScheduleRollback(7, 'not-a-task')).toThrow(TypeError);
+    expect(() => runScheduleRollback(7, 'abcdef123456', 'not-a-task')).toThrow(
+      TypeError,
+    );
+    for (const invalid of [
+      Buffer.from('{', 'utf8').toString('base64'),
+      'A'.repeat(65_537),
+      encode({ watch: { every: 7, reply: true, instructions: '' } }),
+      encode({
+        watch: { every: 2, reply: true, instructions: '', task: 'zz' },
+      }),
+      encode({ lastWatch: null }),
+      encode({ auditOnStart: 'yes' }),
+      encode({ maxPushes: 0 }),
+      encode({ maxPushes: 'five' }),
+      encode({ activity: 'bad' }),
+    ]) {
+      expect(() =>
+        runScheduleRollback(7, 'abcdef123456', undefined, invalid),
+      ).toThrow('--restore-snapshot is invalid');
+    }
+    expect(state().watch).toEqual(watch);
+  });
+
+  it('rolls back a bare task and guards session ownership and in-flight fixes', () => {
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'abcdef123456',
+    };
+    write({ watch });
+    expect(runScheduleRollback(7, 'abcdef123456')).toEqual({
+      rolledBack: true,
+    });
+    expect(state().watch).toBeUndefined();
+
+    write({ watch });
+    process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
+    expect(() => runScheduleRollback(7, 'abcdef123456')).toThrow(
+      /watched by another session/,
+    );
+    expect(state().watch).toEqual(watch);
+
+    process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
+    writeFileSync(
+      paths.fixPath,
+      JSON.stringify({
+        version: 1,
+        attempt: 'aaaabbbbcccc',
+        task: 'abcdef123456',
+        head: HEAD,
+        startedAt: new Date().toISOString(),
+      }),
+    );
+    expect(() => runScheduleRollback(7, 'abcdef123456')).toThrow(
+      /fix agent is working/,
+    );
+    expect(state().watch).toEqual(watch);
+  });
 });

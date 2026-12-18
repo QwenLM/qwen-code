@@ -1267,4 +1267,95 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
     expect(viewBatch).toHaveBeenCalledTimes(1);
     expect(apply).toHaveBeenCalledTimes(1);
   });
+
+  it('forces a detail observation for a native watch even when its fingerprint is unchanged', async () => {
+    const url = prUrl(31);
+    const nativeKey = 'github.com/o/r#31';
+    const viewBatch = vi.fn(
+      async (_urls: readonly string[]) =>
+        new Map([[url, { kind: 'ok' as const, view: makeView(31) }]]),
+    );
+    const commentBatch = vi.fn(
+      async (_urls: readonly string[]) =>
+        new Map([
+          [
+            url,
+            { kind: 'ok' as const, unresolvedReviewThreads: 0, approvedBy: [] },
+          ],
+        ]),
+    );
+    const fpBatch = vi.fn(
+      async (_urls: readonly string[]) =>
+        new Map([
+          [url, { kind: 'ok' as const, fingerprint: makeFingerprint(31) }],
+        ]),
+    );
+    const onAutofixObservation = vi.fn().mockResolvedValue(undefined);
+    let clock = T0_MS;
+    const deps = {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequestsBatch: viewBatch,
+      viewCommentActivitiesBatch: commentBatch,
+      viewWatchFingerprintsBatch: fpBatch,
+      nativeKeys: new Set([nativeKey]),
+      onAutofixObservation,
+      now: () => clock,
+    };
+
+    await observeWorkspacePrBindings([binding(31)], deps);
+    expect(onAutofixObservation).toHaveBeenCalledTimes(1);
+    onAutofixObservation.mockClear();
+    viewBatch.mockClear();
+    commentBatch.mockClear();
+    fpBatch.mockClear();
+    clock += 5 * 60_000;
+
+    await observeWorkspacePrBindings([binding(31)], deps);
+    expect(fpBatch).toHaveBeenCalledTimes(1);
+    expect(viewBatch).toHaveBeenCalledTimes(1);
+    expect(commentBatch).not.toHaveBeenCalled();
+    expect(onAutofixObservation).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps observing a native-owned PR even after a sibling workspace viewed it this tick', async () => {
+    const url = prUrl(32);
+    const nativeKey = 'github.com/o/r#32';
+    const viewBatch = vi.fn(
+      async (_urls: readonly string[]) =>
+        new Map([[url, { kind: 'ok' as const, view: makeView(32) }]]),
+    );
+    const commentBatch = vi.fn(
+      async (_urls: readonly string[]) =>
+        new Map([
+          [
+            url,
+            { kind: 'ok' as const, unresolvedReviewThreads: 0, approvedBy: [] },
+          ],
+        ]),
+    );
+    const fpBatch = vi.fn(
+      async (_urls: readonly string[]) =>
+        new Map([
+          [url, { kind: 'ok' as const, fingerprint: makeFingerprint(32) }],
+        ]),
+    );
+    const onAutofixObservation = vi.fn().mockResolvedValue(undefined);
+    const deps = {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequestsBatch: viewBatch,
+      viewCommentActivitiesBatch: commentBatch,
+      viewWatchFingerprintsBatch: fpBatch,
+      nativeKeys: new Set([nativeKey]),
+      onAutofixObservation,
+      now: () => T0_MS,
+    };
+
+    const viewedThisTick = new Set([nativeKey]);
+    await observeWorkspacePrBindings([binding(32)], deps, { viewedThisTick });
+    expect(onAutofixObservation).toHaveBeenCalledTimes(1);
+  });
 });

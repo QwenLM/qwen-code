@@ -495,7 +495,10 @@ export function classifyPrDecisionBucket(input: {
     pendingStart,
     localQueued,
   } = input;
-  const phase = watchEntry?.watch.health ?? watchEntry?.phase;
+  const phase =
+    watchEntry?.phase === 'fixing'
+      ? 'fixing'
+      : (watchEntry?.watch.health ?? watchEntry?.phase);
   const fleetState = fleetItem?.state;
   const effectiveHeadSha =
     activity?.headSha ?? headSha ?? watchEntry?.watch.headSha;
@@ -648,6 +651,7 @@ export function classifyOpenPrFleet(
       health === 'needs_human' ||
       health === 'completed';
     const isActivelyWatched =
+      input.watchEntry?.phase === 'fixing' ||
       (health
         ? health === 'initializing' ||
           health === 'watching' ||
