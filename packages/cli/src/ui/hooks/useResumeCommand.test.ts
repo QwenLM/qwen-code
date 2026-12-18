@@ -136,32 +136,37 @@ vi.mock('../utils/resumeHistoryUtils.js', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  class SessionService {
-    constructor(_cwd: string) {}
-    assertLegacySessionExecution = vi.fn();
-    async loadSession(_sessionId: string) {
-      return (
-        resumeMocks.getPendingLoadSession() ??
-        Promise.resolve({
-          conversation: resumeMocks.makeConversation([
-            { role: 'user', parts: [{ text: 'hello' }] },
-          ]),
-        })
-      );
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    class SessionService {
+      constructor(_cwd: string) {}
+      assertLegacySessionExecution = vi.fn();
+      async loadSession(_sessionId: string) {
+        return (
+          resumeMocks.getPendingLoadSession() ??
+          Promise.resolve({
+            conversation: resumeMocks.makeConversation([
+              { role: 'user', parts: [{ text: 'hello' }] },
+            ]),
+          })
+        );
+      }
+      getSessionTitle(_sessionId: string) {
+        return resumeMocks.sessionTitle;
+      }
     }
-    getSessionTitle(_sessionId: string) {
-      return resumeMocks.sessionTitle;
-    }
-  }
 
-  return {
-    ...original,
-    SessionService,
-  };
-});
+    return {
+      ...original,
+      SessionService,
+    };
+  },
+);
 
 describe('useResumeCommand', () => {
   it('waits for the mode snapshot under the swap latch before loading', async () => {
