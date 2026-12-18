@@ -453,6 +453,10 @@ describe('auto-memory recall scan cache & optimizations', () => {
     it('bounds in-flight file stat concurrency and invokes cooperative yielding during multi-file cold scans', async () => {
       const refDir = path.join(getAutoMemoryRoot(projectRoot), 'reference');
       await fs.mkdir(refDir, { recursive: true });
+      // The walker stats realpath-resolved files, while `refDir` comes from
+      // os.tmpdir(): on macOS `/var` is a symlink to `/private/var`, so an
+      // unresolved prefix matches nothing and the concurrency pin goes vacuous.
+      const refDirReal = await fs.realpath(refDir);
       const filler = 'Repeated note content for yield test. '.repeat(20);
       await Promise.all(
         Array.from({ length: 120 }, (_, i) =>
@@ -471,7 +475,8 @@ describe('auto-memory recall scan cache & optimizations', () => {
         .spyOn(fs, 'stat')
         .mockImplementation(async (...args) => {
           const target = String(args[0]);
-          const isTopicFile = target.startsWith(refDir);
+          const isTopicFile =
+            target.startsWith(refDirReal) || target.startsWith(refDir);
           if (isTopicFile) {
             inFlightStats += 1;
             peakInFlightStats = Math.max(peakInFlightStats, inFlightStats);

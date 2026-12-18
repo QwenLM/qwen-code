@@ -44,6 +44,7 @@ import {
   listTrustedMemoryMarkdownFilesCached,
   lookupCachedCorpusStatus,
   MAX_WITNESS_LEGACY_FILES,
+  runWithConcurrency,
   storeCachedCorpusStatus,
   type CorpusRootWatchEntry,
   type CorpusWitnessFileEntry,
@@ -56,6 +57,9 @@ import {
 } from './memory-bootstrap-cache.js';
 import {
   parseAutoMemoryTopicDocument,
+  SCAN_FILE_CONCURRENCY,
+  SCAN_PARSE_YIELD_BATCH,
+  SCAN_STAT_YIELD_BATCH,
   scanAutoMemorySnapshot,
   validateStructuredAutoMemoryDocument,
   type ScannedAutoMemoryDocument,
@@ -312,8 +316,10 @@ export async function scanMemoryMetadataCorpusStatus(params: {
   // (which would trigger the one-way legacy -> structured switch) while
   // part of it could not be scanned.
   let unreadableDirs = 0;
-  const CORPUS_SCAN_CONCURRENCY = 32;
-  const maybeYield = createCooperativeYielder(32, 128);
+  const maybeYield = createCooperativeYielder(
+    SCAN_PARSE_YIELD_BATCH,
+    SCAN_STAT_YIELD_BATCH,
+  );
   const scannedRoots = await Promise.all(
     roots.map(async ({ root, scope, trustedAnchor }) => {
       const listed = await listTrustedMemoryMarkdownFilesCached(
@@ -343,12 +349,10 @@ export async function scanMemoryMetadataCorpusStatus(params: {
         legacy: boolean;
         witness?: CorpusWitnessFileEntry;
       }> = [];
-      let nextIndex = 0;
-      const workerCount = Math.min(CORPUS_SCAN_CONCURRENCY, entries.length);
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (nextIndex < entries.length) {
-          const entry = entries[nextIndex++]!;
-          const { relativePath, resolvedPath } = entry;
+      await runWithConcurrency(
+        entries,
+        SCAN_FILE_CONCURRENCY,
+        async ({ relativePath, resolvedPath }) => {
           let statFp;
           try {
             statFp = await statPathFingerprint(resolvedPath);
@@ -356,7 +360,7 @@ export async function scanMemoryMetadataCorpusStatus(params: {
             statFp = undefined;
           }
           if (statFp && !statFp.exists) {
-            continue;
+            return;
           }
           if (statFp && statFp.exists && !statFp.isDirectory) {
             const cached = getCachedStructuredMemoryFile(
@@ -375,14 +379,14 @@ export async function scanMemoryMetadataCorpusStatus(params: {
                   : {}),
               });
               await maybeYield(false);
-              continue;
+              return;
             }
           }
           let content: string;
           try {
             content = await fs.readFile(resolvedPath, 'utf-8');
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
             throw error;
           }
           const validation = validateStructuredAutoMemoryDocument(content);
@@ -411,9 +415,8 @@ export async function scanMemoryMetadataCorpusStatus(params: {
               : {}),
           });
           await maybeYield(true);
-        }
-      });
-      await Promise.all(workers);
+        },
+      );
       return {
         files,
         rootWatch,
