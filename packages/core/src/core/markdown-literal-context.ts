@@ -63,7 +63,8 @@ const THEMATIC_BREAK_RE =
   /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const HTML_TAG_NAME_RE = /^ {0,3}<\/?([a-z][a-z0-9-]*)/i;
-const SELF_CLOSING_HTML_START_RE = /^ {0,3}<[a-z][a-z0-9-]*[^>]*\/>/i;
+const SELF_CLOSING_HTML_START_RE =
+  /^ {0,3}<[a-z][a-z0-9-]*(?:[^>"']|"[^"]*"|'[^']*')*\/>/i;
 // HTML void elements have no close tag, so nothing on a later line can end them.
 const HTML_VOID_TAGS = new Set([
   'area',
@@ -157,7 +158,7 @@ export function applyTickRun(openTicks: number, run: number): number {
 // The boundary character keeps `</picture>` from counting as a close of `<p>`,
 // and requiring it avoids matching a partial tag at the rolling-tail edge.
 function htmlTagEndMatcher(tag: string): RegExp {
-  return new RegExp(`</${tag}[\\s/>]`, 'i');
+  return new RegExp(`</${tag}\\s*>\\s*$`, 'i');
 }
 
 export function measureLeadingIndent(line: string): number {
@@ -409,9 +410,8 @@ export class MarkdownLiteralContextTracker {
       this.lineHtmlEndTail = (this.lineHtmlEndTail + ch).slice(
         -HTML_END_TAIL_LEN,
       );
-      if (this.htmlBlockCloseEnd.test(this.lineHtmlEndTail)) {
-        this.lineHtmlClosed = true;
-      }
+      // A quoted tag or a prose example can continue after the closing '>'.
+      this.lineHtmlClosed = this.htmlBlockCloseEnd.test(this.lineHtmlEndTail);
     } else if (
       this.fenceChar === null &&
       this.htmlBlock === null &&
@@ -436,13 +436,14 @@ export class MarkdownLiteralContextTracker {
             }
           }
         }
-      } else if (this.tracksLineHtmlEnd && !this.lineHtmlClosed) {
+      } else if (
+        this.tracksLineHtmlEnd &&
+        (!this.lineHtmlClosed || this.lineHtmlStart === 'blank')
+      ) {
         this.lineHtmlEndTail = (this.lineHtmlEndTail + ch).slice(
           -HTML_END_TAIL_LEN,
         );
-        if (this.matchesLineHtmlEnd(this.lineHtmlEndTail)) {
-          this.lineHtmlClosed = true;
-        }
+        this.lineHtmlClosed = this.matchesLineHtmlEnd(this.lineHtmlEndTail);
       }
     }
 
@@ -625,7 +626,7 @@ export class MarkdownLiteralContextTracker {
         // must not shield later lines.
         const closedOnStartLine =
           lineHtmlClosed ||
-          (closeEnd?.test(line) ?? false) ||
+          (!truncated && (closeEnd?.test(line) ?? false)) ||
           (tag !== undefined &&
             (HTML_VOID_TAGS.has(tag) || SELF_CLOSING_HTML_START_RE.test(line)));
         this.htmlBlock = closedOnStartLine ? null : 'blank';

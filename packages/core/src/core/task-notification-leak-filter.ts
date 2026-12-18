@@ -139,9 +139,7 @@ export class TaskNotificationLeakFilter {
   private inlineTagBuf = '';
 
   private holding: 'full' | 'orphan' | null = null;
-  // Set once a held envelope's first body line proves it is a real leak: every
-  // in-tree producer opens the body with a child tag, so anything else (prose,
-  // a blank line) means the opener was only a mention.
+  // A field distinguishes an envelope from prose quoting its delimiters.
   private holdBodyConfirmed = false;
   private holdBuf = '';
   private heldRolePrefix = '';
@@ -258,7 +256,15 @@ export class TaskNotificationLeakFilter {
 
       // A real envelope never nests, so a line-start opener below a held prefix
       // shows that prefix was benign: release it and restart the hold here.
-      if (this.holdLineStart > 0 && FULL_OPEN_RE.test(line)) {
+      const nested = this.holdLineStart > 0 && FULL_OPEN_RE.test(line);
+      // An unmatched child closer starts an orphan tail. A closer inside
+      // a multiline result still belongs to the held envelope.
+      const orphanTail =
+        this.holding === 'full' &&
+        this.holdBodyConfirmed &&
+        !this.openOrphanTag &&
+        ORPHAN_START_RE.exec(line)?.[1] === '/';
+      if (nested || orphanTail) {
         const prefixHeld = this.holdBuf.slice(0, this.holdLineStart);
         const tailNl = prefixHeld.endsWith('\r\n')
           ? '\r\n'
@@ -271,7 +277,7 @@ export class TaskNotificationLeakFilter {
         this.markdownContext.feed(rolePrefix + prefixHeld);
         out += this.emitRaw(this.pendingGap + rolePrefix + body);
         this.pendingGap = tailNl;
-        this.holding = 'full';
+        this.holding = nested ? 'full' : 'orphan';
         this.holdBuf = this.holdBuf.slice(this.holdLineStart);
         this.holdLineStart = 0;
         this.holdBodyConfirmed = false;
@@ -287,23 +293,28 @@ export class TaskNotificationLeakFilter {
         this.holdLineStart === 0 &&
         !FULL_OPEN_RE.test(line);
 
-      // Every in-tree producer opens the envelope body with a child tag, either
-      // on the opener's own line (`<task-notification><result>`) or on the first
-      // body line, and that child is what confirms a real leak. Until it
-      // arrives, a prose or blank line means the opener was only a mention —
-      // inline after text, or a chat-template role echo — so release it instead
-      // of swallowing everything up to a later closer.
-      if (this.holding === 'full' && !this.holdBodyConfirmed) {
+      if (this.holding === 'full') {
         const bodyLine =
           this.holdLineStart === 0 ? line.replace(FULL_OPEN_HEAD_RE, '') : line;
-        if (ORPHAN_START_RE.test(bodyLine)) {
+        if (this.openOrphanTag) {
+          if (new RegExp(`</${this.openOrphanTag}>`, 'i').test(line)) {
+            this.openOrphanTag = null;
+          }
+        } else if (ORPHAN_START_RE.test(bodyLine)) {
           this.holdBodyConfirmed = true;
+          this.openOrphanTag = findUnclosedOrphanTag(bodyLine);
         }
       }
+      // A standalone opener can precede a preamble. Inline and role-prefixed
+      // mentions still fail open on the first non-field body line.
       const unconfirmedMentionBody =
         this.holding === 'full' &&
         this.holdLineStart > 0 &&
-        !this.holdBodyConfirmed;
+        !this.holdBodyConfirmed &&
+        (this.emittedLineTail !== '' ||
+          this.heldRolePrefix !== '' ||
+          !/^ {0,3}</.test(this.holdBuf) ||
+          CLOSE_TAG_RE.test(line));
 
       // If `</task-notification>` closed mid-line with trailing prose (e.g.
       // `Use <task-notification>...</task-notification> in prose.`), or the held

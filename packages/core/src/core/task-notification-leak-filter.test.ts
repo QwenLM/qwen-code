@@ -306,6 +306,16 @@ describe('TaskNotificationLeakFilter', () => {
     expect(run([nested])).toEqual({ output: nestedKept, stripped: true });
     expect(run(byChar(nested))).toEqual({ output: nestedKept, stripped: true });
 
+    for (const prefix of ['user', 'Still working. Note ']) {
+      const output =
+        prefix +
+        '<task-notification>\n<status>pending</status>\nIntermediate prose.';
+      const input =
+        output + '\n</status>\n<summary>Done.</summary>\n</task-notification>';
+      expect(run([input])).toEqual({ output, stripped: true });
+      expect(run(byChar(input))).toEqual({ output, stripped: true });
+    }
+
     // Benign prose starting with role words is preserved verbatim.
     const benign = [
       'Still working.\n\nuser clicked submit.',
@@ -323,6 +333,10 @@ describe('TaskNotificationLeakFilter', () => {
     // Whitespace ahead of a mid-line opener stays emitted: holding it back to
     // retract it on a strip would re-chunk every delta ending in a space.
     const cases: Array<[string, string]> = [
+      [
+        'Done.\n<task-notification>\nSome prose\n<status>completed</status>\n</task-notification>',
+        'Done.',
+      ],
       [
         'Done. <task-notification>\n<status>completed</status>\n</task-notification>',
         'Done. ',
@@ -450,6 +464,8 @@ describe('TaskNotificationLeakFilter', () => {
       'Example:\n<script>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</script>\nDone.',
       'Example:\n<textarea>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</textarea>\nDone.',
       'Example:\n<div>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</div>\n\nDone.',
+      '<div data-x="/>">\n<task-notification>\n<status>ok</status>\n</task-notification>\n</div>',
+      '<div>\n<a title="</div>">\n<task-notification>\n<status>ok</status>\n</task-notification>\n</div>',
       // `</picture>` does not close `<p>`, so the block stays open and the
       // example inside it survives.
       'Example:\n<p><picture></picture>\n<task-notification>\n<status>completed</status>\n</task-notification>\n\nDone.',
@@ -483,6 +499,7 @@ describe('TaskNotificationLeakFilter', () => {
       '<details><summary>x</summary></details>',
       `<div>${'x'.repeat(400)}</div>`,
       '<div>\nExample.\n</div>',
+      '<div>\nExample.\n</DIV>',
       '<custom-tag>\nExample.\n</custom-tag>',
       '</div>',
       '<div/>',
