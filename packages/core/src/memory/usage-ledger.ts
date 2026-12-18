@@ -21,16 +21,22 @@ import {
 import { resolveTrustedMemoryRoot } from './trusted-memory-filesystem.js';
 
 const log = createDebugLogger('MEMORY_USAGE');
+const MAX_LEDGER_BYTES = 8 * 1024 * 1024;
+const MAX_LEDGER_ENTRIES = 5000;
+const FLUSH_DEBOUNCE_MS = 5000;
+const LOCK_RETRIES = 30;
+const LOCK_MIN_TIMEOUT_MS = 10;
+const LOCK_FACTOR = 1.2;
+const LOCK_MAX_TIMEOUT_MS = 180;
 export interface MemoryUsage {
   readCount: number;
   lastReadAt: number;
-  surfacedCount: number;
+  // Committed recall exposure; consumed by User Dream's cold-archive gate.
   lastSurfacedAt: number;
 }
 const empty: MemoryUsage = {
   readCount: 0,
   lastReadAt: 0,
-  surfacedCount: 0,
   lastSurfacedAt: 0,
 };
 type Entries = Map<string, MemoryUsage>;
@@ -62,7 +68,7 @@ async function load(file: string) {
   if (!handle) return { entries, since: Date.now() };
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > 8 * 1024 * 1024)
+    if (!stat.isFile() || stat.size > MAX_LEDGER_BYTES)
       throw new Error('Invalid memory ledger');
     const data = JSON.parse(await handle.readFile('utf8'));
     if (
@@ -99,7 +105,6 @@ function addUsage(entries: Entries, delta: Entries) {
     entries.set(key, {
       readCount: previous.readCount + d.readCount,
       lastReadAt: Math.max(previous.lastReadAt, d.lastReadAt),
-      surfacedCount: previous.surfacedCount + d.surfacedCount,
       lastSurfacedAt: Math.max(previous.lastSurfacedAt, d.lastSurfacedAt),
     });
   }
@@ -116,11 +121,11 @@ async function merge(
     .lock(file, {
       realpath: false,
       retries: {
-        retries: 30,
-        minTimeout: 10,
-        factor: 1.2,
+        retries: LOCK_RETRIES,
+        minTimeout: LOCK_MIN_TIMEOUT_MS,
+        factor: LOCK_FACTOR,
         randomize: true,
-        maxTimeout: 180,
+        maxTimeout: LOCK_MAX_TIMEOUT_MS,
       },
     })
     .catch((error: NodeJS.ErrnoException) => {
@@ -132,7 +137,10 @@ async function merge(
       };
       addUsage(batch.entries, delta);
       pending.set(root, batch);
-      timer ??= setTimeout(() => void flushMemoryUsage(), 5000).unref();
+      timer ??= setTimeout(
+        () => void flushMemoryUsage(),
+        FLUSH_DEBOUNCE_MS,
+      ).unref();
       log.warn('Memory usage flush deferred', error);
     });
   if (!unlock) return;
@@ -150,7 +158,7 @@ async function merge(
       JSON.stringify({
         version: 1,
         since,
-        entries: Object.fromEntries([...entries].slice(-5000)),
+        entries: Object.fromEntries([...entries].slice(-MAX_LEDGER_ENTRIES)),
       }),
       { encoding: 'utf-8', noFollow: true },
     );
@@ -245,12 +253,14 @@ export class MemoryUsageRecorder {
         usage.readCount++;
         usage.lastReadAt = Date.now();
       } else {
-        usage.surfacedCount++;
         usage.lastSurfacedAt = Date.now();
       }
       batch.entries.set(relative, usage);
       pending.set(root, batch);
-      timer ??= setTimeout(() => void flushMemoryUsage(), 5000).unref();
+      timer ??= setTimeout(
+        () => void flushMemoryUsage(),
+        FLUSH_DEBOUNCE_MS,
+      ).unref();
       return;
     }
   }

@@ -68,10 +68,8 @@ it('merges reads per turn independently from committed exposure and skips mainte
   await Promise.all([first, flushMemoryUsage()]);
   const { entries } = await readMemoryUsage(root);
   expect([...entries.keys()]).toEqual(['old.md']);
-  expect(entries.get('old.md')).toMatchObject({
-    readCount: 3,
-    surfacedCount: 1,
-  });
+  expect(entries.get('old.md')).toMatchObject({ readCount: 3 });
+  expect(entries.get('old.md')?.lastSurfacedAt).toBeGreaterThan(0);
   const project = getAutoMemoryRoot(base);
   await fs.mkdir(project, { recursive: true });
   a.record(config, path.join(project, 'old.md'), 'read');

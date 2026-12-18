@@ -7,12 +7,17 @@
 import type { MemoryUsage } from './usage-ledger.js';
 import type { ScannedAutoMemoryDocument } from './structured-scan.js';
 
+const DAY_MS = 86_400_000;
+const DECAY_DAYS = 30;
+const FRESH_WINDOW_MS = 14 * DAY_MS;
+const FRESH_RESERVE = 30;
+const INTERLEAVE_EVERY = 5;
+
 export function rankPrivateIndex(
   docs: ScannedAutoMemoryDocument[],
   entries: ReadonlyMap<string, MemoryUsage>,
   now = Date.now(),
 ) {
-  const day = 86400000;
   const read = [];
   const recent = [];
   const rest = [];
@@ -20,13 +25,16 @@ export function rankPrivateIndex(
     const usage = entries.get(doc.relativePath);
     if (doc.relativePath.startsWith('imported/')) rest.push(doc);
     else if (usage?.readCount) {
-      const days = Math.max(0, Math.floor((now - usage.lastReadAt) / day));
+      const days = Math.max(0, Math.floor((now - usage.lastReadAt) / DAY_MS));
       read.push({
         doc,
-        score: usage.readCount / (1 + days / 30),
+        score: usage.readCount / (1 + days / DECAY_DAYS),
         last: usage.lastReadAt,
       });
-    } else if (recent.length < 30 && now - doc.mtimeMs <= 14 * day)
+    } else if (
+      recent.length < FRESH_RESERVE &&
+      now - doc.mtimeMs <= FRESH_WINDOW_MS
+    )
       recent.push(doc);
     else rest.push(doc);
   }
@@ -43,7 +51,9 @@ export function rankPrivateIndex(
   let i = 0;
   for (const [index, { doc }] of read.entries()) {
     ranked.push(doc);
-    if (index % 5 === 0 && i < recent.length) ranked.push(recent[i++]!);
+    if (index % INTERLEAVE_EVERY === 0 && i < recent.length) {
+      ranked.push(recent[i++]!);
+    }
   }
   return [...ranked, ...recent.slice(i), ...rest];
 }
