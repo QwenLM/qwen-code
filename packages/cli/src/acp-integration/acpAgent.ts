@@ -225,6 +225,12 @@ import type {
   AuthenticateRequest,
   CancelNotification,
   ClientCapabilities,
+  DeleteSessionRequest,
+  DeleteSessionResponse,
+  CloseSessionRequest,
+  CloseSessionResponse,
+  ForkSessionRequest,
+  ForkSessionResponse,
   InitializeRequest,
   InitializeResponse,
   ListSessionsRequest,
@@ -300,7 +306,9 @@ import {
   UserFeedbackRating,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
+import { deleteSession } from './session-delete.js';
 import { handleSessionRecap } from './session-recap-ext.js';
+import { forkSession } from './acp-agent-fork-session.js';
 import {
   abortControllerMaps,
   cancelSessionTitleSuggestion,
@@ -3084,7 +3092,8 @@ function readRuntimeMcpAddRequest(
     throw RequestError.invalidParams(undefined, 'Invalid or missing config');
   }
   // Runtime callers cannot grant trust, inject credentials, change tool
-  // filters, or choose a process working directory.
+  // filters, claim a loader-assigned scope, or choose a process working
+  // directory.
   const {
     trust: _trust,
     authProviderType: _auth,
@@ -3095,6 +3104,7 @@ function readRuntimeMcpAddRequest(
     oauth: _oauth,
     headers: _headers,
     type: _type,
+    scope: _scope,
     [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: clientMcpOverWs,
     ...safeConfig
   } = config as ClientMcpOverWsRuntimeConfig;
@@ -5963,6 +5973,9 @@ class QwenAgent implements Agent {
           embeddedContext: true,
         },
         sessionCapabilities: {
+          delete: {},
+          close: {},
+          fork: {},
           list: {},
           resume: {},
         },
@@ -7411,6 +7424,64 @@ class QwenAgent implements Agent {
     await config.loadPausedBackgroundAgents(config.getSessionId());
     session.pendingRecoveredAgentsNotice =
       config.consumePendingRecoveredAgentsNotice();
+  }
+
+  async unstable_deleteSession(
+    params: DeleteSessionRequest,
+  ): Promise<DeleteSessionResponse> {
+    return deleteSession(
+      {
+        config: this.config,
+        findLiveSession: (sessionId) => this.sessions.get(sessionId),
+        closeLiveSession: (sessionId) =>
+          this.closeStoredSession(sessionId, { cancelReason: 'user' }),
+        runForRequest: (cwd, operation) =>
+          this.runWithPinnedRuntimeBaseDirForRequest(cwd, operation),
+        resolvePersistedSessionId: resolvePersistedSessionIdForRestore,
+      },
+      params,
+    );
+  }
+
+  async closeSession(
+    params: CloseSessionRequest,
+  ): Promise<CloseSessionResponse> {
+    if (
+      typeof params.sessionId !== 'string' ||
+      params.sessionId.trim().length === 0
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+    const sessionId = normalizeSessionIdForLookup(params.sessionId);
+    await sessionIdContext.run(sessionId, () =>
+      this.closeStoredSession(sessionId, { cancelReason: 'user' }),
+    );
+    return {};
+  }
+
+  async unstable_forkSession(
+    params: ForkSessionRequest,
+  ): Promise<ForkSessionResponse> {
+    return forkSession(
+      {
+        hostExecutionEngine: this.hostExecutionEngine,
+        requestedExecutionEngine,
+        resolvePersistedSessionIdForRestore,
+        daemonWorkspaceRoot: () => this.config.getTargetDir(),
+        getLiveSession: (sessionId) => this.sessions.get(sessionId),
+        assertLiveSessionScope: (config, settings, cwd) =>
+          this.assertLiveSessionScope(config, settings, cwd),
+        runExclusiveHistoryMutation: (sessionId, operation) =>
+          this.runExclusiveHistoryMutation(sessionId, operation),
+        runWithPinnedRuntimeBaseDir: (settings, cwd, operation) =>
+          this.runWithPinnedRuntimeBaseDir(settings, cwd, operation),
+        resumeSession: (request) => this.resumeSession(request),
+      },
+      params,
+    );
   }
 
   async listSessions(
@@ -16532,7 +16603,14 @@ class QwenAgent implements Agent {
           .map((model) => model.id);
         // `cwd` is request-supplied, so enforce the boundary here rather than
         // trusting every reload route to pass a daemon-own cwd.
-        reloadWorkspaceEnvironment(this.config.getTargetDir(), cwd, merged);
+        reloadWorkspaceEnvironment(
+          this.config.getTargetDir(),
+          cwd,
+          merged,
+          this.settings.isTrusted
+            ? this.settings.workspace?.settings?.env
+            : undefined,
+        );
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
@@ -16651,6 +16729,9 @@ class QwenAgent implements Agent {
           this.config.getTargetDir(),
           cwd,
           newMerged,
+          this.settings.isTrusted
+            ? this.settings.workspace?.settings?.env
+            : undefined,
         );
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
@@ -18789,6 +18870,9 @@ class QwenAgent implements Agent {
               this.config.getTargetDir(),
               config.getTargetDir(),
               settings.merged,
+              settings.isTrusted
+                ? settings.workspace?.settings?.env
+                : undefined,
             );
           } else {
             debugLogger.warn(
@@ -18869,6 +18953,7 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
             settings.merged,
+            settings.isTrusted ? settings.workspace?.settings?.env : undefined,
           );
           const providerSettingsChanged =
             !isDeepStrictEqual(

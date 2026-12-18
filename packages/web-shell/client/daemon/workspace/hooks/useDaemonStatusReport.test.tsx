@@ -197,4 +197,45 @@ describe('useDaemonStatusReport', () => {
       25_000, 30_000,
     ]);
   });
+
+  it('forwards workspaceId only for full reports and reloads when it changes', async () => {
+    loadDaemonStatus.mockResolvedValue({ v: 1, detail: 'full' });
+
+    function Full({ workspaceId }: { workspaceId?: string }) {
+      useDaemonStatusReport({
+        autoLoad: true,
+        detail: 'full',
+        workspaceId,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Full workspaceId="ws-secondary" />);
+    });
+    expect(loadDaemonStatus).toHaveBeenCalledWith('full', {
+      workspace: 'ws-secondary',
+    });
+
+    loadDaemonStatus.mockClear();
+    await act(async () => {
+      root.render(<Full />);
+    });
+    expect(loadDaemonStatus).toHaveBeenCalledWith('full');
+
+    loadDaemonStatus.mockClear();
+    loadDaemonStatus.mockResolvedValue({ v: 1, detail: 'summary' });
+    function Summary({ workspaceId }: { workspaceId?: string }) {
+      useDaemonStatusReport({
+        autoLoad: true,
+        detail: 'summary',
+        workspaceId,
+      });
+      return null;
+    }
+    await act(async () => {
+      root.render(<Summary workspaceId="ws-secondary" />);
+    });
+    expect(loadDaemonStatus).toHaveBeenCalledWith('summary');
+  });
 });
