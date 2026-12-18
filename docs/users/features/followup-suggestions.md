@@ -63,7 +63,7 @@ The interactive CLI and the daemon decide this separately, and they do not apply
 
 Both sides require all of the following:
 
-- At least 2 model turns have occurred in the conversation
+- The model has replied at least once, even if the first reply contains only text
 - The approval mode is not set to `plan`
 - The feature is enabled (on by default — set `ui.enableFollowupSuggestions` to `false` to turn it off)
 
