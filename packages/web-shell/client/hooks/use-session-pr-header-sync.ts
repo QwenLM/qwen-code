@@ -471,6 +471,12 @@ interface RestoreSessionStatusOptions extends SessionStatusSetters {
   connectionStatus: string;
   loadingTranscript: boolean | undefined;
   catchingUp: boolean | undefined;
+  /**
+   * When true (freshly created empty session), skip the follow-up full
+   * `GET /workspaces/:ws/sessions?pageSize=200` catalog scan because the
+   * session was already seeded locally by `sessionCreated`.
+   */
+  freshEmptySession?: boolean;
   setWorktreeResolvedSessionId: Dispatch<SetStateAction<string | undefined>>;
 }
 
@@ -491,6 +497,7 @@ export function restoreSessionStatusSummary(
     connectionStatus,
     loadingTranscript,
     catchingUp,
+    freshEmptySession,
     setCurrentSessionSummary,
     setSessionWorktree,
     setSessionBranch,
@@ -523,7 +530,7 @@ export function restoreSessionStatusSummary(
       if (isCurrentRequest()) {
         applyStatusSummary(options, sessionId, summary, !isLive);
       }
-      if (isLive) return;
+      if (isLive || freshEmptySession) return;
       return loadSessionCatalogOnce(
         client,
         {
