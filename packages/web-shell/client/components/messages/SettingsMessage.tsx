@@ -69,6 +69,7 @@ import {
   isUserOnlySetting,
 } from './settings-scope-policy';
 import { OutputLanguageCombobox } from './OutputLanguageCombobox';
+import { ApprovalModeCheckboxes } from './ApprovalModeCheckboxes';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -209,17 +210,11 @@ const SUB_DIALOG_KEYS = new Set([
   'modelFallbacks',
 ]);
 const HIDDEN_SETTING_KEYS = new Set([
-  'ui.allowedApprovalModes',
-  'ui.hideTips',
   'ui.enableUserFeedback',
   // Compact behavior is fixed on in the web shell; the daemon schema still
   // carries the retired setting, so keep it hidden from the panel.
   'ui.compactMode',
   'mcpServers',
-  'model.reasoningEffort',
-  // Read by the composer to default new sessions to worktree mode; the
-  // configuration surface is settings.json, not a panel row.
-  'worktree.defaultForNewSessions',
 ]);
 const LIVE_SETTING_KEYS = new Set([
   'experimental.liveVoice.enabled',
@@ -606,9 +601,30 @@ function SettingInput({
       return;
     }
     onClearError();
-    if (draft !== currentValue) {
-      applyCommitResult(onCommit(draft), () => setDraft(currentValue));
+    const nextValue =
+      name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
+        ? ''
+        : draft;
+    if (nextValue === currentValue) {
+      if (draft !== currentValue) setDraft(currentValue);
+      return;
     }
+    // Keep in sync with MAX_BRAND_NAME_LENGTH and EDITABLE_LOGO in
+    // packages/cli/src/services/web-shell-brand.ts; the daemon re-validates.
+    if (name === 'ui.brand.name' && nextValue.length > 80) {
+      onValidationError(t('settings.invalidBrandName'));
+      return;
+    }
+    if (
+      name === 'ui.brand.logoPath' &&
+      nextValue &&
+      !/^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/.test(nextValue)
+    ) {
+      onValidationError(t('settings.invalidBrandLogoPath'));
+      return;
+    }
+    if (nextValue !== draft) setDraft(nextValue);
+    applyCommitResult(onCommit(nextValue), () => setDraft(currentValue));
   };
 
   return (
@@ -1588,6 +1604,7 @@ export function SettingsMessage({
     options: Array<{ value: string; label: string }>,
     ariaLabel: string,
     disabled = false,
+    placeholder?: string,
   ) => (
     <Select value={value} disabled={disabled} onValueChange={onChange}>
       <SelectTrigger
@@ -1595,7 +1612,7 @@ export function SettingsMessage({
         aria-label={ariaLabel}
         className="w-[min(160px,50vw)] bg-background max-md:w-full"
       >
-        <SelectValue />
+        <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent position="popper" align="end">
         <SelectGroup>
@@ -1681,6 +1698,17 @@ export function SettingsMessage({
       );
     }
 
+    if (setting.key === 'ui.allowedApprovalModes') {
+      return (
+        <ApprovalModeCheckboxes
+          label={formatSettingLabel(setting, t)}
+          value={value}
+          disabled={disabled || !isSettingWritableInScope(setting, scope)}
+          onChange={(next) => handleSetValue(setting.key, next)}
+        />
+      );
+    }
+
     if (SUB_DIALOG_KEYS.has(setting.key)) {
       return (
         <Button
@@ -1744,6 +1772,11 @@ export function SettingsMessage({
         })),
         formatSettingLabel(setting, t),
         disabled,
+        setting.key === 'model.reasoningEffort'
+          ? value === 'none'
+            ? t('reasoning.effort.none')
+            : String(value ?? t('settings.value.unset'))
+          : undefined,
       );
     }
 

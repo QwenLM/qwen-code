@@ -29,7 +29,6 @@ const INSTRUCTIONS_COUNTER_THRESHOLD = 1600;
 export interface ContextCompressionActionsProps {
   controls?: ContextCompressionControls;
   onOpenDetails?: () => void;
-  onOpenCompactionSettings?: () => void;
   onShowSnapshot?: () => void;
   preserveFocus?: () => void;
   onRequestPin?: () => void;
@@ -44,7 +43,6 @@ export interface ContextCompressionActionsProps {
 export function ContextCompressionActions({
   controls,
   onOpenDetails,
-  onOpenCompactionSettings,
   onShowSnapshot,
   preserveFocus,
   onRequestPin,
@@ -155,13 +153,7 @@ export function ContextCompressionActions({
     void submitInstructions();
   };
 
-  if (
-    !controls &&
-    !onOpenDetails &&
-    !onOpenCompactionSettings &&
-    !onShowSnapshot
-  )
-    return null;
+  if (!controls && !onOpenDetails && !onShowSnapshot) return null;
 
   return (
     <div className={styles.root}>
@@ -225,17 +217,6 @@ export function ContextCompressionActions({
               </Button>
             )}
           </span>
-        )}
-        {onOpenCompactionSettings && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={styles.actionButton}
-            onClick={onOpenCompactionSettings}
-          >
-            {t('contextUsage.compactionSettings')}
-          </Button>
         )}
         {onOpenDetails && (
           <Button

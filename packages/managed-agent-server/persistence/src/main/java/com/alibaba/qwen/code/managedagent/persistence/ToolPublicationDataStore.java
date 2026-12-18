@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -67,6 +68,7 @@ public final class ToolPublicationDataStore {
     private static final int MAX_TERMINAL = 2 * 1024 * 1024;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate admissions;
     private final ToolPublicationStore grants;
     private final JdbcManagedSessionStore sessions;
     private final ToolPublicationObjectStore objects;
@@ -83,6 +85,9 @@ public final class ToolPublicationDataStore {
             Duration operationTimeout, Duration claimTimeout, VerificationBudget verificationBudget) {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.transactions = new TransactionTemplate(Objects.requireNonNull(manager));
+        this.admissions = new TransactionTemplate(manager);
+        // Admission discovery precedes its locks; the slot check must see commits observed by them.
+        this.admissions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.grants = Objects.requireNonNull(grants);
         this.sessions = Objects.requireNonNull(sessions);
         this.objects = Objects.requireNonNull(objects);
@@ -1028,7 +1033,7 @@ public final class ToolPublicationDataStore {
                 "Admission decision or original result conflicts");
         String digest = ToolPublicationContract.sha256(bytes);
         String scope = scope(key);
-        AdmissionCandidate candidate = transactions.execute(status -> {
+        AdmissionCandidate candidate = admissions.execute(status -> {
             grants.lockAdmissionLane(key, publicationId, original, writerId, writerGeneration, writerToken);
             var publication = jdbc.query("SELECT producer_phase, binding_json, binding_digest,"
                     + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined,"
@@ -1085,7 +1090,7 @@ public final class ToolPublicationDataStore {
             }
         }
         if (!candidate.verified()) {
-            transactions.executeWithoutResult(status -> {
+            admissions.executeWithoutResult(status -> {
                 grants.lockAdmissionLane(key, publicationId, original, writerId, writerGeneration, writerToken);
                 var publication = jdbc.query("SELECT producer_phase, terminal_resource_id, binding_json, binding_digest,"
                         + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
@@ -1098,8 +1103,12 @@ public final class ToolPublicationDataStore {
                         && original.path("terminal").path("resourceId").asText()
                         .equals(publication.get("terminal_resource_id")), "Admission publication changed");
                 Stored row = stored(scope, publicationId, "admission", true).get(0);
-                require("CANDIDATE".equals(row.state()) && digest.equals(row.digest())
-                        && row.length() == bytes.length, "Admission candidate changed");
+                require(digest.equals(row.digest()) && row.length() == bytes.length, "Admission candidate changed");
+                if ("VERIFIED".equals(row.state())) {
+                    // A concurrent attempt of this admission verified the same candidate.
+                    return;
+                }
+                require("CANDIDATE".equals(row.state()), "Admission candidate changed");
                 if (candidate.objectKey() == null) {
                     jdbc.update("UPDATE ma_resource SET inline_bytes = ?"
                             + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'admission'",

@@ -5,6 +5,11 @@
  */
 
 export type {
+  DaemonInboxAgentState,
+  DaemonInboxAnalysis,
+  DaemonInboxEvent,
+} from './inbox-agent.js';
+export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
@@ -739,6 +744,8 @@ export type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -863,6 +870,9 @@ export type {
   DaemonPendingUserQuestionInteraction,
   DaemonSessionState,
   DaemonSessionSummary,
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEvent,
+  DaemonRetryStatusEventData,
   DaemonSessionShellChildProcess,
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,

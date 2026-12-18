@@ -970,6 +970,22 @@ function parseMcpConfig(
 }
 
 /**
+ * Strips any caller-supplied `scope` from top-tier (session / `--mcp-config`)
+ * server configs: scope is loader-assigned so only loader-loaded entries can
+ * be gated and expanded, never client-provided additions.
+ */
+function stripTopTierMcpScope(
+  servers: Record<string, MCPServerConfig>,
+): Record<string, MCPServerConfig> {
+  const stripped: Record<string, MCPServerConfig> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    const { scope: _scope, ...rest } = server;
+    stripped[name] = rest;
+  }
+  return stripped;
+}
+
+/**
  * Builds the live-read closure for `Config.getDisabledSkillNames()`.
  *
  * The returned function reads through `loadedSettings.merged` on every
@@ -1455,8 +1471,6 @@ export async function loadCliConfig(
       : undefined);
   const shellExecutionSandbox = requestedShellExecutionSandbox;
 
-  const ideMode = !sandboxEnabled && (settings.ide?.enabled ?? false);
-
   const isAcpMode = argv.acp || argv.experimentalAcp;
   const folderTrust = settings.security?.folderTrust?.enabled ?? false;
   const trustedFolder =
@@ -1597,6 +1611,9 @@ export async function loadCliConfig(
   }
 
   const interactive = isInteractiveInvocation(argv);
+  const ideMode =
+    (!sandboxEnabled || (interactive && !isAcpMode)) &&
+    (settings.ide?.enabled ?? false);
   // ── Unified permissions construction ─────────────────────────────────────
   // All permission sources are merged here, before constructing Config.
   // The resulting three arrays are the single source of truth that Config /
@@ -2126,11 +2143,11 @@ export async function loadCliConfig(
         );
   const topTierMcpServers =
     !agentHostReadOnly && (sessionMcpServers || cliMcpServers || mem0Server)
-      ? {
+      ? stripTopTierMcpScope({
           ...(mem0Server ? { 'external-context': mem0Server } : {}),
           ...sessionMcpServers,
           ...(cliMcpServers ?? {}),
-        }
+        })
       : undefined;
   // Only operator-owned configuration conflicts with `memory.mem0`. An entry a
   // checked-in `.qwen/settings.json` ('workspace') or `.mcp.json` ('project')
@@ -2201,9 +2218,11 @@ export async function loadCliConfig(
   // said no to this exact block, and trust does not override that decision.
   // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
   // counts even with the feature off, as the docs promise.
-  const ideTrust = isAcpMode
-    ? ideContextStore.getWorkspaceTrust(cwd)
-    : ideContextStore.get()?.workspaceState?.isTrusted;
+  const ideTrust = sandboxEnabled
+    ? undefined
+    : isAcpMode
+      ? ideContextStore.getWorkspaceTrust(cwd)
+      : ideContextStore.get()?.workspaceState?.isTrusted;
   const explicitlyTrusted =
     (folderTrust || ideTrust !== undefined) && trustedFolder;
   const projectHooksPendingApproval = gateHooks
@@ -2564,6 +2583,7 @@ export async function loadCliConfig(
     ideMode,
     chatCompression: settings.model?.chatCompression,
     autoCompactThreshold: settings.context?.autoCompactThreshold,
+    autoCompactTokenLimit: settings.context?.autoCompactTokenLimit,
     folderTrust,
     interactive,
     trustedFolder,
@@ -2793,12 +2813,12 @@ export async function loadCliConfig(
   config.setExternalAgentExecutor({
     create: (params) =>
       params.spec.kind === 'codex'
-        ? import('../external-agents/codex-subagent-executor.js').then(
-            (module) => module.codexExternalAgentExecutor.create(params),
-          )
-        : import('../external-agents/acp-subagent-executor.js').then((module) =>
-            module.acpExternalAgentExecutor.create(params),
-          ),
+        ? import(
+            '@qwen-code/serve/support/external-agents/codex-subagent-executor.js'
+          ).then((module) => module.codexExternalAgentExecutor.create(params))
+        : import(
+            '@qwen-code/serve/support/external-agents/acp-subagent-executor.js'
+          ).then((module) => module.acpExternalAgentExecutor.create(params)),
   });
 
   if (lspEnabled) {

@@ -42,6 +42,19 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
     'Ask for confirmation before applying changes each round',
   'watchFleet.mode.directStartUnavailableHint':
     'Background direct start is unavailable on this daemon; Auto/Ask and Audit on start apply only when direct start is supported',
+  'watchFleet.option.strict': 'Strict',
+  'watchFleet.option.strictHint':
+    'Require a clean audit and real environment verification for the current HEAD',
+  'watchFleet.option.strictUnavailable':
+    'Strict requires a linked session and a daemon supporting direct Strict starts.',
+  'watchFleet.audit.phase.realVerification': 'Verifying in a real environment',
+  'watchFleet.strict.blocked':
+    'Strict: waiting for current HEAD audit, real evidence and PR checks',
+  'watchFleet.real.passed': 'Verification passed',
+  'watchFleet.real.failed': 'Verification failed',
+  'watchFleet.real.blocked': 'Verification blocked',
+  'watchFleet.real.not_applicable': 'Verification not applicable',
+  'watchFleet.real.inconclusive': 'Verification inconclusive',
   'watchFleet.option.auditOnStart': 'Audit on start',
   'watchFleet.option.auditOnStartHint':
     'Run an initial self-audit when starting a watch',
@@ -149,6 +162,18 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': '每轮应用改动前先询问确认',
   'watchFleet.mode.directStartUnavailableHint':
     '当前守护进程不支持后台直启；自动/询问与启动时自审仅在后端支持直启时生效',
+  'watchFleet.option.strict': '严格模式',
+  'watchFleet.option.strictHint': '要求当前 HEAD 审计和真实环境验证均通过',
+  'watchFleet.option.strictUnavailable':
+    '严格模式需要已关联的会话和支持直接严格启动的服务端。',
+  'watchFleet.audit.phase.realVerification': '真实环境验证中',
+  'watchFleet.strict.blocked':
+    '严格模式未就绪：需当前 HEAD 审计通过、真实验证证据及 PR 检查通过',
+  'watchFleet.real.passed': '验证通过',
+  'watchFleet.real.failed': '验证失败',
+  'watchFleet.real.blocked': '验证受阻',
+  'watchFleet.real.not_applicable': '验证不适用',
+  'watchFleet.real.inconclusive': '验证无结论',
   'watchFleet.option.auditOnStart': '启动时自审',
   'watchFleet.option.auditOnStartHint': '启动监视时先执行一轮初始化自审',
   'watchFleet.badge.readyToMerge': '可合并',
@@ -244,6 +269,18 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': '每輪套用變更前先詢問確認',
   'watchFleet.mode.directStartUnavailableHint':
     '目前背景服務不支援背景直啟；自動／詢問與啟動時自審僅在後端支援直啟時生效',
+  'watchFleet.option.strict': '嚴格模式',
+  'watchFleet.option.strictHint': '要求目前 HEAD 審計和真實環境驗證均通過',
+  'watchFleet.option.strictUnavailable':
+    '嚴格模式需要已關聯的工作階段和支援直接嚴格啟動的伺服器。',
+  'watchFleet.audit.phase.realVerification': '真實環境驗證中',
+  'watchFleet.strict.blocked':
+    '嚴格模式未就緒：需目前 HEAD 審計通過、真實驗證證據及 PR 檢查通過',
+  'watchFleet.real.passed': '驗證通過',
+  'watchFleet.real.failed': '驗證失敗',
+  'watchFleet.real.blocked': '驗證受阻',
+  'watchFleet.real.not_applicable': '驗證不適用',
+  'watchFleet.real.inconclusive': '驗證無結論',
   'watchFleet.option.auditOnStart': '啟動時自審',
   'watchFleet.option.auditOnStartHint': '啟動監視時先執行一輪初始自審',
   'watchFleet.badge.readyToMerge': '可合併',
@@ -341,6 +378,19 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
     'Запрашивать подтверждение перед применением изменений в каждом раунде',
   'watchFleet.mode.directStartUnavailableHint':
     'Прямой фоновый запуск недоступен в этом демоне; «Авто/Спрашивать» и «Аудит при запуске» применяются только при поддержке прямого запуска',
+  'watchFleet.option.strict': 'Строгий режим',
+  'watchFleet.option.strictHint':
+    'Требовать аудит и проверку в реальной среде для текущего HEAD',
+  'watchFleet.option.strictUnavailable':
+    'Нужны привязанный сеанс и сервер с поддержкой прямого запуска в строгом режиме.',
+  'watchFleet.audit.phase.realVerification': 'Проверка в реальной среде',
+  'watchFleet.strict.blocked':
+    'Строгий режим: ожидаются аудит HEAD, доказательства и проверки PR',
+  'watchFleet.real.passed': 'Проверка пройдена',
+  'watchFleet.real.failed': 'Проверка не пройдена',
+  'watchFleet.real.blocked': 'Проверка заблокирована',
+  'watchFleet.real.not_applicable': 'Проверка неприменима',
+  'watchFleet.real.inconclusive': 'Нет однозначного результата',
   'watchFleet.option.auditOnStart': 'Аудит при запуске',
   'watchFleet.option.auditOnStartHint':
     'Выполнить первичный аудит при запуске наблюдения',
@@ -450,6 +500,19 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': 'طلب التأكيد قبل تطبيق التغييرات في كل جولة',
   'watchFleet.mode.directStartUnavailableHint':
     'البدء المباشر في الخلفية غير متاح في هذا الخادم؛ يُطبَّق الوضع التلقائي/السؤال وتدقيق البدء فقط عند دعم البدء المباشر',
+  'watchFleet.option.strict': 'الوضع الصارم',
+  'watchFleet.option.strictHint':
+    'اشتراط اجتياز التدقيق والتحقق في بيئة حقيقية للإصدار HEAD الحالي',
+  'watchFleet.option.strictUnavailable':
+    'يتطلب الوضع الصارم جلسة مرتبطة وخادمًا يدعم التشغيل الصارم المباشر.',
+  'watchFleet.audit.phase.realVerification': 'جارٍ التحقق في بيئة حقيقية',
+  'watchFleet.strict.blocked':
+    'الوضع الصارم: بانتظار تدقيق HEAD وأدلة التحقق وفحوصات طلب السحب',
+  'watchFleet.real.passed': 'نجح التحقق',
+  'watchFleet.real.failed': 'فشل التحقق',
+  'watchFleet.real.blocked': 'التحقق محظور',
+  'watchFleet.real.not_applicable': 'التحقق غير منطبق',
+  'watchFleet.real.inconclusive': 'التحقق غير حاسم',
   'watchFleet.option.auditOnStart': 'تدقيق عند البدء',
   'watchFleet.option.auditOnStartHint':
     'تشغيل تدقيق ذاتي أولي عند بدء المراقبة',

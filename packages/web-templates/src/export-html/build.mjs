@@ -558,7 +558,38 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // injected JS bytes on Node 22.23.4 x64 (component CSS 2,005,927), +1,710 over
 // main's 2,167,514 pin; the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both
 // sides' ledger rows are kept, so re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_224;
+// Rebased onto main f72a1b0d0158 (after #20961 and #21061) with desktop icon
+// turn headers and TurnSummaryTooltip stubbed out of transcript mode measures
+// 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
+// unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
+// margins.
+// Merging main 4db6d30716b5 (the 2,170,010 row plus main's own growth since
+// f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
+// component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
+// inlined into the managed-session export entry measures 2,173,789 injected
+// JS bytes on Node 26.12.1. Re-track with the same 713 / 1,713 margins.
+// Merging main up to 5d89fe194a9c plus the model-retry visibility UI and its
+// five locale catalogs (including the Channels activity-log transcript stubs)
+// measures 2,170,188 injected JS bytes on Node 22.23.4 (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+// Merging main up to 31cac98697a2 (Watch and Fix transcript folding, OAuth
+// re-login, and the dialog scaling ratchet) plus the model-retry visibility UI
+// and its five locale catalogs measures 2,170,740 injected JS bytes on Node
+// 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
+// margins.
+// Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
+// transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 02a0eb29a159 (81 commits through #21191 compaction-settings
+// shortcut removal, #21147 ACP SDK 0.22.1, #21118 mobile Session Overview,
+// #21057 Inbox Agent, #21025 turn bookmarks, #20396 MCP env expansion, #20989
+// retry controls, and the v0.30.6 release) on top of this PR's compression
+// feedback/cancel work measures 2,171,015 injected JS bytes on Node 22.23.4
+// x64 (component CSS 2,013,224), +63 over main's 2,170,952 pin; the
+// FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides' ledger rows are kept, so
+// re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_015;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

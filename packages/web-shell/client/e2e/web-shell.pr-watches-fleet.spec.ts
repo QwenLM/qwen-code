@@ -31,7 +31,12 @@ interface FleetMockState {
 async function setupFleetScenario(
   page: Page,
   testInfo: TestInfo,
-  options: { legacy404?: boolean; staleReadyComments?: boolean } = {},
+  options: {
+    legacy404?: boolean;
+    staleReadyComments?: boolean;
+    strict?: boolean;
+    rejectStart?: boolean;
+  } = {},
 ): Promise<{
   scenario: WebShellDaemonScenario;
   daemon: MockDaemonController;
@@ -139,6 +144,7 @@ async function setupFleetScenario(
         watches: [
           {
             pr: 401,
+            strict: options.strict,
             repo: 'acme/widgets',
             host: 'github.com',
             url: 'https://github.com/acme/widgets/pull/401',
@@ -292,6 +298,17 @@ async function setupFleetScenario(
   );
 
   const fleetBody = () => ({
+    strictSupported: options.strict,
+    auditStates: options.strict
+      ? {
+          'github.com/acme/widgets#402': {
+            strict: true,
+            sessionId: scenario.sessionId,
+            phase: 'real_verification',
+            realEnv: { status: 'blocked', evidence: 'Chromium unavailable' },
+          },
+        }
+      : undefined,
     paused: state.paused,
     running: state.paused ? 0 : 2,
     maxConcurrent: 4,
@@ -352,7 +369,7 @@ async function setupFleetScenario(
       const url = new URL(req.url());
       const body = (req.postDataJSON() ?? {}) as Record<string, unknown>;
       state.startPosts.push({ path: url.pathname, body });
-      if (options.legacy404) {
+      if (options.legacy404 || options.rejectStart) {
         return route.fulfill({ status: 404, body: 'Cannot POST start' });
       }
       return route.fulfill({
@@ -400,6 +417,43 @@ async function openPrWatchesPage(
     .click();
   await expect(page.getByTestId('pr-watches-page')).toBeVisible();
 }
+
+test('Strict gates an unaudited watch and posts independently of Ask in a batch', async ({
+  page,
+}, testInfo) => {
+  const { scenario, daemon, state } = await setupFleetScenario(page, testInfo, {
+    strict: true,
+  });
+  await openPrWatchesPage(page, scenario, daemon, false);
+  const toggle = page.getByTestId('watch-fleet-strict-toggle');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(
+    page.getByTestId('watch-fleet-filter-ready_to_merge'),
+  ).toContainText('0');
+  await expect(
+    page.getByText('Verifying in a real environment').first(),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Chromium unavailable', { exact: false }).first(),
+  ).toBeVisible();
+  await toggle.click();
+  await expect(page.getByTestId('autofix-pr-add-watch')).toBeDisabled();
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('qwen-web-shell:autofix-pr-fleet-prefs:v1'),
+    ),
+  ).toContain('"strict":true');
+  await page.getByTestId('watch-fleet-mode-ask').click();
+  await page.getByTestId('watch-fleet-watch-all').click();
+  await expect.poll(() => state.startPosts.length).toBe(2);
+  for (const post of state.startPosts)
+    expect(post.body).toMatchObject({
+      strict: true,
+      autonomous: false,
+      auditOnStart: false,
+    });
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
 
 test('desktop fleet controls: filters, non-preemptive batch watch, mode persistence, and pause/resume', async ({
   page,
@@ -467,6 +521,7 @@ test('desktop fleet controls: filters, non-preemptive batch watch, mode persiste
     405, 406,
   ]);
   for (const post of state.startPosts) {
+    expect(post.body).not.toHaveProperty('strict');
     expect(post.body).toMatchObject({
       mode: 'auto',
       autonomous: false,

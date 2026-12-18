@@ -8,6 +8,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { writeCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
+import { strictWatchCheckout } from './strict-watch-owner.js';
 
 const readGhConfiguredHostsMock = vi.hoisted(() => vi.fn());
 const scanWorkspaceBindingsMock = vi.hoisted(() => vi.fn());
@@ -676,6 +680,62 @@ describe('createPrWatchDeps', () => {
         'utf8',
       );
     }
+
+    it('requires the live Strict schedule, owner, repository and checkout', async () => {
+      const root = await fs.realpath(dir);
+      const rt = runtime({ sessionRuntimeBaseDir: root });
+      const watch = {
+        every: 2,
+        reply: true,
+        instructions: '',
+        task: 'abcdef123456',
+      };
+      const record = state({
+        watch,
+        strict: true,
+        authorCanPush: true,
+        inPlace: true,
+        worktreePath: root,
+      });
+      await seedState(root, record);
+      const task = {
+        id: 'abc12345',
+        cron: '*/2 * * * *',
+        createdAt: Date.now(),
+        lastFiredAt: null,
+        recurring: true,
+        sessionId: SESSION,
+        sessionMode: 'persistent' as const,
+        ...expectedAutofixTask(record, watch)!,
+      };
+      const save = (enabled: boolean) =>
+        Storage.runWithResolvedRuntimeBaseDir(root, () =>
+          writeCronTasks(CWD, [{ ...task, enabled }]),
+        );
+      const checkout = (r = recipient) => strictWatchCheckout(rt, r, root);
+      await save(true);
+      expect(await checkout()).toBe(root);
+      for (const patch of [
+        { url: 'https://github.com/o/other/pull/42' },
+        { sessionId: 'other' },
+      ]) {
+        expect(await checkout({ ...recipient, ...patch })).toBeUndefined();
+      }
+      await save(false);
+      expect(await checkout()).toBeUndefined();
+      await save(true);
+      const stale = { ...record, watch: { ...watch, task: '123456abcdef' } };
+      await seedState(root, stale);
+      expect(await checkout()).toBeUndefined();
+      const plain = { ...record, strict: undefined };
+      await seedState(root, plain);
+      await Storage.runWithResolvedRuntimeBaseDir(root, () =>
+        writeCronTasks(CWD, [
+          { ...task, ...expectedAutofixTask(plain, watch)!, enabled: true },
+        ]),
+      );
+      expect(await checkout()).toBeUndefined();
+    });
 
     it('returns the pushed shas of a matching watch', async () => {
       const root = path.join(dir, 'clone');
