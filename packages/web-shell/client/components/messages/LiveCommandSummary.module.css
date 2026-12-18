@@ -13,6 +13,14 @@
   margin-top: 2px;
 }
 
+.label {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 0 1 auto;
+  gap: 0.45em;
+}
+
 .state,
 .separator,
 .command,

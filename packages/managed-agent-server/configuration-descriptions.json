@@ -1048,13 +1048,13 @@
       "zh": "是否让新解析的普通 Workspace binding 选择经过 attestation 的 managed-workspace-execution/2 profile 和 Tool v4 数值执行/文件测量。默认 false；已有 binding 和 extension/MCP owner 保留原契约。先部署兼容 Worker/Broker reader。测量提交复用现有 activity evidence，并要求 storage grant 支持 version 5；不引入独立 collector 开关。参见[执行诊断设计](../design/2026-11-07-managed-execution-diagnostics.zh-CN.md)。"
     },
     "management.tracing.enabled": {
-      "en": "Spring Boot Micrometer Tracing switch for HTTP and JDBC auto-instrumentation. Follows `qwen.managed-agent.telemetry.enabled` by default so tracing stays completely off unless explicitly enabled.",
-      "zh": "Spring Boot Micrometer Tracing 开关，用于控制 HTTP 与 JDBC 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。",
+      "en": "Spring Boot Micrometer Tracing switch for HTTP auto-instrumentation. Follows `qwen.managed-agent.telemetry.enabled` by default so tracing stays completely off unless explicitly enabled. The Managed Agent pool's JDBC spans follow `qwen.managed-agent.telemetry.enabled`, not this switch.",
+      "zh": "Spring Boot Micrometer Tracing 开关，用于控制 HTTP 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。Managed Agent 连接池的 JDBC span 由 `qwen.managed-agent.telemetry.enabled` 控制，不受本开关影响。",
       "type": "boolean"
     },
     "qwen.managed-agent.telemetry.enabled": {
-      "en": "Enables built-in OpenTelemetry trace export and Micrometer Tracing auto-instrumentation. Defaults to false (zero-overhead no-op tracer). Requires optional `micrometer-tracing-bridge-otel` and `opentelemetry-exporter-otlp` dependencies on the classpath.",
-      "zh": "开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。"
+      "en": "Enables built-in OpenTelemetry trace export and Micrometer Tracing auto-instrumentation, and records client spans for the `managedAgentDataSource` Druid pool's connection waits, statements and commits under an active span, with the operation and table but never the SQL text or parameters. Defaults to false (zero-overhead no-op tracer). Requires optional `micrometer-tracing-bridge-otel` and `opentelemetry-exporter-otlp` dependencies on the classpath.",
+      "zh": "开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩，并在存在活动 span 时为 `managedAgentDataSource` Druid 连接池的连接等待、语句执行和提交记录 client span，只带操作与表名，从不记录 SQL 文本或参数。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。"
     },
     "qwen.managed-agent.telemetry.metrics-export-enabled": {
       "en": "Enables built-in OTLP/HTTP protobuf metrics export via Micrometer (`micrometer-registry-otlp`), pushing claim-demand gauges, low-cardinality operational meters, and standard Spring Boot HTTP/JDBC/JVM meters. Defaults to false (zero exported metrics). Independent of `qwen.managed-agent.telemetry.enabled`.",

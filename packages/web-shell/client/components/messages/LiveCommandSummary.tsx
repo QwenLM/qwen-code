@@ -18,17 +18,30 @@ import styles from './LiveCommandSummary.module.css';
 const MAX_VISIBLE_COMMANDS = 3;
 const MAX_DESCRIPTION_CHARS = 120;
 const MAX_TAIL_CHARS = 80;
-const MAX_TAIL_INPUT_CHARS = 240;
+const MAX_TAIL_INPUT_CHARS = 4096;
 
 function redactLiveTail(line: string) {
   return line
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
-    .replace(/(\bhttps?:\/\/[^/\s:@]+):[^/\s@]+@/gi, '$1:…@')
     .replace(
-      /\b([\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential)[\w-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      /\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?)[^"\r\n]+/gi,
       '$1…',
     )
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,})\b/g, '…');
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*):[^/\s@]+@/gi, '$1:…@')
+    .replace(
+      /(^|[\s"'=(])((?:--?)(?:token|secret|password|passwd|api[-_]?key|apikey|authorization|credential)[\w-]*[ \t]+)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)/gi,
+      '$1$2…',
+    )
+    .replace(/(^|[\s"'=(])(-u|--user)([ \t]+|=)?[^\s:@]+:[^\s@]+/gi, '$1$2$3…')
+    .replace(
+      /\b([\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|credential)[\w-]*["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;]+)/gi,
+      '$1…',
+    )
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '…')
+    .replace(
+      /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{36}|sk-[A-Za-z0-9_-]{16,})\b/g,
+      '…',
+    );
 }
 
 export function liveCommands(tools: ACPToolCall[]) {
@@ -105,9 +118,7 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
       if (!summary) continue;
       const tail = summary.tailLine
         ? capEscapedText(
-            redactLiveTail(
-              truncateText(summary.tailLine, MAX_TAIL_INPUT_CHARS),
-            ),
+            redactLiveTail(summary.tailLine.slice(0, MAX_TAIL_INPUT_CHARS)),
             MAX_TAIL_CHARS,
           )
         : undefined;
@@ -122,6 +133,15 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
       {visibleTools.map((tool) => {
         const { core, seconds } = describeCommand(tool);
         const description = getShellToolSemanticDescription(tool);
+        const formattedDescription = description
+          ? sanitizeControlChars(
+              truncateText(description, MAX_DESCRIPTION_CHARS),
+            )
+          : undefined;
+        const showCommand =
+          seconds !== undefined ||
+          formattedDescription === undefined ||
+          core !== 'Shell';
         const start = tool.startTime;
         const elapsed =
           start && Number.isFinite(start)
@@ -137,31 +157,35 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
         const live = waiting ? undefined : progress.get(tool.callId);
         return (
           <span className={styles.row} key={tool.callId}>
-            <span className={styles.state}>
-              {t(
-                waiting
-                  ? 'runningCommands.live.waiting'
-                  : 'runningCommands.live.running',
+            <span className={styles.label}>
+              <span className={styles.state}>
+                {t(
+                  waiting
+                    ? 'runningCommands.live.waiting'
+                    : 'runningCommands.live.running',
+                )}
+              </span>
+              {formattedDescription && (
+                <>
+                  <span className={styles.separator} aria-hidden="true">
+                    ·
+                  </span>
+                  <bdi className={styles.description}>
+                    {formattedDescription}
+                  </bdi>
+                </>
+              )}
+              {showCommand && (
+                <>
+                  <span className={styles.separator} aria-hidden="true">
+                    ·
+                  </span>
+                  <code className={styles.command}>
+                    <MachineText>{core}</MachineText>
+                  </code>
+                </>
               )}
             </span>
-            {description && (
-              <>
-                <span className={styles.separator} aria-hidden="true">
-                  ·
-                </span>
-                <bdi className={styles.description}>
-                  {sanitizeControlChars(
-                    truncateText(description, MAX_DESCRIPTION_CHARS),
-                  )}
-                </bdi>
-              </>
-            )}
-            <span className={styles.separator} aria-hidden="true">
-              ·
-            </span>
-            <code className={styles.command}>
-              <MachineText>{core}</MachineText>
-            </code>
             {remainingSeconds !== undefined && (
               <>
                 <span className={styles.separator} aria-hidden="true">
@@ -203,7 +227,9 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
                 <span className={styles.separator} aria-hidden="true">
                   ·
                 </span>
-                <span className={styles.tail}>{live.tail}</span>
+                <bdi dir="ltr" className={styles.tail}>
+                  {live.tail}
+                </bdi>
               </>
             )}
           </span>

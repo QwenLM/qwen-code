@@ -131,15 +131,49 @@ it('accepts a single trailing line terminator on a literal sleep', () => {
 });
 
 it('caps the command prefix scan at 256 characters', () => {
-  const button = render({
+  const withoutDescription = render({
+    ...shell,
+    args: {
+      command: `${' '.repeat(300)}npm run build --secret`,
+    },
+  });
+  expect(withoutDescription.querySelector('code')?.textContent).toBe('Shell');
+  expect(withoutDescription.outerHTML).not.toContain('secret');
+
+  const withDescription = render({
     ...shell,
     args: {
       ...shell.args,
       command: `${' '.repeat(300)}npm run build --secret`,
     },
   });
-  expect(button.querySelector('code')?.textContent).toBe('Shell');
-  expect(button.outerHTML).not.toContain('secret');
+  expect(withDescription.textContent).toContain('Build project');
+  expect(withDescription.querySelector('code')).toBeNull();
+  expect(withDescription.outerHTML).not.toContain('secret');
+});
+
+it('omits the redundant generic Shell second row when a description exists and inlines commands without descriptions', () => {
+  const describedGeneric = render({
+    ...shell,
+    args: {
+      description: 'Search bundle for disk warnings',
+      command: 'TOKEN="private" rg disk dist/',
+    },
+  });
+  expect(describedGeneric.textContent).toContain(
+    'Search bundle for disk warnings',
+  );
+  expect(describedGeneric.querySelector('code')).toBeNull();
+  expect(describedGeneric.querySelector('time')?.textContent).toBe('0:09');
+
+  const undescribed = render({
+    ...shell,
+    args: { command: 'git diff --stat' },
+  });
+  const inlineCode = undescribed.querySelector('code');
+  expect(inlineCode?.textContent).toBe('git diff');
+  expect(inlineCode?.parentElement?.querySelector('time')).toBeNull();
+  expect(inlineCode?.parentElement?.textContent).toContain('Running');
 });
 
 it.each([
@@ -440,6 +474,130 @@ it('redacts secrets from the live output tail and truncates long lines', () => {
   });
   expect(escaped.textContent).toContain('\\u0007');
   expect(escaped.outerHTML).not.toContain('\u0007');
+});
+
+it('redacts common credential shapes and keeps benign tail text intact', () => {
+  const renderTail = (text: string) =>
+    render({
+      ...shell,
+      rawOutput: { ansiOutput: [[{ text }]], totalLines: 2 },
+    }).textContent;
+  const secrets = [
+    ['{"token":"supersecret"}', 'supersecret', '{"token":…}'],
+    ['{"password": "hunter2"}', 'hunter2', '{"password": …}'],
+    [
+      'postgres://user:supersecret@db.invalid/app',
+      'supersecret',
+      'postgres://user:…@db.invalid/app',
+    ],
+    [
+      'redis://:supersecret@cache.invalid:6379',
+      'supersecret',
+      'redis://:…@cache.invalid:6379',
+    ],
+    [
+      'ssh://deploy:hunter2@example.invalid/repo',
+      'hunter2',
+      'ssh://deploy:…@example.invalid/repo',
+    ],
+    [
+      'Authorization: Basic dXNlcjpwYXNz',
+      'dXNlcjpwYXNz',
+      'Authorization: Basic …',
+    ],
+    [
+      'Authorization: Token tok_1234567890abcdef',
+      'tok_1234567890abcdef',
+      'Authorization: Token …',
+    ],
+    [
+      'Proxy-Authorization: Basic dXNlcjpwYXNz',
+      'dXNlcjpwYXNz',
+      'Proxy-Authorization: Basic …',
+    ],
+    [
+      'curl --token abcdef123456 https://example.invalid',
+      'abcdef123456',
+      'curl --token … https://example.invalid',
+    ],
+    [
+      'curl --token "abc def" https://example.invalid',
+      'abc def',
+      'curl --token … https://example.invalid',
+    ],
+    [
+      '{"Authorization":"Basic dXNlcjpwYXNz"}',
+      'dXNlcjpwYXNz',
+      '{"Authorization":"Basic …"}',
+    ],
+    [
+      'Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261218, SignedHeaders=host, Signature=deadbeef',
+      'deadbeef',
+      'Authorization: AWS4-HMAC-SHA256 …',
+    ],
+    [
+      'curl -u admin:s3cr3t https://example.invalid',
+      's3cr3t',
+      'curl -u … https://example.invalid',
+    ],
+    [
+      'curl -uadmin:s3cr3t https://example.invalid',
+      's3cr3t',
+      'curl -u… https://example.invalid',
+    ],
+    [
+      'curl --user=admin:s3cr3t https://example.invalid',
+      's3cr3t',
+      'curl --user=… https://example.invalid',
+    ],
+    ['github_pat_11ABCDEFG0123456789abcdef', '11ABCDEFG', '…'],
+    ['xoxb-123456789012-abcdefghij', '123456789012', '…'],
+    ['AKIAIOSFODNN7EXAMPLE', 'IOSFODNN7EXAMPLE', '…'],
+    ['glpat-abcdefghij1234567890', 'abcdefghij1234567890', '…'],
+    ['AIzaSyA1234567890abcdefghijk', 'SyA1234567890', '…'],
+    ['npm_abcdefghijklmnopqrstuvwxyz0123456789', 'abcdefghijklmnop', '…'],
+    [
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9',
+      'eyJhbGciOiJIUzI1NiJ9',
+      '…',
+    ],
+    [
+      `https://user:${'B'.repeat(300)}@host/x`,
+      'BBBBBBBBBBBBBBBB',
+      'https://user:…@host/x',
+    ],
+  ] as const;
+  for (const [line, secret, expected] of secrets) {
+    const tail = renderTail(line);
+    expect(tail).not.toContain(secret);
+    expect(tail).toContain(expected);
+  }
+  expect(renderTail('Authorization: Basic …')).not.toContain('… …');
+  for (const benign of [
+    'https://example.invalid:8443/path?x=1',
+    'ssh://git@github.com/repo.git',
+    'Authorization required',
+    'token expiry in 5m',
+    'password policy updated',
+    'curl --user-agent agent https://example.invalid',
+  ]) {
+    expect(renderTail(benign)).toContain(benign);
+  }
+});
+
+it('renders singular line progress, ignores trailing blank lines, and isolates tail direction', () => {
+  const single = render({
+    ...shell,
+    rawOutput: {
+      ansiOutput: [[{ text: 'done' }], [], [{ text: '   ' }]],
+      totalLines: 1,
+    },
+  });
+  expect(single.textContent).toContain('1 line');
+  expect(single.textContent).not.toContain('1 lines');
+  const tail = single.querySelector('[class*="tail"]');
+  expect(tail?.textContent).toBe('done');
+  expect(tail?.getAttribute('dir')).toBe('ltr');
 });
 
 it('caps parallel live commands and summarizes the rest', () => {
