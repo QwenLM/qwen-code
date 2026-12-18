@@ -39,6 +39,12 @@ export interface TurnPhaseSegment {
   durationMs: number;
   widthPct: number;
   failed?: boolean;
+  /**
+   * Segments fully contained inside this one (currently environment setup
+   * inside dispatch wait). They share the parent's wall-clock span and must
+   * not add width on top of it.
+   */
+  nested?: TurnPhaseSegment[];
 }
 
 export interface TurnPhaseBreakdown {
@@ -86,23 +92,40 @@ export function buildTurnPhaseBreakdown(
   const phase = turn.phaseTimings;
   if (!phase) return undefined;
 
-  const raw: Array<{
-    kind: TurnPhaseSegment['kind'];
-    durationMs: number;
-    failed?: boolean;
-  }> = [];
-  if (phase.dispatchWaitMs !== undefined && phase.dispatchWaitMs > 0) {
-    raw.push({ kind: 'dispatch', durationMs: phase.dispatchWaitMs });
-  }
-  if (
+  const dispatchMs =
+    phase.dispatchWaitMs !== undefined && phase.dispatchWaitMs > 0
+      ? phase.dispatchWaitMs
+      : undefined;
+  const environmentMs =
     phase.environmentProvisionMs !== undefined &&
     phase.environmentProvisionMs > 0
-  ) {
-    raw.push({
-      kind: 'environment',
-      durationMs: phase.environmentProvisionMs,
-      ...(phase.environmentStatus === 'failed' ? { failed: true } : {}),
-    });
+      ? phase.environmentProvisionMs
+      : undefined;
+  const environment: Omit<TurnPhaseSegment, 'widthPct'> | undefined =
+    environmentMs !== undefined
+      ? {
+          kind: 'environment',
+          durationMs: environmentMs,
+          ...(phase.environmentStatus === 'failed' ? { failed: true } : {}),
+        }
+      : undefined;
+  const raw: Array<Omit<TurnPhaseSegment, 'widthPct'>> = [];
+  if (dispatchMs !== undefined) {
+    // Environment provisioning happens while the turn waits for its harness
+    // (accepted -> agent started), so it is a subset of that wait rather than
+    // an extra wall-clock span.
+    if (environment && environmentMs! <= dispatchMs) {
+      raw.push({
+        kind: 'dispatch',
+        durationMs: dispatchMs,
+        nested: [environment],
+      });
+    } else {
+      raw.push({ kind: 'dispatch', durationMs: dispatchMs });
+      if (environment) raw.push(environment);
+    }
+  } else if (environment) {
+    raw.push(environment);
   }
   const hasPhaseSubsegment = raw.length > 0;
   if (
@@ -118,13 +141,28 @@ export function buildTurnPhaseBreakdown(
   const totalMs = Math.max(phase.wallMs ?? 0, sum);
   if (!(totalMs > 0)) return undefined;
 
+  const withWidth = (
+    segment: Omit<TurnPhaseSegment, 'widthPct'>,
+  ): TurnPhaseSegment => ({
+    ...segment,
+    widthPct: (segment.durationMs / totalMs) * 100,
+    ...(segment.nested
+      ? { nested: segment.nested.map((child) => withWidth(child)) }
+      : {}),
+  });
   return {
     totalMs,
-    segments: raw.map((segment) => ({
-      ...segment,
-      widthPct: (segment.durationMs / totalMs) * 100,
-    })),
+    segments: raw.map((segment) => withWidth(segment)),
   };
+}
+
+function flattenSegments(
+  segments: readonly TurnPhaseSegment[],
+): TurnPhaseSegment[] {
+  return segments.flatMap((segment) => [
+    segment,
+    ...flattenSegments(segment.nested ?? []),
+  ]);
 }
 
 function segmentLabel(
@@ -180,12 +218,39 @@ export function turnPhaseFacts(
   }
   const breakdown = buildTurnPhaseBreakdown(turn, requestRecordsAvailable);
   if (breakdown) {
-    const legendText = breakdown.segments
+    const legendSegments = flattenSegments(breakdown.segments);
+    const legendText = legendSegments
       .map(
         (segment) =>
           `${segmentLabel(segment.kind, t)} ${formatDuration(segment.durationMs)}`,
       )
       .join(' · ');
+    const renderSegment = (
+      segment: TurnPhaseSegment,
+      parentWidthPct: number | undefined,
+      nested: boolean,
+    ) => (
+      <i
+        key={`${nested ? 'nested-' : ''}${segment.kind}`}
+        className={classes.phaseSegment}
+        data-testid={`trajectory-phase-segment-${segment.kind}`}
+        data-phase-kind={segment.kind}
+        data-nested={nested ? 'true' : undefined}
+        data-error={segment.failed ? 'true' : undefined}
+        style={{
+          width: `${
+            parentWidthPct && parentWidthPct > 0
+              ? (segment.widthPct / parentWidthPct) * 100
+              : segment.widthPct
+          }%`,
+        }}
+        title={`${segmentLabel(segment.kind, t)}: ${formatDuration(segment.durationMs)}`}
+      >
+        {segment.nested?.map((child) =>
+          renderSegment(child, segment.widthPct, true),
+        )}
+      </i>
+    );
     facts.push({
       label: t('trajectory.detail.phaseBreakdown'),
       wide: true,
@@ -198,20 +263,12 @@ export function turnPhaseFacts(
             role="img"
             aria-label={legendText}
           >
-            {breakdown.segments.map((segment) => (
-              <i
-                key={segment.kind}
-                className={classes.phaseSegment}
-                data-testid={`trajectory-phase-segment-${segment.kind}`}
-                data-phase-kind={segment.kind}
-                data-error={segment.failed ? 'true' : undefined}
-                style={{ width: `${segment.widthPct}%` }}
-                title={`${segmentLabel(segment.kind, t)}: ${formatDuration(segment.durationMs)}`}
-              />
-            ))}
+            {breakdown.segments.map((segment) =>
+              renderSegment(segment, undefined, false),
+            )}
           </span>
           <span className={classes.phaseLegend}>
-            {breakdown.segments.map((segment) => (
+            {legendSegments.map((segment) => (
               <span key={segment.kind} className={classes.phaseLegendItem}>
                 <i
                   className={classes.phaseDot}

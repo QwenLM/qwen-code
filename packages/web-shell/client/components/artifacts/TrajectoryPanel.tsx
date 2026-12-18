@@ -2209,16 +2209,17 @@ function TurnHeaderRow({
       )}
       <span className={styles.turnSummary} title={fullSummaryTitle}>
         {summaryText}
-        {phaseNote && (
-          <span
-            className={styles.turnPhaseNote}
-            data-testid="trajectory-turn-phase-note"
-          >
-            {' · '}
-            {phaseNote}
-          </span>
-        )}
       </span>
+      {phaseNote && (
+        <span
+          className={styles.turnPhaseNote}
+          data-testid="trajectory-turn-phase-note"
+          title={phaseNote}
+        >
+          {' · '}
+          {phaseNote}
+        </span>
+      )}
     </div>
   );
 }

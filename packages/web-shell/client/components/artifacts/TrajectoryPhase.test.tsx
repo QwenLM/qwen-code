@@ -38,6 +38,7 @@ import { TrajectoryDetail } from './TrajectoryDetail';
 import { TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryPanel } from './TrajectoryPanel';
 import { TrajectoryWaterfallCell } from './TrajectoryWaterfallCell';
+import { buildTurnPhaseBreakdown } from './turn-phase-detail';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -295,6 +296,87 @@ describe('Trajectory phase UI', () => {
     ).toBe(' · env 15.0s · wait 16.2s');
   });
 
+  it('shows the phase note at exactly 1000ms and keeps it outside the ellipsized summary', async () => {
+    const container = await renderPanel(
+      [
+        userText('boundary', 'u-boundary'),
+        createManagedPhaseFrame('sess-1', {
+          turnId: 'turn-boundary',
+          phaseTimings: {
+            wallMs: 3000,
+            dispatchWaitMs: 1000,
+            environmentProvisionMs: 1000,
+            environmentStartedAt: BASE,
+            environmentStatus: 'ready',
+          },
+        })!,
+        assistantText('done', 'a-boundary'),
+      ],
+      'en',
+      false,
+    );
+    const note = container.querySelector(
+      '[data-testid="trajectory-turn-phase-note"]',
+    );
+    expect(note?.textContent).toBe(' · env 1.0s · wait 1.0s');
+    const summary = container.querySelector<HTMLElement>(
+      '[class*="turnSummary"]',
+    );
+    expect(summary?.contains(note!)).toBe(false);
+    expect(note?.parentElement).toBe(summary?.parentElement);
+  });
+
+  it('nests environment provisioning inside dispatch wait and scales segments to wall time', () => {
+    const turn: TrajectoryTurn = {
+      index: 1,
+      rowKeys: [],
+      requestCount: 2,
+      toolCount: 1,
+      requestMs: 700,
+      partial: false,
+      phaseTimings: {
+        wallMs: 21_000,
+        dispatchWaitMs: 15_200,
+        environmentProvisionMs: 14_800,
+        environmentStartedAt: BASE,
+        environmentStatus: 'ready',
+      },
+    };
+    const breakdown = buildTurnPhaseBreakdown(turn, true)!;
+    expect(breakdown.totalMs).toBe(21_000);
+    expect(breakdown.segments.map((segment) => segment.kind)).toEqual([
+      'dispatch',
+      'model',
+    ]);
+    const dispatch = breakdown.segments[0]!;
+    expect(dispatch.durationMs).toBe(15_200);
+    expect(dispatch.widthPct).toBeCloseTo((15_200 / 21_000) * 100, 6);
+    const environment = dispatch.nested?.[0];
+    if (!environment) throw new Error('expected nested environment segment');
+    expect(environment.kind).toBe('environment');
+    expect(environment.durationMs).toBe(14_800);
+    expect(environment.widthPct).toBeCloseTo((14_800 / 21_000) * 100, 6);
+    expect(environment.widthPct).toBeLessThanOrEqual(dispatch.widthPct);
+    const model = breakdown.segments[1]!;
+    expect(model.durationMs).toBe(700);
+    expect(model.widthPct).toBeCloseTo((700 / 21_000) * 100, 6);
+    const topLevelMs = breakdown.segments.reduce(
+      (total, segment) => total + segment.durationMs,
+      0,
+    );
+    const topLevelWidth = breakdown.segments.reduce(
+      (total, segment) => total + segment.widthPct,
+      0,
+    );
+    expect(topLevelMs).toBeLessThanOrEqual(breakdown.totalMs);
+    expect(topLevelWidth).toBeLessThanOrEqual(100);
+
+    const unavailable = buildTurnPhaseBreakdown(turn, false)!;
+    expect(unavailable.segments.map((segment) => segment.kind)).toEqual([
+      'dispatch',
+    ]);
+  });
+
   it('renders turn phase breakdown and phase row details end-to-end in TrajectoryPanel', async () => {
     const container = await renderPanel(
       [
@@ -360,6 +442,21 @@ describe('Trajectory phase UI', () => {
         '[data-testid="trajectory-phase-segment-environment"]',
       ),
     ).not.toBeNull();
+    const dispatchSegment = detail?.querySelector<HTMLElement>(
+      '[data-testid="trajectory-phase-segment-dispatch"]',
+    );
+    const environmentSegment = detail?.querySelector<HTMLElement>(
+      '[data-testid="trajectory-phase-segment-environment"]',
+    );
+    expect(parseFloat(dispatchSegment?.style.width ?? '0')).toBeCloseTo(
+      (15_500 / 20_000) * 100,
+      3,
+    );
+    expect(environmentSegment?.getAttribute('data-nested')).toBe('true');
+    expect(parseFloat(environmentSegment?.style.width ?? '0')).toBeCloseTo(
+      (15_000 / 15_500) * 100,
+      3,
+    );
     expect(
       detail?.querySelector('[data-testid="trajectory-phase-segment-model"]'),
     ).toBeNull();
