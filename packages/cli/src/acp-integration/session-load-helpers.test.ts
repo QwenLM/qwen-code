@@ -116,6 +116,30 @@ describe('session-load-helpers', () => {
       const loaded = loadSessionSettingsForRestore(daemonRoot, linkPath);
       expect(loaded.workspace.settings.model?.name).toBe('symlink-model');
     });
+
+    it('skips realpathSync.native on the same-path fast path while symlinked loadDir still delegates', () => {
+      const workspace = makeTempDir('qwen-s6-fast-path-');
+      fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        path.join(workspace, '.qwen', 'settings.json'),
+        JSON.stringify({ $version: 4, model: { name: 'fast-path-model' } }),
+        'utf8',
+      );
+      const nativeSpy = vi.spyOn(fs.realpathSync, 'native');
+
+      const same = loadSessionSettingsForRestore(
+        workspace,
+        path.join(workspace, '.'),
+      );
+      expect(same.workspace.settings.model?.name).toBe('fast-path-model');
+      expect(nativeSpy).not.toHaveBeenCalled();
+
+      const linkParent = makeTempDir('qwen-s6-fast-path-link-');
+      const linkPath = path.join(linkParent, 'ws-link');
+      fs.symlinkSync(workspace, linkPath, 'dir');
+      loadSessionSettingsForRestore(workspace, linkPath);
+      expect(nativeSpy).toHaveBeenCalled();
+    });
   });
 
   describe('resolvePersistedSessionIdForRestoreCached', () => {
@@ -471,6 +495,65 @@ describe('session-load-helpers', () => {
         { nowMs: settledNow },
       );
       expect(readdirSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('evicts the cached directory index on a non-ENOENT stat error so the next lookup rebuilds', async () => {
+      if (process.platform === 'win32') return;
+      const root = makeTempDir('qwen-s6-non-enoent-');
+      const parent = path.join(root, 'parent');
+      const activeDir = path.join(parent, 'chats');
+      const archivedDir = path.join(activeDir, 'archive');
+      fs.mkdirSync(archivedDir, { recursive: true });
+      fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+
+      const settledNow = () => Date.now() + 5_000;
+      const getSessionLocation = vi.fn(async () => 'active' as const);
+      const fallbackResolve = vi.fn(
+        async (_service: SessionService, id: string) => `fallback:${id}`,
+      );
+      const service = createLookupService(
+        activeDir,
+        archivedDir,
+        getSessionLocation,
+      );
+
+      const first = await resolvePersistedSessionIdForRestoreCached(
+        service,
+        SESSION_A,
+        fallbackResolve,
+        { nowMs: settledNow },
+      );
+      expect(first).toBe(SESSION_A);
+      expect(fallbackResolve).not.toHaveBeenCalled();
+
+      // Turn an ancestor into a symlink loop so stat fails with ELOOP (a
+      // non-ENOENT error) without touching the cached directory's
+      // mtime/ctime/inode.
+      const moved = `${parent}-moved`;
+      fs.renameSync(parent, moved);
+      fs.symlinkSync(parent, parent);
+      const errored = await resolvePersistedSessionIdForRestoreCached(
+        service,
+        SESSION_A,
+        fallbackResolve,
+        { nowMs: settledNow },
+      );
+      expect(errored).toBe(`fallback:${SESSION_A}`);
+      expect(fallbackResolve).toHaveBeenCalledOnce();
+
+      // Restore the original directory (same inode and signature): the evicted
+      // cache must force a rebuild instead of serving the stale entry.
+      fs.unlinkSync(parent);
+      fs.renameSync(moved, parent);
+      const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+      const rebuilt = await resolvePersistedSessionIdForRestoreCached(
+        service,
+        SESSION_A,
+        fallbackResolve,
+        { nowMs: settledNow },
+      );
+      expect(rebuilt).toBe(SESSION_A);
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
     });
 
     it('falls back cleanly when chats path is not a directory or is unreadable', async () => {
