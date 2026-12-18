@@ -343,6 +343,50 @@ describe('ChatRecordingService anchor tracking avoids duplicate JSON.stringify',
     expect(totalBytes - lastAnchorEndBytes).toBeLessThan(64 * 1024);
   });
 
+  it('counts the writer newline so a record one byte under the threshold still re-anchors', async () => {
+    const threshold = 32 * 1024;
+    const target = threshold - 1;
+    const probeLines: string[] = [];
+    vi.mocked(jsonl.writeLine).mockImplementation(async (_file, data) => {
+      probeLines.push(JSON.stringify(data));
+    });
+
+    // Anchor tracking is inert until a title exists, so these calibration
+    // records accrue nothing. Later records share the first probe's shape
+    // (uuid parent, fixed-width timestamp), so the padding converges.
+    let padding = threshold;
+    let measured = 0;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      svc.recordUserMessage([{ text: 'a'.repeat(padding) }]);
+      await svc.flush();
+      measured = Buffer.byteLength(probeLines.at(-1)!, 'utf8');
+      if (measured === target) break;
+      padding += target - measured;
+    }
+    expect(measured).toBe(target);
+
+    await svc.recordCustomTitle('newline-byte-title');
+    await svc.flush();
+    vi.mocked(jsonl.writeLine).mockClear();
+    const lines: string[] = [];
+    vi.mocked(jsonl.writeLine).mockImplementation(async (_file, data) => {
+      lines.push(JSON.stringify(data));
+    });
+
+    svc.recordUserMessage([{ text: 'a'.repeat(padding) }]);
+    await svc.flush();
+
+    const userLine = lines.find(
+      (line) => (JSON.parse(line) as ChatRecord).type === 'user',
+    )!;
+    expect(Buffer.byteLength(userLine, 'utf8')).toBe(target);
+    const anchors = lines.filter((line) => {
+      const record = JSON.parse(line) as ChatRecord;
+      return record.type === 'system' && record.subtype === 'custom_title';
+    });
+    expect(anchors).toHaveLength(1);
+  });
+
   it('never accrues anchor bytes from unserializable records', async () => {
     await svc.recordCustomTitle('unserializable-title');
     await svc.flush();
