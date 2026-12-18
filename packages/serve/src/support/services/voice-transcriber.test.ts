@@ -2129,6 +2129,10 @@ describe('voice-transcriber', () => {
       " Use { and } and note: 'TypeScript';",
       " Note: 'TypeScript'; tag: 'JSON';",
       ' Use { and }\nstatus: ready;',
+      ' Use { and }\nstatus: ready;\nowner: team;',
+      ' Use { and } and see https://example.com; it explains the schema.',
+      " Use { and } with note: 'TypeScript', label: 'JSON', end.",
+      ' Use { and } and write (items) => results.',
     ]) {
       expect(
         isKeytermEcho(`${denseTechnicalDictation}${suffix}`, globalKeyterms),
@@ -2223,6 +2227,22 @@ describe('voice-transcriber', () => {
       '}',
     ].join('\n');
     expect(isKeytermEcho(jsonManifestHallucination, globalKeyterms)).toBe(true);
+    const interfaceVariant = (field: string) =>
+      unquotedInterfaceHallucination.replace(/(\w+): string;/g, (_, k) =>
+        field.replace('$1', k as string),
+      );
+    for (const transcript of [
+      arrowHallucination.replace('(items) =>', 'items =>'),
+      unquotedInterfaceHallucination.replace(/\n/g, ' '),
+      interfaceVariant('$1?: string;'),
+      interfaceVariant('readonly $1: string;'),
+      interfaceVariant('$1: Record<string, string>;'),
+      interfaceVariant('"$1": string;'),
+      `${denseTechnicalDictation} const items = ['TypeScript', 'JSON'];`,
+      '{ /* generated qwen; mcp; grep; regex; localhost; codebase; typescript; javascript; manifest json; yaml; oauth; webhook; grpc; dotfiles; subagent; worktree; placeholder draft record entry value constant default note field temp copy marker sample; */ }',
+    ]) {
+      expect(isKeytermEcho(transcript, globalKeyterms)).toBe(true);
+    }
 
     // 4. transcriptRatio < 0.55 floor (14/25 = 0.56 passes the floor;
     //    14/26 = 0.538 drops below it).

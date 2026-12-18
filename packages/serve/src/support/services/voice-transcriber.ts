@@ -778,16 +778,22 @@ export function isKeytermEcho(
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
   const fieldDeclarations =
     transcript.match(
-      /^[ \t]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$]*)[ \t]*:[ \t]*[A-Za-z_$][\w$<>[\]|. ]*;[ \t]*$/gm,
+      /(?:^|[\s;{,])(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$]*)\s*\??\s*:[ \t]*(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|(?:Record|Array|ReadonlyArray|Map|Set|Promise)<[^;{}\n]*>)\s*(?:\[\])?(?![A-Za-z0-9_$])\s*[;,]?/g,
     )?.length ?? 0;
   const quotedFieldValues =
-    transcript.match(/[:=]\s*['"`][^'"`\n]+['"`]\s*[,;}\]]/g)?.length ?? 0;
+    transcript.match(/['"`][^'"`\n]+['"`]\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}\]]/g)
+      ?.length ?? 0;
+  const unquotedFieldValues =
+    transcript.match(
+      /(?:^|[\s;{,])[A-Za-z_$][\w$]*\s*[:=]\s*['"`][^'"`\n]+['"`]\s*[;}\]]/g,
+    )?.length ?? 0;
   const hasCodeSyntax =
     /[{}[\]]/.test(transcript) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|\)\s*=>)/.test(transcript) ||
+    (/(?:[:=]\s*[[{]\s*['"`]|=>\s*[{[])/.test(transcript) ||
       fieldDeclarations >= 2 ||
       quotedFieldValues >= 2 ||
-      /\/[/*][^\n]*;/.test(transcript));
+      unquotedFieldValues >= 2 ||
+      /(?:^|\s)\/[/*][^\n]*;/.test(transcript));
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
