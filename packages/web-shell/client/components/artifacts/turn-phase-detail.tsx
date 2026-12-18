@@ -92,15 +92,36 @@ export function buildTurnPhaseBreakdown(
   const phase = turn.phaseTimings;
   if (!phase) return undefined;
 
-  const dispatchMs =
+  const wallMs =
+    phase.wallMs !== undefined && phase.wallMs > 0 ? phase.wallMs : undefined;
+  let dispatchMs =
     phase.dispatchWaitMs !== undefined && phase.dispatchWaitMs > 0
       ? phase.dispatchWaitMs
       : undefined;
-  const environmentMs =
+  let environmentMs =
     phase.environmentProvisionMs !== undefined &&
     phase.environmentProvisionMs > 0
       ? phase.environmentProvisionMs
       : undefined;
+  if (wallMs !== undefined && dispatchMs !== undefined && dispatchMs > wallMs) {
+    dispatchMs = undefined;
+  }
+  if (
+    wallMs !== undefined &&
+    environmentMs !== undefined &&
+    environmentMs > wallMs
+  ) {
+    environmentMs = undefined;
+  }
+  if (
+    dispatchMs !== undefined &&
+    environmentMs !== undefined &&
+    environmentMs > dispatchMs
+  ) {
+    // Environment provisioning cannot extend outside dispatch wait; omit the
+    // inconsistent interval instead of stacking it and exceeding wall time.
+    environmentMs = undefined;
+  }
   const environment: Omit<TurnPhaseSegment, 'widthPct'> | undefined =
     environmentMs !== undefined
       ? {
@@ -112,25 +133,16 @@ export function buildTurnPhaseBreakdown(
   type PendingSegment = Omit<TurnPhaseSegment, 'widthPct' | 'nested'> & {
     nested?: PendingSegment[];
   };
-  const raw: PendingSegment[] = [];
+  let raw: PendingSegment[] = [];
   if (dispatchMs !== undefined) {
     // Environment provisioning happens while the turn waits for its harness
     // (accepted -> agent started), so it is a subset of that wait rather than
     // an extra wall-clock span.
-    if (
-      environment &&
-      environmentMs !== undefined &&
-      environmentMs <= dispatchMs
-    ) {
-      raw.push({
-        kind: 'dispatch',
-        durationMs: dispatchMs,
-        nested: [environment],
-      });
-    } else {
-      raw.push({ kind: 'dispatch', durationMs: dispatchMs });
-      if (environment) raw.push(environment);
-    }
+    raw.push({
+      kind: 'dispatch',
+      durationMs: dispatchMs,
+      ...(environment ? { nested: [environment] } : {}),
+    });
   } else if (environment) {
     raw.push(environment);
   }
@@ -138,14 +150,26 @@ export function buildTurnPhaseBreakdown(
   if (
     requestRecordsAvailable !== false &&
     turn.requestMs > 0 &&
-    (hasPhaseSubsegment || (phase.wallMs !== undefined && phase.wallMs > 0))
+    (hasPhaseSubsegment || wallMs !== undefined)
   ) {
     raw.push({ kind: 'model', durationMs: turn.requestMs });
   }
 
   if (raw.length === 0) return undefined;
+  if (wallMs !== undefined) {
+    raw = raw.filter((segment) => segment.durationMs <= wallMs);
+    // Inconsistent overlapping phases are dropped from the end (unattributed
+    // model time first) so the bar never claims more than the displayed wall.
+    while (
+      raw.length > 0 &&
+      raw.reduce((total, segment) => total + segment.durationMs, 0) > wallMs
+    ) {
+      raw.pop();
+    }
+    if (raw.length === 0) return undefined;
+  }
   const sum = raw.reduce((total, segment) => total + segment.durationMs, 0);
-  const totalMs = Math.max(phase.wallMs ?? 0, sum);
+  const totalMs = wallMs ?? sum;
   if (!(totalMs > 0)) return undefined;
 
   const withWidth = (segment: PendingSegment): TurnPhaseSegment => {

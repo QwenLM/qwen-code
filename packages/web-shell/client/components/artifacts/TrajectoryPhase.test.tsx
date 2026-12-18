@@ -377,6 +377,63 @@ describe('Trajectory phase UI', () => {
     ]);
   });
 
+  it('keeps the breakdown within wall time when environment exceeds dispatch and pins equality nesting', () => {
+    const skewed: TrajectoryTurn = {
+      index: 1,
+      rowKeys: [],
+      requestCount: 0,
+      toolCount: 0,
+      requestMs: 0,
+      partial: false,
+      phaseTimings: {
+        wallMs: 12_000,
+        dispatchWaitMs: 1000,
+        environmentProvisionMs: 15_900,
+        environmentStartedAt: BASE,
+        environmentStatus: 'ready',
+      },
+    };
+    const skewedBreakdown = buildTurnPhaseBreakdown(skewed, false)!;
+    expect(skewedBreakdown.totalMs).toBe(12_000);
+    expect(skewedBreakdown.segments.map((segment) => segment.kind)).toEqual([
+      'dispatch',
+    ]);
+    expect(
+      skewedBreakdown.segments.reduce(
+        (total, segment) => total + segment.durationMs,
+        0,
+      ),
+    ).toBeLessThanOrEqual(12_000);
+    const skewedWidth = skewedBreakdown.segments.reduce(
+      (total, segment) => total + segment.widthPct,
+      0,
+    );
+    expect(skewedWidth).toBeLessThanOrEqual(100);
+
+    const equal: TrajectoryTurn = {
+      ...skewed,
+      phaseTimings: {
+        wallMs: 30_000,
+        dispatchWaitMs: 15_000,
+        environmentProvisionMs: 15_000,
+        environmentStartedAt: BASE,
+        environmentStatus: 'ready',
+      },
+    };
+    const equalBreakdown = buildTurnPhaseBreakdown(equal, false)!;
+    expect(equalBreakdown.segments.map((segment) => segment.kind)).toEqual([
+      'dispatch',
+    ]);
+    expect(
+      equalBreakdown.segments[0]?.nested?.map((segment) => segment.kind),
+    ).toEqual(['environment']);
+    const equalTopWidth = equalBreakdown.segments.reduce(
+      (total, segment) => total + segment.widthPct,
+      0,
+    );
+    expect(equalTopWidth).toBeLessThanOrEqual(50);
+  });
+
   it('renders turn phase breakdown and phase row details end-to-end in TrajectoryPanel', async () => {
     const container = await renderPanel(
       [
@@ -457,6 +514,20 @@ describe('Trajectory phase UI', () => {
       (15_000 / 15_500) * 100,
       3,
     );
+    const phaseBar = detail?.querySelector<HTMLElement>(
+      '[data-testid="trajectory-turn-phase-bar"]',
+    );
+    expect(phaseBar?.getAttribute('aria-label')).toContain(
+      'Dispatch wait 15.5s',
+    );
+    expect(phaseBar?.getAttribute('aria-label')).toContain(
+      'Environment setup 15.0s',
+    );
+    expect(
+      Array.from(
+        detail?.querySelectorAll('[class*="phaseLegendItem"]') ?? [],
+      ).map((item) => item.textContent),
+    ).toEqual(['Dispatch wait 15.5s', 'Environment setup 15.0s']);
     expect(
       detail?.querySelector('[data-testid="trajectory-phase-segment-model"]'),
     ).toBeNull();
