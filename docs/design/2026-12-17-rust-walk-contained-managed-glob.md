@@ -2,7 +2,7 @@
 
 [English](2026-12-17-rust-walk-contained-managed-glob.md) | [简体中文](2026-12-17-rust-walk-contained-managed-glob.zh-CN.md)
 
-- **Status:** Implemented (local slice S2; x64-linux & riscv64-linux prebuilts updated, arm64-linux & arm64-darwin awaiting CI artifact backfill)
+- **Status:** Implemented (all 4 shipped prebuilt targets synced to source digest `7ee80d0fea63`)
 - **Date:** 2026-12-17
 - **Baseline commit:** `4c2fcd2aeec5bc9842a42b69106b2248897a41ae`
 
@@ -101,13 +101,13 @@ Large workspaces contain hundreds of thousands of ignored entries under `.git`, 
 
 ## 4. Constraints, Risks & Mitigations
 
-| Risk / Constraint                                                                                                          | Mitigation                                                                                                                                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Paused `PassThrough` deadlocking `WorkerChildAdapter.waitStreamDrain` when `hitLimit` fires right after a 4 ms drain yield | `terminate()` unconditionally resumes `child.stdout` and `child.stderr` before cancelling/killing; pinned by dedicated burst regression test in `glob-contained-native.test.ts`.                         |
-| `unref()` on one-shot child allowing short-lived CLI processes to exit before `GlobTool` resolves                          | One-shot child and deadline timer stay referenced during active search and are always cleaned up in `finally` / `terminate()`.                                                                           |
-| Cross-platform compilation & `x86_64-pc-windows-msvc` warnings                                                             | All Unix-specific code gated under `#[cfg(unix)]`; `ft.is_dir() && !ft.is_symlink()` + `canonicalize` containment guard; verified across all 5 Rust targets with `-D warnings`.                          |
-| Prebuilt binaries across 4 shipped targets                                                                                 | `x64-linux` and `riscv64-linux` rebuilt locally (`source sha256: 7ee80d0fea63`); `arm64-linux` and `arm64-darwin` require CI artifact backfill from `Verify Session Scan helper` after PR push (see §6). |
-| Ignore rule divergence on complex syntax (`[!a]`, escapes, non-ASCII)                                                      | Rust pruner fails open on unsafe syntax; TS `FileDiscoveryService.filterFiles` always performs authoritative post-filtering on matched paths.                                                            |
+| Risk / Constraint                                                                                                          | Mitigation                                                                                                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Paused `PassThrough` deadlocking `WorkerChildAdapter.waitStreamDrain` when `hitLimit` fires right after a 4 ms drain yield | `terminate()` unconditionally resumes `child.stdout` and `child.stderr` before cancelling/killing; pinned by dedicated burst regression test in `glob-contained-native.test.ts`.               |
+| `unref()` on one-shot child allowing short-lived CLI processes to exit before `GlobTool` resolves                          | One-shot child and deadline timer stay referenced during active search and are always cleaned up in `finally` / `terminate()`.                                                                 |
+| Cross-platform compilation & `x86_64-pc-windows-msvc` warnings                                                             | All Unix-specific code gated under `#[cfg(unix)]`; `ft.is_dir() && !ft.is_symlink()` + `canonicalize` containment guard; verified across all 5 Rust targets with `-D warnings`.                |
+| Prebuilt binaries across 4 shipped targets                                                                                 | All 4 targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) synced to source digest `7ee80d0fea63` (`arm64-*` backfilled from `Verify Session Scan helper` run `50233758820`). |
+| Ignore rule divergence on complex syntax (`[!a]`, escapes, non-ASCII)                                                      | Rust pruner fails open on unsafe syntax; TS `FileDiscoveryService.filterFiles` always performs authoritative post-filtering on matched paths.                                                  |
 
 ---
 
@@ -118,9 +118,9 @@ Large workspaces contain hundreds of thousands of ignored entries under `.git`, 
 - **Rust unit tests (`RUSTFLAGS="-D warnings" cargo test --offline`):** 178 passed, 0 failed (covering containment escape, sibling prefix collision, outward/inward/dangling symlinks, loop prevention, `--fallback-on-dir-symlink` parity guard, nested/negated `.gitignore`, `.qwenignore`, trailing `**` + nested negation, bracket/escape soundness guard, `max_depth`/`max_entries` N vs N+1, `0o000` unreadable subdir, non-UTF-8 unsupported frame, special `[id].tsx`/`{slug}.ts` framing, cancel early stop, and worker parity).
 - **5-target Rust cross-check (`CARGO_ENCODED_RUSTFLAGS="-D\x1fwarnings" cargo check --offline --target <t>`):** All 5 targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-musl`, `x86_64-pc-windows-msvc`) passed with zero warnings.
 - **Core & CLI unit tests:**
-  - `packages/core`: `glob.test.ts` (79), `glob-native.test.ts` (46), `glob-search-worker.test.ts` (7), `glob-dependency-security.test.ts` (3), `glob-contained-native.test.ts` (8), all 10 `session-scanner*.test.ts` suites (135) — 278 passed, 0 failed.
+  - `packages/core`: `glob.test.ts` (79), `glob-native.test.ts` (46), `glob-search-worker.test.ts` (7), `glob-dependency-security.test.ts` (3), `glob-contained-native.test.ts` (11), all 10 `session-scanner*.test.ts` suites (135) — 281 passed, 0 failed.
   - `packages/cli`: `managed-context-worker.test.ts` — 816 passed, 1 skipped, 0 failed.
-- **Script & size guards:** `session-scan-prebuilt-targets.test.js` (1/1 passed), `session-scan-split-audit.test.js` (17/17 passed), `session-scan-build.test.js` (13/14 passed; the single expected failure is `arm64-linux` / `arm64-darwin` digest parity awaiting CI backfill). `ts-file-size-ratchet.mjs`, `npm run build`, `npm run typecheck`, ESLint, and Prettier checked cleanly.
+- **Script & size guards:** `session-scan-prebuilt-targets.test.js` (1/1 passed), `session-scan-split-audit.test.js` (17/17 passed), `session-scan-build.test.js` (14/14 passed across all 4 targets). `ts-file-size-ratchet.mjs`, `npm run build`, `npm run typecheck`, ESLint, and Prettier checked cleanly.
 
 ### 5.2 Real Interleaved A/B Performance Benchmark
 
@@ -173,4 +173,5 @@ Large workspaces contain hundreds of thousands of ignored entries under `.git`, 
 - [x] Strict containment invariants, symlink semantics, conservative sound ignore pruning, non-UTF-8 fallback, and cooperative cancel verified by Rust + Core + CLI tests.
 - [x] `GlobTool` wired for `containmentRoot` and `executionTimeoutMs` with strict deadline/abort propagation (no JS fallback masking timeouts) and legacy binary capability negotiation.
 - [x] 5-target Rust `-D warnings` check passed; `x64-linux` and `riscv64-linux` prebuilts updated locally.
-- [ ] **CI follow-up (after PR push / slice S3):** Backfill `packages/core/vendor/session-scan/arm64-linux/qwen-session-scan` and `packages/core/vendor/session-scan/arm64-darwin/qwen-session-scan` from the `Verify Session Scan helper` workflow artifacts so all 4 shipped targets embed source digest `7ee80d0fea63...`, and add `walk-contained` parity checks to `verify-session-scan-helper.yml` in slice S3.
+- [x] `packages/core/vendor/session-scan/arm64-linux/qwen-session-scan` and `packages/core/vendor/session-scan/arm64-darwin/qwen-session-scan` backfilled from `Verify Session Scan helper` run `50233758820` so all 4 shipped targets embed source digest `7ee80d0fea63...` (`session-scan-build.test.js` 14/14 passed).
+- [ ] **Follow-up slice S3:** Add `walk-contained` parity checks and `x64-darwin` / `x64-win32` prebuilt delivery in `verify-session-scan-helper.yml`.
