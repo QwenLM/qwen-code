@@ -199,11 +199,24 @@ The default private data directory is `<Qwen home>/managed-local`, normally
 qwen serve --managed --managed-data-dir /absolute/private/data --open
 ```
 
-The directory must be outside every Git worktree. One launcher may use it at
-a time; Java also holds an exclusive database file lock. Private service ports
-and credentials remain stable across restarts. A private port occupied by
-another application causes startup to fail; choose a different fresh data
-directory or stop the conflicting service rather than editing persisted facts.
+The directory must be outside every project Git worktree (`~/` paths are
+expanded against your home directory), cannot be your home or Qwen home
+directory itself, cannot be inside a `.git` metadata directory, and must not
+contain the platform path-list separator (`:` on POSIX, `;` on Windows). If
+your home directory itself (`~/.git`) or a non-symlink `~/.qwen` (`~/.qwen/.git`)
+contains Git metadata—for example a dotfiles repository—an untracked data
+directory beneath it is allowed and automatically isolated with a private
+`.gitignore` (`*`) and `GIT_CEILING_DIRECTORIES`; data tracked in the index,
+`HEAD`, any branch, tag, or remote ref, reachable history, or pseudo-refs (for
+example, a path `git reset --hard` could restore) and project repositories
+remain rejected. Removing current tracking does not erase reachable history;
+if the path was ever committed there, rewrite that history or choose a
+different data directory. One launcher
+may use it at a time; Java also holds an exclusive database file lock. Private
+service ports and credentials remain stable across restarts. A private port
+occupied by another application causes startup to fail; choose a different
+fresh data directory or stop the conflicting service rather than editing
+persisted facts.
 
 Startup creates an application-owned default Workspace and its OWNER grant
 through the existing idempotent Workspace API. To use an existing local project,

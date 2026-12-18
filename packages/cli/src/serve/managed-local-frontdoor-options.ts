@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import type { ChildHeapMode } from '@qwen-code/acp-bridge/childHeapPolicy';
 import type { ServeArgs, ServeOptions } from './types.js';
 import {
@@ -291,6 +292,9 @@ export function normalizeManagedLocalDataDirectory(
   const trimmed = dataDirectory.trim();
   if (!trimmed) {
     throw new Error('--managed-data-dir must not be empty.');
+  }
+  if (trimmed.includes(path.delimiter)) {
+    throw new Error(`--managed-data-dir must not contain "${path.delimiter}".`);
   }
   return trimmed;
 }

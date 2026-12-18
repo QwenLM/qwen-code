@@ -71,6 +71,35 @@ export function resolveManagedLocalTenantId(
   return state.installationId;
 }
 
+function withGitCeilingDirectories(
+  existing: string | undefined,
+  ...directories: string[]
+): string | undefined {
+  const entries: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    if (!value || seen.has(value)) {
+      return;
+    }
+    seen.add(value);
+    entries.push(value);
+  };
+  if (existing) {
+    for (const entry of existing.split(path.delimiter)) {
+      add(entry);
+    }
+  }
+  for (const directory of directories) {
+    if (directory.includes(path.delimiter)) {
+      throw new Error(
+        `Managed data directory "${directory}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
+      );
+    }
+    add(directory);
+  }
+  return entries.length > 0 ? entries.join(path.delimiter) : undefined;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -102,8 +131,15 @@ export function managedLocalJavaEnvironment(
       );
     }),
   );
+  const gitCeilingDirectories = withGitCeilingDirectories(
+    environment['GIT_CEILING_DIRECTORIES'],
+    directory,
+  );
   return {
     ...environment,
+    ...(gitCeilingDirectories
+      ? { GIT_CEILING_DIRECTORIES: gitCeilingDirectories }
+      : {}),
     ...(database.engine === 'mysql'
       ? {
           SPRING_DATASOURCE_URL: database.url,
@@ -253,7 +289,7 @@ export async function runManagedLocalServe(
     database.engine === 'mysql' && database.password.length > 0
       ? [database.password]
       : [];
-  const local = await openManagedLocalState(options.dataDirectory, {
+  const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
     ...(database.engine === 'mysql'
       ? { database, redactedSecrets: databaseSecrets }
@@ -370,6 +406,11 @@ export async function runManagedLocalServe(
         ? `Starting Managed local services. Data: ${directory} (MySQL: ${database.displayTarget})`
         : `Starting Managed local services. Data: ${directory}`,
     );
+    if (local.ambientGitAncestors?.length) {
+      writeStdoutLine(
+        `Detected ambient Git metadata at ${local.ambientGitAncestors.map((root) => path.join(root, '.git')).join(', ')}; isolated Managed data with .gitignore and GIT_CEILING_DIRECTORIES.`,
+      );
+    }
     if (local.storageBackup?.backupCreated && local.storageBackup.backupPath) {
       writeStdoutLine(
         `Created pre-upgrade H2 backup: ${local.storageBackup.backupPath}`,
@@ -387,7 +428,7 @@ export async function runManagedLocalServe(
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
     rmSync(harnessHealthFile, { force: true });
-    const harnessBaseEnv = Object.fromEntries(
+    const harnessBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
       Object.entries(process.env).filter(([name]) => {
         const normalized = name.replace(/\./g, '_').toUpperCase();
         return (
@@ -395,6 +436,10 @@ export async function runManagedLocalServe(
           !normalized.startsWith('SPRING_DATASOURCE_')
         );
       }),
+    );
+    const harnessGitCeilingDirectories = withGitCeilingDirectories(
+      harnessBaseEnv['GIT_CEILING_DIRECTORIES'],
+      directory,
     );
     const harnessChild = start(
       'harness',
@@ -411,6 +456,9 @@ export async function runManagedLocalServe(
       ],
       {
         ...harnessBaseEnv,
+        ...(harnessGitCeilingDirectories
+          ? { GIT_CEILING_DIRECTORIES: harnessGitCeilingDirectories }
+          : {}),
         OTEL_SERVICE_NAME:
           process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
           (process.env['OTEL_SERVICE_NAME']
