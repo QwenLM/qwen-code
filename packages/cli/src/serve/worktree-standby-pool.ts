@@ -933,6 +933,9 @@ export class WorktreeStandbyPoolManager {
         toDispose.push({ key, pool });
       }
     }
+    const pending = [...this.pendingDisposals.entries()]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([, disposal]) => disposal);
     const work = Promise.allSettled(
       toDispose.map(({ pool }) => pool.dispose()),
     ).then(() => undefined);
@@ -948,7 +951,7 @@ export class WorktreeStandbyPoolManager {
         }
       });
     }
-    await work;
+    await Promise.all([work, ...pending]);
   }
 
   async disposeAll(): Promise<void> {
