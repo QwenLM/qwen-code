@@ -73,7 +73,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
