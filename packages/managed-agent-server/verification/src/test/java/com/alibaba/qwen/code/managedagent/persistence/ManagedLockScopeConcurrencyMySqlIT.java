@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.PublishToolResultRequest;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -22,17 +23,30 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -421,6 +435,183 @@ class ManagedLockScopeConcurrencyMySqlIT {
             assertThat(fenceBlocked).as("the fence writer waits for the admitted reader").isTrue();
         } finally {
             release.countDown();
+        }
+    }
+
+    /**
+     * A held guard or Session root keeps a record lock alone (#21129): other
+     * existing rows, and new rows on either side of the held key, proceed.
+     */
+    @ParameterizedTest
+    @CsvSource({"REPEATABLE_READ, placement", "REPEATABLE_READ, publication", "REPEATABLE_READ, root",
+            "READ_COMMITTED, placement", "READ_COMMITTED, publication", "READ_COMMITTED, root"})
+    void heldRowLocksItsRecordAlone(String isolation, String kind) throws Exception {
+        var locking = isolated(isolation, database.source());
+        for (String key : List.of("key-1", "key-3")) {
+            locking.executeWithoutResult(status -> lockRow(jdbc, kind, key));
+        }
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> holder = executor.submit(() -> locking.executeWithoutResult(status -> {
+                lockRow(jdbc, kind, "key-1");
+                held.countDown();
+                awaitRelease(release);
+            }));
+            assertThat(held.await(5, TimeUnit.SECONDS)).isTrue();
+            try {
+                assertThat(jdbc.queryForList("SELECT LOCK_MODE FROM performance_schema.data_locks"
+                        + " WHERE OBJECT_SCHEMA = DATABASE() AND LOCK_TYPE = 'RECORD'", String.class))
+                        .as("the holder keeps record locks only").isNotEmpty().containsOnly("X,REC_NOT_GAP");
+                for (String key : List.of("key-0", "key-2", "key-3")) {
+                    Future<?> other = executor.submit(() -> locking.executeWithoutResult(status -> lockRow(jdbc, kind, key)));
+                    assertThat(waitsForLock(kind + "-" + key, other)).as(key + " proceeds beside the held key").isFalse();
+                }
+                Future<?> same = executor.submit(() -> locking.executeWithoutResult(status -> lockRow(jdbc, kind, "key-1")));
+                assertThat(waitsForLock(kind + "-same", same)).as("the same key waits").isTrue();
+                release.countDown();
+                same.get(5, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            holder.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Concurrent first callers all find one key missing before any inserts.
+     * Under READ COMMITTED, four concurrent callers serialize on the new row
+     * through the cold-path upsert without S -> X upgrade deadlocks. Under
+     * REPEATABLE READ, two callers gap-lock each miss, so one is a deadlock
+     * victim, named as retryable, and its retry finds the row (#21129).
+     */
+    @ParameterizedTest
+    @CsvSource({"REPEATABLE_READ, placement", "REPEATABLE_READ, publication", "REPEATABLE_READ, root",
+            "READ_COMMITTED, placement", "READ_COMMITTED, publication", "READ_COMMITTED, root"})
+    void concurrentFirstCreationIsBoundedAndRetryable(String isolation, String kind) throws Exception {
+        int concurrency = "READ_COMMITTED".equals(isolation) ? 4 : 2;
+        DataSource source = pausedAfterFirstProbes(database.source(), new CyclicBarrier(concurrency));
+        var probing = new ManagedSchemaJdbcTemplate(source);
+        var locking = isolated(isolation, source);
+        List<Throwable> failures = new ArrayList<>();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> callers = new ArrayList<>();
+            for (int index = 0; index < concurrency; index++) {
+                callers.add(executor.submit(() -> locking.executeWithoutResult(status -> lockRow(probing, kind, "key-1"))));
+            }
+            for (Future<?> caller : callers) {
+                try {
+                    caller.get(10, TimeUnit.SECONDS);
+                } catch (ExecutionException failure) {
+                    failures.add(failure.getCause());
+                }
+            }
+        }
+        if ("READ_COMMITTED".equals(isolation)) {
+            assertThat(failures).isEmpty();
+        } else {
+            assertThat(failures).singleElement().satisfies(failure -> assertThat(JournalFencing.deadlockVictim(failure)
+                    || failure instanceof ManagedAgentException refusal
+                            && "tenant_guard_contended".equals(refusal.getCode())).as(failure.toString()).isTrue());
+            locking.executeWithoutResult(status -> lockRow(probing, kind, "key-1"));
+        }
+        assertThat("root".equals(kind)
+                ? jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ? AND session_id = 'key-1'"
+                        + " AND is_publication_retention_registered = 1", Long.class, TENANT)
+                : jdbc.queryForObject("SELECT COUNT(*) FROM ma_tenant_guard WHERE tenant_id = 'key-1'", Long.class))
+                .isEqualTo(1);
+    }
+
+    /**
+     * Creating and holding the very first row on an empty table under READ COMMITTED
+     * acquires only a record lock and does not block an independent tenant or Session.
+     */
+    @ParameterizedTest
+    @CsvSource({"placement", "publication", "root"})
+    void firstCreationOnEmptyTableDoesNotBlockDistinctKeys(String kind) throws Exception {
+        var locking = isolated("READ_COMMITTED", database.source());
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> holder = executor.submit(() -> locking.executeWithoutResult(status -> {
+                lockRow(jdbc, kind, "key-a");
+                held.countDown();
+                awaitRelease(release);
+            }));
+            assertThat(held.await(5, TimeUnit.SECONDS)).isTrue();
+            try {
+                assertThat(jdbc.queryForList("SELECT LOCK_MODE FROM performance_schema.data_locks"
+                        + " WHERE OBJECT_SCHEMA = DATABASE() AND LOCK_TYPE = 'RECORD'", String.class))
+                        .as("first creation on an empty table holds record locks only")
+                        .isNotEmpty().containsOnly("X,REC_NOT_GAP");
+                Future<?> other = executor.submit(() -> locking.executeWithoutResult(status -> lockRow(jdbc, kind, "key-b")));
+                assertThat(waitsForLock(kind + "-empty-distinct", other))
+                        .as("independent key proceeds on an empty table").isFalse();
+                other.get(5, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            holder.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void lockRow(ManagedSchemaJdbcTemplate jdbc, String kind, String key) {
+        switch (kind) {
+            case "placement" -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, key);
+            case "publication" -> ToolPublicationRetentionStore.lockTenant(jdbc, key);
+            default -> ToolPublicationRetentionStore.lockSessionRoot(jdbc, TENANT, key);
+        }
+    }
+
+    private static TransactionTemplate isolated(String isolation, DataSource source) {
+        var template = new TransactionTemplate(new DataSourceTransactionManager(source));
+        template.setIsolationLevel(Isolation.valueOf(isolation).value());
+        return template;
+    }
+
+    private static void awaitRelease(CountDownLatch release) {
+        try {
+            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(error);
+        }
+    }
+
+    // Holds the first lock-first probes until all callers have run, so all callers miss before any inserts.
+    private static DataSource pausedAfterFirstProbes(DataSource source, CyclicBarrier probes) {
+        int parties = probes.getParties();
+        AtomicInteger arrivals = new AtomicInteger();
+        return new DelegatingDataSource(source) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection connection = super.getConnection();
+                return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class},
+                        (proxy, method, args) -> {
+                            Object result = invoke(method, connection, args);
+                            if (!(result instanceof PreparedStatement statement)
+                                    || !((String) args[0]).startsWith("SELECT tenant_id FROM ma_tenant_guard")
+                                            && !((String) args[0]).startsWith("SELECT is_publication_retention_registered")) {
+                                return result;
+                            }
+                            return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
+                                    new Class<?>[] {PreparedStatement.class}, (prepared, call, values) -> {
+                                        Object value = invoke(call, statement, values);
+                                        if ("executeQuery".equals(call.getName()) && arrivals.getAndIncrement() < parties) {
+                                            probes.await(5, TimeUnit.SECONDS);
+                                        }
+                                        return value;
+                                    });
+                        });
+            }
+        };
+    }
+
+    private static Object invoke(Method method, Object target, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException error) {
+            throw error.getCause();
         }
     }
 

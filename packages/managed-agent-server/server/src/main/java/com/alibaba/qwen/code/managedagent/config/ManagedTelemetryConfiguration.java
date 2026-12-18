@@ -43,6 +43,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -349,22 +350,49 @@ public class ManagedTelemetryConfiguration {
                 }
             };
         }
+    }
 
-        private static DruidDataSource unwrapDruid(DataSource source) {
-            if (source instanceof DruidDataSource druid) {
-                return druid;
-            }
-            if (source == null) {
-                return null;
-            }
-            try {
-                if (source.isWrapperFor(DruidDataSource.class)) {
-                    return source.unwrap(DruidDataSource.class);
-                }
-            } catch (SQLException ignored) {
-                return null;
-            }
+    static DruidDataSource unwrapDruid(DataSource source) {
+        if (source instanceof DruidDataSource druid) {
+            return druid;
+        }
+        if (source == null) {
             return null;
+        }
+        try {
+            if (source.isWrapperFor(DruidDataSource.class)) {
+                return source.unwrap(DruidDataSource.class);
+            }
+        } catch (SQLException ignored) {
+            return null;
+        }
+        return null;
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "com.alibaba.druid.pool.DruidDataSource")
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.telemetry", name = "enabled", havingValue = "true")
+    static class DruidTracing {
+        /** Adds the tracing filter before the pool initializes, so every physical connection carries it. */
+        @Bean
+        static BeanPostProcessor managedJdbcTracing(ObjectProvider<ManagedTracer> tracers) {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessBeforeInitialization(Object bean, String name) {
+                    if ("managedAgentDataSource".equals(name) && bean instanceof DataSource source) {
+                        DruidDataSource druid = unwrapDruid(source);
+                        if (druid != null && druid.getProxyFilters().stream()
+                                .noneMatch(ManagedJdbcTracingFilter.class::isInstance)) {
+                            ManagedJdbcTracingFilter filter = new ManagedJdbcTracingFilter(tracers);
+                            druid.getProxyFilters().add(filter);
+                            if (druid.isInited()) {
+                                filter.init(druid);
+                            }
+                        }
+                    }
+                    return bean;
+                }
+            };
         }
     }
 
