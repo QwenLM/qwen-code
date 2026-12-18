@@ -15,6 +15,13 @@ import { task } from './managed-task.test-fixtures';
 
 const mocks = vi.hoisted(() => ({
   onToolResultOpen: undefined as ((itemId: string) => void) | undefined,
+  onTurnOutputOpen: undefined as
+    | ((request: { kind: string; artifactId?: string }) => void)
+    | undefined,
+  turnArtifactsHistory: [] as Array<
+    ReadonlyMap<string, readonly unknown[]> | undefined
+  >,
+  lastMessagesLength: 0,
 }));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -24,11 +31,20 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 
 vi.mock('../MessageList', () => ({
   MessageList: ({
+    messages,
     onToolResultOpen,
+    onTurnOutputOpen,
+    turnArtifacts,
   }: {
+    messages?: readonly unknown[];
     onToolResultOpen?: (itemId: string) => void;
+    onTurnOutputOpen?: (request: { kind: string; artifactId?: string }) => void;
+    turnArtifacts?: ReadonlyMap<string, readonly unknown[]>;
   }) => {
     mocks.onToolResultOpen = onToolResultOpen;
+    mocks.onTurnOutputOpen = onTurnOutputOpen;
+    mocks.lastMessagesLength = messages?.length ?? 0;
+    mocks.turnArtifactsHistory.push(turnArtifacts);
     return (
       <div data-testid="mock-message-list">
         <button
@@ -117,6 +133,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
   beforeEach(() => {
     window.localStorage.clear();
     mocks.onToolResultOpen = undefined;
+    mocks.onTurnOutputOpen = undefined;
+    mocks.turnArtifactsHistory = [];
+    mocks.lastMessagesLength = 0;
     stubMatchMedia(true);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -681,5 +700,326 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(
       document.body.querySelector('[data-managed-tool-result="res-item-1"]'),
     ).toBeTruthy();
+  });
+
+  it('keeps ManagedDeliverablePanel and ManagedRightPanel mutually exclusive across opens', async () => {
+    const base = makeProvider();
+    const deliverable = {
+      id: 'deliv-1',
+      object: 'agent.deliverable' as const,
+      session_id: 's1',
+      kind: 'file' as const,
+      storage: 'workspace' as const,
+      source: 'hook' as const,
+      status: 'available' as const,
+      content_status: 'available' as const,
+      title: 'report.md',
+      workspace_path: 'reports/report.md',
+      mime_type: 'text/markdown',
+      size_bytes: 512,
+      revision: 1,
+      turn_id: 'turn-1',
+      turn_attributions: [],
+      can_read_content: true,
+      created_at: 1700000001000,
+      updated_at: 1700000002000,
+    };
+    const provider: ManagedAgentProvider = {
+      ...base,
+      getTranscript: vi.fn().mockResolvedValue({
+        lastEventId: 1,
+        events: [
+          {
+            id: 1,
+            at: 1700000001000,
+            type: 'accepted',
+            sessionId: 's1',
+            turnId: 'turn-1',
+            data: { prompt: [{ type: 'text', text: 'Generate report' }] },
+          },
+        ],
+      }),
+      deliverables: {
+        query: vi.fn().mockResolvedValue({
+          data: [deliverable],
+          nextCursor: null,
+          hasMore: false,
+        }),
+        downloadContent: vi.fn(),
+      },
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const deliverablesBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="managed-deliverables-trigger"]',
+    )!;
+    expect(deliverablesBtn).toBeTruthy();
+
+    // Opening deliverable panel docks it in the grid on wide screens.
+    await act(async () => {
+      deliverablesBtn.click();
+      await flush();
+    });
+    const deliverablePanel = document.body.querySelector(
+      '[data-testid="managed-deliverable-panel"]',
+    );
+    expect(deliverablePanel).toBeTruthy();
+    expect(
+      deliverablePanel?.closest('[data-slot="drawer-content"]'),
+    ).toBeNull();
+    const grid = container.querySelector<HTMLDivElement>('div.grid');
+    expect(grid?.style.gridTemplateColumns).toContain('360px');
+
+    // Opening a tool result in ManagedRightPanel closes ManagedDeliverablePanel.
+    const openItem1 = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-item-1"]',
+    )!;
+    await act(async () => {
+      openItem1.click();
+      await flush();
+    });
+    expect(
+      document.body.querySelector('[data-testid="managed-deliverable-panel"]'),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('[data-managed-tool-result="res-item-1"]'),
+    ).toBeTruthy();
+
+    // Opening a deliverable from a turn output closes ManagedRightPanel.
+    await act(async () => {
+      mocks.onTurnOutputOpen?.({ kind: 'artifact', artifactId: 'deliv-1' });
+      await flush();
+    });
+    expect(
+      document.body.querySelector('[data-testid="managed-deliverable-panel"]'),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector('[data-managed-tool-result="res-item-1"]'),
+    ).toBeNull();
+
+    // Opening the right panel via header trigger closes ManagedDeliverablePanel.
+    const rightPanelTrigger = [...container.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === 'Outputs',
+    )!;
+    await act(async () => {
+      rightPanelTrigger.click();
+      await flush();
+    });
+    expect(
+      document.body.querySelector('[data-testid="managed-deliverable-panel"]'),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('aside[aria-label="Right panel"]'),
+    ).toBeTruthy();
+  });
+
+  it('renders ManagedDeliverablePanel inside a mobile Drawer without inline gridTemplateColumns on narrow screens', async () => {
+    stubMatchMedia(false);
+    const base = makeProvider();
+    const provider: ManagedAgentProvider = {
+      ...base,
+      deliverables: {
+        query: vi.fn().mockResolvedValue({
+          data: [
+            {
+              id: 'deliv-narrow',
+              object: 'agent.deliverable',
+              session_id: 's1',
+              kind: 'file',
+              storage: 'workspace',
+              source: 'hook',
+              status: 'available',
+              content_status: 'available',
+              title: 'mobile.md',
+              workspace_path: 'mobile.md',
+              mime_type: 'text/markdown',
+              size_bytes: 128,
+              revision: 1,
+              can_read_content: true,
+              created_at: 1700000001000,
+              updated_at: 1700000002000,
+              turn_attributions: [],
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        }),
+        downloadContent: vi.fn(),
+      },
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const deliverablesBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="managed-deliverables-trigger"]',
+    )!;
+    await act(async () => {
+      deliverablesBtn.click();
+      await flush();
+    });
+
+    const grid = container.querySelector<HTMLDivElement>('div.grid');
+    expect(grid?.style.gridTemplateColumns).toBe('');
+    const deliverablePanel = document.body.querySelector(
+      '[data-testid="managed-deliverable-panel"]',
+    );
+    expect(deliverablePanel).toBeTruthy();
+    expect(
+      deliverablePanel?.closest('[data-slot="drawer-content"]'),
+    ).toBeTruthy();
+  });
+
+  it('preserves turnArtifacts Map and per-turn array references across streaming assistant deltas', async () => {
+    const streamQueue: Array<{ id: number; text: string }> = [];
+    let notifyStream: (() => void) | null = null;
+    let done = false;
+    let nextEventId = 3;
+    const emitDelta = (text: string) => {
+      streamQueue.push({ id: nextEventId++, text });
+      notifyStream?.();
+    };
+    const finishStream = () => {
+      done = true;
+      notifyStream?.();
+    };
+
+    const base = makeProvider();
+    const provider: ManagedAgentProvider = {
+      ...base,
+      getTranscript: vi.fn().mockResolvedValue({
+        lastEventId: 2,
+        events: [
+          {
+            id: 1,
+            at: 1700000001000,
+            type: 'accepted',
+            sessionId: 's1',
+            turnId: 'turn-1',
+            data: { prompt: [{ type: 'text', text: 'Write report' }] },
+          },
+          {
+            id: 2,
+            at: 1700000002000,
+            type: 'assistant_delta',
+            sessionId: 's1',
+            turnId: 'turn-1',
+            data: { text: 'Working' },
+          },
+        ],
+      }),
+      subscribeEvents: vi.fn(async function* (
+        _sessionId: string,
+        options: { signal: AbortSignal },
+      ) {
+        while (!done && !options.signal.aborted) {
+          if (streamQueue.length === 0) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            notifyStream = resolve;
+            options.signal.addEventListener('abort', () => resolve(), {
+              once: true,
+            });
+            await promise;
+            notifyStream = null;
+            continue;
+          }
+          const next = streamQueue.shift()!;
+          yield {
+            id: next.id,
+            at: 1700000002000 + next.id,
+            type: 'assistant_delta' as const,
+            sessionId: 's1',
+            turnId: 'turn-1',
+            data: { text: next.text },
+          };
+        }
+      }),
+      deliverables: {
+        query: vi.fn().mockResolvedValue({
+          data: [
+            {
+              id: 'deliv-stream',
+              object: 'agent.deliverable',
+              session_id: 's1',
+              kind: 'file',
+              storage: 'workspace',
+              source: 'hook',
+              status: 'available',
+              content_status: 'available',
+              title: 'report.md',
+              workspace_path: 'report.md',
+              mime_type: 'text/markdown',
+              turn_attributions: [],
+              size_bytes: 256,
+              revision: 1,
+              turn_id: 'turn-1',
+              can_read_content: true,
+              created_at: 1700000001000,
+              updated_at: 1700000002000,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        }),
+        downloadContent: vi.fn(),
+      },
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const initialMap = mocks.turnArtifactsHistory.at(-1);
+    expect(initialMap).toBeDefined();
+    expect(initialMap!.size).toBe(1);
+    const [initialTurnKey, initialItems] = [...initialMap!.entries()][0]!;
+
+    mocks.turnArtifactsHistory = [];
+    await act(async () => {
+      emitDelta(' on it');
+      await flush();
+    });
+    await act(async () => {
+      emitDelta('...');
+      finishStream();
+      await flush();
+    });
+
+    expect(mocks.turnArtifactsHistory.length).toBeGreaterThanOrEqual(2);
+    for (const seenMap of mocks.turnArtifactsHistory) {
+      expect(seenMap).toBe(initialMap);
+      expect(seenMap?.get(initialTurnKey)).toBe(initialItems);
+    }
   });
 });

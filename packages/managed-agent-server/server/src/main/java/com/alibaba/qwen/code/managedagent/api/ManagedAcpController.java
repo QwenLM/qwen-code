@@ -2501,7 +2501,7 @@ public class ManagedAcpController {
             actions.respond(tenant.tenantId(), tenant.actorId(), sessionId, actionId,
                     "acp-" + DigestUtils.sha256Hex(binding.promptKey() + ":" + actionId),
                     "permission", action.get("inputRevision"),
-                    action.path("policyRevision").asText(), option);
+                    action.path("policyRevision").asText(), option, null, false);
             return true;
         } catch (RuntimeException refused) {
             store.removeAnsweredAction(connection.hash(), sessionId, binding.promptKey(), actionId);
