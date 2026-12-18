@@ -3341,8 +3341,8 @@ export function createServeApp(
       ),
     register: async (r) =>
       (
-        await import('./routes/workspace-github-prs.js')
-      ).registerWorkspaceQualifiedGitHubPrsRoutes(r, {
+        await import('./routes/workspace-github-pr-bundle.js')
+      ).registerWorkspaceGitHubPrRoutesBundle(r, {
         workspaceRegistry,
         sendBridgeError,
         mutate,
