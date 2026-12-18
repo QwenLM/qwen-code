@@ -71,7 +71,9 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     // Before persistence completes (setSessionPrs not yet called), an empty
     // sidecar tombstone on disk must not wipe the in-memory bind.
     bridge.reconcileSessionPrs?.(session.sessionId, []);
-    expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
+    expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+      { ...bound, source: 'create' },
+    ]);
 
     // Once setSessionPrs confirms persistence (even when identical to live),
     // a subsequent explicit empty tombstone clears the binding.
@@ -79,6 +81,39 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
     bridge.reconcileSessionPrs?.(session.sessionId, []);
     expect(bridge.getSessionSummary(session.sessionId).prs).toBeUndefined();
+
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
+
+  it('keeps a metadata-bound PR through reconcile against a full provenance-ranked sidecar', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const sidecar = Array.from({ length: 10 }, (_, index) => ({
+      number: 1000 + index,
+      url: `https://github.com/QwenLM/qwen-code/pull/${1000 + index}`,
+      state: 'open' as const,
+      source: index === 0 ? ('worktree' as const) : ('create' as const),
+    }));
+    bridge.seedSessionPrs?.(session.sessionId, sidecar);
+
+    const bound = {
+      number: 2000,
+      url: 'https://github.com/QwenLM/qwen-code/pull/2000',
+      state: 'open' as const,
+    };
+    bridge.updateSessionMetadata(session.sessionId, { pr: bound });
+    bridge.reconcileSessionPrs?.(session.sessionId, sidecar);
+
+    const prs = bridge.getSessionSummary(session.sessionId).prs ?? [];
+    expect(prs).toHaveLength(10);
+    expect(prs.map((entry) => entry.number)).toContain(1000);
+    expect(prs.map((entry) => entry.number)).toContain(2000);
+    expect(prs.map((entry) => entry.number)).not.toContain(1001);
+    expect(prs.find((entry) => entry.number === 2000)?.source).toBe('create');
 
     await bridge.closeSession(session.sessionId);
     await bridge.shutdown();

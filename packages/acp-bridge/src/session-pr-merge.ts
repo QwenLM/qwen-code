@@ -89,10 +89,12 @@ function mergeSingleSessionPr(
   const hasSidecarObs = Number.isFinite(sidecarObsMs);
 
   // Same-number rebind across repositories: keep unpersisted live writes or
-  // provably fresher in-memory observations; otherwise follow the sidecar.
+  // provably fresher in-memory observations; otherwise follow the sidecar. An
+  // activity-less sidecar entry cannot be proven older than the live
+  // observation, and it names the persisted binding, so it wins.
   if (canonicalSessionPrUrl(live.url) !== canonicalSessionPrUrl(sidecar.url)) {
     if (preserveLiveOnly) return toSessionPrInfo(live);
-    if (hasLiveObs && (!hasSidecarObs || liveObsMs > sidecarObsMs)) {
+    if (hasLiveObs && hasSidecarObs && liveObsMs > sidecarObsMs) {
       return toSessionPrInfo(live);
     }
     return toSessionPrInfo(sidecar);

@@ -449,6 +449,33 @@ describe('mergeSessionPrsFromSidecar', () => {
     ).toBe('https://github.com/org-b/repo/pull/42');
   });
 
+  it('follows an activity-less sidecar rebind across repositories even when live carries an older observation', () => {
+    const live = [
+      pr({
+        number: 42,
+        url: 'https://github.com/org-a/repo/pull/42',
+        activity: { observedAt: '2026-12-14T04:00:00.000Z' },
+      }),
+    ];
+    const sidecar = [
+      pr({
+        number: 42,
+        url: 'https://github.com/org-b/repo/pull/42',
+      }),
+    ];
+
+    const [rebound] = mergeSessionPrsFromSidecar(live, sidecar, {
+      preserveLiveOnly: false,
+    });
+    expect(rebound?.url).toBe('https://github.com/org-b/repo/pull/42');
+    expect(rebound?.activity).toBeUndefined();
+
+    expect(
+      mergeSessionPrsFromSidecar(live, sidecar, { preserveLiveOnly: true })[0]
+        ?.url,
+    ).toBe('https://github.com/org-a/repo/pull/42');
+  });
+
   it('never demotes a source-less live binding to review provenance and keeps a defined live source when the sidecar omits it', () => {
     const sourceLessLive = pr({ source: undefined });
     const reviewSidecar = pr({
