@@ -550,6 +550,27 @@ describe('useContextUsageControls', () => {
     }
   });
 
+  it('settles a backend compressContext rejection as failed rather than cancelled', async () => {
+    const compressContext = vi
+      .fn()
+      .mockRejectedValue(new Error('compression failed'));
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    expect(h.controls.canCompress).toBe(true);
+    let operation!: Promise<unknown>;
+    act(() => {
+      operation = h.controls.compress();
+    });
+    await act(async () => {
+      await operation;
+    });
+    expect(await operation).toBe('failed');
+    expect(h.controls.result).toEqual({ kind: 'failed' });
+    expect(h.controls.compressing).toBe(false);
+    expect(h.getContextUsage).not.toHaveBeenCalled();
+  });
+
   it('hides context usage controls when backendCapabilities.contextUsage is false', () => {
     const h = mount({
       backendCapabilities: { contextUsage: false },
