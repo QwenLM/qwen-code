@@ -4,11 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  SESSION_TITLE_MAX_LENGTH,
-  tryGenerateSessionTitle,
-  type SessionTitleFailureReason,
-} from '@qwen-code/qwen-code-core';
+import type { SessionTitleFailureReason } from '@qwen-code/qwen-code-core';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { tryGenerateSessionTitle } from '@qwen-code/qwen-code-core/services/sessionTitle.js';
 import type { SlashCommand, SlashCommandActionReturn } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';

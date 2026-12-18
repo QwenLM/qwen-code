@@ -42,15 +42,10 @@ const mockQr = vi.hoisted(() => ({
   ),
   setErrorLevel: vi.fn(),
 }));
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    openBrowserSecurely: mockOpenBrowserSecurely,
-    shouldLaunchBrowser: mockShouldLaunchBrowser,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/secure-browser-launcher.js', () => ({
+  openBrowserSecurely: mockOpenBrowserSecurely,
+  shouldLaunchBrowser: mockShouldLaunchBrowser,
+}));
 vi.mock('qrcode-terminal', () => ({ default: mockQr }));
 vi.mock('../serve/run-qwen-serve.js', () => ({
   runQwenServe: mockRunQwenServe,
