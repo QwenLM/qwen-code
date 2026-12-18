@@ -15,6 +15,7 @@ import { MemoryManager } from './manager.js';
 import {
   clearMemoryBootstrapCache,
   MIN_RACY_FILE_AGE_MS,
+  timestampCoherenceSeparationMs,
 } from './memory-bootstrap-cache.js';
 import {
   commitMigratedMemoryMetadata,
@@ -112,11 +113,33 @@ function ageTreeBack(targetPath: string, ageMs = 5_000): void {
   walk(targetPath);
 }
 
+function maxRequiredSettleMs(targetPath: string): number {
+  let maxWait = MIN_RACY_FILE_AGE_MS + 30;
+  const nowMs = Date.now();
+  const walk = (current: string): void => {
+    const stat = fsSync.lstatSync(current, { bigint: true });
+    const ctimeMs = Number(stat.ctimeNs / 1_000_000n);
+    const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
+    const cWait =
+      ctimeMs + timestampCoherenceSeparationMs(stat.ctimeNs) + 20 - nowMs;
+    const mWait =
+      mtimeMs + timestampCoherenceSeparationMs(stat.mtimeNs) + 20 - nowMs;
+    if (cWait > maxWait) maxWait = cWait;
+    if (mWait > maxWait) maxWait = mWait;
+    if (stat.isDirectory()) {
+      for (const entry of fsSync.readdirSync(current)) {
+        walk(path.join(current, entry));
+      }
+    }
+  };
+  walk(targetPath);
+  return maxWait;
+}
+
 async function ageTreeBackAndSettle(targetPath: string): Promise<void> {
   ageTreeBack(targetPath);
-  await new Promise((resolve) =>
-    setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 30),
-  );
+  const waitMs = maxRequiredSettleMs(targetPath);
+  await new Promise((resolve) => setTimeout(resolve, waitMs));
 }
 
 function createRecallConfig(
@@ -1010,6 +1033,10 @@ describe('auto-memory recall scan cache & optimizations', () => {
 
     it('pins unsettled racy rejection, MAX_WATCHED_DIRS_PER_ROOT cap, allRootsCacheable, watched-dir invalidation, multi-scope witness cap, setLru eviction, and document dev guard', async () => {
       // 1. Unsettled directory & witness timestamps must NOT be cached (R1-5).
+      // Clear caches first (beforeEach's ensureAutoMemoryScaffold can run >50ms
+      // under load) and pin Date.now() 10ms past the fresh directory's ctime so
+      // scheduling jitter cannot age freshRoot past MIN_RACY_FILE_AGE_MS.
+      clearAutoMemoryScanCaches();
       const freshRoot = path.join(tempDir, 'fresh-unsettled-root');
       await fs.mkdir(freshRoot, { recursive: true });
       await fs.writeFile(
@@ -1017,13 +1044,21 @@ describe('auto-memory recall scan cache & optimizations', () => {
         legacyTopic('Fresh'),
         'utf-8',
       );
-      const freshListing = await listTrustedMemoryMarkdownFilesCached(
-        freshRoot,
-        tempDir,
-        AUTO_MEMORY_INDEX_FILENAME,
-      );
-      expect(freshListing.directories).toBeUndefined();
-      expect(getAutoMemoryScanCacheStats().directoryListings).toBe(0);
+      const freshStat = await fs.lstat(freshRoot, { bigint: true });
+      const freshNowSpy = vi
+        .spyOn(Date, 'now')
+        .mockReturnValue(Number(freshStat.ctimeNs / 1_000_000n) + 10);
+      try {
+        const freshListing = await listTrustedMemoryMarkdownFilesCached(
+          freshRoot,
+          tempDir,
+          AUTO_MEMORY_INDEX_FILENAME,
+        );
+        expect(freshListing.directories).toBeUndefined();
+        expect(getAutoMemoryScanCacheStats().directoryListings).toBe(0);
+      } finally {
+        freshNowSpy.mockRestore();
+      }
 
       // 2. Document cache dev comparison invalidates stale entry on device mismatch (R1-16).
       const memRoot = getAutoMemoryRoot(projectRoot);
@@ -1245,6 +1280,73 @@ describe('auto-memory recall scan cache & optimizations', () => {
       await expect(
         lookupCachedCorpusStatus('lru-key-1', startedAt),
       ).resolves.toBeUndefined();
+
+      // 7. Transient ENOENT directory race (unreadableDirs === 0) must prevent listing cache storage (M9).
+      clearAutoMemoryScanCaches();
+      const transientDir = path.join(memRoot, 'transient-sub');
+      await fs.mkdir(transientDir, { recursive: true });
+      await ageTreeBackAndSettle(tempDir);
+      const origReaddir = fs.readdir.bind(fs);
+      const transientReaddirSpy = vi
+        .spyOn(fs, 'readdir')
+        .mockImplementation(async (...args) => {
+          if (String(args[0]) === transientDir) {
+            throw Object.assign(new Error('vanished mid-walk'), {
+              code: 'ENOENT',
+            });
+          }
+          return origReaddir(...args);
+        });
+      try {
+        let unreadableCalls = 0;
+        const transientResult = await listTrustedMemoryMarkdownFilesCached(
+          memRoot,
+          getMemoryRootTrustedAnchor(memRoot),
+          AUTO_MEMORY_INDEX_FILENAME,
+          {
+            onUnreadableDir: () => {
+              unreadableCalls += 1;
+            },
+          },
+        );
+        expect(unreadableCalls).toBe(0);
+        expect(transientResult.directories).toBeUndefined();
+        expect(getAutoMemoryScanCacheStats().directoryListings).toBe(0);
+      } finally {
+        transientReaddirSpy.mockRestore();
+      }
+      await fs.rm(transientDir, { recursive: true, force: true });
+
+      // 8. Previously-missing corpus root appearing invalidates cached corpus status WITHOUT re-aging existing roots (M22).
+      clearAutoMemoryScanCaches();
+      const missingRepoLocal = path.join(projectRoot, '.qwen', 'memory');
+      await fs.rm(missingRepoLocal, { recursive: true, force: true });
+      await ageTreeBackAndSettle(tempDir);
+      const beforeMissingAppears = await scanMemoryMetadataCorpusStatus({
+        projectRoot,
+        teamMemoryEnabled: false,
+        trustedProject: true,
+      });
+      expect(beforeMissingAppears.ready).toBe(false);
+      expect(getAutoMemoryScanCacheStats().corpusStatuses).toBe(1);
+      const beforeCount = beforeMissingAppears.files;
+
+      // Create the previously-missing root without touching existing root timestamps.
+      await fs.mkdir(missingRepoLocal, { recursive: true });
+      await fs.writeFile(
+        path.join(missingRepoLocal, 'appeared-legacy.md'),
+        legacyTopic('Appeared Legacy'),
+        'utf-8',
+      );
+      const afterMissingAppears = await scanMemoryMetadataCorpusStatus({
+        projectRoot,
+        teamMemoryEnabled: false,
+        trustedProject: true,
+      });
+      expect(afterMissingAppears.files).toBe(beforeCount + 1);
+      expect(afterMissingAppears.legacyFiles).toBe(
+        beforeMissingAppears.legacyFiles + 1,
+      );
     });
   });
 });
