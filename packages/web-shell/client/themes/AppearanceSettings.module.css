@@ -193,6 +193,10 @@
 @container (max-width: 530px) {
   .row {
     gap: 10px;
+    overflow-wrap: anywhere;
+  }
+  .row p {
+    text-wrap: balance;
   }
   .row[data-appearance-row='mode'] {
     flex-direction: column;
@@ -202,23 +206,57 @@
     gap: 10px;
   }
   .choices button {
-    width: min(82px, 30cqw);
+    flex: 1;
+    min-width: 0;
   }
-  .row [data-appearance-picker='theme'] {
-    min-width: min(140px, 46cqw);
+  .thumb {
+    max-height: 82px;
   }
-}
-@container (max-width: 315px) {
-  .row {
-    flex-wrap: wrap;
+  .row [data-appearance-picker],
+  .color {
+    width: min(168px, 56cqw);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .row [data-appearance-picker] {
+    gap: 4px;
+  }
+  .sample,
+  .dot {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   .color {
-    max-width: 100%;
-    justify-items: start;
+    justify-items: stretch;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .field input[type='text'] {
+    flex: 1;
+  }
+  .row [data-appearance-picker],
+  .advanced button {
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+  }
+  .advanced button {
+    width: 100%;
+  }
+}
+@container (max-width: 264px) {
+  .row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .row [data-appearance-picker],
+  .color {
+    width: 100%;
   }
 }
 @media (pointer: coarse) {
-  .row [data-appearance-picker],
+  .row [data-appearance-picker] {
+    min-height: 46px;
+  }
   .advanced summary {
     min-height: 44px;
   }

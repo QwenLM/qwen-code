@@ -247,6 +247,7 @@ import levenshtein from 'fast-levenshtein';
 import { ShellToolInvocation } from '../tools/shell.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { IdeClient } from '../ide/ide-client.js';
+import { isShellSandboxWritablePath } from '../sandbox/runtime-shell-policy.js';
 import {
   getPlanRequiredTeammatePreApprovalMessage,
   isPlanRequiredTeammateAwaitingApproval,
@@ -301,7 +302,9 @@ import {
   TOOL_SPAN_STATUS_TOOL_TIMEOUT,
   applyApprovalErrorToolSpanStatus,
   applyEarlyTerminalToolSpanStatus,
+  applyExecutionErrorToolSpanStatus,
   buildSchedulerToolSpanAttrs,
+  mapCancelToBlockedDecision,
   mapConfirmationOutcomeToApproval,
   mapConfirmationOutcomeToBlockedDecision,
   setToolSpanApprovalFailure,
@@ -1634,6 +1637,8 @@ interface CoreToolSchedulerOptions {
    * `awaiting_approval`.
    */
   readOnlyRefusalMessage?: string;
+  /** Source recorded for the answers to confirmation requests. */
+  confirmationSource?: ToolBlockedSource;
   /** Whether the batch still accepts terminal output from its permission hook. */
   shouldEmitPermissionPromptTerminalSequence?: () => boolean;
 }
@@ -2731,7 +2736,8 @@ export class CoreToolScheduler {
    * can drill into the trace if they need finer-grained attribution.
    */
   private getBlockedSource(): ToolBlockedSource {
-    return this.config.getIdeMode?.() ? 'ide' : 'cli';
+    const { confirmationSource } = this.schedulerOptions;
+    return confirmationSource ?? (this.config.getIdeMode?.() ? 'ide' : 'cli');
   }
 
   /**
@@ -5677,16 +5683,12 @@ export class CoreToolScheduler {
       if (toolSpan) {
         setToolSpanCancelled(toolSpan);
       }
-      // Explicit user Cancel takes precedence over a concurrent global
-      // abort: when both are true, treat it as an explicit cancel so
-      // dashboards counting `decision: 'aborted'` aren't polluted by
-      // benign user actions that race with shutdown.
-      const explicitCancel = outcome === ToolConfirmationOutcome.Cancel;
-      this.finalizeBlockedSpan(
-        callId,
-        explicitCancel ? 'cancel' : 'aborted',
-        explicitCancel ? this.getBlockedSource() : 'system',
+      const { decision, source } = mapCancelToBlockedDecision(
+        outcome,
+        payload?.cancelReason,
+        this.getBlockedSource(),
       );
+      this.finalizeBlockedSpan(callId, decision, source);
       this.finalizeToolSpan(callId);
     } else if (outcome === ToolConfirmationOutcome.ModifyWithEditor) {
       const waitingToolCall = toolCall as WaitingToolCall;
@@ -5855,17 +5857,22 @@ export class CoreToolScheduler {
     callId: string,
     signal: AbortSignal,
   ) {
+    const shellSandbox = this.config.getShellExecutionSandbox?.();
     if (
       confirmationDetails.type !== 'edit' ||
       !this.config.getIdeMode() ||
-      this.config.getExecutionEnvironment?.()
+      this.config.getExecutionEnvironment?.() ||
+      (shellSandbox &&
+        !isShellSandboxWritablePath(shellSandbox, confirmationDetails.filePath))
     ) {
       return;
     }
 
     let resolution: Awaited<ReturnType<IdeClient['openDiff']>>;
     try {
-      const ideClient = await IdeClient.getInstance();
+      const ideClient = await IdeClient.getInstance({
+        sandboxed: Boolean(shellSandbox),
+      });
       if (!ideClient.isDiffingEnabled()) return;
 
       resolution = await ideClient.openDiff(
@@ -8543,11 +8550,7 @@ export class CoreToolScheduler {
         // it must not inherit the producer's raw size or budget attribution.
         observeProducerOutput(errorResponse, true);
         this.setStatusInternal(callId, 'error', errorResponse);
-        setToolSpanFailure(
-          span,
-          TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-          TOOL_SPAN_STATUS_TOOL_EXCEPTION,
-        );
+        applyExecutionErrorToolSpanStatus(span, exceptionErrorType);
       }
     } finally {
       if (preDispatched && !preDispatchedCommitted) {

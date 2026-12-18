@@ -1867,11 +1867,6 @@ button.livePendingSession:hover {
 }
 
 .sessionStatusDot {
-  --session-background-color: color-mix(
-    in srgb,
-    #00a49e 45%,
-    var(--foreground)
-  );
   color: var(--agent-blue-500);
   width: 6px;
   height: 6px;
@@ -1887,6 +1882,12 @@ button.livePendingSession:hover {
 
 .sessionStatusDotRunning {
   color: var(--success-color, #3fb950);
+}
+
+/* Backoff waits use the same dot slot in amber so a stuck channel is visible
+   without adding row width. */
+.sessionStatusDotRetrying {
+  color: var(--warning-color, #d29922);
 }
 
 .sessionSourceIcon {
@@ -1919,11 +1920,11 @@ button.livePendingSession:hover {
 }
 
 .collapsedSessionStatusApproval {
-  color: color-mix(in srgb, var(--success-color) 95%, var(--foreground));
+  color: var(--session-approval-color);
 }
 
 .collapsedSessionStatusQuestion {
-  color: color-mix(in srgb, var(--agent-blue-500) 95%, var(--foreground));
+  color: var(--session-question-color);
 }
 
 .sessionTitlePin {
@@ -1988,8 +1989,8 @@ button.livePendingSession:hover {
   align-items: center;
   padding: 1px 9px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--success-color) 10%, transparent);
-  color: color-mix(in srgb, var(--success-color) 95%, var(--foreground));
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: var(--session-approval-color);
   font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   line-height: 1.66667;
@@ -1997,8 +1998,7 @@ button.livePendingSession:hover {
 }
 
 .sessionAttentionUserInput {
-  background: color-mix(in srgb, var(--agent-blue-500) 10%, transparent);
-  color: color-mix(in srgb, var(--agent-blue-500) 95%, var(--foreground));
+  color: var(--session-question-color);
 }
 
 .sessionContinuation {
@@ -3755,11 +3755,11 @@ button.livePendingSession:hover {
 }
 
 .sessionApprovalDot {
-  color: color-mix(in srgb, #fa5700 50%, var(--foreground));
+  color: var(--session-approval-color);
 }
 
 .sessionQuestionDot {
-  color: color-mix(in srgb, #efb300 35%, var(--foreground));
+  color: var(--session-question-color);
 }
 
 .sessionBackgroundTag {

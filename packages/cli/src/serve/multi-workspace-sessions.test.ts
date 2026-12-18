@@ -1085,6 +1085,9 @@ function makeBridge(
     async cancelSession(sessionId: string) {
       cancelCalls.push(sessionId);
     },
+    async skipRetryDelay() {
+      return { skipped: false };
+    },
     recordHeartbeat(sessionId: string) {
       heartbeatCalls.push(sessionId);
       return { sessionId, lastSeenAt: 1_782_921_600_000 };
@@ -7120,6 +7123,35 @@ describe('multi-workspace session dispatch', () => {
         first.body.sessions[0].sessionId,
       );
       expect(second.body.nextCursor).toBeUndefined();
+      expect(secondaryBridge.listCalls).toEqual([]);
+    });
+  });
+
+  it('promotes a persisted secondary parent before paging without live merge', async () => {
+    await withRuntimeDir(async () => {
+      const parent = '550e8400-e29b-41d4-a716-446655440189';
+      const child = '550e8400-e29b-41d4-a716-446655440181';
+      const old = '2026-07-08T00:00:00.000Z';
+      const recent = '2026-07-08T01:00:00.000Z';
+      for (const sessionId of [parent, child]) {
+        const timestamp = sessionId === child ? recent : old;
+        await writeStoredSession({
+          sessionId,
+          timestamp,
+          cwd: SECONDARY_CWD,
+          prompt: sessionId,
+          mtime: new Date(timestamp),
+          parentSessionId: sessionId === child ? parent : undefined,
+        });
+      }
+      const { app, secondaryBridge } = makeHarness({ secondaryTrusted: false });
+      const first = await request(app)
+        .get('/workspaces/secondary-id/sessions?size=1&groupByParent=true')
+        .set('Host', host())
+        .expect(200);
+      expect(first.body.sessions).toMatchObject([
+        { sessionId: parent, updatedAt: old, groupSortAt: recent },
+      ]);
       expect(secondaryBridge.listCalls).toEqual([]);
     });
   });

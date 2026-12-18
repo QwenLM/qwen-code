@@ -8,7 +8,11 @@ import type { Content, GenerateContentConfig } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
-import type { GenerateTextResult } from '../core/baseLlmClient.js';
+import {
+  isMainRouteSelector,
+  type GenerateTextResult,
+} from '../core/baseLlmClient.js';
+import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
 import { AuthType } from '../core/contentGenerator.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import {
@@ -117,7 +121,7 @@ export const MIN_COMPACTION_OUTPUT_TOKENS = 4_096;
 /**
  * Bounded attempt budget for user-initiated (`/compress`) compaction so
  * transient upstream throttling (429/5xx/socket blips) can recover instead of
- * failing on the first error, while auto-compaction stays single-attempt.
+ * failing on the first error, while automatic requests do not retry transient failures.
  */
 export const MANUAL_COMPACTION_MAX_ATTEMPTS = 3;
 
@@ -275,9 +279,10 @@ export interface CompactionThresholds {
  * The absolute term (effectiveWindow - AUTOCOMPACT_BUFFER) is a *ceiling* —
  * "compact by here, or the summarization side-query has no room to run" — so
  * it is combined with the proportional preference via `min`, not `max`:
- *   auto = absoluteCeiling > 0 ? min(pct * window, absoluteCeiling) : pct * window
+ *   windowAuto = absoluteCeiling > 0 ? min(pct * window, absoluteCeiling) : pct * window
+ *   auto = min(windowAuto, tokenLimit)
  *   warn = max(0, auto - WARN_BUFFER)
- *   hard = min(window, max(effectiveWindow - HARD_BUFFER, auto + HARD_BUFFER))
+ *   hard = min(window, max(effectiveWindow - HARD_BUFFER, windowAuto + HARD_BUFFER))
  *
  * So large windows compact at ~pct (never crowding the ceiling), smaller
  * windows compact at the ceiling (leaving room for the summary), and a window
@@ -291,6 +296,7 @@ export interface CompactionThresholds {
 export function computeThresholds(
   window: number,
   pct?: number,
+  tokenLimit = Infinity,
 ): CompactionThresholds {
   const effectivePct = Math.min(
     1,
@@ -307,21 +313,22 @@ export function computeThresholds(
   // proportional value as a floor so the trigger stays usable.
   const proportional = effectivePct * window;
   const absoluteCeiling = effectiveWindow - AUTOCOMPACT_BUFFER;
-  const auto =
+  const windowAuto =
     absoluteCeiling > 0
       ? Math.min(proportional, absoluteCeiling)
       : proportional;
+  const auto = Math.min(windowAuto, tokenLimit);
 
   // Warn fires WARN_BUFFER below auto (claude-code positions its warning tier
   // the same way, relative to the auto threshold).
   const warn = Math.max(0, auto - WARN_BUFFER);
 
   // hard is the last-ditch force-compaction point: the window edge (hardEdge),
-  // but never below auto + HARD_BUFFER so it stays a distinct tier above auto on
+  // but never below windowAuto + HARD_BUFFER so it stays a distinct tier above auto on
   // degenerate small windows (where auto is the proportional floor and can
   // exceed hardEdge). Clamp to the window so hard never exceeds the actual limit.
   const hardEdge = effectiveWindow - HARD_BUFFER;
-  const hard = Math.min(window, Math.max(hardEdge, auto + HARD_BUFFER));
+  const hard = Math.min(window, Math.max(hardEdge, windowAuto + HARD_BUFFER));
 
   return { warn, auto, hard, effectiveWindow };
 }
@@ -353,7 +360,11 @@ export function isBelowCompactionWarn(
     DEFAULT_TOKEN_LIMIT;
   return (
     promptTokens <
-    computeThresholds(window, config.getAutoCompactThreshold()).warn
+    computeThresholds(
+      window,
+      config.getAutoCompactThreshold(),
+      config.autoCompactTokenLimit,
+    ).warn
   );
 }
 
@@ -795,6 +806,7 @@ export class ChatCompressionService {
       const { auto } = computeThresholds(
         contextLimit,
         config.getAutoCompactThreshold(),
+        config.autoCompactTokenLimit,
       );
       // Order of preference for the effective-token estimate:
       //   1. Caller already computed it (sendMessageStream hard-tier rescue)
@@ -1088,24 +1100,10 @@ export class ChatCompressionService {
     // side-query (issue #7960). Left unset when the side-query runs on the
     // main model, whose window `budgetWindow` then comes from below.
     let compactionModelWindow: number | undefined;
-    // Which route a selector is actually sent on: `runSideQuery` forwards it
-    // to the send layer, where `resolveForModel` hands back the main content
-    // generator on exactly these terms (baseLlmClient.ts:861-871) — the
-    // resolved model is the main one, a spelled authType is the main one, and
-    // the `\0` endpoint pin matches the main base URL. That normalization is
-    // the only thing that makes `openai:test-model` and `test-model` one
-    // route; comparing route keys never would, because
-    // `resolvedModelIdentity` passes the model half through verbatim.
-    const onMainRoute = (selector: string) => {
-      const [model, pin] = selector.split('\0');
-      const resolved = resolveModelId(model, buildModelIdContext(config));
-      return (
-        (resolved?.modelId ?? model) === config.getModel() &&
-        (!resolved?.authType ||
-          resolved.authType === contentGeneratorConfig.authType) &&
-        (pin === undefined || pin === contentGeneratorConfig.baseUrl)
-      );
-    };
+    // Which route a selector is actually sent on — the same predicate
+    // `resolveForModel`'s early return applies on the send layer.
+    const onMainRoute = (selector: string) =>
+      isMainRouteSelector(selector, config);
     // Only check the window when the side-query is not on the main route —
     // warning about the main model being "too small" is confusing when no
     // compaction model was explicitly configured, and an equivalent
@@ -1324,7 +1322,7 @@ export class ChatCompressionService {
         // The next request starts from the summary, so a cache marker on this
         // conversation would only pay to write the whole prompt.
         promptCacheSystemOnly: true,
-        // Auto-compaction stays single-attempt (best-effort; next turn retries).
+        // Each automatic request has one attempt, including the cold fallback.
         // Manual /compress splits its bounded budget across cache-sharing and
         // the cold fallback so the total never exceeds the manual limit.
         maxAttempts: cacheSharingAttempted ? 1 : compactionMaxAttempts,
@@ -1465,7 +1463,8 @@ export class ChatCompressionService {
                   },
                 }
               : authType === AuthType.USE_GEMINI ||
-                  authType === AuthType.USE_VERTEX_AI
+                  authType === AuthType.USE_VERTEX_AI ||
+                  isQwenFamilyWireModel(contentGeneratorConfig.model)
                 ? {
                     thinkingConfig: {
                       ...generationConfig.thinkingConfig,
@@ -1509,7 +1508,10 @@ export class ChatCompressionService {
         }
         if (
           compactionMaxAttempts <= 1 &&
-          !isContextLengthExceededError(error)
+          !isContextLengthExceededError(error) &&
+          // A cold summary changes the rejected payload. Do not retry throttling.
+          classifyCompactionError(error, compactionErrorContext).statusCode !==
+            400
         ) {
           const apiErrorDetail = formatCompressionApiErrorDetail(
             error,

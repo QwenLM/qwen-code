@@ -39,6 +39,7 @@ import {
   resolveLastChatTimestamp,
 } from '../../utils/session-background-status';
 import type { SessionStackDetails } from './SessionTreeControls';
+import { formatRetryStatusLabel } from './retry-status-label';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -578,6 +579,13 @@ export function SessionDetailsContent({
   // background dot outranks unread — and carries the suffix for the same
   // hidden-background reason. The background-only arm already names it and
   // must not repeat it.
+  const waiting =
+    session.isWaitingForPermission || session.isWaitingForUserQuestion;
+  const retryLabel = session.retryStatus
+    ? formatRetryStatusLabel(session.retryStatus, t)
+    : undefined;
+  const retrying =
+    Boolean(session.retryStatus) && session.hasActivePrompt && !waiting;
   const backgroundSuffix = session.hasRunningBackgroundTasks
     ? ` · ${t('background.running')}`
     : '';
@@ -590,7 +598,7 @@ export function SessionDetailsContent({
         : completedUnread
           ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
           : session.hasActivePrompt
-            ? `${t('sidebar.running')}${backgroundSuffix}`
+            ? `${retrying && retryLabel ? retryLabel : t('sidebar.running')}${backgroundSuffix}`
             : session.activeWorkState === 'active'
               ? t('sidebar.activeWork')
               : session.activeWorkState === 'unknown'
@@ -600,15 +608,21 @@ export function SessionDetailsContent({
   // precedence as the status text above: blocked states and the unread dot
   // outrank the running dot, and a turn in flight hides the background dot.
   const bgStatus = classifySessionBackgroundState(session);
-  const waiting =
-    session.isWaitingForPermission || session.isWaitingForUserQuestion;
   const backgroundOnly = bgStatus.backgroundOnly;
+  const retryingDot =
+    !suppressStatusDot &&
+    !waiting &&
+    !backgroundOnly &&
+    !completedUnread &&
+    session.hasActivePrompt &&
+    Boolean(session.retryStatus);
   const runningDot =
     !suppressStatusDot &&
     !waiting &&
     !backgroundOnly &&
     !completedUnread &&
-    session.hasActivePrompt;
+    session.hasActivePrompt &&
+    !retryingDot;
   const backgroundDot = !suppressStatusDot && !waiting && backgroundOnly;
   const resolvedLastChatStamp = resolveLastChatTimestamp(session);
   const resolvedLastChatTime = resolvedLastChatStamp
@@ -928,13 +942,15 @@ export function SessionDetailsContent({
         );
       })}
       <div className={styles.sessionDetailsRow}>
-        {runningDot || backgroundDot ? (
+        {runningDot || backgroundDot || retryingDot ? (
           <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
             <span
               className={`${styles.sessionStatusDot} ${
-                runningDot
-                  ? styles.sessionStatusDotRunning
-                  : styles.sessionBackgroundRunning
+                retryingDot
+                  ? styles.sessionStatusDotRetrying
+                  : runningDot
+                    ? styles.sessionStatusDotRunning
+                    : styles.sessionBackgroundRunning
               }`}
             />
           </span>

@@ -234,10 +234,18 @@ These are the ones a REST integration needs. Treat the rest as internal.
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`POST /session/:id/prompt`](./qwen-serve-protocol.md#post-sessionidprompt)                                                                                             | Submit. Returns `202` on **admission**, not completion                                    |
 | [`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)                                                                                             | Cancel the active prompt only                                                             |
+| [`POST /session/:id/retry-now`](./qwen-serve-protocol.md#post-sessionidretry-now)                                                                                       | Skip the active model-retry backoff wait                                                  |
 | [`GET /session/:id/events`](./qwen-serve-protocol.md#get-sessionidevents-sse)                                                                                           | SSE stream. Subscribe **before** prompting                                                |
 | [`GET /session/:id/transcript`](./qwen-serve-protocol.md#get-sessionidtranscript)                                                                                       | Conversation history                                                                      |
 | [`GET /session/:id/context`](./qwen-serve-protocol.md#get-sessionidcontext)                                                                                             | Top-level model, mode, and config-option state; virtual subagents return an empty `state` |
 | [`GET /session/:id/export`](./qwen-serve-protocol.md#get-sessionidexport) · [`GET /session/:id/pending-prompts`](./qwen-serve-protocol.md#get-sessionidpending-prompts) | Export the persisted transcript · list queued prompts                                     |
+
+When a live session is waiting in model-retry backoff, `GET /session/:id/status`
+(and active workspace session rows / live-state) carries an optional
+`retryStatus` object while the session SSE stream emits `retry_status` frames:
+`{sessionId, active: true, attempt, maxRetries, delayMs, retryAt, statusCode?, phase?, errorMessage?}`
+followed by `{sessionId, active: false}` once retrying clears. The state is
+live-only and never persisted; `POST /session/:id/retry-now` skips the wait.
 
 Token usage is not part of this surface: for a top-level session,
 `GET /session/:id/context` returns the live model, mode, and
