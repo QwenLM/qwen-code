@@ -815,28 +815,28 @@ export function TrajectoryOverview({
                 <Maximize2Icon size={15} strokeWidth={1.8} aria-hidden="true" />
               </button>
             </div>
-          </div>
-          <div className={styles.legend}>
-            <span>
-              <i className={styles.ttftKey} />
-              {t('trajectory.legend.ttft')}
-            </span>
-            <span>
-              <i className={styles.afterKey} />
-              {t('trajectory.legend.after')}
-            </span>
-            {hasPhases && (
+            <div className={styles.legend} data-testid="trajectory-legend">
               <span>
-                <i className={styles.phaseKey} />
-                {t('trajectory.legend.environment')}
+                <i className={styles.ttftKey} />
+                {t('trajectory.legend.ttft')}
               </span>
-            )}
-            <span>
-              <i className={styles.errorKey} aria-hidden="true">
-                <XIcon size={11} strokeWidth={2.5} />
-              </i>
-              {t('trajectory.legend.error')}
-            </span>
+              <span>
+                <i className={styles.afterKey} />
+                {t('trajectory.legend.after')}
+              </span>
+              {hasPhases && (
+                <span>
+                  <i className={styles.phaseKey} />
+                  {t('trajectory.legend.environment')}
+                </span>
+              )}
+              <span>
+                <i className={styles.errorKey} aria-hidden="true">
+                  <XIcon size={11} strokeWidth={2.5} />
+                </i>
+                {t('trajectory.legend.error')}
+              </span>
+            </div>
           </div>
           {/* The axis is hidden from assistive technology, and the group's
               name is read only when focus enters it — which it already has,

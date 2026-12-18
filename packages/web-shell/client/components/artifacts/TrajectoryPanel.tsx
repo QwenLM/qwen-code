@@ -18,6 +18,11 @@ import {
   ChevronRightIcon,
   ChevronDownIcon,
   CornerDownRightIcon,
+  FileTextIcon,
+  PencilIcon,
+  TerminalIcon,
+  UsersIcon,
+  WrenchIcon,
 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -670,6 +675,8 @@ export function TrajectoryPanel({
   );
 
   const viewportControl = useTimelineViewport(timeline);
+  const from = viewportControl.viewport?.start ?? 0;
+  const to = viewportControl.viewport?.end ?? timeline?.total ?? 0;
   const spansByKey = useMemo(
     () => new Map(timeline?.spans.map((span) => [span.row.key, span])),
     [timeline],
@@ -1909,6 +1916,29 @@ export function TrajectoryPanel({
                   ? t('trajectory.window.changed')
                   : ''}
               </span>
+              {visualRows.length > 0 && to > from && (
+                <div className={styles.axisWrap}>
+                  <div className={styles.axis}>
+                    <span>{t('trajectory.title')}</span>
+                    <span
+                      className={styles.ruler}
+                      data-testid="trajectory-ruler"
+                    >
+                      {[from, (from + to) / 2, to].map((ms) => (
+                        <bdi key={ms}>
+                          {formatTimelinePoint(
+                            timeline,
+                            ms,
+                            to - from,
+                            language,
+                          )}
+                        </bdi>
+                      ))}
+                    </span>
+                    <span>{t('trajectory.trend.time')}</span>
+                  </div>
+                </div>
+              )}
               {visualRows.length === 0 ? (
                 <>
                   {trajectory && boundaryRow}
@@ -2224,6 +2254,21 @@ function TurnHeaderRow({
   );
 }
 
+export function toolIcon(row: TrajectoryToolRow) {
+  if (row.subagentSummary || row.block.subagentType) return UsersIcon;
+  switch (row.block.toolName) {
+    case 'read_file':
+      return FileTextIcon;
+    case 'edit':
+    case 'write_file':
+      return PencilIcon;
+    case 'run_shell_command':
+      return TerminalIcon;
+    default:
+      return WrenchIcon;
+  }
+}
+
 function RecordRow({
   row,
   grouped,
@@ -2260,6 +2305,7 @@ function RecordRow({
     hasUsageMetric || (row.kind === 'tool' && row.subagentSummary)
       ? metrics.length - 1
       : metrics.length;
+  const Icon = row.kind === 'tool' ? toolIcon(row) : undefined;
   const toolTitle = row.kind === 'tool' ? row.block.title : undefined;
   const repeatsTool =
     row.kind === 'tool' &&
@@ -2275,6 +2321,7 @@ function RecordRow({
       data-selected={selected ? 'true' : undefined}
       onClick={onSelect}
       data-testid={`trajectory-row-${row.kind}`}
+      data-kind={row.kind}
       data-depth={row.depth}
       data-grouped={grouped || undefined}
       data-context={context || undefined}
@@ -2287,7 +2334,9 @@ function RecordRow({
           onToggle={fold.onToggle}
         />
       ) : (
-        <span className={styles.foldSpacer} />
+        <span className={styles.foldSpacer} aria-hidden="true">
+          {Icon && <Icon size={13} strokeWidth={1.6} />}
+        </span>
       )}
       {row.depth > 0 && (
         <CornerDownRightIcon
@@ -2338,7 +2387,8 @@ function RecordRow({
         data-testid="trajectory-row-metrics"
         title={metrics.length > 0 ? metrics.join(' · ') : undefined}
       >
-        {metrics.slice(0, timingCount).join(' · ')}
+        {timingCount > 0 && <strong>{metrics[0]}</strong>}
+        {timingCount > 1 && ` · ${metrics.slice(1, timingCount).join(' · ')}`}
         {metrics.length > timingCount && <span>{metrics[timingCount]}</span>}
       </span>
     </div>

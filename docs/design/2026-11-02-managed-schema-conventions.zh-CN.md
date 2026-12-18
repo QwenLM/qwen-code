@@ -13,19 +13,21 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
 
 ## 决策
 
-- 每张表增加无符号、自增且唯一的 `id`，除 `ma_session` 和 `ma_tenant_guard` 外均用作主键。
-  这两张表保留原业务主键 `(tenant_id, session_id)` 和 `(tenant_id, guard_domain)`。
-  两表最初通过 upsert 协调已有记录；以 `id` 作为聚簇主键时，原生 MySQL 已捕获取锁过程中的
-  `PRIMARY` supremum 锁，阻塞了无关 Session、租户及锁域。
-  保留业务聚簇和单独的 `id` 唯一索引。
-  现在的取锁方式是先按业务键加锁（`SELECT … FOR UPDATE`），仅在行缺失时执行
-  `INSERT … ON DUPLICATE KEY UPDATE` 并再执行一次确认性的 `SELECT … FOR UPDATE`。
-  因此无论主键是哪一种，持有的行都只有记录锁。
+- 每张表以无符号自增 `id` 作为主键，业务键保留为唯一键，列顺序和排序规则不变。
+  `ma_session` 和 `ma_tenant_guard` 按业务键协调各自的行：在这两张表上无条件 upsert 会经由二级唯一键命中重复，
+  这一检查会加 next-key 锁，并在 `REPEATABLE READ` 下在 `PRIMARY` supremum 上留下锁，阻塞无关 Session、租户及锁域。
+  因此取锁时先按业务键加锁（`SELECT … FOR UPDATE`），仅在行缺失时执行
+  `INSERT … ON DUPLICATE KEY UPDATE` 并再执行一次确认性的 `SELECT … FOR UPDATE`，持有的行只有记录锁。
   在 `READ COMMITTED` 下，缺失行的加锁读不会产生间隙锁，并发首次创建时的重复键 upsert
-  直接获取排他记录锁而不触发 `S → X` 锁升级，从而避免无关租户阻塞和并发首次创建死锁
-  （[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
-  其余 36 张表继续使用 `id` 主键和业务唯一键。
-  业务身份、租户范围、幂等及防止旧执行者写入的检查继续使用原业务键。
+  直接获取排他锁而不触发 `S → X` 锁升级。由于 InnoDB 对二级唯一索引执行重复键检查时，
+  即便在 `READ COMMITTED` 下仍会在冲突记录及其前置间隙上排队申请 next-key 锁，
+  `ma_tenant_guard.guard_domain` 使用 `'placement'` 与 `'publication'` 并保持标准升序的
+  `uk_ma_tenant_guard_business_key (tenant_id, guard_domain)`（不依赖降序索引，兼容上游 DMS
+  建表规范）。在升序 `utf8mb4_bin` 下 `'placement'` 天然排在 `'publication'` 之前，
+  与全局先 placement 后 publication 的加锁顺序一致；持有 `'placement'` 的事务随后插入
+  `'publication'` 时会落在该记录之后，避免在冲突前置间隙死锁，从而保持无关租户与并发首次创建
+  无间隙锁阻塞和死锁（[#21129](https://github.com/QwenLM/qwen-code/issues/21129)）。
+  业务身份、租户范围、幂等及防止旧执行者写入的检查继续使用业务键。
 - 沿用现有 `gmt_create`、`gmt_modified` 命名及所有毫秒时间字段。
   应用时钟、租约截止时间及有序分页依赖现有时间戳约定。不新增重复时间字段。
   数据库生成的行 ID 不进入领域投影和 CSI 证据。
@@ -71,7 +73,9 @@ Server 和 Broker 必须继续在 MySQL 8.4 与 H2 上初始化和校验同一�
 
 ## 数据库校验
 
-以冻结的 V1 为基线，按顺序执行增量迁移，保留既有迁移历史。
+V1 基线的摘要由 `ManagedSchema.FROZEN_V1_SHA256` 固定。在 Managed Agent 首次正式发布前，
+原地修改 V1 时需同步重新固定该摘要，并重建基于旧 V1 创建的开发数据库；有序的 `V2+` 迁移继续按顺序应用在
+V1 之上，不改写既有迁移历史。
 校验必须拒绝缺失的行 ID、错误的主键或业务唯一键、缺少自增行为、错误的整数类型或符号属性，
 以及变化的索引前缀。继续拒绝旧版、不完整及包含其他业务对象的数据库。
 Server/Broker 共享准入和校验入口，在写入结构前拒绝非严格模式或非 `READ COMMITTED` 的
@@ -87,7 +91,7 @@ MariaDB 现有的全局及会话 CHECK 执行要求继续保留。
 ## 验证与验收
 
 - 在新建 H2 和临时 MySQL 8.4 数据库上验证 Broker、Flyway 初始化、重复校验、行 ID 生成行为。
-- 独立验证全部 38 张表生成的 ID 均唯一，两张协调表保留顺序正确的业务主键，其余 36 张表保留 `id` 主键。
+- 独立验证全部 38 张表生成的 ID 均唯一，每张表都以 `id` 为主键，各业务键按原列顺序保持唯一。
   原生并发检查须验证同键互斥、不同锁域/租户/Session 互不阻塞、并发首次创建、等待后可见已提交迁移栅栏、
   SSH 目录重叠仲裁、发布锁顺序及有界生命周期完成。修复版本通过必需原生门禁前，原失败仍保留为未解决。
 - 验证重复业务身份仍被拒绝，标志值及可空性保持一致，代表性的 Server/Broker 存储仍能读写更名后的列。

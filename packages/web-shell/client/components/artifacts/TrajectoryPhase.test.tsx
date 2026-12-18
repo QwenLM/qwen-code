@@ -434,6 +434,105 @@ describe('Trajectory phase UI', () => {
     expect(equalTopWidth).toBeLessThanOrEqual(50);
   });
 
+  it('omits environment exceeding dispatch within wall and pins wall-cap invariants', () => {
+    const withinWall: TrajectoryTurn = {
+      index: 1,
+      rowKeys: [],
+      requestCount: 0,
+      toolCount: 0,
+      requestMs: 0,
+      partial: false,
+      phaseTimings: {
+        wallMs: 20_000,
+        dispatchWaitMs: 5000,
+        environmentProvisionMs: 9000,
+        environmentStartedAt: BASE,
+        environmentStatus: 'ready',
+      },
+    };
+    const withinBreakdown = buildTurnPhaseBreakdown(withinWall, false)!;
+    expect(withinBreakdown.totalMs).toBe(20_000);
+    expect(withinBreakdown.segments.map((segment) => segment.kind)).toEqual([
+      'dispatch',
+    ]);
+    expect(withinBreakdown.segments[0]?.nested).toBeUndefined();
+    expect(withinBreakdown.segments[0]?.widthPct).toBeCloseTo(25, 6);
+
+    const modelOver: TrajectoryTurn = {
+      ...withinWall,
+      requestCount: 1,
+      toolCount: 1,
+      requestMs: 700,
+      phaseTimings: {
+        wallMs: 12_000,
+        dispatchWaitMs: 11_500,
+        environmentProvisionMs: 2000,
+        environmentStartedAt: BASE,
+        environmentStatus: 'ready',
+      },
+    };
+    const modelBreakdown = buildTurnPhaseBreakdown(modelOver, true)!;
+    expect(modelBreakdown.totalMs).toBe(12_000);
+    expect(modelBreakdown.segments.map((segment) => segment.kind)).toEqual([
+      'dispatch',
+    ]);
+    const modelDispatch = modelBreakdown.segments[0]!;
+    expect(modelDispatch.widthPct).toBeCloseTo((11_500 / 12_000) * 100, 6);
+    expect(modelDispatch.nested?.[0]?.durationMs).toBe(2000);
+    expect(modelDispatch.nested?.[0]?.widthPct).toBeCloseTo(
+      (2000 / 12_000) * 100,
+      6,
+    );
+    expect(
+      modelDispatch.nested?.[0]?.durationMs ?? Infinity,
+    ).toBeLessThanOrEqual(modelDispatch.durationMs);
+    expect(
+      modelBreakdown.segments.reduce(
+        (total, segment) => total + segment.durationMs,
+        0,
+      ),
+    ).toBeLessThanOrEqual(modelBreakdown.totalMs);
+    expect(
+      modelBreakdown.segments.reduce(
+        (total, segment) => total + segment.widthPct,
+        0,
+      ),
+    ).toBeLessThanOrEqual(100);
+
+    const oversizedDispatch: TrajectoryTurn = {
+      ...withinWall,
+      phaseTimings: {
+        wallMs: 5000,
+        dispatchWaitMs: 9000,
+        environmentProvisionMs: 1000,
+        environmentStartedAt: BASE,
+        environmentStatus: 'ready',
+      },
+    };
+    const oversizedBreakdown = buildTurnPhaseBreakdown(
+      oversizedDispatch,
+      false,
+    )!;
+    expect(oversizedBreakdown.totalMs).toBe(5000);
+    expect(oversizedBreakdown.segments.map((segment) => segment.kind)).toEqual([
+      'environment',
+    ]);
+    expect(oversizedBreakdown.segments[0]?.widthPct).toBeCloseTo(20, 6);
+
+    const onlyModelOver: TrajectoryTurn = {
+      ...withinWall,
+      requestCount: 1,
+      requestMs: 5000,
+      phaseTimings: { wallMs: 1000 },
+    };
+    expect(buildTurnPhaseBreakdown(onlyModelOver, true)).toBeUndefined();
+    const nothingFits: TrajectoryTurn = {
+      ...withinWall,
+      phaseTimings: { wallMs: 5000, dispatchWaitMs: 9000 },
+    };
+    expect(buildTurnPhaseBreakdown(nothingFits, false)).toBeUndefined();
+  });
+
   it('renders turn phase breakdown and phase row details end-to-end in TrajectoryPanel', async () => {
     const container = await renderPanel(
       [
