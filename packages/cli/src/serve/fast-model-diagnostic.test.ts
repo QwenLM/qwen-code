@@ -65,7 +65,6 @@ describe('diagnoseFastModelSetting', () => {
     ).toEqual({
       state: 'invalid',
       issue: 'malformed_selector',
-      model: 'openai:',
     });
     expect(
       diagnoseFastModelSetting({
@@ -76,7 +75,6 @@ describe('diagnoseFastModelSetting', () => {
     ).toEqual({
       state: 'invalid',
       issue: 'malformed_selector',
-      model: 'fast',
     });
   });
 
@@ -130,19 +128,30 @@ describe('diagnoseFastModelSetting', () => {
     expect(JSON.stringify(result)).not.toContain('stale.example');
   });
 
-  it('omits a URL-shaped malformed selector from the diagnostic display', () => {
-    const result = diagnoseFastModelSetting({
+  it('omits URL-shaped and bare-secret malformed selectors from the diagnostic display', () => {
+    const url = diagnoseFastModelSetting({
       fastModel: 'https://user:sk-url-secret@stale.example/v1?token=tok999',
       settings: makeSettings(),
       environment: { FAST_API_KEY: 'secret' },
     });
-    expect(result).toEqual({
+    expect(url).toEqual({
       state: 'invalid',
       issue: 'model_not_found',
     });
-    expect(JSON.stringify(result)).not.toContain('sk-url-secret');
-    expect(JSON.stringify(result)).not.toContain('stale.example');
-    expect(JSON.stringify(result)).not.toContain('tok999');
+    expect(JSON.stringify(url)).not.toContain('sk-url-secret');
+    expect(JSON.stringify(url)).not.toContain('stale.example');
+    expect(JSON.stringify(url)).not.toContain('tok999');
+
+    const bareSecret = diagnoseFastModelSetting({
+      fastModel: 'sk-proj-bare-secret-token',
+      settings: makeSettings(),
+      environment: { FAST_API_KEY: 'secret' },
+    });
+    expect(bareSecret).toEqual({
+      state: 'invalid',
+      issue: 'model_not_found',
+    });
+    expect(JSON.stringify(bareSecret)).not.toContain('sk-proj-bare-secret');
   });
 
   it('accepts a pinned endpoint that matches the configured baseUrl', () => {
@@ -290,7 +299,6 @@ describe('diagnoseFastModelSetting', () => {
     ).toEqual({
       state: 'invalid',
       issue: 'no_active_auth',
-      model: 'fast-model',
     });
   });
 });

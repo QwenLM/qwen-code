@@ -68,9 +68,10 @@ function formatDetail(
   language: WebShellLanguage,
   diagnostic: DaemonFastModelDiagnostic,
 ): string {
-  const reason = diagnostic.issue
-    ? ISSUE_REASONS[language][diagnostic.issue]
-    : ISSUE_REASONS[language].malformed_selector;
+  const reason =
+    (diagnostic.issue
+      ? ISSUE_REASONS[language][diagnostic.issue]
+      : undefined) ?? ISSUE_REASONS[language].malformed_selector;
   const model = diagnostic.model ? ` (${diagnostic.model})` : '';
   switch (language) {
     case 'zh-CN':

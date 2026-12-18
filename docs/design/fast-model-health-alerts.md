@@ -124,9 +124,12 @@ supports the additional strip.
 
 - The selector published in diagnostics must pass through
   `publicAuxModelSelectorValue`, strip the `\0endpoint` suffix, and reject
-  URL-shaped or credential-bearing display values (scheme, query/fragment,
-  userinfo, whitespace, or overlong strings), so no credentials or URL userinfo
-  can leak through the diagnostic payload or sidebar accessibility text.
+  URL-shaped or credential-bearing display values (embedded `://`,
+  query/fragment, userinfo, whitespace/control characters, leading path
+  separators, or overlong strings). Unrecognized bare strings are omitted
+  unless they match a configured model id, and auth-qualified selectors are
+  shown; no credentials or URL userinfo can leak through the diagnostic payload
+  or sidebar accessibility text.
 - Diagnostic computation must not turn a settings GET into a 500.
 - Warning copy lives in a small language copy module like the existing
   resource/disk strip copy, so no huge i18n catalog coupling is introduced for

@@ -105,9 +105,10 @@ interface DaemonFastModelDiagnostic {
 ## 约束
 
 - 诊断发布的模型选择器必须经过 `publicAuxModelSelectorValue` 处理、去掉
-  `\0endpoint` 后缀，并拒绝 URL 形态或含凭据的展示值（scheme、query/fragment、
-  userinfo、空白或超长字符串），不能通过诊断载荷或侧栏无障碍文案泄露凭据或 URL
-  userinfo。
+  `\0endpoint` 后缀，并拒绝 URL 形态或含凭据的展示值（内嵌 `://`、
+  query/fragment、userinfo、空白/控制字符、路径分隔符开头或超长字符串）；无法
+  识别的裸字符串仅在匹配已配置模型 id 时显示，authType 限定的选择器则按脱敏结果
+  显示。不能通过诊断载荷或侧栏无障碍文案泄露凭据或 URL userinfo。
 - 诊断计算不能把设置 GET 变成 500。
 - 告警条文案放在与现有资源/磁盘条类似的小型多语言 copy 模块中，避免牵动庞大的
   i18n 目录；标题失败文案沿用既有分语言 i18n 目录。

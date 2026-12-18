@@ -42,7 +42,7 @@ function publicModelDisplay(raw: string): string | undefined {
     return code < 0x20 || code === 0x7f;
   });
   if (
-    /^[a-z][a-z0-9+.-]*:\/\//i.test(selector) ||
+    selector.includes('://') ||
     /[?#@\s]/.test(selector) ||
     hasControlChars ||
     selector.startsWith('/') ||
@@ -72,7 +72,7 @@ export function diagnoseFastModelSetting(
   }
   const raw = fastModel.trim();
   if (!raw) return { state: 'unset' };
-  const display = publicModelDisplay(raw);
+  const safeDisplay = publicModelDisplay(raw);
   const env = { ...inputs.environment };
 
   try {
@@ -93,24 +93,26 @@ export function diagnoseFastModelSetting(
     });
 
     let selector: ReturnType<typeof resolveModelId>;
+    let authQualified = false;
     try {
       const rawSelector = resolveModelId(raw);
-      if (!rawSelector) return invalid('malformed_selector', display);
+      if (!rawSelector) return invalid('malformed_selector');
+      authQualified = Boolean(rawSelector.authType);
       if (rawSelector.authType) {
         selector = rawSelector;
       } else {
         if (!resolvedCliConfig.authType) {
-          return invalid('no_active_auth', display);
+          return invalid('no_active_auth');
         }
         selector = resolveModelId(raw, {
           currentAuthType: resolvedCliConfig.authType,
           getAvailableModels: () =>
             modelsConfig.getAllConfiguredModels([resolvedCliConfig.authType!]),
         });
-        if (!selector) return invalid('malformed_selector', display);
+        if (!selector) return invalid('malformed_selector');
       }
     } catch {
-      return invalid('malformed_selector', display);
+      return invalid('malformed_selector');
     }
 
     const available = selector.authType
@@ -120,6 +122,13 @@ export function diagnoseFastModelSetting(
     const usable = matches.filter(
       (model) => !model.voiceOnly && !model.imageOnly && !model.visionOnly,
     );
+    // Never echo an unrecognized bare string: a pasted credential could look
+    // like a bare model id. Show auth-qualified selectors or ids that matched a
+    // configured model.
+    const display =
+      safeDisplay && (authQualified || matches.length > 0)
+        ? safeDisplay
+        : undefined;
     if (usable.length === 0) {
       return invalid(
         matches.length > 0 ? 'unsupported_role' : 'model_not_found',
