@@ -171,6 +171,7 @@ describe.each([false, true])('async questions (kernel=%s)', (kernel) => {
         expect(JSON.stringify(next)).not.toContain('ask_user_reply');
       }
       expect(setWaiter).toHaveBeenLastCalledWith(undefined);
+      expect(mockLlmClient.setTools).not.toHaveBeenCalled();
     },
   );
 });
