@@ -60,12 +60,27 @@ test('manual scoped AI triage in the overview @smoke', async ({
       return route.fulfill({ status: 503, json: { error: 'failed' } });
     return route.fulfill({
       json: {
-        items: ['followup', 'decision'].map((category, i) => ({
+        items: [
+          {
+            sessionId: 'b',
+            category: 'followup',
+            reason: 'Why followup',
+          },
+          {
+            sessionId: 'a',
+            category: 'decision',
+            reason: 'Why decision',
+          },
+          {
+            sessionId: 'c',
+            category: 'unknown',
+            diagnostic: 'insufficient',
+            reason: 'Why unknown',
+          },
+        ].map((item) => ({
           workspaceId: 'trusted',
-          sessionId: i ? 'a' : 'b',
           version: 'v1',
-          category,
-          reason: `Why ${category}`,
+          ...item,
         })),
       },
     });
@@ -91,7 +106,7 @@ test('manual scoped AI triage in the overview @smoke', async ({
   await expect(panel.getByRole('heading')).toHaveText([
     'Needs your decision (1)',
     'Suggested follow-up (1)',
-    'Not covered (1)',
+    'Unknown (1)',
   ]);
   expect(calls).toEqual([
     [
