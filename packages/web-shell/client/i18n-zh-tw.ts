@@ -22,6 +22,7 @@ import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-m
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
@@ -7500,6 +7501,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
+  ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
   'appearance.shared': '預設明暗模式',
