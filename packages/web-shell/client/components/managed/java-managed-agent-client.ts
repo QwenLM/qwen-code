@@ -598,6 +598,22 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getComponentTimings(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellSessionComponentTimings']>(
+      '/session-component-timings/query',
+      { sessionId },
+      signal,
+    );
+  }
+
+  getTurnTimeline(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['ManagedTurnTimeline']>(
+      '/session-turn-timeline/query',
+      { sessionId },
+      signal,
+    );
+  }
+
   getSessionMcp(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['PublicMcpCatalog']>(
       '/session-mcp/query',

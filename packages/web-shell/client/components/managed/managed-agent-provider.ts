@@ -22,6 +22,8 @@ import type {
   ManagedToolResultReader,
   ManagedWorkspaceArtifactReader,
 } from './managed-tool-result-types';
+import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
+import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -169,6 +171,11 @@ export interface ManagedDiagnosticsProvider {
     sessionId: string,
     options: ManagedAgentRequestOptions & { cursor?: string; limit?: number },
   ): Promise<ManagedDiagnosticAgentTrace>;
+  getComponentTimings?: ManagedComponentTimingsReader;
+  getTurnTimeline?(
+    sessionId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
 export type ManagedTurnCancelOperation =
@@ -288,6 +295,7 @@ export interface ManagedAgentSessionSummary {
     childAgents?: boolean;
     tasks?: boolean;
     diagnostics?: boolean;
+    componentTimings?: boolean;
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;

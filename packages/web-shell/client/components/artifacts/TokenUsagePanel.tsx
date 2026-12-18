@@ -62,6 +62,8 @@ interface TokenUsagePanelProps {
   pollIntervalMs?: number;
   /** False while a keep-alive host hides this tab; pauses polling until reactivated. */
   active?: boolean;
+  /** Optional footer rendered inside the panel container (e.g. Managed dogfooding diagnostics). */
+  footer?: ReactNode;
 }
 
 interface ModelEntry {
@@ -131,6 +133,7 @@ export function TokenUsagePanel({
   currentModel,
   pollIntervalMs = POLL_INTERVAL_MS,
   active = true,
+  footer,
 }: TokenUsagePanelProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<SessionUsagePanelSnapshot | null>(null);
@@ -237,6 +240,7 @@ export function TokenUsagePanel({
           onRefresh={() => refresh(true)}
         />
       )}
+      {footer}
     </div>
   );
 }

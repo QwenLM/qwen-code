@@ -2118,6 +2118,30 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/session-component-timings/query")
                         .header(TENANT, tenant).principal(principal),
                 "{\"sessionId\":\"" + session + "\",\"unexpected\":true}");
+        JsonNode timelinePublic = json(exchange(drift, "getSessionTurnTimeline", 200,
+                get("/v1/agents/sessions/{id}/turn-timeline", session)
+                        .header(TENANT, tenant).principal(principal), null));
+        assertThat(timelinePublic.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timelinePublic.path("sessionId").asText()).isEqualTo(session);
+        exchange(drift, "getSessionTurnTimeline", 401,
+                get("/v1/agents/sessions/{id}/turn-timeline", session).header(TENANT, tenant), null);
+        exchange(drift, "getSessionTurnTimeline", 404,
+                get("/v1/agents/sessions/{id}/turn-timeline", session)
+                        .header(TENANT, otherTenant).principal(actor(otherTenant)), null);
+        JsonNode timelineWeb = json(exchange(drift, "queryWebShellSessionTurnTimeline", 200,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal), timingsBody));
+        assertThat(timelineWeb.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timelineWeb.path("sessionId").asText()).isEqualTo(session);
+        exchange(drift, "queryWebShellSessionTurnTimeline", 401,
+                post(WEB_SHELL + "/session-turn-timeline/query").header(TENANT, tenant), timingsBody);
+        exchange(drift, "queryWebShellSessionTurnTimeline", 400,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal), "{}");
+        exchange(drift, "queryWebShellSessionTurnTimeline", 400,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal),
+                "{\"sessionId\":\"" + session + "\",\"unexpected\":true}");
         for (String suffix : List.of("activity-stats", "activity")) {
             boolean statistics = "activity-stats".equals(suffix);
             String operation = statistics ? "SessionActivityStatistics" : "SessionActivity";

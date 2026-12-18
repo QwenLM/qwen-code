@@ -17,6 +17,8 @@ import {
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
 } from './managed-agent-provider';
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
+import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
+import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
@@ -544,6 +546,18 @@ export function createJavaManagedAgentProvider(
             { sessionId, cursor: request.cursor, limit: request.limit },
             request.signal,
           ),
+          sessionId,
+        );
+      },
+      async getComponentTimings(sessionId, request) {
+        return validateManagedComponentTimingsSnapshot(
+          await client.getComponentTimings(sessionId, request?.signal),
+          sessionId,
+        );
+      },
+      async getTurnTimeline(sessionId, request) {
+        return validateManagedTurnTimelineSnapshot(
+          await client.getTurnTimeline(sessionId, request.signal),
           sessionId,
         );
       },
@@ -1253,6 +1267,9 @@ function toSessionSummary(
       ...(session.capabilities?.tasks === true ? { tasks: true } : {}),
       ...(session.capabilities?.diagnostics === true
         ? { diagnostics: true }
+        : {}),
+      ...(session.capabilities?.componentTimings === true
+        ? { componentTimings: true }
         : {}),
       ...(session.capabilities?.artifacts === true ? { artifacts: true } : {}),
       ...(session.capabilities?.btw === true ? { btw: true } : {}),

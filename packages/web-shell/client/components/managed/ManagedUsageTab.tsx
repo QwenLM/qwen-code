@@ -8,6 +8,7 @@ import { useMemo } from 'react';
 import { useI18n } from '../../i18n';
 import { TokenUsagePanel } from '../artifacts/TokenUsagePanel';
 import type { UsageStatsReader } from '../artifacts/tokenUsageTotals';
+import { ManagedComponentTimingsSection } from './ManagedComponentTimingsSection';
 import {
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
   type ManagedDiagnosticActivityStats,
@@ -15,17 +16,21 @@ import {
   type ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
 import { managedDiagnosticStatsToPanelSnapshot } from './managed-usage-stats';
+import { mergeManagedTimelineIntoPanelSnapshot } from './managed-usage-timeline';
+import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 
 /** Managed reads are POST side-queries; poll at the diagnostics cadence. */
 const MANAGED_POLL_INTERVAL_MS = 5_000;
 
 /**
  * The Managed "Usage & Time" tab: the same panel the Daemon renders, fed by
- * parallel reads over the session model statistics and optional activity
- * statistics side-queries (with subtree rollup requested). Foreign-session
- * envelopes and unsupported schema versions degrade fail-closed, and missing
- * or failing activity statistics degrade only tool timing without blocking
- * model usage display.
+ * parallel reads over the session model statistics, optional activity
+ * statistics (with subtree rollup), and optional turn timeline side-queries.
+ * Foreign-session envelopes and unsupported schema versions degrade
+ * fail-closed, and missing or failing optional side-queries degrade only their
+ * respective sections without blocking model usage display. When the deployment
+ * advertises `componentTimings`, a collapsed dogfooding section is mounted in
+ * the panel footer.
  */
 export function ManagedUsageTab({
   diagnostics,
@@ -33,6 +38,7 @@ export function ManagedUsageTab({
   clientId,
   currentModel,
   active = true,
+  componentTimingsEnabled = false,
 }: {
   diagnostics: ManagedDiagnosticsProvider;
   sessionId: string;
@@ -40,6 +46,8 @@ export function ManagedUsageTab({
   currentModel?: string;
   /** False while the keep-alive tab is hidden behind another tab; pauses polling. */
   active?: boolean;
+  /** True only when the server advertises capabilities.componentTimings === true. */
+  componentTimingsEnabled?: boolean;
 }) {
   const { t } = useI18n();
   const reader = useMemo<UsageStatsReader>(
@@ -61,6 +69,20 @@ export function ManagedUsageTab({
         } else {
           activityPromise = Promise.resolve(null);
         }
+        let timelinePromise: Promise<ManagedTurnTimelineSnapshot | null>;
+        if (typeof diagnostics.getTurnTimeline === 'function') {
+          try {
+            timelinePromise = Promise.resolve(
+              diagnostics.getTurnTimeline(sessionId, { clientId }),
+            )
+              .then((value) => value ?? null)
+              .catch(() => null);
+          } catch {
+            timelinePromise = Promise.resolve(null);
+          }
+        } else {
+          timelinePromise = Promise.resolve(null);
+        }
 
         let stats: ManagedDiagnosticStats;
         try {
@@ -77,8 +99,11 @@ export function ManagedUsageTab({
         if (stats.schemaVersion !== 1 || stats.sessionId !== sessionId) {
           return { sessionId, promptCount: 0, models: {}, unavailable: true };
         }
-        const activityStats = await activityPromise;
-        return managedDiagnosticStatsToPanelSnapshot(
+        const [activityStats, timeline] = await Promise.all([
+          activityPromise,
+          timelinePromise,
+        ]);
+        const panelSnapshot = managedDiagnosticStatsToPanelSnapshot(
           stats,
           {
             aggregate: t('tokenUsage.allModels'),
@@ -90,10 +115,22 @@ export function ManagedUsageTab({
             includeChildren: true,
           },
         );
+        return mergeManagedTimelineIntoPanelSnapshot(panelSnapshot, timeline);
       },
     }),
     [diagnostics, sessionId, clientId, t],
   );
+  const componentTimingsFooter =
+    componentTimingsEnabled === true &&
+    typeof diagnostics.getComponentTimings === 'function' ? (
+      <ManagedComponentTimingsSection
+        enabled
+        sessionId={sessionId}
+        clientId={clientId}
+        reader={diagnostics.getComponentTimings}
+        active={active}
+      />
+    ) : undefined;
   return (
     <TokenUsagePanel
       sessionActions={reader}
@@ -101,6 +138,7 @@ export function ManagedUsageTab({
       currentModel={currentModel}
       pollIntervalMs={MANAGED_POLL_INTERVAL_MS}
       active={active}
+      footer={componentTimingsFooter}
     />
   );
 }

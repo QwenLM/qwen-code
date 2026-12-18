@@ -8362,6 +8362,107 @@
         }
       }
     },
+    "/v1/agents/sessions/{sessionId}/turn-timeline": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionTurnTimeline"
+      }
+    },
+    "/api/agent/web-shell/v1/session-turn-timeline/query": {
+      "post": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionTurnTimeline",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/stats": {
       "parameters": [
         {
@@ -13317,6 +13418,109 @@
             "maxItems": 20,
             "items": {
               "$ref": "#/components/schemas/WebShellComponentTimingTurn"
+            }
+          }
+        }
+      },
+      "ManagedTurnTimelineSpan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "startMs", "endMs", "inferred"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["model", "tool", "agent", "wait"]
+          },
+          "category": { "type": "string" },
+          "label": { "type": "string" },
+          "agentId": { "type": "string" },
+          "turnId": { "type": "string" },
+          "startMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "endMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "inferred": { "type": "boolean" }
+        }
+      },
+      "ManagedTurnTimelineTurnSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "wallMs",
+          "setupWaitMs",
+          "approvalWaitMs",
+          "workMs"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64", "minimum": 0 },
+          "completedAt": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "wallMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "setupWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "approvalWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "workMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedTurnTimeline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "coverageReasons",
+          "truncated",
+          "spans",
+          "turns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded"]
+          },
+          "coverageReasons": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "truncated": { "type": "boolean" },
+          "spans": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineSpan"
+            }
+          },
+          "turns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineTurnSummary"
             }
           }
         }
