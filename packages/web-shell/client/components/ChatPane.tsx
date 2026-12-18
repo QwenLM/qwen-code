@@ -1035,6 +1035,7 @@ export function ChatPane({
     workspaceFileActions: attachmentWorkspaceTarget?.actions,
     streamingState,
     sessionHasActivePrompt,
+    skipInitialReconcile: connection.freshEmptySession === true,
     sessionActions: actions,
     store,
     editorRef,
