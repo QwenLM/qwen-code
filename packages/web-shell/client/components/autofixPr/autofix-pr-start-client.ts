@@ -505,7 +505,7 @@ export async function executeBatchWatchStarts(args: {
     outcome: AutofixPrStartOutcome,
   ) => {
     completed += 1;
-    if (outcome.ok) {
+    if (outcome.ok && !outcome.alreadyInFlight) {
       started += 1;
       if (outcome.queued) queued += 1;
       if (outcome.degraded) degradedCount += 1;
@@ -513,7 +513,7 @@ export async function executeBatchWatchStarts(args: {
       failed.push({
         prNumber: target.prNumber,
         prUrl: target.prUrl,
-        error: outcome.error ?? 'Failed to start watch',
+        error: outcome.error ?? 'Already starting',
       });
     }
     onProgress?.(completed, total);

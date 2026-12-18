@@ -21,7 +21,10 @@
 }
 
 .filterCount {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
@@ -35,7 +38,10 @@
 .notice {
   padding: 8px 10px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   color: var(--warning-color);
   background: color-mix(in srgb, var(--warning-color) 12%, transparent);
@@ -63,7 +69,10 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
   cursor: pointer;
   min-height: 28px;
@@ -79,7 +88,10 @@
 
 .blockedNote {
   flex-basis: 100%;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -103,7 +115,10 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
@@ -116,7 +131,10 @@
 }
 
 .groupCount {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--muted-foreground);
   padding: 1px 6px;
@@ -141,7 +159,10 @@
   gap: 6px;
   padding: 6px 10px;
   background: color-mix(in srgb, var(--muted) 40%, transparent);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   min-width: 0;
 }
 
@@ -156,7 +177,10 @@
 }
 
 .parentNote {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -200,7 +224,10 @@
   color: var(--foreground);
   font: inherit;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   text-align: start;
   cursor: pointer;
   min-width: 0;
@@ -218,7 +245,10 @@
 }
 
 .branch {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   background: color-mix(in srgb, var(--muted) 65%, transparent);
   padding: 1px 6px;
@@ -243,7 +273,10 @@
   gap: 4px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.35;
   border: 1px solid transparent;
@@ -293,7 +326,10 @@
 }
 
 .time {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
@@ -308,7 +344,10 @@
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -330,11 +369,17 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .resultsHeader strong {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .resultsSummary {
@@ -359,7 +404,10 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .resultLabel {

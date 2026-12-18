@@ -766,8 +766,13 @@ async function scanAutoMemoryDocumentsFromRoot(
 export async function scanAllAutoMemoryTopicDocumentsFromRoot(
   root: string,
   scope: AutoMemoryScope,
+  projectMemoryOwner?: ProjectMemoryOwner,
 ): Promise<ScannedAutoMemoryDocument[]> {
-  return scanAutoMemoryDocumentsFromRoot(root, { scope, uncapped: true });
+  return scanAutoMemoryDocumentsFromRoot(root, {
+    scope,
+    uncapped: true,
+    projectMemoryOwner,
+  });
 }
 
 export async function scanAutoMemoryIndexDocumentsFromRoot(

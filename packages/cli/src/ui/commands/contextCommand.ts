@@ -19,33 +19,33 @@ import {
   type ContextSkillDetail,
 } from '../types.js';
 import type { Content, Part } from '@google/genai';
+import type { CompactionThresholds } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getMainSessionBaseSystemPrompt } from '@qwen-code/qwen-code-core/core/client.js';
 import {
-  DiscoveredMCPTool,
-  uiTelemetryService,
-  getMainSessionBaseSystemPrompt,
-  DEFAULT_TOKEN_LIMIT,
-  ToolNames,
   buildAvailableSkillsReminder,
   isSkillListingReminder,
-  computeThresholds,
   getStartupContextLength,
-  estimateContextTextTokens,
+} from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { DEFAULT_TOKEN_LIMIT } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
+import { formatContextFileDisplayPath } from '@qwen-code/qwen-code-core/memory/memoryDiscovery.js';
+import { computeThresholds } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
+import {
+  estimatePartChars,
   resolveSlimmingConfig,
-  formatContextFileDisplayPath,
-  getAllMemoryFilenames,
-  isSubpath,
-  Storage,
-  type CompactionThresholds,
-} from '@qwen-code/qwen-code-core';
+  TOKEN_TO_CHAR_RATIO,
+} from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
+import { estimateContextTextTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { getAllMemoryFilenames } from '@qwen-code/qwen-code-core/utils/memory-constants.js';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   getAutoMemorySnapshot,
   withoutAutoMemorySnapshots,
 } from '@qwen-code/qwen-code-core/memory/request-context.js';
-import {
-  estimatePartChars,
-  TOKEN_TO_CHAR_RATIO,
-} from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
 import { t } from '../../i18n/index.js';
 import * as path from 'node:path';
 import { getSanitizedExtensionDisplayName } from '../../utils/extension-mention.js';
@@ -628,6 +628,7 @@ export async function collectContextData(
   const thresholds = computeThresholds(
     contextWindowSize,
     config.getAutoCompactThreshold(),
+    config.autoCompactTokenLimit,
   );
   // Keep the `(window - auto)` buffer for the legacy three-segment progress
   // bar in ContextUsage.tsx — it visualizes the headroom between the auto
