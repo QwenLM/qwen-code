@@ -226,7 +226,7 @@ test('keeps editor focus after a hover preview closes passively @smoke', async (
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('reveals and highlights the selected model when a short desktop viewport shrinks the list below 420px', async ({
+test('reveals and highlights the selected model when a short desktop viewport shrinks the list below 420px @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 360 });
@@ -254,7 +254,7 @@ test('reveals and highlights the selected model when a short desktop viewport sh
   expect(backgrounds[0]).not.toBe(backgrounds[1]);
 });
 
-test('keeps a bottom selected model visible when a short desktop viewport shrinks the list', async ({
+test('keeps a bottom selected model visible when a short desktop viewport shrinks the list @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 340 });

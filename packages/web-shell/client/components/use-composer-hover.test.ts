@@ -335,3 +335,192 @@ it('stops re-checking once the user scrolls or types in search', async () => {
     searched.cleanup();
   }
 });
+
+it('does not reveal when the search field is already populated', async () => {
+  vi.useFakeTimers();
+  const fixture = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 272,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(fixture.panel, true),
+    );
+    expect(fixture.list.scrollTop).toBe(0);
+
+    // Value present without any input event on the panel.
+    fixture.search.value = 'mod';
+    fixture.setListHeight(160);
+    fixture.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.list.scrollTop).toBe(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it('does not override a scrollTop change that arrives without an input event', async () => {
+  vi.useFakeTimers();
+  const fixture = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 900,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(fixture.panel, true),
+    );
+    expect(fixture.list.scrollTop).toBeCloseTo(900 - (420 - 34) / 2, 5);
+
+    // Silent scroll away from the row the hook positioned.
+    fixture.list.scrollTop = 0;
+    fixture.setListHeight(160);
+    fixture.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.list.scrollTop).toBe(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it('stops watching after the settled frame so a later shrink does not scroll', async () => {
+  vi.useFakeTimers();
+  const fixture = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 272,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(fixture.panel, true),
+    );
+    fixture.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '420px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(32);
+    });
+    expect(fixture.list.scrollTop).toBe(0);
+
+    fixture.setListHeight(160);
+    fixture.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.list.scrollTop).toBe(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it('tracks its own scroll position across successive shrinks before the frame settles', async () => {
+  vi.useFakeTimers();
+  const fixture = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 900,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(fixture.panel, true),
+    );
+    fixture.setListHeight(160);
+    fixture.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '220px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.list.scrollTop).toBeCloseTo(900 - (160 - 34) / 2, 5);
+
+    fixture.setListHeight(80);
+    fixture.wrapper!.style.setProperty(
+      '--radix-popper-available-height',
+      '140px',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.list.scrollTop).toBeCloseTo(900 - (80 - 34) / 2, 5);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it('removes every listener it attached when it disarms', () => {
+  const fixture = createModelPanel({
+    listHeight: 420,
+    rowOffsetTop: 272,
+    rowHeight: 34,
+    withWrapper: true,
+  });
+  const captureOf = (options?: boolean | EventListenerOptions) =>
+    typeof options === 'boolean' ? options : Boolean(options?.capture);
+  const added: Array<[string, string, unknown, boolean]> = [];
+  const removed: Array<[string, string, unknown, boolean]> = [];
+  const record = (target: HTMLElement, label: string) => {
+    const add = target.addEventListener.bind(target);
+    const remove = target.removeEventListener.bind(target);
+    target.addEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions,
+    ) => {
+      added.push([label, type, listener, captureOf(options)]);
+      add(type, listener, options);
+    }) as typeof target.addEventListener;
+    target.removeEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | EventListenerOptions,
+    ) => {
+      removed.push([label, type, listener, captureOf(options)]);
+      remove(type, listener, options);
+    }) as typeof target.removeEventListener;
+  };
+  record(fixture.list, 'list');
+  record(fixture.panel, 'panel');
+  try {
+    const { unmount } = renderHook(() =>
+      useDesktopModelReveal(fixture.panel, true),
+    );
+    expect(added).toHaveLength(5);
+    unmount();
+    for (const entry of added) {
+      expect(removed).toContainEqual(entry);
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
