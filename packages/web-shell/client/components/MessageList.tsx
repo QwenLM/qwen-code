@@ -3097,6 +3097,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         displayElapsedMs={displayElapsedMs}
         isLive={liveStartedAt !== undefined}
         narrow={narrow}
+        expanded={hasToggle && !turnCollapse.collapsed}
         interactiveParent={hasToggle}
         rowFocusVisible={!narrow && rowFocusVisible}
         desktopSummaryData={desktopSummaryData}
