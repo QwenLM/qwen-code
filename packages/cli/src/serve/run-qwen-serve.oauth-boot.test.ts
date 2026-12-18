@@ -175,7 +175,30 @@ describe('runQwenServe pure OAuth bootstrap', () => {
           daemonLogBaseDir: path.join(tmpDir, 'debug'),
         },
       ),
-    ).rejects.toThrow(/--allow-origin '*'[\s\S]*no bearer token/);
+    ).rejects.toThrow(/--allow-origin '\*'[\s\S]*QWEN_SERVER_TOKEN/);
+  }, 60_000);
+
+  it('still rejects a loopback port wildcard --allow-origin without a bearer token when OAuth is enabled', async () => {
+    const oauthConfigPath = writePureOAuthConfig(tmpDir);
+
+    await expect(
+      runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace,
+          serveWebShell: false,
+          requireAuth: true,
+          allowOrigins: ['http://127.0.0.1:*'],
+          oauthConfig: oauthConfigPath,
+        },
+        {
+          bridge: makeFakeBridge(),
+          daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        },
+      ),
+    ).rejects.toThrow(/loopback port wildcard[\s\S]*QWEN_SERVER_TOKEN/);
   }, 60_000);
 
   it('still rejects a non-loopback exact --allow-origin without a token when OAuth is not enabled', async () => {
@@ -195,7 +218,7 @@ describe('runQwenServe pure OAuth bootstrap', () => {
         },
       ),
     ).rejects.toThrow(
-      /--allow-origin "https:\/\/app\.example\.com"[\s\S]*no bearer token/,
+      /--allow-origin "https:\/\/app\.example\.com"[\s\S]*no bearer token[\s\S]*configure remote OAuth/,
     );
   }, 60_000);
 });

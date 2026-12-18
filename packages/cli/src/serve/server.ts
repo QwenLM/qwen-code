@@ -1482,7 +1482,8 @@ export function createServeApp(
         nonLoopbackHttpOrigin,
       )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
         `origins can drive the full operator API, including code execution ` +
-        `as the daemon user. Set a token or use a loopback origin.`,
+        `as the daemon user. Set a token, configure remote OAuth, or use a ` +
+        `loopback origin.`,
     );
   }
   if (deps.managedLocalWeb) {

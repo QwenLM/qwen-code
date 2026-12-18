@@ -237,11 +237,17 @@ function requestUrlOf(
   return undefined;
 }
 
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+}
+
 function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
   const value = noProxy.trim();
   if (value === '') return false;
   if (value === '*') return true;
-  const hostname = url.hostname.toLowerCase();
+  const hostname = stripIpv6Brackets(url.hostname.toLowerCase());
   const port = url.port
     ? Number.parseInt(url.port, 10)
     : url.protocol === 'https:'
@@ -251,10 +257,24 @@ function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
         : 0;
   for (const token of value.split(/[,\s]+/)) {
     if (token === '') continue;
-    const match = /^(.+):(\d+)$/.exec(token);
-    const rawHost = match?.[1] ?? token;
-    const entryHost = rawHost.replace(/^\*?\./, '').toLowerCase();
-    const entryPort = match?.[2] ? Number.parseInt(match[2], 10) : 0;
+    let hostToken = token;
+    let entryPort = 0;
+    const bracketed = /^(\[[^\]]+\])(?::(\d+))?$/.exec(token);
+    if (bracketed) {
+      hostToken = bracketed[1]!;
+      entryPort = bracketed[2] ? Number.parseInt(bracketed[2], 10) : 0;
+    } else if (token.indexOf(':') === token.lastIndexOf(':')) {
+      // Only a plain `host:port` carries a single colon. IPv6 literals have
+      // two or more colons and only take a port when bracketed (`[::1]:8443`).
+      const match = /^(.+):(\d+)$/.exec(token);
+      if (match) {
+        hostToken = match[1]!;
+        entryPort = Number.parseInt(match[2]!, 10);
+      }
+    }
+    const entryHost = stripIpv6Brackets(hostToken)
+      .replace(/^\*?\./, '')
+      .toLowerCase();
     if (entryPort && entryPort !== port) continue;
     if (hostname === entryHost || hostname.endsWith(`.${entryHost}`)) {
       return true;
@@ -310,10 +330,10 @@ function createOutboundFetch(
     if (!rawProxy) {
       return directFetch(input, init);
     }
-    const proxyUrl = normalizeProxyUrl(rawProxy);
-    if (!proxyUrl) {
-      return directFetch(input, init);
-    }
+    // normalizeProxyUrl returns undefined only for empty input, which
+    // readProxyEnv already filtered out; SOCKS proxies throw here and surface
+    // through #fetchJson's provider_error wrap.
+    const proxyUrl = normalizeProxyUrl(rawProxy)!;
     const { undici, dispatcher } = await loadProxyDispatcher(proxyUrl);
     const response = await undici.fetch(
       input as Parameters<typeof undici.fetch>[0],

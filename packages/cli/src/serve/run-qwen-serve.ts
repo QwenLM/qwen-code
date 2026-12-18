@@ -3937,8 +3937,8 @@ async function runQwenServeImpl(
           nonLoopbackHttpOrigin,
         )} but no bearer token configured. Non-loopback HTTP(S) browser ` +
           `origins can drive the full operator API, including code execution ` +
-          `as the daemon user. Set ${QWEN_SERVER_TOKEN_ENV} or pass --token, ` +
-          `or use a loopback origin.`,
+          `as the daemon user. Set ${QWEN_SERVER_TOKEN_ENV}, pass --token, ` +
+          `configure remote OAuth, or use a loopback origin.`,
       );
     }
     writeStderrLine(

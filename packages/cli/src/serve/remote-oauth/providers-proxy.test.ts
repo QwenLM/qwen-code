@@ -6,6 +6,7 @@
 
 import * as http from 'node:http';
 import * as net from 'node:net';
+import * as os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRemoteOAuthConfig } from './config.js';
@@ -20,9 +21,16 @@ import type {
 } from './types.js';
 
 const activeServers: http.Server[] = [];
+const hasIpv6Loopback = Object.values(os.networkInterfaces()).some(
+  (addresses) =>
+    addresses?.some((info) => info.family === 'IPv6' && info.address === '::1'),
+);
 
-async function listen(server: http.Server): Promise<number> {
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+async function listen(
+  server: http.Server,
+  host = '127.0.0.1',
+): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, host, resolve));
   activeServers.push(server);
   return (server.address() as AddressInfo).port;
 }
@@ -133,6 +141,35 @@ async function exchangeGitHub(
     codeVerifier: 'verifier',
     expectedNonce: 'nonce',
   });
+}
+
+async function exchangeOidc(
+  client: RemoteOAuthProviderClient,
+  provider: ResolvedOidcOAuthProvider,
+) {
+  return client.exchangeCodeAndVerify({
+    provider,
+    code: 'auth-code',
+    redirectUri: 'https://daemon.example.com/auth/oauth/callback/oidc',
+    codeVerifier: 'verifier',
+    expectedNonce: 'nonce',
+  });
+}
+
+function createRejectingConnectProxy(): {
+  server: http.Server;
+  connects: string[];
+} {
+  const connects: string[] = [];
+  const server = http.createServer((_req, res) => {
+    res.statusCode = 502;
+    res.end();
+  });
+  server.on('connect', (req, socket) => {
+    connects.push(req.url ?? '');
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+  });
+  return { server, connects };
 }
 
 describe('RemoteOAuthProviderClient outbound proxy support', () => {
@@ -257,17 +294,105 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
     expect(target.hits()).toBe(2);
   });
 
+  it('matches leading-dot suffix NO_PROXY entries and leaves siblings proxied', async () => {
+    const target = createGitHubIdp();
+    const targetPort = await listen(target.server);
+    const proxy = createTunnelingProxy();
+    const proxyPort = await listen(proxy.server);
+    const provider = resolveProvider(
+      'github',
+      `http://127.0.0.1:${targetPort}`,
+    ) as ResolvedGitHubOAuthProvider;
+
+    // `.0.0.1` reaches the leading-dot suffix branch for `127.0.0.1` without
+    // relying on DNS.
+    const direct = new RemoteOAuthProviderClient({
+      env: {
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        NO_PROXY: '.0.0.1',
+      },
+    });
+    const directIdentity = await exchangeGitHub(direct, provider);
+    expect(directIdentity.subject).toBe('424242');
+    expect(target.hits()).toBe(2);
+    expect(proxy.connects).toHaveLength(0);
+
+    // A sibling suffix must not exclude the target.
+    const proxied = new RemoteOAuthProviderClient({
+      env: {
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        NO_PROXY: '.0.0.2',
+      },
+    });
+    const proxiedIdentity = await exchangeGitHub(proxied, provider);
+    expect(proxiedIdentity.subject).toBe('424242');
+    expect(target.hits()).toBe(4);
+    expect(proxy.connects).toContain(`127.0.0.1:${targetPort}`);
+  });
+
+  it('matches port-qualified NO_PROXY entries only on the configured port', async () => {
+    const target = createGitHubIdp();
+    const targetPort = await listen(target.server);
+    const proxy = createTunnelingProxy();
+    const proxyPort = await listen(proxy.server);
+    const provider = resolveProvider(
+      'github',
+      `http://127.0.0.1:${targetPort}`,
+    ) as ResolvedGitHubOAuthProvider;
+
+    const matching = new RemoteOAuthProviderClient({
+      env: {
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        NO_PROXY: `127.0.0.1:${targetPort}`,
+      },
+    });
+    const matchingIdentity = await exchangeGitHub(matching, provider);
+    expect(matchingIdentity.subject).toBe('424242');
+    expect(target.hits()).toBe(2);
+    expect(proxy.connects).toHaveLength(0);
+
+    const mismatching = new RemoteOAuthProviderClient({
+      env: {
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        NO_PROXY: '127.0.0.1:1',
+      },
+    });
+    const mismatchingIdentity = await exchangeGitHub(mismatching, provider);
+    expect(mismatchingIdentity.subject).toBe('424242');
+    expect(target.hits()).toBe(4);
+    expect(proxy.connects).toContain(`127.0.0.1:${targetPort}`);
+  });
+
+  it.skipIf(!hasIpv6Loopback)(
+    'bypasses the proxy for an IPv6 loopback target excluded by NO_PROXY',
+    async () => {
+      const target = createGitHubIdp();
+      const targetPort = await listen(target.server, '::1');
+      const proxy = createTunnelingProxy();
+      const proxyPort = await listen(proxy.server);
+      const provider = resolveProvider(
+        'github',
+        `http://[::1]:${targetPort}`,
+      ) as ResolvedGitHubOAuthProvider;
+
+      for (const noProxy of ['::1', '[::1]']) {
+        const client = new RemoteOAuthProviderClient({
+          env: {
+            HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+            NO_PROXY: noProxy,
+          },
+        });
+        const identity = await exchangeGitHub(client, provider);
+        expect(identity.subject).toBe('424242');
+      }
+      expect(target.hits()).toBe(4);
+      expect(proxy.connects).toHaveLength(0);
+    },
+  );
+
   it('uses an injected HTTPS_PROXY for https OIDC discovery even when HTTP_PROXY is unsupported', async () => {
-    const connects: string[] = [];
-    const proxyServer = http.createServer((_req, res) => {
-      res.statusCode = 502;
-      res.end();
-    });
-    proxyServer.on('connect', (req, socket) => {
-      connects.push(req.url ?? '');
-      socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
-    });
-    const proxyPort = await listen(proxyServer);
+    const proxy = createRejectingConnectProxy();
+    const proxyPort = await listen(proxy.server);
 
     const provider = resolveProvider(
       'oidc',
@@ -281,16 +406,31 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
       },
     });
 
-    await expect(
-      client.exchangeCodeAndVerify({
-        provider,
-        code: 'auth-code',
-        redirectUri: 'https://daemon.example.com/auth/oauth/callback/oidc',
-        codeVerifier: 'verifier',
-        expectedNonce: 'nonce',
-      }),
-    ).rejects.toBeInstanceOf(RemoteOAuthFlowError);
-    expect(connects).toContain('idp.example.test:443');
+    await expect(exchangeOidc(client, provider)).rejects.toBeInstanceOf(
+      RemoteOAuthFlowError,
+    );
+    expect(proxy.connects).toContain('idp.example.test:443');
+  });
+
+  it('falls back to HTTP_PROXY for https OIDC discovery when HTTPS_PROXY is unset', async () => {
+    const proxy = createRejectingConnectProxy();
+    const proxyPort = await listen(proxy.server);
+
+    const provider = resolveProvider(
+      'oidc',
+      'https://idp.example.test',
+    ) as ResolvedOidcOAuthProvider;
+    const client = new RemoteOAuthProviderClient({
+      env: {
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        NO_PROXY: '',
+      },
+    });
+
+    await expect(exchangeOidc(client, provider)).rejects.toBeInstanceOf(
+      RemoteOAuthFlowError,
+    );
+    expect(proxy.connects).toContain('idp.example.test:443');
   });
 
   it('connects directly when the injected env has no proxy', async () => {
