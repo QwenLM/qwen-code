@@ -374,6 +374,8 @@ const expectedServeSrcTargets = {
     'packages/core/src/utils/auth-type.ts',
   '@qwen-code/qwen-code-core/utils/debugLogger.js':
     'packages/core/src/utils/debugLogger.ts',
+  '@qwen-code/qwen-code-core/utils/envVarResolver.js':
+    'packages/core/src/utils/envVarResolver.ts',
   '@qwen-code/qwen-code-core/utils/input-history.js':
     'packages/core/src/utils/input-history.ts',
   '@qwen-code/qwen-code-core/utils/internalPromptIds.js':

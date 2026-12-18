@@ -187,6 +187,13 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'daemon_host_memory_critical',
   'daemon_disk_low',
   'daemon_disk_critical',
+  'daemon_fd_high',
+  'daemon_fd_critical',
+  'daemon_inotify_high',
+  'daemon_inotify_critical',
+  'daemon_process_tree_memory_high',
+  'daemon_process_tree_memory_critical',
+  'daemon_acp_rpc_timeouts_high',
   'native_scanner_unavailable',
 ]);
 
