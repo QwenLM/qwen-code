@@ -4,10 +4,10 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   ExecutionLifecycleService,
   ExitCodes,
+  completeAbnormalExitTracking,
   SessionEndReason,
   sessionLogger,
   redactSecrets,
@@ -18,6 +18,11 @@ import {
 import type { Config, ExitReason } from '@qwen-code/core';
 import { isMainThread } from 'node:worker_threads';
 import { onExit } from 'signal-exit';
+import {
+  reportConfirmedCliCrash,
+  resetConfirmedCliCrashForTesting,
+  type ConfirmedCliCrashReportParams,
+} from './confirmedCrash.js';
 import { exitOrKill as exitRuntime } from './exitOrKill.js';
 
 function exitOrKill(code: number): never {
@@ -44,18 +49,20 @@ export function forceExit(code: number): never {
 }
 
 const cleanupFunctions: Array<(() => void) | (() => Promise<void>)> = [];
-type SessionEndCleanupFunction = (
-  reason: SessionEndReason,
-) => Promise<void>;
+type SessionEndCleanupFunction = (reason: SessionEndReason) => Promise<void>;
 
 const sessionEndCleanupFunctions: SessionEndCleanupFunction[] = [];
 const syncCleanupFunctions: Array<() => void> = [];
 const exitCancellations = new Set<() => void | Promise<void>>();
 
 /** Cancel in-flight session work before waiting for shutdown hooks/resources. */
-export function registerExitCancellation(cancel: () => void | Promise<void>): () => void {
+export function registerExitCancellation(
+  cancel: () => void | Promise<void>,
+): () => void {
   exitCancellations.add(cancel);
-  return () => { exitCancellations.delete(cancel); };
+  return () => {
+    exitCancellations.delete(cancel);
+  };
 }
 let cancelAppInitialization: (() => void) | undefined;
 let disposeApp: (() => Promise<void>) | undefined;
@@ -69,7 +76,7 @@ export function registerApplicationLifecycle(input: {
   disposeApp = input.dispose;
 }
 // Single-process multi-session keeps one Config per live session; every
-// registered config gets its own disposal pass at process exit.
+// registered config gets its own exit telemetry report and disposal pass.
 // Keyed by object identity because a session's Config instance is unique.
 const exitConfigs = new Set<Config>();
 let isShuttingDown = false;
@@ -90,8 +97,8 @@ export function registerCleanup(fn: (() => void) | (() => Promise<void>)) {
 /**
  * Register work that belongs to the SessionEnd shutdown phase.
  *
- * SessionEnd is kept separate from general cleanup so a slow watcher or
- * service cannot prevent the hook from receiving its own timeout
+ * SessionEnd is kept separate from general cleanup so a slow watcher, service,
+ * or telemetry flush cannot prevent the hook from receiving its own timeout
  * budget. Registrations are still single-shot because the entire exit cleanup
  * pipeline is shared by all shutdown callers.
  */
@@ -121,6 +128,7 @@ export function resetCleanupForTesting() {
   sessionDrainTimedOut = false;
   sessionDrainCompletedAt = undefined;
   sessionDrainListeners.clear();
+  resetConfirmedCliCrashForTesting();
 }
 
 export function runSyncCleanup() {
@@ -135,7 +143,7 @@ export function runSyncCleanup() {
 }
 
 /**
- * Register a session's config instance for disposal at process exit.
+ * Register a session's config instance for exit telemetry and disposal.
  * Each session in a single-process multi-session runtime registers its own
  * config; registering the same instance again is a no-op.
  */
@@ -145,7 +153,7 @@ export function registerExitConfig(config: Config) {
 
 /**
  * Drop a session's config from the exit pipeline when the session ends
- * before the process does. The caller owns the final dispose of the
+ * before the process does. The caller owns the final flush/dispose of the
  * config; this only stops process-exit cleanup from touching a dead session.
  */
 export function unregisterExitConfig(config: Config) {
@@ -172,8 +180,8 @@ export interface RunExitCleanupWithTimeoutOptions
 }
 
 /**
- * Base allowance for non-hook exit cleanup such as watcher close and IDE
- * disconnect. A configured SessionEnd budget is added to this
+ * Base allowance for non-hook exit cleanup such as telemetry flush, watcher
+ * close, and IDE disconnect. A configured SessionEnd budget is added to this
  * allowance so the outer shutdown guard cannot preempt the hook's own timeout.
  */
 export const DEFAULT_EXIT_CLEANUP_TIMEOUT_MS = 5000;
@@ -183,7 +191,8 @@ export const SESSION_DRAIN_TIMEOUT_MS = 10_000;
 /**
  * Shared single-flight cleanup pipeline, with no outer deadline of its own.
  * Prefer {@link runExitCleanupWithTimeout} or {@link gracefulExit} — a
- * best-effort shutdown step must not hold an exit path open indefinitely.
+ * telemetry flush is best-effort network I/O and must not hold an exit path
+ * open indefinitely.
  */
 export function runExitCleanup(
   options: RunExitCleanupOptions = {},
@@ -192,14 +201,18 @@ export function runExitCleanup(
     return exitCleanupPromise;
   }
 
-  // The first caller owns the cleanup pass. Final
+  // The first caller owns the cleanup pass and its telemetry metadata. Final
   // process termination is a separate single-flight owned by gracefulExit(),
   // so a signal can still request a bounded exit while this work is in flight.
   isShuttingDown = true;
   cancelAppInitialization?.();
   const drains: Array<void | Promise<void>> = [];
   for (const cancel of exitCancellations) {
-    try { drains.push(cancel()); } catch { /* Other sessions must still be cancelled. */ }
+    try {
+      drains.push(cancel());
+    } catch {
+      /* Other sessions must still be cancelled. */
+    }
   }
   exitCancellations.clear();
   exitCleanupPromise = runExitCleanupOnce(options, drains);
@@ -210,16 +223,18 @@ async function runExitCleanupOnce(
   options: RunExitCleanupOptions,
   sessionDrains: Array<void | Promise<void>>,
 ) {
-  // Reserve the hook budget independently of session finalization.
-  // A timed-out producer may still borrow Config/plugins: notify,
+  // Reserve the hook/telemetry budget independently of session finalization.
+  // A timed-out producer may still borrow Config/plugins: notify and flush,
   // then fail closed at the process boundary instead of disposing underneath it.
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
-  const drained = sessionDrains.length === 0 || await Promise.race([
-    Promise.allSettled(sessionDrains).then(() => true),
-    new Promise<false>((resolve) => {
-      drainTimer = setTimeout(() => resolve(false), SESSION_DRAIN_TIMEOUT_MS);
-    }),
-  ]);
+  const drained =
+    sessionDrains.length === 0 ||
+    (await Promise.race([
+      Promise.allSettled(sessionDrains).then(() => true),
+      new Promise<false>((resolve) => {
+        drainTimer = setTimeout(() => resolve(false), SESSION_DRAIN_TIMEOUT_MS);
+      }),
+    ]));
   if (drainTimer) clearTimeout(drainTimer);
   sessionDrainTimedOut = !drained;
   sessionDrainCompletedAt = Date.now();
@@ -228,13 +243,19 @@ async function runExitCleanupOnce(
   if (!drained) {
     try {
       sessionLogger.event({
-        level: 'error', kind: 'cli', type: 'cli.exit.drain_timeout',
-        data: { timeout_ms: SESSION_DRAIN_TIMEOUT_MS, session_count: sessionDrains.length },
+        level: 'error',
+        kind: 'cli',
+        type: 'cli.exit.drain_timeout',
+        data: {
+          timeout_ms: SESSION_DRAIN_TIMEOUT_MS,
+          session_count: sessionDrains.length,
+        },
       });
-    } catch { /* Diagnostics must not prevent emergency shutdown. */ }
+    } catch {
+      /* Diagnostics must not prevent emergency shutdown. */
+    }
   }
-  const sessionEndReason =
-    options.sessionEndReason ?? SessionEndReason.Other;
+  const sessionEndReason = options.sessionEndReason ?? SessionEndReason.Other;
 
   // Snapshot: a session registered after shutdown started does not join this
   // pass; process exit disposes exactly the configs alive at cleanup start.
@@ -261,15 +282,14 @@ async function runExitCleanupOnce(
   ]);
 
   for (const config of configs) {
-    await runConfigExitCleanup(config, {
-      disposeResources: drained,
-    });
+    if (drained) await disposeExitConfig(config);
   }
 
   if (!drained) {
     // Keep borrowed services alive until the process terminates, but do not
     // abandon detached execution groups or hide an incomplete exit as success.
     stopDetachedProcessGuard();
+    await completeAbnormalExitTracking();
     throw new Error('Session finalization exceeded the shutdown drain budget');
   }
 
@@ -301,23 +321,14 @@ async function runExitCleanupOnce(
       });
     }
   }
+  await completeAbnormalExitTracking();
   exitConfigs.clear();
 }
 
-/**
- * Dispose a session's config during exit. Sequential across configs so shared
- * resources are released one session at a time.
- */
-async function runConfigExitCleanup(
-  config: Config,
-  context: {
-    disposeResources: boolean;
-  },
-): Promise<void> {
-  if (context.disposeResources) await config.permission?.dispose();
-
+async function disposeExitConfig(config: Config): Promise<void> {
+  await config.permission?.dispose();
   try {
-    if (context.disposeResources) await config.dispose();
+    await config.dispose();
   } catch {
     // Ignore errors during disposal.
   }
@@ -362,7 +373,7 @@ async function runSessionEndCleanupFunctions(
 /**
  * Keep the original total deadline as a backstop, but discard unused drain
  * time as soon as that phase ends. Late callers share the phase timestamp so
- * joining an existing cleanup cannot grant a fresh drain allowance.
+ * joining an existing cleanup cannot grant telemetry a fresh drain allowance.
  * An explicit timeout remains a caller-owned limit for the entire wait.
  */
 function createExitCleanupDeadline(
@@ -470,14 +481,18 @@ export function getExitCleanupTimeoutMs(
     );
   } catch {
     // A malformed hook plan must not prevent the rest of shutdown cleanup.
-    return SESSION_DRAIN_TIMEOUT_MS + EXECUTION_TERMINATION_TIMEOUT_MS + DEFAULT_EXIT_CLEANUP_TIMEOUT_MS;
+    return (
+      SESSION_DRAIN_TIMEOUT_MS +
+      EXECUTION_TERMINATION_TIMEOUT_MS +
+      DEFAULT_EXIT_CLEANUP_TIMEOUT_MS
+    );
   }
 }
 
 /**
  * Run the bounded exit cleanup, then exit the process. Picks a clean
  * `process.exit` on success and {@link forceExit} on timeout, so successful
- * shutdowns don't get tagged with `cleanup_timeout`.
+ * shutdowns don't get tagged with `cleanup_timeout` in telemetry.
  *
  * Callers should call `sessionLogger.setExitContext` before invoking this
  * so the root cause (signal, user cancellation, fatal error) wins over the
@@ -522,14 +537,25 @@ export function gracefulExit(
     if (result === 'completed') {
       // A finalizer can discover a failure after a successful close request.
       // Preserve signal/error statuses chosen by the first shutdown caller.
-      return exitOrKill(exitCode === 0 && typeof process.exitCode === 'number'
-        ? process.exitCode : exitCode);
+      return exitOrKill(
+        exitCode === 0 && typeof process.exitCode === 'number'
+          ? process.exitCode
+          : exitCode,
+      );
     }
     return forceExit(sessionDrainTimedOut ? exitCode || 1 : exitCode);
   })();
   gracefulExitPromise = exitPromise;
 
   return exitPromise;
+}
+
+/** Report a confirmed Crash, flush bounded telemetry cleanup, then exit. */
+export function exitAfterConfirmedCliCrash(
+  params: ConfirmedCliCrashReportParams,
+): Promise<never> {
+  reportConfirmedCliCrash(params);
+  return gracefulExit(params.exitCode, { exitReason: params.exitReason });
 }
 
 async function drainStdin() {
@@ -613,7 +639,7 @@ async function handleShutdownSignal(reason: string) {
   const entry = lookupShutdownEntry(reason);
 
   // Record the root cause first (first-call-wins) so a cleanup timeout
-  // doesn't overwrite the signal in the exit context. The timeout still surfaces
+  // doesn't overwrite the signal in telemetry. The timeout still surfaces
   // via the forceExit log line.
   sessionLogger.setExitContext({
     reason: entry.contextReason,
@@ -622,6 +648,17 @@ async function handleShutdownSignal(reason: string) {
     source: 'cleanup.handleShutdownSignal',
   });
 
+  if (entry.confirmedCrash) {
+    await exitAfterConfirmedCliCrash({
+      fallbackCrashType: 'signal',
+      errorOrigin: 'cli',
+      errorLocation: 'cleanup.handleShutdownSignal',
+      exitCode: entry.exitCode,
+      exitReason: entry.exitReason,
+    });
+    return;
+  }
+
   await gracefulExit(entry.exitCode, {
     exitReason: entry.exitReason,
   });
@@ -629,11 +666,22 @@ async function handleShutdownSignal(reason: string) {
 
 type ShutdownReason = 'SIGINT' | 'SIGHUP' | 'SIGTERM' | 'TTY loss';
 
-interface ShutdownEntry {
+interface ShutdownEntryBase {
   exitCode: number;
-  exitReason: CliExitReason;
   contextReason: ExitReason;
 }
+
+type ShutdownEntry = ShutdownEntryBase &
+  (
+    | {
+        exitReason: ConfirmedCliCrashReportParams['exitReason'];
+        confirmedCrash: true;
+      }
+    | {
+        exitReason: CliExitReason;
+        confirmedCrash: false;
+      }
+  );
 
 // POSIX 128+N convention: shells and process supervisors recover the
 // originating signal from the exit code. SIGINT reuses
@@ -643,21 +691,25 @@ const SHUTDOWN_TABLE: Record<ShutdownReason, ShutdownEntry> = {
     exitCode: ExitCodes.FATAL_CANCELLATION_ERROR,
     exitReason: 'signal_int',
     contextReason: 'signal_int',
+    confirmedCrash: false,
   },
   SIGHUP: {
     exitCode: 129,
     exitReason: 'signal_term',
     contextReason: 'signal_term',
+    confirmedCrash: true,
   },
   SIGTERM: {
     exitCode: 143,
     exitReason: 'signal_term',
     contextReason: 'signal_term',
+    confirmedCrash: true,
   },
   'TTY loss': {
     exitCode: 129,
     exitReason: 'idle_timeout',
     contextReason: 'tty_loss',
+    confirmedCrash: false,
   },
 };
 
@@ -665,6 +717,7 @@ const DEFAULT_SHUTDOWN_ENTRY: ShutdownEntry = {
   exitCode: ExitCodes.SUCCESS,
   exitReason: 'natural_end',
   contextReason: 'unknown',
+  confirmedCrash: false,
 };
 
 function lookupShutdownEntry(reason: string): ShutdownEntry {

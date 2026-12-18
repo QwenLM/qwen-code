@@ -38,12 +38,43 @@ public final class WorkspaceExecutionProfile {
     public static final String EXTERNAL_SHELL_CAPABILITY_DIGEST =
             "sha256:3c5d6034815a24441f8ba119e7f6f81baa09686d4bbfd7bbf3ce75837be2f840";
     /**
-     * The external Shell resource-handle version, reserved for the follow-up
-     * Broker half (#17474). Nothing mints or accepts it yet: both external
-     * placements currently write version 1 and are distinguished by their
-     * capability digests, which every binding and attestation compares.
+     * The external Shell resource-handle version. Separate from the files
+     * handle version (1) so a handle minted for one profile cannot be adopted
+     * as the other, even though both name the same provider and storage.
      */
     public static final int EXTERNAL_SHELL_HANDLE_VERSION = 2;
+
+    public static final String PRIVATE_ROOT_CAPABILITY_DIGEST =
+            "sha256:e3b6f905a8c29c601d33a2a6204d69c307aa77bbe40e5146e3e45d8c616bf85c";
+    public static final String CONFINEMENT_DENIED = "managed_runtime_confinement_denied";
+    public static final String CONFINEMENT_UNAVAILABLE = "managed_runtime_confinement_unavailable";
+
+    public static boolean isConfined(String digest) {
+        return PRIVATE_ROOT_CAPABILITY_DIGEST.equals(digest);
+    }
+
+    public static RuntimeBrokerException confinementDenied() {
+        return new RuntimeBrokerException(409, CONFINEMENT_DENIED,
+                "The selected Runtime admits only confined foreground Shell at the Workspace root.", false);
+    }
+
+    public static RuntimeBrokerException confinementUnavailable() {
+        return new RuntimeBrokerException(409, CONFINEMENT_UNAVAILABLE,
+                "The selected Runtime could not establish private-root confinement.", false);
+    }
+
+    public static boolean allowsConfinedShell(Object name, Object input) {
+        if (!"run_shell_command".equals(name) || !(input instanceof java.util.Map<?, ?> args)
+                || !java.util.Set.of("command", "description", "timeout", "is_background").containsAll(args.keySet())
+                || !(args.get("command") instanceof String command) || command.isBlank() || command.indexOf(0) != -1) {
+            return false;
+        }
+        Object timeout = args.get("timeout");
+        return (!args.containsKey("is_background") || Boolean.FALSE.equals(args.get("is_background")))
+                && (!args.containsKey("description") || args.get("description") instanceof String)
+                && (!args.containsKey("timeout") || timeout instanceof Number number
+                    && number.doubleValue() == number.longValue() && number.longValue() >= 1 && number.longValue() <= 600_000);
+    }
 
     private WorkspaceExecutionProfile() {
     }
@@ -61,7 +92,8 @@ public final class WorkspaceExecutionProfile {
 
     /** The capability digests a registered external Workspace placement admits. */
     public static boolean admitsExternalWorkspaceDigest(String digest) {
-        return CAPABILITY_DIGEST.equals(digest) || isExternalShell(digest);
+        return CAPABILITY_DIGEST.equals(digest) || isExternalShell(digest)
+                || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
     }
 
     /** Whether Workspace execution may run under this Runtime isolation class. */
@@ -76,7 +108,7 @@ public final class WorkspaceExecutionProfile {
     public static boolean admitsCapabilityDigest(String digest) {
         return CAPABILITY_DIGEST.equals(digest)
                 || isExternalShell(digest)
-                || isMeasured(digest) || ManagedExtensionExecutionProfile.admits(digest);
+                || isMeasured(digest) || isConfined(digest) || ManagedExtensionExecutionProfile.admits(digest);
     }
 
     public static boolean isBoundWorkspaceScope(RuntimeScope scope) {
@@ -95,9 +127,31 @@ public final class WorkspaceExecutionProfile {
                         .equals(request.getProvisionerKind())
                 && request.isManagedContext()
                 && admitsExternalWorkspaceDigest(request.getScope().getCapabilityDigest())
-                && admitsIsolationClass(request.getScope().getIsolationClass())
-                && request.getIsolationKey() != null && !request.getIsolationKey().trim().isEmpty()
+                && (("session".equals(request.getScope().getIsolationClass())
+                        && request.getIsolationKey() != null
+                        && !request.getIsolationKey().trim().isEmpty())
+                        || ("workspace".equals(request.getScope().getIsolationClass())
+                                && request.getIsolationKey() == null
+                                && !isExternalShell(request.getScope().getCapabilityDigest())))
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
+    }
+
+    /** Saved identity only; this predicate never admits execution or replacement provisioning. */
+    public static boolean isExternalWorkspaceRetirementRequest(RuntimeProvisionRequest request) {
+        return request != null
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(request.getProvisionerKind())
+                && request.isManagedContext()
+                && "workspace".equals(request.getScope().getIsolationClass())
+                && request.getIsolationKey() == null
+                && request.getScope().getWorkspaceId().equals(request.getStorageId())
+                && request.getScope().getCapabilityDigest().matches("sha256:[0-9a-f]{64}");
+    }
+
+    /** Full extension execution on registered external storage; not execution authority. */
+    public static boolean isExternalWorkspaceExecutionRequest(RuntimeProvisionRequest request) {
+        return isExternalWorkspaceRequest(request)
+                && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                        .equals(request.getScope().getCapabilityDigest());
     }
 
     /**
@@ -109,5 +163,15 @@ public final class WorkspaceExecutionProfile {
         return isExternalWorkspaceRequest(request)
                 && isExternalShell(request.getScope().getCapabilityDigest())
                 && "session".equals(request.getScope().getIsolationClass());
+    }
+
+    /**
+     * Whether an external placement moves foreground Tool v3 Shell captures
+     * through the Broker-owned pull lane ({@code ExternalShellPublication})
+     * instead of installing control-plane publication credentials on the worker.
+     */
+    public static boolean usesExternalBrokerPull(RuntimeProvisionRequest request) {
+        return isExternalShellRequest(request)
+                || isExternalWorkspaceExecutionRequest(request);
     }
 }

@@ -100,7 +100,7 @@ describe('getSkillListingAttachments', () => {
     );
   });
 
-  it('only appends unseen names during ordinary interactive turns', async () => {
+  it('announces removals and re-enabled skills without resending unchanged skills', async () => {
     const ctx = createAttachmentContext('/workspace');
     const config = { preserveNames: true };
     const list = (names: string[], initial = false) =>
@@ -115,22 +115,32 @@ describe('getSkillListingAttachments', () => {
     expect(await list(['a', 'b'])).toMatchObject([
       { names: ['a', 'b'], isInitial: true },
     ]);
-    const sent = ctx.sentSkillNames.get('main');
-    expect(await list(['a'])).toEqual([]);
-    expect(await list([])).toEqual([]);
-    expect(await list(['a', 'b'])).toEqual([]);
-    expect(await list(['a', 'c'])).toMatchObject([
-      { names: ['c'], isInitial: false },
+    const sent = ctx.sentSkillFingerprints.get('main');
+    expect(await list(['a'])).toMatchObject([
+      { names: [], removedNames: ['b'], isInitial: false },
     ]);
-    expect(ctx.sentSkillNames.get('main')).toBe(sent);
-    expect([...sent!]).toEqual(['a', 'b', 'c']);
+    expect(await list(['a'])).toEqual([]);
+    expect(await list(['a', 'b'])).toMatchObject([
+      { names: ['b'], content: '- b: Inspect a repository', isInitial: false },
+    ]);
+    expect(await list(['a', 'c'])).toMatchObject([
+      { names: ['c'], removedNames: ['b'], isInitial: false },
+    ]);
+    expect(ctx.sentSkillFingerprints.get('main')).toBe(sent);
+    expect([...sent!.keys()]).toEqual(['a', 'c']);
   });
 
-  it('uses restored names, isolates child scopes and resends after an explicit reset', async () => {
+  it('uses restored digests, isolates child scopes and resends after an explicit reset', async () => {
     const ctx = createAttachmentContext('/workspace');
-    ctx.sentSkillNames.set('main', new Set(['a']));
     const skills = ['a', 'b'].map((name) => ({ ...SKILL, name }));
     const config = { preserveNames: true };
+    const [previous] = await getSkillListingAttachments(
+      createAttachmentContext('/workspace'),
+      [skills[0]],
+      true,
+      config,
+    );
+    previous.restoreAttachmentContext(ctx);
 
     expect(
       await getSkillListingAttachments(ctx, skills, true, config),
@@ -148,30 +158,33 @@ describe('getSkillListingAttachments', () => {
     ).toMatchObject([{ names: ['a', 'b'], isInitial: true }]);
   });
 
-  it('preserves empty and removal resends outside interactive discovery', async () => {
+  it('renders a removal-only reminder when the last visible skill disappears', async () => {
     const ctx = createAttachmentContext('/workspace');
-    expect(await getSkillListingAttachments(ctx, [], true)).toMatchObject([
-      {
-        content: 'No skills are currently available.',
-        names: [],
-        isInitial: true,
-      },
-    ]);
+    expect(await getSkillListingAttachments(ctx, [], true)).toEqual([]);
     await getSkillListingAttachments(ctx, [SKILL]);
-    expect(await getSkillListingAttachments(ctx, [])).toMatchObject([
+    const [removal] = await getSkillListingAttachments(ctx, []);
+    expect(removal).toMatchObject({
+      content: '',
+      names: [],
+      removedNames: [SKILL.name],
+      skillCount: 0,
+      isInitial: false,
+    });
+    expect(removal.toUserMessages()[0]?.content).toEqual([
       {
-        content: 'No skills are currently available.',
-        names: [],
-        isInitial: true,
+        type: 'text',
+        text: expect.stringMatching(/skills are no longer available[\s\S]*- inspect/),
       },
     ]);
+    expect(ctx.sentSkillFingerprints.has('main')).toBe(false);
+    expect(await getSkillListingAttachments(ctx, [])).toEqual([]);
     expect(await getSkillListingAttachments(ctx, [SKILL])).toMatchObject([
       { names: [SKILL.name], isInitial: true },
     ]);
   });
 
   it.each([true, false])(
-    'skips the resend of a hot-reload that left the listing unchanged (preserveNames=%s)',
+    'only sends new or changed skills across reloads (preserveNames=%s)',
     async (preserveNames) => {
       const ctx = createAttachmentContext('/workspace');
       const skills = ['a', 'b'].map((name) => ({ ...SKILL, name }));
@@ -180,15 +193,12 @@ describe('getSkillListingAttachments', () => {
         await getSkillListingAttachments(ctx, skills, true, { preserveNames }),
       ).toMatchObject([{ names: ['a', 'b'], isInitial: true }]);
 
-      // Skill-change events clear the sent names unconditionally; a reload
-      // that left the listing untouched must not inject it a second time.
-      ctx.sentSkillNames.clear();
+      // Hot reloads keep the last delivered per-skill baseline.
       expect(
         await getSkillListingAttachments(ctx, skills, false, { preserveNames }),
       ).toEqual([]);
 
-      // A new skill, and a changed description, still resend.
-      ctx.sentSkillNames.clear();
+      // Adding a skill must not resend the preceding full catalog.
       expect(
         await getSkillListingAttachments(
           ctx,
@@ -196,9 +206,8 @@ describe('getSkillListingAttachments', () => {
           false,
           { preserveNames },
         ),
-      ).toMatchObject([{ names: ['a', 'b', 'c'], isInitial: true }]);
+      ).toMatchObject([{ names: ['c'], isInitial: false }]);
 
-      ctx.sentSkillNames.clear();
       expect(
         await getSkillListingAttachments(
           ctx,
@@ -206,24 +215,180 @@ describe('getSkillListingAttachments', () => {
           false,
           { preserveNames },
         ),
-      ).toMatchObject([{ names: ['a', 'b', 'c'], isInitial: true }]);
+      ).toMatchObject([
+        { names: ['c'], content: '- c: Changed', isInitial: false },
+      ]);
+
+      // Track the most recent description, not every digest ever sent: A → B → A.
+      expect(
+        await getSkillListingAttachments(
+          ctx,
+          [...skills, { ...SKILL, name: 'c' }],
+          false,
+          { preserveNames },
+        ),
+      ).toMatchObject([
+        {
+          names: ['c'],
+          content: '- c: Inspect a repository',
+          isInitial: false,
+        },
+      ]);
+      expect(
+        await getSkillListingAttachments(
+          ctx,
+          [...skills, { ...SKILL, name: 'c' }],
+          false,
+          { preserveNames },
+        ),
+      ).toEqual([]);
     },
   );
 
-  it('resends an identical listing after an explicit reset', async () => {
+  it('tracks whenToUse but ignores body, source, path and catalog order', async () => {
     const ctx = createAttachmentContext('/workspace');
-    const skills = ['a', 'b'].map((name) => ({ ...SKILL, name }));
-
+    const skills = [SKILL, { ...SKILL, name: 'second' }];
     await getSkillListingAttachments(ctx, skills, true);
-    ctx.sentSkillNames.clear();
-    expect(await getSkillListingAttachments(ctx, skills, false)).toEqual([]);
 
-    // Compaction discards the prefix holding the listing, so the full list
-    // must be re-emitted even though its content is unchanged.
-    resetSkillListingState(ctx);
-    expect(await getSkillListingAttachments(ctx, skills, false)).toMatchObject([
-      { names: ['a', 'b'], isInitial: true },
+    expect(
+      await getSkillListingAttachments(
+        ctx,
+        [...skills].reverse().map((skill) => ({
+          ...skill,
+          body: 'Updated instructions',
+          location: '/other/SKILL.md',
+          skillRoot: '/other',
+          source: 'project' as const,
+        })),
+      ),
+    ).toEqual([]);
+    const updated = [{ ...SKILL, whenToUse: 'Before editing' }, skills[1]];
+    expect(await getSkillListingAttachments(ctx, updated)).toMatchObject([
+      {
+        names: [SKILL.name],
+        content: '- inspect: Inspect a repository - Before editing',
+        isInitial: false,
+      },
     ]);
+    expect(await getSkillListingAttachments(ctx, updated)).toEqual([]);
+  });
+
+  it.each(['override', 'resolver'])(
+    'only updates the affected item on name-only transitions via %s',
+    async (source) => {
+      const ctx = createAttachmentContext('/workspace');
+      const skills = [SKILL, { ...SKILL, name: 'unchanged' }];
+      await getSkillListingAttachments(ctx, skills);
+      const options =
+        source === 'override'
+          ? { visibilityOverrides: { inspect: 'name-only' } }
+          : {
+              getVisibilityOverride: (name: string) =>
+                name === 'inspect' ? 'name-only' : undefined,
+            };
+      expect(
+        await getSkillListingAttachments(ctx, skills, false, options),
+      ).toMatchObject([
+        { names: [SKILL.name], content: '- inspect', isInitial: false },
+      ]);
+
+      skills[0] = { ...SKILL, description: 'Changed while hidden' };
+      expect(
+        await getSkillListingAttachments(ctx, skills, false, options),
+      ).toEqual([]);
+      expect(await getSkillListingAttachments(ctx, skills)).toMatchObject([
+        {
+          names: [SKILL.name],
+          content: '- inspect: Changed while hidden',
+          isInitial: false,
+        },
+      ]);
+    },
+  );
+
+  it('only resends changed display text and ignores budget-only changes', async () => {
+    const ctx = createAttachmentContext('/workspace');
+    const skill = { ...SKILL, description: 'abc-one' };
+    const options = { maxDescChars: 4 };
+    const [first] = await getSkillListingAttachments(
+      ctx,
+      [skill],
+      true,
+      options,
+    );
+    expect(first.content).toBe('- inspect: abc…');
+    const changed = { ...skill, description: 'abc-two' };
+    expect(
+      await getSkillListingAttachments(ctx, [changed], false, options),
+    ).toEqual([]);
+    expect(
+      await getSkillListingAttachments(ctx, [changed], false, {
+        maxDescChars: 300,
+        budgetFraction: 1,
+        getUsageScore: () => 10,
+      }),
+    ).toEqual([]);
+    expect(
+      await getSkillListingAttachments(
+        ctx,
+        [{ ...skill, description: 'xyz-two' }],
+        false,
+        options,
+      ),
+    ).toMatchObject([{ names: ['inspect'], content: '- inspect: xyz…' }]);
+  });
+
+  it('reallocates description budget after suppressing an unchanged display line', async () => {
+    const ctx = createAttachmentContext('/workspace');
+    const options = {
+      maxDescChars: 4,
+      contextWindowTokens: 4,
+      columnsPerToken: 4 as const,
+      budgetFraction: 1,
+    };
+    const a = { ...SKILL, name: 'a', description: 'abc-one' };
+    const b = { ...SKILL, name: 'b', description: 'help' };
+    const [first] = await getSkillListingAttachments(ctx, [a], true, options);
+    expect(first.content).toBe('- a: abc…');
+
+    const updated = [{ ...a, description: 'abc-two' }, b];
+    expect(
+      await getSkillListingAttachments(ctx, updated, false, options),
+    ).toMatchObject([{ names: ['b'], content: '- b: help' }]);
+    expect(await getSkillListingAttachments(ctx, updated, false, options)).toEqual(
+      [],
+    );
+  });
+
+  it('reallocates description budget again when a second display line becomes unchanged', async () => {
+    const ctx = createAttachmentContext('/workspace');
+    const options = {
+      maxDescChars: 4,
+      contextWindowTokens: 6,
+      columnsPerToken: 3 as const,
+      budgetFraction: 1,
+    };
+    const a = { ...SKILL, name: 'a', description: 'abc-one' };
+    const b = { ...SKILL, name: 'b', description: 'def-one' };
+    const c = { ...SKILL, name: 'c', description: 'help' };
+    const [first] = await getSkillListingAttachments(ctx, [a], true, options);
+    expect(first.content).toBe('- a: abc…');
+    const [second] = await getSkillListingAttachments(
+      ctx,
+      [a, b],
+      false,
+      options,
+    );
+    expect(second.content).toBe('- b: def…');
+
+    const updated = [
+      { ...a, description: 'abc-two' },
+      { ...b, description: 'def-two' },
+      c,
+    ];
+    expect(
+      await getSkillListingAttachments(ctx, updated, false, options),
+    ).toMatchObject([{ names: ['c'], content: '- c: help' }]);
   });
 
   it.each([
@@ -385,15 +550,6 @@ describe('getSkillListingAttachments', () => {
       expect(listing.content).toBe(expected);
     },
   );
-
-  it('does not resend a restored skill listing on the first turn after resume', async () => {
-    const ctx = createAttachmentContext('/workspace');
-    ctx.sentSkillNames.set('main', new Set([SKILL.name]));
-
-    const attachments = await getSkillListingAttachments(ctx, [SKILL], true);
-
-    expect(attachments).toEqual([]);
-  });
 
   it('sends the full skill listing for a genuinely new session', async () => {
     const ctx = createAttachmentContext('/workspace');

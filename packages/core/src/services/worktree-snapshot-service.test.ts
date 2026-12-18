@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -53,69 +53,82 @@ vi.mock('../utils/git-branches.js', async (importOriginal) => {
     },
   };
 });
+// Wrapped (not replaced) so every other case keeps the real implementation;
+// the scaling case below swaps in repeated genuine identities for one call.
+vi.mock('./gitWorktreeService.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./gitWorktreeService.js')>();
+  return {
+    ...actual,
+    computeCarriedIdentities: vi.fn(actual.computeCarriedIdentities),
+  };
+});
 vi.mock('tar', async (importOriginal) => {
   const actual = await importOriginal<typeof import('tar')>();
   const { statSync } = await import('node:fs');
-  const onRead = Object.getOwnPropertySymbols(actual.WriteEntry.prototype).find(
-    (symbol) => symbol.description === 'onread',
-  );
-  if (!onRead) throw new Error('Missing WriteEntry onread probe');
-  const descriptor = Object.getOwnPropertyDescriptor(
-    actual.WriteEntry.prototype,
-    onRead,
-  );
-  if (typeof descriptor?.value !== 'function') {
-    throw new Error('WriteEntry onread is not a function');
-  }
-  const originalRead = descriptor.value as (
-    this: { absolute?: string },
-    bytesRead: number,
-  ) => void;
+  const fsPromises = await import('node:fs/promises');
   const nodePath = await import('node:path');
-  const readWrapper = function (
-    this: { absolute?: string },
-    bytesRead: number,
-  ): void {
-    if (this.absolute) {
-      captureTiming.afterRead?.(nodePath.basename(this.absolute));
-    }
-    return originalRead.call(this, bytesRead);
-  };
-  Object.defineProperty(actual.WriteEntry.prototype, onRead, {
-    ...descriptor,
-    value: readWrapper,
-  });
   // The service only ever calls create(options-with-file, entries); narrow
   // the overloaded command to that shape for the delegating call.
   const createFile = actual.create as (
-    options: { file: string; maxReadSize?: number },
+    options: { file: string; maxReadSize?: number; fs?: unknown },
     entries: string[],
   ) => Promise<void>;
-  const create = Object.assign(
-    (options: { file: string; maxReadSize?: number }, entries: string[]) => {
-      try {
-        tarCreateEntryModes.push(statSync(options.file).mode & 0o777);
-      } catch {
-        tarCreateEntryModes.push(-1);
-      }
-      captureTiming.beforeCreate?.();
-      const completed = createFile(
-        captureTiming.afterRead
-          ? { ...options, maxReadSize: 4 * 1024 * 1024 }
-          : options,
-        entries,
-      );
-      return captureTiming.afterCreate
-        ? completed.then(async () => captureTiming.afterCreate?.())
-        : completed;
-    },
-    {
-      syncFile: actual.create.syncFile,
-      asyncFile: actual.create.asyncFile,
-      syncNoFile: actual.create.syncNoFile,
-      asyncNoFile: actual.create.asyncNoFile,
-    },
-  ) as unknown as typeof actual.create;
+  const create = ((
+    options: { file: string; maxReadSize?: number },
+    entries: string[],
+  ) => {
+    try {
+      tarCreateEntryModes.push(statSync(options.file).mode & 0o777);
+    } catch {
+      tarCreateEntryModes.push(-1);
+    }
+    captureTiming.beforeCreate?.();
+    const wrappedFs = captureTiming.afterRead
+      ? {
+          open: async (filePath: string, flags: string, mode?: number) => {
+            const handle = await fsPromises.open(filePath, flags, mode);
+            const basename = nodePath.basename(filePath);
+            return {
+              read: async (
+                buffer: Uint8Array,
+                offset: number,
+                length: number,
+                position: number,
+              ) => {
+                const res = await handle.read(buffer, offset, length, position);
+                if (res.bytesRead > 0) {
+                  captureTiming.afterRead?.(basename);
+                }
+                return res;
+              },
+              write: (
+                buffer: Uint8Array,
+                offset: number,
+                length: number,
+                position: number,
+              ) => handle.write(buffer, offset, length, position),
+              stat: ((opts?: { bigint: true }) =>
+                opts ? handle.stat(opts) : handle.stat()) as typeof handle.stat,
+              close: () => handle.close(),
+            };
+          },
+          lstat: fsPromises.lstat,
+          stat: fsPromises.stat,
+          readdir: fsPromises.readdir,
+          readlink: fsPromises.readlink,
+        }
+      : undefined;
+    const completed = createFile(
+      wrappedFs
+        ? { ...options, maxReadSize: 4 * 1024 * 1024, fs: wrappedFs }
+        : options,
+      entries,
+    );
+    return captureTiming.afterCreate
+      ? completed.then(async () => captureTiming.afterCreate?.())
+      : completed;
+  }) as unknown as typeof actual.create;
   return { ...actual, create };
 });
 
@@ -298,6 +311,87 @@ describe('worktreeSnapshotService (P6 U1)', () => {
       ).toBe(capturedMode);
     },
   );
+
+  it('verifies a large capture without an O(N^2) synchronous membership scan', async () => {
+    // The post-capture check used `regularFiles.includes(entry.path)` per
+    // entry: O(N^2) inside one microtask with no yield point, which froze the
+    // daemon event loop for minutes on a 300k-file checkout. A tick counter is
+    // not evidence of the fix — the capture's own async work (git status,
+    // hashing, tar) ticks the timer regardless, so `ticks > 0` held with the
+    // scan reverted too. What the fix changes is the *longest* synchronous gap.
+    const bulk = path.join(worktree, 'bulk');
+    await fs.mkdir(bulk);
+    const FILES = 3000;
+    for (let i = 0; i < FILES; i += 250) {
+      await Promise.all(
+        Array.from({ length: Math.min(250, FILES - i) }, (_, offset) =>
+          fs.writeFile(path.join(bulk, `f${i + offset}`), 'x'),
+        ),
+      );
+    }
+
+    // Hand the membership check far more identities than files by repeating
+    // the genuine ones: the hashes stay real (the capture still completes and
+    // the archive comparison still matches) while the loop runs
+    // FILES * REPEAT times. A 300k-file checkout is large in both factors;
+    // this fixture reproduces the quadratic factor at a size that stays fast.
+    const REPEAT = 100;
+    const gitService = await import('./gitWorktreeService.js');
+    const genuineImpl = (
+      await vi.importActual<typeof import('./gitWorktreeService.js')>(
+        './gitWorktreeService.js',
+      )
+    ).computeCarriedIdentities;
+    let genuine: Awaited<ReturnType<typeof genuineImpl>> | undefined;
+    let ticks = 0;
+    let maxGapMs = 0;
+    let last = Date.now();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const armMembershipTimer = () => {
+      if (timer) return;
+      last = Date.now();
+      timer = setInterval(() => {
+        ticks += 1;
+        const now = Date.now();
+        maxGapMs = Math.max(maxGapMs, now - last);
+        last = now;
+      }, 20);
+    };
+    vi.mocked(gitService.computeCarriedIdentities).mockImplementation(
+      async (worktreePath, paths) => {
+        genuine ??= await genuineImpl(worktreePath, paths);
+        const repeated = Array.from({ length: REPEAT }, () => genuine!).flat();
+        // Arm only once the genuine hash-object batch and the 300k-element
+        // array are already in memory, so the timer window spans ONLY the
+        // membership check loop + tar verification rather than disk I/O or
+        // child-process scheduling under heavy CI contention (R1-3).
+        armMembershipTimer();
+        return repeated;
+      },
+    );
+
+    try {
+      const result = await captureWorktreeSnapshot({
+        worktreePath: worktree,
+        snapshotDir,
+        meta: meta(),
+      });
+      expect(result.checkoutMatchesCapture).toBe(true);
+    } finally {
+      if (timer) clearInterval(timer);
+      vi.mocked(gitService.computeCarriedIdentities).mockImplementation(
+        genuineImpl,
+      );
+    }
+    expect(ticks).toBeGreaterThan(0);
+    // With `regularFileSet.has` the membership loop is ~15-40ms; mutating it
+    // back to `regularFiles.includes` blocks synchronously for >500ms.
+    expect(maxGapMs).toBeLessThan(200);
+    // The assertion above bounds a STALL, not the test's duration: total time
+    // scales with the fixture and the capture path, so the runner's default
+    // timeout must not become a second, implicit assertion. Explicit headroom
+    // keeps a slow host from reading as a regression to the linear scan.
+  }, 60_000);
 
   it.skipIf(process.platform === 'win32')(
     'verifies force-added ignored bytes without adopting ignored extra files',
@@ -998,9 +1092,9 @@ describe('worktreeSnapshotService (P6 U1)', () => {
     await tar.t({
       file: result.snapshotPath,
       strict: true,
-      onReadEntry: (entry) => {
+      onEntry: async (entry) => {
         if (entry.path.replace(/^\.\//, '') === '000-target.txt') {
-          entry.on('data', (chunk: Buffer) => chunks.push(chunk));
+          chunks.push(Buffer.from(await entry.bytes()));
         }
       },
     });
@@ -1129,6 +1223,120 @@ describe('worktreeSnapshotService (P6 U1)', () => {
     await expect(select()).resolves.toBeUndefined();
     await fs.writeFile(path.join(snapshotDir, archiveKey), '', 'utf-8');
     await expect(select()).resolves.toBeUndefined();
+  });
+
+  it('skips fs.readdir when archiveKey is explicitly provided and still scans when omitted', async () => {
+    await fs.mkdir(snapshotDir, { recursive: true });
+    const captured = await captureWorktreeSnapshot({
+      worktreePath: worktree,
+      snapshotDir,
+      meta: meta(),
+    });
+    const archiveKey = path.basename(captured.snapshotPath);
+    const readdirSpy = vi.spyOn(fs, 'readdir');
+    try {
+      const direct = await selectWorktreeSnapshot({
+        directory: snapshotDir,
+        sessionId: 'session-snap',
+        slug: 'snap',
+        archiveKey,
+      });
+      expect(direct?.snapshotPath).toBe(captured.snapshotPath);
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      const missing = await selectWorktreeSnapshot({
+        directory: snapshotDir,
+        sessionId: 'session-snap',
+        slug: 'snap',
+        archiveKey: 'session-snap.9999.9999.worktree-snapshot.tar.gz',
+      });
+      expect(missing).toBeUndefined();
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      await expect(
+        selectWorktreeSnapshot({
+          directory: snapshotDir,
+          sessionId: 'session-snap',
+          slug: 'snap',
+          archiveKey: `session-snap.1\0.worktree-snapshot.tar.gz`,
+        }),
+      ).rejects.toThrow('Invalid worktree snapshot archive key');
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      // Positive control: omitting archiveKey still discovers pairs via readdir.
+      const scanned = await selectWorktreeSnapshot({
+        directory: snapshotDir,
+        sessionId: 'session-snap',
+        slug: 'snap',
+      });
+      expect(scanned?.snapshotPath).toBe(captured.snapshotPath);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('rejects a snapshot whose archive is unlinked or hardlinked during meta read (R1-5)', async () => {
+    await fs.mkdir(snapshotDir, { recursive: true });
+    const captured = await captureWorktreeSnapshot({
+      worktreePath: worktree,
+      snapshotDir,
+      meta: meta(),
+    });
+    const archiveKey = path.basename(captured.snapshotPath);
+
+    // 1. Concurrent hardlink during readFile raises nlink to 2 -> rejected.
+    const extraLink = path.join(root, 'concurrent-hardlink.tar.gz');
+    const origReadFile = fs.readFile;
+    let linkedOnce = false;
+    const linkSpy = vi
+      .spyOn(fs, 'readFile')
+      .mockImplementation(async (filePath, ...rest) => {
+        const res = await origReadFile(filePath, ...(rest as []));
+        if (String(filePath) === captured.metaPath && !linkedOnce) {
+          linkedOnce = true;
+          await fs.link(captured.snapshotPath, extraLink);
+        }
+        return res;
+      });
+    try {
+      await expect(
+        selectWorktreeSnapshot({
+          directory: snapshotDir,
+          sessionId: 'session-snap',
+          slug: 'snap',
+          archiveKey,
+        }),
+      ).rejects.toThrow('Snapshot pair file is not an owned regular file');
+    } finally {
+      linkSpy.mockRestore();
+      await fs.unlink(extraLink).catch(() => {});
+    }
+
+    // 2. Concurrent unlink during readFile removes archive -> throws ENOENT.
+    let unlinkedOnce = false;
+    const unlinkSpy = vi
+      .spyOn(fs, 'readFile')
+      .mockImplementation(async (filePath, ...rest) => {
+        const res = await origReadFile(filePath, ...(rest as []));
+        if (String(filePath) === captured.metaPath && !unlinkedOnce) {
+          unlinkedOnce = true;
+          await fs.unlink(captured.snapshotPath);
+        }
+        return res;
+      });
+    try {
+      await expect(
+        selectWorktreeSnapshot({
+          directory: snapshotDir,
+          sessionId: 'session-snap',
+          slug: 'snap',
+          archiveKey,
+        }),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      unlinkSpy.mockRestore();
+    }
   });
 
   it('matches an unchanged sha256 repository', async () => {

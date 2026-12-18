@@ -182,7 +182,7 @@ function createSettings(
 
 function createManager(args?: {
   settings?: PluginManagerSettingsStore;
-  installRemotePluginZip?: ReturnType<typeof vi.fn>;
+  installRemotePluginZip?: ConstructorParameters<typeof PluginManager>[0]['installRemotePluginZip'];
 }) {
   return new PluginManager({
     settings: args?.settings ?? createSettings(),

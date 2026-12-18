@@ -3,6 +3,9 @@ package com.alibaba.qwen.code.managedagent.config.runtime;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -30,16 +33,19 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
-import com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpServer;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceAcquisitionVerifier;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
+import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeAccess;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -53,32 +59,42 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
+public class EmbeddedRuntimeBroker implements RuntimeWarmer,
+        com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway,
+        AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(
             EmbeddedRuntimeBroker.class);
     public static final Duration LEASE = Duration.ofSeconds(30);
     private final RuntimeBrokerService service;
-    private final RuntimeBrokerHttpServer server;
     private final RuntimeRecoveryCoordinator recovery;
     private final WorkspaceRuntimeResolver workspaces;
     private final ChildWorkspaceProvider childWorkspaces;
     private final ManagedRuntimeCoordinator coordinator;
+    private final ExecutorService extensionExecutor;
     private final RuntimeProvisioner primaryProvisioner;
     private final RuntimeBindingRepository extensionBindings;
-    private final HttpRuntimeTransport extensionTransport;
+    private final WorkspacePhysicalTransport extensionTransport;
+    private final List<HttpRuntimeTransport> httpTransports;
+    private final List<HttpRuntimeTransport> ownedHttpTransports;
+    private final SshConnections sshConnections;
     private final ManagedAgentProperties.RuntimeBroker brokerSettings;
     private final ExternalStorageRegistrationStore externalRegistrations;
+    private final ExternalShellPublicationProducer externalShellProducer;
     private final JdbcTemplate jdbc;
+    private final JdbcRuntimeStageStore stageStore;
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
             ManagedAgentProperties properties,
@@ -107,7 +123,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
             ToolPublicationStore publications,
             ToolPublicationDataStore publicationData) {
         this(store, properties, bindingRepository, sessionRepository, executionRepository,
-                workspaceExecutionStore, publications, publicationData, null, null, null);
+                workspaceExecutionStore, publications, publicationData, null, null, null, null);
     }
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
@@ -120,7 +136,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
             ToolPublicationDataStore publicationData,
             SshWorkspaceService ssh) {
         this(store, properties, bindingRepository, sessionRepository, executionRepository,
-                workspaceExecutionStore, publications, publicationData, null, null, ssh);
+                workspaceExecutionStore, publications, publicationData, null, null, ssh, null);
     }
 
     public EmbeddedRuntimeBroker(SessionQueryStore store, ManagedAgentProperties properties,
@@ -130,7 +146,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
             JdbcTemplate jdbc,
             PlatformTransactionManager manager) {
         this(store, properties, bindingRepository, sessionRepository, executionRepository,
-                workspaceExecutionStore, publications, publicationData, jdbc, manager, null);
+                workspaceExecutionStore, publications, publicationData, jdbc, manager, null, null);
     }
 
     public EmbeddedRuntimeBroker(SessionQueryStore store, ManagedAgentProperties properties,
@@ -138,7 +154,20 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
             ToolExecutionRepository executionRepository, JdbcWorkspaceExecutionStore workspaceExecutionStore,
             ToolPublicationStore publications, ToolPublicationDataStore publicationData,
             JdbcTemplate jdbc,
-            PlatformTransactionManager manager, SshWorkspaceService ssh) {
+            PlatformTransactionManager manager, SshWorkspaceService ssh,
+            ExternalRuntimeClient externalRuntime) {
+        this(store, properties, bindingRepository, sessionRepository, executionRepository, workspaceExecutionStore,
+                publications, publicationData, jdbc, manager, ssh, externalRuntime, null);
+    }
+
+    public EmbeddedRuntimeBroker(SessionQueryStore store, ManagedAgentProperties properties,
+            RuntimeBindingRepository bindingRepository, RuntimeSessionRepository sessionRepository,
+            ToolExecutionRepository executionRepository, JdbcWorkspaceExecutionStore workspaceExecutionStore,
+            ToolPublicationStore publications, ToolPublicationDataStore publicationData,
+            JdbcTemplate jdbc,
+            PlatformTransactionManager manager, SshWorkspaceService ssh,
+            ExternalRuntimeClient externalRuntime,
+            WorkspacePhysicalTransport externalRuntimeTransport) {
         ManagedAgentProperties.RuntimeBroker broker =
                 properties.getRuntimeBroker();
         require(broker.getToken(), "Runtime Broker token");
@@ -162,14 +191,25 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
                 "Hosted Harness capability digest");
         var selection = RuntimeBackendSelection.from(properties);
         var registry = new RuntimeProviderRegistry();
-        registry.validateSelected(properties);
         boolean remote = selection.includes(RuntimeProviderKinds.SSH_PROCESS);
         if (remote && (ssh == null || !ssh.configured() || workspaceExecutionStore == null)) {
             throw new IllegalStateException("SSH Runtime requires configured Workspace services");
         }
-        HttpRuntimeTransport http = remote ? new HttpRuntimeTransport(ssh.connections()::resolveEndpoint) : new HttpRuntimeTransport();
+        boolean externalProvisioner = ExternalRuntimeKinds.isExternal(broker.getProvisioner());
+        List<HttpRuntimeTransport> transports = new ArrayList<>();
+        List<HttpRuntimeTransport> ownedTransports = new ArrayList<>();
+        HttpRuntimeTransport http = null;
+        if (remote) {
+            http = new HttpRuntimeTransport(ssh.connections()::resolveEndpoint);
+            transports.add(http);
+            ownedTransports.add(http);
+        } else if (!externalProvisioner || externalRuntimeTransport == null) {
+            http = new HttpRuntimeTransport();
+            transports.add(http);
+            ownedTransports.add(http);
+        }
+        this.sshConnections = remote ? ssh.connections() : null;
         this.extensionBindings = bindingRepository;
-        this.extensionTransport = http;
         this.jdbc = jdbc;
         this.brokerSettings = broker;
         this.externalRegistrations = jdbc == null || manager == null ? null
@@ -182,13 +222,21 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
             this.workspaces.setBindingRepository(bindingRepository);
         }
         WorkspaceRuntimeResolver workspaces = this.workspaces;
-        this.childWorkspaces = broker.isChildWorkspacesEnabled()
-                ? childWorkspaces(workspaces, broker) : null;
         RuntimeProviderDependencies dependencies = new RuntimeProviderDependencies() {
             private ExternalStorageRegistry external;
 
             @Override
             public RuntimeBindingRepository bindings() { return bindingRepository; }
+
+            @Override
+            public Optional<ExternalRuntimeClient> externalRuntime() {
+                return Optional.ofNullable(externalRuntime);
+            }
+
+            @Override
+            public Optional<WorkspacePhysicalTransport> externalRuntimeTransport() {
+                return Optional.ofNullable(externalRuntimeTransport);
+            }
 
             @Override
             public ExternalStorageRegistry externalStorage() {
@@ -209,9 +257,39 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
                 return ssh;
             }
         };
-        RuntimeProvisioner baseProvisioner = provisioner(properties,
-                remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())
-                        ? new HttpRuntimeTransport() : http, dependencies);
+        try {
+            registry.validateSelected(properties, dependencies);
+        } catch (RuntimeException | Error failure) {
+            closeOwnedTransports(ownedTransports);
+            throw failure;
+        }
+        this.childWorkspaces = broker.isChildWorkspacesEnabled()
+                ? childWorkspaces(workspaces, broker) : null;
+        WorkspacePhysicalTransport externalWorker = externalProvisioner
+                ? dependencies.externalRuntimeTransport().orElse(http)
+                : null;
+        RuntimeTransport provisionerTransport;
+        if (externalWorker != null) {
+            provisionerTransport = externalWorker;
+        } else if (remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())) {
+            HttpRuntimeTransport localHttp = new HttpRuntimeTransport();
+            ownedTransports.add(localHttp);
+            transports.add(localHttp);
+            provisionerTransport = localHttp;
+        } else {
+            provisionerTransport = http;
+        }
+        if (provisionerTransport instanceof HttpRuntimeTransport httpProvisioner
+                && !transports.contains(httpProvisioner)) {
+            transports.add(httpProvisioner);
+        }
+        RuntimeProvisioner baseProvisioner;
+        try {
+            baseProvisioner = provisioner(properties, provisionerTransport, dependencies);
+        } catch (RuntimeException | Error failure) {
+            closeOwnedTransports(ownedTransports);
+            throw failure;
+        }
         this.primaryProvisioner = baseProvisioner;
         if (remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())) {
             RuntimeProvisioner local = baseProvisioner;
@@ -231,6 +309,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
                 if (remoteProvisioner != null) {
                     remoteProvisioner.close();
                 }
+                closeOwnedTransports(ownedTransports);
                 throw failure;
             }
         }
@@ -238,28 +317,55 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
                 primaryProvisioner instanceof ExternalWorkspaceAcquisitionVerifier verifier ? verifier
                         : ignored -> CompletableFuture.failedFuture(
                                 WorkspaceExecutionStore.unavailable());
-        RuntimeTransport transport = workspaces == null ? http
-                : new WorkspaceRuntimeTransport(http, workspaces, workspaceExecutionStore,
+        WorkspacePhysicalTransport workerTransport = externalWorker != null ? externalWorker : http;
+        if (workerTransport instanceof HttpRuntimeTransport httpWorker && !transports.contains(httpWorker)) {
+            transports.add(httpWorker);
+        }
+        this.extensionTransport = workerTransport;
+        RuntimeTransport transport = workspaces == null ? workerTransport
+                : new WorkspaceRuntimeTransport(workerTransport, workspaces, workspaceExecutionStore,
                         bindingRepository, sessionRepository, workspaceVerifier::verifyAcquisition);
+        if (transport instanceof WorkspaceRuntimeTransport workspaceTransport
+                && primaryProvisioner instanceof com.alibaba.qwen.code.runtimebroker.spi.ConfinedWorkspaceHandbackVerifier local) {
+            workspaceTransport.configureConfinedHandback(local::verifyConfinedHandback);
+        }
         RuntimeProvisioner provisioner = workspaces == null ? baseProvisioner
                 : new WorkspaceRuntimeProvisioner(
                         baseProvisioner, workspaces, workspaceExecutionStore, bindingRepository);
         HarnessSessionResolver resolver = ManagedRuntimeCoordinator.resolver(
                 store, workspaces, properties, workspaceId, workspaceCwd, workspaceExecutionStore);
         ObjectMapper mapper = new ObjectMapper();
+        // The external foreground-Shell lane (#15512 slice C) needs both halves:
+        // the worker's own read routes and the control-plane producer store. With
+        // either missing the lane stays unavailable and dispatch refuses.
+        this.externalShellProducer = publicationData == null || externalRegistrations == null
+                || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(broker.getProvisioner())
+                        ? null
+                        : new ExternalShellPublicationProducer(workerTransport, publicationData, externalRegistrations);
+        this.httpTransports = List.copyOf(transports);
+        this.ownedHttpTransports = List.copyOf(ownedTransports);
+        com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication externalShell =
+                externalShellProducer;
         RuntimePublicationVerifier verifier = publications == null || publicationData == null
                 ? null : new RuntimePublicationVerifier() {
                     @Override
                     public RuntimePublicationGrant verify(ToolExecutionRecord execution,
                             String id, String token) {
-                        var binding = publications.verifyDispatch(execution, id, token);
+                        var grant = publications.verifyDispatchGrant(execution, id, token);
+                        var binding = grant.binding();
                         var fields = mapper.convertValue(binding,
                                 new TypeReference<Map<String, Object>>() { });
                         var runtime = bindingRepository.findById(execution.getBindingId());
                         var storage = remote && runtime != null ? ssh.runtimeStorage(runtime.getRequest().getScope()) : null;
                         String publicationUrl = storage == null ? properties.getToolPublication().getServiceBaseUrl()
                                 : ssh.connections().publicationEndpoint(ssh.node(storage.nodeId())).toString();
-                        return new RuntimePublicationGrant(id, token, publicationUrl, fields);
+                        // Only the external lane needs the horizon: its worker
+                        // keeps the capture locally and never sees this grant.
+                        long expiresAt = runtime != null
+                                && com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile
+                                        .usesExternalBrokerPull(runtime.getRequest())
+                                ? grant.expiresAt() : 0L;
+                        return new RuntimePublicationGrant(id, token, publicationUrl, fields, expiresAt);
                     }
 
                     @Override
@@ -275,6 +381,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
                         return saved == null ? null : mapper.convertValue(saved,
                                 new TypeReference<Map<String, Object>>() { });
                     }
+
+                    @Override
+                    public com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication externalShell() {
+                        return externalShell;
+                    }
                 };
         try {
             this.service = new RuntimeBrokerService(resolver, provisioner,
@@ -282,36 +393,31 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
                     executionRepository, UUID.randomUUID().toString(), LEASE,
                     LEASE, verifier, v3ResultWindow);
             if (jdbc != null) {
-                this.service.configureStageStore(
-                        new JdbcRuntimeStageStore(jdbc));
+                this.stageStore = new JdbcRuntimeStageStore(jdbc);
+                this.service.configureStageStore(this.stageStore);
+            } else {
+                this.stageStore = null;
             }
         } catch (RuntimeException | Error failure) {
             provisioner.close();
+            if (externalShellProducer != null) {
+                externalShellProducer.close();
+            }
+            closeOwnedTransports(ownedTransports);
             throw failure;
-        }
-        try {
-            this.server = new RuntimeBrokerHttpServer(
-                    new InetSocketAddress(broker.getHost(), broker.getPort()),
-                    broker.getToken(), service, broker.isAllowNonLoopback());
-            server.start();
-        } catch (IOException | IllegalArgumentException error) {
-            service.close();
-            // The same catch covers the token and port validation, so name
-            // the actual refusal instead of blaming the listener for all of
-            // them.
-            throw new IllegalStateException(
-                    "Runtime Broker listener could not start: "
-                            + error.getMessage(), error);
         }
         this.recovery = broker.isTrustedLocalRebootRecovery()
                 ? new RuntimeRecoveryCoordinator(service, bindingRepository) : null;
+        this.extensionExecutor = Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("managed-extension-delivery-", 0).factory());
         this.coordinator = new ManagedRuntimeCoordinator(
-                service, store, workspaces, childWorkspaces, ssh, primaryProvisioner, extensionBindings, extensionTransport);
+                service, store, workspaces, childWorkspaces, ssh, primaryProvisioner,
+                extensionBindings, extensionTransport, extensionExecutor);
         // Log the resolved window: a suffix-less config value binds as
         // seconds, so a stale milliseconds-style "1800000" meant as 30
         // minutes shows up here as PT500H.
-        LOG.info("Embedded Runtime Broker listening at {} (v3 result window {})",
-                server.getBaseUri(), v3ResultWindow);
+        LOG.info("Embedded Runtime Broker ready (v3 result window {})",
+                v3ResultWindow);
     }
 
     @Override
@@ -321,6 +427,37 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
 
     public void configureExtensions(ManagedExtensionPackageService packages) {
         coordinator.configureExtensions(packages);
+    }
+
+    @Override
+    public void recordPrewarmedDigests(
+            com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord binding,
+            java.util.Collection<String> digests) {
+        coordinator.recordPrewarmedDigests(binding, digests);
+    }
+
+    public void configureTracer(ManagedTracer tracer) {
+        ManagedTracer resolved = tracer == null ? ManagedTracer.NOOP : tracer;
+        for (HttpRuntimeTransport transport : httpTransports) {
+            transport.withTracer(resolved);
+        }
+        if (externalShellProducer != null) {
+            externalShellProducer.configureTracer(resolved);
+        }
+        if (sshConnections != null) {
+            sshConnections.configureTracer(resolved);
+        }
+        service.configureTracer(resolved);
+    }
+
+    public void configureActionParkingMetrics(ActionParkingMetrics metrics) {
+        if (stageStore != null) {
+            stageStore.configureActionParkingMetrics(metrics);
+        }
+    }
+
+    public void configureMetrics(ManagedMetrics metrics) {
+        service.configureMetrics(metrics == null ? ManagedMetrics.NOOP : metrics);
     }
 
     @Override
@@ -345,7 +482,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
 
     @Override
     public boolean supportsWorkspaceClose(String profile) {
-        return WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+        return (WorkspaceToolProfiles.isExternal(profile)
+                || RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
+                        && WorkspaceToolProfiles.isPublicShell(profile))
                 ? RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
                         && externalRegistrations != null
                         && service.supportsDrainedStopKind(RuntimeProviderKinds.EXTERNAL_WORKSPACE)
@@ -443,16 +582,43 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
         coordinator.verifyWorkspaceCwdTarget(binding, targetCwdRelative);
     }
 
-    public URI getBaseUri() {
-        return server.getBaseUri();
-    }
-
     @Scheduled(scheduler = "runtimeRecoveryScheduler",
             fixedDelay = 5000)
     public void recoverSavedRuntimes() {
         if (recovery != null) {
             recovery.scan();
         }
+    }
+
+    @Override
+    public void validateExternalTerminalOriginal(
+            com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord binding) {
+        if (!(primaryProvisioner instanceof com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoverySupport external)) {
+            throw new RuntimeBrokerException(409,
+                    "external_workspace_retirement_unavailable",
+                    "External Workspace retirement is unavailable", false);
+        }
+        external.validateTerminalOriginal(binding);
+    }
+
+    @Override
+    public java.util.Map<String, Object> externalRecoveryProviderRequest(
+            com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord binding) {
+        if (!(primaryProvisioner instanceof com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoverySupport external)) {
+            throw new RuntimeBrokerException(409,
+                    "external_workspace_recovery_unavailable",
+                    "External Workspace recovery is unavailable", false);
+        }
+        return external.recoveryProviderRequest(binding);
+    }
+
+    @Override
+    public CompletionStage<com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord>
+            recoverExternalWorkspaceBinding(
+                    String bindingId, long expectedGeneration,
+                    long expectedVersion) {
+        return service.recoverExternalWorkspaceBinding(
+                bindingId, expectedGeneration, expectedVersion);
     }
 
     /**
@@ -478,15 +644,30 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, AutoCloseable {
         if (recovery != null) {
             recovery.close();
         }
-        server.close();
+        // Closing the service interrupts the
+        // dispatch lanes. The producer's lane blocks inside guarded repository
+        // calls, so it is torn down only after that, never underneath an
+        // invocation that is still running.
+        service.close();
+        if (externalShellProducer != null) {
+            externalShellProducer.close();
+        }
+        extensionExecutor.shutdownNow();
+        closeOwnedTransports(ownedHttpTransports);
         if (childWorkspaces != null) {
             childWorkspaces.git().close();
         }
     }
 
+    private static void closeOwnedTransports(List<HttpRuntimeTransport> transports) {
+        for (HttpRuntimeTransport transport : transports) {
+            transport.close();
+        }
+    }
+
     static RuntimeProvisioner provisioner(
             ManagedAgentProperties properties,
-            HttpRuntimeTransport transport,
+            RuntimeTransport transport,
             RuntimeProviderDependencies dependencies) {
         var broker = properties.getRuntimeBroker();
         if (broker.isTrustedLocalRebootRecovery()

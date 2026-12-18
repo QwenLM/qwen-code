@@ -11,7 +11,6 @@
  * 会话实现里组合它们。产品认证校验与未登录退出由产品包实现。
  */
 
-export { runAfterAuthAttemptStartup } from './src/core/startupLifecycle.js';
 export { initializeOutputListenersAndFlush } from './src/utils/outputListeners.js';
 export { runExitCleanupWithTimeout } from './src/utils/cleanup.js';
 export {

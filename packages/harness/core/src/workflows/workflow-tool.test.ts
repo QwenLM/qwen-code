@@ -39,7 +39,7 @@ import {
 } from './workflow-storage.js';
 import { WorkflowJournal } from './workflow-journal.js';
 import { WorkflowTool } from './workflow-tool.js';
-
+import { WORKFLOWS_DISABLE_ENV } from '../config/feature-flags.js';
 
 vi.mock('../agents/local-agent-runner.js', () => ({
   runLocalAgentInvocation: vi.fn(),
@@ -84,6 +84,19 @@ async function waitFor(
 describe('WorkflowTool permissions', () => {
   const tool = new WorkflowTool(workflowFeatureConfig);
 
+  it('rejects direct construction when workflows are disabled locally', () => {
+    vi.stubEnv(WORKFLOWS_DISABLE_ENV, 'true');
+    try {
+      expect(() =>
+        tool.build({
+          script: 'export const meta = { name: "test" }; return 42;',
+        }),
+      ).toThrow('Workflows are disabled');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('uses the workflow tool kind instead of the agent rendering kind', () => {
     expect(tool.kind).toBe(Kind.Workflow);
   });
@@ -94,7 +107,9 @@ describe('WorkflowTool permissions', () => {
   });
 
   it('uses the execution source priority for pending labels and confirmation metadata', async () => {
-    const projectRoot = mkdtempSync(path.join(tmpdir(), 'workflow-confirmation-'));
+    const projectRoot = mkdtempSync(
+      path.join(tmpdir(), 'workflow-confirmation-'),
+    );
     try {
       const scriptPath = path.join(projectRoot, 'from-path.js');
       const pathScript = `
@@ -174,7 +189,9 @@ describe('Workflow authoring repair hints', () => {
     (script) => {
       const updated = new WorkflowTool(config).validateToolParams({ script });
       if (script.includes('const x:')) {
-        expect(updated).toContain('Script parse error: Unexpected token (1:68)');
+        expect(updated).toContain(
+          'Script parse error: Unexpected token (1:68)',
+        );
         expect(updated).toContain('^');
         expect(updated).toContain('broken string quoting or escaping');
       }
@@ -269,6 +286,7 @@ return { ok: true };
       const result = await invocation.executeWithContext!({
         signal: new AbortController().signal,
         callId: 'workflow-call-1',
+        telemetryTaskId: 'parent-task-1',
         customContext,
       } as ToolUseContext);
 
@@ -327,19 +345,23 @@ return { ok: true };
         ),
       );
 
-      const manifest = await readWorkflowRunManifest(
-        artifactProjectRoot,
-        'session-1',
-        launch.runId,
-      );
+      // The completed manifest is persisted asynchronously after the task update.
+      const readManifest = () =>
+        readWorkflowRunManifest(artifactProjectRoot, 'session-1', launch.runId);
+      const start = Date.now();
+      let manifest = await readManifest().catch(() => undefined);
+      while (manifest?.status !== 'completed' && Date.now() - start < 5000) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        manifest = await readManifest().catch(() => manifest);
+      }
       expect(manifest).toMatchObject({
         runId: launch.runId,
         workflowName: 'audit',
         status: 'completed',
         args: { scope: 'src' },
       });
-      expect(manifest.outputPath).toBeTruthy();
-      expect(manifest.agents).toEqual([]);
+      expect(manifest?.outputPath).toBeTruthy();
+      expect(manifest?.agents).toEqual([]);
       const outputPath = getWorkflowOutputPath(
         artifactProjectRoot,
         'session-1',
@@ -379,14 +401,12 @@ return { ok: true };
         result: { ok: true },
         logs: ['started'],
       });
-      expect(updateProgressSpy).toHaveBeenCalledWith(
-        launch.taskId,
-        [expect.objectContaining({ type: 'workflow_phase', title: 'Plan' })],
-      );
-      expect(updateProgressSpy).toHaveBeenCalledWith(
-        launch.taskId,
-        [expect.objectContaining({ type: 'workflow_log', message: 'started' })],
-      );
+      expect(updateProgressSpy).toHaveBeenCalledWith(launch.taskId, [
+        expect.objectContaining({ type: 'workflow_phase', title: 'Plan' }),
+      ]);
+      expect(updateProgressSpy).toHaveBeenCalledWith(launch.taskId, [
+        expect.objectContaining({ type: 'workflow_log', message: 'started' }),
+      ]);
       expect(getCommandQueueSnapshot()).toContainEqual(
         expect.objectContaining({
           commandMode: 'task-notification',
@@ -533,13 +553,14 @@ return { ok: true };
           updatedAt: expect.any(String),
         }),
       ]);
+
       expect(taskRegistry.get).toHaveBeenCalledWith(launch.taskId);
     } finally {
       rmSync(projectRoot, { recursive: true, force: true });
     }
   });
 
-  it('marks a failed execution in the task registry', async () => {
+  it('reports a failed execution with safe error dimensions', async () => {
     const projectRoot = mkdtempSync(path.join(tmpdir(), 'test-workflow-tool-'));
     try {
       const taskRegistry = new TaskRegistry();
@@ -620,9 +641,7 @@ return { parent: args.value, child };
           existsSync(outputPath) &&
           readFileSync(outputPath, 'utf8').trim().length > 0,
       );
-      const output = JSON.parse(
-        readFileSync(outputPath, 'utf8'),
-      );
+      const output = JSON.parse(readFileSync(outputPath, 'utf8'));
       expect(output.result).toEqual({
         parent: 'ok',
         child: { childValue: 'ok-child' },
@@ -710,15 +729,17 @@ return await agent({ name: "reader", prompt: "Inspect the repository" });
         callId: 'workflow-call-stop',
       } as ToolUseContext);
       const launch = launchResult.data as { runId: string; taskId: string };
-      await waitFor(() => vi.mocked(runLocalAgentInvocation).mock.calls.length > 0);
+      await waitFor(
+        () => vi.mocked(runLocalAgentInvocation).mock.calls.length > 0,
+      );
 
-      const stopResult = await new TaskStopTool(config)
-        .build({ task_id: launch.taskId })
-        .executeWithContext!({
-          signal: new AbortController().signal,
-          config,
-          sessionId: 'session-1',
-        });
+      const stopResult = await new TaskStopTool(config).build({
+        task_id: launch.taskId,
+      }).executeWithContext!({
+        signal: new AbortController().signal,
+        config,
+        sessionId: 'session-1',
+      });
 
       expect(stopResult.toolUseResult).toMatchObject({
         task_id: launch.taskId,
@@ -758,9 +779,14 @@ return await agent({ name: "reader", prompt: "Inspect the repository" });
         status: 'killed',
         notified: true,
       });
-      expect(getCommandQueueSnapshot().filter(command =>
-        JSON.stringify(command.prompt).includes(`<task-id>${launch.taskId}</task-id>`),
-      )).toEqual([]);
+
+      expect(
+        getCommandQueueSnapshot().filter((command) =>
+          JSON.stringify(command.prompt).includes(
+            `<task-id>${launch.taskId}</task-id>`,
+          ),
+        ),
+      ).toEqual([]);
     } finally {
       rmSync(projectRoot, { recursive: true, force: true });
     }
@@ -787,13 +813,13 @@ return { ok: true };
         () => taskRegistry.get(launch.taskId)?.status === 'completed',
       );
 
-      const stopResult = await new TaskStopTool(config)
-        .build({ task_id: launch.taskId })
-        .executeWithContext!({
-          signal: new AbortController().signal,
-          config,
-          sessionId: 'session-1',
-        });
+      const stopResult = await new TaskStopTool(config).build({
+        task_id: launch.taskId,
+      }).executeWithContext!({
+        signal: new AbortController().signal,
+        config,
+        sessionId: 'session-1',
+      });
 
       expect(stopResult.llmContent).toBe(
         `Task ${launch.taskId} is not running (status: completed)`,
@@ -841,7 +867,9 @@ return await agent({ name: "ghost", prompt: "Must not run after pause" });
         callId: 'workflow-call-pause',
       } as ToolUseContext);
       const launch = result.data as { runId: string; taskId: string };
-      await waitFor(() => vi.mocked(runLocalAgentInvocation).mock.calls.length > 0);
+      await waitFor(
+        () => vi.mocked(runLocalAgentInvocation).mock.calls.length > 0,
+      );
 
       expect(taskRegistry.pauseWorkflow(launch.taskId)).toBe(true);
       const manifestPath = getWorkflowRunManifestPath(
@@ -872,11 +900,13 @@ return await agent({ name: "ghost", prompt: "Must not run after pause" });
         vi.mocked(runLocalAgentInvocation).mock.calls[0]?.[0].signal?.aborted,
       ).toBe(true);
       expect(
-        existsSync(getWorkflowOutputPath(projectRoot, 'session-1', launch.runId)),
+        existsSync(
+          getWorkflowOutputPath(projectRoot, 'session-1', launch.runId),
+        ),
       ).toBe(false);
-      expect(
-        JSON.parse(readFileSync(manifestPath, 'utf8')),
-      ).not.toHaveProperty('outputPath');
+      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).not.toHaveProperty(
+        'outputPath',
+      );
     } finally {
       rmSync(projectRoot, { recursive: true, force: true });
     }
@@ -1031,7 +1061,8 @@ return await agent({ name: "ghost", prompt: "Must not run after pause" });
         ),
       );
       expect(
-        (await readWorkflowRunSnapshot(worktreeRoot, 'session-1', runId)).result,
+        (await readWorkflowRunSnapshot(worktreeRoot, 'session-1', runId))
+          .result,
       ).toBe('Previously completed review');
       expect(runLocalAgentInvocation).not.toHaveBeenCalled();
       expect(

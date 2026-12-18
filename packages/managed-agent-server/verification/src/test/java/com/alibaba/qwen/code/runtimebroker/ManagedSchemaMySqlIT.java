@@ -1,21 +1,32 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedSchemaConfiguration;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -101,6 +112,21 @@ class ManagedSchemaMySqlIT {
                 var validationError = assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(source));
                 assertTrue(validationError.getCause().getMessage().contains("requires strict SQL mode"));
                 assertEquals(before, catalogTables(database.source(), connection.getCatalog()));
+                statement.execute("SET SESSION sql_mode = 'STRICT_TRANS_TABLES'");
+                statement.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                try {
+                    var initIsolationError = assertThrows(IllegalStateException.class,
+                            () -> ManagedSchema.initialize(source));
+                    assertTrue(initIsolationError.getCause().getMessage()
+                            .contains("requires READ COMMITTED transaction isolation"));
+                    var validateIsolationError = assertThrows(IllegalStateException.class,
+                            () -> ManagedSchema.validate(source));
+                    assertTrue(validateIsolationError.getCause().getMessage()
+                            .contains("requires READ COMMITTED transaction isolation"));
+                    assertEquals(before, catalogTables(database.source(), connection.getCatalog()));
+                } finally {
+                    statement.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+                }
             } finally {
                 try (var restore = connection.prepareStatement("SET SESSION sql_mode = ?")) {
                     restore.setString(1, originalMode);
@@ -114,6 +140,251 @@ class ManagedSchemaMySqlIT {
     void baselineAndConstraintsWorkOnRealMySql() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             verifyBaselineAndConstraints(database.source());
+        }
+    }
+
+    @Test
+    void upgradingFromV3ReordersCaptureColumnsAndPreservesExistingRows() throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                    .target("3").load().migrate();
+            var jdbc = new ManagedSchemaJdbcTemplate(source);
+            try (var connection = source.getConnection()) {
+                insertCaptureWithoutTimestamps(connection, "a".repeat(36));
+            }
+            jdbc.update("UPDATE ma_output_capture SET gmt_create = 1234, gmt_modified = 1235");
+            var existing = jdbc.queryForMap("SELECT * FROM ma_output_capture");
+
+            var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+            new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+            assertEquals(6, ManagedSchema.schemaVersion(source));
+            assertEquals(List.of("id", "gmt_create", "gmt_modified"), jdbc.queryForList(
+                    "SELECT COLUMN_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE()"
+                            + " AND TABLE_NAME = 'ma_output_capture' ORDER BY ORDINAL_POSITION LIMIT 3",
+                    String.class));
+            assertThat(jdbc.queryForMap("SELECT * FROM ma_output_capture"))
+                    .usingRecursiveComparison().isEqualTo(existing);
+            try (var connection = source.getConnection()) {
+                insertCaptureWithoutTimestamps(connection, "b".repeat(36));
+            }
+            long existingId = ((Number) existing.get("id")).longValue();
+            assertEquals(List.of(existingId + 1, 0L, 0L), jdbc.queryForObject(
+                    "SELECT id, gmt_create, gmt_modified FROM ma_output_capture WHERE id > ?",
+                    (row, index) -> List.of(row.getLong("id"), row.getLong("gmt_create"), row.getLong("gmt_modified")),
+                    existingId));
+        }
+    }
+
+    @Test
+    void flywayAndBrokerInitializationParityAndFailClosedRefusalWorkOnRealMySql() throws Exception {
+        var strategyFactory = new ManagedSchemaConfiguration();
+        Map<String, TableShape> flywayShape;
+        try (var flywayFirst = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var flyway = Flyway.configure().dataSource(flywayFirst.source())
+                    .locations(ManagedSchema.FLYWAY_LOCATION).load();
+            var strategy = strategyFactory.freshManagedSchema(flywayFirst.source());
+            strategy.migrate(flyway);
+            var witness = seedCleanupAndReceiptWitness(flywayFirst.source());
+            var jdbc = new ManagedSchemaJdbcTemplate(flywayFirst.source());
+            var history = jdbc.queryForList(
+                    "SELECT installed_rank, version, type, success FROM flyway_schema_history"
+                            + " ORDER BY installed_rank");
+            strategy.migrate(flyway);
+            ManagedSchema.initialize(flywayFirst.source());
+            ManagedSchema.validate(flywayFirst.source());
+            assertEquals(6, ManagedSchema.schemaVersion(flywayFirst.source()));
+            assertEquals(history, jdbc.queryForList(
+                    "SELECT installed_rank, version, type, success FROM flyway_schema_history"
+                            + " ORDER BY installed_rank"));
+            assertEquals(List.of("1", "2", "3", "4", "5", "6"), jdbc.queryForList(
+                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
+            assertWitnessPreserved(flywayFirst.source(), witness);
+            flywayShape = describeSchema(flywayFirst.source());
+            assertEquals(ManagedSchemaContract.TABLES, flywayShape.keySet());
+        }
+        try (var brokerFirst = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(brokerFirst.source());
+            var witness = seedCleanupAndReceiptWitness(brokerFirst.source());
+            var flyway = Flyway.configure().dataSource(brokerFirst.source())
+                    .locations(ManagedSchema.FLYWAY_LOCATION).load();
+            var strategy = strategyFactory.freshManagedSchema(brokerFirst.source());
+            strategy.migrate(flyway);
+            strategy.migrate(flyway);
+            ManagedSchema.initialize(brokerFirst.source());
+            ManagedSchema.validate(brokerFirst.source());
+            var jdbc = new ManagedSchemaJdbcTemplate(brokerFirst.source());
+            assertEquals(6, ManagedSchema.schemaVersion(brokerFirst.source()));
+            assertEquals(List.of("6"), jdbc.queryForList(
+                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
+            assertEquals(List.of("6"), jdbc.queryForList(
+                    "SELECT version FROM flyway_schema_history WHERE type = 'BASELINE'", String.class));
+            assertEquals(flywayShape, describeSchema(brokerFirst.source()));
+            assertWitnessPreserved(brokerFirst.source(), witness);
+        }
+        try (var legacy = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var jdbc = new ManagedSchemaJdbcTemplate(legacy.source());
+            jdbc.execute("CREATE TABLE qwen_runtime_binding (binding_id VARCHAR(64) PRIMARY KEY)");
+            jdbc.update("INSERT INTO qwen_runtime_binding VALUES ('legacy-row')");
+            var flyway = Flyway.configure().dataSource(legacy.source())
+                    .locations(ManagedSchema.FLYWAY_LOCATION).load();
+            assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(legacy.source()));
+            assertThrows(IllegalStateException.class,
+                    () -> strategyFactory.freshManagedSchema(legacy.source()).migrate(flyway));
+            assertEquals("legacy-row",
+                    jdbc.queryForObject("SELECT binding_id FROM qwen_runtime_binding", String.class));
+            try (var connection = legacy.source().getConnection()) {
+                assertEquals(java.util.Set.of("qwen_runtime_binding:BASE TABLE"),
+                        catalogTables(legacy.source(), connection.getCatalog()));
+            }
+        }
+        try (var historyOnly = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var jdbc = new ManagedSchemaJdbcTemplate(historyOnly.source());
+            jdbc.execute("CREATE TABLE flyway_schema_history (installed_rank INT PRIMARY KEY)");
+            var flyway = Flyway.configure().dataSource(historyOnly.source())
+                    .locations(ManagedSchema.FLYWAY_LOCATION).load();
+            var brokerError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.initialize(historyOnly.source()));
+            assertTrue(brokerError.getCause().getMessage().contains("history-only"));
+            var error = assertThrows(IllegalStateException.class,
+                    () -> strategyFactory.freshManagedSchema(historyOnly.source()).migrate(flyway));
+            assertTrue(error.getMessage().contains("history-only"));
+            try (var connection = historyOnly.source().getConnection()) {
+                assertEquals(java.util.Set.of("flyway_schema_history:BASE TABLE"),
+                        catalogTables(historyOnly.source(), connection.getCatalog()));
+            }
+        }
+        try (var downgraded = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(downgraded.source());
+            var jdbc = new ManagedSchemaJdbcTemplate(downgraded.source());
+            var flyway = Flyway.configure().dataSource(downgraded.source())
+                    .locations(ManagedSchema.FLYWAY_LOCATION).load();
+            jdbc.execute("ALTER TABLE ma_session_head DROP COLUMN cleanup_head_revision");
+            assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(downgraded.source()));
+            assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(downgraded.source()));
+            assertThrows(IllegalStateException.class,
+                    () -> strategyFactory.freshManagedSchema(downgraded.source()).migrate(flyway));
+            try (var connection = downgraded.source().getConnection()) {
+                assertFalse(catalogTables(downgraded.source(), connection.getCatalog())
+                        .contains("flyway_schema_history:BASE TABLE"));
+            }
+        }
+        try (var missingRetryTable = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(missingRetryTable.source());
+            var jdbc = new ManagedSchemaJdbcTemplate(missingRetryTable.source());
+            var flyway = Flyway.configure().dataSource(missingRetryTable.source())
+                    .locations(ManagedSchema.FLYWAY_LOCATION).load();
+            jdbc.execute("DROP TABLE ma_hosted_cleanup_retry");
+            assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(missingRetryTable.source()));
+            assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(missingRetryTable.source()));
+            assertThrows(IllegalStateException.class,
+                    () -> strategyFactory.freshManagedSchema(missingRetryTable.source()).migrate(flyway));
+            try (var connection = missingRetryTable.source().getConnection()) {
+                assertFalse(catalogTables(missingRetryTable.source(), connection.getCatalog())
+                        .contains("flyway_schema_history:BASE TABLE"));
+            }
+        }
+    }
+
+    private record SchemaWitness(ToolExecutionRecord settledExecution, String tenant, String sessionId) { }
+
+    private static SchemaWitness seedCleanupAndReceiptWitness(DataSource source) {
+        var executions = new JdbcToolExecutionRepository(source);
+        var prepared = executions.findOrCreate(ToolExecutionRecord.prepared(
+                "schema-parity-exec", "schema-parity-key",
+                "schema-parity-binding", 1, "schema-parity-session", "schema-parity-runtime",
+                "schema-parity-turn", "call-1", "digest",
+                Map.of("sessionId", "schema-parity-runtime", "promptId", "schema-parity-turn",
+                        "callId", "call-1", "argsDigest", "digest")));
+        var settled = executions.settlePrepared(prepared, Map.of("executionStatus", "success"),
+                Instant.parse("2000-01-01T00:00:00Z"));
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        String tenant = "schema-parity-tenant";
+        String sessionId = "schema-parity-session";
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, session_id, workspace_id, harness_session_id,"
+                + " head_kind, state, writer_generation, journal_revision, committed_sequence,"
+                + " activation_epoch, cleanup_head_revision, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, 'workspace', ?, 'MANAGED_SESSION', 'OPEN', 1, 2, 2, 1, 2, 1000, 1000)",
+                tenant, sessionId, sessionId);
+        jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, resource_id,"
+                + " tenant_id, workspace_id, session_id, runtime_binding_id, gmt_create)"
+                + " VALUES ('HOSTED_CLEANUP', ?, 1, 'desc-1', ?, 'workspace', ?, 'schema-parity-binding', 1000)",
+                ManagedSchemaKeys.identity("cleanup-1"), tenant, sessionId);
+        jdbc.update("INSERT INTO ma_hosted_cleanup_retry (tenant_id, session_id, owner_ref,"
+                + " claim_lease_until, failure_count, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, ?, 2000, 1, 1000, 1000)",
+                tenant, sessionId, ManagedSchemaKeys.identity("cleanup-1"));
+        return new SchemaWitness(settled, tenant, sessionId);
+    }
+
+    private static void assertWitnessPreserved(DataSource source, SchemaWitness witness) {
+        var executions = new JdbcToolExecutionRepository(source);
+        var loaded = executions.findByIdempotencyKey("schema-parity-key");
+        assertEquals(witness.settledExecution().getExecutionCallId(), loaded.getExecutionCallId());
+        assertEquals(witness.settledExecution().getState(), loaded.getState());
+        assertEquals(witness.settledExecution().getSettledAt(), loaded.getSettledAt());
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        assertEquals(2L, jdbc.queryForObject(
+                "SELECT cleanup_head_revision FROM ma_session_head WHERE tenant_id = ? AND session_id = ?",
+                Long.class, witness.tenant(), witness.sessionId()));
+        assertEquals("schema-parity-binding", jdbc.queryForObject(
+                "SELECT runtime_binding_id FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                        + " AND owner_kind = 'HOSTED_CLEANUP'",
+                String.class, witness.tenant(), witness.sessionId()));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT failure_count FROM ma_hosted_cleanup_retry WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, witness.tenant(), witness.sessionId()));
+    }
+
+    private record TableShape(Map<String, String> columns, List<String> primaryKey, List<String> indexes) { }
+
+    private static Map<String, TableShape> describeSchema(DataSource source) throws SQLException {
+        try (var connection = source.getConnection()) {
+            DatabaseMetaData metadata = connection.getMetaData();
+            String catalog = connection.getCatalog();
+            Map<String, Map<String, String>> columns = new TreeMap<>();
+            try (var rows = metadata.getColumns(catalog, null, "%", "%")) {
+                while (rows.next()) {
+                    String table = rows.getString("TABLE_NAME");
+                    if ("flyway_schema_history".equalsIgnoreCase(table)) {
+                        continue;
+                    }
+                    String definition = rows.getString("TYPE_NAME")
+                            + "(" + rows.getInt("COLUMN_SIZE") + "," + rows.getInt("DECIMAL_DIGITS") + ")"
+                            + ("NO".equals(rows.getString("IS_NULLABLE")) ? " NOT NULL" : "");
+                    columns.computeIfAbsent(table, ignored -> new TreeMap<>())
+                            .put(rows.getString("COLUMN_NAME"), definition);
+                }
+            }
+            Map<String, TableShape> tables = new TreeMap<>();
+            for (var entry : columns.entrySet()) {
+                Map<Short, String> pk = new TreeMap<>();
+                try (var keys = metadata.getPrimaryKeys(catalog, null, entry.getKey())) {
+                    while (keys.next()) {
+                        pk.put(keys.getShort("KEY_SEQ"), keys.getString("COLUMN_NAME"));
+                    }
+                }
+                Map<String, Map<Short, String>> indexCols = new TreeMap<>();
+                Map<String, Boolean> unique = new TreeMap<>();
+                try (var idx = metadata.getIndexInfo(catalog, null, entry.getKey(), false, false)) {
+                    while (idx.next()) {
+                        String name = idx.getString("INDEX_NAME");
+                        if (name == null) {
+                            continue;
+                        }
+                        unique.put(name, !idx.getBoolean("NON_UNIQUE"));
+                        indexCols.computeIfAbsent(name, ignored -> new TreeMap<>())
+                                .put(idx.getShort("ORDINAL_POSITION"), idx.getString("COLUMN_NAME"));
+                    }
+                }
+                List<String> indexes = new ArrayList<>();
+                indexCols.forEach((name, cols) ->
+                        indexes.add((unique.get(name) ? "UNIQUE " : "INDEX ") + name + " " + cols.values()));
+                indexes.sort(null);
+                tables.put(entry.getKey(), new TableShape(entry.getValue(), List.copyOf(pk.values()), indexes));
+            }
+            return tables;
         }
     }
 
@@ -208,7 +479,7 @@ class ManagedSchemaMySqlIT {
                 assertTrue(rows.getLong(1) > 0);
             }
             // utf8mb4_bin is PAD SPACE, so a trailing-space variant of an
-            // existing session_id is the same primary key: the insert folds
+            // existing session_id is the same unique business key: the insert folds
             // to a duplicate-key error rather than storing a second row.
             assertThrows(SQLException.class,
                     () -> statement.execute(
@@ -342,6 +613,7 @@ class ManagedSchemaMySqlIT {
                     .filter(line -> line.contains("CONSTRAINT ck_ma_operation_kind CHECK"))
                     .findFirst().orElseThrow().trim().replaceFirst(",$", "");
             statement.execute("ALTER TABLE ma_operation " + dropCheck + "ck_ma_operation_kind");
+            ManagedSchema.validate(source);
             statement.execute("ALTER TABLE ma_operation ADD "
                     + operationCheck.replace("'CLOSE'", "'BROKE'"));
             try {
@@ -409,46 +681,43 @@ class ManagedSchemaMySqlIT {
 
     private static void verifyCaptureTimestampDefaults(java.sql.Connection connection, String prefix)
             throws SQLException {
-        String tenant = prefix.substring(0, 36);
-        String scope = ManagedIdentityRefs.publicationScopeRef(tenant, "workspace", "session");
-        try (var statement = connection.createStatement()) {
-            long before;
-            try (var row = statement.executeQuery("SELECT " + ManagedSchemaTime.SQL_NOW)) {
+        String scope = insertCaptureWithoutTimestamps(connection, prefix);
+        try (var query = connection.prepareStatement(
+                "SELECT gmt_create, gmt_modified FROM ma_output_capture WHERE scope_ref=?")) {
+            query.setString(1, scope);
+            try (var row = query.executeQuery()) {
                 assertTrue(row.next());
-                before = row.getLong(1);
+                assertEquals(0, row.getLong("gmt_create"));
+                assertEquals(0, row.getLong("gmt_modified"));
             }
-            try (var insert = connection.prepareStatement(
-                    "INSERT INTO ma_output_capture (scope_ref,tenant_id,workspace_id,session_id,"
-                            + "publication_id,execution_call_id,capture_id,binding_json,binding_digest,token_hash,state,"
-                            + "capture_bytes,producer_bytes,admission_bytes) VALUES (?,?,?,?,?,?,?,'{}',?,?,'OPEN',1,1,1)")) {
-                insert.setString(1, scope);
-                insert.setString(2, tenant);
-                insert.setString(3, "workspace");
-                insert.setString(4, "session");
-                insert.setString(5, "publication");
-                insert.setString(6, "execution");
-                insert.setString(7, "capture");
-                insert.setString(8, ManagedSchemaKeys.key(prefix, "binding"));
-                insert.setString(9, ManagedSchemaKeys.key(prefix, "token"));
-                assertEquals(1, insert.executeUpdate());
-            }
-            try (var query = connection.prepareStatement("SELECT gmt_create,gmt_modified,"
-                    + ManagedSchemaTime.SQL_NOW + " AS db_now FROM ma_output_capture WHERE scope_ref=?")) {
-                query.setString(1, scope);
-                try (var row = query.executeQuery()) {
-                    assertTrue(row.next());
-                    long created = row.getLong("gmt_create");
-                    assertEquals(created, row.getLong("gmt_modified"));
-                    assertTrue(created >= before && created <= row.getLong("db_now"));
-                    assertEquals(created, ManagedSchemaTime.timestamp(row, "gmt_create").getTime());
-                }
-            } finally {
-                try (var remove = connection.prepareStatement("DELETE FROM ma_output_capture WHERE scope_ref=?")) {
-                    remove.setString(1, scope);
-                    remove.executeUpdate();
-                }
+        } finally {
+            try (var remove = connection.prepareStatement("DELETE FROM ma_output_capture WHERE scope_ref=?")) {
+                remove.setString(1, scope);
+                remove.executeUpdate();
             }
         }
+    }
+
+    private static String insertCaptureWithoutTimestamps(java.sql.Connection connection, String prefix)
+            throws SQLException {
+        String tenant = prefix.substring(0, 36);
+        String scope = ManagedIdentityRefs.publicationScopeRef(tenant, "workspace", "session");
+        try (var insert = connection.prepareStatement(
+                "INSERT INTO ma_output_capture (scope_ref,tenant_id,workspace_id,session_id,"
+                        + "publication_id,execution_call_id,capture_id,binding_json,binding_digest,token_hash,state,"
+                        + "capture_bytes,producer_bytes,admission_bytes) VALUES (?,?,?,?,?,?,?,'{}',?,?,'OPEN',1,1,1)")) {
+            insert.setString(1, scope);
+            insert.setString(2, tenant);
+            insert.setString(3, "workspace");
+            insert.setString(4, "session");
+            insert.setString(5, "publication");
+            insert.setString(6, "execution");
+            insert.setString(7, "capture");
+            insert.setString(8, ManagedSchemaKeys.key(prefix, "binding"));
+            insert.setString(9, ManagedSchemaKeys.key(prefix, "token"));
+            assertEquals(1, insert.executeUpdate());
+        }
+        return scope;
     }
 
     private static void verifyMaximumStorageScopeKeys(java.sql.Connection connection, String prefix)

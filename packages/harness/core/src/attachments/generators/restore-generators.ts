@@ -6,9 +6,12 @@
  */
 
 import { estimateTextTokens } from '../../utils/tokenCalculation.js';
+import { runLogger } from '../../utils/runLogger.js';
+import { getBackgroundTaskStatusAttachments } from './task-generators.js';
 import { registerRestoredFileReads } from '../transcript-state.js';
 import {
   type Attachment,
+  type AttachmentExternalContext,
   type AttachmentToolUseContext,
   PostCompactRestoredFilesAttachment,
   type PlanFileReferenceAttachment,
@@ -111,6 +114,7 @@ export function drainPostCompactPlanAttachment(
  */
 export function drainPendingPostCompactDeltaAttachments(
   ctx: AttachmentToolUseContext,
+  tools?: AttachmentExternalContext['toolRegistry'],
 ): Attachment[] {
   const pending = ctx.pendingPostCompactDeltaAttachments;
   if (!pending || pending.length === 0) {
@@ -118,5 +122,27 @@ export function drainPendingPostCompactDeltaAttachments(
     return [];
   }
   ctx.pendingPostCompactDeltaAttachments = null;
+  const pendingBgKeys = new Set(
+    pending
+      .filter((a) => a.type === 'background_task_status')
+      .map((a) => `${a.kind}:${a.taskId}`),
+  );
+  if (ctx.config && pendingBgKeys.size > 0) {
+    // Re-snapshot only the still-pending deferred tasks when they actually land.
+    try {
+      return [
+        ...pending.filter((a) => a.type !== 'background_task_status'),
+        ...getBackgroundTaskStatusAttachments(ctx.config, ctx, tools).filter(
+          (a) => pendingBgKeys.has(`${a.kind}:${a.taskId}`),
+        ),
+      ];
+    } catch (error) {
+      runLogger.warn(
+        '[restore-generators] Failed to refresh deferred background task status:',
+        error,
+      );
+      return pending;
+    }
+  }
   return pending;
 }

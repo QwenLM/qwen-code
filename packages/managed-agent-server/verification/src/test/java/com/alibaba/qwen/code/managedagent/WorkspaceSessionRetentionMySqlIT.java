@@ -419,10 +419,10 @@ class WorkspaceSessionRetentionMySqlIT {
                     "workspace_close_identity_unverified", System.currentTimeMillis() + Duration.ofDays(1).toMillis());
             return null;
         });
-        assertThat(store.findDeliverableOperations(Long.MAX_VALUE, 100)).isEmpty();
+        assertThat(store.findDeliverableOperations(100)).isEmpty();
         assertThat(transaction(() -> store.claimOperation(tenant, session, old.operationId(), "replacement", Duration.ofMinutes(1)))).isEmpty();
         jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE operation_id = ?", old.operationId());
-        assertThat(store.findDeliverableOperations(0, 100)).extracting(target -> target.operationId()).containsExactly(old.operationId());
+        assertThat(store.findDeliverableOperations(100)).extracting(target -> target.operationId()).containsExactly(old.operationId());
         var replacement = transaction(() -> store.claimOperation(tenant, session, old.operationId(), "replacement", Duration.ofMinutes(1))).orElseThrow();
         assertThat(replacement.claimGeneration()).isEqualTo(old.claimGeneration() + 1);
         assertThat(transaction(() -> store.completeOperation(tenant, session, old.operationId(), "delete-worker", old.claimGeneration(), false))).isFalse();
@@ -463,11 +463,12 @@ class WorkspaceSessionRetentionMySqlIT {
     private ManagedAgentStore observingCompletion(CountDownLatch reachedPublicLock) {
         var observedJdbc = new ManagedSchemaJdbcTemplate(source) {
             @Override
-            public int update(String sql, org.springframework.jdbc.core.PreparedStatementSetter arguments) {
-                if (sql.startsWith("INSERT INTO ma_session")) {
+            public <T> List<T> query(String sql, org.springframework.jdbc.core.PreparedStatementSetter arguments,
+                    org.springframework.jdbc.core.RowMapper<T> rowMapper) {
+                if (sql.startsWith("SELECT is_publication_retention_registered FROM ma_session")) {
                     reachedPublicLock.countDown();
                 }
-                return super.update(sql, arguments);
+                return super.query(sql, arguments, rowMapper);
             }
         };
         return com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(observedJdbc, mapper, Clock.systemUTC(), ignored -> {},

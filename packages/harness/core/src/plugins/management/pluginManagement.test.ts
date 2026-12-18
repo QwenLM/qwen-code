@@ -241,7 +241,7 @@ describe('plugin command adapter', () => {
       const stopPlugin = vi.fn(async () => {
         events.push('stop');
       });
-      const startPlugin = vi.fn(async () => {
+      const startPlugins = vi.fn(async () => {
         events.push('start');
       });
       const reloadSkills = vi.fn(async () => {
@@ -249,7 +249,7 @@ describe('plugin command adapter', () => {
       });
       const config = {
         getPlugins: () => [plugin],
-        getMcpClientManager: () => ({ stopPlugin, startPlugin }),
+        getSessionMcpManager: () => ({ stopPlugin, startPlugins }),
         reloadPlugins: vi.fn(async () => {
           events.push('reload');
           return { enabled: [{ ...plugin, enabled }], errors: [] };
@@ -274,12 +274,21 @@ describe('plugin command adapter', () => {
       expect(events).toEqual(
         enabled ? ['reload', 'skills', 'start'] : ['stop', 'reload', 'skills'],
       );
-      expect(enabled ? startPlugin : stopPlugin).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: 'demo-builtin',
-          id: 'demo-builtin@builtin',
-        }),
-      );
+      if (enabled) {
+        expect(startPlugins).toHaveBeenCalledWith([
+          expect.objectContaining({
+            name: 'demo-builtin',
+            id: 'demo-builtin@builtin',
+          }),
+        ]);
+      } else {
+        expect(stopPlugin).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'demo-builtin',
+            id: 'demo-builtin@builtin',
+          }),
+        );
+      }
     },
   );
 
@@ -298,7 +307,7 @@ describe('plugin command adapter', () => {
     const config = {
       getPlugins: () => [plugin],
       reloadPlugins,
-      getMcpClientManager: () => ({
+      getSessionMcpManager: () => ({
         stopPlugin: vi.fn().mockRejectedValue(new Error('stop failed')),
       }),
     } as unknown as Config;

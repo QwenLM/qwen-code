@@ -17,6 +17,10 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ArgumentsCamelCase, CommandModule } from 'yargs';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  GH_NOT_AUTHENTICATED_MESSAGE,
+  isGhAuthError,
+} from '../review/lib/gh.js';
 
 export const REFUSAL_CODES = [
   /** Another helper of the PR holds the lock: this one did nothing. */
@@ -89,6 +93,8 @@ const ROUND_COMMANDS = new Set([
   'push',
   'reply',
   'rerun',
+  'round-begin',
+  'round-finish',
 ]);
 
 export function nextStep(command: string, code: RefusalCode): RefusalNext {
@@ -108,7 +114,9 @@ export function nextStep(command: string, code: RefusalCode): RefusalNext {
       return ROUND_COMMANDS.has(command) ? 'end_task' : 'report';
     case 'worktree_dirty':
       if (command === 'sync') return 'discard';
-      return command === 'push' ? 'needs_human' : 'report';
+      return command === 'push' || command === 'round-finish'
+        ? 'needs_human'
+        : 'report';
     case 'no_failed_job':
       return 'rerun';
     case 'no_background_fix':
@@ -124,7 +132,13 @@ export function nextStep(command: string, code: RefusalCode): RefusalNext {
       // Whatever stopped a push or a re-run, nothing was pushed or re-run
       // for sure: its items need a person. A reply that failed is still
       // owed, and its second run skips what the first one posted.
-      if (command === 'push' || command === 'rerun') return 'needs_human';
+      if (
+        command === 'push' ||
+        command === 'rerun' ||
+        command === 'round-finish'
+      ) {
+        return 'needs_human';
+      }
       return command === 'reply' ? 'retry' : 'report';
     default: {
       const unknown: never = code;
@@ -164,9 +178,15 @@ const UNSAFE =
 
 export function refusalOf(command: string, error: unknown): RefusalLine {
   const code = error instanceof AutofixPrRefusal ? error.code : 'failed';
-  const whole = stripVTControlCharacters(
+  const raw = stripVTControlCharacters(
     error instanceof Error ? error.message : String(error ?? 'unknown error'),
   ).replace(UNSAFE, '');
+  const whole =
+    !(error instanceof AutofixPrRefusal) &&
+    isGhAuthError(error) &&
+    !raw.includes('gh auth login')
+      ? `${GH_NOT_AUTHENTICATED_MESSAGE}${raw ? ` (${raw})` : ''}`
+      : raw;
   // What failed comes first, and what git or gh said last: both are kept.
   let message = whole;
   for (

@@ -24,6 +24,7 @@ export const MANAGED_MESSAGE_CHUNKS_KIND = 'managed-message-chunks';
  */
 export const MANAGED_MESSAGE_PART_BYTES = 60 * 1024;
 export const MANAGED_MESSAGE_INLINE_BYTES = 64 * 1024;
+export const MANAGED_MESSAGE_READ_BATCH_SIZE = 32;
 
 /**
  * Publishes a reader-facing record body as one inline resource, or — past the

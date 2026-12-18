@@ -14,11 +14,17 @@
 
 import {
   parseReasoningEffortLevel,
+  switchModel,
+  modelSwitchSaved,
+  type ModelSwitchContext,
   type ModelConfig,
 } from '@qwen-code/core';
 import { setModelPreference } from '../../../utils/modelPreference.js';
 import { parseContextWindow } from '../../../session/contextWindow.js';
-import type { ThreadCallContext } from '../contract/hostContext.js';
+import type {
+  ThreadCallContext,
+  ThreadSetModelRequest,
+} from '../contract/hostContext.js';
 import {
   ThreadCapabilityError,
   type ThreadSessionInternals,
@@ -34,13 +40,8 @@ import {
  */
 export async function setModel(
   session: ThreadSessionInternals,
-  _ctx: ThreadCallContext,
-  request: {
-    model?: string;
-    reasoningEffort?: string | null;
-    contextWindow?: unknown;
-    persisted?: boolean;
-  },
+  ctx: ThreadCallContext,
+  request: ThreadSetModelRequest,
 ): Promise<void> {
   const config = session.requireConfig();
   if (typeof request.model !== 'string') {
@@ -64,21 +65,48 @@ export async function setModel(
     }
 
     const identity = config.getModelRequestIdentity();
+    const sessionId = config.getSessionId();
     const stillCurrent = () =>
       !session.isTerminated() &&
       !session.signal.aborted &&
       session.requireConfig() === config &&
-      config.getModel() === request.model &&
+      config.getModel() === target &&
+      sessionId === config.getSessionId() &&
       identity === config.getModelRequestIdentity();
+    const execution = {
+      signal: AbortSignal.any(
+        [session.signal, ctx.signal].filter(
+          (signal): signal is AbortSignal => signal !== undefined,
+        ),
+      ),
+      isCurrent: () =>
+        !session.isTerminated() &&
+        session.requireConfig() === config &&
+        sessionId === config.getSessionId() &&
+        identity === config.getModelRequestIdentity(),
+    } satisfies ModelSwitchContext;
+    const target =
+      (await config.getModelProviderManager().getModel(request.model))?.key ??
+      request.model;
+    if (execution.signal.aborted || !execution.isCurrent())
+      throw new ThreadCapabilityError('会话目标已变化，模型更新已取消。');
+    const isTemporary = request.persisted !== true;
+    let saved: boolean;
     if (session.host.requests.changeModel) {
-      await session.host.requests.changeModel({
-        config,
-        model: request.model,
-        isTemporary: true,
-        persisted: request.persisted,
-      });
+      saved = await session.host.requests.changeModel(
+        {
+          config,
+          model: request.model,
+          isTemporary,
+          persisted: request.persisted,
+        },
+        { ...ctx, signal: execution.signal },
+        execution.isCurrent,
+      );
     } else {
-      await config.setModel(request.model, true);
+      saved = modelSwitchSaved(
+        await switchModel(config, request.model, { ...execution, isTemporary }),
+      );
     }
     if (!stillCurrent())
       throw new ThreadCapabilityError('会话目标已变化，模型更新已取消。');
@@ -96,13 +124,17 @@ export async function setModel(
         : {}),
     };
     if (patch.reasoning || patch.context) {
-      await setModelPreference(config, patch);
+      await setModelPreference(config, patch, { model: target });
     }
     if (request.contextWindow !== undefined) {
       config.noteExplicitContextWindowChange();
     }
     if (!stillCurrent())
       throw new ThreadCapabilityError('会话目标已变化，模型更新已取消。');
+    // 模型已生效但落盘失败：运行时刷新与偏好写入已完成，最后才报保存失败。
+    if (!saved) {
+      throw new ThreadCapabilityError('模型已切换，但写回设置失败。');
+    }
     // 成功无回包 payload，宿主装空 success。
   } catch (err) {
     throw new ThreadCapabilityError(

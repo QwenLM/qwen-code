@@ -229,6 +229,23 @@ describe('startInteractiveUI session registration', () => {
     ).resolves.toEqual(REGISTERED);
   });
 
+  it('publishes storage.getProjectRoot() as projectRoot when distinct from cwd', async () => {
+    registerSession.mockResolvedValue(REGISTERED);
+    const config = Object.assign(makeConfig(), {
+      storage: { getProjectRoot: () => '/work/main-repo' },
+    });
+
+    await start(config);
+
+    expect(registerSession).toHaveBeenCalledWith({
+      sessionId: 'session-123',
+      cwd: '/work/app',
+      projectRoot: '/work/main-repo',
+      qwenVersion: '9.9.9',
+      kind: 'tui',
+    });
+  });
+
   it('arms teardown before serialized registry cleanup', async () => {
     registerSession.mockResolvedValue(REGISTERED);
     const config = makeConfig();

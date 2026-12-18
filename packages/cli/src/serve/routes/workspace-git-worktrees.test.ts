@@ -623,6 +623,40 @@ describe('workspace git worktree routes', () => {
     expect(statusMock).not.toHaveBeenCalled();
   });
 
+  it('re-probes readability at the locked-worktree gate when the gitfile vanishes mid-request', async () => {
+    listMock.mockResolvedValue([MAIN, { ...LINKED, locked: '' }]);
+    const app = mount([runtime('primary', ROOT, true)]);
+    statusMock.mockImplementationOnce(async () => {
+      // Simulate another actor deleting `<worktree>/.git` while probes run.
+      fs.rmSync(path.join(LINKED_PATH, '.git'));
+      return {
+        branch: 'feat',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+        ahead: 0,
+        behind: 0,
+        hasUpstream: false,
+        stashCount: 0,
+      };
+    });
+    removeMock.mockRejectedValue(
+      new Error(
+        "fatal: validation failed, cannot remove working tree: '.git' does not exist",
+      ),
+    );
+    const refused = await request(app)
+      .post('/workspaces/primary/git/worktrees/remove')
+      .send({ path: LINKED_PATH });
+
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(refused.body.code).not.toBe('worktree_locked');
+    expect(removeMock).toHaveBeenCalledTimes(1);
+  });
+
   it('removes a stale registration by path, without a working-tree probe', async () => {
     // A listed prunable entry never has a `<path>/.git` — that is what makes
     // git call it prunable in the first place.

@@ -12,9 +12,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
+
 import java.lang.reflect.Proxy;
+import java.sql.Connection;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -207,5 +211,63 @@ class SessionOssStorageTest {
         assertThat(packs.compactOnce(TENANT, WORKSPACE, SESSION)).isTrue();
         assertThatThrownBy(() -> packs.resolveBytes(TENANT, SESSION, 1, "0".repeat(64),
                 value.length)).isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void ossIoRunsOutsideTransactionsAndOpenDatabaseConnections() {
+        AtomicInteger openConnections = new AtomicInteger();
+        DataSource realSource = jdbc.getDataSource();
+        DataSource countingSource = (DataSource) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    if ("getConnection".equals(method.getName())) {
+                        Connection real = (Connection) method.invoke(realSource, args);
+                        openConnections.incrementAndGet();
+                        return Proxy.newProxyInstance(getClass().getClassLoader(),
+                                new Class<?>[] {Connection.class}, (connProxy, connMethod, connArgs) -> {
+                                    if ("close".equals(connMethod.getName())) {
+                                        openConnections.decrementAndGet();
+                                    }
+                                    return connMethod.invoke(real, connArgs);
+                                });
+                    }
+                    return method.invoke(realSource, args);
+                });
+        AtomicInteger observedPutConns = new AtomicInteger(-1);
+        AtomicInteger observedOpenConns = new AtomicInteger(-1);
+        com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore spyObjects =
+                (com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore)
+                        Proxy.newProxyInstance(
+                                getClass().getClassLoader(),
+                                new Class<?>[] {com.alibaba.qwen.code.managedagent.contracts.artifact
+                                        .ToolPublicationObjectStore.class},
+                                (proxy, method, args) -> {
+                                    if ("putIfAbsent".equals(method.getName())) {
+                                        assertThat(org.springframework.transaction.support
+                                                .TransactionSynchronizationManager.isActualTransactionActive())
+                                                .isFalse();
+                                        observedPutConns.set(openConnections.get());
+                                    } else if ("open".equals(method.getName())
+                                            || "openRange".equals(method.getName())) {
+                                        assertThat(org.springframework.transaction.support
+                                                .TransactionSynchronizationManager.isActualTransactionActive())
+                                                .isFalse();
+                                        observedOpenConns.set(openConnections.get());
+                                    }
+                                    return method.invoke(objects, args);
+                                });
+        ManagedAgentSettings settings = (ManagedAgentSettings) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {ManagedAgentSettings.class},
+                (proxy, method, args) -> "getSessionResources".equals(method.getName()) ? sessionResources() : null);
+        JdbcSessionResourceObjects tracked = new JdbcSessionResourceObjects(
+                new JdbcTemplate(countingSource), spyObjects, settings);
+        byte[] value = bytes(96 * 1024);
+        tracked.allocate(TENANT, SESSION, request("res-no-tx", value));
+        tracked.upload(TENANT, SESSION, "res-no-tx", value);
+        assertThat(observedPutConns.get()).isZero();
+        tracked.finalize(TENANT, SESSION, "res-no-tx");
+        assertThat(observedOpenConns.get()).isZero();
+        observedOpenConns.set(-1);
+        assertThat(tracked.readExternal(TENANT, WORKSPACE, SESSION, "res-no-tx").bytes()).isEqualTo(value);
+        assertThat(observedOpenConns.get()).isZero();
     }
 }

@@ -15,11 +15,14 @@ import {
   setupGithub,
   type SetupGithubFileOps,
   type SetupGithubResult,
-} from '../../services/setup-github.js';
-import { loadSettings, type Settings } from '../../config/settings.js';
-import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
+} from '@qwen-code/serve/support/services/setup-github.js';
+import {
+  loadSettings,
+  type Settings,
+} from '@qwen-code/settings/config/settings.js';
+import { getWorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import { applyReadHeaders } from './workspace-file-read.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   isGenerationClosedError,
   sendGenerationClosedError,

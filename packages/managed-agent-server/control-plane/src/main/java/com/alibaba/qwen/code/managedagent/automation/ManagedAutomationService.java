@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.automation;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
@@ -441,7 +442,10 @@ public class ManagedAutomationService {
                     throw deferred(occurrence);
                 }
                 try {
-                    scanner.fire(held, occurrence, owner, fence, now);
+                    scanner.fireSpan(held, occurrenceKey, occurrence.trigger())
+                            .link(replayed ? occurrence.traceContext() : null)
+                            .call(span -> scanner.fire(held, occurrence, owner,
+                                    fence, now));
                 } catch (RuntimeException error) {
                     // The claim is durable and re-driven by the scanner
                     // with backoff; the same key answers it once known.
@@ -579,6 +583,13 @@ public class ManagedAutomationService {
             "automation_mode_disabled", "automation_gate_unsupported",
             "automation_gate_invalid");
 
+    // The holder channel refuses with these before any Harness receives the
+    // operation: the placement moved or lapsed, for example after a crashed
+    // Harness's last poll took the claim. The same key reaches the next
+    // holder, so the caller must not read a final 409.
+    private static final Set<String> UNDELIVERED = Set.of(
+            "harness_placement_changed", "harness_placement_released");
+
     /**
      * The relay of a claimed mutation. Only a refusal in
      * {@link #PRE_COMMIT_REFUSALS} — the funnel's business answers that
@@ -609,14 +620,14 @@ public class ManagedAutomationService {
     private Map<String, Object> relay(String tenantId, String sessionId,
             Map<String, Object> body) {
         try {
-            return harness.runAutomationOperation(tenantId, sessionId, body);
+            return HarnessClaimWait.awaiting(() -> harness.runAutomationOperation(tenantId, sessionId, body));
         } catch (RuntimeException error) {
             throw unobtained(error);
         }
     }
 
     /** The answer to an operation whose outcome the Harness did not settle. */
-    private static RuntimeException unobtained(RuntimeException error) {
+    static RuntimeException unobtained(RuntimeException error) {
         if (error instanceof HarnessHttpFailure refusal) {
             return translate(refusal);
         }
@@ -625,7 +636,9 @@ public class ManagedAutomationService {
                     "automation_unavailable",
                     "The Hosted Harness is not available.");
         }
-        if (error instanceof HarnessFailure) {
+        if (error instanceof HarnessFailure || error instanceof HarnessClaimWait
+                || error instanceof ManagedAgentException refused
+                        && UNDELIVERED.contains(refused.getCode())) {
             return new ManagedAgentException(503,
                     "automation_operation_unknown",
                     "The Hosted Harness answer was lost; retry the same key.");

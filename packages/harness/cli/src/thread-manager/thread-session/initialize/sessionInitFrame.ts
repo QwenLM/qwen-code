@@ -29,6 +29,11 @@ import {
 } from '../../../nonInteractiveCliCommands.js';
 import { WIRE_PROTOCOL_CAPABILITIES } from '../../../utils/nonInteractiveOutput.js';
 import { getSdkPermissionMode } from '../../../session/permissionMode.js';
+import {
+  buildSystemInitSkillNames,
+  readStableSkillCatalog,
+  withSkillCatalogDeadline,
+} from '../../../sdkCommandCatalog.js';
 
 /**
  * 会话能力快照：`system/init` 帧的**数据部分**，不含任何 wire 信封。
@@ -92,7 +97,7 @@ export async function collectSessionInitSnapshot(
   options?: { hiddenToolName?: string },
 ): Promise<SessionInitSnapshot> {
   const mcpServers: Array<{ name: string; status: string }> = [];
-  const mcpManager = config.getMcpClientManager?.();
+  const mcpManager = config.getSessionMcpManager?.();
   if (mcpManager) {
     const serverConfigs = mcpManager.getMcpServers();
     for (const name of Object.keys(serverConfigs)) {
@@ -110,23 +115,34 @@ export async function collectSessionInitSnapshot(
     }
   }
 
-  const skills = config
-    .getSkillManager()
-    .getSkills()
-    .map((skill) => skill.name);
+  const { skills, slashCommands, agentNames, plugins, version } =
+    await withSkillCatalogDeadline(signal, (deadline) =>
+      readStableSkillCatalog(deadline, async () => {
+        await config.waitForSkillState();
+        deadline.throwIfAborted();
+        const skillRevision = config.getSkillStateRevision();
+        const skills = buildSystemInitSkillNames(config);
 
-  const [commandService, version] = await Promise.all([
-    createCommandServiceForProtocolMetadata(config, signal),
-    getVersion(),
-  ]);
-  const slashCommands = commandService
-    .getCommands()
-    .map((command) => command.name);
-  const agentNames = config.getAgentRegistry?.()?.getAllAgentNames() ?? [];
+        const [commandService, version] = await Promise.all([
+          createCommandServiceForProtocolMetadata(config, deadline),
+          getVersion(),
+        ]);
+        deadline.throwIfAborted();
+        const slashCommands = commandService
+          .getCommands()
+          .map((command) => command.name);
+        const agentNames = config.getAgentRegistry?.()?.getAllAgentNames() ?? [];
 
-  const plugins = config
-    .getEnabledPlugins()
-    .map((plugin) => ({ name: plugin.name, path: plugin.path }));
+        const plugins = config
+          .getEnabledPlugins()
+          .map((plugin) => ({ name: plugin.name, path: plugin.path }));
+
+        await config.waitForSkillState();
+        deadline.throwIfAborted();
+        if (config.getSkillStateRevision() !== skillRevision) return undefined;
+        return { skills, slashCommands, agentNames, plugins, version };
+      }),
+    );
 
   return {
     sessionId: config.getSessionId(),

@@ -16,6 +16,7 @@ import type { SDKSystemMessage } from '@qwen-code/core';
 import { randomUUID } from 'node:crypto';
 import {
   ndjsonSafeStringify,
+  REFERENCE_CONTENT_START,
   type InboundUserMessage,
   type SDKMessage,
 } from '@qwen-code/core';
@@ -53,6 +54,7 @@ export interface StreamJsonOutputOptions {
   readonly includeHookEvents?: boolean;
   /** `--replay-user-messages`：把入站用户消息以 isReplay 帧回显。 */
   readonly replayUserMessages?: boolean;
+  readonly emitReferenceContent?: boolean;
 }
 
 export class StreamJsonOutput {
@@ -102,10 +104,19 @@ export class StreamJsonOutput {
         return;
       }
       case 'threadMessage': {
-        // 普通用户输入默认不回显；只有工具结果这类 user 帧属于进度信息。
         if (
           event.message.type === 'user' &&
-          !isToolResultUserMessage(event.message)
+          !isToolResultUserMessage(event.message) &&
+          !(
+            this.options.emitReferenceContent &&
+            (typeof event.message.message.content === 'string'
+              ? event.message.message.content.includes(REFERENCE_CONTENT_START)
+              : event.message.message.content.some(
+                  (block) =>
+                    block.type === 'text' &&
+                    block.text.includes(REFERENCE_CONTENT_START),
+                ))
+          )
         ) {
           return;
         }

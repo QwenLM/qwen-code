@@ -129,7 +129,7 @@ class Issue13181QueryBudgetTest {
             // (the trailing " where" keeps ma_message out).
             itemReads.add(fixture.ledger.count("from ma_message where"));
             partReads.add(fixture.ledger.count(
-                    "select parts_json, body_resource_ref from ma_message"));
+                    "select parts_json, body_resource_ref, revision from ma_message"));
             snapshotWrites.add(fixture.ledger.count("insert into ma_snapshot"));
             totals.add(fixture.ledger.total());
         }
@@ -140,25 +140,70 @@ class Issue13181QueryBudgetTest {
                 + " snapshotRewrites=" + snapshotWrites
                 + " totals=" + totals);
         assertThat(snapshotWrites).containsOnly(0L);
-        // Attributes are read per tool event; the last batch also reads its text
-        // part and revision while flushing that one message.
+        // Attributes are read per tool event; the last batch reads the text
+        // part and revision once while coalescing the message write.
         assertThat(itemReads)
-                .containsExactly(9L, 10L, 10L, 10L, 10L, 10L, 10L, 10L, 3L);
+                .containsExactly(9L, 10L, 10L, 10L, 10L, 10L, 10L, 10L, 2L);
         // The parts read rides the same discipline; the last batch also
         // projects the text delta, which reads the part it continues.
         assertThat(partReads)
                 .containsExactly(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L);
-        // Five statements acquire Session/stream progress, read the batch and
-        // commit coverage. Each new tool costs three; the final batch also
-        // reads/inserts/flushes one text message and settles its items.
+        // Four statements lock stream progress, check Session liveness without
+        // locking ma_session, read the batch and commit coverage. Each new tool
+        // costs three; the final batch also reads and inserts one text message
+        // in two statements and settles its items.
         assertThat(totals)
-                .containsExactly(32L, 35L, 35L, 35L, 35L, 35L, 35L, 35L, 15L);
+                .containsExactly(31L, 34L, 34L, 34L, 34L, 34L, 34L, 34L, 10L);
+        assertThat(fixture.ledger.count("from ma_session", "for update")).isZero();
         assertThat(itemRowsRead).containsOnly(0L);
         var page = fixture.tx.execute(status ->
                 fixture.store.findMessagePage(tenant, sessionId, null, 100, false));
         assertThat(page.coveredSequence()).isEqualTo(fixture
                 .store.requireSession(tenant, sessionId).lastSequence());
         assertThat(page.items()).hasSize(81);
+    }
+
+    @Test
+    void materializationCoalescesTextDeltasIntoOneMessageWriteWithoutRefDeletes() {
+        Fixture fixture = new Fixture();
+        String tenant = UUID.randomUUID().toString();
+        String sessionId = fixture.store.insertSessionCommand(tenant,
+                "CREATE_SESSION", "delta-" + UUID.randomUUID(), "digest",
+                "qwen-code", null, null, List.of(), null).sessionId();
+        for (int index = 0; index < 3; index++) {
+            fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                    "item.output_text.delta", Map.of("text", "a" + index), false, "d-" + index);
+        }
+        fixture.ledger.reset();
+        fixture.tx.executeWithoutResult(status -> fixture.store.materializeNextBatch(tenant, sessionId, 200));
+        assertThat(fixture.ledger.total()).isEqualTo(6L);
+        assertThat(fixture.ledger.count("insert into ma_message")).isEqualTo(1L);
+        assertThat(fixture.ledger.count("update ma_message")).isZero();
+        assertThat(fixture.ledger.count("delete from ma_resource_ref")).isZero();
+
+        for (int index = 3; index < 7; index++) {
+            fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                    "item.output_text.delta", Map.of("text", "a" + index), false, "d-" + index);
+        }
+        fixture.ledger.reset();
+        fixture.tx.executeWithoutResult(status -> fixture.store.materializeNextBatch(tenant, sessionId, 200));
+        assertThat(fixture.ledger.total()).isEqualTo(6L);
+        assertThat(fixture.ledger.count("update ma_message")).isEqualTo(1L);
+        assertThat(fixture.ledger.count("delete from ma_resource_ref")).isZero();
+
+        fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                "item.output_text.delta", Map.of("text", "end"), false, "d-end");
+        fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                "turn.completed", Map.of(), true, "d-done");
+        fixture.ledger.reset();
+        fixture.tx.executeWithoutResult(status -> fixture.store.materializeNextBatch(tenant, sessionId, 200));
+        assertThat(fixture.ledger.total()).isEqualTo(7L);
+        assertThat(fixture.ledger.count("delete from ma_resource_ref")).isZero();
+        var item = fixture.tx.execute(status -> fixture.store.findMessagePage(tenant, sessionId, null, 10, false))
+                .items().getFirst();
+        assertThat(item.status()).isEqualTo("completed");
+        assertThat(item.revision()).isEqualTo(9L);
+        assertThat(item.content().getFirst().text()).isEqualTo("a0a1a2a3a4a5a6end");
     }
 
     @Test
@@ -175,7 +220,8 @@ class Issue13181QueryBudgetTest {
                 .materializeNextBatch(tenant, sessionId, 200));
         assertThat(result.advanced()).isFalse();
         assertThat(result.coveredSequence()).isEqualTo(1);
-        assertThat(fixture.ledger.total()).isEqualTo(4);
+        assertThat(fixture.ledger.total()).isEqualTo(3);
+        assertThat(fixture.ledger.count("from ma_session", "for update")).isZero();
         assertThat(fixture.ledger.count("ma_snapshot")).isZero();
         assertThat(fixture.ledger.count("from ma_message")).isZero();
         assertThat(fixture.store.findMaterializationTargets(32)).isEmpty();
@@ -1033,7 +1079,7 @@ class Issue13181QueryBudgetTest {
             assertThat(renewals).isGreaterThanOrEqualTo(2);
             assertThat(fixture.ledger.count("from ma_session_journal_tx")).isZero();
             assertThat(fixture.ledger.count("from ma_session_head", "for update"))
-                    .isGreaterThanOrEqualTo(2 * (renewals + 1));
+                    .isGreaterThanOrEqualTo(renewals + 1);
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
                 verifier.runOnce();
                 assertThat(data.operationStatus(binding.path("sessionKey"), "pub-1", PUBLICATION_TOKEN, "async-heartbeat")
@@ -1176,12 +1222,12 @@ class Issue13181QueryBudgetTest {
         // install) each authorize from the activation state in the head row.
         assertThat(fixture.ledger.count("from ma_session_journal_tx",
                 "for update")).isZero();
-        // Positive control: admission and verification together lock the head
-        // row twelve times, so the zero above cannot pass vacuously on a
-        // broken store.
+        // Positive control: admission and verification still lock the head row
+        // after collapsing duplicate per-transaction head locks, so the zero
+        // above cannot pass vacuously on a broken store.
         assertThat(fixture.ledger.count(
                 "from ma_session_head", "for update"))
-                .isEqualTo(12);
+                .isBetween(6L, 7L);
     }
 
     @Test

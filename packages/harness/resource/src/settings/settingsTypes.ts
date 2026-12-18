@@ -42,7 +42,10 @@ export interface SettingsValues {
   >;
   strictKnownMarketplaces?: boolean;
   blockedMarketplaces?: string[];
-  skillOverrides?: Record<string, string>;
+  skillOverrides?: Record<
+    string,
+    'on' | 'name-only' | 'user-invocable-only' | 'off'
+  >;
 }
 
 export type SettingsSource = 'user' | 'project' | 'local';

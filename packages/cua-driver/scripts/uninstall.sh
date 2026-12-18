@@ -314,7 +314,7 @@ prepare_payload_operand() {
             return 1
         fi
         # A sentinel protects trailing newlines from command substitution.
-        payload="$(CDPATH= cd -- "$payload" && pwd -P && printf '.')" || return 1
+        payload="$(CDPATH='' cd -- "$payload" && pwd -P && printf '.')" || return 1
         payload="${payload%$'\n.'}"
         if [[ "$payload" == "/" ]]; then
             printf 'error: unsafe release removal operand: /\n' >&2
@@ -325,7 +325,7 @@ prepare_payload_operand() {
             */*) parent="${payload%/*}"; [[ -n "$parent" ]] || parent="/" ;;
             *) parent="." ;;
         esac
-        parent="$(CDPATH= cd -- "$parent" && pwd -P && printf '.')" || return 1
+        parent="$(CDPATH='' cd -- "$parent" && pwd -P && printf '.')" || return 1
         parent="${parent%$'\n.'}"
         payload="$parent/${payload##*/}"
     fi

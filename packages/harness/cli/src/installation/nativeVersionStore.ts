@@ -49,7 +49,7 @@ export function createNativeVersionStore(paths: NativePaths) {
    * Archive-tool failures are only attributable through the exit code and stderr
    * (corrupt archive vs missing tool vs unwritable target). Both usually already
    * sit in the message, so append only what is missing — and bounded, because
-   * log output truncates long messages.
+   * telemetry truncates long messages.
    */
   function annotateExecError(error: unknown, command: string): Error {
     const base = error instanceof Error ? error : new Error(String(error));

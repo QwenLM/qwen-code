@@ -3,18 +3,23 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -25,22 +30,59 @@ final class RuntimeExecutionState {
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeSessionRepository sessionRepository;
     private final ToolExecutionRepository executionRepository;
+    private final RuntimeTransport transport;
     private final String brokerOwnerId;
     private final Duration dispatchLeaseDuration;
     private final Clock clock;
+    private final Consumer<String> onBackgroundSettled;
 
     RuntimeExecutionState(RuntimeBindingRepository bindingRepository,
             RuntimeSessionRepository sessionRepository,
             ToolExecutionRepository executionRepository,
+            RuntimeTransport transport,
             String brokerOwnerId,
             Duration dispatchLeaseDuration,
-            Clock clock) {
+            Clock clock,
+            Consumer<String> onBackgroundSettled) {
         this.bindingRepository = bindingRepository;
         this.sessionRepository = sessionRepository;
         this.executionRepository = executionRepository;
+        this.transport = transport;
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
         this.clock = clock;
+        this.onBackgroundSettled = onBackgroundSettled == null ? ignored -> {} : onBackgroundSettled;
+    }
+
+    ToolExecutionRecord admitExecution(SessionContext context, ToolExecutionRecord candidate, boolean dispatch) {
+        ToolExecutionRecord record = executionRepository.findByIdempotencyKey(candidate.getIdempotencyKey());
+        if (record == null) {
+            transport.requireExecutionAdmission(context.lease(), context.session());
+            try {
+                record = bindingRepository.admitExecution(sessionRepository, executionRepository, candidate);
+            } catch (IllegalArgumentException exception) {
+                throw conflict("runtime_execution_conflict", "execution identity is already in use", exception);
+            }
+        } else if (record.sameRequest(candidate) && dispatch
+                && (record.getState() == ToolExecutionRecord.State.PREPARED
+                        || record.getState() == ToolExecutionRecord.State.DISPATCHING)) {
+            transport.requireExecutionAdmission(context.lease(), context.session());
+        }
+        if (!record.sameRequest(candidate)) {
+            throw conflict("runtime_idempotency_conflict", "idempotency key belongs to another request");
+        }
+        return record;
+    }
+
+    void requireConfinedShellForDispatch(RuntimeScope scope, ToolExecutionRecord record, String toolName, Object input) {
+        if (WorkspaceExecutionProfile.isConfined(scope.getCapabilityDigest())
+                && !WorkspaceExecutionProfile.allowsConfinedShell(toolName, input)) {
+            executionRepository.settlePrepared(record, Map.of(
+                    "executionStatus", "not_started", "responseParts", List.of(),
+                    "error", Map.of("type", WorkspaceExecutionProfile.CONFINEMENT_DENIED,
+                            "message", "The selected Runtime admits only confined foreground Shell.")), clock.instant());
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
     }
 
     void settleExecution(ToolExecutionRecord original, Map<String, Object> result) {
@@ -272,10 +314,12 @@ final class RuntimeExecutionState {
             ToolExecutionRecord current = executionRepository
                     .findByExecutionCallId(process.getExecutionCallId());
             if (current == null || current.isTerminal()) {
+                onBackgroundSettled.accept(process.getExecutionCallId());
                 return;
             }
             if (executionRepository.settlePrepared(current, result,
                     clock.instant()) != null) {
+                onBackgroundSettled.accept(process.getExecutionCallId());
                 return;
             }
         }

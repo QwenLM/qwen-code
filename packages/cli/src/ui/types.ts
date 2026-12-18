@@ -137,6 +137,8 @@ export interface CompressionProps {
    */
   originalTokenCountIsEstimated?: boolean;
   newTokenCountIsEstimated?: boolean;
+  /** Allowlisted API error detail when compression failed due to an API error. */
+  apiErrorDetail?: string;
 }
 
 /**
@@ -1052,6 +1054,7 @@ export interface ConfirmationRequest {
   signal?: AbortSignal;
   isCurrent?: () => boolean;
   prompt: ReactNode;
+  allowHistoryScroll?: boolean;
   onConfirm: (confirm: boolean) => void;
 }
 

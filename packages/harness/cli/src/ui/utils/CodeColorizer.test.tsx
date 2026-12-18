@@ -17,8 +17,10 @@ import { renderToAnsiString } from './staticRender.js';
 import { renderWithProviders } from '../../test-utils/render.js';
 import { createMockSettings } from '../../test-utils/settings.js';
 import { Link } from '../components/shared/Link.js';
+import { MarkdownDisplay } from './MarkdownDisplay.js';
 
 const highlightMode = vi.hoisted(() => ({ value: 'normal' }));
+const highlightCalls = vi.hoisted(() => ({ explicit: vi.fn(), auto: vi.fn() }));
 vi.mock('lowlight', async (importOriginal) => {
   const original = await importOriginal<typeof import('lowlight')>();
   return {
@@ -28,8 +30,8 @@ vi.mock('lowlight', async (importOriginal) => {
       const highlight = (
         ...params: Parameters<typeof highlighter.highlight>
       ) => {
-        if (highlightMode.value === 'throw')
-          throw new Error('Highlight failed');
+        highlightCalls.explicit(...params);
+        if (highlightMode.value === 'throw') throw new Error('Highlight failed');
         if (highlightMode.value === 'empty')
           return { type: 'root' as const, children: [] };
         return highlighter.highlight(...params);
@@ -37,10 +39,7 @@ vi.mock('lowlight', async (importOriginal) => {
       const highlightAuto = (
         ...params: Parameters<typeof highlighter.highlightAuto>
       ) => {
-        if (highlightMode.value === 'throw')
-          throw new Error('Highlight failed');
-        if (highlightMode.value === 'empty')
-          return { type: 'root' as const, children: [] };
+        highlightCalls.auto(...params);
         return highlighter.highlightAuto(...params);
       };
       return { ...highlighter, highlight, highlightAuto };
@@ -75,6 +74,8 @@ function textRuns(
 
 afterEach(() => {
   highlightMode.value = 'normal';
+  highlightCalls.explicit.mockClear();
+  highlightCalls.auto.mockClear();
 });
 
 // The shared test alias discards colors. Exercise the real ANSI tokenizer.
@@ -252,6 +253,27 @@ describe('colorizeCode', () => {
     ).toBe(url);
   });
 
+  it.each([null, 'unknown-test-language'])(
+    'renders code with language %s without invoking a highlighter',
+    (language) => {
+      const runs = textRuns(
+        colorizeCode({
+          code: `\x1b[31m${code}\x1b[0m`,
+          language,
+          settings: createMockSettings(),
+          hideLineNumbers: true,
+          maxWidth: 80,
+          returnLines: true,
+          linkUrls: true,
+        }),
+      );
+      expect(runs.map((run) => run.text).join('')).toBe(code);
+      expect(runs.find((run) => run.href === url)?.text).toBe(url);
+      expect(highlightCalls.auto).not.toHaveBeenCalled();
+      expect(highlightCalls.explicit).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['empty', 'throw'])(
     'links plain text when highlighting returns %s',
     (mode) => {
@@ -259,6 +281,7 @@ describe('colorizeCode', () => {
       const runs = textRuns(
         colorizeCode({
           code,
+          language: 'javascript',
           settings: createMockSettings(),
           hideLineNumbers: true,
           maxWidth: 80,
@@ -275,6 +298,56 @@ describe('colorizeCode', () => {
       ).toBe(url);
     },
   );
+
+  it.each(['javascript', 'javascript title="demo.js"'])('only highlights changed and new lines as a %s fenced block streams', async (info) => {
+    const firstLine = 'const first = 1;';
+    const partialLine = 'const second';
+    const secondLine = `${partialLine} = 2;`;
+    const thirdLine = 'const third = 3;';
+    const fence = `\`\`\`${info}\n${firstLine}\n`;
+    const initial = { text: fence + partialLine, isPending: true };
+    let update!: React.Dispatch<React.SetStateAction<typeof initial>>;
+    function StreamingDisplay() {
+      const [state, setState] = React.useState(initial);
+      update = setState;
+      return (
+        <MarkdownDisplay
+          {...state}
+          terminalWidth={80}
+          availableTerminalHeight={40}
+        />
+      );
+    }
+    const view = await renderWithProviders(<StreamingDisplay />);
+    try {
+      expect(highlightCalls.explicit.mock.calls).toEqual([
+        ['javascript', firstLine],
+        ['javascript', partialLine],
+      ]);
+      highlightCalls.explicit.mockClear();
+
+      const fullCode = `${fence}${secondLine}\n${thirdLine}`;
+      await act(async () => update({ text: fullCode, isPending: true }));
+      await view.waitUntilReady();
+      expect(highlightCalls.explicit.mock.calls).toEqual([
+        ['javascript', secondLine],
+        ['javascript', thirdLine],
+      ]);
+      expect(view.lastFrame()).toContain(thirdLine);
+      highlightCalls.explicit.mockClear();
+
+      await act(async () =>
+        update({ text: `${fullCode}\n\`\`\``, isPending: false }),
+      );
+      await view.waitUntilReady();
+      expect(highlightCalls.explicit).not.toHaveBeenCalled();
+      expect(view.lastFrame()).toContain(firstLine);
+      expect(view.lastFrame()).toContain(secondLine);
+      expect(view.lastFrame()).toContain(thirdLine);
+    } finally {
+      view.unmount();
+    }
+  });
 
   it('does not auto-link other colorizeCode callers by default', () => {
     const runs = textRuns(

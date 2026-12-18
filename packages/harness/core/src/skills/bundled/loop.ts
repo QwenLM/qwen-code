@@ -25,6 +25,7 @@ import {
 } from '../../tools/definitions/base-declarations.js';
 import type { BundledSkillRegistrar } from './index.js';
 import { hasLoopMd } from './loop-md.js';
+import { markCronCreateOrigin } from '../../cron/cron-create-origin.js';
 import { CONFIG_DIR } from '../../utils/paths.js';
 
 /**
@@ -396,13 +397,19 @@ export function registerLoopSkill(registrar: BundledSkillRegistrar): void {
     whenToUse:
       'When the user wants to set up a recurring task, poll for status, monitor something, or run something repeatedly. Supports fixed intervals (e.g. "every 5 minutes") and dynamic self-pacing (agent decides timing). Do NOT invoke for one-off tasks.',
     argumentHint: '[interval] <prompt>',
-    async getBody(args, _context?: LoopBodyContext) {
+    async getBody(args, context?: LoopBodyContext) {
       const trimmed = (args ?? '').trim();
+      // Every branch below hands the model a prompt telling it to schedule
+      // something. The tool call it makes is indistinguishable from the model
+      // scheduling on its own initiative, so the origin is marked here — against
+      // this session — and consumed by whichever scheduling tool runs next in it.
+      const sessionId = context?.sessionId ?? '';
 
       // No args: if loop.md exists, use it as default task list
       if (!trimmed) {
         const loopMd = await hasLoopMd();
         if (loopMd) {
+          markCronCreateOrigin(sessionId, 'loop_command');
           return buildLoopMdPrompt();
         }
         return USAGE_MESSAGE;
@@ -417,10 +424,12 @@ export function registerLoopSkill(registrar: BundledSkillRegistrar): void {
         if (!parsed.prompt.trim()) {
           return USAGE_MESSAGE;
         }
+        markCronCreateOrigin(sessionId, 'loop_command');
         return buildFixedPrompt(parsed.interval!, parsed.prompt, loopMdExists, parsed.durable, parsed.durableDays, parsed.maxTurns, parsed.maxCredits);
       }
 
       // Dynamic-pacing mode
+      markCronCreateOrigin(sessionId, 'loop_command');
       if (!parsed.prompt.trim()) {
         // No prompt = autonomous loop
         return buildAutonomousPrompt();

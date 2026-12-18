@@ -23,6 +23,7 @@ import type { EventEmitter } from 'node:events';
 import stableStringify from 'json-stable-stringify';
 import type {
   GetPromptResult,
+  JSONRPCMessage,
   ListResourcesResult,
   ReadResourceResult,
   Resource,
@@ -33,6 +34,7 @@ import type {
   MCPServerConfig,
 } from '../mcpServerConfig.js';
 import { createSdkMcpServerConfig } from '../mcpServerConfig.js';
+import { toMcpPluginOwner } from '../../plugins/management/pluginMcpOwner.js';
 import { MCPOAuthTokenStorage } from '../oauth-token-storage.js';
 import {
   registerMcpOAuthOpener,
@@ -191,6 +193,8 @@ export class SessionMcpManager {
   private readonly disabled = new Set<string>();
   private unsubscribe: (() => void) | undefined;
   private gateStarted = false;
+  /** Allow/deny decisions the current server set was last reloaded with. */
+  private lastGateFingerprint: string | undefined;
   private discoveryState: MCPDiscoveryState = MCPDiscoveryState.NOT_STARTED;
   private readonly lastErrors = new Map<string, string>();
   private readonly toolListListeners = new Set<() => void>();
@@ -223,6 +227,8 @@ export class SessionMcpManager {
     (name: string) => void
   >();
   private authorizationStopped = false;
+  /** Set before teardown: a shared connection attempt must not rebind later. */
+  private disposed = false;
 
   private readonly cwd: string;
   private readonly mcpConfigPaths: readonly string[];
@@ -309,9 +315,7 @@ export class SessionMcpManager {
       })();
       await this.discoveryPreparation;
       this.discoveryPreparation = undefined;
-      this.mcpServerGate.start?.(() => {
-        void this.reconcileMcpGate();
-      });
+      this.mcpServerGate.start?.(() => this.reconcileMcpGate());
       this.gateStarted = true;
       this.unsubscribe = this.mcpManager.addListener((key, event) =>
         this.onPoolEvent(key, event),
@@ -338,6 +342,7 @@ export class SessionMcpManager {
   async dispose(): Promise<void> {
     const startedAt = Date.now();
     const activeServers = this.activeKeys.size;
+    this.disposed = true;
     runLogger.log(
       `[session-mcp] dispose started session=${this.context.getSessionId()} activeServers=${activeServers}`,
     );
@@ -528,6 +533,10 @@ export class SessionMcpManager {
     this.entries = nextEntries;
     this.keysByName = nextKeysByName;
     this.activeKeys = nextActive;
+    // Record the decisions before the slow connect below: a policy event that
+    // arrives while connections are still settling must see the decisions this
+    // reload already made instead of queuing an identical repeat.
+    this.lastGateFingerprint = this.gateFingerprint();
 
     if (removed.length > 0) {
       runLogger.log(
@@ -543,7 +552,7 @@ export class SessionMcpManager {
     }
     options?.assertCurrent?.();
     if (registrations.length > 0) {
-      await this.registerWithPool('configured', registrations, removed.length);
+      await this.registerWithPool('configured', registrations);
     }
     options?.assertCurrent?.();
     this.discoveryState = MCPDiscoveryState.COMPLETED;
@@ -556,7 +565,6 @@ export class SessionMcpManager {
   private async registerWithPool(
     kind: 'configured' | 'sdk' | 'plugin' | 'dynamic',
     registrations: readonly McpServerRegistration[],
-    _removedServerCount = 0,
   ): Promise<{
     durationMs: number;
     newConnectionCount: number;
@@ -579,6 +587,10 @@ export class SessionMcpManager {
         this.context.getSessionId(),
         registrations,
         this.canAuthenticateInteractively(),
+        {
+          isCurrent: (key) =>
+            !this.disposed && this.activeKeys.has(mcpServerKeyId(key)),
+        },
       );
       for (const { key } of registrations) {
         const pending =
@@ -609,6 +621,7 @@ export class SessionMcpManager {
     runLogger.log(
       `[session-mcp] register completed session=${this.context.getSessionId()} kind=${kind} servers=${registrations.length} newConnections=${stats.newConnectionCount} reusedConnections=${stats.reusedConnectionCount} durationMs=${durationMs}`,
     );
+
     return {
       durationMs,
       newConnectionCount: stats.newConnectionCount,
@@ -752,6 +765,8 @@ export class SessionMcpManager {
       case 'prompts':
       case 'resources':
         break;
+      case 'resource_updated':
+        return;
       case 'status':
         if (event.status === MCPServerStatus.CONNECTED) {
           this.clearAuthPseudoTool(key.name);
@@ -1044,10 +1059,11 @@ export class SessionMcpManager {
   async listResources(
     serverName: string,
     cursor?: string,
+    options?: { signal?: AbortSignal },
   ): Promise<ListResourcesResult> {
     const client = this.getClientByName(serverName);
     if (!client) throw new Error(`Unknown MCP server '${serverName}'`);
-    return client.listResourcesPage(cursor);
+    return client.listResourcesPage(cursor, options);
   }
 
   async readResource(
@@ -1059,6 +1075,32 @@ export class SessionMcpManager {
       requestMeta: this.requestMeta,
       signal: options?.signal,
     });
+  }
+
+  async subscribeResource(
+    serverName: string,
+    uri: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<void> {
+    await this.mcpManager.subscribeResource(
+      this.requireKey(serverName),
+      uri,
+      `session:${this.context.getSessionId()}`,
+      options,
+    );
+  }
+
+  async unsubscribeResource(
+    serverName: string,
+    uri: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<void> {
+    await this.mcpManager.unsubscribeResource(
+      this.requireKey(serverName),
+      uri,
+      `session:${this.context.getSessionId()}`,
+      options,
+    );
   }
 
   /** Calls a tool on one active server, with the raw MCP result. */
@@ -1623,19 +1665,121 @@ export class SessionMcpManager {
     );
   }
 
+  /**
+   * Routes an inbound JSON-RPC message (such as a server-initiated notification)
+   * from the SDK process into the named SDK-hosted MCP server's transport.
+   */
+  deliverSdkMcpMessage(name: string, message: JSONRPCMessage): boolean {
+    const key = this.sdkKeys.get(name);
+    if (!key) return false;
+    const client = this.mcpManager.getClient(key);
+    return client?.deliverInboundMessage(message) === true;
+  }
+
   // ── plugin servers (standard pooled clients, source=plugin:<id>~<digest>) ──
 
-  async startPlugin(
-    owner: McpPluginOwner,
-    options?: { readonly waitForConnections?: boolean },
-  ): Promise<void> {
+  /**
+   * Reconciles plugin-declared MCP servers with this session's current plugin
+   * snapshot. A reload of MCP sources must not reload the plugin source itself
+   * (that is `reload_plugins`); it only binds what the session already knows.
+   * Plugins absent from the snapshot are stopped; known-but-inactive ones get
+   * one more gate evaluation so a newly allowed server can become active.
+   */
+  async syncPluginsFromSnapshot(): Promise<void> {
+    if (this.context.getPluginMcpServersEnabled?.() === false) return;
+    const snapshot = this.context.getEnabledPlugins?.();
+    if (!snapshot) return;
     const startedAt = Date.now();
-    const servers = owner.mcpServers ?? {};
-    if (Object.keys(servers).some((name) => name.startsWith('enterprise_'))) {
+    const owners: McpPluginOwner[] = [];
+    for (const plugin of snapshot) {
+      if (plugin.enabled === false) continue;
+      if (!plugin.mcpServers || Object.keys(plugin.mcpServers).length === 0) {
+        continue;
+      }
+      owners.push(toMcpPluginOwner(plugin));
+    }
+
+    const snapshotIds = new Set(owners.map((owner) => owner.id));
+    for (const pluginId of [...this.pluginKeys.keys()]) {
+      if (snapshotIds.has(pluginId)) continue;
+      const owner = this.pluginOwnerFromEntries(pluginId);
+      if (owner) await this.stopPlugin(owner);
+    }
+
+    const toStart = owners.filter((owner) => {
+      const ids = this.pluginKeys.get(owner.id);
+      return (
+        ids === undefined || !ids.every((id) => this.activeKeys.has(id))
+      );
+    });
+    if (toStart.length > 0) await this.startPlugins(toStart);
+
+    runLogger.log(
+      `[session-mcp] plugin snapshot sync session=${this.context.getSessionId()} plugins=${owners.length} started=${toStart.length} durationMs=${Date.now() - startedAt}`,
+    );
+  }
+
+  private pluginOwnerFromEntries(
+    pluginId: string,
+  ): McpPluginOwner | undefined {
+    for (const id of this.pluginKeys.get(pluginId) ?? []) {
+      const entry = this.ownedEntries.get(id) ?? this.entries.get(id);
+      const plugin = entry?.config.plugin;
+      if (plugin) {
+        return {
+          name: plugin.name,
+          path: plugin.path,
+          id: plugin.id,
+          ...(plugin.version !== undefined ? { version: plugin.version } : {}),
+        };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Starts the MCP servers declared by a batch of plugins.
+   *
+   * Plugins are independent: one slow or failing plugin must not delay the
+   * admission and publication of another. Connections are established in the
+   * background by the pool (per-key single-flight still deduplicates), and a
+   * failure is reported per plugin instead of aborting the batch.
+   */
+  async startPlugins(owners: readonly McpPluginOwner[]): Promise<void> {
+    const startedAt = Date.now();
+    for (const owner of owners) this.assertPluginOwner(owner);
+    await Promise.all(
+      owners.map(async (owner) => {
+        try {
+          await this.startPluginNow(owner);
+        } catch (error) {
+          runLogger.warn(
+            `[session-mcp] plugin start failed session=${this.context.getSessionId()} plugin=${owner.id}`,
+            error,
+          );
+        }
+      }),
+    );
+    runLogger.log(
+      `[session-mcp] plugins start completed session=${this.context.getSessionId()} plugins=${owners.length} durationMs=${Date.now() - startedAt}`,
+    );
+  }
+
+  private assertPluginOwner(owner: McpPluginOwner): void {
+    if (
+      Object.keys(owner.mcpServers ?? {}).some((name) =>
+        name.startsWith('enterprise_'),
+      )
+    ) {
       throw new Error(
         'The enterprise_ MCP namespace is reserved for managed resources.',
       );
     }
+  }
+
+  private async startPluginNow(owner: McpPluginOwner): Promise<void> {
+    const startedAt = Date.now();
+    const servers = owner.mcpServers ?? {};
     runLogger.log(
       `[session-mcp] plugin start session=${this.context.getSessionId()} plugin=${owner.id} servers=${Object.keys(servers).length} names=${Object.keys(servers).join(',')}`,
     );
@@ -1662,17 +1806,12 @@ export class SessionMcpManager {
       regs.map((reg) => mcpServerKeyId(reg.key)),
     );
     if (admitted.length > 0) {
-      const registration = this.registerWithPool('plugin', admitted);
-      if (options?.waitForConnections === false) {
-        void registration.catch((error: unknown) => {
-          runLogger.warn(
-            `[session-mcp] plugin registration failed session=${this.context.getSessionId()} plugin=${owner.id}`,
-            error,
-          );
-        });
-      } else {
-        await registration;
-      }
+      void this.registerWithPool('plugin', admitted).catch((error: unknown) => {
+        runLogger.warn(
+          `[session-mcp] plugin registration failed session=${this.context.getSessionId()} plugin=${owner.id}`,
+          error,
+        );
+      });
     }
     this.publishAll();
     runLogger.log(
@@ -1781,7 +1920,37 @@ export class SessionMcpManager {
 
   /** Re-evaluate the gate for every server after a policy/settings change. */
   async reconcileMcpGate(): Promise<void> {
-    await this.reloadMcpServers();
+    const fingerprint = this.gateFingerprint();
+    if (fingerprint !== undefined && fingerprint === this.lastGateFingerprint) {
+      runLogger.log(
+        `[session-mcp] gate reconcile skipped session=${this.context.getSessionId()} reason=unchanged`,
+      );
+      return;
+    }
+    try {
+      await this.reloadMcpServers();
+    } catch (error) {
+      if (this.lastGateFingerprint === fingerprint) {
+        this.lastGateFingerprint = undefined;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The gate decision per server. A policy refresh that changes no decision
+   * must not reload: the reload would re-dial every disconnected connector and
+   * restart slow or failing transports for nothing.
+   */
+  private gateFingerprint(): string | undefined {
+    if (!this.gateStarted) return undefined;
+    const decisions: string[] = [];
+    for (const entry of this.entries.values()) {
+      const decision = this.evaluateGate(entry.config, entry.key.name);
+      decisions.push(`${entry.key.name}:${decision.allowed ? 1 : 0}`);
+    }
+    decisions.sort();
+    return decisions.join('|');
   }
 
   /** The session's servers are loaded from the context; alias for the reload. */

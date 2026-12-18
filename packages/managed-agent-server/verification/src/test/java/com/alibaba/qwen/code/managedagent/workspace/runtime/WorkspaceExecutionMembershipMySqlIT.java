@@ -90,7 +90,7 @@ class WorkspaceExecutionMembershipMySqlIT {
         var runtime = fixture.runtime("held-guard");
         try (var pool = Executors.newSingleThreadExecutor(); var blocker = lock(
                 "SELECT tenant_id FROM ma_tenant_guard WHERE tenant_id = ?"
-                        + " AND guard_domain = 'runtime_placement' FOR UPDATE",
+                        + " AND guard_domain = 'placement' FOR UPDATE",
                 fixture.tenant)) {
             try {
                 pool.submit(() -> {
@@ -148,6 +148,24 @@ class WorkspaceExecutionMembershipMySqlIT {
         authority.release(second.session.workspace(), b.session());
         checkMembers(first);
         checkMembers(second);
+    }
+
+    @Test
+    void confinedHandbackClearsTheCanonicalStorageIdExactlyOnce() throws Exception {
+        var fixture = new Fixture(source, jdbc, store);
+        var runtime = fixture.runtime("confined-handback");
+        var workspace = fixture.session.workspace();
+        authority.claim(workspace, runtime.session());
+        assertThat(authority.hasHolder(runtime.binding())).isTrue();
+        checkMembers(fixture);
+
+        var releasing = fixture.bindings.beginSessionRelease(fixture.sessions, fixture.executions, runtime.session());
+        assertThat(releasing.getState()).isEqualTo(RuntimeSessionRecord.State.RELEASING);
+        authority.releaseConfined(workspace, releasing, runtime.binding());
+        authority.releaseConfined(workspace, releasing, runtime.binding());
+
+        assertThat(authority.hasHolder(runtime.binding())).isFalse();
+        checkMembers(fixture);
     }
 
     @Test

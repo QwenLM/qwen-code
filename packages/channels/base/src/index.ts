@@ -110,7 +110,10 @@ export type {
   ChannelLoopController,
 } from './ChannelBase.js';
 export { ChannelLoopScheduler } from './ChannelLoopScheduler.js';
-export { CHANNEL_LOOP_MCP_SERVER_NAME } from './ChannelLoopTools.js';
+export {
+  CHANNEL_LOOP_MCP_SERVER_NAME,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
+} from './ChannelLoopTools.js';
 export type {
   ChannelLoopSchedulerOptions,
   ChannelLoopRunner,
@@ -134,6 +137,10 @@ export type {
   ChannelLoopStatus,
   ChannelLoopStoreOptions,
 } from './ChannelLoopStore.js';
+export {
+  formatChannelRecommendedLabel,
+  stripTrailingRecommendedMarkers,
+} from './recommended-label.js';
 export { resolvePrivatePolicy } from './private-policy.js';
 export { PairingStore } from './PairingStore.js';
 export type {

@@ -4,12 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useDaemonAvailability } from '../daemon/availability-context.js';
+import {
+  buildDaemonResourceHeadroom,
+  type DaemonResourceSnapshots,
+} from './sidebar/daemon-resource-headroom';
+import type { DaemonResourceInspectTarget } from './sidebar/DaemonResourcePills';
+import {
+  useDaemonAvailability,
+  useDaemonAvailabilityController,
+} from '../daemon/availability-context.js';
 import {
   useCallback,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,28 +31,23 @@ import {
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
-  STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionGroupPresetColor,
-  type DaemonSessionPrInfo,
   type DaemonSessionSummary,
-  type DaemonStandaloneSessionSummary,
-  type DaemonStatusReportSession,
   type DaemonSessionClient,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import {
   ArchiveIcon,
   ArrowUpDownIcon,
-  CircleIcon,
-  CircleHelpIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CornerDownRightIcon,
   GitPullRequestIcon,
   InfoIcon,
-  ShieldQuestionIcon,
+  PowerOffIcon,
   DownloadIcon,
-  FunnelIcon,
-  PenLineIcon,
-  RefreshCwIcon,
-  SearchIcon,
+  PencilIcon,
+  SquareIcon,
   Trash2Icon,
 } from 'lucide-react';
 import {
@@ -57,20 +61,26 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { useI18n } from '../i18n';
+import { useWebShellPortalRoot } from '../portalRoot';
 import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
 import { SessionPrBadge } from './SessionPrBadge';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { buildSplitUrl, MAX_SPLIT_PANES } from '../utils/splitUrl';
 import { workspaceLabel, workspaceLabelForCwd } from '../utils/workspace';
+import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
 import { useWorkspaceSessionLiveState } from '../session-catalog/workspace-session-live-state';
-import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
+import {
+  useSessionCatalogController,
+  useWorkspaceLiveStateCoverage,
+} from '../session-catalog/session-catalog-hooks';
 import { hasLiveWork } from '../session-catalog/session-live-work';
 import { getDaemonToken } from '../config/daemon';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_LIVE_STATE_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
 } from '../constants/sessions';
@@ -80,14 +90,13 @@ import {
   type BindSessionPrPayload,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import { resolveParentNavigationWorkspaceFacts } from './sidebar/SessionTreeControls';
+import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import { isAbsolutePath } from './sidebar/WorkspaceSection';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { Checkbox } from './ui/checkbox';
 import { Input } from './ui/input';
-import { Spinner } from './ui/spinner';
-import { Label } from './ui/label';
-import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import {
   DataTable,
   DataTablePagination,
@@ -104,196 +113,105 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from './ui/alert-dialog';
+import {
+  executeSessionControlBatch,
+  formatControlBatchError,
+  type OverviewControlMutation,
+  type OverviewControlTarget,
+} from './overview/overview-actions';
+import {
+  buildOverviewDisplayRows,
+  countOverviewFilters,
+  deriveSessionCards,
+  getSessionIdentity,
+  isCancellableCard,
+  isCurrentSession,
+  isLiveVoiceCard,
+  isStackBlockingCard,
+  matchesOverviewFilter,
+  openSessionContext,
+  readOverviewGroupingPreference,
+  writeOverviewGroupingPreference,
+  type OverviewDisplayRow,
+  type OverviewGrouping,
+  type SessionCard,
+  type SessionCardStatus,
+  type SessionIdentity,
+  type SessionOverviewFilter,
+} from './overview/overview-model';
+import {
+  OverviewGroupBadges,
+  OverviewMobileProgressStrip,
+  OverviewRowStatusCue,
+  OverviewStatusCell,
+} from './overview/OverviewProgressBadges';
+import { OverviewStackBadge } from './overview/OverviewStackBadge';
+import { OverviewWithSideSession } from './overview/OverviewSplitShell';
+import {
+  OVERVIEW_COMPACT_COLUMN_VISIBILITY,
+  OVERVIEW_FULL_COLUMN_VISIBILITY,
+} from './overview/overview-side-session-model';
+import type { OverviewSideSessionHost } from './overview/overview-side-session-types';
+import { useOverviewSideSession } from './overview/use-overview-side-session';
+import {
+  useOverviewManagedFleet,
+  type SessionOverviewManagedProps,
+} from './managed/use-managed-fleet';
+import {
+  ManagedFleetPendingQueue,
+  ManagedFleetProviderTabs,
+  ManagedFleetSection,
+  ManagedFleetSectionHeader,
+} from './managed/ManagedFleetSection';
+import { OverviewModelControls } from './overview/OverviewModelControls';
+import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
+import { OverviewDesktopToolbar } from './overview/OverviewDesktopToolbar';
+import { OverviewEmptyMessage } from './overview/OverviewEmptyMessage';
+import { OverviewStaleNotice } from './overview/OverviewStaleNotice';
+import { OverviewMobileBatchBar } from './overview/OverviewMobileBatchBar';
+import { OverviewMobileList } from './overview/OverviewMobileList';
+import { OverviewMobileLoadMore } from './overview/OverviewMobileLoadMore';
+import {
+  OverviewMobileSelectionBar,
+  useMobileSelectionMode,
+} from './overview/OverviewMobileSelectionBar';
+import {
+  OVERVIEW_PAGE_SIZES,
+  readOverviewPageSize,
+  useMobileLoadMore,
+  writeOverviewPageSize,
+} from './overview/use-mobile-load-more';
+import {
+  deriveOverviewTriage,
+  matchesOverviewTriage,
+  sortCardsForTriage,
+} from './overview/overview-triage';
+import type { OverviewTriageFilter as TriageFilter } from './overview/overview-triage';
+import { OverviewTriageSummary } from './overview/OverviewTriageSummary';
+import {
+  OVERVIEW_NARROW_MEDIA_QUERY,
+  OverviewMobileToolbar,
+} from './overview/OverviewMobileToolbar';
+import { useOverviewModels } from './overview/use-overview-models';
+import { useOverviewResumeRefresh } from './overview/use-overview-resume-refresh';
+import { useStandaloneOverviewSessions } from './overview/use-standalone-overview-sessions';
+import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
+import {
+  SubSessionsOverview,
+  type SubSessionOpenTarget,
+} from './overview/SubSessionsOverview';
 import styles from './SessionOverviewPanel.module.css';
+
+export { deriveSessionCards, type SessionCard, type SessionCardStatus };
 
 // The daemon's live-state channel (2s, coordinated through the shared session
 // catalog) is the primary refresh path when advertised; the full-list catalog
-// poll is only the fallback for daemons without the feature. Full status fans
-// out expensive diagnostics, so poll it less often, pause while hidden, and
-// never overlap requests.
+// poll is only the fallback for workspaces without live-state coverage. Full
+// status fans out expensive diagnostics, so request it only when an uncovered
+// non-live workspace remains, pause while hidden, and never overlap requests.
 const LIST_POLL_MS = 3000;
+const STANDALONE_IDLE_POLL_MS = 15000;
 const STATUS_POLL_MS = 10000;
-const PAGE_SIZE = 50;
-// The standalone route accepts up to 100 entries per page; 50 matches the
-// sidebar's standalone walk so both views fetch the same page shape.
-const STANDALONE_SESSIONS_PAGE_SIZE = 50;
-const PAGE_SIZES = [10, 50, 100] as const;
-const PAGE_SIZE_STORAGE_KEY = 'qwen-web-shell-session-overview-page-size';
-
-function readPageSize(): number {
-  if (typeof window === 'undefined') return PAGE_SIZE;
-  try {
-    const stored = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
-    return stored === 10 || stored === 50 || stored === 100
-      ? stored
-      : PAGE_SIZE;
-  } catch {
-    return PAGE_SIZE;
-  }
-}
-
-function writePageSize(pageSize: number): void {
-  try {
-    window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(pageSize));
-  } catch {
-    // localStorage can be unavailable in private or embedded contexts.
-  }
-}
-
-export type SessionCardStatus =
-  | 'needsApproval'
-  | 'askUserQuestion'
-  | 'running'
-  | 'idle';
-
-export interface SessionCard {
-  sessionId: string;
-  label: string;
-  status: SessionCardStatus;
-  updatedAt?: string;
-  color?: DaemonSessionGroupPresetColor | null;
-  isCurrent: boolean;
-  /** GitHub PRs bound to the session, in binding order (last = latest). */
-  prs?: DaemonSessionPrInfo[];
-  gitBranch?: string;
-  /** The workspace the session lives in. */
-  workspaceCwd: string;
-  /** Catalog the session came from; 'standalone' has no workspace of its own. */
-  sourceType?: string;
-  worktree?: DaemonSessionSummary['worktree'];
-}
-
-type SessionStatusFilter = 'all' | 'attention' | 'running' | 'idle';
-
-const STATUS_FILTERS: SessionStatusFilter[] = [
-  'all',
-  'attention',
-  'running',
-  'idle',
-];
-
-function matchesStatus(
-  card: SessionCard,
-  filter: SessionStatusFilter,
-): boolean {
-  return (
-    filter === 'all' ||
-    (filter === 'attention'
-      ? card.status === 'needsApproval' || card.status === 'askUserQuestion'
-      : card.status === filter)
-  );
-}
-
-type SessionIdentity = Pick<SessionCard, 'sessionId' | 'workspaceCwd'>;
-
-function getSessionIdentity(session: SessionIdentity): string {
-  return `${session.workspaceCwd}\0${session.sessionId}`;
-}
-
-/**
- * Standalone conversations live outside every workspace catalog, so opening
- * one through the workspace route would fail: rows from the standalone
- * catalog carry the standalone context to the open handler. The catalog
- * discriminator decides, never the cwd — an empty cwd means the primary
- * workspace everywhere else in this panel, and a standalone row's cwd is the
- * daemon's internal Conversations root.
- */
-function openSessionContext(
-  card: Pick<SessionCard, 'sourceType'>,
-): DaemonProductSessionContext | undefined {
-  return card.sourceType === 'standalone' ? { kind: 'standalone' } : undefined;
-}
-
-function isCurrentSession(
-  session: Pick<SessionCard, 'sessionId' | 'workspaceCwd' | 'sourceType'>,
-  currentSessionId: string | undefined,
-  currentWorkspaceCwd: string | undefined,
-  currentContextKind?: string,
-): boolean {
-  if (session.sessionId !== currentSessionId) return false;
-  // A standalone open session carries no product workspace cwd, so the cwd
-  // comparison can never match its internal-root card; key on the context
-  // kind plus the catalog discriminator instead (the sidebar matches on the
-  // id alone).
-  if (currentContextKind === 'standalone') {
-    return session.sourceType === 'standalone';
-  }
-  return !currentWorkspaceCwd || session.workspaceCwd === currentWorkspaceCwd;
-}
-
-const STATUS_PRIORITY: Record<SessionCardStatus, number> = {
-  needsApproval: 0,
-  askUserQuestion: 1,
-  running: 2,
-  idle: 3,
-};
-
-/**
- * Derive the ranked card set from the session list. The volatile live state
- * (`hasActivePrompt`, `isWaitingForPermission`, `isWaitingForUserQuestion`)
- * arrives on the summaries themselves — merged in by the shared session
- * catalog's live-state channel when the daemon advertises it, and carried on
- * plain list responses otherwise. `needsApproval` and `askUserQuestion` are
- * the actionable states (the session is blocked waiting for the user) and take
- * precedence over `running`. Sorted needs-approval → question → running →
- * idle, then most-recent first, so sessions that want attention float to the
- * top of a 10+ session grid.
- */
-export function deriveSessionCards(
-  sessions: DaemonSessionSummary[],
-  currentSessionId: string | undefined,
-  statusSessions: DaemonStatusReportSession[] = [],
-  currentWorkspaceCwd?: string,
-  currentContextKind?: string,
-): SessionCard[] {
-  const statusByIdentity = new Map(
-    statusSessions.map((session) => [getSessionIdentity(session), session]),
-  );
-  const cards = sessions.map((session): SessionCard => {
-    const status = statusByIdentity.get(getSessionIdentity(session));
-    const needsApproval =
-      session.isWaitingForPermission === true ||
-      (status?.pendingPermissionCount ?? 0) > 0;
-    const askUserQuestion =
-      !needsApproval && session.isWaitingForUserQuestion === true;
-    return {
-      sessionId: session.sessionId,
-      label: session.displayName?.trim() || session.sessionId.slice(0, 8),
-      status: needsApproval
-        ? 'needsApproval'
-        : askUserQuestion
-          ? 'askUserQuestion'
-          : (session.hasActivePrompt ?? status?.hasActivePrompt) ||
-              session.activeWorkState === 'active'
-            ? 'running'
-            : 'idle',
-      updatedAt: session.updatedAt || session.createdAt,
-      color: session.color,
-      isCurrent: isCurrentSession(
-        session,
-        currentSessionId,
-        currentWorkspaceCwd,
-        currentContextKind,
-      ),
-      prs: session.prs,
-      gitBranch:
-        session.worktree?.branch ||
-        session.worktree?.slug ||
-        session.branch?.name,
-      workspaceCwd: session.workspaceCwd,
-      sourceType: session.sourceType,
-      ...(session.worktree ? { worktree: session.worktree } : {}),
-    };
-  });
-  cards.sort((a, b) => {
-    const byStatus = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
-    if (byStatus !== 0) return byStatus;
-    // ISO timestamps sort lexicographically; newest first.
-    return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
-  });
-  return cards;
-}
-
 function cx(...classes: Array<string | false | undefined>): string {
   return classes.filter(Boolean).join(' ');
 }
@@ -319,31 +237,54 @@ function colorDotClass(
   }
 }
 
-function SessionOverviewPanelInner({
-  onOpenSession,
-  onOpenSplit,
-  onCurrentSessionRemoved,
-  includeOtherWorkspaces,
-  workspaceCwd,
-  manageLiveState,
-  onLiveStateWorkspaceCwdsChange,
-}: {
+interface SessionOverviewPanelProps {
   onOpenSession: (
     sessionId: string,
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
   ) => void;
+  onOpenSessionInPanel?: (target: SubSessionOpenTarget) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;
-  includeOtherWorkspaces: boolean;
+  includeOtherWorkspaces?: boolean;
   workspaceCwd?: string;
-  manageLiveState: boolean;
+  manageLiveState?: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+  hostLiveStateWorkspaceCwds?: readonly string[];
+  sideSessionHost?: OverviewSideSessionHost;
+  managedFleet?: SessionOverviewManagedProps;
+  resourceHealth?: DaemonResourceSnapshots;
+  onInspectDaemonResource?: (target: DaemonResourceInspectTarget) => void;
+}
+
+function SessionOverviewPanelInner({
+  onOpenSession,
+  onOpenSessionInPanel,
+  onOpenSplit,
+  onCurrentSessionRemoved,
+  includeOtherWorkspaces,
+  workspaceCwd,
+  manageLiveState,
+  onLiveStateWorkspaceCwdsChange,
+  hostLiveStateWorkspaceCwds,
+  sideSessionHost,
+  managedFleet,
+  resourceHealth,
+  onInspectDaemonResource,
+}: SessionOverviewPanelProps & {
+  includeOtherWorkspaces: boolean;
+  manageLiveState: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const isNarrowOverview = useIsLargeScreen(OVERVIEW_NARROW_MEDIA_QUERY);
+  const resourceHeadroom = useMemo(
+    () =>
+      resourceHealth ? buildDaemonResourceHeadroom(resourceHealth) : undefined,
+    [resourceHealth],
+  );
   const generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
   const connection = useConnection();
   const connectionRef = useRef(connection);
@@ -374,6 +315,8 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
+  const sessionPrCapabilityFeatures =
+    connection.capabilities?.features ?? workspace.capabilities?.features;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -389,24 +332,25 @@ function SessionOverviewPanelInner({
     ) ?? false;
   const registeredWorkspaces =
     connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces;
-  const workspaceCatalogAdvertised =
-    connection.capabilities?.workspaces !== undefined ||
-    workspace.capabilities?.workspaces !== undefined;
   // Prefer the explicitly registered primary. `workspaceCwd` is the legacy
   // single-workspace fallback when the daemon does not advertise a catalog.
-  const primaryCwd =
-    registeredWorkspaces?.find((entry) => entry.primary)?.cwd ??
-    workspace.capabilities?.workspaceCwd ??
-    connection.capabilities?.workspaceCwd ??
-    connection.workspaceCwd;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd: primaryCwd } =
+    resolveParentNavigationWorkspaceFacts({
+      workspaces: registeredWorkspaces,
+      workspaceCapabilities: workspace.capabilities,
+      connectionCapabilities: connection.capabilities,
+      connectionWorkspaceCwd:
+        connection.capabilities?.workspaceCwd ?? connection.workspaceCwd,
+    });
   const currentWorkspaceCwd =
     connection.workspaceCwd || workspaceCwd || primaryCwd;
 
-  // Live-state is the sidebar's refresh path: it patches the
-  // catalog store's sessions with hasActivePrompt / isWaitingForPermission /
+  // Live-state is the shared refresh path: it patches the catalog store's
+  // sessions with hasActivePrompt / isWaitingForPermission /
   // isWaitingForUserQuestion and coordinates full-catalog reconciles only when
-  // something actually changed. Adopt it only when trusted live-state routes
-  // cover every visible workspace; otherwise fall back to catalog polling.
+  // something actually changed. Evaluate eligibility and coverage per
+  // workspace so a `kind: 'live'` runtime or untrusted workspace never forces
+  // trusted ordinary workspaces back to 3s full-list and 10s full-status polls.
   const visibleWorkspaces = useMemo(() => {
     if (!workspaceCatalogAdvertised) return undefined;
     return workspaceCwd
@@ -417,144 +361,134 @@ function SessionOverviewPanelInner({
           (entry) => entry.primary || entry.trusted,
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
-  const liveStateWorkspaceCwds = useMemo(() => {
+  const pollableLiveStateWorkspaceCwds = useMemo(() => {
     if (!visibleWorkspaces) {
       const legacyCwd = workspaceCwd || primaryCwd;
       return legacyCwd ? [legacyCwd] : [];
     }
-    return visibleWorkspaces.length > 0 &&
-      visibleWorkspaces.every((entry) => entry.trusted && entry.kind !== 'live')
-      ? visibleWorkspaces.map((entry) => entry.cwd)
-      : [];
-  }, [visibleWorkspaces, primaryCwd, workspaceCwd]);
-  // The app-level sidebarless poller covers workspaces per entry, so report
-  // the pollable subset of the displayed set even when the panel's own
-  // all-or-nothing adoption above falls back to catalog polling (#16355).
-  const reportableLiveStateWorkspaceCwds = useMemo(() => {
-    if (!visibleWorkspaces) return liveStateWorkspaceCwds;
     return visibleWorkspaces
       .filter(
         (entry) =>
           entry.trusted && entry.kind !== 'live' && isAbsolutePath(entry.cwd),
       )
       .map((entry) => entry.cwd);
-  }, [visibleWorkspaces, liveStateWorkspaceCwds]);
-  useEffect(() => {
-    onLiveStateWorkspaceCwdsChange?.(reportableLiveStateWorkspaceCwds);
-  }, [onLiveStateWorkspaceCwdsChange, reportableLiveStateWorkspaceCwds]);
-  useEffect(
+  }, [visibleWorkspaces, primaryCwd, workspaceCwd]);
+  const pollableLiveStateWorkspaceCwdSet = useMemo(
+    () => new Set(pollableLiveStateWorkspaceCwds),
+    [pollableLiveStateWorkspaceCwds],
+  );
+  // Report in layout phase so a host that computes its own coverage can refine
+  // it. The host must declare coverage on the panel's first commit: a report
+  // alone only schedules the host's re-render, and `useDaemonResource` arms its
+  // fetch from a passive effect that a later re-render cannot cancel.
+  useLayoutEffect(() => {
+    onLiveStateWorkspaceCwdsChange?.(pollableLiveStateWorkspaceCwds);
+  }, [onLiveStateWorkspaceCwdsChange, pollableLiveStateWorkspaceCwds]);
+  useLayoutEffect(
     () => () => onLiveStateWorkspaceCwdsChange?.([]),
     [onLiveStateWorkspaceCwdsChange],
   );
-  const liveStateEnabled =
-    (connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
-      false) &&
-    liveStateWorkspaceCwds.length > 0;
-  // Live state only replaces catalog/status polling when this panel runs the
-  // channel itself. When another view owns it, keep the fallback because that
-  // view may cover a narrower workspace set.
-  const liveStateActive = manageLiveState && liveStateEnabled;
+  const liveStateSupported =
+    connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
+    false;
+  const liveStateBatchEnabled = Boolean(
+    connection.capabilities?.features?.includes(
+      SESSION_LIVE_STATE_BATCH_FEATURE,
+    ) && typeof workspace.client.getSessionsLiveState === 'function',
+  );
+  const ownLiveStateActive =
+    manageLiveState &&
+    liveStateSupported &&
+    pollableLiveStateWorkspaceCwds.length > 0;
   useWorkspaceSessionLiveState(workspace.client, {
-    enabled: liveStateActive,
+    enabled: ownLiveStateActive,
+    batchEnabled: liveStateBatchEnabled,
+    maxBatchWorkspaces:
+      workspace.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces,
     pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    workspaceCwds: liveStateWorkspaceCwds,
+    workspaceCwds: pollableLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
+  const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
+  const hostLiveStateWorkspaceCwdSet = useMemo(
+    () => new Set(hostLiveStateWorkspaceCwds ?? []),
+    [hostLiveStateWorkspaceCwds],
+  );
+  const isWorkspaceCoveredByLiveState = useCallback(
+    (cwd: string | undefined): boolean => {
+      if (!cwd) return false;
+      if (ownLiveStateActive && pollableLiveStateWorkspaceCwdSet.has(cwd)) {
+        return true;
+      }
+      if (hostLiveStateWorkspaceCwdSet.has(cwd)) {
+        return true;
+      }
+      return liveStateCoverage.isEnabled(cwd);
+    },
+    [
+      hostLiveStateWorkspaceCwdSet,
+      liveStateCoverage,
+      ownLiveStateActive,
+      pollableLiveStateWorkspaceCwdSet,
+    ],
+  );
+  const scopedWorkspaceCwd = workspaceCwd || primaryCwd;
+  const scopedCoveredByLiveState =
+    isWorkspaceCoveredByLiveState(scopedWorkspaceCwd);
 
-  const { sessions, loading, error, reload } = useScopedSessions(workspaceCwd, {
-    autoLoad: true,
-    pollIntervalMs: liveStateActive ? undefined : LIST_POLL_MS,
-    pageSize: SESSION_LIST_PAGE_SIZE,
-    archiveState: 'active',
-    ...(organizationEnabled
-      ? { view: 'organized' as const, group: 'all' }
-      : {}),
-  });
+  const portalRoot = useWebShellPortalRoot();
+  const restoreMobileBatchMoreFocus = useCallback(
+    (event: Event) => {
+      const selector = '[data-web-shell-overview-mobile-batch-more]';
+      const target =
+        portalRoot?.querySelector<HTMLElement>(selector) ??
+        document.querySelector<HTMLElement>(selector);
+      if (!target) return;
+      event.preventDefault();
+      target.focus({ preventScroll: true });
+    },
+    [portalRoot],
+  );
+  const { sessions, loading, error, reload, stale } = useScopedSessions(
+    workspaceCwd,
+    {
+      autoLoad: true,
+      pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
+      pageSize: SESSION_LIST_PAGE_SIZE,
+      archiveState: 'active',
+      ...(organizationEnabled
+        ? { view: 'organized' as const, group: 'all' }
+        : {}),
+    },
+  );
+  const shouldPollOtherWorkspace = useCallback(
+    (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
+    [isWorkspaceCoveredByLiveState],
+  );
   // Fold in the live sessions of the daemon's other workspaces (empty on a
   // single-workspace daemon), so the overview is mission control for every
   // workspace, not just the primary one.
-  const { sessions: otherSessions, reload: reloadOther } =
-    useOtherWorkspaceSessions(
-      includeOtherWorkspaces && !workspaceCwd,
-      liveStateActive ? undefined : LIST_POLL_MS,
-    );
-  // Standalone (no-workspace) sessions never appear in any workspace catalog,
-  // so without this the overview would miss every conversation the user has
-  // outside a workspace. Gated on the capability: daemons without the route
-  // must not get the request at all. A host-locked shell (workspaceCwd set)
-  // is confined to that workspace, so the process-global standalone catalog
-  // stays hidden there too — the same !workspaceCwd scope the
-  // other-workspace fold above honours.
-  const standaloneFeatures = connection.capabilities?.features;
-  const standaloneSessionsSupported =
-    !workspaceCwd &&
-    standaloneFeatures?.includes(STANDALONE_SESSIONS_CAPABILITY) === true;
-  const [standaloneSessions, setStandaloneSessions] = useState<
-    DaemonStandaloneSessionSummary[]
-  >([]);
-  // A re-run or unmount supersedes an in-flight walk: its pages must not
-  // land after the effect they belonged to is gone.
-  const standalonePollGenerationRef = useRef(0);
-  const standaloneWalkInFlightRef = useRef(false);
-  // One full paginated walk, shared by the poll interval and post-mutation
-  // refreshes. A partial walk would hide the tail of the list for a whole
-  // poll interval, and an in-flight walk is never overlapped, so a stale page
-  // set cannot overwrite a newer one.
-  const reloadStandalone = useCallback(async () => {
-    if (!standaloneSessionsSupported) {
-      setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
-      return;
-    }
-    if (standaloneWalkInFlightRef.current) return;
-    standaloneWalkInFlightRef.current = true;
-    const generation = standalonePollGenerationRef.current;
-    const collected: DaemonStandaloneSessionSummary[] = [];
-    let cursor: string | undefined;
-    try {
-      do {
-        const page = await workspace.client.listStandaloneSessionsPage({
-          archiveState: 'active',
-          pageSize: STANDALONE_SESSIONS_PAGE_SIZE,
-          ...(cursor ? { cursor } : {}),
-        });
-        if (standalonePollGenerationRef.current !== generation) return;
-        collected.push(...page.sessions);
-        cursor = page.nextCursor;
-      } while (cursor);
-      if (standalonePollGenerationRef.current === generation) {
-        setStandaloneSessions(collected);
-      }
-    } catch (error) {
-      if (standalonePollGenerationRef.current === generation) {
-        console.warn(
-          '[web-shell] overview standalone sessions list failed:',
-          error,
-        );
-      }
-    } finally {
-      standaloneWalkInFlightRef.current = false;
-    }
-  }, [standaloneSessionsSupported, workspace.client]);
-  useEffect(() => {
-    if (!standaloneSessionsSupported) {
-      setStandaloneSessions([]);
-      return;
-    }
-    standalonePollGenerationRef.current += 1;
-    void reloadStandalone();
-    // Same cadence as the workspace catalog poll above; unlike that poll,
-    // the live-state channel does not cover standalone sessions, so this is
-    // their only refresh path — it pauses only while the tab is hidden,
-    // like the status poll below.
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void reloadStandalone();
-    }, LIST_POLL_MS);
-    return () => {
-      window.clearInterval(timer);
-      standalonePollGenerationRef.current += 1;
-    };
-  }, [standaloneSessionsSupported, reloadStandalone]);
+  const {
+    sessions: otherSessions,
+    reload: reloadOther,
+    stale: otherWorkspaceStale,
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    LIST_POLL_MS,
+    shouldPollOtherWorkspace,
+  );
+  const available = useDaemonAvailability() === 'available';
+  const availability = useDaemonAvailabilityController();
+  const { standaloneSessions, standaloneStale, reloadStandalone } =
+    useStandaloneOverviewSessions({
+      workspaceCwd,
+      features: connection.capabilities?.features,
+      available,
+      availability,
+      client: workspace.client,
+      activePollMs: LIST_POLL_MS,
+      idlePollMs: STANDALONE_IDLE_POLL_MS,
+    });
   const mergedSessions = useMemo(() => {
     // Deduplicate on the row identity (workspaceCwd + sessionId): a session
     // can surface in more than one of the lists, and duplicate row ids would
@@ -584,17 +518,30 @@ function SessionOverviewPanelInner({
     !workspaceCwd &&
     includeOtherWorkspaces &&
     (registeredWorkspaces?.length ?? 0) > 1;
+  // `daemon/status?detail=full` excludes internal live-conversation runtimes
+  // (`item.internal !== true`), so only uncovered non-live workspaces benefit
+  // from full-status polling.
+  const needsFullStatusReport = useMemo(() => {
+    if (!visibleWorkspaces) return !scopedCoveredByLiveState;
+    return visibleWorkspaces.some(
+      (entry) =>
+        entry.kind !== 'live' && !isWorkspaceCoveredByLiveState(entry.cwd),
+    );
+  }, [
+    isWorkspaceCoveredByLiveState,
+    scopedCoveredByLiveState,
+    visibleWorkspaces,
+  ]);
   const status = useStatusReport({
-    autoLoad: !liveStateActive,
+    autoLoad: needsFullStatusReport,
     detail: 'full',
   });
   const statusReload = status.reload;
   const statusReport = status.report;
 
-  const available = useDaemonAvailability() === 'available';
   const statusInFlight = useRef(false);
   useEffect(() => {
-    if (!available || liveStateActive) return;
+    if (!available || !needsFullStatusReport) return;
     const timer = window.setInterval(() => {
       if (document.hidden || statusInFlight.current) return;
       statusInFlight.current = true;
@@ -603,14 +550,29 @@ function SessionOverviewPanelInner({
       });
     }, STATUS_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [available, liveStateActive, statusReload]);
+  }, [available, needsFullStatusReport, statusReload]);
+
+  const fallbackStatusSessions = useMemo(() => {
+    if (!needsFullStatusReport) return [];
+    const reportSessions = statusReport?.full?.sessions ?? [];
+    if (reportSessions.length === 0) return reportSessions;
+    return reportSessions.filter(
+      (entry) =>
+        !isWorkspaceCoveredByLiveState(entry.workspaceCwd || primaryCwd),
+    );
+  }, [
+    isWorkspaceCoveredByLiveState,
+    needsFullStatusReport,
+    primaryCwd,
+    statusReport,
+  ]);
 
   const cards = useMemo(
     () =>
       deriveSessionCards(
         mergedSessions,
         currentSessionId,
-        liveStateActive ? [] : (statusReport?.full?.sessions ?? []),
+        fallbackStatusSessions,
         currentWorkspaceCwd,
         currentContextKind,
       ),
@@ -619,14 +581,43 @@ function SessionOverviewPanelInner({
       currentSessionId,
       currentWorkspaceCwd,
       currentContextKind,
-      liveStateActive,
-      statusReport,
+      fallbackStatusSessions,
     ],
   );
+  const cardsById = useMemo(
+    () => new Map(cards.map((card) => [card.sessionId, card])),
+    [cards],
+  );
+  const sideSession = useOverviewSideSession({
+    host: sideSessionHost,
+    cards,
+    lockedWorkspaceCwd: workspaceCwd,
+  });
+  const {
+    clearIfRemoved: clearRemovedSideSession,
+    closeSideSession,
+    tryOpenInSidePane,
+  } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>('all');
+  const [statusFilter, setStatusFilter] =
+    useState<SessionOverviewFilter>('all');
+  const [triageFilter, setTriageFilter] = useState<TriageFilter | null>(null);
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const [overviewViewState, setOverviewViewState] = useState<
+    'sessions' | 'subSessions'
+  >('sessions');
+  const [overviewRefreshVersion, setOverviewRefreshVersion] = useState(0);
+  const [grouping, setGrouping] = useState<OverviewGrouping>(() =>
+    readOverviewGroupingPreference(),
+  );
+  const groupByParent = grouping === 'parent';
+  const groupByStack = grouping === 'stack';
+  const [stackOnly, setStackOnly] = useState(false);
+  const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [excludedWorkspaceCwds, setExcludedWorkspaceCwds] = useState<
     Set<string>
   >(() => new Set());
@@ -650,6 +641,10 @@ function SessionOverviewPanelInner({
     null,
   );
   const [deleteTarget, setDeleteTarget] = useState<SessionCard[] | null>(null);
+  const [controlTarget, setControlTarget] = useState<{
+    mutation: OverviewControlMutation;
+    cards: SessionCard[];
+  } | null>(null);
   const [bindPrTarget, setBindPrTarget] = useState<SessionCard | null>(null);
   const [bindPrError, setBindPrError] = useState<string | undefined>();
   const [batchBusy, setBatchBusy] = useState(false);
@@ -714,8 +709,19 @@ function SessionOverviewPanelInner({
     });
   }, [excludedWorkspaceCwds, workspaceOptions]);
 
+  const features =
+    connection.capabilities?.features ?? workspace.capabilities?.features;
+  const modelEnabled =
+    features?.includes('session_context') === true &&
+    typeof workspace.client.sessionContext === 'function';
+  const {
+    byIdentity: modelRows,
+    filtered: modelCards,
+    controls: modelControls,
+  } = useOverviewModels(cards, workspace.client, modelEnabled && available);
+  const { model, channel } = modelControls;
   const searchedCards = useMemo(() => {
-    let list = cards;
+    let list = modelCards;
     if (excludedWorkspaceCwds.size > 0) {
       list = list.filter(
         (card) => !excludedWorkspaceCwds.has(card.workspaceCwd),
@@ -732,14 +738,144 @@ function SessionOverviewPanelInner({
       );
     }
     return list;
-  }, [cards, excludedWorkspaceCwds, searchQuery]);
-  const filteredCards = useMemo(
-    () => searchedCards.filter((card) => matchesStatus(card, statusFilter)),
-    [searchedCards, statusFilter],
+  }, [modelCards, excludedWorkspaceCwds, searchQuery]);
+  const stackScopedCards = useMemo(
+    () =>
+      stackOnly
+        ? searchedCards.filter((card) => Boolean(card.stack))
+        : searchedCards,
+    [searchedCards, stackOnly],
   );
+  const clearLocalSelection = useCallback(() => setRowSelection({}), []);
+  const localFilterCounts = useMemo(
+    () => countOverviewFilters(stackScopedCards),
+    [stackScopedCards],
+  );
+  const managed = useOverviewManagedFleet({
+    managedFleet,
+    registeredWorkspaces,
+    localCards: cards,
+    localFilterCounts,
+    searchQuery,
+    daemonAvailable: available,
+    workspaceClient: workspace.client,
+    onClearLocalSelection: clearLocalSelection,
+  });
+  const {
+    enabled: managedEnabled,
+    reload: reloadManaged,
+    filterCounts,
+    managedCount,
+  } = managed;
+  // The managed-only tab hides the local queue, so a side pane pinned to a
+  // local row would keep navigating rows the user cannot see.
+  useEffect(() => {
+    if (managed.providerFilter === 'managed') closeSideSession();
+  }, [managed.providerFilter, closeSideSession]);
+  const overviewView =
+    managed.providerFilter === 'managed' ? 'sessions' : overviewViewState;
+  const localSessionsView =
+    overviewView === 'sessions' && managed.providerFilter !== 'managed';
+  useEffect(() => {
+    if (managed.providerFilter === 'managed') setOverviewViewState('sessions');
+  }, [managed.providerFilter]);
+  const triage = useMemo(
+    () => deriveOverviewTriage(stackScopedCards),
+    [stackScopedCards],
+  );
+  const filteredCards = useMemo(() => {
+    let list = stackScopedCards.filter((card) =>
+      matchesOverviewFilter(card, statusFilter),
+    );
+    if (triageFilter === null) return list;
+    list = list.filter((card) => matchesOverviewTriage(card, triageFilter));
+    if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
+    return list;
+  }, [stackScopedCards, statusFilter, triageFilter, sorting]);
+  const handleGroupByParentChange = useCallback((enabled: boolean) => {
+    setGrouping((prev) => {
+      const next: OverviewGrouping = enabled
+        ? 'parent'
+        : prev === 'parent'
+          ? 'flat'
+          : prev;
+      if (next === prev) return prev;
+      writeOverviewGroupingPreference(next);
+      return next;
+    });
+  }, []);
+  const handleGroupByStackChange = useCallback((enabled: boolean) => {
+    setGrouping((prev) => {
+      const next: OverviewGrouping = enabled
+        ? 'stack'
+        : prev === 'stack'
+          ? 'flat'
+          : prev;
+      if (next === prev) return prev;
+      writeOverviewGroupingPreference(next);
+      return next;
+    });
+  }, []);
+  const handleStackOnlyChange = useCallback((enabled: boolean) => {
+    setStackOnly(enabled);
+  }, []);
+  const handleStatusFilterChange = (next: SessionOverviewFilter) => {
+    setStatusFilter(next);
+    setTriageFilter(null);
+  };
+  const handleTriageFilterChange = (next: TriageFilter | null) => {
+    setTriageFilter(next);
+    if (next !== null) setStatusFilter('all');
+  };
+  useLayoutEffect(() => {
+    if (!isNarrowOverview || !localSessionsView) {
+      setTriageFilter((current) => (current === null ? current : null));
+    }
+  }, [isNarrowOverview, localSessionsView]);
+  const toggleGroupByParent = useCallback(() => {
+    setGrouping((prev) => {
+      const next = prev === 'parent' ? 'flat' : 'parent';
+      writeOverviewGroupingPreference(next);
+      return next;
+    });
+  }, []);
+  const toggleGroupByStack = useCallback(() => {
+    setGrouping((prev) => {
+      const next = prev === 'stack' ? 'flat' : 'stack';
+      writeOverviewGroupingPreference(next);
+      return next;
+    });
+  }, []);
+  const toggleGroupExpanded = useCallback((identity: string) => {
+    setExpandedParentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(identity)) {
+        next.delete(identity);
+      } else {
+        next.add(identity);
+      }
+      return next;
+    });
+  }, []);
   const sessionDetailsProps = useCallback(
     (card: SessionCard, click = false) => {
       const identity = getSessionIdentity(card);
+      const isStandaloneCard = Boolean(openSessionContext(card));
+      const prBindings = createSessionPrWorkspaceBindings({
+        sessionId: card.sessionId,
+        sessionWorkspaceCwd: card.workspaceCwd,
+        workspaces: registeredWorkspaces,
+        primaryWorkspaceCwd: primaryCwd,
+        features: sessionPrCapabilityFeatures,
+        standalone: isStandaloneCard,
+        client: workspace.client,
+        refreshWorkspace: async (cwd) => {
+          sessionCatalogController.refreshWorkspace(cwd);
+          const targetReload =
+            cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
+          await Promise.resolve(targetReload()).catch(() => undefined);
+        },
+      });
       return {
         openOnClick: click,
         ownerToken: sessionDetailsOwner,
@@ -758,22 +894,44 @@ function SessionOverviewPanelInner({
           ...sessionByIdentity.get(getSessionIdentity(card)),
           sessionId: card.sessionId,
           workspaceCwd: card.workspaceCwd,
-          hasActivePrompt: card.status === 'running',
+          hasActivePrompt: card.hasActivePrompt || card.status === 'running',
+          hasRunningBackgroundTasks: card.hasRunningBackgroundTasks,
+          hasTurnError: card.status === 'error',
           isWaitingForPermission: card.status === 'needsApproval',
           isWaitingForUserQuestion: card.status === 'askUserQuestion',
+          ...(card.retryStatus ? { retryStatus: card.retryStatus } : {}),
         },
         // A standalone row's cwd is the daemon's internal Conversations root,
         // a routing detail that must not be shown as a project — the sidebar
         // labels the same session "No workspace".
-        workspaceLabel: openSessionContext(card)
-          ? t('sidebar.noWorkspace')
-          : undefined,
+        workspaceLabel: isStandaloneCard ? t('sidebar.noWorkspace') : undefined,
+        readOnly:
+          isStandaloneCard ||
+          Boolean(
+            registeredWorkspaces?.some(
+              (entry) => entry.cwd === card.workspaceCwd && !entry.trusted,
+            ),
+          ),
+        onRefreshPr: prBindings.onRefreshPr,
+        prActions: prBindings.prActions,
         label: card.label,
         time: card.updatedAt ? formatRelativeTime(card.updatedAt, t) : '',
         completedUnread: false,
       };
     },
-    [sessionByIdentity, sessionDetailsOwner, t],
+    [
+      primaryCwd,
+      registeredWorkspaces,
+      reload,
+      reloadOther,
+      sessionByIdentity,
+      sessionCatalogController,
+      sessionDetailsOwner,
+      sessionPrCapabilityFeatures,
+      t,
+      workspace.client,
+      workspaceCwd,
+    ],
   );
 
   const isPrimaryCard = useCallback(
@@ -821,29 +979,87 @@ function SessionOverviewPanelInner({
     },
     [sessionByIdentity],
   );
+  const liveCountBySessionId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const card of cards) {
+      if (!card.isLive) continue;
+      counts.set(card.sessionId, (counts.get(card.sessionId) ?? 0) + 1);
+    }
+    return counts;
+  }, [cards]);
+  const isAmbiguousLiveCard = useCallback(
+    (card: SessionCard) => (liveCountBySessionId.get(card.sessionId) ?? 0) > 1,
+    [liveCountBySessionId],
+  );
+  const canControlOwnerWorkspace = useCallback(
+    (card: SessionCard) =>
+      Boolean(openSessionContext(card)) ||
+      isPrimaryCard(card) ||
+      isRegisteredTrustedCard(card),
+    [isPrimaryCard, isRegisteredTrustedCard],
+  );
   const canArchiveCard = useCallback(
     (card: SessionCard) =>
       sessionArchiveEnabled &&
-      sessionByIdentity.get(getSessionIdentity(card))?.sourceType !==
-        'qwen-live' &&
-      card.status === 'idle' &&
+      !isLiveVoiceCard(card) &&
+      (card.status === 'idle' || card.status === 'error') &&
       !cardHasLiveWork(card) &&
       canUseSessionMutation(card),
-    [
-      canUseSessionMutation,
-      cardHasLiveWork,
-      sessionArchiveEnabled,
-      sessionByIdentity,
-    ],
+    [canUseSessionMutation, cardHasLiveWork, sessionArchiveEnabled],
   );
   const canDeleteCard = useCallback(
     (card: SessionCard) =>
-      sessionByIdentity.get(getSessionIdentity(card))?.sourceType !==
-        'qwen-live' &&
-      card.status === 'idle' &&
+      !isLiveVoiceCard(card) &&
+      (card.status === 'idle' || card.status === 'error') &&
       !cardHasLiveWork(card) &&
       canUseSessionMutation(card),
-    [canUseSessionMutation, cardHasLiveWork, sessionByIdentity],
+    [canUseSessionMutation, cardHasLiveWork],
+  );
+  const canCancelCard = useCallback(
+    (card: SessionCard) => {
+      const hasExecutor =
+        typeof workspace.client?.cancel === 'function' ||
+        (isCurrentCard(card) && typeof actions.cancel === 'function');
+      return (
+        hasExecutor &&
+        isCancellableCard(card) &&
+        !isLiveVoiceCard(card) &&
+        !isAmbiguousLiveCard(card) &&
+        canControlOwnerWorkspace(card)
+      );
+    },
+    [
+      actions.cancel,
+      canControlOwnerWorkspace,
+      isAmbiguousLiveCard,
+      isCurrentCard,
+      workspace.client,
+    ],
+  );
+  const canReleaseCard = useCallback(
+    (card: SessionCard) => {
+      const hasExecutor =
+        typeof actions.releaseSession === 'function' ||
+        typeof workspace.client?.closeSession === 'function';
+      return (
+        hasExecutor &&
+        card.isLive &&
+        !isCurrentCard(card) &&
+        !isLiveVoiceCard(card) &&
+        (card.status === 'idle' || card.status === 'error') &&
+        !cardHasLiveWork(card) &&
+        !isAmbiguousLiveCard(card) &&
+        canControlOwnerWorkspace(card)
+      );
+    },
+    [
+      actions.releaseSession,
+      canControlOwnerWorkspace,
+      cardHasLiveWork,
+      isAmbiguousLiveCard,
+      isCurrentCard,
+      workspace.client,
+    ],
   );
   const canRenameCard = useCallback(
     (card: SessionCard) =>
@@ -902,18 +1118,31 @@ function SessionOverviewPanelInner({
       return Promise.all([
         settle(reload()),
         settle(reloadOther()),
-        liveStateActive ? Promise.resolve() : settle(statusReload()),
+        needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
         settle(reloadStandalone()),
       ]);
     },
-    [liveStateActive, reload, reloadOther, reloadStandalone, statusReload],
+    [
+      needsFullStatusReport,
+      reload,
+      reloadOther,
+      reloadStandalone,
+      statusReload,
+    ],
   );
   const refresh = useCallback(() => {
-    if (refreshing) return;
+    if (refreshing) return false;
     setActionError(null);
     setRefreshing(true);
-    void reloadData().finally(() => setRefreshing(false));
-  }, [refreshing, reloadData]);
+    setOverviewRefreshVersion((version) => version + 1);
+    void Promise.all([
+      reloadData(),
+      managedEnabled ? reloadManaged() : Promise.resolve(),
+    ]).finally(() => setRefreshing(false));
+    return true;
+  }, [managedEnabled, refreshing, reloadData, reloadManaged]);
+
+  useOverviewResumeRefresh({ enabled: available, onResume: refresh });
 
   // Route each batch through its owning client: workspace-qualified routes
   // per secondary workspace, the standalone client routes for no-workspace
@@ -1020,6 +1249,19 @@ function SessionOverviewPanelInner({
         const ids = batch.map((card) => card.sessionId);
         try {
           if (mutation === 'archive') {
+            const selectedSessionId = connectionRef.current.sessionId;
+            const selectedClientId = connectionRef.current.clientId;
+            // Standalone archives require no active prompt or attached client.
+            if (
+              selectedSessionId &&
+              selectedClientId &&
+              batch.some((card) => card.sessionId === selectedSessionId)
+            ) {
+              await workspace.client.detachSession(
+                selectedSessionId,
+                selectedClientId,
+              );
+            }
             const result =
               await workspace.client.archiveStandaloneSessions(ids);
             for (const id of [
@@ -1164,9 +1406,25 @@ function SessionOverviewPanelInner({
     ],
   );
 
+  const openSessionFullScreen = useCallback(
+    (card: SessionCard) => {
+      closeSideSession();
+      onOpenSession(
+        card.sessionId,
+        card.workspaceCwd,
+        openSessionContext(card),
+      );
+    },
+    [closeSideSession, onOpenSession],
+  );
+
   const openSession = useCallback(
     (card: SessionCard) => {
       if (card.worktree?.worktreeRemoved === undefined) {
+        const hostScrollTop = panelRef.current?.parentElement?.scrollTop ?? 0;
+        if (tryOpenInSidePane(card, hostScrollTop)) {
+          return;
+        }
         onOpenSession(
           card.sessionId,
           card.workspaceCwd,
@@ -1180,7 +1438,13 @@ function SessionOverviewPanelInner({
       }
       restoreWorktree(card);
     },
-    [onOpenSession, restoreWorktree, restoreWorktreeEnabled, t],
+    [
+      onOpenSession,
+      restoreWorktree,
+      restoreWorktreeEnabled,
+      t,
+      tryOpenInSidePane,
+    ],
   );
 
   const startRename = useCallback((card: SessionCard) => {
@@ -1424,6 +1688,7 @@ function SessionOverviewPanelInner({
       void (async () => {
         try {
           const result = await mutateCards(cards, 'archive');
+          clearRemovedSideSession(result.succeededIdentities);
           const current = cards.find(
             (card) =>
               isCurrentCard(card) &&
@@ -1454,6 +1719,7 @@ function SessionOverviewPanelInner({
       isCurrentCard,
       mutateCards,
       onCurrentSessionRemoved,
+      clearRemovedSideSession,
       reloadData,
       t,
     ],
@@ -1475,6 +1741,7 @@ function SessionOverviewPanelInner({
     void (async () => {
       try {
         const result = await mutateCards(cards, 'delete');
+        clearRemovedSideSession(result.succeededIdentities);
         const current = cards.find(
           (card) =>
             isCurrentCard(card) &&
@@ -1504,18 +1771,130 @@ function SessionOverviewPanelInner({
     deleteTarget,
     isCurrentCard,
     mutateCards,
+    clearRemovedSideSession,
     onCurrentSessionRemoved,
     reloadData,
     t,
   ]);
 
+  const confirmControl = useCallback(() => {
+    const target = controlTarget;
+    if (!target || target.cards.length === 0 || batchBusy) return;
+    setControlTarget(null);
+    setActionError(null);
+    setBatchBusy(true);
+    const controlTargets: OverviewControlTarget[] = target.cards.map((card) => {
+      const isStandalone = Boolean(openSessionContext(card));
+      return {
+        card,
+        isCurrent: isCurrentCard(card),
+        isStandalone,
+        ownerCwd: isStandalone ? undefined : card.workspaceCwd || primaryCwd,
+      };
+    });
+    void (async () => {
+      try {
+        const result = await executeSessionControlBatch(
+          controlTargets,
+          target.mutation,
+          {
+            currentClientId: connectionRef.current.clientId,
+            cancelCurrentSession:
+              typeof actions.cancel === 'function'
+                ? () => actions.cancel()
+                : undefined,
+            cancelSession:
+              typeof workspace.client?.cancel === 'function'
+                ? (sessionId, clientId) =>
+                    workspace.client.cancel(sessionId, clientId, {
+                      cancelReason: 'user',
+                    })
+                : undefined,
+            releaseSession:
+              typeof actions.releaseSession === 'function'
+                ? (sessionId) => actions.releaseSession(sessionId)
+                : typeof workspace.client?.closeSession === 'function'
+                  ? (sessionId) => workspace.client.closeSession(sessionId)
+                  : undefined,
+            onRefreshWorkspace: (cwd) =>
+              sessionCatalogController.refreshWorkspace(cwd),
+            onRefreshStandalone: () => {
+              void reloadStandalone().catch(() => undefined);
+            },
+          },
+        );
+        if (!mountedRef.current) return;
+        if (result.succeededIdentities.size > 0) {
+          setRowSelection((prev) => {
+            const next = Object.fromEntries(
+              Object.entries(prev).filter(
+                ([identity]) => !result.succeededIdentities.has(identity),
+              ),
+            );
+            return Object.keys(next).length === Object.keys(prev).length
+              ? prev
+              : next;
+          });
+        }
+        const formattedError = formatControlBatchError(result, t);
+        if (formattedError) {
+          setActionError(formattedError);
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const prefix = t(
+          target.mutation === 'cancel'
+            ? 'sessionsOverview.stopFailed'
+            : 'sessionsOverview.releaseFailed',
+        );
+        setActionError(
+          err instanceof Error ? `${prefix}: ${err.message}` : prefix,
+        );
+      } finally {
+        if (mountedRef.current) {
+          await reloadData();
+          if (mountedRef.current) {
+            setBatchBusy(false);
+          }
+        }
+      }
+    })();
+  }, [
+    actions,
+    batchBusy,
+    controlTarget,
+    isCurrentCard,
+    primaryCwd,
+    reloadData,
+    reloadStandalone,
+    sessionCatalogController,
+    t,
+    workspace.client,
+  ]);
+
   // ── Data table state ──────────────────────────────────────────────────
-  const [sorting, setSorting] = useState<SortingState>([]);
   const [pagination, setPagination] = useState<PaginationState>(() => ({
     pageIndex: 0,
-    pageSize: readPageSize(),
+    pageSize: readOverviewPageSize(),
   }));
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+
+  const sortByTime = useMemo<'asc' | 'desc' | undefined>(() => {
+    const timeSort = sorting.find((entry) => entry.id === 'updatedAt');
+    if (!timeSort) return undefined;
+    return timeSort.desc ? 'desc' : 'asc';
+  }, [sorting]);
+
+  const displayRows = useMemo(
+    () =>
+      buildOverviewDisplayRows(filteredCards, {
+        groupByParent,
+        groupByStack,
+        expandedParentIds,
+        sortByTime,
+      }),
+    [expandedParentIds, filteredCards, groupByParent, groupByStack, sortByTime],
+  );
 
   // User-driven filters reset the view; live status/catalog updates keep the
   // current page and any selections whose session ids still exist.
@@ -1523,9 +1902,33 @@ function SessionOverviewPanelInner({
     setPagination((prev) =>
       prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
     );
-    setRowSelection({});
     setDetailsOpen(null);
-  }, [excludedWorkspaceCwds, searchQuery, statusFilter]);
+  }, [
+    excludedWorkspaceCwds,
+    grouping,
+    stackOnly,
+    searchQuery,
+    statusFilter,
+    triageFilter,
+    model,
+    channel,
+  ]);
+  // Grouping is a view toggle, not a filter: it must not discard the batch.
+  // Sessions genuinely removed by a filter are dropped by the prune below.
+  useEffect(() => {
+    setRowSelection({});
+  }, [
+    excludedWorkspaceCwds,
+    searchQuery,
+    statusFilter,
+    stackOnly,
+    triageFilter,
+    model,
+    channel,
+  ]);
+  // Prune against the filtered sessions, not the rendered rows: collapsing a
+  // parent group hides child rows without removing the sessions, and a pure
+  // view toggle must not destroy their selection.
   useEffect(() => {
     const validIds = new Set(filteredCards.map(getSessionIdentity));
     setRowSelection((prev) => {
@@ -1541,25 +1944,49 @@ function SessionOverviewPanelInner({
     setPagination((prev) => {
       const lastPageIndex = Math.max(
         0,
-        Math.ceil(filteredCards.length / prev.pageSize) - 1,
+        Math.ceil(displayRows.length / prev.pageSize) - 1,
       );
       return prev.pageIndex <= lastPageIndex
         ? prev
         : { ...prev, pageIndex: lastPageIndex };
     });
-  }, [filteredCards.length]);
+  }, [displayRows.length]);
 
-  const columns = useMemo<ColumnDef<SessionCard>[]>(
+  const selectedIdentityCount = useMemo(
+    () =>
+      filteredCards.reduce(
+        (count, card) =>
+          count + (rowSelection[getSessionIdentity(card)] ? 1 : 0),
+        0,
+      ),
+    [filteredCards, rowSelection],
+  );
+
+  const columns = useMemo<ColumnDef<OverviewDisplayRow>[]>(
     () => [
       {
         id: 'select',
-        header: ({ table }) => (
+        // Same universe as the batch: rendered rows alone would leave a
+        // collapsed group's selection armed with no way to clear it.
+        header: () => (
           <Checkbox
             checked={
-              table.getIsAllRowsSelected() ||
-              (table.getIsSomeRowsSelected() && 'indeterminate')
+              (filteredCards.length > 0 &&
+                selectedIdentityCount === filteredCards.length) ||
+              (selectedIdentityCount > 0 && 'indeterminate')
             }
-            onCheckedChange={(value) => table.toggleAllRowsSelected(!!value)}
+            onCheckedChange={(value) =>
+              setRowSelection(
+                value
+                  ? Object.fromEntries(
+                      filteredCards.map((card) => [
+                        getSessionIdentity(card),
+                        true,
+                      ]),
+                    )
+                  : {},
+              )
+            }
             aria-label={t('sessionsOverview.selectAll')}
           />
         ),
@@ -1568,7 +1995,7 @@ function SessionOverviewPanelInner({
             checked={row.getIsSelected()}
             onCheckedChange={(value) => row.toggleSelected(!!value)}
             aria-label={t('sessionsOverview.selectSession', {
-              name: row.original.label,
+              name: row.original.card.label,
             })}
           />
         ),
@@ -1583,17 +2010,78 @@ function SessionOverviewPanelInner({
         id: 'title',
         header: t('sessionsOverview.titleColumn'),
         cell: ({ row }) => {
-          const card = row.original;
+          const {
+            card,
+            depth,
+            isGroupParent,
+            groupKind,
+            isExpanded,
+            childAggregate,
+            isOrphanChild,
+          } = row.original;
+          const identity = getSessionIdentity(card);
           return (
-            <div className="min-w-0 space-y-1 py-0">
+            <div
+              className={cx(
+                'min-w-0 py-0',
+                depth === 1 && styles.childDepth1,
+                depth >= 2 && styles.childDepth2,
+              )}
+              data-web-shell-overview-child-row={depth > 0 ? 'true' : undefined}
+            >
               <div className="flex min-h-7 min-w-0 items-center gap-2">
+                {isGroupParent && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className={cx(
+                      'shrink-0 text-muted-foreground hover:text-foreground',
+                      styles.groupExpandButton,
+                    )}
+                    aria-expanded={isExpanded}
+                    aria-label={t(
+                      groupKind === 'stack'
+                        ? isExpanded
+                          ? 'sessionsOverview.collapseStackGroup'
+                          : 'sessionsOverview.expandStackGroup'
+                        : isExpanded
+                          ? 'sessionsOverview.collapseGroup'
+                          : 'sessionsOverview.expandGroup',
+                      { name: card.label },
+                    )}
+                    data-web-shell-overview-group-expand
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      toggleGroupExpanded(identity);
+                    }}
+                  >
+                    {isExpanded ? (
+                      <ChevronDownIcon
+                        className="size-3.5"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronRightIcon
+                        className="size-3.5"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </Button>
+                )}
+                {depth > 0 && (
+                  <CornerDownRightIcon
+                    className="size-3 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
                 {card.color && (
                   <span
                     className={cx(styles.colorDot, colorDotClass(card.color))}
                     aria-hidden="true"
                   />
                 )}
-                {editingIdentity === getSessionIdentity(card) ? (
+                {editingIdentity === identity ? (
                   <form
                     className="min-w-0 flex-1"
                     onClick={(event) => event.stopPropagation()}
@@ -1620,34 +2108,18 @@ function SessionOverviewPanelInner({
                     />
                   </form>
                 ) : (
-                  <div className="flex min-w-0 flex-1 items-center gap-1 px-1 font-semibold text-current">
-                    {card.status !== 'idle' && (
-                      <span
-                        className={cx('inline-flex shrink-0', styles.attention)}
-                        data-web-shell-session-status-cue={card.status}
-                        aria-hidden="true"
-                        title={t(`sessionsOverview.status.${card.status}`)}
-                      >
-                        {card.status === 'running' ? (
-                          <span className={styles.loading} aria-hidden="true" />
-                        ) : card.status === 'needsApproval' ? (
-                          <ShieldQuestionIcon
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <CircleHelpIcon
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </span>
-                    )}
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 px-1 font-semibold text-current">
+                    <OverviewRowStatusCue card={card} t={t} />
                     <SessionDetailsTooltip {...sessionDetailsProps(card)}>
                       <button
                         type="button"
-                        className="inline-block w-fit min-w-0 max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-sm leading-5 text-current"
+                        className="inline-block w-fit min-w-0 max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-start text-sm leading-5 text-current"
                         data-web-shell-session-title
+                        aria-current={
+                          sideSession.activeIdentity === identity
+                            ? 'true'
+                            : undefined
+                        }
                         onClick={(event) => {
                           event.stopPropagation();
                           if (
@@ -1672,10 +2144,63 @@ function SessionOverviewPanelInner({
                         {t('sessionsOverview.current')}
                       </Badge>
                     )}
+                    {card.stack && (
+                      <OverviewStackBadge
+                        stack={card.stack}
+                        currentSessionId={card.sessionId}
+                        cardsById={cardsById}
+                        onOpenCard={openSession}
+                        t={t}
+                      />
+                    )}
+                    {card.stackImpact &&
+                      card.stackImpact.blockedUpstreamCount > 0 && (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 text-[10px] font-normal text-muted-foreground"
+                          data-web-shell-overview-waiting-upstream={
+                            card.stackImpact.blockedUpstreamCount
+                          }
+                        >
+                          {t('sessionsOverview.waitingUpstream')}
+                        </Badge>
+                      )}
+                    {card.stackImpact &&
+                      card.stackImpact.downstreamCount > 0 &&
+                      isStackBlockingCard(card) &&
+                      !(isGroupParent && groupKind === 'stack') && (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 text-[10px] font-normal text-muted-foreground"
+                          data-web-shell-overview-downstream-impact={
+                            card.stackImpact.downstreamCount
+                          }
+                        >
+                          {t('sessionsOverview.downstreamImpactCount', {
+                            count: card.stackImpact.downstreamCount,
+                          })}
+                        </Badge>
+                      )}
+                    {isOrphanChild && (
+                      <Badge
+                        variant="outline"
+                        className="shrink-0 text-[10px] font-normal text-muted-foreground"
+                        data-web-shell-overview-orphan-child
+                      >
+                        {t('sessionsOverview.subsessionBadge')}
+                      </Badge>
+                    )}
+                    {childAggregate && (
+                      <OverviewGroupBadges
+                        aggregate={childAggregate}
+                        groupKind={groupKind}
+                        t={t}
+                      />
+                    )}
                   </div>
                 )}
               </div>
-              <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                 <span
                   className="max-w-[40%] truncate"
                   data-web-shell-session-workspace
@@ -1725,77 +2250,114 @@ function SessionOverviewPanelInner({
                           ? t('sessionsOverview.restoreWorktree')
                           : t('sessionsOverview.restoreWorktreeUnavailable')
                       }
-                      aria-busy={
-                        restoringIds.has(getSessionIdentity(card)) || undefined
-                      }
+                      aria-busy={restoringIds.has(identity) || undefined}
                       disabled={
                         batchBusy ||
-                        busyIds.has(getSessionIdentity(card)) ||
-                        restoringIds.has(getSessionIdentity(card)) ||
+                        busyIds.has(identity) ||
+                        restoringIds.has(identity) ||
                         !restoreWorktreeEnabled ||
                         card.worktree.canRestore !== true
                       }
                       onClick={() => restoreWorktree(card)}
                     >
-                      {restoringIds.has(getSessionIdentity(card))
+                      {restoringIds.has(identity)
                         ? t('sessionsOverview.restoringWorktree')
                         : t('sessionsOverview.restoreWorktree')}
                     </Button>
                   </span>
                 )}
-                <SessionPrBadge prs={card.prs ?? []} />
+                <SessionPrBadge
+                  prs={card.prs ?? []}
+                  sessionId={card.sessionId}
+                />
               </div>
+              {modelEnabled && row.original.groupMembers && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`${t('sessionsOverview.selectGroup')}: ${card.label}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const members = row.original.groupMembers ?? [];
+                    setRowSelection((prev) => ({
+                      ...prev,
+                      ...Object.fromEntries(
+                        members.map((member) => [
+                          getSessionIdentity(member),
+                          true,
+                        ]),
+                      ),
+                    }));
+                  }}
+                >
+                  {t('sessionsOverview.selectGroup')}
+                </Button>
+              )}
+              {modelEnabled && (
+                <div className="truncate text-xs text-muted-foreground md:hidden">
+                  {modelRows.get(identity)?.current?.model ?? '—'}
+                </div>
+              )}
+              <OverviewMobileProgressStrip
+                card={card}
+                childAggregate={childAggregate}
+                groupKind={groupKind}
+                t={t}
+              />
             </div>
           );
         },
         meta: {
           fixed: 'left',
-          fixedEdge: true,
-          width: 260,
+          // Compact mode hides the right edge column, so this shadow spacer
+          // would sit at the table's end and add 30px of scroll width; 220px
+          // also keeps the compact minimum width under the narrowest split
+          // shell's 290px table container.
+          fixedEdge: !sideSession.sideBySideActive,
+          width: sideSession.sideBySideActive ? 220 : 260,
           fluidWeight: 80,
-          truncate: (card) => editingIdentity !== getSessionIdentity(card),
-        } satisfies DataTableColumnMeta<SessionCard>,
+          truncate: (row) => editingIdentity !== getSessionIdentity(row.card),
+        } satisfies DataTableColumnMeta<OverviewDisplayRow>,
       },
       {
         id: 'status',
         header: t('sessionsOverview.statusColumn'),
-        cell: ({ row }) => {
-          const { status } = row.original;
-          const StatusIcon =
-            status === 'needsApproval'
-              ? ShieldQuestionIcon
-              : status === 'askUserQuestion'
-                ? CircleHelpIcon
-                : CircleIcon;
-          return (
-            <span
-              className={cx(
-                'inline-flex items-center gap-1.5 text-xs',
-                (status === 'needsApproval' || status === 'askUserQuestion') &&
-                  styles.attention,
-                status === 'idle' && 'text-muted-foreground',
-              )}
-              data-web-shell-session-status={status}
-              title={t(`sessionsOverview.status.${status}`)}
-            >
-              {status === 'running' ? (
-                <span
-                  className={styles.loading}
-                  data-web-shell-session-loading
-                  aria-hidden="true"
-                />
-              ) : (
-                <StatusIcon className="size-3.5" aria-hidden="true" />
-              )}
-              {t(`sessionsOverview.status.${status}`)}
-            </span>
-          );
-        },
+        cell: ({ row }) => (
+          <OverviewStatusCell card={row.original.card} t={t} />
+        ),
         meta: { width: 144, fluidWeight: 0 } satisfies DataTableColumnMeta,
       },
+      ...(modelEnabled
+        ? [
+            {
+              id: 'model',
+              header: t('sessionsOverview.modelColumn'),
+              cell: ({ row }) => {
+                const current = modelRows.get(
+                  getSessionIdentity(row.original.card),
+                )?.current;
+                return current ? (
+                  <div title={`${current.model} · ${current.channel}`}>
+                    <div className="truncate">{current.model}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {current.channel}
+                    </div>
+                  </div>
+                ) : (
+                  '—'
+                );
+              },
+              meta: {
+                width: 180,
+                fluidWeight: 0,
+              } satisfies DataTableColumnMeta,
+            } satisfies ColumnDef<OverviewDisplayRow>,
+          ]
+        : []),
       {
         id: 'updatedAt',
-        accessorFn: (card) => card.updatedAt ?? '',
+        accessorFn: (row) => row.card.updatedAt ?? '',
         header: ({ column }) => (
           <Button
             ref={(button) => {
@@ -1823,8 +2385,8 @@ function SessionOverviewPanelInner({
         ),
         cell: ({ row }) => (
           <span className="block max-w-full truncate text-xs text-current">
-            {row.original.updatedAt
-              ? formatRelativeTime(row.original.updatedAt, t)
+            {row.original.card.updatedAt
+              ? formatRelativeTime(row.original.card.updatedAt, t)
               : ''}
           </span>
         ),
@@ -1837,20 +2399,42 @@ function SessionOverviewPanelInner({
         id: 'actions',
         header: t('sessionsOverview.actions'),
         cell: ({ row }) => {
-          const card = row.original;
+          const card = row.original.card;
           const busy = busyIds.has(getSessionIdentity(card));
           const canArchive = canArchiveCard(card);
           const canDelete = canDeleteCard(card);
           const canRename = canRenameCard(card);
           const canExport = canExportCard(card);
+          const showStopControl =
+            isCancellableCard(card) && !isLiveVoiceCard(card);
+          const showReleaseControl =
+            !showStopControl &&
+            card.isLive &&
+            !isCurrentCard(card) &&
+            !isLiveVoiceCard(card);
+          const canCancel = canCancelCard(card);
+          const canRelease = canReleaseCard(card);
+          const controlUnavailableTitle = isAmbiguousLiveCard(card)
+            ? t('sessionsOverview.ambiguousSessionUnavailable')
+            : t('sessionsOverview.actionUnavailable');
+          const hasLiveControl = showStopControl || showReleaseControl;
+          const iconBtnSizeClass = hasLiveControl ? 'h-6 w-[22px]' : undefined;
           return (
-            <div className="flex items-center justify-center gap-1 [&_button]:cursor-pointer">
+            <div
+              className={cx(
+                'flex items-center justify-center [&_button]:cursor-pointer',
+                hasLiveControl ? 'gap-px' : 'gap-1',
+              )}
+            >
               <SessionDetailsTooltip {...sessionDetailsProps(card, true)}>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  className={cx(
+                    'shrink-0 text-muted-foreground hover:text-foreground',
+                    iconBtnSizeClass,
+                  )}
                   disabled={Boolean(editingIdentity)}
                   aria-label={t('sessionsOverview.details', {
                     name: card.label,
@@ -1860,12 +2444,63 @@ function SessionOverviewPanelInner({
                   <InfoIcon className="size-4" />
                 </Button>
               </SessionDetailsTooltip>
+              {showStopControl && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className={cx(
+                    'shrink-0 text-destructive hover:text-destructive',
+                    iconBtnSizeClass,
+                  )}
+                  disabled={batchBusy || busy || !canCancel}
+                  onClick={() =>
+                    setControlTarget({ mutation: 'cancel', cards: [card] })
+                  }
+                  aria-label={t('sessionsOverview.stopTurn')}
+                  title={
+                    canCancel
+                      ? t('sessionsOverview.stopTurnHint')
+                      : controlUnavailableTitle
+                  }
+                  data-web-shell-session-stop
+                >
+                  <SquareIcon className="size-3.5" />
+                </Button>
+              )}
+              {showReleaseControl && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className={cx(
+                    'shrink-0 text-muted-foreground hover:text-foreground',
+                    iconBtnSizeClass,
+                  )}
+                  disabled={batchBusy || busy || !canRelease}
+                  onClick={() =>
+                    setControlTarget({ mutation: 'release', cards: [card] })
+                  }
+                  aria-label={t('sessionsOverview.releaseSession')}
+                  title={
+                    canRelease
+                      ? t('sessionsOverview.releaseSessionHint')
+                      : controlUnavailableTitle
+                  }
+                  data-web-shell-session-release
+                >
+                  <PowerOffIcon className="size-3.5" />
+                </Button>
+              )}
               {(isCurrentCard(card) || sessionMetadataEnabled) && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  className={cx(
+                    'shrink-0 text-muted-foreground hover:text-foreground',
+                    iconBtnSizeClass,
+                  )}
                   disabled={batchBusy || busy || !canRename}
                   onClick={() => startRename(card)}
                   aria-label={t('sidebar.rename')}
@@ -1875,7 +2510,7 @@ function SessionOverviewPanelInner({
                       : t('sessionsOverview.actionUnavailable')
                   }
                 >
-                  <PenLineIcon className="size-4" />
+                  <PencilIcon className="size-4" />
                 </Button>
               )}
               {(isCurrentCard(card) || sessionMetadataEnabled) &&
@@ -1884,7 +2519,10 @@ function SessionOverviewPanelInner({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    className={cx(
+                      'shrink-0 text-muted-foreground hover:text-foreground',
+                      iconBtnSizeClass,
+                    )}
                     disabled={batchBusy || busy || !canRename}
                     onClick={() => startBindPr(card)}
                     aria-label={t('sessionsOverview.bindPr')}
@@ -1902,7 +2540,10 @@ function SessionOverviewPanelInner({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  className={cx(
+                    'shrink-0 text-muted-foreground hover:text-foreground',
+                    iconBtnSizeClass,
+                  )}
                   disabled={batchBusy || busy || !canExport}
                   onClick={() => handleExport(card)}
                   aria-label={t('sidebar.export')}
@@ -1919,7 +2560,10 @@ function SessionOverviewPanelInner({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                className="shrink-0 text-muted-foreground hover:text-foreground"
+                className={cx(
+                  'shrink-0 text-muted-foreground hover:text-foreground',
+                  iconBtnSizeClass,
+                )}
                 disabled={batchBusy || busy || !canArchive}
                 onClick={() => setArchiveTarget([card])}
                 aria-label={t('sidebar.archive')}
@@ -1935,7 +2579,10 @@ function SessionOverviewPanelInner({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                className="shrink-0 text-destructive hover:text-destructive"
+                className={cx(
+                  'shrink-0 text-destructive hover:text-destructive',
+                  iconBtnSizeClass,
+                )}
                 disabled={batchBusy || busy || !canDelete}
                 onClick={() => setDeleteTarget([card])}
                 aria-label={t('sidebar.delete')}
@@ -1963,44 +2610,86 @@ function SessionOverviewPanelInner({
     [
       batchBusy,
       busyIds,
+      cardsById,
       canArchiveCard,
+      canCancelCard,
       canDeleteCard,
       canExportCard,
       canExportSessions,
       canExportWorkspaceSessions,
+      canReleaseCard,
       canRenameCard,
       cancelRename,
       editingIdentity,
+      filteredCards,
+      modelEnabled,
+      modelRows,
       handleExport,
+      isAmbiguousLiveCard,
       isCurrentCard,
       openSession,
       registeredWorkspaces,
       restoreWorktree,
       restoreWorktreeEnabled,
       restoringIds,
+      selectedIdentityCount,
       sessionMetadataEnabled,
       sessionDetailsProps,
+      sideSession.activeIdentity,
+      sideSession.sideBySideActive,
       startBindPr,
       startRename,
       t,
+      toggleGroupExpanded,
     ],
   );
 
+  const columnVisibility = sideSession.sideBySideActive
+    ? OVERVIEW_COMPACT_COLUMN_VISIBILITY
+    : OVERVIEW_FULL_COLUMN_VISIBILITY;
+
+  const useMobileList = isNarrowOverview && !sideSession.sideBySideActive;
+  const mobileLoadMore = useMobileLoadMore({
+    enabled: useMobileList && managed.providerFilter !== 'managed',
+    displayRows,
+    pageSize: pagination.pageSize,
+    activeIdentity: sideSession.sideOpen ? sideSession.activeIdentity : null,
+    excludedWorkspaceCwds,
+    groupByParent,
+    groupByStack,
+    stackOnly,
+    searchQuery,
+    statusFilter,
+    triageFilter,
+    model,
+    channel,
+  });
+  const handleMobilePageSizeChange = useCallback((nextSize: number) => {
+    writeOverviewPageSize(nextSize);
+    setPagination({ pageIndex: 0, pageSize: nextSize });
+  }, []);
+
   const table = useReactTable({
-    data: filteredCards,
+    data: displayRows,
     columns,
-    state: { sorting, pagination, rowSelection },
+    state: { sorting, pagination, rowSelection, columnVisibility },
     onSortingChange: setSorting,
     onPaginationChange: setPagination,
     onRowSelectionChange: setRowSelection,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
-    getRowId: getSessionIdentity,
+    getRowId: (row) => getSessionIdentity(row.card),
+    manualSorting: true,
     autoResetPageIndex: false,
   });
-  const visibleRows = table.getRowModel().rows;
+  const visibleRows = useMobileList
+    ? table
+        .getPrePaginationRowModel()
+        .rows.slice(0, mobileLoadMore.visibleCount)
+    : table.getRowModel().rows;
   const clampPending =
+    !useMobileList &&
     pagination.pageIndex > Math.max(0, table.getPageCount() - 1);
   useEffect(() => {
     // A shrinking catalog can leave the page empty until the clamp commits.
@@ -2017,10 +2706,22 @@ function SessionOverviewPanelInner({
         : current,
     );
   }, [visibleRows, clampPending, editingIdentity, cancelRename]);
-  const selectedCards = table
+  const visibleSelectedCards = table
     .getSortedRowModel()
     .rows.filter((row) => row.getIsSelected())
-    .map((row) => row.original);
+    .map((row) => row.original.card);
+  const visibleSelectedIds = new Set(
+    visibleSelectedCards.map(getSessionIdentity),
+  );
+  // Selection is a set of sessions, not of rendered rows: a collapsed group's
+  // selected children stay actionable, matching how paging already behaves.
+  const selectedCards = [
+    ...visibleSelectedCards,
+    ...filteredCards.filter((card) => {
+      const identity = getSessionIdentity(card);
+      return rowSelection[identity] && !visibleSelectedIds.has(identity);
+    }),
+  ];
   const selectedCount = selectedCards.length;
   const canOpenSelection =
     selectedCount > 0 &&
@@ -2039,7 +2740,22 @@ function SessionOverviewPanelInner({
     selectedCount > 0 && selectedCards.every(canArchiveCard);
   const canDeleteSelection =
     selectedCount > 0 && selectedCards.every(canDeleteCard);
+  const cancellableSelectedCards = selectedCards.filter(canCancelCard);
+  const releasableSelectedCards = selectedCards.filter(canReleaseCard);
   const splitIds = selectedCards.map((card) => card.sessionId);
+  const mobileSelectionAllowed =
+    useMobileList &&
+    overviewView === 'sessions' &&
+    managed.providerFilter !== 'managed';
+  const mobileSelection = useMobileSelectionMode({
+    useMobileList: mobileSelectionAllowed,
+    displayRows,
+    filteredCards,
+    selectedCards,
+    selectedIdentityCount,
+    setRowSelection,
+    clearLocalSelection,
+  });
   useEffect(() => {
     const panel = panelRef.current;
     const viewport = panel?.parentElement;
@@ -2052,6 +2768,7 @@ function SessionOverviewPanelInner({
       !tableViewport ||
       typeof ResizeObserver === 'undefined'
     ) {
+      if (useMobileList) setFooterSticky(false);
       return;
     }
     const update = () => {
@@ -2079,7 +2796,26 @@ function SessionOverviewPanelInner({
     const table = tableViewport.querySelector('[data-slot="table"]');
     if (table) observer.observe(table);
     return () => observer.disconnect();
-  }, [filteredCards.length, pagination.pageSize]);
+  }, [
+    managed.providerFilter,
+    displayRows.length,
+    pagination.pageSize,
+    sideSession.sideBySideActive,
+    sideSession.sideOpen,
+    useMobileList,
+  ]);
+
+  const emptyListContent = (
+    <OverviewEmptyMessage
+      loading={loading}
+      error={error}
+      cardCount={cards.length}
+      searchQuery={searchQuery}
+      statusFilter={statusFilter}
+      stackOnly={stackOnly}
+      excludedWorkspaceCount={excludedWorkspaceCwds.size}
+    />
+  );
 
   const workspaceFilterLabel =
     excludedWorkspaceCwds.size === 0
@@ -2092,127 +2828,90 @@ function SessionOverviewPanelInner({
         });
 
   const toolbar = (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="relative w-full max-w-[300px]">
-        <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={searchQuery}
-          onChange={(event) => setSearchQuery(event.target.value)}
-          placeholder={t('sessionsOverview.searchPlaceholder')}
-          className="h-7 w-full pl-7 text-xs"
-          aria-label={t('sessionsOverview.searchPlaceholder')}
-        />
-      </div>
-      {workspaceOptions.length > 1 && (
-        <Popover
-          open={workspaceFilterOpen}
-          onOpenChange={setWorkspaceFilterOpen}
-        >
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={cx(
-                'cursor-pointer',
-                workspaceOptions.some((option) =>
-                  excludedWorkspaceCwds.has(option.cwd),
-                ) && 'text-primary',
-              )}
-              aria-label={`${t('sessionsOverview.workspaceFilter')}: ${workspaceFilterLabel}`}
-              title={t('sessionsOverview.workspaceFilter')}
-            >
-              <FunnelIcon />
-              {workspaceFilterLabel}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="start"
-            sideOffset={2}
-            className="w-56 gap-1.5 p-2"
-            role="dialog"
-            aria-label={t('sessionsOverview.workspaceFilter')}
-          >
-            <Label
-              htmlFor="session-overview-workspace-all"
-              className="min-h-7 cursor-pointer gap-2 px-1.5 py-1 text-xs font-normal hover:bg-muted"
-            >
-              <Checkbox
-                id="session-overview-workspace-all"
-                checked={
-                  workspaceOptions.every(
-                    (option) => !excludedWorkspaceCwds.has(option.cwd),
-                  ) ||
-                  (workspaceOptions.some(
-                    (option) => !excludedWorkspaceCwds.has(option.cwd),
-                  ) &&
-                    'indeterminate')
-                }
-                onCheckedChange={(checked) =>
-                  setExcludedWorkspaceCwds(
-                    checked === true
-                      ? new Set()
-                      : new Set(workspaceOptions.map(({ cwd }) => cwd)),
-                  )
-                }
-              />
-              <span>{t('sessionsOverview.allWorkspaces')}</span>
-            </Label>
-            <div className="max-h-48 overflow-auto rounded-md border bg-muted/50 p-0.5">
-              {workspaceOptions.map((option, index) => {
-                const id = `session-overview-workspace-${index}`;
-                return (
-                  <Label
-                    key={option.cwd}
-                    htmlFor={id}
-                    className="min-h-7 cursor-pointer gap-2 px-1.5 py-1 text-xs font-normal hover:bg-muted"
-                  >
-                    <Checkbox
-                      id={id}
-                      checked={!excludedWorkspaceCwds.has(option.cwd)}
-                      onCheckedChange={(checked) => {
-                        setExcludedWorkspaceCwds((current) => {
-                          const next = new Set(current);
-                          if (checked === true) next.delete(option.cwd);
-                          else next.add(option.cwd);
-                          return next;
-                        });
-                      }}
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {option.label}
-                    </span>
-                  </Label>
-                );
-              })}
-            </div>
-          </PopoverContent>
-        </Popover>
-      )}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="ml-auto"
-        disabled={refreshing}
-        onClick={refresh}
-      >
-        {refreshing ? (
-          <Spinner data-icon="inline-start" />
-        ) : (
-          <RefreshCwIcon data-icon="inline-start" />
-        )}
-        {t('sessionsOverview.refresh')}
-      </Button>
-    </div>
+    <OverviewDesktopToolbar
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      showWorkspaceFilter={managed.providerFilter !== 'managed'}
+      workspaceOptions={workspaceOptions}
+      workspaceFilterOpen={workspaceFilterOpen}
+      onWorkspaceFilterOpenChange={setWorkspaceFilterOpen}
+      workspaceFilterLabel={workspaceFilterLabel}
+      excludedWorkspaceCwds={excludedWorkspaceCwds}
+      onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
+      resourceHeadroom={resourceHeadroom}
+      language={language}
+      onInspectDaemonResource={onInspectDaemonResource}
+      refreshing={refreshing}
+      onRefresh={refresh}
+    />
   );
 
-  return (
+  const modelControlsDisabled =
+    batchBusy ||
+    !available ||
+    !features?.includes('session_set_model') ||
+    typeof workspace.client.setSessionModel !== 'function';
+  const modelRowValues = useMemo(() => [...modelRows.values()], [modelRows]);
+  const modelSwitchControls = modelEnabled ? (
+    <OverviewModelControls
+      {...modelControls}
+      rows={modelRowValues}
+      selected={selectedCards.map((card) => {
+        const row = modelRows.get(getSessionIdentity(card))!;
+        if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
+          return { card, status: 'unsupported' as const, routes: [] };
+        }
+        return cardHasLiveWork(card) && row.status === 'ready'
+          ? { ...row, status: 'busy' as const }
+          : row;
+      })}
+      disabled={modelControlsDisabled}
+      switchOnly={isNarrowOverview}
+    />
+  ) : null;
+
+  const handleOverviewTabKeyDown = (event: {
+    key: string;
+    preventDefault: () => void;
+    currentTarget: HTMLButtonElement;
+  }): void => {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const next =
+      event.key === 'Home'
+        ? 'sessions'
+        : event.key === 'End'
+          ? 'subSessions'
+          : overviewView === 'sessions'
+            ? 'subSessions'
+            : 'sessions';
+    setOverviewViewState(next);
+    event.currentTarget.parentElement
+      ?.querySelector<HTMLButtonElement>(
+        `[data-web-shell-overview-view="${next}"]`,
+      )
+      ?.focus();
+  };
+
+  const overviewContent = (
     <div
       ref={panelRef}
       tabIndex={-1}
-      className={styles.panel}
+      className={cx(
+        styles.panel,
+        sideSession.sideBySideActive && styles.compactQueue,
+      )}
       data-web-shell-session-panel
+      data-web-shell-overview-compact={
+        sideSession.sideBySideActive ? 'true' : undefined
+      }
       onMouseDownCapture={(event) => {
         const target = event.target as HTMLElement;
         if (
@@ -2226,31 +2925,157 @@ function SessionOverviewPanelInner({
       }}
     >
       {/* Search, workspace filter, and manual refresh. */}
-      {toolbar}
-      <div
-        className="flex flex-wrap items-center gap-1"
-        role="group"
-        aria-label={t('sessionsOverview.statusFilter')}
-      >
-        {STATUS_FILTERS.map((filter) => (
-          <Button
-            key={filter}
-            type="button"
-            size="sm"
-            variant={statusFilter === filter ? 'secondary' : 'ghost'}
-            aria-pressed={statusFilter === filter}
-            onClick={() => setStatusFilter(filter)}
+      {isNarrowOverview ? (
+        mobileSelection.activeSelectionMode ? (
+          <OverviewMobileSelectionBar
+            selectedCount={selectedCount}
+            hiddenSelectedCount={mobileSelection.hiddenSelectedCount}
+            selectableCount={filteredCards.length}
+            allSelected={mobileSelection.allFilteredSelected}
+            onCancel={mobileSelection.exitSelectionMode}
+            onSelectAll={mobileSelection.selectAllFiltered}
+            onClearAll={clearLocalSelection}
+          />
+        ) : (
+          <OverviewMobileToolbar
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            statusFilter={statusFilter}
+            onStatusFilterChange={handleStatusFilterChange}
+            filterCounts={filterCounts}
+            workspaceOptions={workspaceOptions}
+            excludedWorkspaceCwds={excludedWorkspaceCwds}
+            onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
+            groupByParent={groupByParent}
+            onGroupByParentChange={handleGroupByParentChange}
+            groupByStack={groupByStack}
+            onGroupByStackChange={handleGroupByStackChange}
+            stackOnly={stackOnly}
+            onStackOnlyChange={handleStackOnlyChange}
+            sorting={sorting}
+            onSortingChange={setSorting}
+            pageSize={pagination.pageSize}
+            pageSizes={OVERVIEW_PAGE_SIZES}
+            onPageSizeChange={handleMobilePageSizeChange}
+            isManagedOnly={managed.providerFilter === 'managed'}
+            showQuickFilters={overviewView === 'sessions'}
+            refreshing={refreshing}
+            onRefresh={refresh}
+            onEnterSelectionMode={
+              mobileSelectionAllowed
+                ? mobileSelection.enterSelectionMode
+                : undefined
+            }
+            resultCount={
+              localSessionsView && triageFilter !== null
+                ? filteredCards.length +
+                  (managed.providerFilter === 'all' ? managedCount : 0)
+                : undefined
+            }
+            triageFilter={localSessionsView ? triageFilter : null}
+            onClearTriageFilter={
+              localSessionsView
+                ? () => handleTriageFilterChange(null)
+                : undefined
+            }
+            showSessionSections={overviewView === 'sessions'}
+            resourceHeadroom={resourceHeadroom}
+            language={language}
+            onInspectDaemonResource={onInspectDaemonResource}
+            modelFilter={
+              modelEnabled
+                ? {
+                    rows: modelRowValues,
+                    model,
+                    channel,
+                    loading: modelControls.loading,
+                    disabled: modelControlsDisabled,
+                    onModel: modelControls.onModel,
+                    onChannel: modelControls.onChannel,
+                    onRefresh: modelControls.onRefresh,
+                  }
+                : undefined
+            }
+          />
+        )
+      ) : (
+        toolbar
+      )}
+      {managed.enabled && (
+        <ManagedFleetProviderTabs
+          value={managed.providerFilter}
+          onChange={managed.setProviderFilter}
+          localCount={searchedCards.length}
+          managedCount={managed.managedCount}
+          managedAttentionCount={managed.managedAttentionCount}
+        />
+      )}
+      {managed.providerFilter !== 'managed' && (
+        <div
+          className={cx(
+            'flex flex-wrap items-center justify-between gap-2',
+            styles.touchControlBar,
+          )}
+        >
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="tablist"
+            aria-label={t('sessionsOverview.view.switchLabel')}
+            data-web-shell-overview-view-switch
           >
-            {t(`sessionsOverview.filter.${filter}`)}
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {
-                searchedCards.filter((card) => matchesStatus(card, filter))
-                  .length
-              }
-            </span>
-          </Button>
-        ))}
-      </div>
+            <Button
+              id="sessions-overview-tab-sessions"
+              type="button"
+              role="tab"
+              size="sm"
+              variant={overviewView === 'sessions' ? 'secondary' : 'ghost'}
+              aria-selected={overviewView === 'sessions'}
+              aria-controls="sessions-overview-panel"
+              tabIndex={overviewView === 'sessions' ? 0 : -1}
+              data-web-shell-overview-view="sessions"
+              onKeyDown={handleOverviewTabKeyDown}
+              onClick={() => setOverviewViewState('sessions')}
+            >
+              {t('sessionsOverview.view.sessions')}
+            </Button>
+            <Button
+              id="sessions-overview-tab-subSessions"
+              type="button"
+              role="tab"
+              size="sm"
+              variant={overviewView === 'subSessions' ? 'secondary' : 'ghost'}
+              aria-selected={overviewView === 'subSessions'}
+              aria-controls="sessions-overview-panel"
+              tabIndex={overviewView === 'subSessions' ? 0 : -1}
+              data-web-shell-overview-view="subSessions"
+              onKeyDown={handleOverviewTabKeyDown}
+              onClick={() => setOverviewViewState('subSessions')}
+            >
+              {t('sessionsOverview.view.subSessions')}
+            </Button>
+          </div>
+          {!isNarrowOverview && sideSession.supported && (
+            <OverviewSidePanelToggle
+              enabled={sideSession.sidePanelEnabled}
+              onToggle={sideSession.toggleSidePanelEnabled}
+            />
+          )}
+        </div>
+      )}
+      {!isNarrowOverview && overviewView === 'sessions' && (
+        <OverviewDesktopFilterBar
+          statusFilter={statusFilter}
+          onStatusFilterChange={handleStatusFilterChange}
+          filterCounts={filterCounts}
+          groupByParent={groupByParent}
+          onGroupByParentChange={toggleGroupByParent}
+          groupByStack={groupByStack}
+          onGroupByStackChange={toggleGroupByStack}
+          stackOnly={stackOnly}
+          onStackOnlyChange={() => setStackOnly((prev) => !prev)}
+          isManagedOnly={managed.providerFilter === 'managed'}
+        />
+      )}
 
       {popupBlocked && (
         <div className={styles.notice} role="alert">
@@ -2262,130 +3087,364 @@ function SessionOverviewPanelInner({
           {actionError}
         </div>
       )}
-      {error && cards.length > 0 && (
+      {error && cards.length > 0 && managed.providerFilter !== 'managed' && (
         <div className={styles.notice} role="alert">
           {t('sessionsOverview.loadFailed')}: {error.message}
         </div>
       )}
-      <TooltipProvider delayDuration={300}>
-        <DataTable
-          table={table}
-          emptyContent={
-            cards.length > 0
-              ? t('sessionsOverview.noData')
-              : loading
-                ? t('sessionsOverview.loading')
-                : error
-                  ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
-                  : t('sessionsOverview.empty')
-          }
-          className={styles.tableViewport}
-          rowClassName="cursor-pointer"
-          onRowClick={(row) => {
-            if (editingCard || window.getSelection()?.isCollapsed === false)
-              return;
-            openSession(row.original);
-          }}
-          data-web-shell-session-table-viewport
-        />
-      </TooltipProvider>
-
-      {filteredCards.length > 0 && (
-        <div
-          className={cx(
-            'flex flex-wrap items-center gap-2',
-            footerSticky &&
-              'sticky bottom-0 z-30 border-t bg-background pt-3 shadow-[0_16px_0_var(--background)]',
-          )}
-          data-web-shell-session-footer
-        >
-          <span className="text-xs text-muted-foreground">
-            {t(
-              selectedCount > 0
-                ? 'sessionsOverview.selectedRows'
-                : 'sessionsOverview.sessionCount',
-              {
-                count: selectedCount,
-                total: filteredCards.length,
-              },
-            )}
-          </span>
-          {selectedCount > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={!canArchiveSelection || batchBusy}
-                onClick={() => setArchiveTarget(selectedCards)}
-                title={t('sessionsOverview.bulkArchiveHint', {
-                  count: selectedCount,
-                })}
-              >
-                {t('sessionsOverview.bulkArchive')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={!canDeleteSelection || batchBusy}
-                onClick={() => setDeleteTarget(selectedCards)}
-                title={t('sessionsOverview.bulkDeleteHint', {
-                  count: selectedCount,
-                })}
-              >
-                {t('sessionsOverview.bulkDelete')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={!canOpenSelection}
-                onClick={() => openInNewTab(splitIds)}
-                title={
-                  selectedCount > MAX_SPLIT_PANES
-                    ? t('sessionsOverview.splitLimit', {
-                        max: MAX_SPLIT_PANES,
-                      })
-                    : t('sessionsOverview.openInTabHint')
-                }
-              >
-                {t('sessionsOverview.openInTab')}
-              </Button>
-              {onOpenSplit && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!canOpenSelection}
-                  onClick={() => onOpenSplit(splitIds)}
-                  title={
-                    selectedCount > MAX_SPLIT_PANES
-                      ? t('sessionsOverview.splitLimit', {
-                          max: MAX_SPLIT_PANES,
-                        })
-                      : t('sessionsOverview.openInSplitHint')
-                  }
-                >
-                  {t('sessionsOverview.openInSplit')}
-                </Button>
-              )}
-            </div>
-          )}
-          <DataTablePagination
-            table={table}
-            pageSizes={PAGE_SIZES}
-            labels={{
-              rowsPerPage: t('sessionsOverview.rowsPerPage'),
-              previous: t('sessionsOverview.previousPage'),
-              next: t('sessionsOverview.nextPage'),
-              page: (page, total) =>
-                t('sessionsOverview.pageInfo', { page, total }),
-            }}
-            onPageSizeChange={writePageSize}
+      {(stale || otherWorkspaceStale || standaloneStale) &&
+        cards.length > 0 &&
+        !loading &&
+        !refreshing &&
+        !error &&
+        managed.providerFilter !== 'managed' && <OverviewStaleNotice />}
+      <div
+        id="sessions-overview-panel"
+        role="tabpanel"
+        aria-labelledby={
+          managed.providerFilter !== 'managed'
+            ? overviewView === 'subSessions'
+              ? 'sessions-overview-tab-subSessions'
+              : 'sessions-overview-tab-sessions'
+            : undefined
+        }
+        className={styles.viewPanel}
+      >
+        {overviewView === 'subSessions' && (
+          <SubSessionsOverview
+            cards={cards}
+            excludedWorkspaceCwds={excludedWorkspaceCwds}
+            workspaceOptions={workspaceOptions}
+            searchQuery={searchQuery}
+            workspaceCwd={workspaceCwd}
+            catalogLoading={loading}
+            catalogError={error?.message}
+            canCancelCard={canCancelCard}
+            isCurrentCard={isCurrentCard}
+            onOpenLocalSession={openSession}
+            onOpenInPanel={onOpenSessionInPanel}
+            onRefreshCatalog={() => reloadData()}
+            onRefreshWorkspace={(cwd) =>
+              sessionCatalogController.refreshWorkspace(cwd)
+            }
+            refreshVersion={overviewRefreshVersion}
           />
-        </div>
-      )}
+        )}
+        {overviewView === 'sessions' &&
+          managed.enabled &&
+          managed.providerFilter !== 'local' && (
+            <ManagedFleetPendingQueue
+              items={managed.fleet.snapshot.pendingQueue}
+              searchQuery={searchQuery}
+              statusFilter={statusFilter}
+              onOpenSession={managed.onOpenSession}
+            />
+          )}
+        {overviewView === 'sessions' &&
+          managed.providerFilter !== 'managed' && (
+            <>
+              {managed.enabled && managed.providerFilter === 'all' && (
+                <ManagedFleetSectionHeader
+                  provider="local"
+                  count={filteredCards.length}
+                />
+              )}
+              {!useMobileList && modelSwitchControls}
+              {isNarrowOverview &&
+                (triage.total > 0 || triageFilter !== null) && (
+                  <OverviewTriageSummary
+                    summary={triage}
+                    activeFilter={triageFilter}
+                    onFilterChange={handleTriageFilterChange}
+                  />
+                )}
+              <TooltipProvider delayDuration={300}>
+                {useMobileList ? (
+                  <OverviewMobileList
+                    table={table}
+                    visibleLimit={mobileLoadMore.visibleCount}
+                    footer={
+                      <OverviewMobileLoadMore
+                        visibleCount={mobileLoadMore.visibleCount}
+                        totalCount={displayRows.length}
+                        remainingCount={mobileLoadMore.remainingCount}
+                        onLoadMore={mobileLoadMore.loadMore}
+                      />
+                    }
+                    emptyContent={emptyListContent}
+                    activeIdentity={sideSession.activeIdentity}
+                    cardsById={cardsById}
+                    registeredWorkspaces={registeredWorkspaces}
+                    modelEnabled={modelEnabled}
+                    modelRows={modelRows}
+                    editingIdentity={editingIdentity}
+                    editingName={editingName}
+                    onEditingNameChange={setEditingName}
+                    onSaveRename={() => saveRenameRef.current()}
+                    onCancelRename={cancelRename}
+                    busyIds={busyIds}
+                    restoringIds={restoringIds}
+                    batchBusy={batchBusy}
+                    selectionMode={mobileSelection.activeSelectionMode}
+                    restoreWorktreeEnabled={restoreWorktreeEnabled}
+                    sessionMetadataEnabled={sessionMetadataEnabled}
+                    exportEnabled={
+                      canExportSessions || canExportWorkspaceSessions
+                    }
+                    isCurrentCard={isCurrentCard}
+                    isAmbiguousLiveCard={isAmbiguousLiveCard}
+                    canArchiveCard={canArchiveCard}
+                    canDeleteCard={canDeleteCard}
+                    canCancelCard={canCancelCard}
+                    canReleaseCard={canReleaseCard}
+                    canRenameCard={canRenameCard}
+                    canExportCard={canExportCard}
+                    onOpenSession={openSession}
+                    onToggleGroupExpanded={toggleGroupExpanded}
+                    onEnterGroupSelection={
+                      mobileSelection.enterSelectionModeWithSelection
+                    }
+                    onRestoreWorktree={restoreWorktree}
+                    onStartRename={startRename}
+                    onStartBindPr={startBindPr}
+                    onExport={handleExport}
+                    onRequestControl={(mutation, card) =>
+                      setControlTarget({ mutation, cards: [card] })
+                    }
+                    onRequestArchive={(card) => setArchiveTarget([card])}
+                    onRequestDelete={(card) => setDeleteTarget([card])}
+                    getSessionDetailsProps={sessionDetailsProps}
+                  />
+                ) : (
+                  <DataTable
+                    table={table}
+                    emptyContent={emptyListContent}
+                    className={styles.tableViewport}
+                    rowClassName={(row) =>
+                      cx(
+                        'cursor-pointer',
+                        sideSession.activeIdentity === row.id &&
+                          styles.activeRow,
+                      )
+                    }
+                    onRowClick={(row) => {
+                      if (
+                        editingCard ||
+                        window.getSelection()?.isCollapsed === false
+                      )
+                        return;
+                      openSession(row.original.card);
+                    }}
+                    data-web-shell-session-table-viewport
+                  />
+                )}
+              </TooltipProvider>
+
+              {displayRows.length > 0 && !useMobileList && (
+                <div
+                  className={cx(
+                    'flex flex-wrap items-center gap-2',
+                    styles.touchControlBar,
+                    footerSticky &&
+                      'sticky bottom-0 z-30 border-t bg-background pt-3 shadow-[0_16px_0_var(--background)]',
+                  )}
+                  data-web-shell-session-footer
+                >
+                  <span className="text-xs text-muted-foreground">
+                    {t(
+                      selectedCount > 0
+                        ? 'sessionsOverview.selectedRows'
+                        : 'sessionsOverview.sessionCount',
+                      {
+                        count: selectedCount,
+                        // Denominator is the selection's universe, not the rendered
+                        // rows: a collapsed group would otherwise print "2 of 1".
+                        total:
+                          selectedCount > 0
+                            ? filteredCards.length
+                            : displayRows.length,
+                      },
+                    )}
+                  </span>
+                  {selectedCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          cancellableSelectedCards.length === 0 || batchBusy
+                        }
+                        onClick={() =>
+                          setControlTarget({
+                            mutation: 'cancel',
+                            cards: cancellableSelectedCards,
+                          })
+                        }
+                        title={
+                          cancellableSelectedCards.length > 0
+                            ? t('sessionsOverview.bulkStopHint', {
+                                count: cancellableSelectedCards.length,
+                              })
+                            : t('sessionsOverview.actionUnavailable')
+                        }
+                        data-web-shell-overview-bulk-stop
+                      >
+                        {cancellableSelectedCards.length > 0 &&
+                        cancellableSelectedCards.length < selectedCount
+                          ? t('sessionsOverview.bulkStopCount', {
+                              count: cancellableSelectedCards.length,
+                            })
+                          : t('sessionsOverview.bulkStop')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          releasableSelectedCards.length === 0 || batchBusy
+                        }
+                        onClick={() =>
+                          setControlTarget({
+                            mutation: 'release',
+                            cards: releasableSelectedCards,
+                          })
+                        }
+                        title={
+                          releasableSelectedCards.length > 0
+                            ? t('sessionsOverview.bulkReleaseHint', {
+                                count: releasableSelectedCards.length,
+                              })
+                            : t('sessionsOverview.actionUnavailable')
+                        }
+                        data-web-shell-overview-bulk-release
+                      >
+                        {releasableSelectedCards.length > 0 &&
+                        releasableSelectedCards.length < selectedCount
+                          ? t('sessionsOverview.bulkReleaseCount', {
+                              count: releasableSelectedCards.length,
+                            })
+                          : t('sessionsOverview.bulkRelease')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!canArchiveSelection || batchBusy}
+                        onClick={() => setArchiveTarget(selectedCards)}
+                        title={t('sessionsOverview.bulkArchiveHint', {
+                          count: selectedCount,
+                        })}
+                      >
+                        {t('sessionsOverview.bulkArchive')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!canDeleteSelection || batchBusy}
+                        onClick={() => setDeleteTarget(selectedCards)}
+                        title={t('sessionsOverview.bulkDeleteHint', {
+                          count: selectedCount,
+                        })}
+                      >
+                        {t('sessionsOverview.bulkDelete')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!canOpenSelection}
+                        onClick={() => openInNewTab(splitIds)}
+                        title={
+                          selectedCount > MAX_SPLIT_PANES
+                            ? t('sessionsOverview.splitLimit', {
+                                max: MAX_SPLIT_PANES,
+                              })
+                            : t('sessionsOverview.openInTabHint')
+                        }
+                      >
+                        {t('sessionsOverview.openInTab')}
+                      </Button>
+                      {onOpenSplit && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!canOpenSelection}
+                          onClick={() => onOpenSplit(splitIds)}
+                          title={
+                            selectedCount > MAX_SPLIT_PANES
+                              ? t('sessionsOverview.splitLimit', {
+                                  max: MAX_SPLIT_PANES,
+                                })
+                              : t('sessionsOverview.openInSplitHint')
+                          }
+                        >
+                          {t('sessionsOverview.openInSplit')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  <DataTablePagination
+                    table={table}
+                    pageSizes={OVERVIEW_PAGE_SIZES}
+                    labels={{
+                      rowsPerPage: t('sessionsOverview.rowsPerPage'),
+                      previous: t('sessionsOverview.previousPage'),
+                      next: t('sessionsOverview.nextPage'),
+                      page: (page, total) =>
+                        t('sessionsOverview.pageInfo', { page, total }),
+                    }}
+                    onPageSizeChange={writeOverviewPageSize}
+                  />
+                </div>
+              )}
+              {mobileSelection.activeSelectionMode && (
+                <OverviewMobileBatchBar
+                  selectedCount={selectedCount}
+                  batchBusy={batchBusy}
+                  cancellableCount={cancellableSelectedCards.length}
+                  releasableCount={releasableSelectedCards.length}
+                  canArchive={canArchiveSelection}
+                  canDelete={canDeleteSelection}
+                  canOpen={canOpenSelection}
+                  modelControls={modelSwitchControls}
+                  onStop={() =>
+                    setControlTarget({
+                      mutation: 'cancel',
+                      cards: cancellableSelectedCards,
+                    })
+                  }
+                  onRelease={() =>
+                    setControlTarget({
+                      mutation: 'release',
+                      cards: releasableSelectedCards,
+                    })
+                  }
+                  onArchive={() => setArchiveTarget(selectedCards)}
+                  onDelete={() => setDeleteTarget(selectedCards)}
+                  onOpenTab={() => openInNewTab(splitIds)}
+                  onOpenSplit={
+                    onOpenSplit ? () => onOpenSplit(splitIds) : undefined
+                  }
+                />
+              )}
+            </>
+          )}
+
+        {overviewView === 'sessions' &&
+          managed.enabled &&
+          managed.providerFilter !== 'local' && (
+            <ManagedFleetSection
+              fleet={managed.fleet}
+              statusFilter={statusFilter}
+              searchQuery={searchQuery}
+              showSectionHeader={managed.providerFilter === 'all'}
+              onOpenSession={managed.onOpenSession}
+            />
+          )}
+      </div>
 
       <AlertDialog
         open={archiveTarget !== null}
@@ -2393,7 +3452,7 @@ function SessionOverviewPanelInner({
           if (!open) setArchiveTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {archiveTarget && archiveTarget.length > 1
@@ -2431,7 +3490,7 @@ function SessionOverviewPanelInner({
           if (!open) setDeleteTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget && deleteTarget.length > 1
@@ -2464,6 +3523,63 @@ function SessionOverviewPanelInner({
         </AlertDialogContent>
       </AlertDialog>
 
+      <AlertDialog
+        open={controlTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setControlTarget(null);
+        }}
+      >
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {controlTarget?.mutation === 'cancel'
+                ? controlTarget.cards.length > 1
+                  ? t('sessionsOverview.confirmStopBulkTitle', {
+                      count: controlTarget.cards.length,
+                    })
+                  : t('sessionsOverview.confirmStopTitle')
+                : controlTarget && controlTarget.cards.length > 1
+                  ? t('sessionsOverview.confirmReleaseBulkTitle', {
+                      count: controlTarget.cards.length,
+                    })
+                  : t('sessionsOverview.confirmReleaseTitle')}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {controlTarget?.mutation === 'cancel'
+                ? controlTarget.cards.length > 1
+                  ? t('sessionsOverview.confirmStopBulk', {
+                      count: controlTarget.cards.length,
+                    })
+                  : t('sessionsOverview.confirmStop', {
+                      name: controlTarget.cards[0]?.label ?? '',
+                    })
+                : controlTarget && controlTarget.cards.length > 1
+                  ? t('sessionsOverview.confirmReleaseBulk', {
+                      count: controlTarget.cards.length,
+                    })
+                  : t('sessionsOverview.confirmRelease', {
+                      name: controlTarget?.cards[0]?.label ?? '',
+                    })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant={
+                controlTarget?.mutation === 'cancel' ? 'destructive' : 'default'
+              }
+              className="disabled:pointer-events-auto disabled:cursor-not-allowed"
+              disabled={batchBusy}
+              onClick={confirmControl}
+            >
+              {controlTarget?.mutation === 'cancel'
+                ? t('sessionsOverview.stopTurn')
+                : t('sessionsOverview.releaseSession')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {bindPrTarget && (
         <BindSessionPrDialog
           workspaceCwd={bindPrTarget.workspaceCwd ?? ''}
@@ -2475,6 +3591,23 @@ function SessionOverviewPanelInner({
       )}
     </div>
   );
+
+  return (
+    <OverviewWithSideSession
+      sideSession={sideSession}
+      host={sideSessionHost}
+      displayRows={displayRows}
+      cardsById={cardsById}
+      sessionByIdentity={sessionByIdentity}
+      registeredWorkspaces={registeredWorkspaces}
+      scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
+      panelRef={panelRef}
+      onOpenFullScreen={openSessionFullScreen}
+      onOpenInNewTab={openInNewTab}
+    >
+      {overviewContent}
+    </OverviewWithSideSession>
+  );
 }
 
 /**
@@ -2482,29 +3615,10 @@ function SessionOverviewPanelInner({
  * render throw to the panel, mirroring DaemonStatusDialog.
  */
 export function SessionOverviewPanel({
-  onOpenSession,
-  onOpenSplit,
-  onCurrentSessionRemoved,
   includeOtherWorkspaces = true,
-  workspaceCwd,
   manageLiveState = true,
-  onLiveStateWorkspaceCwdsChange,
-}: {
-  onOpenSession: (
-    sessionId: string,
-    workspaceCwd?: string,
-    sessionContext?: DaemonProductSessionContext,
-    restoredSession?: DaemonSessionClient,
-  ) => void;
-  onOpenSplit?: (sessionIds: string[]) => void;
-  onCurrentSessionRemoved?: (
-    session: SessionIdentity,
-  ) => Promise<boolean | void> | boolean | void;
-  includeOtherWorkspaces?: boolean;
-  workspaceCwd?: string;
-  manageLiveState?: boolean;
-  onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
-}) {
+  ...rest
+}: SessionOverviewPanelProps) {
   const { t } = useI18n();
   return (
     <ErrorBoundary
@@ -2518,13 +3632,9 @@ export function SessionOverviewPanel({
       )}
     >
       <SessionOverviewPanelInner
-        onOpenSession={onOpenSession}
-        onOpenSplit={onOpenSplit}
-        onCurrentSessionRemoved={onCurrentSessionRemoved}
+        {...rest}
         includeOtherWorkspaces={includeOtherWorkspaces}
-        workspaceCwd={workspaceCwd}
         manageLiveState={manageLiveState}
-        onLiveStateWorkspaceCwdsChange={onLiveStateWorkspaceCwdsChange}
       />
     </ErrorBoundary>
   );

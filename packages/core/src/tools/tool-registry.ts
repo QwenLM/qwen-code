@@ -12,7 +12,11 @@ import type {
   ToolInvocation,
 } from './tools.js';
 import { Kind, BaseDeclarativeTool, BaseToolInvocation } from './tools.js';
-import { type Config, matchesAnyServerPattern } from '../config/config.js';
+import type { Config } from '../config/config.js';
+import {
+  isMcpServerExcluded,
+  matchesAnyServerPattern,
+} from '../config/mcp-server-config.js';
 import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -23,6 +27,7 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import { parse } from 'shell-quote';
 import { ToolErrorType } from './tool-error.js';
 import { AGENT_HOST_TOOL_NAMES, ToolNames } from './tool-names.js';
+import { findTurnedOffTools, type TurnedOffTools } from './turned-off-tools.js';
 import {
   MANAGED_RUNTIME_TOOL_NAMES,
   type ExecutionEnvironment,
@@ -53,6 +58,7 @@ export type ToolFactory = () => Promise<AnyDeclarativeTool>;
 export interface DeferredToolSummary {
   name: string;
   description: string;
+  alwaysListsWhenToUse?: boolean;
   serverName?: string;
 }
 
@@ -244,10 +250,6 @@ export class ToolRegistry {
   // Deferred tools promoted into the declaration list by session setup,
   // compatibility replay, or an explicit runtime flow.
   private revealedDeferred: Set<string> = new Set();
-  // Reveals that are session setup rather than transient runtime state (see
-  // pinDeferredToolReveal): they survive the `/clear` reset that
-  // intentionally drops transient reveals so the new session starts clean.
-  private pinnedDeferredReveals: Set<string> = new Set();
   // Fingerprint of each tool as tool_search last returned it into the current
   // history. tool_call refuses a hidden tool with no entry, so an entry is the
   // claim "the model has this schema in context": history replacement rebuilds
@@ -272,6 +274,15 @@ export class ToolRegistry {
   private permissionDeferred: Set<string> = new Set();
   private config: Config;
   private mcpClientManager: McpClientManager;
+  /**
+   * Agent-scoped registries (in-process teammates) set this so their MCP
+   * clients stay out of the process-global, name-keyed status registry: a
+   * teammate shadowing a session server of the same name would otherwise
+   * republish the leader's entry and mark it DISCONNECTED on teardown. A
+   * field, not a method, so a stub registry reads it falsy instead of
+   * throwing.
+   */
+  mcpStatusIsolated = false;
 
   constructor(
     config: Config,
@@ -555,6 +566,9 @@ export class ToolRegistry {
 
   unregisterTool(name: string): void {
     this.tools.delete(name);
+    this.factories.delete(name);
+    this.permissionDeferred.delete(name);
+    this.revealedDeferred.delete(name);
   }
 
   /**
@@ -596,6 +610,15 @@ export class ToolRegistry {
   }
 
   private isToolAvailable(name: string): boolean {
+    const tool = this.tools.get(name);
+    // Background MCP discovery can still register the tool after a startup toggle.
+    if (
+      tool instanceof DiscoveredMCPTool &&
+      this.config.isBundledGeneratedUiServer?.(tool.serverName) &&
+      !this.config.getBundledGeneratedUiStatus().enabled
+    ) {
+      return false;
+    }
     return (
       name !== ToolNames.IMAGE_GEN || this.config.isImageGenerationEnabled()
     );
@@ -780,7 +803,12 @@ export class ToolRegistry {
         // while isMcpServerDisabled still returns false, mis-reporting
         // an intentional disable as a connectivity failure.
         const currentExcluded = this.config.getExcludedMcpServers() || [];
-        if (!matchesAnyServerPattern(serverName, currentExcluded)) {
+        const alreadyExcluded =
+          !this.config.isSafeMode?.() &&
+          this.config.isFirstPartyRuntimeMcpServer?.(serverName)
+            ? isMcpServerExcluded(serverName, currentExcluded)
+            : matchesAnyServerPattern(serverName, currentExcluded);
+        if (!alreadyExcluded) {
           this.config.setExcludedMcpServers([...currentExcluded, serverName]);
         }
       } finally {
@@ -1079,22 +1107,24 @@ export class ToolRegistry {
     allowedNames?: ReadonlySet<string>,
   ): FunctionDeclaration[] {
     const plan = this.getCodeModeBindingPlan(allowedNames);
-    const searchAvailable =
-      !!this.getTool(ToolNames.TOOL_SEARCH) &&
-      (!allowedNames || allowedNames.has(ToolNames.TOOL_SEARCH));
     return Array.from(this.tools.values())
       .filter((tool) => {
         const exposure = getToolExposure(tool.name);
         if (exposure === 'exec') return true;
         return (
           exposure === 'direct-only' &&
+          this.isAsyncUserQuestionAvailable(tool.name) &&
           (!allowedNames || allowedNames.has(tool.name))
         );
       })
       .sort(ToolRegistry.compareCodeModeTools)
       .map((tool) =>
         tool.name === ToolNames.EXEC
-          ? buildExecDeclaration(tool, plan, searchAvailable)
+          ? buildExecDeclaration(
+              tool,
+              plan,
+              !allowedNames && !!this.config.getCodeModeSession?.(),
+            )
           : tool.schema,
       );
   }
@@ -1136,20 +1166,6 @@ export class ToolRegistry {
    */
   revealDeferredTool(name: string): void {
     this.revealedDeferred.add(name);
-  }
-
-  /**
-   * Marks a deferred tool's reveal as session-setup state that must survive
-   * `/clear` resets: {@link clearRevealedDeferredTools} re-reveals pinned
-   * tools (while still registered and deferred) so the fresh session's
-   * `startChat` → `setTools()` re-declares them. Without a pin, a tool
-   * revealed at session creation silently drops out of the declaration list
-   * on the first `/clear` whenever the budget-based startup preload
-   * withholds it — that preload is all-or-nothing on a schema-size budget
-   * and returns early when preloading is disabled.
-   */
-  pinDeferredToolReveal(name: string): void {
-    this.pinnedDeferredReveals.add(name);
   }
 
   /**
@@ -1326,18 +1342,10 @@ export class ToolRegistry {
    * Clears the set of revealed deferred tools. Called by {@link LlmClient}
    * when a chat session is reset (e.g. `/clear`) so the new session starts
    * with no transient deferred reveals — the same state as any fresh
-   * session. Session-setup reveals pinned via {@link pinDeferredToolReveal}
-   * survive the reset (while still registered and deferred): they are part
-   * of that fresh session's setup, not of the dropped session's discovery.
+   * session.
    */
   clearRevealedDeferredTools(): void {
     this.revealedDeferred.clear();
-    for (const name of this.pinnedDeferredReveals) {
-      const tool = this.tools.get(name);
-      if (tool && this.isEffectivelyDeferred(tool) && !tool.alwaysLoad) {
-        this.revealedDeferred.add(name);
-      }
-    }
   }
 
   /**
@@ -1369,6 +1377,7 @@ export class ToolRegistry {
         summary.push({
           name: tool.name,
           description: tool.description,
+          ...(tool.alwaysListsWhenToUse ? { alwaysListsWhenToUse: true } : {}),
           ...(tool instanceof DiscoveredMCPTool
             ? { serverName: tool.serverName }
             : {}),
@@ -1405,6 +1414,20 @@ export class ToolRegistry {
       // via ToolSearch + ToolCall.
       if (this.permissionDeferred.has(tool.name)) continue;
       if (this.config.getVisibleTools().has(tool.name)) continue;
+      // Daemon sub-session schemas stay on demand even after /clear. One
+      // already revealed this session still counts toward the budget (it is
+      // declared, just never a new candidate), so repeated calls cannot
+      // ratchet past it.
+      if (
+        tool.name === ToolNames.CREATE_SUB_SESSION ||
+        tool.name === ToolNames.LIST_SUB_SESSIONS ||
+        tool.name === ToolNames.WAIT_SUB_SESSIONS
+      ) {
+        if (this.revealedDeferred.has(tool.name)) {
+          totalChars += JSON.stringify(tool.schema).length;
+        }
+        continue;
+      }
       candidates.push(tool.name);
       totalChars += JSON.stringify(tool.schema).length;
     }
@@ -1469,7 +1492,16 @@ export class ToolRegistry {
     return declarations;
   }
 
+  private isAsyncUserQuestionAvailable(name: string): boolean {
+    return (
+      (name !== ToolNames.ASK_USER_QUESTION_ASYNC &&
+        name !== ToolNames.WAIT_FOR_USER_INPUT) ||
+      this.config.getAsyncUserQuestionWaiter() !== undefined
+    );
+  }
+
   isToolDeclared(name: string): boolean {
+    if (!this.isAsyncUserQuestionAvailable(name)) return false;
     const tool = this.tools.get(name);
     if (tool && isMediaPolicyToolHiddenFromModel(this.config, tool)) {
       return false;
@@ -1491,6 +1523,16 @@ export class ToolRegistry {
   getAllToolNames(): string[] {
     const names = new Set([...this.tools.keys(), ...this.factories.keys()]);
     return Array.from(names).filter((name) => this.isToolAvailable(name));
+  }
+
+  /**
+   * Of `names`, the built-in tools this session turned off; see
+   * {@link findTurnedOffTools}.
+   */
+  findTurnedOffTools(
+    names: readonly string[],
+  ): Promise<TurnedOffTools | undefined> {
+    return findTurnedOffTools(this.config, this.getAllToolNames(), names);
   }
 
   /**

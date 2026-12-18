@@ -18,6 +18,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import cliConfig from '../../packages/cli/vitest.config.js';
+import coreConfig from '../../packages/core/vitest.config.js';
 import checkUnitTestPrerequisites, {
   DIST_PREREQUISITES,
   GENERATED_PREREQUISITES,
@@ -416,22 +418,18 @@ describe('DIST_PREREQUISITES stays in sync with core dependencies', () => {
 });
 
 describe('vitest configs stay wired to the guard', () => {
-  it.each(['packages/cli', 'packages/core'])(
-    '%s/vitest.config.ts wires the globalSetup guard',
-    (pkg) => {
-      const configPath = fileURLToPath(
-        new URL(`../../${pkg}/vitest.config.ts`, import.meta.url),
-      );
-      const source = readFileSync(configPath, 'utf8');
-      // The guard must be anchored to the config file via path.resolve so it
-      // loads regardless of vitest's root/cwd; a bare relative string would
-      // only resolve when vitest runs from inside the package directory.
-      // Checked as two substrings so the assertion is robust to prettier's
-      // line-wrapping of the path.resolve(...) call.
-      expect(source).toContain('globalSetup: path.resolve(');
-      expect(source).toContain("'../../scripts/vitest-global-setup.js'");
-    },
-  );
+  it('checks CLI prerequisites before reaping stale homes once per project', () => {
+    expect(cliConfig.test.globalSetup).toEqual([
+      fileURLToPath(guardUrl),
+      fileURLToPath(
+        new URL('../../packages/cli/vitest-global-setup.ts', import.meta.url),
+      ),
+    ]);
+  });
+
+  it('checks core prerequisites independently of the working directory', () => {
+    expect(coreConfig.test.globalSetup).toBe(fileURLToPath(guardUrl));
+  });
 });
 
 describe('guard probe edge cases (round 3)', () => {

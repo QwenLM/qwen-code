@@ -14,6 +14,7 @@ import type {
   GenerateContentConfig,
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
+import { CompressionStatus } from './compression-status.js';
 import { FinishReason } from './genai-compat.js';
 import type {
   ToolCallConfirmationDetails,
@@ -22,6 +23,7 @@ import type {
   ToolResult,
   ToolResultDisplay,
 } from '../tools/tools.js';
+import type { ProjectCodeModeResult } from '../code-mode/tool-call-runtime.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { getResponseText } from '../utils/partUtils.js';
 import { reportError } from '../utils/errorReporting.js';
@@ -57,10 +59,13 @@ import type {
 } from '../goals/goal-protocol.js';
 import { getProviderToolCallId } from './toolCallIdUtils.js';
 import { toolCallArgumentsWereIncomplete } from './incomplete-tool-call-args.js';
+import { isFunctionCallStreamingReady } from './streaming-tool-call-boundary.js';
 import {
   getToolCallPreparations,
   type ToolCallPreparation,
 } from './tool-call-preparation.js';
+
+export { CompressionStatus } from './compression-status.js';
 
 const ERROR_REPORT_HISTORY_TAIL_COUNT = 8;
 const ERROR_REPORT_TEXT_PREVIEW_CHARS = 200;
@@ -245,6 +250,13 @@ export interface ToolCallRequestInfo {
    * distinction. See `incomplete-tool-call-args.ts`.
    */
   hadIncompleteArguments?: boolean;
+  /**
+   * True when this tool call arrived from an authoritative per-call stream
+   * completion boundary (e.g. OpenAI Responses `response.output_item.done`)
+   * with cleanly parsed arguments and is therefore eligible for speculative
+   * streaming dispatch.
+   */
+  streamingReady?: boolean;
   goalContext?: GoalTurnPermit;
   /**
    * Provenance of this request. Only set by in-process callers; absent on
@@ -266,6 +278,7 @@ export type ToolExecutionStatus =
   | 'cancelled';
 
 export interface ToolCallResponseInfo {
+  projectCodeModeResult?: ProjectCodeModeResult;
   callId: string;
   responseParts: Part[];
   resultDisplay: ToolResultDisplay | undefined;
@@ -507,55 +520,6 @@ export type ServerLlmErrorEvent = {
   value: LlmErrorEventValue;
 };
 
-export enum CompressionStatus {
-  /** The compression was successful */
-  COMPRESSED = 1,
-
-  /** The compression failed due to the compression inflating the token count */
-  COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
-
-  /** The compression failed due to an error counting tokens */
-  COMPRESSION_FAILED_TOKEN_COUNT_ERROR,
-
-  /** The compression failed due to receiving an empty or null summary */
-  COMPRESSION_FAILED_EMPTY_SUMMARY,
-
-  /** The compression was not necessary and no action was taken */
-  NOOP,
-
-  /**
-   * The compression call produced a summary, but the output reached the
-   * requested output budget — the fixed COMPACT_MAX_OUTPUT_TOKENS ceiling
-   * or the window-clamped budget below it (issue #7960) — indicating
-   * likely truncation. The summary
-   * is dropped (newHistory=null) and the attempt is treated as a failure:
-   * `isCompressionFailureStatus` returns true so it counts toward the
-   * per-chat circuit breaker. Kept distinct from
-   * `COMPRESSION_FAILED_EMPTY_SUMMARY` so telemetry can separate
-   * prompt-quality failures (empty / nonsensical summary) from capacity
-   * failures (output cap hit, may need a higher cap or finer-grained
-   * splitter). (R5.2)
-   */
-  COMPRESSION_FAILED_OUTPUT_TRUNCATED,
-
-  /**
-   * The compression side-query failed before producing a summary. Kept
-   * distinct from empty summaries so callers can tell API/provider failures
-   * apart from model output quality failures.
-   */
-  COMPRESSION_FAILED_API_ERROR,
-
-  /**
-   * The compression request could not leave the summary a usable output
-   * budget in the receiving model's window, even after its text was
-   * truncated (#9455).
-   * Either it was refused before it was sent, or the provider rejected it for
-   * context length and no smaller request could be built, or the one retry
-   * was rejected for context length too.
-   */
-  COMPRESSION_FAILED_INPUT_TOO_LARGE,
-}
-
 export function isCompressionFailureStatus(
   status: CompressionStatus | null | undefined,
 ): boolean {
@@ -572,14 +536,15 @@ export function isCompressionFailureStatus(
 /**
  * Why an auto-compaction fired. Drives the user-facing notice so a
  * screenshot-overflow trigger isn't mislabeled as "approached the token
- * limit" and a 413-driven compaction isn't mislabeled as a token overflow
- * (#10380). Undefined on NOOP / failure paths and for callers that don't
- * set it.
+ * limit", a 413-driven compaction isn't mislabeled as a token overflow
+ * (#10380), and a repetitive-tool-calls recovery reports why it ran (#20673).
+ * Undefined on NOOP / failure paths and for callers that don't set it.
  */
 export type CompactionTriggerReason =
   | 'token_limit'
   | 'image_overflow'
   | 'payload_overflow'
+  | 'repetitive_tool_calls'
   | 'manual';
 
 export interface ChatCompressionInfo {
@@ -600,8 +565,15 @@ export interface ChatCompressionInfo {
   newTokenCountIsEstimated?: boolean;
   compressionStatus: CompressionStatus;
   triggerReason?: CompactionTriggerReason;
+  hookBlockReason?: string;
   /** Set when the compaction model was swapped for the main model at runtime. */
   warning?: string;
+  /**
+   * Allowlisted diagnostic summary (e.g. `HTTP 429 (rate-limit)`, `ETIMEDOUT`)
+   * when `compressionStatus === CompressionStatus.COMPRESSION_FAILED_API_ERROR`.
+   * Derived via `toRetryDiagnostics` so raw provider bodies never reach UIs.
+   */
+  apiErrorDetail?: string;
 }
 
 export type ServerLlmChatCompressedEvent = {
@@ -831,6 +803,7 @@ export class Turn {
     private readonly isSessionTurn?: boolean,
     private readonly ledgerTurnKey?: string,
     private readonly retractToolCallsOnRetry?: boolean,
+    private readonly deliveredNotificationTurn?: boolean,
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -869,6 +842,9 @@ export class Turn {
           : {}),
         ...(this.isExplicitRetry ? { isExplicitRetry: true } : {}),
         ...(this.ledgerTurnKey ? { ledgerTurnKey: this.ledgerTurnKey } : {}),
+        ...(this.deliveredNotificationTurn
+          ? { deliveredNotificationTurn: true }
+          : {}),
       };
       const responseStream = prepared
         ? await this.chat.sendPreparedMessageStream(
@@ -1152,7 +1128,9 @@ export class Turn {
       response_id: this.currentResponseId,
       ...(toolCallArgumentsWereIncomplete(fnCall)
         ? { hadIncompleteArguments: true }
-        : {}),
+        : isFunctionCallStreamingReady(fnCall)
+          ? { streamingReady: true }
+          : {}),
       ...(this.goalContext ? { goalContext: { ...this.goalContext } } : {}),
     };
 

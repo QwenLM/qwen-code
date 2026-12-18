@@ -775,7 +775,7 @@ export class ToolRegistry {
   /** The manager's applied registration decides what is registered; config only predicts it before attachment. */
   private mcpRegistration(): McpRegistration {
     return (
-      this.config.getMcpClientManager?.()?.peekAppliedRegistration?.() ??
+      this.config.getSessionMcpManager?.()?.peekAppliedRegistration?.() ??
       resolveMcpRegistration(
         this.config.getCodeModeExposure(),
         this.config.getMcpLazyLoad(),

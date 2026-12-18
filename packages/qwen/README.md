@@ -13,6 +13,8 @@ QWEN_CONFIG_DIR=$(mktemp -d) node packages/qwen/dist/main.js
 
 Use a separate `QWEN_CONFIG_DIR` for now. Settings compatibility with the 0.28 format is not in place yet, so changing settings from the new TUI can write keys that `qwen serve`, Web Shell and the VS Code extension do not read.
 
+When pointing at an existing 0.28 config directory, `QwenSettingsService` automatically migrates supported 0.28 user-level `settings.json` keys additively in place (preserving comments and legacy keys) and adapts project-level `.qwen/settings.json` files in memory without modifying tracked repository files. Note that migration is one-way: existing Harness keys take precedence over legacy keys and later edits in one version do not sync back to the other.
+
 Invoke `dist/main.js` directly rather than `qwen` from `node_modules/.bin`: both this package and `packages/cli` declare the `qwen` bin.
 
 ## What differs from the kernel defaults

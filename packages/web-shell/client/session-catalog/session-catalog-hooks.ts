@@ -24,6 +24,8 @@ import type {
 import {
   getSessionCatalogQueryKey,
   getSessionCatalogStore,
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
   type SessionCatalogQuery,
   type SessionCatalogSnapshot,
 } from './session-catalog-store';
@@ -44,7 +46,8 @@ interface SessionCatalogQueriesOptions extends SessionCatalogHookOptions {
 }
 
 export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: DaemonSessionListPageOptions['sortBy'];
+  groupByParent?: boolean;
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -145,29 +148,75 @@ export function useSessionCatalogQueries(
     stableQueriesRef.current = { key: queriesKey, queries: [...queries] };
   }
   const stableQueries = stableQueriesRef.current.queries;
-  const pollQueriesRef = useRef(pollQueries);
-  pollQueriesRef.current = pollQueries;
+  const pollMask =
+    pollIntervalMs === undefined
+      ? ''
+      : stableQueries
+          .map((query, index) =>
+            (pollQueries?.(query, index) ?? true) ? '1' : '0',
+          )
+          .join('');
   const cachedSnapshots = useRef<readonly SessionCatalogSnapshot[]>([]);
+  const subscriptionOptions = useCallback(
+    (poll: boolean) => ({
+      autoLoad,
+      ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
+      ...(pollIntervalMs !== undefined && poll ? { pollIntervalMs } : {}),
+    }),
+    [autoLoad, maxAgeMs, pollIntervalMs],
+  );
+  const pollMaskRef = useRef(pollMask);
+  pollMaskRef.current = pollMask;
+  const subscriptionsRef = useRef<{
+    listener: () => void;
+    entries: { unsubscribe: () => void; poll: boolean }[];
+  } | null>(null);
 
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!enabled) return () => undefined;
-      const unsubscribes = stableQueries.map((query, index) =>
-        store.subscribe(query, listener, {
-          autoLoad,
-          ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
-          ...(pollIntervalMs !== undefined &&
-          (pollQueriesRef.current?.(query, index) ?? true)
-            ? { pollIntervalMs }
-            : {}),
-        }),
-      );
+      const entries = stableQueries.map((query, index) => {
+        const poll = pollMaskRef.current[index] === '1';
+        return {
+          unsubscribe: store.subscribe(
+            query,
+            listener,
+            subscriptionOptions(poll),
+          ),
+          poll,
+        };
+      });
+      subscriptionsRef.current = { listener, entries };
       return () => {
-        for (const unsubscribe of unsubscribes) unsubscribe();
+        subscriptionsRef.current = null;
+        for (const entry of entries) entry.unsubscribe();
       };
     },
-    [autoLoad, enabled, maxAgeMs, pollIntervalMs, stableQueries, store],
+    [enabled, stableQueries, store, subscriptionOptions],
   );
+  // Only the queries whose poll bit actually flipped are re-subscribed: a full
+  // fan-out teardown would restart every other workspace's poll schedule and
+  // could re-fetch its stale entries.
+  useEffect(() => {
+    const active = subscriptionsRef.current;
+    if (!active) return;
+    let changed = false;
+    stableQueries.forEach((query, index) => {
+      const entry = active.entries[index];
+      if (!entry) return;
+      const poll = pollMask[index] === '1';
+      if (entry.poll === poll) return;
+      entry.unsubscribe();
+      entry.unsubscribe = store.subscribe(
+        query,
+        active.listener,
+        subscriptionOptions(poll),
+      );
+      entry.poll = poll;
+      changed = true;
+    });
+    if (changed) active.listener();
+  }, [pollMask, stableQueries, store, subscriptionOptions]);
   const getSnapshot = useCallback(() => {
     if (!enabled || stableQueries.length === 0) {
       cachedSnapshots.current = EMPTY_SNAPSHOTS;
@@ -406,6 +455,37 @@ export function useDaemonActivePromptBridge(
     .hasActivePrompt;
 }
 
+export interface WorkspaceLiveStateCoverage {
+  readonly version: number;
+  readonly isEnabled: (workspaceCwd: string) => boolean;
+  readonly getUserCount: (workspaceCwd: string) => number;
+}
+
+export function useWorkspaceLiveStateCoverage(
+  client: DaemonClient,
+): WorkspaceLiveStateCoverage {
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribeWorkspaceLiveState(listener),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => store.getWorkspaceLiveStateVersion(),
+    [store],
+  );
+  const version = useSyncExternalStore(subscribe, getSnapshot, () => 0);
+  return useMemo(
+    () => ({
+      version,
+      isEnabled: (workspaceCwd: string) =>
+        store.isWorkspaceLiveStateEnabled(workspaceCwd),
+      getUserCount: (workspaceCwd: string) =>
+        store.getWorkspaceLiveStateUserCount(workspaceCwd),
+    }),
+    [store, version],
+  );
+}
+
 export function useSessionCatalogPolling(
   client: DaemonClient,
   query: SessionCatalogQuery | undefined,
@@ -444,11 +524,20 @@ export function useSessionCatalogController(client: DaemonClient) {
           store.invalidateWorkspace(workspaceCwd, { interactive: true }),
         );
       },
-      sessionCreated(workspaceCwd: string, _sessionId: string) {
+      sessionCreated(
+        workspaceCwd: string,
+        sessionId: string,
+        metadata?: OptimisticCreatedSessionInput,
+      ) {
         update(() => {
-          store.invalidateWorkspace(workspaceCwd);
-          if (store.isWorkspaceLiveStateEnabled(workspaceCwd)) return;
-          store.scheduleWorkspaceRefresh(workspaceCwd);
+          store.insertCreatedSession(workspaceCwd, sessionId, metadata);
+          // Coalesce bursty post-create updates (create + rename + first
+          // prompt) into one background catalog reconciliation instead of
+          // firing an immediate full scan plus a second trailing scan.
+          store.scheduleCreatedWorkspaceSync(
+            workspaceCwd,
+            SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+          );
         });
       },
       promptAdmitted(workspaceCwd: string, sessionId: string) {
@@ -457,6 +546,13 @@ export function useSessionCatalogController(client: DaemonClient) {
             hasActivePrompt: true,
           });
           if (store.isWorkspaceLiveStateEnabled(workspaceCwd)) return;
+          if (store.hasPendingCreatedSync(workspaceCwd)) {
+            store.scheduleCreatedWorkspaceSync(
+              workspaceCwd,
+              SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+            );
+            return;
+          }
           store.invalidateWorkspace(workspaceCwd);
           store.scheduleWorkspaceRefresh(workspaceCwd);
         });
@@ -474,7 +570,22 @@ export function useSessionCatalogController(client: DaemonClient) {
           // the following stale snapshot cannot restore it over this name.
           store.clearPendingSessionTitle(workspaceCwd, sessionId);
           store.patchSession(workspaceCwd, sessionId, { displayName });
+          if (
+            !store.isWorkspaceLiveStateEnabled(workspaceCwd) &&
+            store.hasPendingCreatedSync(workspaceCwd)
+          ) {
+            store.scheduleCreatedWorkspaceSync(
+              workspaceCwd,
+              SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+            );
+            return;
+          }
           store.invalidateWorkspace(workspaceCwd);
+        });
+      },
+      clearPendingSessionTitle(workspaceCwd: string, sessionId: string) {
+        update(() => {
+          store.clearPendingSessionTitle(workspaceCwd, sessionId);
         });
       },
       setPendingSessionTitle(
@@ -525,6 +636,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
     maxAgeMs,
     pollIntervalMs,
     sortBy,
+    groupByParent,
     pageSize,
     cursor,
     archiveState,
@@ -552,6 +664,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   const listOptions = useMemo<DaemonSessionListPageOptions>(
     () => ({
       ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(groupByParent ? { groupByParent: true } : {}),
       ...(pageSize !== undefined ? { pageSize } : {}),
       ...(cursor !== undefined ? { cursor } : {}),
       ...(archiveState !== undefined ? { archiveState } : {}),
@@ -564,6 +677,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
     }),
     [
       sortBy,
+      groupByParent,
       archiveState,
       cursor,
       group,
