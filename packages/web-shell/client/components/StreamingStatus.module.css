@@ -45,6 +45,10 @@
   color: var(--foreground);
 }
 
+.retryStatus {
+  color: inherit;
+}
+
 /* Keep spinner and trailing controls (e.g. minigame button) at their declared
    width while `.label` absorbs horizontal compression. */
 .status > :not(.label):not(.meta) {

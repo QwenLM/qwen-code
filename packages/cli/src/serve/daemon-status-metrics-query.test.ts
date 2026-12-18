@@ -819,6 +819,55 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
     ).toBeGreaterThan(healthBytes);
   });
 
+  it('returns only the latest bucket in summary by default while full and metricsSince keep history', async () => {
+    const b1: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 1_000 };
+    const b2: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 6_000 };
+    const b3: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 11_000 };
+    const sharedInputs = {
+      ...makeOptions(),
+      getMetricsSeries: () => [b1, b2, b3],
+      getSlowRoutes: () => [],
+    };
+
+    const summary = await buildDaemonStatusResponse('summary', sharedInputs);
+    expect(summary.runtime.metrics?.series).toEqual([b3]);
+
+    const full = await buildDaemonStatusResponse('full', sharedInputs);
+    expect(full.runtime.metrics?.series).toEqual([b1, b2, b3]);
+
+    const delta = await buildDaemonStatusResponse('summary', {
+      ...sharedInputs,
+      metricsSince: 1_000,
+    });
+    expect(delta.runtime.metrics?.series).toEqual([b2, b3]);
+
+    const { poll } = captureStatusRoute(sharedInputs);
+    const httpDefault = await poll({});
+    expect(
+      (
+        (httpDefault.body['runtime'] as Record<string, unknown>)[
+          'metrics'
+        ] as Record<string, unknown>
+      )['series'],
+    ).toEqual([b3]);
+    const httpSummary = await poll({ detail: 'summary' });
+    expect(
+      (
+        (httpSummary.body['runtime'] as Record<string, unknown>)[
+          'metrics'
+        ] as Record<string, unknown>
+      )['series'],
+    ).toEqual([b3]);
+    const httpFull = await poll({ detail: 'full' });
+    expect(
+      (
+        (httpFull.body['runtime'] as Record<string, unknown>)[
+          'metrics'
+        ] as Record<string, unknown>
+      )['series'],
+    ).toEqual([b1, b2, b3]);
+  });
+
   it('filters runtime.metrics.series strictly to t > metricsSince while keeping runtime.metrics present', async () => {
     const b1: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 1_000 };
     const b2: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 6_000 };
