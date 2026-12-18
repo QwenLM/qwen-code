@@ -8,15 +8,11 @@ import {
   buildDaemonResourceHeadroom,
   type DaemonResourceSnapshots,
 } from './sidebar/daemon-resource-headroom';
-import {
-  DaemonResourcePills,
-  type DaemonResourceInspectTarget,
-} from './sidebar/DaemonResourcePills';
+import type { DaemonResourceInspectTarget } from './sidebar/DaemonResourcePills';
 import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
 } from '../daemon/availability-context.js';
-import { isDaemonUnavailableError } from '../daemon/availability.js';
 import {
   useCallback,
   useContext,
@@ -35,10 +31,8 @@ import {
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
-  STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionGroupPresetColor,
   type DaemonSessionSummary,
-  type DaemonStandaloneSessionSummary,
   type DaemonSessionClient,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
@@ -50,13 +44,9 @@ import {
   CornerDownRightIcon,
   GitPullRequestIcon,
   InfoIcon,
-  LayersIcon,
   PowerOffIcon,
   DownloadIcon,
-  FunnelIcon,
   PencilIcon,
-  RefreshCwIcon,
-  SearchIcon,
   SquareIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -71,11 +61,13 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { useI18n } from '../i18n';
+import { useWebShellPortalRoot } from '../portalRoot';
 import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
 import { SessionPrBadge } from './SessionPrBadge';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { buildSplitUrl, MAX_SPLIT_PANES } from '../utils/splitUrl';
 import { workspaceLabel, workspaceLabelForCwd } from '../utils/workspace';
+import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
 import { useWorkspaceSessionLiveState } from '../session-catalog/workspace-session-live-state';
@@ -83,7 +75,6 @@ import {
   useSessionCatalogController,
   useWorkspaceLiveStateCoverage,
 } from '../session-catalog/session-catalog-hooks';
-import { rememberSessionDisplayNames } from '../session-catalog/session-catalog-store';
 import { hasLiveWork } from '../session-catalog/session-live-work';
 import { getDaemonToken } from '../config/daemon';
 import {
@@ -106,9 +97,6 @@ import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { Checkbox } from './ui/checkbox';
 import { Input } from './ui/input';
-import { Spinner } from './ui/spinner';
-import { Label } from './ui/label';
-import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import {
   DataTable,
   DataTablePagination,
@@ -142,7 +130,6 @@ import {
   matchesOverviewFilter,
   openSessionContext,
   readGroupByParentPreference,
-  STATUS_FILTERS,
   writeGroupByParentPreference,
   type OverviewDisplayRow,
   type SessionCard,
@@ -156,7 +143,6 @@ import {
   OverviewRowStatusCue,
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
-import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
 import { OverviewWithSideSession } from './overview/OverviewSplitShell';
 import {
   OVERVIEW_COMPACT_COLUMN_VISIBILITY,
@@ -175,7 +161,38 @@ import {
   ManagedFleetSectionHeader,
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
+import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
+import { OverviewDesktopToolbar } from './overview/OverviewDesktopToolbar';
+import { OverviewEmptyMessage } from './overview/OverviewEmptyMessage';
+import { OverviewStaleNotice } from './overview/OverviewStaleNotice';
+import { OverviewMobileBatchBar } from './overview/OverviewMobileBatchBar';
+import { OverviewMobileList } from './overview/OverviewMobileList';
+import { OverviewMobileLoadMore } from './overview/OverviewMobileLoadMore';
+import {
+  OverviewMobileSelectionBar,
+  useMobileSelectionMode,
+} from './overview/OverviewMobileSelectionBar';
+import {
+  OVERVIEW_PAGE_SIZES,
+  readOverviewPageSize,
+  useMobileLoadMore,
+  writeOverviewPageSize,
+} from './overview/use-mobile-load-more';
+import {
+  deriveOverviewTriage,
+  matchesOverviewTriage,
+  sortCardsForTriage,
+} from './overview/overview-triage';
+import type { OverviewTriageFilter as TriageFilter } from './overview/overview-triage';
+import { OverviewTriageSummary } from './overview/OverviewTriageSummary';
+import {
+  OVERVIEW_NARROW_MEDIA_QUERY,
+  OverviewMobileToolbar,
+} from './overview/OverviewMobileToolbar';
 import { useOverviewModels } from './overview/use-overview-models';
+import { useOverviewResumeRefresh } from './overview/use-overview-resume-refresh';
+import { useStandaloneOverviewSessions } from './overview/use-standalone-overview-sessions';
+import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
 import {
   SubSessionsOverview,
   type SubSessionOpenTarget,
@@ -192,33 +209,6 @@ export { deriveSessionCards, type SessionCard, type SessionCardStatus };
 const LIST_POLL_MS = 3000;
 const STANDALONE_IDLE_POLL_MS = 15000;
 const STATUS_POLL_MS = 10000;
-const PAGE_SIZE = 50;
-// The standalone route accepts up to 100 entries per page; 50 matches the
-// sidebar's standalone walk so both views fetch the same page shape.
-const STANDALONE_SESSIONS_PAGE_SIZE = 50;
-const PAGE_SIZES = [10, 50, 100] as const;
-const PAGE_SIZE_STORAGE_KEY = 'qwen-web-shell-session-overview-page-size';
-
-function readPageSize(): number {
-  if (typeof window === 'undefined') return PAGE_SIZE;
-  try {
-    const stored = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
-    return stored === 10 || stored === 50 || stored === 100
-      ? stored
-      : PAGE_SIZE;
-  } catch {
-    return PAGE_SIZE;
-  }
-}
-
-function writePageSize(pageSize: number): void {
-  try {
-    window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(pageSize));
-  } catch {
-    // localStorage can be unavailable in private or embedded contexts.
-  }
-}
-
 function cx(...classes: Array<string | false | undefined>): string {
   return classes.filter(Boolean).join(' ');
 }
@@ -286,6 +276,7 @@ function SessionOverviewPanelInner({
   manageLiveState: boolean;
 }) {
   const { t, language } = useI18n();
+  const isNarrowOverview = useIsLargeScreen(OVERVIEW_NARROW_MEDIA_QUERY);
   const resourceHeadroom = useMemo(
     () =>
       resourceHealth ? buildDaemonResourceHeadroom(resourceHealth) : undefined,
@@ -442,15 +433,31 @@ function SessionOverviewPanelInner({
   const scopedCoveredByLiveState =
     isWorkspaceCoveredByLiveState(scopedWorkspaceCwd);
 
-  const { sessions, loading, error, reload } = useScopedSessions(workspaceCwd, {
-    autoLoad: true,
-    pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
-    pageSize: SESSION_LIST_PAGE_SIZE,
-    archiveState: 'active',
-    ...(organizationEnabled
-      ? { view: 'organized' as const, group: 'all' }
-      : {}),
-  });
+  const portalRoot = useWebShellPortalRoot();
+  const restoreMobileBatchMoreFocus = useCallback(
+    (event: Event) => {
+      const selector = '[data-web-shell-overview-mobile-batch-more]';
+      const target =
+        portalRoot?.querySelector<HTMLElement>(selector) ??
+        document.querySelector<HTMLElement>(selector);
+      if (!target) return;
+      event.preventDefault();
+      target.focus({ preventScroll: true });
+    },
+    [portalRoot],
+  );
+  const { sessions, loading, error, reload, stale } = useScopedSessions(
+    workspaceCwd,
+    {
+      autoLoad: true,
+      pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
+      pageSize: SESSION_LIST_PAGE_SIZE,
+      archiveState: 'active',
+      ...(organizationEnabled
+        ? { view: 'organized' as const, group: 'all' }
+        : {}),
+    },
+  );
   const shouldPollOtherWorkspace = useCallback(
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
@@ -458,135 +465,27 @@ function SessionOverviewPanelInner({
   // Fold in the live sessions of the daemon's other workspaces (empty on a
   // single-workspace daemon), so the overview is mission control for every
   // workspace, not just the primary one.
-  const { sessions: otherSessions, reload: reloadOther } =
-    useOtherWorkspaceSessions(
-      includeOtherWorkspaces && !workspaceCwd,
-      LIST_POLL_MS,
-      shouldPollOtherWorkspace,
-    );
+  const {
+    sessions: otherSessions,
+    reload: reloadOther,
+    stale: otherWorkspaceStale,
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    LIST_POLL_MS,
+    shouldPollOtherWorkspace,
+  );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
-  // Standalone (no-workspace) sessions never appear in any workspace catalog,
-  // so without this the overview would miss every conversation the user has
-  // outside a workspace. Gated on the capability: daemons without the route
-  // must not get the request at all. A host-locked shell (workspaceCwd set)
-  // is confined to that workspace, so the process-global standalone catalog
-  // stays hidden there too — the same !workspaceCwd scope the
-  // other-workspace fold above honours.
-  const standaloneFeatures = connection.capabilities?.features;
-  const standaloneSessionsSupported =
-    !workspaceCwd &&
-    standaloneFeatures?.includes(STANDALONE_SESSIONS_CAPABILITY) === true;
-  const [standaloneSessions, setStandaloneSessions] = useState<
-    DaemonStandaloneSessionSummary[]
-  >([]);
-  // A re-run or unmount supersedes an in-flight walk: its pages must not
-  // land after the effect they belonged to is gone.
-  const standalonePollGenerationRef = useRef(0);
-  const standaloneWalkGenerationRef = useRef<number | null>(null);
-  // One full paginated walk, shared by the poll interval and post-mutation
-  // refreshes. A partial walk would hide the tail of the list for a whole
-  // poll interval, and an in-flight walk is never overlapped within the same
-  // generation, so a stale page set cannot overwrite a newer one.
-  const reloadStandalone = useCallback(async () => {
-    if (!standaloneSessionsSupported) {
-      setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
-      return;
-    }
-    if (
-      !available ||
-      (availability && availability.getSnapshot() !== 'available')
-    ) {
-      return;
-    }
-    const generation = standalonePollGenerationRef.current;
-    if (standaloneWalkGenerationRef.current === generation) return;
-    standaloneWalkGenerationRef.current = generation;
-    const collected: DaemonStandaloneSessionSummary[] = [];
-    let cursor: string | undefined;
-    try {
-      do {
-        const page = await workspace.client.listStandaloneSessionsPage({
-          archiveState: 'active',
-          pageSize: STANDALONE_SESSIONS_PAGE_SIZE,
-          ...(cursor ? { cursor } : {}),
-        });
-        if (standalonePollGenerationRef.current !== generation) return;
-        collected.push(...page.sessions);
-        cursor = page.nextCursor;
-      } while (cursor);
-      if (standalonePollGenerationRef.current === generation) {
-        rememberSessionDisplayNames(workspace.client, collected);
-        setStandaloneSessions(collected);
-      }
-    } catch (error) {
-      if (
-        standalonePollGenerationRef.current === generation &&
-        !isDaemonUnavailableError(error) &&
-        (!availability || availability.getSnapshot() === 'available')
-      ) {
-        console.warn(
-          '[web-shell] overview standalone sessions list failed:',
-          error,
-        );
-      }
-    } finally {
-      if (standaloneWalkGenerationRef.current === generation) {
-        standaloneWalkGenerationRef.current = null;
-      }
-    }
-  }, [availability, available, standaloneSessionsSupported, workspace.client]);
-  useEffect(() => {
-    if (!standaloneSessionsSupported) {
-      standalonePollGenerationRef.current += 1;
-      setStandaloneSessions([]);
-      return;
-    }
-    if (!available) return;
-    standalonePollGenerationRef.current += 1;
-    void reloadStandalone();
-    return () => {
-      standalonePollGenerationRef.current += 1;
-    };
-  }, [available, reloadStandalone, standaloneSessionsSupported]);
-  const hasActiveStandaloneSessions = useMemo(
-    () =>
-      standaloneSessions.some(
-        (entry) =>
-          entry.isWaitingForPermission === true ||
-          entry.isWaitingForUserQuestion === true ||
-          hasLiveWork(entry),
-      ),
-    [standaloneSessions],
-  );
-  const standalonePollMs = hasActiveStandaloneSessions
-    ? LIST_POLL_MS
-    : STANDALONE_IDLE_POLL_MS;
-  useEffect(() => {
-    if (!standaloneSessionsSupported || !available) return;
-    // Live-state does not cover standalone sessions, so this poll is their
-    // refresh path: fast while a standalone session is active or waiting for
-    // input, slower while idle, paused while hidden, and woken immediately on
-    // visibility return.
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void reloadStandalone();
-    }, standalonePollMs);
-    const onVisibilityChange = () => {
-      if (document.hidden) return;
-      void reloadStandalone();
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [
-    available,
-    reloadStandalone,
-    standalonePollMs,
-    standaloneSessionsSupported,
-  ]);
+  const { standaloneSessions, standaloneStale, reloadStandalone } =
+    useStandaloneOverviewSessions({
+      workspaceCwd,
+      features: connection.capabilities?.features,
+      available,
+      availability,
+      client: workspace.client,
+      activePollMs: LIST_POLL_MS,
+      idlePollMs: STANDALONE_IDLE_POLL_MS,
+    });
   const mergedSessions = useMemo(() => {
     // Deduplicate on the row identity (workspaceCwd + sessionId): a session
     // can surface in more than one of the lists, and duplicate row ids would
@@ -697,6 +596,8 @@ function SessionOverviewPanelInner({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] =
     useState<SessionOverviewFilter>('all');
+  const [triageFilter, setTriageFilter] = useState<TriageFilter | null>(null);
+  const [sorting, setSorting] = useState<SortingState>([]);
   const [overviewViewState, setOverviewViewState] = useState<
     'sessions' | 'subSessions'
   >('sessions');
@@ -847,6 +748,7 @@ function SessionOverviewPanelInner({
     enabled: managedEnabled,
     reload: reloadManaged,
     filterCounts,
+    managedCount,
   } = managed;
   // The managed-only tab hides the local queue, so a side pane pinned to a
   // local row would keep navigating rows the user cannot see.
@@ -855,14 +757,41 @@ function SessionOverviewPanelInner({
   }, [managed.providerFilter, closeSideSession]);
   const overviewView =
     managed.providerFilter === 'managed' ? 'sessions' : overviewViewState;
+  const localSessionsView =
+    overviewView === 'sessions' && managed.providerFilter !== 'managed';
   useEffect(() => {
     if (managed.providerFilter === 'managed') setOverviewViewState('sessions');
   }, [managed.providerFilter]);
-  const filteredCards = useMemo(
-    () =>
-      searchedCards.filter((card) => matchesOverviewFilter(card, statusFilter)),
-    [searchedCards, statusFilter],
+  const triage = useMemo(
+    () => deriveOverviewTriage(searchedCards),
+    [searchedCards],
   );
+  const filteredCards = useMemo(() => {
+    let list = searchedCards.filter((card) =>
+      matchesOverviewFilter(card, statusFilter),
+    );
+    if (triageFilter === null) return list;
+    list = list.filter((card) => matchesOverviewTriage(card, triageFilter));
+    if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
+    return list;
+  }, [searchedCards, statusFilter, triageFilter, sorting]);
+  const updateGroupByParent = useCallback((next: boolean) => {
+    setGroupByParent(next);
+    writeGroupByParentPreference(next);
+  }, []);
+  const handleStatusFilterChange = (next: SessionOverviewFilter) => {
+    setStatusFilter(next);
+    setTriageFilter(null);
+  };
+  const handleTriageFilterChange = (next: TriageFilter | null) => {
+    setTriageFilter(next);
+    if (next !== null) setStatusFilter('all');
+  };
+  useLayoutEffect(() => {
+    if (!isNarrowOverview || !localSessionsView) {
+      setTriageFilter((current) => (current === null ? current : null));
+    }
+  }, [isNarrowOverview, localSessionsView]);
   const toggleGroupByParent = useCallback(() => {
     setGroupByParent((prev) => {
       const next = !prev;
@@ -1155,7 +1084,7 @@ function SessionOverviewPanelInner({
     ],
   );
   const refresh = useCallback(() => {
-    if (refreshing) return;
+    if (refreshing) return false;
     setActionError(null);
     setRefreshing(true);
     setOverviewRefreshVersion((version) => version + 1);
@@ -1163,7 +1092,10 @@ function SessionOverviewPanelInner({
       reloadData(),
       managedEnabled ? reloadManaged() : Promise.resolve(),
     ]).finally(() => setRefreshing(false));
+    return true;
   }, [managedEnabled, refreshing, reloadData, reloadManaged]);
+
+  useOverviewResumeRefresh({ enabled: available, onResume: refresh });
 
   // Route each batch through its owning client: workspace-qualified routes
   // per secondary workspace, the standalone client routes for no-workspace
@@ -1894,10 +1826,9 @@ function SessionOverviewPanelInner({
   ]);
 
   // ── Data table state ──────────────────────────────────────────────────
-  const [sorting, setSorting] = useState<SortingState>([]);
   const [pagination, setPagination] = useState<PaginationState>(() => ({
     pageIndex: 0,
-    pageSize: readPageSize(),
+    pageSize: readOverviewPageSize(),
   }));
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
 
@@ -1929,6 +1860,7 @@ function SessionOverviewPanelInner({
     groupByParent,
     searchQuery,
     statusFilter,
+    triageFilter,
     model,
     channel,
   ]);
@@ -1936,7 +1868,14 @@ function SessionOverviewPanelInner({
   // Sessions genuinely removed by a filter are dropped by the prune below.
   useEffect(() => {
     setRowSelection({});
-  }, [excludedWorkspaceCwds, searchQuery, statusFilter, model, channel]);
+  }, [
+    excludedWorkspaceCwds,
+    searchQuery,
+    statusFilter,
+    triageFilter,
+    model,
+    channel,
+  ]);
   // Prune against the filtered sessions, not the rendered rows: collapsing a
   // parent group hides child rows without removing the sessions, and a pure
   // view toggle must not destroy their selection.
@@ -2611,6 +2550,25 @@ function SessionOverviewPanelInner({
     ? OVERVIEW_COMPACT_COLUMN_VISIBILITY
     : OVERVIEW_FULL_COLUMN_VISIBILITY;
 
+  const useMobileList = isNarrowOverview && !sideSession.sideBySideActive;
+  const mobileLoadMore = useMobileLoadMore({
+    enabled: useMobileList && managed.providerFilter !== 'managed',
+    displayRows,
+    pageSize: pagination.pageSize,
+    activeIdentity: sideSession.sideOpen ? sideSession.activeIdentity : null,
+    excludedWorkspaceCwds,
+    groupByParent,
+    searchQuery,
+    statusFilter,
+    triageFilter,
+    model,
+    channel,
+  });
+  const handleMobilePageSizeChange = useCallback((nextSize: number) => {
+    writeOverviewPageSize(nextSize);
+    setPagination({ pageIndex: 0, pageSize: nextSize });
+  }, []);
+
   const table = useReactTable({
     data: displayRows,
     columns,
@@ -2622,11 +2580,16 @@ function SessionOverviewPanelInner({
     getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
     getRowId: (row) => getSessionIdentity(row.card),
-    manualSorting: groupByParent,
+    manualSorting: true,
     autoResetPageIndex: false,
   });
-  const visibleRows = table.getRowModel().rows;
+  const visibleRows = useMobileList
+    ? table
+        .getPrePaginationRowModel()
+        .rows.slice(0, mobileLoadMore.visibleCount)
+    : table.getRowModel().rows;
   const clampPending =
+    !useMobileList &&
     pagination.pageIndex > Math.max(0, table.getPageCount() - 1);
   useEffect(() => {
     // A shrinking catalog can leave the page empty until the clamp commits.
@@ -2680,6 +2643,19 @@ function SessionOverviewPanelInner({
   const cancellableSelectedCards = selectedCards.filter(canCancelCard);
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
   const splitIds = selectedCards.map((card) => card.sessionId);
+  const mobileSelectionAllowed =
+    useMobileList &&
+    overviewView === 'sessions' &&
+    managed.providerFilter !== 'managed';
+  const mobileSelection = useMobileSelectionMode({
+    useMobileList: mobileSelectionAllowed,
+    displayRows,
+    filteredCards,
+    selectedCards,
+    selectedIdentityCount,
+    setRowSelection,
+    clearLocalSelection,
+  });
   useEffect(() => {
     const panel = panelRef.current;
     const viewport = panel?.parentElement;
@@ -2692,6 +2668,7 @@ function SessionOverviewPanelInner({
       !tableViewport ||
       typeof ResizeObserver === 'undefined'
     ) {
+      if (useMobileList) setFooterSticky(false);
       return;
     }
     const update = () => {
@@ -2725,7 +2702,19 @@ function SessionOverviewPanelInner({
     pagination.pageSize,
     sideSession.sideBySideActive,
     sideSession.sideOpen,
+    useMobileList,
   ]);
+
+  const emptyListContent = (
+    <OverviewEmptyMessage
+      loading={loading}
+      error={error}
+      cardCount={cards.length}
+      searchQuery={searchQuery}
+      statusFilter={statusFilter}
+      excludedWorkspaceCount={excludedWorkspaceCwds.size}
+    />
+  );
 
   const workspaceFilterLabel =
     excludedWorkspaceCwds.size === 0
@@ -2738,129 +2727,47 @@ function SessionOverviewPanelInner({
         });
 
   const toolbar = (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="relative w-full max-w-[300px]">
-        <SearchIcon className="pointer-events-none absolute top-1/2 start-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={searchQuery}
-          onChange={(event) => setSearchQuery(event.target.value)}
-          placeholder={t('sessionsOverview.searchPlaceholder')}
-          className="h-7 w-full ps-7 text-xs"
-          aria-label={t('sessionsOverview.searchPlaceholder')}
-        />
-      </div>
-      {managed.providerFilter !== 'managed' && workspaceOptions.length > 1 && (
-        <Popover
-          open={workspaceFilterOpen}
-          onOpenChange={setWorkspaceFilterOpen}
-        >
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={cx(
-                'cursor-pointer',
-                workspaceOptions.some((option) =>
-                  excludedWorkspaceCwds.has(option.cwd),
-                ) && 'text-primary',
-              )}
-              aria-label={`${t('sessionsOverview.workspaceFilter')}: ${workspaceFilterLabel}`}
-              title={t('sessionsOverview.workspaceFilter')}
-            >
-              <FunnelIcon />
-              {workspaceFilterLabel}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="start"
-            sideOffset={2}
-            className="w-56 gap-1.5 p-2"
-            role="dialog"
-            aria-label={t('sessionsOverview.workspaceFilter')}
-          >
-            <Label
-              htmlFor="session-overview-workspace-all"
-              className="min-h-7 cursor-pointer gap-2 px-1.5 py-1 text-xs font-normal hover:bg-muted"
-            >
-              <Checkbox
-                id="session-overview-workspace-all"
-                checked={
-                  workspaceOptions.every(
-                    (option) => !excludedWorkspaceCwds.has(option.cwd),
-                  ) ||
-                  (workspaceOptions.some(
-                    (option) => !excludedWorkspaceCwds.has(option.cwd),
-                  ) &&
-                    'indeterminate')
-                }
-                onCheckedChange={(checked) =>
-                  setExcludedWorkspaceCwds(
-                    checked === true
-                      ? new Set()
-                      : new Set(workspaceOptions.map(({ cwd }) => cwd)),
-                  )
-                }
-              />
-              <span>{t('sessionsOverview.allWorkspaces')}</span>
-            </Label>
-            <div className="max-h-48 overflow-auto rounded-md border bg-muted/50 p-0.5">
-              {workspaceOptions.map((option, index) => {
-                const id = `session-overview-workspace-${index}`;
-                return (
-                  <Label
-                    key={option.cwd}
-                    htmlFor={id}
-                    className="min-h-7 cursor-pointer gap-2 px-1.5 py-1 text-xs font-normal hover:bg-muted"
-                  >
-                    <Checkbox
-                      id={id}
-                      checked={!excludedWorkspaceCwds.has(option.cwd)}
-                      onCheckedChange={(checked) => {
-                        setExcludedWorkspaceCwds((current) => {
-                          const next = new Set(current);
-                          if (checked === true) next.delete(option.cwd);
-                          else next.add(option.cwd);
-                          return next;
-                        });
-                      }}
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {option.label}
-                    </span>
-                  </Label>
-                );
-              })}
-            </div>
-          </PopoverContent>
-        </Popover>
-      )}
-      <div className="ms-auto flex flex-wrap items-center gap-2">
-        {resourceHeadroom?.hasAny && onInspectDaemonResource && (
-          <DaemonResourcePills
-            headroom={resourceHeadroom}
-            language={language}
-            variant="toolbar"
-            onInspect={onInspectDaemonResource}
-          />
-        )}
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={refreshing}
-          onClick={refresh}
-        >
-          {refreshing ? (
-            <Spinner data-icon="inline-start" />
-          ) : (
-            <RefreshCwIcon data-icon="inline-start" />
-          )}
-          {t('sessionsOverview.refresh')}
-        </Button>
-      </div>
-    </div>
+    <OverviewDesktopToolbar
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      showWorkspaceFilter={managed.providerFilter !== 'managed'}
+      workspaceOptions={workspaceOptions}
+      workspaceFilterOpen={workspaceFilterOpen}
+      onWorkspaceFilterOpenChange={setWorkspaceFilterOpen}
+      workspaceFilterLabel={workspaceFilterLabel}
+      excludedWorkspaceCwds={excludedWorkspaceCwds}
+      onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
+      resourceHeadroom={resourceHeadroom}
+      language={language}
+      onInspectDaemonResource={onInspectDaemonResource}
+      refreshing={refreshing}
+      onRefresh={refresh}
+    />
   );
+
+  const modelControlsDisabled =
+    batchBusy ||
+    !available ||
+    !features?.includes('session_set_model') ||
+    typeof workspace.client.setSessionModel !== 'function';
+  const modelRowValues = useMemo(() => [...modelRows.values()], [modelRows]);
+  const modelSwitchControls = modelEnabled ? (
+    <OverviewModelControls
+      {...modelControls}
+      rows={modelRowValues}
+      selected={selectedCards.map((card) => {
+        const row = modelRows.get(getSessionIdentity(card))!;
+        if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
+          return { card, status: 'unsupported' as const, routes: [] };
+        }
+        return cardHasLiveWork(card) && row.status === 'ready'
+          ? { ...row, status: 'busy' as const }
+          : row;
+      })}
+      disabled={modelControlsDisabled}
+      switchOnly={isNarrowOverview}
+    />
+  ) : null;
 
   const handleOverviewTabKeyDown = (event: {
     key: string;
@@ -2917,7 +2824,78 @@ function SessionOverviewPanelInner({
       }}
     >
       {/* Search, workspace filter, and manual refresh. */}
-      {toolbar}
+      {isNarrowOverview ? (
+        mobileSelection.activeSelectionMode ? (
+          <OverviewMobileSelectionBar
+            selectedCount={selectedCount}
+            hiddenSelectedCount={mobileSelection.hiddenSelectedCount}
+            selectableCount={filteredCards.length}
+            allSelected={mobileSelection.allFilteredSelected}
+            onCancel={mobileSelection.exitSelectionMode}
+            onSelectAll={mobileSelection.selectAllFiltered}
+            onClearAll={clearLocalSelection}
+          />
+        ) : (
+          <OverviewMobileToolbar
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            statusFilter={statusFilter}
+            onStatusFilterChange={handleStatusFilterChange}
+            filterCounts={filterCounts}
+            workspaceOptions={workspaceOptions}
+            excludedWorkspaceCwds={excludedWorkspaceCwds}
+            onExcludedWorkspaceCwdsChange={setExcludedWorkspaceCwds}
+            groupByParent={groupByParent}
+            onGroupByParentChange={updateGroupByParent}
+            sorting={sorting}
+            onSortingChange={setSorting}
+            pageSize={pagination.pageSize}
+            pageSizes={OVERVIEW_PAGE_SIZES}
+            onPageSizeChange={handleMobilePageSizeChange}
+            isManagedOnly={managed.providerFilter === 'managed'}
+            showQuickFilters={overviewView === 'sessions'}
+            refreshing={refreshing}
+            onRefresh={refresh}
+            onEnterSelectionMode={
+              mobileSelectionAllowed
+                ? mobileSelection.enterSelectionMode
+                : undefined
+            }
+            resultCount={
+              localSessionsView && triageFilter !== null
+                ? filteredCards.length +
+                  (managed.providerFilter === 'all' ? managedCount : 0)
+                : undefined
+            }
+            triageFilter={localSessionsView ? triageFilter : null}
+            onClearTriageFilter={
+              localSessionsView
+                ? () => handleTriageFilterChange(null)
+                : undefined
+            }
+            showSessionSections={overviewView === 'sessions'}
+            resourceHeadroom={resourceHeadroom}
+            language={language}
+            onInspectDaemonResource={onInspectDaemonResource}
+            modelFilter={
+              modelEnabled
+                ? {
+                    rows: modelRowValues,
+                    model,
+                    channel,
+                    loading: modelControls.loading,
+                    disabled: modelControlsDisabled,
+                    onModel: modelControls.onModel,
+                    onChannel: modelControls.onChannel,
+                    onRefresh: modelControls.onRefresh,
+                  }
+                : undefined
+            }
+          />
+        )
+      ) : (
+        toolbar
+      )}
       {managed.enabled && (
         <ManagedFleetProviderTabs
           value={managed.providerFilter}
@@ -2971,7 +2949,7 @@ function SessionOverviewPanelInner({
               {t('sessionsOverview.view.subSessions')}
             </Button>
           </div>
-          {sideSession.supported && (
+          {!isNarrowOverview && sideSession.supported && (
             <OverviewSidePanelToggle
               enabled={sideSession.sidePanelEnabled}
               onToggle={sideSession.toggleSidePanelEnabled}
@@ -2979,52 +2957,15 @@ function SessionOverviewPanelInner({
           )}
         </div>
       )}
-      {overviewView === 'sessions' && (
-        <div
-          className={cx(
-            'flex flex-wrap items-center justify-between gap-2',
-            styles.touchControlBar,
-          )}
-        >
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('sessionsOverview.statusFilter')}
-          >
-            {STATUS_FILTERS.map((filter) => (
-              <Button
-                key={filter}
-                type="button"
-                size="sm"
-                variant={statusFilter === filter ? 'secondary' : 'ghost'}
-                aria-pressed={statusFilter === filter}
-                data-web-shell-overview-filter={filter}
-                onClick={() => setStatusFilter(filter)}
-              >
-                {t(`sessionsOverview.filter.${filter}`)}
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {filterCounts[filter]}
-                </span>
-              </Button>
-            ))}
-          </div>
-          {managed.providerFilter !== 'managed' && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant={groupByParent ? 'secondary' : 'outline'}
-                aria-pressed={groupByParent}
-                title={t('sessionsOverview.groupByParentHint')}
-                data-web-shell-overview-group-toggle
-                onClick={toggleGroupByParent}
-              >
-                <LayersIcon data-icon="inline-start" />
-                {t('sessionsOverview.groupByParent')}
-              </Button>
-            </div>
-          )}
-        </div>
+      {!isNarrowOverview && overviewView === 'sessions' && (
+        <OverviewDesktopFilterBar
+          statusFilter={statusFilter}
+          onStatusFilterChange={handleStatusFilterChange}
+          filterCounts={filterCounts}
+          groupByParent={groupByParent}
+          onGroupByParentChange={toggleGroupByParent}
+          isManagedOnly={managed.providerFilter === 'managed'}
+        />
       )}
 
       {popupBlocked && (
@@ -3042,6 +2983,12 @@ function SessionOverviewPanelInner({
           {t('sessionsOverview.loadFailed')}: {error.message}
         </div>
       )}
+      {(stale || otherWorkspaceStale || standaloneStale) &&
+        cards.length > 0 &&
+        !loading &&
+        !refreshing &&
+        !error &&
+        managed.providerFilter !== 'managed' && <OverviewStaleNotice />}
       <div
         id="sessions-overview-panel"
         role="tabpanel"
@@ -3093,71 +3040,97 @@ function SessionOverviewPanelInner({
                   count={filteredCards.length}
                 />
               )}
-              {modelEnabled && (
-                <OverviewModelControls
-                  {...modelControls}
-                  rows={[...modelRows.values()]}
-                  selected={selectedCards.map((card) => {
-                    const row = modelRows.get(getSessionIdentity(card))!;
-                    if (
-                      isAmbiguousLiveCard(card) ||
-                      !canControlOwnerWorkspace(card)
-                    )
-                      return {
-                        card,
-                        status: 'unsupported' as const,
-                        routes: [],
-                      };
-                    return cardHasLiveWork(card) && row.status === 'ready'
-                      ? { ...row, status: 'busy' as const }
-                      : row;
-                  })}
-                  disabled={
-                    batchBusy ||
-                    !available ||
-                    !features?.includes('session_set_model') ||
-                    typeof workspace.client.setSessionModel !== 'function'
-                  }
-                />
-              )}
-
+              {!useMobileList && modelSwitchControls}
+              {isNarrowOverview &&
+                (triage.total > 0 || triageFilter !== null) && (
+                  <OverviewTriageSummary
+                    summary={triage}
+                    activeFilter={triageFilter}
+                    onFilterChange={handleTriageFilterChange}
+                  />
+                )}
               <TooltipProvider delayDuration={300}>
-                <DataTable
-                  table={table}
-                  emptyContent={
-                    <span className={styles.emptyMessage}>
-                      {loading
-                        ? t('sessionsOverview.loading')
-                        : error
-                          ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
-                          : cards.length ||
-                              searchQuery.trim() ||
-                              statusFilter !== 'all' ||
-                              excludedWorkspaceCwds.size
-                            ? t('sessionsOverview.noData')
-                            : t('sessionsOverview.empty')}
-                    </span>
-                  }
-                  className={styles.tableViewport}
-                  rowClassName={(row) =>
-                    cx(
-                      'cursor-pointer',
-                      sideSession.activeIdentity === row.id && styles.activeRow,
-                    )
-                  }
-                  onRowClick={(row) => {
-                    if (
-                      editingCard ||
-                      window.getSelection()?.isCollapsed === false
-                    )
-                      return;
-                    openSession(row.original.card);
-                  }}
-                  data-web-shell-session-table-viewport
-                />
+                {useMobileList ? (
+                  <OverviewMobileList
+                    table={table}
+                    visibleLimit={mobileLoadMore.visibleCount}
+                    footer={
+                      <OverviewMobileLoadMore
+                        visibleCount={mobileLoadMore.visibleCount}
+                        totalCount={displayRows.length}
+                        remainingCount={mobileLoadMore.remainingCount}
+                        onLoadMore={mobileLoadMore.loadMore}
+                      />
+                    }
+                    emptyContent={emptyListContent}
+                    activeIdentity={sideSession.activeIdentity}
+                    registeredWorkspaces={registeredWorkspaces}
+                    modelEnabled={modelEnabled}
+                    modelRows={modelRows}
+                    editingIdentity={editingIdentity}
+                    editingName={editingName}
+                    onEditingNameChange={setEditingName}
+                    onSaveRename={() => saveRenameRef.current()}
+                    onCancelRename={cancelRename}
+                    busyIds={busyIds}
+                    restoringIds={restoringIds}
+                    batchBusy={batchBusy}
+                    selectionMode={mobileSelection.activeSelectionMode}
+                    restoreWorktreeEnabled={restoreWorktreeEnabled}
+                    sessionMetadataEnabled={sessionMetadataEnabled}
+                    exportEnabled={
+                      canExportSessions || canExportWorkspaceSessions
+                    }
+                    isCurrentCard={isCurrentCard}
+                    isAmbiguousLiveCard={isAmbiguousLiveCard}
+                    canArchiveCard={canArchiveCard}
+                    canDeleteCard={canDeleteCard}
+                    canCancelCard={canCancelCard}
+                    canReleaseCard={canReleaseCard}
+                    canRenameCard={canRenameCard}
+                    canExportCard={canExportCard}
+                    onOpenSession={openSession}
+                    onToggleGroupExpanded={toggleGroupExpanded}
+                    onEnterGroupSelection={
+                      mobileSelection.enterSelectionModeWithSelection
+                    }
+                    onRestoreWorktree={restoreWorktree}
+                    onStartRename={startRename}
+                    onStartBindPr={startBindPr}
+                    onExport={handleExport}
+                    onRequestControl={(mutation, card) =>
+                      setControlTarget({ mutation, cards: [card] })
+                    }
+                    onRequestArchive={(card) => setArchiveTarget([card])}
+                    onRequestDelete={(card) => setDeleteTarget([card])}
+                    getSessionDetailsProps={sessionDetailsProps}
+                  />
+                ) : (
+                  <DataTable
+                    table={table}
+                    emptyContent={emptyListContent}
+                    className={styles.tableViewport}
+                    rowClassName={(row) =>
+                      cx(
+                        'cursor-pointer',
+                        sideSession.activeIdentity === row.id &&
+                          styles.activeRow,
+                      )
+                    }
+                    onRowClick={(row) => {
+                      if (
+                        editingCard ||
+                        window.getSelection()?.isCollapsed === false
+                      )
+                        return;
+                      openSession(row.original.card);
+                    }}
+                    data-web-shell-session-table-viewport
+                  />
+                )}
               </TooltipProvider>
 
-              {displayRows.length > 0 && (
+              {displayRows.length > 0 && !useMobileList && (
                 <div
                   className={cx(
                     'flex flex-wrap items-center gap-2',
@@ -3305,7 +3278,7 @@ function SessionOverviewPanelInner({
                   )}
                   <DataTablePagination
                     table={table}
-                    pageSizes={PAGE_SIZES}
+                    pageSizes={OVERVIEW_PAGE_SIZES}
                     labels={{
                       rowsPerPage: t('sessionsOverview.rowsPerPage'),
                       previous: t('sessionsOverview.previousPage'),
@@ -3313,9 +3286,39 @@ function SessionOverviewPanelInner({
                       page: (page, total) =>
                         t('sessionsOverview.pageInfo', { page, total }),
                     }}
-                    onPageSizeChange={writePageSize}
+                    onPageSizeChange={writeOverviewPageSize}
                   />
                 </div>
+              )}
+              {mobileSelection.activeSelectionMode && (
+                <OverviewMobileBatchBar
+                  selectedCount={selectedCount}
+                  batchBusy={batchBusy}
+                  cancellableCount={cancellableSelectedCards.length}
+                  releasableCount={releasableSelectedCards.length}
+                  canArchive={canArchiveSelection}
+                  canDelete={canDeleteSelection}
+                  canOpen={canOpenSelection}
+                  modelControls={modelSwitchControls}
+                  onStop={() =>
+                    setControlTarget({
+                      mutation: 'cancel',
+                      cards: cancellableSelectedCards,
+                    })
+                  }
+                  onRelease={() =>
+                    setControlTarget({
+                      mutation: 'release',
+                      cards: releasableSelectedCards,
+                    })
+                  }
+                  onArchive={() => setArchiveTarget(selectedCards)}
+                  onDelete={() => setDeleteTarget(selectedCards)}
+                  onOpenTab={() => openInNewTab(splitIds)}
+                  onOpenSplit={
+                    onOpenSplit ? () => onOpenSplit(splitIds) : undefined
+                  }
+                />
               )}
             </>
           )}
@@ -3339,7 +3342,7 @@ function SessionOverviewPanelInner({
           if (!open) setArchiveTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {archiveTarget && archiveTarget.length > 1
@@ -3377,7 +3380,7 @@ function SessionOverviewPanelInner({
           if (!open) setDeleteTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget && deleteTarget.length > 1
@@ -3416,7 +3419,7 @@ function SessionOverviewPanelInner({
           if (!open) setControlTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreMobileBatchMoreFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {controlTarget?.mutation === 'cancel'
