@@ -147,6 +147,10 @@ export function parseChapterTimeZoneQuery(
   return null;
 }
 
+export function parseIncludeBookmarksQuery(raw: unknown): boolean {
+  return raw === '1' || raw === 'true';
+}
+
 export function parseTranscriptRecordBoundaryQuery(
   rawBoundary: unknown,
   res: Response,

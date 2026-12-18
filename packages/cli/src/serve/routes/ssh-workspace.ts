@@ -73,8 +73,12 @@ function isSshPassthroughRoute(req: Request): boolean {
       return /^\/(?:session\/[^/]+\/(?:metadata|organization)|session-groups\/[^/]+)$/.test(
         req.path,
       );
+    case 'PUT':
+      return /^\/session\/[^/]+\/bookmarks\/[^/]+$/.test(req.path);
     case 'DELETE':
-      return /^\/(?:acp|session-groups\/[^/]+)$/.test(req.path);
+      return /^\/(?:acp|session-groups\/[^/]+|session\/[^/]+\/bookmarks\/[^/]+)$/.test(
+        req.path,
+      );
     default:
       return false;
   }
