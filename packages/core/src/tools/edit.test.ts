@@ -1619,6 +1619,14 @@ describe('EditTool', () => {
       );
     });
 
+    it('should return ATTEMPT_TO_CREATE_EXISTING_FILE error for an existing empty file', async () => {
+      seedFile(filePath, '');
+      const result = await run(edit(filePath, '', 'new content'));
+      expect(result.error?.type).toBe(
+        ToolErrorType.ATTEMPT_TO_CREATE_EXISTING_FILE,
+      );
+    });
+
     it('should return NO_OCCURRENCE_FOUND error', async () => {
       seedFile(filePath, 'content');
       const result = await run(edit(filePath, 'not-found'));
