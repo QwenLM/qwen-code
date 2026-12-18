@@ -177,13 +177,6 @@ export function mapSessionContextModels(
       const reasoningPreview = mapReasoningControls(
         meta?.['configOptions'] ?? model?.['configOptions'],
       );
-      const preferenceKey =
-        getString(meta, 'preferenceKey') ?? getString(model, 'preferenceKey');
-      const registryRouteKey =
-        getString(meta, 'registryRouteKey') ??
-        getString(model, 'registryRouteKey');
-      const endpointHost =
-        getString(meta, 'endpointHost') ?? getString(model, 'endpointHost');
       models.push({
         id: modelId,
         baseModelId:
@@ -205,9 +198,6 @@ export function mapSessionContextModels(
         ...(getString(meta, 'envKey') !== undefined
           ? { envKey: getString(meta, 'envKey') }
           : {}),
-        ...(preferenceKey ? { preferenceKey } : {}),
-        ...(registryRouteKey ? { registryRouteKey } : {}),
-        ...(endpointHost ? { endpointHost } : {}),
         ...(typeof meta?.['isRuntime'] === 'boolean'
           ? { isRuntime: meta['isRuntime'] }
           : {}),

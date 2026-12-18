@@ -231,15 +231,17 @@ export function formatModelHealthTooltip(
     lines.push(speedParts.join(' · '));
   }
 
+  const errorSource =
+    health.localFaultOverride && health.local ? health.local : health;
   if (
-    health.errors !== undefined &&
-    health.requests !== undefined &&
-    health.requests > 0
+    errorSource.errors !== undefined &&
+    errorSource.requests !== undefined &&
+    errorSource.requests > 0
   ) {
-    const pct = Math.round((health.errors / health.requests) * 100);
-    lines.push(m.errorRateLabel(health.errors, health.requests, pct));
-  } else if (health.errorRate !== undefined) {
-    lines.push(m.errorRatePctOnly(Math.round(health.errorRate * 100)));
+    const pct = Math.round((errorSource.errors / errorSource.requests) * 100);
+    lines.push(m.errorRateLabel(errorSource.errors, errorSource.requests, pct));
+  } else if (errorSource.errorRate !== undefined) {
+    lines.push(m.errorRatePctOnly(Math.round(errorSource.errorRate * 100)));
   }
 
   if (health.lastError) {

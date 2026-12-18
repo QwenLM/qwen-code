@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express from 'express';
+import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveModelRouteKey } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
@@ -20,6 +20,10 @@ describe('daemon model-health routes', () => {
     resolveTargets?: Parameters<
       typeof registerDaemonModelHealthRoutes
     >[1]['resolveConfiguredProviderHealthTargets'];
+    mutate?: Parameters<typeof registerDaemonModelHealthRoutes>[1]['mutate'];
+    authorize?: Parameters<
+      typeof registerDaemonModelHealthRoutes
+    >[1]['authorize'];
   }) {
     const app = express();
     app.use(express.json());
@@ -27,6 +31,8 @@ describe('daemon model-health routes', () => {
     registerDaemonModelHealthRoutes(app, {
       tracker,
       resolveConfiguredProviderHealthTargets: opts?.resolveTargets,
+      mutate: opts?.mutate,
+      authorize: opts?.authorize,
     });
     return { app, tracker };
   }
@@ -149,6 +155,7 @@ describe('daemon model-health routes', () => {
     const tracker = new ModelRouteHealthTracker({
       healthUrlCacheMs: 60_000,
       fetchUrl,
+      resolveUrl: async () => undefined,
     });
     const { app } = makeApp({
       tracker,
@@ -205,5 +212,82 @@ describe('daemon model-health routes', () => {
         apiKey: 'sk-test',
       },
     ]);
+  });
+
+  it('skips invalid protocols and resolves omitted baseUrl and API key from effective config', () => {
+    const targets = collectConfiguredProviderHealthTargets(
+      {
+        openai: [
+          {
+            id: 'm-env',
+            healthUrl: 'https://gw.example/health',
+            envKey: 'OPENAI_API_KEY',
+          },
+          {
+            id: 'm-bad-wire',
+            wireApi: 'invalid' as unknown as 'chat-completions',
+            healthUrl: 'https://gw.example/health',
+          },
+        ],
+        unknownProvider: [
+          { id: 'm-unknown', healthUrl: 'https://gw.example/health' },
+        ],
+      },
+      {},
+      {
+        OPENAI_API_KEY: 'sk-env',
+        OPENAI_BASE_URL: 'https://env.example/v1',
+      },
+    );
+
+    expect(targets).toEqual([
+      {
+        healthUrl: 'https://gw.example/health',
+        authType: 'openai',
+        modelId: 'm-env',
+        baseUrl: 'https://env.example/v1',
+        apiKey: 'sk-env',
+      },
+    ]);
+
+    const defaultTargets = collectConfiguredProviderHealthTargets(
+      {
+        openai: [{ id: 'm-default', healthUrl: 'https://gw.example/health' }],
+      },
+      {},
+      {},
+      { security: { auth: { baseUrl: 'https://settings.example/v1' } } },
+    );
+    expect(defaultTargets[0]?.baseUrl).toBe('https://settings.example/v1');
+
+    const envDefault = collectConfiguredProviderHealthTargets(
+      {
+        openai: [{ id: 'm-default', healthUrl: 'https://gw.example/health' }],
+      },
+      {},
+      {},
+    );
+    expect(envDefault[0]?.baseUrl).toBe('https://api.openai.com/v1');
+  });
+
+  it('gates process-global health routes on primary authority and strict mutations', async () => {
+    const strictDenier: (opts?: { strict?: boolean }) => RequestHandler = (
+      opts,
+    ) =>
+      opts?.strict
+        ? (_req, res) => {
+            res.status(401).json({ code: 'token_required' });
+          }
+        : (_req, _res, next) => next();
+    const { app, tracker } = makeApp({
+      mutate: strictDenier,
+      authorize: () => false,
+    });
+    await request(app).get('/daemon/model-health').expect(403);
+    await request(app)
+      .post('/daemon/model-health/provider')
+      .send({ routes: [{ modelId: 'm', status: 'healthy' }] })
+      .expect(401);
+    expect(tracker.snapshot().routes).toEqual([]);
   });
 });

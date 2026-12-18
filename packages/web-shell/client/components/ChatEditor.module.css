@@ -2155,11 +2155,6 @@
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.mobileHealthRow > button {
-  min-height: 44px;
-  min-width: 44px;
-}
-
 .mobileHealthDetail {
   grid-column: 1 / -1;
   padding: 6px 10px;
@@ -2197,10 +2192,14 @@
 }
 
 .modelTriggerHealthDot {
+  position: absolute;
+  top: 3px;
+  inset-inline-end: 3px;
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 9999px;
+  pointer-events: none;
 }
 
 .dropdownSearch > svg {
@@ -2734,7 +2733,8 @@
   :global([data-web-shell-model-sheet]) [data-web-shell-effort-range],
   :global([data-web-shell-model-sheet]) .effortStopBtn,
   :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-retry],
-  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done] {
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done],
+  :global([data-web-shell-model-sheet]) .mobileHealthRow > button {
     min-width: 44px;
     min-height: 44px;
   }

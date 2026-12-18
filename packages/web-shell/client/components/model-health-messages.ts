@@ -73,7 +73,14 @@ const EN_MESSAGES: ModelHealthMessages = {
     server_error: 'server error',
     overloaded: 'overloaded',
     network_error: 'network error',
-    connection_reset: 'connection reset',
+    cancelled: 'cancelled',
+    context_length_exceeded: 'context length exceeded',
+    content_filtered: 'content filtered',
+    not_found: 'not found',
+    invalid_request: 'invalid request',
+    service_unavailable: 'service unavailable',
+    invalid_response: 'invalid response',
+    unknown: 'unknown error',
   },
 };
 
@@ -115,7 +122,14 @@ const ZH_CN_MESSAGES: ModelHealthMessages = {
     server_error: '服务端错误',
     overloaded: '过载',
     network_error: '网络错误',
-    connection_reset: '连接重置',
+    cancelled: '已取消',
+    context_length_exceeded: '上下文超长',
+    content_filtered: '内容被过滤',
+    not_found: '未找到',
+    invalid_request: '请求无效',
+    service_unavailable: '服务不可用',
+    invalid_response: '响应无效',
+    unknown: '未知错误',
   },
 };
 
@@ -157,7 +171,14 @@ const ZH_TW_MESSAGES: ModelHealthMessages = {
     server_error: '伺服器錯誤',
     overloaded: '過載',
     network_error: '網路錯誤',
-    connection_reset: '連線重設',
+    cancelled: '已取消',
+    context_length_exceeded: '上下文過長',
+    content_filtered: '內容被過濾',
+    not_found: '找不到',
+    invalid_request: '請求無效',
+    service_unavailable: '服務無法使用',
+    invalid_response: '回應無效',
+    unknown: '未知錯誤',
   },
 };
 

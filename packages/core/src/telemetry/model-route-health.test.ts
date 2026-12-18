@@ -100,7 +100,7 @@ describe('model-route-health', () => {
             status: 'ok',
             tokens_per_second: 92.5,
             ttft_ms: 480,
-            error_rate: 1.5, // percentage normalized to 0.015
+            error_rate_percent: 1.5, // explicit percent key normalized to 0.015
             updated_at: '2026-12-16T08:00:00Z',
             note: 'Primary pool healthy',
           },
@@ -294,5 +294,43 @@ describe('model-route-health', () => {
       },
     });
     expect(blankMapKeyPayload).toEqual([]);
+
+    const outOfRangeRatio = parseProviderModelHealthPayload({
+      routes: [{ modelId: 'ratio-high', errorRate: 1.5, status: 'healthy' }],
+    });
+    expect(outOfRangeRatio[0]?.errorRate).toBeUndefined();
+    const percentKey = parseProviderModelHealthPayload({
+      routes: [{ modelId: 'percent', errorRatePercent: 2 }],
+    });
+    expect(percentKey[0]?.errorRate).toBe(0.02);
+
+    const blankModelMap = parseProviderModelHealthPayload({
+      models: { ' ': { status: 'healthy' } },
+    });
+    expect(blankModelMap).toEqual([]);
+    const longModelMap = parseProviderModelHealthPayload({
+      models: { ['x'.repeat(600)]: { status: 'healthy' } },
+    });
+    expect(longModelMap).toHaveLength(1);
+    expect(longModelMap[0]?.modelId).toHaveLength(256);
+
+    const nullRoutesMap = parseProviderModelHealthPayload({
+      routes: null,
+      models: { 'm-1': { status: 'healthy' } },
+    });
+    expect(nullRoutesMap[0]).toMatchObject({ modelId: 'm-1' });
+    expect(nullRoutesMap[0]?.routeKey).toBeUndefined();
+
+    const nullFailureReason = parseProviderModelHealthEntry({
+      modelId: 'm',
+      lastError: { failureReason: null },
+    });
+    expect(nullFailureReason).toBeUndefined();
+    const statusWithNullReason = parseProviderModelHealthEntry({
+      modelId: 'm',
+      lastError: { statusCode: 503, failureReason: null },
+    });
+    expect(statusWithNullReason?.lastError).toMatchObject({ statusCode: 503 });
+    expect(statusWithNullReason?.lastError).not.toHaveProperty('failureReason');
   });
 });

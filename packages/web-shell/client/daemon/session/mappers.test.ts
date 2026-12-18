@@ -2184,30 +2184,4 @@ it('preserves provider route metadata when session context replaces model detail
     registryRouteKey: 'route-a',
     endpointHost: 'api.example.test',
   });
-  expect(
-    mapSessionContextModels({
-      v: 1,
-      sessionId: 'meta-route',
-      workspaceCwd: '/workspace',
-      state: {
-        models: {
-          availableModels: [
-            {
-              modelId: 'qwen-route:v1:one',
-              name: 'Route one',
-              _meta: {
-                preferenceKey: 'qwen-oauth/qwen3.8-max#meta-a',
-                registryRouteKey: 'meta-a',
-                endpointHost: 'meta.example.test',
-              },
-            },
-          ],
-        },
-      },
-    })?.models[0],
-  ).toMatchObject({
-    preferenceKey: 'qwen-oauth/qwen3.8-max#meta-a',
-    registryRouteKey: 'meta-a',
-    endpointHost: 'meta.example.test',
-  });
 });

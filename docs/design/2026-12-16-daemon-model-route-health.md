@@ -43,7 +43,7 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
   - Extracts `endpointHost` via URL parsing (`url.host` only; credentials, paths, and query parameters are never stored or sent).
   - Defines display-safe types: `ModelRouteHealthSource`, `ModelRouteHealthStatus`, `ModelRouteHealthError`, `ModelRouteHealthMetrics`, `ModelRouteHealthEvent`, `ProviderModelHealthReport`.
   - Provides an in-process pub-sub (`subscribeModelRouteHealth` / `emitModelRouteHealthEvent`) with zero overhead when no listener is registered (plain CLI).
-  - Provides a defensive parser (`parseProviderModelHealthPayload`) accepting standard JSON objects/arrays from `POST /daemon/model-health/provider`, provider `healthUrl` endpoints, or `/v1/models`-style responses carrying optional `health`/`metrics` blocks.
+  - Provides a defensive parser (`parseProviderModelHealthPayload`) accepting standard JSON objects/arrays from `POST /daemon/model-health/provider`, provider `healthUrl` endpoints, or `/v1/models`-style responses carrying optional `health`/`metrics` blocks. `lastError.message` is accepted only as a bounded (160-char) provider-supplied display string; local emission never includes raw provider error bodies.
 - `ModelConfig` (`packages/core/src/models/types.ts`) adds optional `healthUrl?: string`.
 - `LoggingContentGenerator` emits `ModelRouteHealthEvent` on non-internal (`!isInternalPromptId(userPromptId)`) non-cancelled completions and failures:
   - Successes with `timing_excluded` are skipped so auxiliary requests do not skew speed metrics.
@@ -59,7 +59,7 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
 ### 3.3 Daemon aggregation, provider ingestion, and routes (`packages/cli`)
 
 - `packages/cli/src/serve/model-route-health.ts` (`ModelRouteHealthTracker`):
-  - **Local sliding window**: 15 minutes (`900_000 ms`), capped at 60 events per route and 256 routes total (LRU eviction by `lastEventAt`).
+  - **Local sliding window**: 15 minutes (`900_000 ms`), capped at 60 events per route and 256 local route buckets (LRU eviction by `lastEventAt`). Provider snapshots are separately capped at 256 entries; up to 4096 sessions are tracked for active-session attribution.
   - **Effective speed calculation**: aligns with `tokenUsageTotals.ts` (`outputTokens / ((ttftMs + generationMs) / 1000)` when timing samples exist, fallback `outputTokens / (durationMs / 1000)`), plus `generationTokensPerSec` and `ttftP50Ms`.
   - **Active sessions**: counts distinct `sessionId`s whose most recent model request was on this `routeKey` within the last 5 minutes (`300_000 ms`). Switching a session to another route immediately moves its active attribution.
   - **Local status grading**:
@@ -69,12 +69,12 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
     - `healthy`: otherwise
   - **Provider ingestion & fusion**:
     - Stores provider snapshots per `routeKey` (and optional `(authType, modelId)` fallback key when `baseUrl` is unspecified) with bounded TTL (default `5 * 60_000 ms`, max `30 * 60_000 ms`).
-    - When `healthUrl` entries exist in current settings, `refreshProviderHealthUrls()` fetches each unique URL at most once per cache TTL (`30_000 ms`, bypassable with `?refresh=1`) via `fetchWithPolicy` with a 3-second timeout, never failing the endpoint if a URL is unreachable.
+    - When `healthUrl` entries exist in current settings, `refreshConfiguredProviderHealthUrls()` resolves each target with the `allow-private` network policy (blocking metadata/link-local/CGNAT/NAT64 targets and pinning DNS-selected addresses) and fetches each unique URL at most once per cache TTL (`30_000 ms`, bypassable with `?refresh=1`) via `fetchWithPolicy` with a 3-second timeout, never failing the endpoint if a URL is unreachable.
     - Effective merged entry: if a non-expired provider snapshot exists, top-level metrics use `source: 'provider'`. Provider entries carrying only a note or an explicit `unknown` status yield to local observations so they cannot mask useful local metrics. If local observations show a recent hard local failure (401/402/403/auth/quota/billing or `>= 2` consecutive failures newer than `lastSuccessAt` within 5 minutes), top-level `status` becomes `'unhealthy'` and `lastError` surfaces the local failure while preserving both `provider` and `local` sub-objects.
 - Routes (`packages/cli/src/serve/routes/daemon-model-health.ts`, classified as **process-global**):
   - `GET /daemon/model-health` (`?refresh=1` forces re-fetch of configured `healthUrl` endpoints).
   - `POST /daemon/model-health/provider` ingests a single report or `{ routes: [...] }` batch from a model provider/gateway/probe (max 128 items per request).
-  - Both routes sit behind standard daemon authentication and are normalized in `packages/cli/src/serve/server/telemetry.ts`.
+  - Both routes require the primary daemon connection/runtime credential (`createPrimaryRuntimeCredentialGate`) and sit behind standard daemon authentication; the POST route also requires the strict mutation gate. Both are normalized in `packages/cli/src/serve/server/telemetry.ts`.
 
 ### 3.4 SDK and Web Shell UI (`packages/sdk-typescript`, `packages/web-shell`)
 
@@ -84,16 +84,16 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
   - `packages/web-shell/client/daemon/session/mappers.ts` propagates `preferenceKey`, `registryRouteKey`, and `endpointHost` onto `DaemonModelInfo`.
   - `packages/web-shell/client/daemon/workspace/hooks/useDaemonModelHealth.ts` fetches `/daemon/model-health` on demand (when opening the picker, with deduplication) and maps routes to `availableModels[i].id` via exact `preferenceKey` / `registryRouteKey` match first, falling back to `(authType, baseModelId)` only when unambiguous across configured models.
 - **Model picker UX (`ChatEditor.tsx`, desktop popover + mobile sheet)**:
-  - Trigger button keeps zero extra width; shows a compact 6px status dot only when the currently selected model is `degraded` or `unhealthy`.
+  - Trigger button keeps zero extra width (the 6px status dot is positioned out of flow) and shows it only when the currently selected model is `degraded` or `unhealthy`; the trigger tooltip includes alerting health details.
   - Web Shell Settings → UI exposes `ui.showModelHealth` (default off). Off means no health queries, dot, metrics or sort control in any pane. Passive daemon observation continues. Changing the setting takes effect without reloading.
   - When enabled, opening the picker refreshes health. Keep the adaptive desktop list and show speed or error code inline without adding a second line. Hover on desktop or tap the metric on mobile for source, timing, errors and active sessions without selecting the model. Missing data takes no space.
-  - When at least one model has health data, a compact sort toggle (`Default` / `Health & speed`) lets the user put healthy fastest providers first and push unhealthy routes to the bottom without disturbing muscle memory by default.
+  - When at least one model has health data, a compact sort toggle (`Default` / `Health & speed`) sits next to the search bar and lets the user put healthy fastest providers first and push unhealthy routes to the bottom without disturbing muscle memory by default.
 
 ## 4. Constraints, risks, and mitigations
 
 - **Managed-host bundle invariance**: All daemon fetching stays under `client/daemon/` and `App.tsx`; the daemon-aware `ChatPane` calls the health hook and forwards optional props to `ChatEditor`, which accepts only optional props and keeps zero daemon runtime imports. Verified by existing managed-host daemon-free checks.
-- **No secret leakage**: `baseUrl` is hashed into `routeKey` and only `URL.host` is emitted as `endpointHost`. Error summaries carry only status codes and display-safe `ModelFailureReason` codes, never raw error bodies.
-- **Memory & request bounds**: Tracker caps routes (256), per-route samples (60), and batch push payloads (128). `healthUrl` refreshes are deduplicated, TTL-cached, timeout-bounded (3s), and validated by `fetchWithPolicy`.
+- **No secret leakage**: `baseUrl` is hashed into `routeKey` and only `URL.host` is emitted as `endpointHost`. Error summaries carry status codes and display-safe `ModelFailureReason` codes. Local emission never sends raw provider error bodies; provider-supplied `lastError.message` is bounded to 160 characters and rendered as untrusted display text.
+- **Memory & request bounds**: Tracker caps 256 local routes, 256 provider entries, 4096 tracked sessions, 60 per-route samples, and batch push payloads (128). `healthUrl` targets are resolved under the `allow-private` DNS-pinned policy before fetching; refreshes are deduplicated, TTL-cached, and timeout-bounded (3s) via `fetchWithPolicy`.
 - **Callback signature stability**: Adding `onModelRouteHealth` to `BridgeClient` preserves existing positional callback argument shapes (especially `onTokenUsage`) so no existing spy assertions break.
 
 ## 5. Validation plan and acceptance criteria
@@ -101,8 +101,8 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
 1. **Unit tests**:
    - Core: route key calculation, URL host sanitization, pub-sub emission, internal/cancelled exclusion, provider payload parsing.
    - ACP bridge: `MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD` validation and forwarding through `BridgeClient` → `SessionControlPlane` → `BridgeTelemetry.metrics`.
-   - Daemon: sliding-window math (tok/s, TTFT P50), 4-state grading, immediate error visibility without successful usage frames, active session migration across route switches, provider-over-local precedence, local 403/consecutive-error override protection, `GET /daemon/model-health` & `POST /daemon/model-health/provider` routes, and `healthUrl` fetch caching.
-   - SDK & Web Shell: exact same-ID multi-provider route matching without cross-talk, compact badge & source-aware tooltip rendering, sort toggle behavior, trigger status dot, and managed-host zero-daemon-import verification.
+   - Daemon: sliding-window math (tok/s, TTFT P50), 4-state grading, immediate error visibility without successful usage frames, active session migration across route switches, provider-over-local precedence, local 403/consecutive-error override protection, `GET /daemon/model-health` & `POST /daemon/model-health/provider` route auth/gates and behavior, and `healthUrl` fetch caching, resolved-address blocking, and timeout tolerance.
+   - SDK & Web Shell: exact same-ID multi-provider route matching without cross-talk, compact badge & source-aware tooltip rendering, sort toggle behavior next to the search bar, trigger status dot/tooltip, and managed-host zero-daemon-import verification.
 2. **Build, typecheck, and real-environment verification**:
    - Full workspace `npm run build` and `npm run typecheck`.
    - Isolated real `qwen serve` daemon + loopback fake model gateways verifying: (a) local multi-provider speed & immediate 403/429 tracking, (b) provider push & `healthUrl` authoritative precedence (`source: 'provider'`), and (c) real Chromium desktop & mobile screenshots of the Web Shell model picker.

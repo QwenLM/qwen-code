@@ -181,4 +181,50 @@ describe('model-health formatting and sorting', () => {
       sectioned.find((item) => item.id === 'healthy-medium')?.section,
     ).toBe('model.favorites');
   });
+
+  it('localizes every core failure reason and shows local error counts under localFaultOverride', () => {
+    const serviceUnavailable = makeHealth({
+      source: 'provider',
+      status: 'degraded',
+      lastError: {
+        at: NOW - 60_000,
+        failureReason: 'service_unavailable',
+      },
+    });
+    const zhUnavailable = formatModelHealthTooltip(
+      serviceUnavailable,
+      'zh-CN',
+      NOW,
+    );
+    expect(zhUnavailable).toContain('服务不可用');
+    expect(zhUnavailable).not.toContain('service_unavailable');
+
+    const unknownReason = makeHealth({
+      source: 'provider',
+      status: 'degraded',
+      lastError: { at: NOW - 60_000, failureReason: 'unknown' },
+    });
+    const zhUnknown = formatModelHealthTooltip(unknownReason, 'zh-CN', NOW);
+    expect(zhUnknown).toContain('未知错误');
+    expect(zhUnknown).not.toContain(' unknown');
+
+    const overridden = makeHealth({
+      source: 'provider',
+      status: 'unhealthy',
+      errors: 0,
+      requests: 50,
+      localFaultOverride: true,
+      lastError: { at: NOW - 120_000, statusCode: 403 },
+      local: {
+        source: 'local',
+        status: 'unhealthy',
+        errors: 2,
+        requests: 2,
+        updatedAt: NOW - 120_000,
+      },
+    });
+    const tooltip = formatModelHealthTooltip(overridden, 'en', NOW);
+    expect(tooltip).toContain('Errors: 2/2 (100%)');
+    expect(tooltip).not.toContain('Errors: 0/50');
+  });
 });

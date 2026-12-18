@@ -22,6 +22,7 @@ import {
   type ModelFailureReason,
 } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import { fetchWithPolicy } from '@qwen-code/qwen-code-core/utils/fetch.js';
+import { resolveNetworkTarget } from '@qwen-code/qwen-code-core/utils/network-policy.js';
 
 export const MODEL_ROUTE_HEALTH_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_MODEL_HEALTH_WINDOW_MS = 15 * 60 * 1000;
@@ -59,6 +60,7 @@ const BLOCKED_HEALTH_URL_HOST_PATTERNS = [
   /^::ffff:(?:169\.254\.|a9fe:)/i,
   /^::ffff:(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|64(?:4[0-9a-f]|[5-7][0-9a-f]):)/i,
   /^::ffff:(?:0\.0\.0\.0|0:0)$/i,
+  /^64:ff9b:/i,
   /^fd00:ec2::254$/i,
   /^metadata(?:\.google\.internal)?$/i,
   /^instance-data$/i,
@@ -128,6 +130,7 @@ export interface ModelRouteHealthTrackerOptions {
     url: string,
     headers: Record<string, string>,
   ) => Promise<unknown | undefined>;
+  resolveUrl?: (url: URL) => Promise<unknown>;
 }
 
 function round1(value: number): number {
@@ -178,7 +181,10 @@ function isAllowedHealthUrl(rawUrl: string): URL | undefined {
   if (parsed.username || parsed.password) {
     return undefined;
   }
-  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const hostname = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase()
+    .replace(/\.+$/, '');
   if (
     BLOCKED_HEALTH_URL_HOST_PATTERNS.some((pattern) => pattern.test(hostname))
   ) {
@@ -201,6 +207,7 @@ async function defaultFetchHealthUrl(
   headers: Record<string, string>,
 ): Promise<unknown | undefined> {
   const result = await fetchWithPolicy(url, {
+    networkPolicy: 'allow-private',
     timeoutMs: HEALTH_URL_FETCH_TIMEOUT_MS,
     maxBytes: HEALTH_URL_MAX_BYTES,
     maxRedirects: 2,
@@ -227,16 +234,24 @@ function deriveProviderStatus(
   if (report.status !== undefined && report.status !== 'unknown') {
     return report.status;
   }
+  const effectiveErrorRate =
+    report.errorRate ??
+    (report.requests !== undefined &&
+    report.requests >= 3 &&
+    report.errors !== undefined
+      ? report.errors / report.requests
+      : undefined);
   if (
     (report.consecutiveErrors ?? 0) >= 2 ||
-    (report.errorRate !== undefined && report.errorRate >= 0.5) ||
+    (effectiveErrorRate !== undefined && effectiveErrorRate >= 0.5) ||
     isHardLocalFailure(report.lastError)
   ) {
     return 'unhealthy';
   }
   if (
-    (report.errorRate !== undefined && report.errorRate > 0.05) ||
+    (effectiveErrorRate !== undefined && effectiveErrorRate > 0.05) ||
     (report.errors ?? 0) >= 1 ||
+    report.lastError !== undefined ||
     (report.ttftP50Ms !== undefined &&
       report.ttftP50Ms >= SLOW_TTFT_DEGRADED_MS) ||
     (report.outputTokensPerSec !== undefined &&
@@ -268,6 +283,7 @@ export class ModelRouteHealthTracker {
     url: string,
     headers: Record<string, string>,
   ) => Promise<unknown | undefined>;
+  private readonly resolveUrl: (url: URL) => Promise<unknown>;
 
   private readonly localBuckets = new Map<string, LocalRouteBucket>();
   private readonly providerEntries = new Map<string, StoredProviderEntry>();
@@ -290,6 +306,9 @@ export class ModelRouteHealthTracker {
       options.maxSamplesPerRoute ?? MAX_SAMPLES_PER_ROUTE;
     this.now = options.now ?? (() => Date.now());
     this.fetchUrl = options.fetchUrl ?? defaultFetchHealthUrl;
+    this.resolveUrl =
+      options.resolveUrl ??
+      ((url) => resolveNetworkTarget(url, 'allow-private'));
   }
 
   recordLocalEvent(event: ModelRouteHealthEvent): void {
@@ -480,6 +499,7 @@ export class ModelRouteHealthTracker {
 
       const run = (async () => {
         try {
+          await this.resolveUrl(new URL(url));
           const payload = await this.fetchUrl(url, headers);
           if (payload === undefined) return;
           const fetchTime = this.now();
@@ -507,20 +527,22 @@ export class ModelRouteHealthTracker {
             const matchingTargets = urlTargets.filter(
               (t) =>
                 report.modelId === t.modelId &&
-                (!report.authType || report.authType === t.authType),
+                (!report.authType || report.authType === t.authType) &&
+                (!report.baseUrl || report.baseUrl === t.baseUrl),
             );
             if (matchingTargets.length > 0) {
               for (const match of matchingTargets) {
+                const baseUrl = report.baseUrl ?? match.baseUrl;
                 this.ingestProviderReport(
                   {
                     ...report,
                     authType: match.authType,
                     modelId: match.modelId,
-                    baseUrl: match.baseUrl,
+                    ...(baseUrl ? { baseUrl } : {}),
                     routeKey: resolveModelRouteKey(
                       match.authType,
                       match.modelId,
-                      match.baseUrl,
+                      baseUrl,
                     ),
                   },
                   fetchTime,
@@ -604,7 +626,15 @@ export class ModelRouteHealthTracker {
           );
           if (unhashedKey !== routeKey) {
             const candidate = this.providerEntries.get(unhashedKey);
-            if (candidate && candidate.expiresAt > currentNow) {
+            const hostCompatible =
+              !candidate?.endpointHost ||
+              !localBucket.endpointHost ||
+              candidate.endpointHost === localBucket.endpointHost;
+            if (
+              candidate &&
+              candidate.expiresAt > currentNow &&
+              hostCompatible
+            ) {
               providerEntry = candidate;
               consumedUnhashedProviderKeys.add(unhashedKey);
             }
@@ -628,9 +658,9 @@ export class ModelRouteHealthTracker {
       }
 
       const authType =
-        effectiveProvider?.authType ?? localBucket?.authType ?? 'unknown';
+        localBucket?.authType ?? effectiveProvider?.authType ?? 'unknown';
       const modelId =
-        effectiveProvider?.modelId ?? localBucket?.modelId ?? routeKey;
+        localBucket?.modelId ?? effectiveProvider?.modelId ?? routeKey;
       const endpointHost =
         localBucket?.endpointHost ?? activeProvider?.endpointHost;
       const activeSessions = activeSessionsByRoute.get(routeKey) ?? 0;

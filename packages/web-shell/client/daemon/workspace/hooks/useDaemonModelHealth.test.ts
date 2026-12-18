@@ -143,4 +143,75 @@ describe('mapDaemonModelHealthById', () => {
     expect(map.get('dup-a')).toBeUndefined();
     expect(map.get('dup-b')).toBeUndefined();
   });
+
+  it('does not fall back across endpoint identity when a canonical key misses', () => {
+    const models: DaemonModelInfo[] = [
+      {
+        id: 'm',
+        label: 'M',
+        authType: 'openai',
+        baseModelId: 'x',
+        preferenceKey: 'openai/x#hash-a',
+      },
+    ];
+    const snapshot: DaemonModelHealthResponse = {
+      v: 1,
+      generatedAt: 1_700_000_000_000,
+      windowMs: 900_000,
+      activeSessionWindowMs: 300_000,
+      routes: [
+        {
+          routeKey: 'openai/x#hash-b',
+          authType: 'openai',
+          modelId: 'x',
+          endpointHost: 'proxy-b.example',
+          source: 'local',
+          status: 'unhealthy',
+          activeSessions: 1,
+          updatedAt: 0,
+        },
+      ],
+    };
+    expect(mapDaemonModelHealthById(models, undefined, snapshot).size).toBe(0);
+  });
+
+  it('accepts an unhashed fallback candidate and rejects a hashed candidate when endpointHost is unknown', () => {
+    const baseModel: DaemonModelInfo = {
+      id: 'm',
+      label: 'M',
+      authType: 'openai',
+      baseModelId: 'x',
+    };
+    const makeSnapshot = (routeKey: string): DaemonModelHealthResponse => ({
+      v: 1,
+      generatedAt: 1_700_000_000_000,
+      windowMs: 900_000,
+      activeSessionWindowMs: 300_000,
+      routes: [
+        {
+          routeKey,
+          authType: 'openai',
+          modelId: 'x',
+          source: 'local',
+          status: 'healthy',
+          activeSessions: 1,
+          updatedAt: 0,
+        },
+      ],
+    });
+    expect(
+      mapDaemonModelHealthById(
+        [baseModel],
+        undefined,
+        makeSnapshot('openai/x'),
+      ).get('m'),
+    ).toBeDefined();
+    expect(
+      mapDaemonModelHealthById(
+        [baseModel],
+        undefined,
+        makeSnapshot('openai/x#hash-b'),
+      ).get('m'),
+    ).toBeUndefined();
+  });
 });

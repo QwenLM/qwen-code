@@ -57,6 +57,7 @@ import {
   allowOriginCors,
   bearerAuth,
   createMutationGate,
+  createPrimaryRuntimeCredentialGate,
   findNonLoopbackHttpOrigin,
   hostAllowlist,
   isTrustedLoopbackMode,
@@ -3071,6 +3072,8 @@ export function createServeApp(
   });
   registerDaemonModelHealthRoutes(app, {
     tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    mutate,
+    authorize: createPrimaryRuntimeCredentialGate(opts.token),
     resolveConfiguredProviderHealthTargets:
       deps.resolveConfiguredProviderHealthTargets ??
       (() => {
@@ -3080,6 +3083,7 @@ export function createServeApp(
             settings.modelProviders,
             settings.providerProtocol,
             daemonEnvAtBoot,
+            settings,
           );
         } catch {
           return [];

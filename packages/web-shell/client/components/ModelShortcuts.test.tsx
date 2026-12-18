@@ -421,6 +421,7 @@ describe('model shortcuts', () => {
       root.render(
         <I18nProvider language="zh-CN">
           <ModelShortcutRow
+            mobile={false}
             item={{
               id: 'm1',
               label: 'Model',

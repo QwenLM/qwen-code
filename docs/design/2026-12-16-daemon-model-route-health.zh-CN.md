@@ -43,7 +43,7 @@
   - 通过 URL 解析提取脱敏 `endpointHost`（仅保留 `url.host`，绝不携带凭证、路径密钥或查询参数）。
   - 定义展示安全类型：`ModelRouteHealthSource`、`ModelRouteHealthStatus`、`ModelRouteHealthError`、`ModelRouteHealthMetrics`、`ModelRouteHealthEvent`、`ProviderModelHealthReport`。
   - 提供进程内轻订阅机制（`subscribeModelRouteHealth` / `emitModelRouteHealthEvent`），无订阅者时（普通 CLI）零额外开销。
-  - 提供防御性解析器（`parseProviderModelHealthPayload`），统一解析 `POST /daemon/model-health/provider`、Provider `healthUrl` 响应或 `/v1/models` 风格条目中附带的 `health`/`metrics` 字段。
+  - 提供防御性解析器（`parseProviderModelHealthPayload`），统一解析 `POST /daemon/model-health/provider`、Provider `healthUrl` 响应或 `/v1/models` 风格条目中附带的 `health`/`metrics` 字段。`lastError.message` 仅作为 Provider 提供的限长（160 字符）展示文本接受；本机事件发射从不携带原始 Provider 错误正文。
 - `ModelConfig`（`packages/core/src/models/types.ts`）新增可选字段 `healthUrl?: string`。
 - `LoggingContentGenerator` 在非内部（`!isInternalPromptId(userPromptId)`）、非主动取消的请求完成与失败时即时发射 `ModelRouteHealthEvent`：
   - 带 `timing_excluded` 的成功请求不计入对话速度统计。
@@ -59,7 +59,7 @@
 ### 3.3 Daemon 聚合、Provider 接入与路由（`packages/cli`）
 
 - `packages/cli/src/serve/model-route-health.ts`（`ModelRouteHealthTracker`）：
-  - **本地滑动窗口**：15 分钟（`900_000 ms`），每条路由最多保留 60 条样本，总路由数上限 256（按 `lastEventAt` 淘汰最久未用）。
+  - **本地滑动窗口**：15 分钟（`900_000 ms`），每条路由最多保留 60 条样本，本地路由桶上限 256（按 `lastEventAt` 淘汰最久未用）；Provider 快照另行限制为 256 条，最多追踪 4096 个会话用于活跃会话归属。
   - **有效速度口径**：对齐 `tokenUsageTotals.ts`（有计时样本时按 `outputTokens / ((ttftMs + generationMs) / 1000)`，无计时字段时回退 `outputTokens / (durationMs / 1000)`），同时输出 `generationTokensPerSec` 与 `ttftP50Ms`。
   - **活跃会话数**：统计最近 5 分钟（`300_000 ms`）内最新一次模型请求落在该 `routeKey` 上的去重 `sessionId` 数量；会话切换模型并发出新请求后立刻从旧路由迁出。
   - **本地四态健康分级**：
@@ -69,12 +69,12 @@
     - `healthy`：其余有样本路由
   - **Provider 数据接入与双源融合**：
     - 按 `routeKey`（以及未指定 `baseUrl` 时的 `(authType, modelId)` 兜底键）保存 Provider 直供快照，带有限 TTL（默认 `5 * 60_000 ms`，上限 `30 * 60_000 ms`）。
-    - 当当前配置中存在模型 `healthUrl` 时，`refreshProviderHealthUrls()` 按唯一 URL 缓存（默认 `30_000 ms`，`?refresh=1` 可强制刷新）经 `fetchWithPolicy` 3 秒超时拉取；单个 URL 不可达不影响其余路由与本地观测。
+    - 当当前配置中存在模型 `healthUrl` 时，`refreshConfiguredProviderHealthUrls()` 先按 `allow-private` 网络策略解析目标（阻断元数据/链路本地/CGNAT/NAT64 地址并固定 DNS 解析结果），再按唯一 URL 缓存（默认 `30_000 ms`，`?refresh=1` 可强制刷新）经 `fetchWithPolicy` 3 秒超时拉取；单个 URL 不可达不影响其余路由与本地观测。
     - 融合视图：存在未过期 Provider 快照时顶层采用 `source: 'provider'`；仅含说明文本或显式 `unknown` 状态的 Provider 条目会让位于本机观测，避免遮蔽有用的本地指标。若本机近 5 分钟内刚出现硬性账号故障（401/402/403/鉴权/配额/计费失败，或晚于最近一次本地成功的连续 `>= 2` 次失败），顶层 `status` 降为 `'unhealthy'` 并展示本地 `lastError`，同时完整保留 `provider` 与 `local` 子对象。
 - 路由（`packages/cli/src/serve/routes/daemon-model-health.ts`，归属分类：**process-global**）：
   - `GET /daemon/model-health`（支持 `?refresh=1` 强制刷新配置的 `healthUrl`）。
   - `POST /daemon/model-health/provider` 接收单条或 `{ routes: [...] }` 批量 Provider 健康上报（单次上限 128 条）。
-  - 两条路由均走标准 Daemon 鉴权中间件，并在 `packages/cli/src/serve/server/telemetry.ts` 完成路由归一化。
+  - 两条路由均走标准 Daemon 鉴权中间件并要求主 Daemon 连接/运行时凭据（`createPrimaryRuntimeCredentialGate`）；POST 路由还要求严格变更门禁。两条路由均在 `packages/cli/src/serve/server/telemetry.ts` 完成路由归一化。
 
 ### 3.4 SDK 与 Web Shell 交互（`packages/sdk-typescript`、`packages/web-shell`）
 
@@ -92,8 +92,8 @@
 ## 4. 约束、风险与缓解
 
 - **Managed-host 零 daemon 运行时约束**：全部 daemon 请求逻辑隔离在 `client/daemon/` 与 `App.tsx`；原本即耦合 daemon 的 `ChatPane` 调用健康 hook 并向 `ChatEditor` 下传可选 props，`ChatEditor` 仅接收可选 props 且保持零 daemon 运行时导入，通过既有 managed-host 守卫测试验证。
-- **防密钥与敏感文本泄露**：`baseUrl` 哈希进 `routeKey`，对外仅暴露 `URL.host`；错误摘要仅含状态码与闭集 `ModelFailureReason`，不透出原始错误正文。
-- **内存与请求边界**：路由数（256）、每路由样本数（60）、单次推送批量（128）均有明确上限；`healthUrl` 拉取去重、TTL 缓存、3 秒超时并走 `fetchWithPolicy`。
+- **防密钥与敏感文本泄露**：`baseUrl` 哈希进 `routeKey`，对外仅暴露 `URL.host`；错误摘要仅含状态码与闭集 `ModelFailureReason`。本机发射绝不携带原始 Provider 错误正文；Provider 提供的 `lastError.message` 限长 160 字符并作为不可信展示文本渲染。
+- **内存与请求边界**：本地路由 256、Provider 条目 256、追踪会话 4096、每路由样本 60、单次推送批量 128 均有明确上限；`healthUrl` 目标先按 `allow-private` DNS 固定策略解析再经 `fetchWithPolicy` 拉取，并具备去重、TTL 缓存与 3 秒超时。
 - **既有回调参数兼容**：为 `BridgeClient` 新增 `onModelRouteHealth` 不改变既有回调（尤其是 `onTokenUsage`）的调用参数形状。
 
 ## 5. 验证计划与验收标准

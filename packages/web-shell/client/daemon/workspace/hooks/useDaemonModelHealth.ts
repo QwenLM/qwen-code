@@ -20,6 +20,7 @@ interface ModelIdentityMetadata {
   registryRouteKey?: string;
   authType?: string;
   baseModelId?: string;
+  endpointHost?: string;
 }
 
 /**
@@ -64,6 +65,7 @@ export function mapDaemonModelHealthById(
             registryRouteKey: pm.registryRouteKey,
             authType: provider.authType,
             baseModelId: pm.baseModelId,
+            endpointHost: pm.endpointHost,
           });
         }
       }
@@ -82,6 +84,7 @@ export function mapDaemonModelHealthById(
         model.registryRouteKey ?? providerMeta?.registryRouteKey,
       authType: model.authType ?? providerMeta?.authType,
       baseModelId: model.baseModelId ?? providerMeta?.baseModelId,
+      endpointHost: model.endpointHost ?? providerMeta?.endpointHost,
     };
     if (meta.authType && meta.baseModelId) {
       const pairKey = `${meta.authType}\0${meta.baseModelId}`;
@@ -98,12 +101,27 @@ export function mapDaemonModelHealthById(
     if (!matched && meta.registryRouteKey) {
       matched = routeByKey.get(meta.registryRouteKey);
     }
-    if (!matched && meta.authType && meta.baseModelId) {
+    if (
+      !matched &&
+      !meta.preferenceKey &&
+      !meta.registryRouteKey &&
+      meta.authType &&
+      meta.baseModelId
+    ) {
       const pairKey = `${meta.authType}\0${meta.baseModelId}`;
       const configuredCount = pairCounts.get(pairKey) ?? 0;
       const candidates = routesByAuthModel.get(pairKey);
       if (configuredCount === 1 && candidates && candidates.length === 1) {
-        matched = candidates[0];
+        const candidate = candidates[0]!;
+        const endpointCompatible = candidate.routeKey.includes('#')
+          ? meta.endpointHost !== undefined &&
+            candidate.endpointHost === meta.endpointHost
+          : !meta.endpointHost ||
+            !candidate.endpointHost ||
+            meta.endpointHost === candidate.endpointHost;
+        if (endpointCompatible) {
+          matched = candidate;
+        }
       }
     }
     if (matched) {

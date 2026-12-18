@@ -346,6 +346,7 @@ describe('ModelRouteHealthTracker', () => {
       healthUrlCacheMs: 30_000,
       now: () => now,
       fetchUrl,
+      resolveUrl: async () => undefined,
     });
 
     const targets = [
@@ -576,5 +577,217 @@ describe('ModelRouteHealthTracker', () => {
     expect(
       tracker.snapshot().routes.find((r) => r.routeKey === zeroKey)?.status,
     ).toBe('degraded');
+  });
+
+  it('rejects healthUrl targets whose resolved address is blocked before fetching', async () => {
+    const fetchUrl = vi.fn(async () => ({ status: 'healthy' }));
+    const resolveUrl = vi.fn(async (url: URL) => {
+      if (url.hostname.includes('rebind.example')) {
+        throw new Error('resolved to a blocked address');
+      }
+      return undefined;
+    });
+    const tracker = new ModelRouteHealthTracker({ fetchUrl, resolveUrl });
+    await tracker.refreshConfiguredProviderHealthUrls([
+      {
+        healthUrl: 'http://rebind.example/latest/meta-data',
+        authType: 'openai',
+        modelId: 'm',
+      },
+      {
+        healthUrl: 'http://metadata.google.internal./computeMetadata/v1/',
+        authType: 'openai',
+        modelId: 'm',
+      },
+      {
+        healthUrl: 'http://[64:ff9b::a9fe:a9fe]/',
+        authType: 'openai',
+        modelId: 'm',
+      },
+    ]);
+    expect(fetchUrl).not.toHaveBeenCalled();
+    expect(
+      resolveUrl.mock.calls.some(([url]) =>
+        url.hostname.includes('rebind.example'),
+      ),
+    ).toBe(true);
+  });
+
+  it('derives provider status from non-hard lastError and errors/requests', () => {
+    const now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const key = (id: string) =>
+      resolveModelRouteKey('openai', id, 'https://gw.example/v1');
+
+    tracker.ingestProviderReport(
+      {
+        routeKey: key('m500'),
+        authType: 'openai',
+        modelId: 'm500',
+        lastError: { at: now, statusCode: 500 },
+      },
+      now,
+    );
+    tracker.ingestProviderReport(
+      {
+        routeKey: key('m80'),
+        authType: 'openai',
+        modelId: 'm80',
+        requests: 100,
+        errors: 80,
+      },
+      now,
+    );
+    tracker.ingestProviderReport(
+      {
+        routeKey: key('m1'),
+        authType: 'openai',
+        modelId: 'm1',
+        requests: 100,
+        errors: 1,
+      },
+      now,
+    );
+
+    const routes = tracker.snapshot().routes;
+    expect(routes.find((r) => r.routeKey === key('m500'))?.status).toBe(
+      'degraded',
+    );
+    expect(routes.find((r) => r.routeKey === key('m80'))?.status).toBe(
+      'unhealthy',
+    );
+    expect(routes.find((r) => r.routeKey === key('m1'))?.status).toBe(
+      'degraded',
+    );
+  });
+
+  it('matches explicit report baseUrl to its own target instead of broadcasting across same-ID targets', async () => {
+    const now = 1_700_000_000_000;
+    const baseA = 'https://a.example/v1';
+    const baseB = 'https://b.example/v1';
+    const keyA = resolveModelRouteKey('openai', 'shared-flash', baseA);
+    const keyB = resolveModelRouteKey('openai', 'shared-flash', baseB);
+    const tracker = new ModelRouteHealthTracker({
+      now: () => now,
+      resolveUrl: async () => undefined,
+      fetchUrl: async () => ({
+        routes: [
+          {
+            authType: 'openai',
+            modelId: 'shared-flash',
+            baseUrl: baseB,
+            status: 'unhealthy',
+            errorRate: 0.9,
+          },
+        ],
+      }),
+    });
+
+    await tracker.refreshConfiguredProviderHealthUrls([
+      {
+        healthUrl: 'https://gw.example/health',
+        authType: 'openai',
+        modelId: 'shared-flash',
+        baseUrl: baseA,
+      },
+      {
+        healthUrl: 'https://gw.example/health',
+        authType: 'openai',
+        modelId: 'shared-flash',
+        baseUrl: baseB,
+      },
+    ]);
+
+    const routes = tracker.snapshot().routes;
+    expect(routes.find((r) => r.routeKey === keyB)).toMatchObject({
+      source: 'provider',
+      status: 'unhealthy',
+    });
+    expect(routes.find((r) => r.routeKey === keyA)).toBeUndefined();
+  });
+
+  it('refuses endpoint-host-mismatched unhashed provider adoption and preserves local identity', () => {
+    const now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const key = resolveModelRouteKey(
+      'openai',
+      'shared-flash',
+      'https://a.example/v1',
+    );
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: key,
+        authType: 'openai',
+        modelId: 'shared-flash',
+        endpointHost: 'a.example',
+        sessionId: 's1',
+        timestamp: now,
+        durationMs: 1000,
+        ttftMs: 200,
+        generationMs: 800,
+        outputTokens: 80,
+      }),
+    );
+    tracker.ingestProviderReport(
+      {
+        authType: 'openai',
+        modelId: 'shared-flash',
+        endpointHost: 'b.example',
+        status: 'unhealthy',
+        errorRate: 0.9,
+      },
+      now,
+    );
+    const routes = tracker.snapshot().routes;
+    expect(routes.find((r) => r.routeKey === key)).toMatchObject({
+      source: 'local',
+      status: 'healthy',
+      endpointHost: 'a.example',
+    });
+    expect(
+      routes.find(
+        (r) =>
+          r.routeKey === 'openai/shared-flash' &&
+          r.endpointHost === 'b.example',
+      ),
+    ).toMatchObject({ source: 'provider', status: 'unhealthy' });
+  });
+
+  it('keeps real local authType/modelId when a provider entry only supplies a routeKey', () => {
+    const now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const key = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://gw.example/v1',
+    );
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: key,
+        authType: 'openai',
+        modelId: 'deepseek-v4.1-flash',
+        sessionId: 's1',
+        timestamp: now,
+        durationMs: 1000,
+        ttftMs: 200,
+        generationMs: 800,
+        outputTokens: 80,
+      }),
+    );
+    tracker.ingestProviderReport(
+      { routeKey: key, status: 'healthy', outputTokensPerSec: 100 },
+      now,
+    );
+    expect(
+      tracker.snapshot().routes.find((r) => r.routeKey === key),
+    ).toMatchObject({
+      routeKey: key,
+      authType: 'openai',
+      modelId: 'deepseek-v4.1-flash',
+      status: 'healthy',
+      outputTokensPerSec: 100,
+    });
   });
 });

@@ -73,7 +73,8 @@ export function parseModelRouteHealthNotification(
       ? rawStatus
       : undefined;
   const failureReason =
-    params['failureReason'] !== undefined
+    typeof params['failureReason'] === 'string' &&
+    params['failureReason'].trim()
       ? sanitizeModelFailureReason(params['failureReason'])
       : undefined;
   const errorType =

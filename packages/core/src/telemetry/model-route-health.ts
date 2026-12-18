@@ -250,7 +250,9 @@ function parseLastError(
       : undefined;
   const rawReason = record['failureReason'] ?? record['failure_reason'];
   const failureReason =
-    rawReason !== undefined ? sanitizeModelFailureReason(rawReason) : undefined;
+    typeof rawReason === 'string' && rawReason.trim()
+      ? sanitizeModelFailureReason(rawReason)
+      : undefined;
   const errorType = readTrimmedString(
     record['errorType'] ?? record['error_type'],
     MAX_ERROR_TYPE_LENGTH,
@@ -311,7 +313,8 @@ export function parseProviderModelHealthEntry(
     readTrimmedString(
       source['modelId'] ?? source['model_id'] ?? outer['id'],
       256,
-    ) ?? defaults?.modelId;
+    ) ??
+    (defaults?.modelId ? readTrimmedString(defaults.modelId, 256) : undefined);
   const baseUrl =
     readTrimmedString(source['baseUrl'] ?? source['base_url'], 1024) ??
     defaults?.baseUrl;
@@ -348,18 +351,21 @@ export function parseProviderModelHealthEntry(
       source['ttft_ms'],
     MAX_PROVIDER_LATENCY_MS,
   );
-  const rawErrorRate = readFiniteNonNegativeNumber(
-    source['errorRate'] ?? source['error_rate'],
-  );
+  const rawErrorRate = source['errorRate'] ?? source['error_rate'];
+  const rawErrorRatePercent =
+    source['errorRatePercent'] ?? source['error_rate_percent'];
   const errorRate =
     rawErrorRate !== undefined
-      ? Math.min(
-          1,
-          rawErrorRate > 1 && rawErrorRate <= 100
-            ? rawErrorRate / 100
-            : rawErrorRate,
-        )
-      : undefined;
+      ? readFiniteNonNegativeNumber(rawErrorRate, 1)
+      : rawErrorRatePercent !== undefined
+        ? (() => {
+            const percent = readFiniteNonNegativeNumber(
+              rawErrorRatePercent,
+              100,
+            );
+            return percent !== undefined ? percent / 100 : undefined;
+          })()
+        : undefined;
   const requests = readFinitePositiveInt(source['requests']);
   const errors = readFinitePositiveInt(source['errors']);
   const retries = readFinitePositiveInt(source['retries']);
@@ -482,7 +488,7 @@ export function parseProviderModelHealthPayload(
 
   const mapField = asRecord(listField);
   if (mapField) {
-    const isRouteMap = root['routes'] !== undefined;
+    const isRouteMap = listField === root['routes'];
     for (const [key, entry] of Object.entries(mapField)) {
       pushEntry(entry, isRouteMap ? { routeKey: key } : { modelId: key });
       if (results.length >= maxItems) break;

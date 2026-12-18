@@ -226,6 +226,14 @@ import type {
   DaemonWorkspaceVoiceTranscribeOptions,
   DaemonWorkspaceVoiceTranscriptionResult,
   DaemonWorkspaceVoiceUpdate,
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
   KnownDaemonEvent,
 } from '../../src/index.js';
 import {
@@ -1379,4 +1387,15 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
   expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
     DaemonSessionPrRole | undefined
   >();
+});
+
+it('exports model route health types from the published root entry', () => {
+  expectTypeOf<DaemonModelHealthResponse>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealth>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthError>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthMetrics>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthSource>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthStatus>().not.toBeNever();
+  expectTypeOf<DaemonProviderModelHealthInput>().not.toBeNever();
+  expectTypeOf<DaemonProviderModelHealthPushResponse>().not.toBeNever();
 });

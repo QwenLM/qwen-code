@@ -2731,6 +2731,11 @@ export const ChatEditor = memo(
           !!core.atMenu,
         pickerContext,
       );
+    const onRefreshModelHealthRef = useRef(onRefreshModelHealth);
+    onRefreshModelHealthRef.current = onRefreshModelHealth;
+    useEffect(() => {
+      if (modelDropdownOpen) void onRefreshModelHealthRef.current?.();
+    }, [modelDropdownOpen]);
     const choices = useComposerEffort({
       scope: pickerContext,
       currentModel,
@@ -4266,7 +4271,6 @@ export const ChatEditor = memo(
                 if (open) {
                   setModeDropdownOpen(false);
                   void modelRefresh?.refresh?.();
-                  void onRefreshModelHealth?.();
                 }
               }}
               onSelect={handleModelSelect}
@@ -4299,7 +4303,6 @@ export const ChatEditor = memo(
                     e.stopPropagation();
                     if (hover.model.pinOnClick(e)) {
                       void modelRefresh?.refresh?.();
-                      void onRefreshModelHealth?.();
                     }
                     core.closeSlashMenu();
                     core.closeAtMenu();
