@@ -609,7 +609,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes on Node 22.23.4 x64 (component CSS 2,016,937), +25 over main's
 // 2,172,843 pin; the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides'
 // ledger rows are kept, so re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_868;
+// Merging main 25910ffa9fba (25 commits: #21266 compact turn token metrics,
+// #21103 overlay stack and Escape registry, #20719 trajectory timing columns,
+// #21187 autofix-pr orchestration, #21047 Session Overview stack/grouping,
+// #21177 panel registry, #21145 managed-local guard, #21029 SettingsMessage
+// split, #21197 rail More menu, #21193 Live discovery URL, #21284 ACP retry
+// locks, and other fixes) with this PR's compression feedback/cancel work
+// measures 2,172,736 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 2,017,158), 132 below the 2,172,868 row; the FORBIDDEN_DOCUMENT_INPUTS
+// guard passes. Both sides' ledger rows are kept, so re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_736;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
