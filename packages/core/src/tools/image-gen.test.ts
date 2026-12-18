@@ -57,6 +57,12 @@ afterEach(async () => {
 });
 
 describe('ImageGenTool', () => {
+  it('opts into deferred discovery rather than changing native declarations', () => {
+    expect(
+      new ImageGenTool(createConfig('.', false) as Config).shouldDefer,
+    ).toBe(true);
+  });
+
   it('executes a subscription route without an API key environment variable', async () => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), 'image-gen-'));
     workspaces.push(workspace);
