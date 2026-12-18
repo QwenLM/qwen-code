@@ -20,19 +20,23 @@ const titles: Record<WebShellLanguage, string> = {
   ar: 'معاينة الاقتراح وتعديله',
 };
 
+export interface FollowupEditorProps {
+  label: string;
+  prompt: string;
+  disabled: boolean;
+  source: string | readonly unknown[];
+  onSend: (text: string) => boolean;
+  attached?: boolean;
+}
+
 export function FollowupEditor({
   label,
   prompt,
   disabled,
   source,
   onSend,
-}: {
-  label: string;
-  prompt: string;
-  disabled: boolean;
-  source: string | readonly unknown[];
-  onSend: (text: string) => boolean;
-}) {
+  attached = false,
+}: FollowupEditorProps) {
   const { language, t } = useI18n();
   const title = titles[language];
   const [edit, setEdit] = useState<{ source: typeof source; text: string }>();
@@ -52,12 +56,19 @@ export function FollowupEditor({
           size="icon-sm"
           disabled={disabled}
           data-web-shell-followup-edit
-          className="rounded-full text-muted-foreground hover:text-foreground pointer-coarse:size-[44px]"
+          className={
+            attached
+              ? "relative isolate h-auto w-8 shrink-0 cursor-pointer self-stretch rounded-none rounded-e-[calc(var(--radius-lg)-1px)] border-0 bg-transparent p-0 text-muted-foreground transition-colors before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-e-[calc(var(--radius-lg)-1px)] before:content-[''] before:transition-colors hover:bg-transparent hover:text-foreground hover:before:bg-muted/80 active:not-aria-[haspopup]:translate-y-0 active:before:bg-muted aria-expanded:bg-transparent aria-expanded:before:bg-muted focus-visible:border-transparent focus-visible:ring-0 focus-visible:before:ring-2 focus-visible:before:ring-ring/50 focus-visible:before:ring-inset pointer-coarse:-my-[5px] pointer-coarse:min-h-[44px] pointer-coarse:w-[44px] pointer-coarse:before:inset-y-[5px] dark:hover:bg-transparent dark:hover:before:bg-muted/60"
+              : 'rounded-full text-muted-foreground hover:text-foreground pointer-coarse:size-[44px]'
+          }
           title={title}
           aria-label={`${title}: ${label}`}
           onClick={(event) => event.stopPropagation()}
         >
-          <PencilIcon aria-hidden="true" />
+          <PencilIcon
+            aria-hidden="true"
+            className={attached ? 'size-3.5' : undefined}
+          />
         </Button>
       </DialogTrigger>
       {edit && (

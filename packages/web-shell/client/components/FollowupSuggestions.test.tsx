@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import type { ReactNode } from 'react';
+import { FollowupEditor } from './FollowupEditor';
 import {
   FollowupSuggestions,
   useFollowupTranscriptTail,
@@ -24,9 +25,9 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 function renderSuggestions(props: {
-  suggestions: readonly string[];
+  suggestions: readonly string[] | readonly { label: string; prompt: string }[];
   disabled?: boolean;
-  onSelect?: (text: string) => void;
+  onSelect?: (text: string, edited?: string) => boolean | void;
 }) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -116,7 +117,7 @@ describe('FollowupSuggestions', () => {
     expect(parentClick).not.toHaveBeenCalled();
   });
 
-  it('disables all buttons when disabled is true', () => {
+  it('disables both the suggestion and edit buttons when disabled is true', () => {
     const onSelect = vi.fn();
     const el = renderSuggestions({
       suggestions: ['list unpaid policies'],
@@ -126,9 +127,123 @@ describe('FollowupSuggestions', () => {
     const chip = el.querySelector<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
     );
+    const edit = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-edit]',
+    );
     expect(chip?.disabled).toBe(true);
+    expect(edit?.disabled).toBe(true);
     act(() => chip!.click());
+    act(() => edit!.click());
     expect(onSelect).not.toHaveBeenCalled();
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it('renders flush-left split rows with an attached edit trigger and semantic font sizing', () => {
+    const el = renderSuggestions({
+      suggestions: ['Show totals', 'Compare quarterly revenue'],
+    });
+    const rows = el.querySelectorAll('[data-web-shell-followup-row]');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.classList.contains('w-full')).toBe(true);
+      const chip = row.querySelector<HTMLButtonElement>(
+        '[data-web-shell-followup-chip]',
+      )!;
+      const edit = row.querySelector<HTMLButtonElement>(
+        '[data-web-shell-followup-edit]',
+      )!;
+      expect(chip).not.toBeNull();
+      expect(edit).not.toBeNull();
+      expect(chip.classList.contains('flex-1')).toBe(true);
+      expect(chip.classList.contains('text-sm')).toBe(true);
+      expect(chip.className).not.toMatch(/text-\[\d+px\]/);
+      expect(chip.className).toContain('pointer-coarse:min-h-[44px]');
+      expect(edit.className).toContain('pointer-coarse:min-h-[44px]');
+      expect(edit.className).toContain('pointer-coarse:w-[44px]');
+      expect(edit.classList.contains('rounded-full')).toBe(false);
+    }
+  });
+
+  it('supports label/prompt objects for direct selection and edited submission', async () => {
+    const onSelect = vi.fn(() => true);
+    const el = renderSuggestions({
+      suggestions: [
+        {
+          label: 'PR #12: Resolve conflicts',
+          prompt: 'Rebase PR #12 onto main and push.',
+        },
+      ],
+      onSelect,
+    });
+    const chip = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    )!;
+    const edit = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-edit]',
+    )!;
+    expect(chip.textContent).toBe('PR #12: Resolve conflicts');
+
+    act(() => chip.click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(
+      'PR #12: Resolve conflicts',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => edit.click());
+    const area = document.querySelector('textarea')!;
+    expect(area.value).toBe('Rebase PR #12 onto main and push.');
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(area, 'Rebase PR #12 and run tests.');
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const send = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Send',
+    )!;
+    act(() => send.click());
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith(
+      'PR #12: Resolve conflicts',
+      'Rebase PR #12 and run tests.',
+    );
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it('keeps standalone FollowupEditor props backward-compatible', () => {
+    const onSend = vi.fn(() => true);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <FollowupEditor
+            label="Show totals"
+            prompt="Show totals by region"
+            disabled={false}
+            source="Show totals by region"
+            onSend={onSend}
+          />
+        </I18nProvider>,
+      );
+    });
+    const edit = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-edit]',
+    )!;
+    expect(edit.classList.contains('rounded-full')).toBe(true);
+    expect(edit.className).toContain('pointer-coarse:size-[44px]');
+    act(() => edit.click());
+    const area = document.querySelector('textarea')!;
+    expect(area.value).toBe('Show totals by region');
+    const send = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Send',
+    )!;
+    act(() => send.click());
+    expect(onSend).toHaveBeenCalledExactlyOnceWith('Show totals by region');
   });
 
   it('drops empty and duplicate-normalized suggestions', () => {
