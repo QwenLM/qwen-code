@@ -776,14 +776,26 @@ export function isKeytermEcho(
     transcriptRatio >= 0.9 &&
     (keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO ||
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
-  const fieldDeclarations =
-    transcript.match(
-      /(?:^|[\s;{,])(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$]*)\s*\??\s*:[ \t]*(?:readonly[ \t]+)?(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|(?:Record|Array|ReadonlyArray|Map|Set|Promise)<[^;{}\n]*>)\s*(?:\[\])?(?![A-Za-z0-9_$])(?=\s*(?:[;},]|$))/gm,
-    )?.length ?? 0;
-  const customFieldDeclarations =
-    transcript.match(
-      /(?:^|[\s;{},])[a-z_$][\w$]*\s*\??\s*:[ \t]*(?:readonly[ \t]+)?(?:Date|RegExp|Error|URL|URLSearchParams|ArrayBuffer|Uint8Array|[A-Z][a-z0-9_$]*[A-Z][A-Za-z0-9_$]*|[A-Z]{2,}[A-Za-z0-9_$]*)(?:<[^;{}\n]*>)?\s*(?:\[\])?(?![A-Za-z0-9_$])(?=\s*(?:[;},]|$))/gm,
-    )?.length ?? 0;
+  const knownTypeAtom =
+    '(?:readonly[ \\t]+)?(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|null|undefined)(?:\\[\\])?';
+  const customTypeAtom =
+    '(?:readonly[ \\t]+)?[A-Z][A-Za-z0-9_$]*(?:<[^;{}\\n]*>)?(?:\\[\\])?';
+  const anyTypeAtom = `(?:${knownTypeAtom}|${customTypeAtom})`;
+  const fieldRe = (firstType: string) =>
+    new RegExp(
+      `(?:^|[\\s;,{])(?:['"\`][^'"\`\\n]+['"\`]|[A-Za-z_$][\\w$]*)\\s*\\??\\s*:[ \\t]*${firstType}(?:[ \\t]*[|&][ \\t]*${anyTypeAtom})*(?=\\s*(?:[;},]|$))`,
+      'gm',
+    );
+  const knownFieldRe = fieldRe(knownTypeAtom);
+  const customFieldRe = fieldRe(customTypeAtom);
+  let knownFields = 0;
+  let customFields = 0;
+  for (const match of transcript.matchAll(/\{[^{}]*\}/g)) {
+    const block = match[0];
+    knownFields += block.match(knownFieldRe)?.length ?? 0;
+    customFields += block.match(customFieldRe)?.length ?? 0;
+  }
+  const hasFieldDeclarations = knownFields + customFields >= 2;
   const objectLiteralPairs =
     /\{[^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}][^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}]/.test(
       transcript,
@@ -794,10 +806,10 @@ export function isKeytermEcho(
     )?.length ?? 0;
   const hasCodeSyntax =
     /[{}[\]]/.test(transcript) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|=>\s*[{[])/.test(
+    (/(?:[:=]\s*[[{]\s*['"`]|\)\s*=>[^\n;]*;|=>\s*[{[]|\breturn\s+(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>)/.test(
       transcript,
     ) ||
-      fieldDeclarations + customFieldDeclarations >= 2 ||
+      hasFieldDeclarations ||
       objectLiteralPairs ||
       unquotedFieldValues >= 2 ||
       /(?:^|[^:\w])\/[/*][^\n]*;/.test(transcript));

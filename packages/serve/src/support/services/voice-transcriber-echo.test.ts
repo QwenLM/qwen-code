@@ -1,0 +1,289 @@
+/**
+ * @license
+ * Copyright 2025 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { isKeytermEcho } from './voice-transcriber.js';
+
+describe('voice-transcriber keyterm echo', () => {
+  it('drops code-wrapped keyterm hallucinations while keeping normal technical speech', () => {
+    const globalKeyterms = [
+      'Qwen',
+      'MCP',
+      'grep',
+      'regex',
+      'localhost',
+      'codebase',
+      'TypeScript',
+      'JavaScript',
+      'JSON',
+      'YAML',
+      'OAuth',
+      'webhook',
+      'gRPC',
+      'dotfiles',
+      'subagent',
+      'worktree',
+      'stdout',
+      'stderr',
+      'async',
+      'await',
+      'API',
+      'CLI',
+      'npm',
+      'pnpm',
+      'commit',
+      'rebase',
+      'refactor',
+      'endpoint',
+      'middleware',
+      'schema',
+      'tokenizer',
+    ].join(' ');
+
+    const wrappedCodeHallucination = [
+      "export const getMCPGrepRegex = () => ['localhost', 'codebase'];",
+      "const dotfiles = ['TypeScript', 'JavaScript', 'JSON', 'YAML', 'OAuth'];",
+      "const subagentWorktree = ['subagent', 'worktree'];",
+      "const stdout = ['stdout', 'stderr'];",
+      "const tools = ['async', 'await', 'API', 'CLI', 'npm', 'pnpm'];",
+      "const gitFlow = ['commit', 'rebase', 'refactor', 'endpoint', 'middleware', 'schema'];",
+      "const tokenizer = ['tokenizer'];",
+    ].join('\n');
+    expect(isKeytermEcho(wrappedCodeHallucination, globalKeyterms)).toBe(true);
+
+    const normalSpeech =
+      'Please refactor the TypeScript middleware endpoint to handle async OAuth schema validation and then commit the changes to this worktree.';
+    expect(isKeytermEcho(normalSpeech, globalKeyterms)).toBe(false);
+
+    expect(
+      isKeytermEcho('async '.repeat(20) + 'please check this', globalKeyterms),
+    ).toBe(false);
+
+    const smallKeyset = Array.from({ length: 15 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const twelveMatchedWithFiller =
+      Array.from({ length: 12 }, (_, i) => `term${i}`).join(' ') +
+      ' extra filler words here';
+    expect(isKeytermEcho(twelveMatchedWithFiller, smallKeyset)).toBe(false);
+
+    const mediumKeyset = Array.from({ length: 20 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const elevenMatchedWithFiller =
+      Array.from({ length: 11 }, (_, i) => `term${i}`).join(' ') +
+      ' extra filler words here';
+    expect(isKeytermEcho(elevenMatchedWithFiller, mediumKeyset)).toBe(false);
+
+    const belowRatio =
+      'We updated grep regex json yaml oauth webhook grpc dotfiles subagent worktree stdout stderr async in the migration guide today.';
+    expect(isKeytermEcho(belowRatio, globalKeyterms)).toBe(false);
+
+    const denseTechnicalDictation =
+      'In this TypeScript codebase we use async await with JSON and YAML, npm and pnpm for dependencies, then commit and rebase before we refactor the API endpoint middleware schema and tokenizer.';
+    expect(isKeytermEcho(denseTechnicalDictation, globalKeyterms)).toBe(false);
+    const longTechnicalParagraph = `${denseTechnicalDictation} We spent the afternoon reviewing the deployment checklist, updating the runbook, assigning owners for each rollout step, and confirming that the customer migration window still starts on Monday morning.`;
+    expect(isKeytermEcho(longTechnicalParagraph, globalKeyterms)).toBe(false);
+    expect(
+      isKeytermEcho(
+        `${denseTechnicalDictation} Use { and } when writing objects.`,
+        globalKeyterms,
+      ),
+    ).toBe(false);
+    for (const suffix of [
+      ' Use { and } when writing objects: see the schema.',
+      " Use '{' and '}' when writing objects.",
+      " Review the plan: [step one] and 'next' items.",
+      " Use { and } for objects: 'TypeScript' is the schema.",
+      " Use { and } with note: 'TypeScript' and label: 'JSON'.",
+      " Use { and } and She said: 'hello' and he replied: 'world'.",
+      " Use { and } where x = 'alpha' and y = 'beta'.",
+      ' Use { and } and the arrow => notation.',
+      " Use { and } and note: 'TypeScript';",
+      " Note: 'TypeScript'; tag: 'JSON';",
+      ' Use { and }\nstatus: ready;',
+      ' Use { and }\nstatus: ready;\nowner: team;',
+      ' Use { and } and see https://example.com; it explains the schema.',
+      " Use { and } with note: 'TypeScript', label: 'JSON', end.",
+      ' Use { and } and write (items) => results.',
+      ' Use { and } with key: string and value: number.',
+      ' Use { and } with key: string;',
+      ' Use { and } with key: string, value: number, end.',
+      ' Use { and } with key: TermId, value: UserId, end.',
+      ' Use { and } with key: string | value: number;',
+      ' Use { and } see foo//bar;',
+      " Use { and } with 'note': 'TypeScript', 'label': 'JSON', end.",
+      ' Use { and } const arrow => result.',
+      ' Use { and }\nmemo: draft;\ntemp: note;',
+      ' {\n  qwen: string;\n}',
+    ]) {
+      expect(
+        isKeytermEcho(`${denseTechnicalDictation}${suffix}`, globalKeyterms),
+      ).toBe(false);
+    }
+    expect(
+      isKeytermEcho(
+        `${denseTechnicalDictation} Note: 'TypeScript' and schema: 'YAML'.`,
+        globalKeyterms,
+      ),
+    ).toBe(false);
+    const arrowHallucination = [
+      'const mapIt = (items) => {',
+      "  return ['Qwen', 'MCP', 'grep', 'regex', 'localhost', 'codebase', 'TypeScript', 'JavaScript', 'JSON', 'YAML', 'OAuth', 'webhook', 'gRPC', 'dotfiles'];",
+      '  // generated manifest metadata placeholder draft record entry value temp',
+      '};',
+    ].join('\n');
+    expect(isKeytermEcho(arrowHallucination, globalKeyterms)).toBe(true);
+
+    const tsInterfaceHallucination = [
+      'interface KeytermConfig {',
+      '  items: string[];',
+      "  qwen: 'mcp'; grep: 'regex'; localhost: 'codebase';",
+      "  typescript: 'javascript'; json: 'yaml'; oauth: 'webhook';",
+      "  grpc: 'dotfiles'; subagent: 'worktree'; stdout: 'stderr';",
+      '  // generated manifest metadata placeholder draft record entry',
+      '  // value constant default note field temp copy marker sample',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(tsInterfaceHallucination, globalKeyterms)).toBe(true);
+    const scaffoldHallucination = [
+      "import { KeytermSet } from './types';",
+      'export function buildKeytermManifest(): KeytermSet {',
+      '  const generated = 0;',
+      "  const qwen = ['qwen', 'mcp', 'grep', 'regex', 'localhost', 'codebase'];",
+      "  const web = ['typescript', 'javascript', 'json', 'yaml', 'oauth', 'webhook', 'grpc'];",
+      "  const repo = ['dotfiles', 'subagent', 'worktree', 'stdout', 'stderr', 'async', 'await'];",
+      "  const tools = ['api', 'cli', 'npm', 'pnpm', 'commit', 'rebase', 'refactor'];",
+      "  const extra = ['endpoint', 'middleware', 'schema', 'tokenizer'];",
+      '  const draft = 0;',
+      '  const record = 0;',
+      '  const entry = 0;',
+      '  const value = 0;',
+      '  const temp = 0;',
+      '  return { generated, qwen, web, repo, tools, extra };',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(scaffoldHallucination, globalKeyterms)).toBe(true);
+    const unquotedInterfaceHallucination = [
+      'interface KeytermRegistry {',
+      ...globalKeyterms
+        .split(' ')
+        .slice(0, 15)
+        .map((k) => `  ${k.toLowerCase()}: string;`),
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(unquotedInterfaceHallucination, globalKeyterms)).toBe(
+      true,
+    );
+    expect(
+      isKeytermEcho(
+        `{\n  qwen: string;\n  grep: string;\n} ${denseTechnicalDictation}`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    expect(
+      isKeytermEcho(
+        `{ ${denseTechnicalDictation} note: 'TypeScript'; tag: 'JSON'; }`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    const semicolonCommentHallucination = [
+      '{',
+      '  // generated qwen; mcp; grep; regex; localhost; codebase; typescript; javascript;',
+      '  // manifest json; yaml; oauth; webhook; grpc; dotfiles; subagent; worktree;',
+      '  // placeholder draft record entry value constant default note field temp copy marker sample',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(semicolonCommentHallucination, globalKeyterms)).toBe(
+      true,
+    );
+    const jsonManifestHallucination = [
+      '{',
+      '  "generated": "manifest placeholder draft record entry value constant default note field temp copy marker sample alpha beta gamma",',
+      '  "qwen": "mcp", "grep": "regex", "localhost": "codebase",',
+      '  "typescript": "javascript", "json": "yaml", "oauth": "webhook",',
+      '  "grpc": "dotfiles", "subagent": "worktree", "stdout": "stderr",',
+      '}',
+    ].join('\n');
+    expect(isKeytermEcho(jsonManifestHallucination, globalKeyterms)).toBe(true);
+    const interfaceVariant = (field: string) =>
+      unquotedInterfaceHallucination.replace(/(\w+): string;/g, (_, k) =>
+        field.replace('$1', k as string),
+      );
+    const constArrowExpr = arrowHallucination.replace(
+      '(items) => {\n  return',
+      '(items) => items.map((item) => item.trim());\n  return',
+    );
+    for (const transcript of [
+      arrowHallucination.replace('(items) =>', 'items =>'),
+      arrowHallucination.replace(
+        'const mapIt = (items) => {',
+        'export default items => {',
+      ),
+      constArrowExpr,
+      constArrowExpr.replace('const ', 'let '),
+      constArrowExpr.replace('const ', 'var '),
+      constArrowExpr.replace('const mapIt =', 'function mapIt() { return'),
+      constArrowExpr.replace(
+        'const mapIt = (items) =>',
+        'export default (items) =>',
+      ),
+      constArrowExpr.replace(
+        'const mapIt = (items) =>',
+        'const mapIt = async (items) =>',
+      ),
+      constArrowExpr.replace(
+        'const mapIt = (items) =>',
+        'values.filter((entry) =>',
+      ),
+      constArrowExpr.replace(
+        'const mapIt = (items) =>',
+        'const handlers = { map: (items) =>',
+      ),
+      constArrowExpr.replace(
+        'const mapIt = (items) =>',
+        'const mapIt: Mapper = (items) =>',
+      ),
+      constArrowExpr.replace(
+        'const mapIt = (items) =>',
+        'const id = <T>(items: T) =>',
+      ),
+      'function mapIt(qwen, mcp, grep, regex, localhost, codebase, typescript, javascript, json, yaml, oauth, webhook, grpc, dotfiles) { return items => items; }\n// generated manifest metadata placeholder draft record entry value temp',
+      unquotedInterfaceHallucination.replace(/\n/g, ' '),
+      unquotedInterfaceHallucination.replace(/;$/gm, ','),
+      interfaceVariant('$1?: string;'),
+      interfaceVariant('readonly $1: string;'),
+      interfaceVariant('$1: Record<string, string>;'),
+      interfaceVariant('$1: string | null;'),
+      interfaceVariant('$1: Record<string, string> | null;'),
+      interfaceVariant('$1: TermId | null;'),
+      interfaceVariant('"$1": string;'),
+      interfaceVariant('$1: readonly string[];'),
+      interfaceVariant('$1: TermId;'),
+      interfaceVariant('$1: Date;'),
+      interfaceVariant('$1: Config;'),
+      jsonManifestHallucination.replace(/"([a-z]+)":/g, '$1:'),
+      "const payload = {}; qwen: 'mcp'; grep: 'regex'; localhost: 'codebase'; typescript: 'javascript'; json: 'yaml'; oauth: 'webhook'; grpc: 'dotfiles'; subagent: 'worktree'; const generated manifest metadata placeholder draft record entry value constant default note field temp copy marker sample = 0;",
+      `${denseTechnicalDictation} const items = ['TypeScript', 'JSON'];`,
+      '{/* generated qwen; mcp; grep; regex; localhost; codebase; typescript; javascript; manifest json; yaml; oauth; webhook; grpc; dotfiles; subagent; worktree; placeholder draft record entry value constant default note field temp copy marker sample; */}',
+    ]) {
+      expect(isKeytermEcho(transcript, globalKeyterms)).toBe(true);
+    }
+
+    const floorKeyset = Array.from({ length: 31 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const matched14 = Array.from({ length: 14 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const filler = (count: number) =>
+      Array.from({ length: count }, (_, i) => `fillerword${i}`).join(' ');
+    expect(isKeytermEcho(`${matched14} ${filler(11)}`, floorKeyset)).toBe(true);
+    expect(isKeytermEcho(`${matched14} ${filler(12)}`, floorKeyset)).toBe(
+      false,
+    );
+  });
+});
