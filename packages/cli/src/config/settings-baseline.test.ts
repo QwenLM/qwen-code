@@ -209,6 +209,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   channels: {},
   compactionModel: '',
   context: {},
+  'context.autoCompactTokenLimit': undefined,
   'context.autoCompactThreshold': undefined,
   'context.clearContextOnIdle': {},
   'context.clearContextOnIdle.toolResultsNumToKeep': 5,

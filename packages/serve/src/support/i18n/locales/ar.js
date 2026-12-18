@@ -2736,6 +2736,8 @@ export default {
   // ============================================================================
 
   // statsCommand non-interactive output
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'رموز السياق (الموجه / الضغط التلقائي / الحد الأقصى): {{prompt}} / {{auto}} / {{hard}}',
   'Session duration: {{duration}}': 'مدة الجلسة: {{duration}}',
   'Prompts: {{count}}': 'الموجهات: {{count}}',
   'API requests: {{count}}': 'طلبات API: {{count}}',
