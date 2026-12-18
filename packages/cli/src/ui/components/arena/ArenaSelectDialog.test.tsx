@@ -35,6 +35,8 @@ describe('ArenaSelectDialog', () => {
       expect(lastFrame()).toContain('Quick Preview · model-1');
     });
     expect(lastFrame()).toContain('Updated the auth implementation inline.');
+    expect(lastFrame()).toContain('src/auth.ts, notes\\tfinal\\u202e.md');
+    expect(lastFrame()).not.toContain('\u202e');
 
     stdin.write('d');
     await waitFor(() => {
@@ -197,6 +199,7 @@ function createAgentResult({
   agentId?: string;
   status?: AgentStatus;
 } = {}): ArenaAgentResult {
+  const filename = 'notes\tfinal\u202e.md';
   return {
     agentId,
     model: { modelId: agentId, authType: 'openai' },
@@ -226,11 +229,14 @@ function createAgentResult({
 -old
 +new`,
     diffSummary: {
-      files: [{ path: 'src/auth.ts', additions: 1, deletions: 1 }],
+      files: [
+        { path: 'src/auth.ts', additions: 1, deletions: 1 },
+        { path: filename, additions: 0, deletions: 0 },
+      ],
       additions: 1,
       deletions: 1,
     },
-    modifiedFiles: ['src/auth.ts'],
+    modifiedFiles: ['src/auth.ts', filename],
     approachSummary: 'Updated the auth implementation inline.',
     startedAt: 1,
   };
