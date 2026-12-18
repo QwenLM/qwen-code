@@ -222,24 +222,42 @@ export function roundSnapshotPath(
     : fixSnapshotPath(paths, prNumber);
 }
 
+/** The `roundId` and `headSha` recorded on the current round's prepared
+ * snapshot, or nulls when missing or unreadable. */
+export function readRoundSnapshot(
+  paths: AutofixPrPaths,
+  prNumber: number,
+): { roundId: string | null; headSha: string | null } {
+  const path = roundSnapshotPath(paths, prNumber);
+  if (!isRegularFile(path)) return { roundId: null, headSha: null };
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      roundId?: unknown;
+      headSha?: unknown;
+    } | null;
+    return {
+      roundId:
+        typeof parsed?.roundId === 'string' && parsed.roundId.length > 0
+          ? parsed.roundId
+          : null,
+      headSha:
+        typeof parsed?.headSha === 'string' &&
+        /^[0-9a-f]{40,64}$/.test(parsed.headSha)
+          ? parsed.headSha
+          : null,
+    };
+  } catch {
+    return { roundId: null, headSha: null };
+  }
+}
+
 /** The `roundId` recorded on the current round's prepared snapshot, or null
  * when missing or unreadable. */
 export function readSnapshotRoundId(
   paths: AutofixPrPaths,
   prNumber: number,
 ): string | null {
-  const path = roundSnapshotPath(paths, prNumber);
-  if (!isRegularFile(path)) return null;
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
-      roundId?: unknown;
-    } | null;
-    return typeof parsed?.roundId === 'string' && parsed.roundId.length > 0
-      ? parsed.roundId
-      : null;
-  } catch {
-    return null;
-  }
+  return readRoundSnapshot(paths, prNumber).roundId;
 }
 
 /**

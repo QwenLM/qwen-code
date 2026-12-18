@@ -132,6 +132,9 @@ export interface ReplyOutcome {
     reason: ResolveSkipReason;
     /** Set when the failure was judged transient: a second pass may work. */
     transient?: true;
+    /** Actionable next step when a supported recovery path exists (e.g.
+     * adopting an externally-pushed commit already synced from the remote). */
+    hint?: string;
   }>;
 }
 
@@ -1316,10 +1319,19 @@ function replyLocked(
           ? 'not_pushed'
           : null;
     if (globalSkip) {
+      const adoptHint =
+        globalSkip === 'not_pushed' &&
+        state.alreadyOnRemoteSha === head &&
+        roundSnap.headSha !== null &&
+        roundSnap.headSha !== head &&
+        roundSnap.roundId !== null
+          ? `commit ${head.slice(0, 12)} was pushed outside autofix-pr; run \`qwen autofix-pr push ${args.pr} --adopt --snapshot-round ${roundSnap.roundId}\` and re-run reply to resolve`
+          : undefined;
       for (const reply of resolveCandidates) {
         outcome.resolveSkipped.push({
           replyTo: reply.replyTo,
           reason: globalSkip,
+          ...(adoptHint ? { hint: adoptHint } : {}),
         });
       }
     } else {

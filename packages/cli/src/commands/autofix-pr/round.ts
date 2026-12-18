@@ -704,6 +704,7 @@ export interface RoundFinishArgs {
   planPath: string;
   task?: string;
   snapshotRound?: string;
+  adopt?: boolean;
   skipPush?: boolean;
   discard?: boolean;
   noPost?: boolean;
@@ -790,6 +791,9 @@ export async function runRoundFinish(
   if (args.discard && !args.skipPush) {
     throw new TypeError('--discard can only be used with --skip-push.');
   }
+  if (args.adopt && args.skipPush) {
+    throw new TypeError('--adopt cannot be used with --skip-push.');
+  }
   const deadline = Date.now() + TOOL_CALL_CAP_MS - ROUND_SAFETY_MS;
 
   const root = resolveWatchRoot(args.pr);
@@ -839,7 +843,12 @@ export async function runRoundFinish(
       };
     }
 
-    push = runPush(args.pr, args.task, args.snapshotRound, deadline);
+    const adoptPush =
+      args.adopt === true ||
+      (sync.alreadyOnRemote === true && args.snapshotRound !== undefined);
+    push = adoptPush
+      ? runPush(args.pr, args.task, args.snapshotRound, deadline, true)
+      : runPush(args.pr, args.task, args.snapshotRound, deadline);
     // A push the call's own deadline killed without confirming landed is
     // budget too: the fresh call retries, or adopts the commit through `sync`
     // if the remote took it before the kill and the short landed check itself
@@ -854,10 +863,15 @@ export async function runRoundFinish(
       };
     }
     if (!push.pushed) {
-      // `sync` saw the worktree's HEAD already on the remote before it moved
-      // `lastKnownHeadSha`, so `push`'s "nothing to push" means this round's
-      // commit is already on the PR (not that the fix agent left no commit).
-      if (push.action === undefined && sync.alreadyOnRemote === true) {
+      // When `push` verified and adopted the already-on-remote commit (or
+      // when `sync` saw the worktree's HEAD already on the remote without a
+      // `--snapshot-round` to authorize thread resolution), go on to `reply`.
+      if (
+        push.adopted === true ||
+        (!adoptPush &&
+          push.action === undefined &&
+          sync.alreadyOnRemote === true)
+      ) {
         adopted = true;
       } else {
         return {
@@ -912,7 +926,7 @@ export async function runRoundFinish(
           reachedMaxPushes,
         }
       : adopted
-        ? { adopted: true as const, sha: sync?.headSha }
+        ? { adopted: true as const, sha: push?.sha ?? sync?.headSha }
         : {};
 
   if (Date.now() >= deadline) {
@@ -1086,6 +1100,12 @@ export const roundFinishCommand: CommandModule = {
         describe:
           'Round id from the initiating snapshot; required to authorize review thread resolution',
       })
+      .option('adopt', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Adopt a commit already pushed to the PR branch outside autofix-pr (requires --snapshot-round matching the active round snapshot; fails closed)',
+      })
       .option('skip-push', {
         type: 'boolean',
         default: false,
@@ -1124,6 +1144,7 @@ export const roundFinishCommand: CommandModule = {
       planPath: String(argv['plan']),
       task: taskArg(argv),
       snapshotRound,
+      adopt: Boolean(argv['adopt']),
       skipPush: Boolean(argv['skip-push']),
       discard: Boolean(argv['discard']),
       noPost: argv['post'] === false,

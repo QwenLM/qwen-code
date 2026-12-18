@@ -434,8 +434,23 @@ function syncLocked(
       };
     }
   }
-  if (moved || current !== state) {
-    writeState(paths.statePath, withKnownHead(current, prHead));
+  const alreadyOnRemote =
+    !discard && !rewroteHistory && moved && head === prHead;
+  if (
+    moved ||
+    current !== state ||
+    (discard && state.alreadyOnRemoteSha !== undefined)
+  ) {
+    const next = withKnownHead(current, prHead);
+    const { alreadyOnRemoteSha: _discardedAdopted, ...cleared } = next;
+    writeState(
+      paths.statePath,
+      alreadyOnRemote
+        ? { ...next, alreadyOnRemoteSha: prHead }
+        : discard
+          ? cleared
+          : next,
+    );
   }
   // A submodule the new head moved, which git could not check out, would
   // otherwise be committed back to its old commit by the next fix.
@@ -454,8 +469,6 @@ function syncLocked(
         : `${worktree} is not clean at ${prHead.slice(0, 12)}: it has uncommitted or untracked files, or a submodule git could not move; run \`qwen autofix-pr sync ${prNumber} --discard\``,
     };
   }
-  const alreadyOnRemote =
-    !discard && !rewroteHistory && moved && head === prHead;
   return {
     synced: true,
     headSha: prHead,

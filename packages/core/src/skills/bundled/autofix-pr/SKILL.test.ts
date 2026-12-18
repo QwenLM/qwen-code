@@ -692,6 +692,9 @@ describe('bundled autofix-pr skill', () => {
       'autofix-pr push <n> --snapshot-round <roundId>',
     );
     expect(roundSection).toContain(
+      'push <n> --adopt --snapshot-round <roundId>',
+    );
+    expect(roundSection).toContain(
       'Derive the final report line directly from `commits`, `verified`, `audit`, `realEnv`, and `lagging`',
     );
     expect(roundSection).toContain(

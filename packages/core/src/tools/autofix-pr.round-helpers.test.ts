@@ -238,6 +238,39 @@ describe('composite round helpers and one-shot initial schedule', () => {
         skip_push: true,
       }),
     ).toMatch(/does not take "skip_push"/);
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 12,
+        snapshot_round: 'r1',
+        adopt: true,
+      }),
+    ).toBeNull();
+    expect(
+      autofixPrArgs({
+        command: 'push',
+        pr: 12,
+        snapshot_round: 'r1',
+        adopt: true,
+      }),
+    ).toEqual(['push', '12', '--snapshot-round=r1', '--adopt']);
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 12,
+        adopt: true,
+      }),
+    ).toMatch(/needs "snapshot_round"/);
+    expect(
+      validateAutofixPrParams({
+        command: 'round-finish',
+        pr: 12,
+        plan,
+        snapshot_round: 'r1',
+        adopt: true,
+        skip_push: true,
+      }),
+    ).toMatch(/cannot be combined with "skip_push"/);
   });
 
   it('enforces WATCH_COMMANDS, HOOK_COMMANDS, and misplacedPlan on round-begin and round-finish', async () => {
