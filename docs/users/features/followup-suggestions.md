@@ -31,7 +31,7 @@ On desktop, press `Tab` or `Right Arrow`, or click the suggested text, to fill t
 
 Keyboard completion requires a visible hint, a caret at the end of the draft and no selection. On touch, once typing hides the suggestion, the editing row’s right arrow moves the caret instead of completing the draft.
 
-PR, branch and subtask actions can appear below a reply while the composer shows a single suggestion. Opening a status panel leaves the suggestion available. With multiple model suggestions enabled, status actions take their place below the reply without discarding the cached suggestion group.
+Use the task toolbar above the composer to open PR details, local conflicts or failed subtasks. Use the left and right arrow keys to move between tasks and shortcuts. Dismissing status suggestions leaves your tasks and inline suggestion available. PR prompts and subtask drafts stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden without discarding the cached suggestion group.
 
 Pressing `Escape` closes an open `@` or slash menu first. With no menu open, it dismisses the current model suggestion group (both the inline ghost and the option list) without changing your draft or attachments. An explicitly dismissed group is not restored in the same tab.
 

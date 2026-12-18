@@ -133,8 +133,14 @@ for (const mobile of [false, true]) {
           },
         ],
       );
-      const group = page.getByRole('group', { name: 'From session status' });
+      const transcript = page.locator('[data-web-shell-message-list]');
+      const group = transcript.getByRole('group', {
+        name: 'From session status',
+      });
       await expect(group).toBeVisible();
+      await expect(page.locator('[data-web-shell-intent-chips]')).toHaveCount(
+        0,
+      );
       const summary = group.getByRole('button', {
         name: 'Insert draft: summarize results',
       });
@@ -226,20 +232,41 @@ for (const mobile of [false, true]) {
           byPerson: false,
         },
       ]);
-      const group = page.getByRole('group', { name: 'From session status' });
-      await expect(group).toBeVisible();
+      const tasks = page.getByTestId('composer-task-chips');
+      const intentGroup = tasks
+        .getByRole('toolbar')
+        .locator('[data-web-shell-intent-chips]');
+      await expect(intentGroup).toHaveAccessibleName('From session status');
+      const failedChip = intentGroup.getByRole('button', {
+        name: 'View failed subtasks',
+      });
+      await expect(failedChip).toHaveCount(1);
+      const transcript = page.locator('[data-web-shell-message-list]');
       await expect(
-        group.getByRole('button', { name: 'View failed subtasks' }),
-      ).toHaveCount(1);
+        transcript.getByRole('button', { name: 'View failed subtasks' }),
+      ).toHaveCount(0);
+      const group = transcript.getByRole('group', {
+        name: 'From session status',
+      });
+      await expect(group).toBeVisible();
       const analyze = group.getByRole('button', {
         name: 'Insert draft: analyze failed subtasks',
       });
+      const retry = group.getByRole('button', {
+        name: 'Insert draft: retry failed subtasks',
+      });
       await expect(analyze).toHaveCount(1);
+      await expect(retry).toHaveCount(1);
       await expect(
-        group.getByRole('button', {
+        intentGroup.getByRole('button', {
+          name: 'Insert draft: analyze failed subtasks',
+        }),
+      ).toHaveCount(0);
+      await expect(
+        intentGroup.getByRole('button', {
           name: 'Insert draft: retry failed subtasks',
         }),
-      ).toHaveCount(1);
+      ).toHaveCount(0);
       await expect(
         group.getByRole('button', {
           name: 'Insert draft: summarize results',
@@ -252,6 +279,15 @@ for (const mobile of [false, true]) {
         .toContain('Some subtasks failed while others completed');
       await expect.poll(() => editorValue(page)).toContain('- Docs check');
       await expect.poll(() => editorValue(page)).toContain('- Release notes');
+      await expect(analyze).toHaveCount(0);
+      await expect(retry).toHaveCount(0);
+      await expect(failedChip).toBeVisible();
+      const dismiss = tasks.getByRole('button', {
+        name: 'Dismiss status suggestions',
+      });
+      if (!mobile) await failedChip.hover();
+      await dismiss.click();
+      await expect(intentGroup).toHaveCount(0);
       expect(daemon.promptRequests()).toHaveLength(0);
       expect(daemon.modelRequests()).toHaveLength(0);
     });

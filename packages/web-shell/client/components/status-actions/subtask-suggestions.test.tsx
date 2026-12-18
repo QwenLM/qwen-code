@@ -14,6 +14,7 @@ import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { statusActions, statusLifetime } from './actions';
 import { statusMessages, statusPrompt } from './messages';
 import { useStatusTail } from './StatusTail';
+import { ComposerTaskChips } from '../ComposerTaskChips';
 
 const now = Date.parse('2026-12-15T02:00:00Z');
 const owner = { sessionId: 'parent', workspaceCwd: '/repo' };
@@ -238,8 +239,20 @@ it('fills drafts from completed and partial subtasks without sending', () => {
     summary: undefined,
   };
   function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-    const { leadingTail, hasStatusActions } = useStatusTail(props);
-    return <div data-priority={hasStatusActions}>{leadingTail}</div>;
+    const { leadingTail, intents, hasStatusActions } = useStatusTail(props);
+    return (
+      <div data-priority={hasStatusActions}>
+        <div data-tail>{leadingTail}</div>
+        <div data-composer>
+          <ComposerTaskChips
+            tasks={[]}
+            includeAgents
+            onSelectTask={vi.fn()}
+            intents={intents}
+          />
+        </div>
+      </div>
+    );
   }
   const render = (overrides: Partial<Parameters<typeof useStatusTail>[0]>) => {
     act(() =>
@@ -250,8 +263,10 @@ it('fills drafts from completed and partial subtasks without sending', () => {
       ),
     );
   };
-  const button = (name: string) =>
-    [...host.querySelectorAll('button')].find(
+  const tail = () => host.querySelector('[data-tail]')!;
+  const composer = () => host.querySelector('[data-composer]')!;
+  const button = (name: string, scope: ParentNode = host) =>
+    [...scope.querySelectorAll('button')].find(
       (candidate) => candidate.textContent === name,
     );
   const text = statusMessages.en;
@@ -263,14 +278,15 @@ it('fills drafts from completed and partial subtasks without sending', () => {
   });
   try {
     render({ tasks: [completed, other] });
-    expect(button(text.draft)).toBeDefined();
-    expect(button(text.integration)).toBeDefined();
+    expect(button(text.draft, tail())).toBeDefined();
+    expect(button(text.integration, tail())).toBeDefined();
+    expect(composer().childElementCount).toBe(0);
     expect(
-      button(text.integration)!.querySelector('.lucide-list-checks'),
+      button(text.integration, tail())!.querySelector('.lucide-list-checks'),
     ).not.toBeNull();
     expect(button(text.analyze)).toBeUndefined();
     expect(button(text.retry)).toBeUndefined();
-    act(() => button(text.integration)!.click());
+    act(() => button(text.integration, tail())!.click());
     expect(editor.insertText).toHaveBeenLastCalledWith(
       statusPrompt(text, {
         kind: 'integration',
@@ -280,10 +296,11 @@ it('fills drafts from completed and partial subtasks without sending', () => {
     expect(expand).toHaveBeenCalledOnce();
     expect(onTasks).not.toHaveBeenCalled();
     render({ tasks: [completed, other], empty: false });
-    expect(host.textContent).toBe('before');
+    expect(tail().textContent).toBe('before');
+    expect(composer().childElementCount).toBe(0);
     render({ tasks: [completed, other] });
     editor.getText.mockReturnValueOnce('keep draft');
-    act(() => button(text.draft)!.click());
+    act(() => button(text.draft, tail())!.click());
     expect(editor.insertText).toHaveBeenCalledOnce();
 
     const failed = task({
@@ -293,15 +310,26 @@ it('fills drafts from completed and partial subtasks without sending', () => {
       status: 'failed',
     });
     render({ tasks: [completed, failed] });
-    expect(button(text.failed)).toBeDefined();
-    expect(button(text.analyze)).toBeDefined();
-    expect(button(text.retry)).toBeDefined();
+    expect(button(text.failed, composer())).toBeDefined();
+    expect(button(text.failed, tail())).toBeUndefined();
+    expect(button(text.analyze, tail())).toBeDefined();
+    expect(button(text.retry, tail())).toBeDefined();
+    expect(button(text.analyze, composer())).toBeUndefined();
+    expect(button(text.retry, composer())).toBeUndefined();
     expect(
-      button(text.analyze)!.querySelector('.lucide-list-x'),
+      tail().querySelector(`button[aria-label="${text.dismiss}"]`),
+    ).toBeNull();
+    expect(
+      composer().querySelector(`button[aria-label="${text.dismiss}"]`),
     ).not.toBeNull();
-    expect(button(text.retry)!.querySelector('.lucide-list-x')).not.toBeNull();
+    expect(
+      button(text.analyze, tail())!.querySelector('.lucide-list-x'),
+    ).not.toBeNull();
+    expect(
+      button(text.retry, tail())!.querySelector('.lucide-list-x'),
+    ).not.toBeNull();
     expect(button(text.draft)).toBeUndefined();
-    act(() => button(text.analyze)!.click());
+    act(() => button(text.analyze, tail())!.click());
     expect(editor.insertText).toHaveBeenLastCalledWith(
       statusPrompt(text, {
         kind: 'analyze',
@@ -309,7 +337,7 @@ it('fills drafts from completed and partial subtasks without sending', () => {
         failedTasks: ['Beta'],
       }),
     );
-    act(() => button(text.retry)!.click());
+    act(() => button(text.retry, tail())!.click());
     expect(editor.insertText).toHaveBeenLastCalledWith(
       statusPrompt(text, {
         kind: 'retry',
@@ -317,16 +345,33 @@ it('fills drafts from completed and partial subtasks without sending', () => {
         failedTasks: ['Beta'],
       }),
     );
-    act(() => button(text.failed)!.click());
+    act(() => button(text.failed, composer())!.click());
     expect(onTasks).toHaveBeenCalledOnce();
+    render({ tasks: [completed, failed], empty: false });
+    expect(tail().textContent).toBe('before');
+    expect(button(text.failed, composer())).toBeDefined();
     render({
       tasks: [completed, failed],
       showTasks: false,
     });
-    expect(host.textContent).toBe('before');
+    expect(tail().textContent).toBe('before');
+    expect(composer().childElementCount).toBe(0);
     render({ tasks: [completed, failed] });
+    act(() =>
+      composer()
+        .querySelector<HTMLButtonElement>(
+          `button[aria-label="${text.dismiss}"]`,
+        )!
+        .click(),
+    );
+    expect(tail().textContent).toBe('before');
+    expect(composer().childElementCount).toBe(0);
+    render({ sessionKey: 'b', tasks: [completed, failed] });
+    expect(button(text.failed, composer())).toBeDefined();
+    expect(button(text.analyze, tail())).toBeDefined();
     act(() => vi.advanceTimersByTime(statusLifetime));
-    expect(host.textContent).toBe('before');
+    expect(tail().textContent).toBe('before');
+    expect(composer().childElementCount).toBe(0);
   } finally {
     act(() => root.unmount());
     vi.useRealTimers();
