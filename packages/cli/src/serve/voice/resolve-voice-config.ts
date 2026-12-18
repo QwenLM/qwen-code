@@ -16,7 +16,7 @@ import {
   isStreamingVoiceModel,
   resolveVoiceTranscriptionConfig,
   type VoiceModelLookup,
-} from '../../services/voice-transcriber.js';
+} from '@qwen-code/serve/support/services/voice-transcriber.js';
 
 /**
  * Fully-validated voice context for a daemon workspace. The browser captures

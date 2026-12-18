@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -15,6 +16,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
+import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
+import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
@@ -1461,6 +1464,103 @@ class ManagedWorkspaceAdmissionTest {
                 String.class, tenant, sessionY)).isNull();
     }
 
+    // The submit and cancel arms of the same tenant-global collision: a key
+    // consumed on Session A, reused by a principal who owns Session B but has
+    // no grant on A, must answer idempotency_conflict — never the recorded
+    // Session's read-grant 404 that would name a Session the caller owns.
+    @Test
+    void aKeyConsumedByAnotherSessionAnswersIdempotencyConflictForSubmitAndCancel() {
+        String tenant = UUID.randomUUID().toString();
+        register(tenant, "ws-a", "storage-a",
+                WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF);
+        register(tenant, "ws-b", "storage-b",
+                WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF);
+        grant(tenant, "ws-a", "actor-a", true);
+        grant(tenant, "ws-b", "actor-b", true);
+        String sessionX = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant)
+                .actorId("actor-a")
+                .idempotencyKey("create-x")
+                .requestDigest("sha256:" + "a".repeat(64))
+                .agentId("qwen-code")
+                .selection(new WorkspaceSelection("ws-a", "."))
+                .build()).sessionId();
+        String sessionY = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant)
+                .actorId("actor-b")
+                .idempotencyKey("create-y")
+                .requestDigest("sha256:" + "b".repeat(64))
+                .agentId("qwen-code")
+                .selection(new WorkspaceSelection("ws-b", "."))
+                .build()).sessionId();
+        ManagedAgentService service = boundServiceWithWorkingHarness();
+        TransactionTemplate transaction = new TransactionTemplate(
+                transactionManager);
+        List<InputBlock> input = List.of(new InputBlock("text", "go"));
+        // actor-a consumes "k1" under SUBMIT and under CANCEL on X.
+        var turn = transaction.execute(status ->
+                service.submitTurn(tenant, "actor-a", "k1", sessionX, input));
+        transaction.executeWithoutResult(status ->
+                service.cancelTurn(tenant, "actor-a", "k1", sessionX,
+                        turn.turnId()));
+        // actor-b owns Y, has no grant on X: each reuse is a collision.
+        transaction.executeWithoutResult(status ->
+                assertThatThrownBy(() -> service.submitTurn(tenant, "actor-b",
+                        "k1", sessionY, input))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getCode())
+                                    .isEqualTo("idempotency_conflict");
+                            assertThat(error.getStatus())
+                                    .isEqualTo(HttpStatus.CONFLICT.value());
+                        }));
+        transaction.executeWithoutResult(status ->
+                assertThatThrownBy(() -> service.cancelTurn(tenant, "actor-b",
+                        "k1", sessionY, turn.turnId()))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getCode())
+                                    .isEqualTo("idempotency_conflict");
+                            assertThat(error.getStatus())
+                                    .isEqualTo(HttpStatus.CONFLICT.value());
+                        }));
+    }
+
+    @Test
+    void findPublicTurnByIdempotencyKeyResolvesRecorderAndRefusesCrossSessionKey() {
+        String tenant = UUID.randomUUID().toString();
+        register(tenant, "ws-a", "storage-a",
+                WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF);
+        register(tenant, "ws-b", "storage-b",
+                WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF);
+        grant(tenant, "ws-a", "actor-a", true);
+        grant(tenant, "ws-b", "actor-b", true);
+        String sessionX = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant).actorId("actor-a").idempotencyKey("create-x")
+                .requestDigest("sha256:" + "a".repeat(64)).agentId("qwen-code")
+                .selection(new WorkspaceSelection("ws-a", ".")).build()).sessionId();
+        String sessionY = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant).actorId("actor-b").idempotencyKey("create-y")
+                .requestDigest("sha256:" + "b".repeat(64)).agentId("qwen-code")
+                .selection(new WorkspaceSelection("ws-b", ".")).build()).sessionId();
+        ManagedAgentService service = boundServiceWithWorkingHarness();
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        var turn = transaction.execute(status ->
+                service.submitTurn(tenant, "actor-a", "k-find", sessionX,
+                        List.of(new InputBlock("text", "go"))));
+        assertThat(service.findPublicTurnByIdempotencyKey(tenant, "actor-a", sessionX, "k-missing"))
+                .isEmpty();
+        assertThat(service.findPublicTurnByIdempotencyKey(tenant, "actor-a", sessionX, "k-find"))
+                .hasValueSatisfying(found -> assertThat(found.turnId()).isEqualTo(turn.turnId()));
+        assertThatThrownBy(() -> service.findPublicTurnByIdempotencyKey(tenant, "actor-b", sessionY, "k-find"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("idempotency_conflict");
+                    assertThat(error.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+                });
+    }
+
     // The recorded rename's actor gate covers the UNFINISHED row too, not
     // only the completed outcome: the settlement compares key, Session and
     // digest, never the actor, so without the gate a non-recorder OPERATOR
@@ -2290,6 +2390,26 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     @Test
+    void publicCreateRejectsParentDirectoryInSharedExternalWorkspace(
+            @Autowired ExternalStorageRegistrationStore registrations,
+            @Autowired ExternalWorkspaceMaterializationStore workspaces) throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        registrations.registerExternalStorage(tenant, "register", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", tenant, 1),
+                new ExternalStorageRegistration.StorageAlias("shared", "/aliases/" + tenant, "/worker/shared", "workspace")));
+        workspaces.materialize(tenant, "shared", "Shared", "owner", "prepare", null);
+        mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant).header("Idempotency-Key", "create")
+                        .principal(actor(tenant, "owner")).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"agent_id":"qwen-code","workspace":{"workspace_id":"shared","cwd_relative":"../.."}}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("invalid_cwd"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ?", Integer.class, tenant)).isZero();
+    }
+
+    @Test
     void rejectsNullWorkspaceOnBothCreationRoutes() throws Exception {
         mvc.perform(post("/v1/agents/sessions")
                         .header(TenantContextFilter.HEADER, "tenant-null")
@@ -2901,6 +3021,52 @@ class ManagedWorkspaceAdmissionTest {
                 .selection(new WorkspaceSelection("ws-a", "."))
                 .build())
                 .sessionId();
+    }
+
+    @Test
+    void legacyCancelGateServesAnActorThePrincipalByteBoundWouldReject() {
+        // R7-1 (round 10): the raw-actor cancel gates no longer build a
+        // byte-bounded principal before any ownership row exists. On a
+        // legacy (row-less) Session the answer is the route's own 404, not
+        // 400 invalid_actor.
+        String longActor = "界".repeat(512);
+        String tenant = UUID.randomUUID().toString();
+        String session = store.insertSessionCommand(tenant, "CREATE_SESSION",
+                "legacy-create", "sha256:" + "d".repeat(64), "qwen-code",
+                null, null, List.of(), null).sessionId();
+        jdbc.update("UPDATE ma_session SET status = 'DELETED'"
+                + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
+        assertThatThrownBy(() -> service.cancelTurn(tenant, longActor,
+                "legacy-cancel", session, "turn-legacy"))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode())
+                                .isEqualTo("session_not_found"));
+    }
+
+    @Test
+    void crossSessionReplayProbeServesAnActorThePrincipalByteBoundWouldReject() {
+        // R7-1 (round 10): requireSubmitterRole and
+        // requireRecordedSessionGrant gate a tenant-global key reused across
+        // Sessions with the raw actor; the recorded Session's ownership
+        // probe must not construct a byte-bounded principal first. The
+        // answer is the key conflict, not 400 invalid_actor.
+        String longActor = "界".repeat(512);
+        String tenant = UUID.randomUUID().toString();
+        String requested = store.insertSessionCommand(tenant, "CREATE_SESSION",
+                "probe-requested", "sha256:" + "e".repeat(64), "qwen-code",
+                null, null, List.of(), null).sessionId();
+        String recorded = store.insertSessionCommand(tenant, "CREATE_SESSION",
+                "probe-recorded", "sha256:" + "f".repeat(64), "qwen-code",
+                null, null, List.of(), null).sessionId();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                store.beginSessionMutation(tenant, "RENAME_SESSION",
+                        "probe-reused-key", "sha256:" + "1".repeat(64),
+                        recorded, SessionMutationKind.RENAME, "actor-a"));
+        assertThatThrownBy(() -> service.renameSession(tenant, longActor,
+                "probe-reused-key", requested, "renamed"))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode())
+                                .isEqualTo("idempotency_conflict"));
     }
 
     private ManagedAgentService boundService(boolean workspaceFiles) {

@@ -216,7 +216,7 @@ describe('managed-runtime-attestation-worker scanner-worker lifecycle', () => {
         { ...makeBoot(workspace), isolationClass: 'workspace' },
         undefined,
         undefined,
-        true,
+        43190,
       ),
     ).rejects.toThrow('Managed Runtime worker boot payload is invalid.');
 
@@ -246,7 +246,7 @@ describe('managed-runtime-attestation-worker scanner-worker lifecycle', () => {
       csiBoot,
       undefined,
       undefined,
-      true,
+      43190,
     );
     expect(isSessionScannerWorkerEnabled()).toBe(true);
 
@@ -278,7 +278,12 @@ describe('managed-runtime-attestation-worker scanner-worker lifecycle', () => {
     );
 
     await expect(
-      startManagedRuntimeAttestationWorker(csiBoot, undefined, undefined, true),
+      startManagedRuntimeAttestationWorker(
+        csiBoot,
+        undefined,
+        undefined,
+        43190,
+      ),
     ).rejects.toThrow('csi startup failed');
 
     expect(isSessionScannerWorkerEnabled()).toBe(false);
