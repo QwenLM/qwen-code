@@ -39,7 +39,7 @@ export type DaemonFastModelIssue =
 
 export interface DaemonFastModelDiagnostic {
   state: 'ok' | 'unset' | 'invalid';
-  /** Credential-free model selector display. */
+  /** Matched model id display; omitted for unrecognized selectors. */
   model?: string;
   issue?: DaemonFastModelIssue;
 }

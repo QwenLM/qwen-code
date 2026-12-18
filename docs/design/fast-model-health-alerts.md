@@ -8,9 +8,9 @@ Web Shell users can select a fast model that fails without a durable, actionable
 signal. A failed session-title suggestion returns HTTP 200 with
 `reason: "model_error"` and the UI shows a generic "failed to generate title"
 message; the underlying model error is only written to the debug log. When the
-configured fast model is not resolvable (unknown id, unsupported role, lost
-endpoint pin, or missing credential), most consumers silently degrade and the
-sidebar shows nothing.
+configured fast model is not resolvable (unknown id, unsupported role, or
+missing credential), most consumers silently degrade and the sidebar shows
+nothing.
 
 The sidebar already surfaces daemon resource warnings (load, memory, disk) at
 the top-left. Fast-model configuration problems are workspace-scoped, not
@@ -65,8 +65,9 @@ Extend the title-suggestion failure reason union with:
 error. Existing reasons stay unchanged. The bridge allowlist, SDK type, Web
 Shell failure copy, and `/rename --auto` copy gain matching cases. The Web Shell
 maps each reason to a localized, actionable message (including `no_model`).
-The daemon title route logs a sanitized warning (`sessionId`, `reason`) when a
-suggestion returns no title for a non-aborted reason.
+The daemon title route logs a sanitized warning (`sessionId`, `reason`) for
+failure reasons and an info record for expected no-title results such as an
+empty history.
 
 ### S2: Static fast-model diagnostic
 
@@ -76,7 +77,7 @@ Add `packages/cli/src/serve/fast-model-diagnostic.ts` and publish an optional
 ```ts
 interface DaemonFastModelDiagnostic {
   state: 'ok' | 'unset' | 'invalid';
-  model?: string; // credential-free selector display
+  model?: string; // matched model id display; omitted for unrecognized selectors
   issue?:
     | 'malformed_selector'
     | 'no_active_auth'
@@ -147,7 +148,7 @@ supports the additional strip.
   scrubbing.
 - Component tests for `SidebarHealthStrips` showing/hiding the strip and
   invoking the open-settings callback.
-- `npm run build --workspace=@qwen-code/sdk-typescript`,
+- `npm run build --workspace=@qwen-code/sdk`,
   `npm run build --workspace=@qwen-code/acp-bridge`, targeted vitest runs, and
   `npm run build && npm run typecheck` (as required by repo guidelines).
 
@@ -157,7 +158,8 @@ supports the additional strip.
   failure produces a specific localized title-generation message instead of the
   generic failure string.
 - An invalid configured fast model appears as a sidebar warning strip with the
-  sanitized selector and issue; clicking opens the fast-model picker.
+  issue and, when the selector matched a configured model, its sanitized id;
+  clicking opens the fast-model picker.
 - An unset or healthy fast model produces no strip; the settings GET remains
   200 even when diagnostics cannot be evaluated.
 - No raw provider error, API key, or credential-bearing URL appears in the

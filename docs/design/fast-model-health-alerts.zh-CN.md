@@ -7,8 +7,8 @@
 Web Shell 用户可能选中一个不可用的快速模型，却看不到持续且可操作的提示。
 会话标题生成失败时接口返回 HTTP 200 与 `reason: "model_error"`，界面只显示通用
 的“生成标题失败”；底层模型错误只写入调试日志。当配置的快速模型无法解析
-（模型不存在、角色不支持、固定端点失效或缺少凭据）时，多数消费方静默降级，
-侧栏没有任何提示。
+（模型不存在、角色不支持或缺少凭据）时，多数消费方静默降级，侧栏没有任何
+提示。
 
 侧栏左上角已经展示 daemon 资源告警（Load、内存、磁盘），但快速模型配置问题属于
 工作区作用域，而不是 daemon 宿主资源采样，因此需要单独的、按工作区作用域的告警。
@@ -56,8 +56,8 @@ Web Shell 用户可能选中一个不可用的快速模型，却看不到持续�
 `tryGenerateSessionTitleFromHistory` 使用 `classifyRetryError` 对抛出的异常分类，
 当 SDK 包装底层异常时沿 `Error.cause` 继续判定。现有 reason 保持不变。桥接白名单、
 SDK 类型、Web Shell 失败文案和 `/rename --auto` 文案补齐对应分支。Web Shell 为每个
-reason 映射本地化、可操作提示（包含 `no_model`）。daemon 标题路由在非取消原因导致
-无标题结果时记录脱敏告警日志（`sessionId`、`reason`）。
+reason 映射本地化、可操作提示（包含 `no_model`）。daemon 标题路由对失败原因记录
+脱敏告警日志（`sessionId`、`reason`），对空历史等预期无标题结果记录 info 日志。
 
 ### S2：静态快速模型体检
 
@@ -67,7 +67,7 @@ reason 映射本地化、可操作提示（包含 `no_model`）。daemon 标题�
 ```ts
 interface DaemonFastModelDiagnostic {
   state: 'ok' | 'unset' | 'invalid';
-  model?: string; // 去掉凭据的选择器展示值
+  model?: string; // 匹配到的模型 id 展示值；无法识别的选择器不回显
   issue?:
     | 'malformed_selector'
     | 'no_active_auth'
@@ -121,7 +121,7 @@ interface DaemonFastModelDiagnostic {
 - `diagnoseFastModelSetting` 覆盖各状态与脱敏的单测。
 - 设置路由测试断言 GET 返回 `fastModelDiagnostic` 且不泄露凭据。
 - `SidebarHealthStrips` 组件测试覆盖显示/隐藏告警条及点击回调。
-- 按仓库规范执行 `npm run build --workspace=@qwen-code/sdk-typescript`、
+- 按仓库规范执行 `npm run build --workspace=@qwen-code/sdk`、
   `npm run build --workspace=@qwen-code/acp-bridge`、定向 vitest 以及
   `npm run build && npm run typecheck`。
 
@@ -129,8 +129,8 @@ interface DaemonFastModelDiagnostic {
 
 - 429/限流、鉴权、网络、超时、无效响应或未配置模型失败时，标题生成给出具体的
   本地化提示，而不是通用失败文案。
-- 配置的快速模型无效时，侧栏显示包含脱敏选择器与问题的告警条；点击打开快速模型
-  选择器。
+- 配置的快速模型无效时，侧栏显示包含问题类型的告警条；选择器匹配到已配置模型时
+  附带其脱敏 id；点击打开快速模型选择器。
 - 快速模型未设置或正常时不显示告警条；诊断无法评估时设置 GET 仍返回 200。
 - 诊断载荷与 UI 文案中不出现原始提供方错误、API Key 或含凭据 URL。
 
