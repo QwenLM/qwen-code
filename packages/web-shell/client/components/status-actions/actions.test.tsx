@@ -221,6 +221,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       }
       render({ tasks: [], summary });
       expect(host.textContent).toContain(text.review);
+      expect(host.querySelector('.lucide-git-pull-request')).not.toBeNull();
       expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
         'true',
       );
@@ -239,6 +240,8 @@ it.each(WEB_SHELL_LANGUAGES)(
         tasks: input.tasks,
       });
       const buttons = host.querySelectorAll('button');
+      expect(buttons[0]!.querySelector('.lucide-git-branch')).not.toBeNull();
+      expect(buttons[1]!.querySelector('.lucide-list-x')).not.toBeNull();
       act(() => {
         buttons[0]!.click();
         buttons[1]!.click();
@@ -251,7 +254,6 @@ it.each(WEB_SHELL_LANGUAGES)(
       });
       const prOptions = {
         watch: null,
-        compact: true,
         fill: vi.fn((_prompt: string) => true),
         submit,
         clear: vi.fn(),
@@ -317,7 +319,13 @@ it.each(WEB_SHELL_LANGUAGES)(
         expect.soft(chips(), `watch ${stopped ?? 'pending'}`).toHaveLength(0);
       }
       render({ prOptions, summary });
-      expect(chips()).toHaveLength(2);
+      expect(chips()).toHaveLength(3);
+      expect(
+        chips()[0]!.closest(`[aria-label="${text.title}"]`)?.textContent,
+      ).toContain(text.draft);
+      expect(
+        chips()[0]!.querySelector('.lucide-git-pull-request'),
+      ).not.toBeNull();
       expect(chips()[0]!.textContent).toContain('#12');
       expect(host.querySelector('[data-web-shell-followup-edit]')).toBeNull();
       act(() => chips()[0]!.click());
@@ -461,7 +469,8 @@ it.each(WEB_SHELL_LANGUAGES)(
       showDetails = false;
       render({});
       const group = host.querySelector('[role="group"]')!;
-      expect(group.textContent).toContain(text.title);
+      expect(group.textContent).not.toContain(text.title);
+      expect(group.querySelector('.lucide-list-checks')).not.toBeNull();
       expect(group.getAttribute('aria-label')).toBe(text.title);
       const dismiss = group.querySelector('button[aria-label]')!;
       expect(dismiss.getAttribute('aria-label')).toBe(text.dismiss);
