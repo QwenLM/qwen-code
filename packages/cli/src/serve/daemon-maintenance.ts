@@ -5,15 +5,18 @@
  */
 
 import type { Application, RequestHandler } from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ensureProcessManagedNpmVersionLease } from '../utils/managed-npm-update.js';
 import {
   createDaemonCleanupController,
   type DaemonCleanupSnapshot,
 } from './daemon-cleanup.js';
+import { collectDaemonStorageInventory } from './daemon-storage-inventory.js';
 import { DISK_SPACE_SAMPLE_MS } from './disk-space-monitor.js';
 import { registerDaemonCleanupRoutes } from './routes/daemon-cleanup.js';
 import { registerDaemonLogsRoutes } from './routes/daemon-logs.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
+import { registerDaemonStorageInventoryRoute } from './routes/daemon-storage-inventory.js';
 import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 
@@ -106,6 +109,35 @@ export function registerDaemonControlRoutes(
     cleanup: cleanupController,
     runtimeToken: statusDeps.opts.token,
     mutate,
+  });
+
+  registerDaemonStorageInventoryRoute(app, {
+    runtimeToken: statusDeps.opts.token,
+    collectInventory: (request) =>
+      collectDaemonStorageInventory({
+        ...request,
+        qwenHome: Storage.getGlobalQwenDir(),
+        workspaces: statusDeps.workspaceRegistry.listAll().map((runtime) => {
+          const activeSessionCwds: string[] = [];
+          const liveSessions = runtime.bridge?.listWorkspaceSessions?.(
+            runtime.workspaceCwd,
+          );
+          if (Array.isArray(liveSessions)) {
+            for (const session of liveSessions) {
+              if (session.worktree?.path) {
+                activeSessionCwds.push(session.worktree.path);
+              } else if (session.workspaceCwd) {
+                activeSessionCwds.push(session.workspaceCwd);
+              }
+            }
+          }
+          return {
+            workspaceCwd: runtime.workspaceCwd,
+            sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
+            activeSessionCwds,
+          };
+        }),
+      }),
   });
 
   // Shares the process-wide lease the CLI bootstrap publishes, so a daemon

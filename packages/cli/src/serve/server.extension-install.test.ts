@@ -19,7 +19,7 @@ import * as os from 'node:os';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { ExtensionManager } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { type ServeOptions } from './types.js';
 import {
   resetTrustedFoldersForTesting,

@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from '../utils/random-uuid.js';
+import { resumeAudioContextAfterMic } from '../utils/audio-context-resume.js';
 import {
   useCallback,
   useEffect,
@@ -513,6 +514,15 @@ export function useLiveBrowserHost({
           return;
         }
         resourcesRef.current.stream = stream;
+        // iOS Safari can interrupt or suspend existing AudioContexts while
+        // getUserMedia switches AVAudioSession to PlayAndRecord.
+        if (capture.state !== 'running' || playback.state !== 'running') {
+          await Promise.all([
+            resumeAudioContextAfterMic(capture),
+            resumeAudioContextAfterMic(playback),
+          ]);
+          if (!isCurrent()) return;
+        }
 
         const player = new PcmPlayer(playback);
         resourcesRef.current.player = player;

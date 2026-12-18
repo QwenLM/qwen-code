@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => {
   const registerDaemonCleanupRoutes = vi.fn();
   const registerDaemonLogsRoutes = vi.fn();
   const registerDaemonStatusRoutes = vi.fn();
+  const registerDaemonStorageInventoryRoute = vi.fn();
   const registerDaemonUpdateRoutes = vi.fn();
   return {
     notifyDiskPressure,
@@ -44,6 +45,7 @@ const mocks = vi.hoisted(() => {
     registerDaemonCleanupRoutes,
     registerDaemonLogsRoutes,
     registerDaemonStatusRoutes,
+    registerDaemonStorageInventoryRoute,
     registerDaemonUpdateRoutes,
   };
 });
@@ -63,6 +65,10 @@ vi.mock('./routes/daemon-logs.js', () => ({
 }));
 vi.mock('./routes/daemon-status.js', () => ({
   registerDaemonStatusRoutes: mocks.registerDaemonStatusRoutes,
+}));
+vi.mock('./routes/daemon-storage-inventory.js', () => ({
+  registerDaemonStorageInventoryRoute:
+    mocks.registerDaemonStorageInventoryRoute,
 }));
 vi.mock('./routes/daemon-update.js', () => ({
   registerDaemonUpdateRoutes: mocks.registerDaemonUpdateRoutes,
@@ -112,6 +118,7 @@ describe('registerDaemonControlRoutes', () => {
     );
     expect(mocks.createDaemonCleanupController).not.toHaveBeenCalled();
     expect(mocks.registerDaemonCleanupRoutes).not.toHaveBeenCalled();
+    expect(mocks.registerDaemonStorageInventoryRoute).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
     expect(handle.getCleanupSnapshot()).toBeUndefined();
     expect(mocks.registerDaemonLogsRoutes).toHaveBeenCalledTimes(1);
@@ -194,7 +201,7 @@ describe('registerDaemonControlRoutes', () => {
   it('wires the cleanup controller into the cleanup routes and /daemon/status', () => {
     const handle = registerDaemonControlRoutes(
       {} as Application,
-      makeOptions(),
+      makeOptions({ opts: { token: 'runtime-token' } } as never),
     );
     expect(mocks.createDaemonCleanupController).toHaveBeenCalledTimes(1);
     const controller =
@@ -202,6 +209,13 @@ describe('registerDaemonControlRoutes', () => {
     expect(mocks.registerDaemonCleanupRoutes).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ cleanup: controller }),
+    );
+    expect(mocks.registerDaemonStorageInventoryRoute).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        collectInventory: expect.any(Function),
+        runtimeToken: 'runtime-token',
+      }),
     );
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledWith(
       expect.anything(),

@@ -1790,6 +1790,12 @@ describe('Hosted Harness telemetry routes', () => {
     ['GET', '/daemon/cleanup', 'GET /daemon/cleanup', undefined],
     ['POST', '/daemon/cleanup', 'POST /daemon/cleanup', undefined],
     [
+      'GET',
+      '/daemon/storage/inventory',
+      'GET /daemon/storage/inventory',
+      undefined,
+    ],
+    [
       'POST',
       '/internal/hosted-harness/v1/instance:drain',
       'POST /internal/hosted-harness/v1/instance:drain',

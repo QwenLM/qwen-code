@@ -239,7 +239,7 @@ class ToolPublicationLifecycleMySqlIT {
                                                 receiptPlacement.countDown();
                                             }
                                             if (execute && "lifecycle".equals(role)
-                                                    && sql.startsWith("SELECT tenant_id FROM ma_tenant_guard") && sql.contains("'runtime_placement'")
+                                                    && sql.startsWith("SELECT tenant_id FROM ma_tenant_guard") && sql.contains("'placement'")
                                                     && paused.compareAndSet(false, true)) {
                                                 lifecyclePlacement.countDown();
                                                 if (!releaseLifecycle.await(10, TimeUnit.SECONDS)) {
