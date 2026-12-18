@@ -347,7 +347,7 @@ export type DisplayItem =
       key: string;
       backgroundRoundCollapse: BackgroundRoundGroupSummary;
     }
-  | watchFixUi.WatchFixCheckCollapseDisplayItem
+  | watchFixUi.WatchFixDisplayItem
   | {
       type: 'turn_outputs';
       key: string;
@@ -486,6 +486,7 @@ export function getDisplayItemVirtualKey(item: DisplayItem): string {
   if (item.type === 'turn_outputs') return `outputs:${item.key}`;
   if (item.type === 'background_round_collapse') return `bgr:${item.key}`;
   if (item.type === 'watch_fix_check_collapse') return `wfc:${item.key}`;
+  if (item.type === 'watch_fix_round') return `wfr:${item.key}`;
   if (item.type === 'turn_collapse') {
     const liveKey = item.turnCollapse.liveStartedAt;
     return liveKey === undefined
@@ -1255,6 +1256,9 @@ function activeExecutionKey(item: DisplayItem): string | null {
   ) {
     return null;
   }
+  if (item.type === 'watch_fix_round') {
+    return watchFixUi.activeWatchFixExecutionKey(item);
+  }
 
   if (item.type === 'turn_collapse') {
     if (item.turnCollapse.liveStartedAt === undefined) return null;
@@ -1395,8 +1399,8 @@ export function findTurnIdForIndex(
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       return item.message.id;
     }
-    if (item.type === 'watch_fix_check_collapse') {
-      return item.watchFixCheckCollapse.groupId;
+    if (watchFixUi.isWatchFixDisplayItem(item)) {
+      return watchFixUi.getWatchFixTurnId(item);
     }
   }
   return null;
@@ -1410,8 +1414,8 @@ export function getTurnIdByDisplayIndex(
   for (const item of items) {
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       currentTurnId = item.message.id;
-    } else if (item.type === 'watch_fix_check_collapse') {
-      currentTurnId = item.watchFixCheckCollapse.groupId;
+    } else if (watchFixUi.isWatchFixDisplayItem(item)) {
+      currentTurnId = watchFixUi.getWatchFixTurnId(item);
     }
     turnIds.push(currentTurnId);
   }
@@ -2115,7 +2119,9 @@ export function applyTurnCollapse(
     // streaming, while background work is still active, or when the latest
     // turn is incomplete; otherwise it collapses once a newer turn starts. A
     // step-less turn (e.g. a plain "hi" reply) has nothing to fold, so it stays
-    // expanded and shows a chevron-less metrics line. An explicit user toggle
+    // expanded: desktop shows a chevron-less metrics line, while narrow
+    // viewports inline the compact token metric on the header's first line and
+    // keep the full metrics in title/aria-description. An explicit user toggle
     // always wins; a turn whose tail was shown before pagination finished its
     // head stays open so that content never vanishes mid-read.
     const shouldStayOpen =
@@ -2893,7 +2899,7 @@ function displayItemSourceBlockIds(
     if (item.type === 'background_round_collapse') {
       return item.backgroundRoundCollapse.hiddenMessageIdSet.has(message.id);
     }
-    if (item.type === 'watch_fix_check_collapse') {
+    if (watchFixUi.isWatchFixDisplayItem(item)) {
       return watchFixUi.matchesCollapsedWatchFixMessage(item, message.id);
     }
     return (
@@ -3025,9 +3031,11 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     const nextExpanded = turnCollapse.collapsed;
     onToggleCollapse(turnCollapse.turnId, nextExpanded);
   };
-  const desktopSummaryData = !narrow
-    ? deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t)
-    : undefined;
+  const turnSummaryData =
+    !narrow || hasToggle
+      ? deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t)
+      : undefined;
+  const desktopSummaryData = !narrow ? turnSummaryData : undefined;
 
   return (
     <div
@@ -3046,9 +3054,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
             : t('turn.collapse')
           : undefined
       }
-      aria-description={
-        hasToggle ? desktopSummaryData?.fallbackTitle : undefined
-      }
+      aria-description={hasToggle ? turnSummaryData?.fallbackTitle : undefined}
       onClick={hasToggle ? toggleExpanded : undefined}
       onPointerDown={hasToggle ? () => setRowFocusVisible(false) : undefined}
       onFocus={
@@ -3097,7 +3103,6 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         displayElapsedMs={displayElapsedMs}
         isLive={liveStartedAt !== undefined}
         narrow={narrow}
-        expanded={hasToggle && !turnCollapse.collapsed}
         interactiveParent={hasToggle}
         rowFocusVisible={!narrow && rowFocusVisible}
         desktopSummaryData={desktopSummaryData}
@@ -4841,24 +4846,39 @@ export const MessageList = memo(
             };
           })
         : collapsedItems;
+      const bgOpts = {
+        overrides: backgroundRoundOverrides,
+        pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+        enabled: collapseEnabled,
+      };
       const pinnedItems = applyBackgroundRoundCollapse(
         pinActiveParallelAgentsToTurnEnd(
           itemsWithMetrics,
           automaticallyExpandedAgentKeys,
         ),
-        {
-          overrides: backgroundRoundOverrides,
-          pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
-          enabled: collapseEnabled,
-        },
+        bgOpts,
       );
       const firstUserId = hideFirstUserMessage
         ? mergedMessages.find((message) => message.role === 'user')?.id
         : undefined;
+      const watchEnabled = collapseEnabled && !deletion?.active;
+      const watchSourceItems =
+        watchEnabled && watchFixUi.hasWatchFixTrigger(displayItems)
+          ? applyBackgroundRoundCollapse(
+              pinActiveParallelAgentsToTurnEnd(
+                watchFixUi.preserveTurnCollapseMarkers(
+                  displayItems,
+                  itemsWithMetrics,
+                ),
+                automaticallyExpandedAgentKeys,
+              ),
+              bgOpts,
+            )
+          : displayItems;
       const watchItems = foldWatch({
         items: pinnedItems,
-        sourceItems: displayItems,
-        enabled: collapseEnabled && !deletion?.active,
+        sourceItems: watchSourceItems,
+        enabled: watchEnabled,
         isResponding,
         pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
         historicalEdgeTurns,
@@ -6845,7 +6865,7 @@ export const MessageList = memo(
             );
           }
 
-          if (displayItem.type === 'watch_fix_check_collapse') {
+          if (watchFixUi.isWatchFixDisplayItem(displayItem)) {
             return renderWatch(displayItem);
           }
           const finalAssistantTurnId =
@@ -7196,8 +7216,8 @@ export const MessageList = memo(
               ? item.turnCollapse.turnId
               : item.type === 'background_round_collapse'
                 ? item.backgroundRoundCollapse.turnId
-                : item.type === 'watch_fix_check_collapse'
-                  ? item.watchFixCheckCollapse.groupId
+                : watchFixUi.isWatchFixDisplayItem(item)
+                  ? watchFixUi.getWatchFixTurnId(item)
                   : item.turnId;
         return (
           deletion.groupByMessage.get(messageId) ??

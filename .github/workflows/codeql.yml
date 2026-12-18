@@ -23,9 +23,12 @@ jobs:
   codeql:
     name: 'CodeQL (${{ matrix.name || matrix.language }})'
     # Runs only on `schedule` (default branch) and maintainer `workflow_dispatch`,
-    # never on untrusted fork PRs, so the persistent ECS pool is safe.
+    # never on untrusted fork PRs, so the persistent ECS pool is safe. Route
+    # only JavaScript legs to ECS: run 50288272715 finished the JS legs in
+    # 8.1-16.5m on ECS while both Maven Java legs timed out at 30m downloading
+    # from Maven Central over the Hangzhou egress path (vs ~7m on ubuntu-latest).
     # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (matrix.language == ''javascript'' && github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     strategy:
       fail-fast: false
       matrix:
