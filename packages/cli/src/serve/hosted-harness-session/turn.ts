@@ -23,7 +23,7 @@ import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   type HostedActionParkRegistration,
   registerHostedActionPark,
@@ -934,7 +934,10 @@ export async function executeHostedTurn(
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
                   deliverables: session.stores?.deliverables,
-                  deliverableTracking: session.deliverableTracking,
+                  deliverableTracking: (() => {
+                    session.deliverableTracking?.untrackedWorkspacePaths.clear();
+                    return session.deliverableTracking;
+                  })(),
                   childRuns: session.childRuns,
                   monitors: session.monitors,
                   loops: session.loops,

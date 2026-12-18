@@ -42,6 +42,7 @@ import io.opentelemetry.sdk.trace.samplers.SamplingResult;
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -309,7 +310,8 @@ public class ManagedTelemetryConfiguration {
     })
     static class DruidMetrics {
         @Bean
-        MeterBinder managedDruidDataSourceMeterBinder(ObjectProvider<DataSource> dataSources) {
+        MeterBinder managedDruidDataSourceMeterBinder(
+                @Qualifier("managedAgentDataSource") ObjectProvider<DataSource> dataSources) {
             return registry -> {
                 int index = 0;
                 for (DataSource candidate : dataSources.orderedStream().toList()) {

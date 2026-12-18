@@ -69,7 +69,7 @@ public enum ManagedSchemaProjection {
                     + "storage_id, physical_id, state, revision, payload_json, "
                     + "evidence_resource_ref, evidence_sha256, gmt_create, gmt_modified"),
     OUTPUT_CAPTURE(
-            "scope_ref, tenant_id, workspace_id, session_id, publication_id, "
+            "gmt_create, gmt_modified, scope_ref, tenant_id, workspace_id, session_id, publication_id, "
                     + "execution_call_id, capture_id, binding_json, binding_digest, token_hash, state, "
                     + "expires_at, capture_bytes, producer_bytes, admission_bytes, producer_phase, "
                     + "is_quarantined, active_operation_id, finish_operation_id, finish_predecessor_id, "
@@ -78,7 +78,7 @@ public enum ManagedSchemaProjection {
                     + "capture_used_bytes, producer_used_bytes, admission_used_bytes, retention_state, "
                     + "is_write_evidence, is_accepted_complete, collected_at, collected_bytes, "
                     + "released_held_bytes, manifest_resource_ref, "
-                    + "seal_manifest_resource_ref, seal_manifest_sha256, gmt_create, gmt_modified"),
+                    + "seal_manifest_resource_ref, seal_manifest_sha256"),
     PUBLIC_EVENT(
             "tenant_id, session_id, sequence_id, event_id, turn_id, event_type, data_json, "
                     + "is_terminal, source_key, gmt_create, schema_version, projection_version, item_id, "
@@ -177,7 +177,7 @@ public enum ManagedSchemaProjection {
                     + "hook_ordinal, hook_definition_id, hook_definition_revision, record_kind, state, action_id, action_version, "
                     + "decision_receipt_id, decision_digest, prompt_id, turn_id, options_json"),
     STORAGE(
-            "tenant_id, storage_id, physical_id, "
+            "tenant_id, storage_id, physical_id, alias_path_hash, "
                     + "registration_state, storage_kind, registration_revision, registration_json, "
                     + "fence_operation_id, mount_revision, gmt_create, gmt_modified"),
     STORAGE_OWNER(

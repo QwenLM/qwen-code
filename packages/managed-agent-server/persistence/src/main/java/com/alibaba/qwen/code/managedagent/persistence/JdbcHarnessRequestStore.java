@@ -200,6 +200,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // A single conditional UPDATE needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public boolean reply(String tenant, String requestId, String bootId, Reply reply) {
         return jdbc.update(UPDATE_BY_KEY + " SET state = 'ANSWERED', reply_status = ?,"
                 + " reply_headers_json = ?, reply_body = ?, gmt_modified = " + NOW

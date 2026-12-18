@@ -54,6 +54,11 @@ import {
   type WebShellTheme,
 } from './themeContext';
 import {
+  resolvePreset,
+  syncPortalPreset,
+  type WebShellThemePresets,
+} from './themes/presets';
+import {
   ArrowKeyHistoryProvider,
   CompactModeContext,
   TodoContextsProvider,
@@ -130,6 +135,7 @@ export interface ManagedAgentWebShellProps
   onSessionChange?: (sessionId: string | undefined) => void;
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
   theme?: WebShellTheme;
+  themePresets?: WebShellThemePresets;
   brand?: WebShellBrand;
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
@@ -192,6 +198,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     onSessionChange,
     language,
     theme = WebShellThemeId.Dark,
+    themePresets,
     brand = {},
     filterArtifact,
     artifact,
@@ -347,6 +354,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     selectedSessionId = selection.selectedSessionId;
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
+  const presetId = resolvePreset(theme, themePresets?.[theme]);
   const { enabled: effectiveCareMode } = useCareMode({
     override: props.careMode,
   });
@@ -397,7 +405,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       if (!root) return;
       const computed = getComputedStyle(root);
       applyCareModeAttribute([slot], effectiveCareMode);
-      slot.classList.toggle('dark', theme === WebShellThemeId.Dark);
+      syncPortalPreset(slot, presetId, effectiveCareMode);
       slot.lang = resolvedLanguage;
       slot.dir = languageDirection(resolvedLanguage);
       const fontScalePref = root.getAttribute('data-web-shell-font-scale');
@@ -419,7 +427,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         if (!current.has(name)) slot.style.removeProperty(name);
       slotTokenNames.set(slot, current);
     },
-    [effectiveCareMode, theme, resolvedLanguage, slotTokenNames],
+    [effectiveCareMode, resolvedLanguage, slotTokenNames, presetId],
   );
   const registerHostSlot = useCallback(
     (element: HTMLDivElement | null) => {
@@ -486,7 +494,11 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       resetKeys={[provider.storageKey, selectedSessionId]}
       fallback={shellErrorFallback(resolvedLanguage)}
     >
-      <ThemeProvider value={theme}>
+      <ThemeProvider
+        value={theme}
+        themePresets={themePresets}
+        careMode={effectiveCareMode}
+      >
         <BrandProvider value={brand}>
           <I18nProvider language={resolvedLanguage}>
             <WebShellPortalRootContext.Provider value={portalRoot}>
@@ -497,7 +509,13 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                       <div
                         ref={setShellRoot}
                         className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
-                        style={style}
+                        style={{ colorScheme: theme, ...style }}
+                        data-web-shell-preset={presetId}
+                        data-web-shell-custom-colors={
+                          (!effectiveCareMode &&
+                            presetId !== resolvePreset(theme)) ||
+                          undefined
+                        }
                         data-web-shell-root
                         data-web-shell-shadcn
                         data-compact-sidebar={compactShell ? '' : undefined}

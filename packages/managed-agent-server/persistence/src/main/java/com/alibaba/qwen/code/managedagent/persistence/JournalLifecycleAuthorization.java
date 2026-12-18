@@ -60,7 +60,12 @@ final class JournalLifecycleAuthorization {
                 JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc, tenantId,
                 JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-        storeRows.ensureSessionRoot(tenantId, sessionId);
+        if (jdbc.queryForList("SELECT 1 FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                + " AND stream_kind = 'SESSION' AND stream_id = ''", tenantId, sessionId).isEmpty()) {
+            storeRows.ensureSessionRoot(tenantId, sessionId);
+        } else {
+            ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        }
         fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
         jdbc.queryForList(
                 "SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR"

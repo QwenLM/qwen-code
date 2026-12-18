@@ -103,6 +103,7 @@ function hasGoalSnapshot(value: unknown): value is DaemonGoal {
 export interface CreateDaemonWorkspaceActionsArgs {
   getClient: () => DaemonClient | undefined;
   getWorkspaceCwd: () => string | undefined;
+  onSettingSaved?: (client: DaemonClient, key: string) => void;
   baseUrl: string;
   token?: string;
 }
@@ -110,6 +111,7 @@ export interface CreateDaemonWorkspaceActionsArgs {
 export function createDaemonWorkspaceActions({
   getClient,
   getWorkspaceCwd,
+  onSettingSaved,
   baseUrl,
   token,
 }: CreateDaemonWorkspaceActionsArgs): DaemonWorkspaceActions {
@@ -687,7 +689,14 @@ export function createDaemonWorkspaceActions({
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
-      const key = `${opts?.range ?? 'today'}:${opts?.heatmapDays ?? ''}:${opts?.refresh ? '1' : '0'}`;
+      // Two clicks can straddle midnight in the daemon's time zone.
+      if (opts?.date === 'yesterday') return client.usageDashboard(opts);
+      const key = JSON.stringify([
+        opts?.range ?? 'today',
+        opts?.date,
+        opts?.heatmapDays,
+        !!opts?.refresh,
+      ]);
       let byKey = inFlightUsageDashboardByClient.get(client);
       if (!byKey) {
         byKey = new Map();
@@ -797,18 +806,22 @@ export function createDaemonWorkspaceActions({
       },
     ) {
       const client = requireClient(getClient, 'Set setting failed');
-      return withActionTimeout(
+      const result = await withActionTimeout(
         client.setWorkspaceSetting(scope, key, value, options),
         'Set setting timed out',
       );
+      onSettingSaved?.(client, key);
+      return result;
     },
 
     async unsetWorkspaceSetting(scope: 'workspace' | 'user', key: string) {
       const client = requireClient(getClient, 'Reset setting failed');
-      return withActionTimeout(
+      const result = await withActionTimeout(
         client.unsetWorkspaceSetting(scope, key),
         'Reset setting timed out',
       );
+      onSettingSaved?.(client, key);
+      return result;
     },
 
     async loadMemoryStatus(options) {

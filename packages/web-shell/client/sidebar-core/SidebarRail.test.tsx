@@ -6,6 +6,7 @@ import { I18nProvider } from '../i18n';
 import { installSidebarDomShims } from '../test/sidebarHarness';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 import {
+  SidebarNavigationSheet,
   SidebarRail,
   SidebarPrimaryNav,
   type SidebarRailProps,
@@ -189,6 +190,51 @@ describe('SidebarRail', () => {
     ).toBe(false);
   });
 
+  it('reserves one 38px strip slot per rendered health strip', () => {
+    stubRailHeight(430);
+    // 6 entries fit with one strip (available 270 == total 270) but overflow
+    // with two (available 232 < total 270, showing 5 entries).
+    mount({
+      entries: makeEntries(6),
+      healthStripCount: 1,
+      healthStrips: <button data-testid="health-strip" />,
+      hasBaseMoreContent: true,
+    });
+    expect(host!.querySelector('[data-testid="health-strip"]')).not.toBeNull();
+    expect(
+      host!.querySelectorAll(
+        `.${styles.railPrimary} .${styles.primaryNav} button`,
+      ).length,
+    ).toBe(6);
+    expect(
+      host!
+        .querySelector('[data-web-shell-rail-more-trigger]')!
+        .hasAttribute('data-has-overflow'),
+    ).toBe(false);
+
+    act(() => root!.unmount());
+    host!.remove();
+    mount({
+      entries: makeEntries(6),
+      healthStripCount: 2,
+      overloadInRail: false,
+      diskInRail: false,
+      healthStrips: <button data-testid="health-strip" />,
+      hasBaseMoreContent: true,
+    });
+    expect(host!.querySelector('[data-testid="health-strip"]')).not.toBeNull();
+    expect(
+      host!.querySelectorAll(
+        `.${styles.railPrimary} .${styles.primaryNav} button`,
+      ).length,
+    ).toBe(5);
+    expect(
+      host!
+        .querySelector('[data-web-shell-rail-more-trigger]')!
+        .hasAttribute('data-has-overflow'),
+    ).toBe(true);
+  });
+
   it('shows a navigation hint on mouse pointerover but not in the mobile drawer', () => {
     mount();
     const button = host!
@@ -282,5 +328,170 @@ describe('SidebarPrimaryNav', () => {
     expect(host!.textContent).not.toContain('Plugins');
     expect(host!.querySelector('[data-testid="overlay"]')).not.toBeNull();
     expect(host!.querySelector('[data-testid="badge"]')).toBeNull();
+  });
+});
+
+describe('SidebarNavigationSheet', () => {
+  const fullEntries: SidebarNavEntry[] = [
+    ['sessions', 'Session Overview'],
+    ['event-inbox', 'Event Inbox'],
+    ['monitor', 'Live monitor'],
+    ['goals', 'Goals'],
+    ['artifacts', 'Artifacts'],
+    ['scheduledTasks', 'Scheduled Tasks'],
+    ['prWatches', 'PR watches'],
+    ['workflows', 'Workflows'],
+    ['channels', 'Channels'],
+    ['channel-events', 'Channel events'],
+    ['live', 'Live'],
+    ['plugins', 'Plugins'],
+    ['agents', 'Agents'],
+  ].map(([key, label]) => ({
+    key,
+    label,
+    active: false,
+    icon: <i />,
+    onClick: () => {},
+  }));
+
+  function mountSheet(options: {
+    promoteLive?: boolean;
+    entries?: SidebarNavEntry[];
+  }) {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <SidebarNavigationSheet
+            entries={options.entries ?? fullEntries}
+            promoteLive={options.promoteLive}
+            settingsActive={false}
+            home={{
+              active: true,
+              expanded: true,
+              previewAvailable: false,
+              triggerRef: null,
+              onClick: () => {},
+              onPointerEnter: () => {},
+            }}
+            overloadInRail={false}
+            diskInRail={false}
+            hasBaseMoreContent={false}
+            moreOpen={true}
+            onMoreOpenChange={() => {}}
+            settingsVisible={false}
+            onSettingsClick={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    const nav = document.body.querySelector(
+      '[data-web-shell-sidebar-more] nav',
+    )!;
+    const groups = Array.from(nav.children).filter((el) =>
+      el.classList.contains(styles.navigationGroup),
+    );
+    return {
+      labels: Array.from(nav.querySelectorAll('button')).map((b) =>
+        b.getAttribute('aria-label'),
+      ),
+      groups: groups.map((g) =>
+        Array.from(g.querySelectorAll('button')).map((b) =>
+          b.getAttribute('aria-label'),
+        ),
+      ),
+      rowCount: nav.querySelectorAll(`.${styles.navigationPair}`).length,
+    };
+  }
+
+  it('promotes Live into the top work group before Live monitor without adding rows when enabled', () => {
+    const promoted = mountSheet({ promoteLive: true });
+    expect(promoted.groups[0]).toEqual([
+      'Home',
+      'Session Overview',
+      'Live',
+      'Event Inbox',
+      'Live monitor',
+      'Goals',
+      'Artifacts',
+    ]);
+    expect(promoted.groups[2]).toEqual([
+      'Channels',
+      'Channel events',
+      'Plugins',
+      'Agents',
+    ]);
+    expect(promoted.labels.indexOf('Live')).toBeLessThan(
+      promoted.labels.indexOf('Live monitor'),
+    );
+
+    act(() => root!.unmount());
+    host!.remove();
+
+    const baseline = mountSheet({ promoteLive: false });
+    expect(baseline.groups[0]).toEqual([
+      'Home',
+      'Session Overview',
+      'Event Inbox',
+      'Live monitor',
+      'Goals',
+      'Artifacts',
+    ]);
+    expect(baseline.groups[2]).toEqual([
+      'Channels',
+      'Channel events',
+      'Live',
+      'Plugins',
+      'Agents',
+    ]);
+    expect(promoted.rowCount).toBe(baseline.rowCount);
+  });
+
+  it('keeps baseline grouping when promoteLive is true but no live entry exists', () => {
+    const withoutLive = mountSheet({
+      promoteLive: true,
+      entries: fullEntries.filter((e) => e.key !== 'live'),
+    });
+    expect(withoutLive.groups[0]).toEqual([
+      'Home',
+      'Session Overview',
+      'Event Inbox',
+      'Live monitor',
+      'Goals',
+      'Artifacts',
+    ]);
+  });
+
+  it('pairs Channels cleanly in the tools group when legacy channel-events is absent', () => {
+    const withoutChannelEvents = fullEntries.filter(
+      (e) => e.key !== 'channel-events',
+    );
+    const baseline = mountSheet({
+      promoteLive: false,
+      entries: withoutChannelEvents,
+    });
+    expect(baseline.groups[2]).toEqual([
+      'Channels',
+      'Live',
+      'Plugins',
+      'Agents',
+    ]);
+    const toolsGroup = document.body.querySelectorAll(
+      `[data-web-shell-sidebar-more] nav .${styles.navigationGroup}`,
+    )[2]!;
+    expect(
+      toolsGroup.querySelectorAll(`.${styles.navigationPair}`),
+    ).toHaveLength(2);
+
+    act(() => root!.unmount());
+    host!.remove();
+
+    const promoted = mountSheet({
+      promoteLive: true,
+      entries: withoutChannelEvents,
+    });
+    expect(promoted.groups[2]).toEqual(['Channels', 'Plugins', 'Agents']);
   });
 });

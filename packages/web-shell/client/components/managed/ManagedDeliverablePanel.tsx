@@ -111,7 +111,10 @@ export function ManagedDeliverablePanel({
   const resolveMeta = artifactCustomization?.resolveMeta;
   const onHostArtifactClick = artifactCustomization?.onClick;
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    readonly artifactId: string;
+    readonly message: string;
+  } | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
 
@@ -153,7 +156,7 @@ export function ManagedDeliverablePanel({
     })?.title?.trim() || artifactDisplayName(item);
 
   const handleDownload = async (artifact: WebShellSessionArtifact) => {
-    if (!onDownload || downloadingId) return;
+    if (!onDownload || downloadingId === artifact.id) return;
     downloadAbortRef.current?.abort();
     const controller = new AbortController();
     downloadAbortRef.current = controller;
@@ -163,16 +166,17 @@ export function ManagedDeliverablePanel({
       await onDownload(artifact, controller.signal);
     } catch (caught) {
       if (!controller.signal.aborted && mountedRef.current) {
-        setDownloadError(
-          caught instanceof Error ? caught.message : String(caught),
-        );
+        setDownloadError({
+          artifactId: artifact.id,
+          message: caught instanceof Error ? caught.message : String(caught),
+        });
       }
     } finally {
       if (downloadAbortRef.current === controller) {
         downloadAbortRef.current = null;
-      }
-      if (mountedRef.current) {
-        setDownloadingId(null);
+        if (mountedRef.current) {
+          setDownloadingId(null);
+        }
       }
     }
   };
@@ -278,11 +282,12 @@ export function ManagedDeliverablePanel({
             )}
           </div>
         )}
-        {downloadError && (
-          <p className="text-xs text-destructive" role="alert">
-            {downloadError}
-          </p>
-        )}
+        {downloadError &&
+          (!selected || downloadError.artifactId === selected.id) && (
+            <p className="text-xs text-destructive" role="alert">
+              {downloadError.message}
+            </p>
+          )}
 
         {selected ? (
           <DeliverableDetail

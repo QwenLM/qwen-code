@@ -3,15 +3,21 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.DeliverableRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.TurnAttributionRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 
 import java.io.IOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -153,8 +159,13 @@ final class DeliverableRowMappers {
         for (int attempt = 1; ; attempt++) {
             try {
                 return action.get();
-            } catch (DuplicateKeyException | DeadlockLoserDataAccessException
+            } catch (DuplicateKeyException | PessimisticLockingFailureException
                     | OptimisticConflictException error) {
+                if (error instanceof PessimisticLockingFailureException
+                        && !(error instanceof DeadlockLoserDataAccessException)
+                        && !JournalFencing.deadlockVictim(error)) {
+                    throw error;
+                }
                 if (attempt >= MAX_WRITE_ATTEMPTS) {
                     if (error instanceof OptimisticConflictException) {
                         throw new ManagedAgentException(409,
@@ -172,6 +183,61 @@ final class DeliverableRowMappers {
                 }
             }
         }
+    }
+
+    static Map<String, List<TurnAttributionRecord>> loadAttributions(
+            JdbcTemplate jdbc,
+            RowMapper<TurnAttributionRow> attributionMapper,
+            String tenantId,
+            String sessionId,
+            List<String> deliverableIds,
+            int maxAttributions) {
+        if (deliverableIds.isEmpty()) {
+            return Map.of();
+        }
+        if (deliverableIds.size() == 1) {
+            String singleId = deliverableIds.getFirst();
+            List<TurnAttributionRow> rows = jdbc.query(
+                    "SELECT " + ManagedSchemaProjection.SESSION_DELIVERABLE_TURN.columns()
+                            + " FROM ma_session_deliverable_turn"
+                            + " WHERE tenant_id = ? AND session_id = ?"
+                            + " AND deliverable_id = ?"
+                            + " ORDER BY occurred_at DESC, id DESC LIMIT ?",
+                    attributionMapper, tenantId, sessionId, singleId, maxAttributions);
+            if (rows.isEmpty()) {
+                return Map.of();
+            }
+            List<TurnAttributionRecord> records = new ArrayList<>(rows.size());
+            for (int index = rows.size() - 1; index >= 0; index--) {
+                records.add(rows.get(index).record());
+            }
+            return Map.of(singleId, List.copyOf(records));
+        }
+        String columns = ManagedSchemaProjection.SESSION_DELIVERABLE_TURN.columns();
+        String placeholders = String.join(", ",
+                Collections.nCopies(deliverableIds.size(), "?"));
+        List<Object> args = new ArrayList<>(deliverableIds.size() + 3);
+        args.add(tenantId);
+        args.add(sessionId);
+        args.addAll(deliverableIds);
+        args.add(maxAttributions);
+        List<TurnAttributionRow> rows = jdbc.query(
+                "SELECT " + columns + " FROM ("
+                        + "SELECT " + columns + ", id,"
+                        + " ROW_NUMBER() OVER (PARTITION BY deliverable_id"
+                        + " ORDER BY occurred_at DESC, id DESC) AS rn"
+                        + " FROM ma_session_deliverable_turn"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " AND deliverable_id IN (" + placeholders + ")"
+                        + ") ranked WHERE rn <= ? ORDER BY occurred_at ASC, id ASC",
+                attributionMapper, args.toArray());
+        Map<String, List<TurnAttributionRecord>> grouped = new LinkedHashMap<>();
+        for (TurnAttributionRow row : rows) {
+            grouped.computeIfAbsent(row.deliverableId(), ignored -> new ArrayList<>())
+                    .add(row.record());
+        }
+        grouped.replaceAll((id, list) -> List.copyOf(list));
+        return grouped;
     }
 
     static ManagedAgentException notFound() {

@@ -51,6 +51,11 @@ public interface ExtensionPackageRepository {
     public Operation findOperation(String tenant, String actor, String workspace, String operationId, String requestDigest, Access access);
     public Package publication(String tenant, String workspace, Operation operation);
     public void prepareSourceImport(String tenant, String actor, String workspace, String operationId, String requestDigest, SourceImport command, Access access);
+    public default Operation prepareSourceImportOrFindSettled(String tenant, String actor, String workspace,
+            String operationId, String requestDigest, SourceImport command, Access access) {
+        prepareSourceImport(tenant, actor, workspace, operationId, requestDigest, command, access);
+        return findOperation(tenant, actor, workspace, operationId, requestDigest, access);
+    }
     public SourceImport sourceImport(String tenant, String actor, String workspace, String operationId, Access access);
     public Operation finishPublish(String tenant, String actor, String workspace, String id,
             String digest, String operationId, long length, Operation operation, Access access);

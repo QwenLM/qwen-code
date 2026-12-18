@@ -223,7 +223,7 @@ class ManagedAgentAcpMultiNodeTest {
     void crossNodeSessionLoadAdoptsActiveTurnAndCancelsFromAnotherReplica() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sharedSessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sharedSessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         PublicItem history = new PublicItem("item-1", "item", SESSION, TURN_1, "message", "user", 1, "completed",
                 List.of(new PublicContentPart("part", "input_text", "Cross-node history", 1, 1)),
                 Map.of(), 1, 1, 1, 1);

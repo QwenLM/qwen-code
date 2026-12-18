@@ -133,6 +133,7 @@ public class HarnessCoordinator {
     // per Turn, far below the ~500ms lease-renewal cadence that re-runs
     // the coded-refusal pair (the round-10 hot loop).
     private static final long TAKEOVER_LOAD_MIN_INTERVAL_MS = 5_000;
+    private static final int TAKEOVER_PACE_PRUNE_THRESHOLD = 256;
     private final Map<String, Long> takeoverPace = new ConcurrentHashMap<>();
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
@@ -1707,6 +1708,10 @@ public class HarnessCoordinator {
                                 && now - lastAttempt
                                         < TAKEOVER_LOAD_MIN_INTERVAL_MS) {
                             return;
+                        }
+                        if (takeoverPace.size() >= TAKEOVER_PACE_PRUNE_THRESHOLD) {
+                            takeoverPace.entrySet().removeIf(entry ->
+                                    now - entry.getValue() >= TAKEOVER_LOAD_MIN_INTERVAL_MS);
                         }
                         takeoverPace.put(paceKey, now);
                         Attachment takeover =

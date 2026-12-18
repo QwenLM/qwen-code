@@ -283,7 +283,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         this.payloadAdmission = new RuntimeDispatchPayloadAdmission(publicationVerifier,
                 executionRepository, clock);
         this.executionState = new RuntimeExecutionState(bindingRepository, sessionRepository, executionRepository,
-                transport, this.brokerOwnerId, this.dispatchLeaseDuration, clock);
+                transport, this.brokerOwnerId, this.dispatchLeaseDuration, clock, terminalHolds::clearReused);
         this.executionDispatcher = new RuntimeExecutionDispatcher(bindingRegistry, executionState,
                 bindingRepository, sessionRepository, executionRepository, provisioner, transport,
                 publicationVerifier, this.brokerOwnerId, this.dispatchLeaseDuration, this.v3ResultWindow,

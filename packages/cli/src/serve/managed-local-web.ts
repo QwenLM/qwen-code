@@ -11,6 +11,7 @@ import type { Duplex } from 'node:stream';
 import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
+import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
 
 export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
@@ -27,12 +28,13 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  dataDirectory?: string;
+  resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
   modelPresets?: ReadonlyArray<{
     agentId: string;
     label: string;
     modelId?: string;
   }>;
-  dataDirectory?: string;
   localOps?: ManagedLocalOpsRuntimeContext;
 }
 
@@ -304,6 +306,13 @@ export function mountManagedLocalWeb(
       ...(options.managedOnly ? { managedOnly: true } : {}),
     });
   });
+  if (options.dataDirectory) {
+    mountManagedLocalAssetsBridgeRoutes(app, {
+      dataDirectory: options.dataDirectory,
+      tenantId: options.tenantId,
+      resolveTrustedWorkspaceCwd: options.resolveTrustedWorkspaceCwd,
+    });
+  }
   // Standalone Managed gateways own `/acp` directly; dual-path `qwen serve --managed`
   // keeps `/acp` for the local daemon and exposes Managed ACP at `/managed/acp`.
   const acpMountPath = options.managedOnly ? '/acp' : '/managed/acp';

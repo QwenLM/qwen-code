@@ -2202,6 +2202,9 @@ export class ManagedToolExecutor {
       );
     }
     entry.acknowledgement = receipt;
+    entry.input = undefined;
+    entry.inputJson = undefined;
+    entry.measurements = undefined;
     entry.v3Result = {
       ...entry.v3Result,
       capture:

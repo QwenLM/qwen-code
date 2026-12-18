@@ -344,15 +344,8 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         decodeImportMetadata(encode(new ManagedExtensionPackages.ImportMetadata(command.reference().kind(), command.target(), "0".repeat(64), 1, null)));
         String requestDigest = DigestUtils.sha256Hex(encode(command));
         String operationId = operationId(tenant, actor, workspace, sessionDefault ? "skill-default" : "source-import", key);
-        Operation prior = repository.findOperation(tenant, actor, workspace, operationId, requestDigest,
-                write -> requireAccess(tenant, actor, workspace, true));
-        if (prior != null && "settled".equals(prior.state())) {
-            return sourceResult(tenant, workspace, prior);
-        }
-        repository.prepareSourceImport(tenant, actor, workspace, operationId, requestDigest, command,
-                write -> requireAccess(tenant, actor, workspace, write));
-        Operation recorded = repository.findOperation(tenant, actor, workspace, operationId, requestDigest,
-                write -> requireAccess(tenant, actor, workspace, write));
+        Operation recorded = repository.prepareSourceImportOrFindSettled(tenant, actor, workspace, operationId,
+                requestDigest, command, write -> requireAccess(tenant, actor, workspace, write));
         if (recorded != null && "settled".equals(recorded.state())) {
             return sourceResult(tenant, workspace, recorded);
         }
@@ -433,8 +426,14 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                             resolved.reference(), sourceDigest, descriptor, sessionDefault,
                             () -> uploadPreparedArchive(tenant, workspace, descriptor.path("packageDigest").asText(),
                                     prepared.archive(), cacheKey != null, capturedArchive));
-                    if (cacheKey != null && capturedArchive[0] != null) {
-                        producedArtifact = cacheCompiledArtifact(cacheKey, descriptor, capturedArchive[0]);
+                    if (cacheKey != null) {
+                        byte[] archiveBytes = capturedArchive[0];
+                        if (archiveBytes == null) {
+                            archiveBytes = readBoundedBytes(prepared.archive(), (int) MAX_COMPILED_CACHE_ENTRY_BYTES);
+                        }
+                        if (archiveBytes != null) {
+                            producedArtifact = cacheCompiledArtifact(cacheKey, descriptor, archiveBytes);
+                        }
                     }
                     return result;
                 }
@@ -601,14 +600,40 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             long bytes = uploader.upload();
             operation = repository.finishPublish(tenant, actor, workspace, id, operation.packageDigest(), operationId,
                     bytes, operation, write -> requireAccess(tenant, actor, workspace, write));
+            return new ManagedExtensionPackages.SourceImportResult(operation, origin,
+                    new Pin(operation.extensionId(), operation.revision(), operation.packageDigest(), null));
         }
         return sourceResult(tenant, workspace, operation);
+    }
+
+    private static byte[] readBoundedBytes(InputStream source, int maxBytes) {
+        if (source == null) {
+            return null;
+        }
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16 * 1024];
+            int count;
+            while ((count = source.read(buffer)) != -1) {
+                if ((long) out.size() + count > maxBytes) {
+                    return null;
+                }
+                out.write(buffer, 0, count);
+            }
+            return out.size() > 0 ? out.toByteArray() : null;
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private CompiledSourceArtifact cacheCompiledArtifact(
             CompiledSourceKey key, JsonNode descriptor, byte[] archiveBytes) {
         try {
             if (archiveBytes.length == 0) {
+                return null;
+            }
+            String expectedDigest = descriptor.path("packageDigest").asText("");
+            if (!DigestUtils.sha256Hex(archiveBytes).equals(expectedDigest)) {
                 return null;
             }
             byte[] descriptorBytes = json.writeValueAsBytes(descriptor);

@@ -36,13 +36,21 @@ final class ChildDispatchRuntimeRelay {
         }
         String key = ManagedSchemaKeys.key(child, promptId);
         transactions.executeWithoutResult(transaction -> {
-            var turns = jdbc.query("SELECT t.turn_id, t.completed_at, t.is_submission_attempted, t.harness_event_epoch FROM ma_turn t JOIN ma_session s"
-                            + " ON s.tenant_id=t.tenant_id AND s.session_id=t.session_id"
-                            + " WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=? AND s.parent_session_id IS NOT NULL"
-                            + " AND s.workspace_id=? AND s.workspace_generation=? FOR UPDATE",
+            // Lock ma_session before ma_turn to preserve the repository-wide session -> turn lock order.
+            var sessions = jdbc.queryForList(
+                    "SELECT session_id FROM ma_session WHERE tenant_id=? AND session_id=?"
+                            + " AND parent_session_id IS NOT NULL AND workspace_id=? AND workspace_generation=?"
+                            + " FOR UPDATE",
+                    String.class, tenant, child, workspaceId, workspaceGeneration);
+            if (sessions.size() != 1) {
+                throw new IllegalStateException("No submitted child Turn in the selected Workspace");
+            }
+            var turns = jdbc.query(
+                    "SELECT turn_id, completed_at, is_submission_attempted, harness_event_epoch"
+                            + " FROM ma_turn WHERE tenant_id=? AND session_id=? AND prompt_id=? FOR UPDATE",
                     (row, index) -> new SubmittedTurn(row.getString("turn_id"), row.getObject("completed_at", Long.class),
                             row.getBoolean("is_submission_attempted") || row.getString("harness_event_epoch") != null),
-                    tenant, child, promptId, workspaceId, workspaceGeneration);
+                    tenant, child, promptId);
             if (turns.size() != 1) {
                 throw new IllegalStateException("No submitted child Turn in the selected Workspace");
             }

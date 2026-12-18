@@ -1386,12 +1386,33 @@ public class ManagedAgentService implements UserMessagePolicy {
                 ? null : recovery.projection(session, actorId));
     }
 
+    /**
+     * The same authorized read without the recovery projection, which can ask
+     * the Hosted Harness for live evidence. A missing recovery is not proof of
+     * readiness: callers that decide whether a Turn may start must read it.
+     */
+    public PublicSession getPublicSessionMetadata(String tenantId, String actorId,
+            String sessionId) {
+        return publicSession(requireReadableSession(tenantId, actorId, sessionId));
+    }
+
     public WebShellSession getWebShellSession(String tenantId, String actorId,
             String sessionId) {
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
         return webShellSession(session, actorId).withRecovery(recovery == null
                 ? null : recovery.projection(session, actorId));
+    }
+
+    /**
+     * Authorized WebShell Session read without the recovery projection, which
+     * can ask the Hosted Harness for live evidence. Callers deciding whether a
+     * Turn may start or surfacing recovery state must call
+     * {@link #getWebShellSession(String, String, String)} instead.
+     */
+    public WebShellSession getWebShellSessionMetadata(String tenantId, String actorId,
+            String sessionId) {
+        return webShellSession(requireReadableSession(tenantId, actorId, sessionId), actorId);
     }
 
     public PublicList<PublicSession> listPublicSessions(String tenantId,

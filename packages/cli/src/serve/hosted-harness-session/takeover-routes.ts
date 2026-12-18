@@ -19,7 +19,7 @@ import type { Application, Request, Response } from 'express';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   HostedModelUnavailableError,
   readHostedAgentInstructions,
@@ -549,7 +549,10 @@ export function registerHostedTakeoverRoutes({
                 profile: session.toolProfile,
                 foregroundOnly: session.foregroundOnly,
                 deliverables: session.stores?.deliverables,
-                deliverableTracking: session.deliverableTracking,
+                deliverableTracking: (() => {
+                  session.deliverableTracking?.untrackedWorkspacePaths.clear();
+                  return session.deliverableTracking;
+                })(),
                 childRuns: session.childRuns,
                 monitors: session.monitors,
                 loops: session.loops,

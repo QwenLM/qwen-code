@@ -12,6 +12,8 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcHarnessResources;
@@ -192,33 +194,46 @@ public class JdbcWorkspaceLifecycleStore
     public static void requireIdleJournalForRetirement(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session) {
         var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, state, compacted_through_revision, journal_revision"
                 + " FROM ma_session_head"
-                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
+                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
+                + JdbcLockClauses.share(jdbc),
                 tenant, session);
-        if (!heads.isEmpty()) {
-            var head = heads.getFirst();
-            if (tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id"))
-                    && "DELETED".equals(head.get("state"))
-                    && ((Number) head.get("compacted_through_revision")).longValue()
-                            >= ((Number) head.get("journal_revision")).longValue()) {
-                return;
-            }
+        if (heads.isEmpty()) {
+            return;
         }
-        requireIdleJournal(jdbc, json, tenant, session);
+        var head = heads.getFirst();
+        if (tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id"))
+                && "DELETED".equals(head.get("state"))
+                && ((Number) head.get("compacted_through_revision")).longValue()
+                        >= ((Number) head.get("journal_revision")).longValue()) {
+            return;
+        }
+        requireIdleJournalWithHead(jdbc, json, tenant, session, head, false, false, null, LockMode.SHARE);
     }
 
     public static Set<String> requireIdleJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session, boolean allowCleanup, boolean v2, JdbcJournalPacks packs) {
+        return requireIdleJournal(jdbc, json, tenant, session, allowCleanup, v2, packs, LockMode.UPDATE);
+    }
+
+    private static Set<String> requireIdleJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session,
+            boolean allowCleanup, boolean v2, JdbcJournalPacks packs, LockMode lock) {
         var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, compacted_through_revision, journal_revision"
                 + " FROM ma_session_head"
-                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
+                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
+                + JdbcLockClauses.clause(jdbc, lock),
                 tenant, session);
         if (heads.isEmpty()) {
             return Set.of();
         }
-        if (!tenant.equals(heads.getFirst().get("tenant_id")) || !session.equals(heads.getFirst().get("session_id"))
-                || ((Number) heads.getFirst().get("compacted_through_revision")).longValue() != 0) {
+        return requireIdleJournalWithHead(jdbc, json, tenant, session, heads.getFirst(), allowCleanup, v2, packs, lock);
+    }
+
+    private static Set<String> requireIdleJournalWithHead(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session,
+            Map<String, Object> head, boolean allowCleanup, boolean v2, JdbcJournalPacks packs, LockMode lock) {
+        if (!tenant.equals(head.get("tenant_id")) || !session.equals(head.get("session_id"))
+                || ((Number) head.get("compacted_through_revision")).longValue() != 0) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_journal_unverified");
         }
-        long headRevision = ((Number) heads.getFirst().get("journal_revision")).longValue();
+        long headRevision = ((Number) head.get("journal_revision")).longValue();
         // The head row locked above is the per-Session fence: writers append
         // revisions only behind it, so the ordered scan first runs without a
         // lock of its own, and a lifecycle settle does not pin every revision
@@ -230,9 +245,9 @@ public class JdbcWorkspaceLifecycleStore
         // is repeated as a locking read, which reads the journal as committed
         // now and decides on that (#13800 R2-3). Only a journal that still
         // falls short of its own head fails closed.
-        var scan = scanJournal(jdbc, json, tenant, session, v2, false, packs);
+        var scan = scanJournal(jdbc, json, tenant, session, v2, LockMode.NONE, packs);
         if (scan.maxRevision() < headRevision) {
-            scan = scanJournal(jdbc, json, tenant, session, v2, true, packs);
+            scan = scanJournal(jdbc, json, tenant, session, v2, lock, packs);
             if (scan.maxRevision() < headRevision) {
                 throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_journal_unverified");
             }
@@ -250,7 +265,7 @@ public class JdbcWorkspaceLifecycleStore
     }
 
     private static JournalScan scanJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session,
-            boolean v2, boolean locking, JdbcJournalPacks packs) {
+            boolean v2, LockMode lock, JdbcJournalPacks packs) {
         final long[] maxScanned = {0};
         var pending = new HashSet<String>();
         var cleanup = new HashMap<String, String>();
@@ -258,7 +273,7 @@ public class JdbcWorkspaceLifecycleStore
         var accepted = new HashSet<String>();
         var queuedAutomations = new HashSet<String>();
         jdbc.query("SELECT journal_revision, record_bytes, record_digest, byte_length FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
-                + " ORDER BY journal_revision" + (locking ? " FOR UPDATE" : ""), row -> {
+                + " ORDER BY journal_revision" + JdbcLockClauses.clause(jdbc, lock), row -> {
                 long revision = row.getLong("journal_revision");
                 maxScanned[0] = Math.max(maxScanned[0], revision);
                 byte[] bytes = row.getBytes("record_bytes");

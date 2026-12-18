@@ -356,7 +356,9 @@ export class HostedTextDeltaStream {
         else this.hasPublishedText = true;
         this.firstSequence ??= Math.max(1, anchorSequence);
         if (isFirst) this.onFirstDelta?.();
-        this.onDelta?.();
+        if (this.onDelta && (!isFirst || this.onDelta !== this.onFirstDelta)) {
+          this.onDelta();
+        }
         return;
       }
       if (
@@ -409,6 +411,8 @@ export class HostedTextDeltaStream {
     // restarted attempt publishes through `retract()`.
     this.firstSequence ??= receipt.firstSequence;
     if (isFirst) this.onFirstDelta?.();
-    this.onDelta?.();
+    if (this.onDelta && (!isFirst || this.onDelta !== this.onFirstDelta)) {
+      this.onDelta();
+    }
   }
 }

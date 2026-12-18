@@ -69,6 +69,15 @@ class RuntimeBrokerFlywaySchemaTest {
     }
 
     @Test
+    void captureTimestampColumnsHaveZeroDefaultsInH2() throws Exception {
+        DataSource source = migrate(dataSource(), MigrationVersion.LATEST);
+
+        var columns = describe(source).get("ma_output_capture").columns();
+        assertThat(columns.get("gmt_create")).endsWith(" NOT NULL DEFAULT 0");
+        assertThat(columns.get("gmt_modified")).endsWith(" NOT NULL DEFAULT 0");
+    }
+
+    @Test
     void canonicalRetentionIndexesPreserveTerminalReceiptsOnRepeatedInitialization() throws Exception {
         DataSource source = migrate(dataSource(), MigrationVersion.LATEST);
         var executions = new JdbcToolExecutionRepository(source);

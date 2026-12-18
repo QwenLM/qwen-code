@@ -129,7 +129,7 @@ import {
   readHostedActionOptions,
   readHostedApprovalDefinition,
 } from './hosted-tool-approval.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   commitHostedFileHistory,
   readHostedFileHistory,

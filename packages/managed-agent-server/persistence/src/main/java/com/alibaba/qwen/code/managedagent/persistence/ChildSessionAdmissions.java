@@ -107,8 +107,9 @@ final class ChildSessionAdmissions {
         if (existing.isEmpty()) {
             WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, parentSessionId);
         }
-        SessionRecord parent = storeRows.requireSessionForUpdate(tenantId,
+        AgentStoreRows.LockedSessionPolicy lockedParent = storeRows.requireSessionPolicyForUpdate(tenantId,
                 parentSessionId);
+        SessionRecord parent = lockedParent.session();
         boolean external = parent.workspace() != null && workspaces.isExternal(parent.workspace());
         if (external && !existing.isEmpty()) {
             WorkspaceCommand receipt = existing.getFirst();
@@ -165,7 +166,9 @@ final class ChildSessionAdmissions {
                 if (configRecords == null) {
                     throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");
                 }
-                externalPackageProof = ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent, snapshot, extensionPackages);
+                externalPackageProof = ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent,
+                        lockedParent.effectiveApprovalMode(), lockedParent.approvalRevision(),
+                        snapshot, extensionPackages);
                 if (external && externalPackageProof == null) {
                     throw invalidExternalLaunch();
                 }

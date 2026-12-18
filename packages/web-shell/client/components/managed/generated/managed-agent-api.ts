@@ -3125,6 +3125,7 @@ export interface components {
             /** @enum {string|null} */
             outcome?: "compressed" | "noop" | null;
             failureCode?: string | null;
+            apiErrorDetail?: string | null;
             replayed: boolean;
         };
         ManagedMcpServerPin: {

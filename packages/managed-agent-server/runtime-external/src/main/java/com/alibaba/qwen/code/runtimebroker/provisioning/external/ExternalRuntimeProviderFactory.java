@@ -37,16 +37,32 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 ? settings.getManagedExtensions().getCacheDirectory() : null;
         ExternalStorageRegistry storage = workspace ? dependencies.externalStorage() : null;
         RuntimeBindingRepository bindings = optionalBindings(dependencies);
-        ExternalRuntimeClient client = dependencies.externalRuntime().orElseGet(() -> new ExternalHttpRuntimeClient(
-                URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
-                broker.getExternalRequestTimeout()));
-        var externalTransport = dependencies.externalRuntimeTransport()
-                .orElseGet(() -> transport instanceof HttpRuntimeTransport http ? http : new HttpRuntimeTransport());
+        ExternalRuntimeClient client;
+        boolean ownsClient = false;
+        if (dependencies.externalRuntime().isPresent()) {
+            client = dependencies.externalRuntime().get();
+        } else {
+            client = new ExternalHttpRuntimeClient(
+                    URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
+                    broker.getExternalRequestTimeout());
+            ownsClient = true;
+        }
+        RuntimeTransport externalTransport;
+        boolean ownsTransport = false;
+        if (dependencies.externalRuntimeTransport().isPresent()) {
+            externalTransport = dependencies.externalRuntimeTransport().get();
+        } else if (transport instanceof HttpRuntimeTransport http) {
+            externalTransport = http;
+        } else {
+            externalTransport = new HttpRuntimeTransport();
+            ownsTransport = true;
+        }
         return workspace
                 ? new ExternalWorkspaceProvisioner(client, storage, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings)
+                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings,
+                        ownsClient, ownsTransport)
                 : new ExternalRuntimeProvisioner(client, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport, bindings);
+                        broker.getExternalStartupTimeout(), externalTransport, bindings, ownsClient, ownsTransport);
     }
 
     private static RuntimeBindingRepository optionalBindings(RuntimeProviderDependencies dependencies) {

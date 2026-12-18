@@ -13,6 +13,27 @@ public interface WorkspacePhysicalTransport extends RuntimeTransport {
     public interface ExtensionPreparation {
         CompletionStage<Map<String, Object>> prepare(RuntimeBindingRecord runtime, String harnessSessionId,
                 Map<String, Object> operation);
+
+        /** Clears cached package-presence assumptions for a lease; returns true if any active entry existed. */
+        default boolean invalidateConfirmedDigests(String leaseId) {
+            return false;
+        }
+
+        /**
+         * Returns the highest live confirmed-digest cache epoch for {@code leaseId}, {@code 0} when no live entry
+         * exists, or {@code -1} when the implementation does not track epochs.
+         */
+        default long confirmedDigestsEpoch(String leaseId) {
+            return -1L;
+        }
+
+        /**
+         * Clears confirmed-digest entries for {@code leaseId} whose epoch is at most {@code expectedEpoch} so
+         * concurrent retries do not evict fresher entries; returns true when the caller observed a live cached epoch.
+         */
+        default boolean invalidateConfirmedDigests(String leaseId, long expectedEpoch) {
+            return invalidateConfirmedDigests(leaseId);
+        }
     }
 
     void configureExtensionPreparation(ExtensionPreparation preparation);
