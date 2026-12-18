@@ -613,6 +613,7 @@ class ManagedSchemaMySqlIT {
                     .filter(line -> line.contains("CONSTRAINT ck_ma_operation_kind CHECK"))
                     .findFirst().orElseThrow().trim().replaceFirst(",$", "");
             statement.execute("ALTER TABLE ma_operation " + dropCheck + "ck_ma_operation_kind");
+            ManagedSchema.validate(source);
             statement.execute("ALTER TABLE ma_operation ADD "
                     + operationCheck.replace("'CLOSE'", "'BROKE'"));
             try {
@@ -660,11 +661,11 @@ class ManagedSchemaMySqlIT {
                                 + " writer_generation >= 0) AND (activation_epoch IS NULL OR"
                                 + " activation_epoch >= 0))");
             }
-            statement.execute("ALTER TABLE ma_read_lease ENGINE=MyISAM");
+            statement.execute("ALTER TABLE ma_tenant_guard ENGINE=MyISAM");
             try {
                 assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
             } finally {
-                statement.execute("ALTER TABLE ma_read_lease ENGINE=InnoDB");
+                statement.execute("ALTER TABLE ma_tenant_guard ENGINE=InnoDB");
             }
             ManagedSchema.initialize(source);
             try (var rs = statement.executeQuery(
