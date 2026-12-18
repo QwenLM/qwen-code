@@ -63,6 +63,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/sessions/recovery/dismiss',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery/dismiss',
+  },
+  {
+    method: 'POST',
     path: '/sessions/catalog',
     attribution: 'handler_resolved',
     route: 'POST /sessions/catalog',
@@ -174,6 +180,18 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/turn-index',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/turn-index',
+  },
+  {
+    method: 'PUT',
+    path: '/session/:id/bookmarks/:turnId',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/bookmarks/:turnId',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/bookmarks/:turnId',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/bookmarks/:turnId',
   },
   {
     method: 'POST',
@@ -468,6 +486,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/cancel',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/cancel',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/retry-now',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/retry-now',
   },
   {
     method: 'DELETE',
@@ -1210,6 +1234,18 @@ function computeDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceTurnIndex[1]),
     };
   }
+  const workspaceTurnBookmarks = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/bookmarks\/[^/]+$/,
+  );
+  if (
+    workspaceTurnBookmarks?.[1] &&
+    (method === 'PUT' || method === 'DELETE')
+  ) {
+    return {
+      route: `${method} /workspaces/:workspace/session/:id/bookmarks/:turnId`,
+      sessionId: decodePathSegment(workspaceTurnBookmarks[1]),
+    };
+  }
   const workspaceTurnHooks = path.match(
     /^\/workspaces\/[^/]+\/session\/([^/]+)\/turns\/[^/]+\/hooks$/,
   );
@@ -1264,6 +1300,9 @@ function computeDaemonTelemetryRoute(
   }
   if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/resume' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/audit' };
   }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   const normalized = path.replace(pluralWorkspacePrefix, '/workspace');

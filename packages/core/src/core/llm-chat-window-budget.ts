@@ -84,10 +84,13 @@ export function getHardRescueFailureMessage(
           localPromptTokensAfterCompression,
         )
       : Math.max(effectiveTokens, localPromptTokensAfterCompression);
+  const detail = compressionInfo.apiErrorDetail
+    ? ` (${compressionInfo.apiErrorDetail})`
+    : '';
   return (
     `Context is too large to send safely after automatic compression. ` +
     `Estimated prompt tokens: ${tokenCount}; hard limit: ${hardLimit}; ` +
-    `compression status: ${compressionStatus}. ` +
+    `compression status: ${compressionStatus}${detail}. ` +
     `Start a new session or reduce the resumed history before continuing.`
   );
 }

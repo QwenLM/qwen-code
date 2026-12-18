@@ -43,6 +43,7 @@ import type {
 } from '../unavailableModels';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { PASTE_TITLE_MAX_CHARS } from '../utils/largePaste';
+import type { ComposerModelHint } from '../utils/composerModels';
 import type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
@@ -577,7 +578,7 @@ interface ChatEditorRenderProps
   currentModel?: string;
   modelControlsDisabled?: boolean;
   modelRefresh?: ComponentProps<typeof ChatEditor>['modelRefresh'];
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: ComposerModelHint[];
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   sessionWorkflowEnabled?: boolean;
@@ -1753,6 +1754,18 @@ describe('ChatEditor context usage ring', () => {
     ).toBeNull();
   });
 
+  it('opens a read-only popover for inferred usage without host callbacks', async () => {
+    const container = renderChatEditor({
+      tokenCount: 100,
+      contextWindow: 1000,
+    });
+    expect(ring(container)!.disabled).toBe(false);
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector('dl')?.textContent).toContain('100 tokens');
+  });
+
   it('keeps explicit unknown separate from Local inferred counts and preserves the Local details action', async () => {
     const openDetails = vi.fn();
     const container = renderChatEditor({
@@ -1764,6 +1777,13 @@ describe('ChatEditor context usage ring', () => {
     });
     expect(ring(container)!.textContent).toBe('');
     await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(openDetails).not.toHaveBeenCalled();
+    const detailsButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View details',
+    )!;
+    await act(async () => detailsButton.click());
     expect(openDetails).toHaveBeenCalledOnce();
     expect(
       document.querySelector('[data-web-shell-context-popover]'),
@@ -1888,7 +1908,7 @@ describe('ChatEditor context usage ring', () => {
     expect(getContextUsage).not.toHaveBeenCalled();
   });
 
-  it('opens the details panel when clicked', () => {
+  it('opens the popover on a ring click and reaches the details panel from its button', async () => {
     const onOpenContextUsage = vi.fn();
     const onShowContextUsage = vi.fn();
     const container = renderChatEditor({
@@ -1898,17 +1918,20 @@ describe('ChatEditor context usage ring', () => {
       onShowContextUsage,
     });
 
-    act(() => {
-      ring(container)!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-      );
-    });
-
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(onOpenContextUsage).not.toHaveBeenCalled();
+    expect(onShowContextUsage).not.toHaveBeenCalled();
+    const detailsButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View details',
+    )!;
+    await act(async () => detailsButton.click());
     expect(onOpenContextUsage).toHaveBeenCalledTimes(1);
     expect(onShowContextUsage).not.toHaveBeenCalled();
   });
 
-  it('falls back to a transcript snapshot when the host has no details panel', () => {
+  it('falls back to a transcript snapshot button when the host has no details panel', async () => {
     const onShowContextUsage = vi.fn();
     const container = renderChatEditor({
       tokenCount: 100,
@@ -1916,20 +1939,26 @@ describe('ChatEditor context usage ring', () => {
       onShowContextUsage,
     });
 
-    act(() => {
-      ring(container)!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-      );
-    });
-
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(onShowContextUsage).not.toHaveBeenCalled();
+    const snapshotButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View snapshot',
+    )!;
+    await act(async () => snapshotButton.click());
     expect(onShowContextUsage).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('[data-web-shell-context-popover]'),
+    ).toBeNull();
   });
 
-  it('drops the conversation hint once the click opens the details panel', async () => {
+  it('drops the conversation snapshot button when the host has a details panel', async () => {
     const container = renderChatEditor({
       tokenCount: 100,
       contextWindow: 1000,
       onOpenContextUsage: vi.fn(),
+      onShowContextUsage: vi.fn(),
     });
 
     await act(async () => {
@@ -1941,6 +1970,8 @@ describe('ChatEditor context usage ring', () => {
     expect(tooltip.textContent).not.toContain(
       'Click to view the breakdown in the conversation.',
     );
+    expect(tooltip.textContent).not.toContain('View snapshot');
+    expect(tooltip.textContent).toContain('View details');
   });
 
   it('shows the used/total detail in the hover card on focus', async () => {
@@ -1957,12 +1988,13 @@ describe('ChatEditor context usage ring', () => {
     const tooltip = document.querySelector('[data-web-shell-context-popover]')!;
     expect(tooltip.textContent).toContain('Context Usage');
     expect(tooltip.textContent).toContain('5.4%');
-    expect(tooltip.textContent).toContain('53,600 tokens');
-    expect(tooltip.textContent).toContain('1,000,000 tokens');
-    expect(tooltip.textContent).toContain('Remaining946,400 tokens');
-    expect(tooltip.textContent).toContain(
-      'Click to view the breakdown in the conversation.',
-    );
+    const used = (53_600).toLocaleString();
+    const total = (1_000_000).toLocaleString();
+    const remaining = (946_400).toLocaleString();
+    expect(tooltip.textContent).toContain(`${used} tokens`);
+    expect(tooltip.textContent).toContain(`${total} tokens`);
+    expect(tooltip.textContent).toContain(`Remaining${remaining} tokens`);
+    expect(tooltip.textContent).toContain('View snapshot');
     expect(
       tooltip.querySelector<HTMLElement>('[data-level]')?.style.width,
     ).toBe('5.36%');
@@ -1975,7 +2007,7 @@ describe('ChatEditor context usage ring', () => {
       document.getElementById(
         ring(container)!.getAttribute('aria-describedby')!,
       )?.textContent,
-    ).toBe('53,600 of 1,000,000 tokens used');
+    ).toBe(`${used} of ${total} tokens used`);
   });
 
   it('shows zero remaining capacity when usage exceeds the context window', async () => {
@@ -3813,7 +3845,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toContain('Full Access');
+    expect(trigger.textContent).toBe('');
+    expect(trigger.getAttribute('aria-description')).toBe('Full Access');
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),
@@ -4415,9 +4449,10 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     rerenderChatEditor(container, { ...props, planMode: false });
     expect(button.getAttribute('aria-checked')).toBe('false');
     expect(
-      container.querySelector('[data-toolbar-measure="mode:expanded"]')
-        ?.textContent,
-    ).toContain('Full Access');
+      container
+        .querySelector('[data-web-shell-mode-button]')
+        ?.getAttribute('aria-description'),
+    ).toBe('Full Access');
   });
 
   it.each([
@@ -4601,10 +4636,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 50 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 10 } as DOMRect;
         }
         if (
@@ -4620,16 +4655,17 @@ describe('ChatEditor toolbar popovers', () => {
       .mockImplementation(function () {
         if (!this.hasAttribute('data-web-shell-toolbar-leading')) return 0;
         leadingWidthReads += 1;
-        const modeButton = this.querySelector('[data-web-shell-mode-button]');
-        const expanded = Array.from(
-          modeButton?.querySelectorAll('span') ?? [],
-        ).some((span) => Boolean(span.textContent?.trim()));
-        return expanded ? 101 : 50;
+        return this.querySelector('[data-web-shell-plan-control]')?.textContent
+          ? 101
+          : 50;
       });
 
     try {
       expect(() =>
-        renderChatEditor({ visibleToolbarActions: ['approvalMode'] }),
+        renderChatEditor({
+          visibleToolbarActions: ['approvalMode', 'plan'],
+          onTogglePlan: vi.fn(),
+        }),
       ).not.toThrow();
       expect(leadingWidthReads).toBe(1);
     } finally {
@@ -4638,8 +4674,8 @@ describe('ChatEditor toolbar popovers', () => {
     }
   });
 
-  it('gives the approval label first use of the width toggle space', () => {
-    const mode = '[data-web-shell-mode-button]';
+  it('gives the Plan label first use of the width toggle space', () => {
+    const mode = '[data-web-shell-plan-control]';
     const toggle = 'button[aria-label="Ultra wide"]';
     let toolbarWidth = 213;
     const resizeCallbacks = new Map<Element, () => void>();
@@ -4658,10 +4694,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 68 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 20 } as DOMRect;
         }
         if (this.querySelector(':scope > [data-web-shell-toolbar-leading]')) {
@@ -4681,7 +4717,8 @@ describe('ChatEditor toolbar popovers', () => {
     try {
       const container = renderChatEditor({
         showChatWidthToggle: true,
-        visibleToolbarActions: ['approvalMode', 'widthMode'],
+        visibleToolbarActions: ['approvalMode', 'plan', 'widthMode'],
+        onTogglePlan: vi.fn(),
         onChatWidthModeChange: vi.fn(),
       });
       const toolbar = container.querySelector(
@@ -4775,6 +4812,32 @@ describe('ChatEditor toolbar popovers', () => {
     expect(
       document.querySelector('[data-web-shell-toolbar-popover]'),
     ).toBeNull();
+  });
+
+  it('shows vendor icons on model rows without changing their names', () => {
+    renderChatEditor({
+      visibleToolbarActions: ['model'],
+      availableModels: [
+        {
+          id: 'deepseek-v4.1-flash',
+          label: 'DeepSeek V4.1',
+          authType: 'anthropic',
+          baseUrl: 'https://relay.example/api',
+        },
+        { id: 'qwen-plus', label: 'Qwen Plus' },
+      ],
+    });
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    const vendor = (id: string) =>
+      document
+        .querySelector(`[data-model-id="${id}"] [data-model-vendor]`)
+        ?.getAttribute('data-model-vendor');
+    expect(vendor('deepseek-v4.1-flash')).toBe('deepseek');
+    expect(vendor('qwen-plus')).toBe('qwen');
   });
 
   it.each([
@@ -7680,8 +7743,9 @@ describe('ChatEditor mobile composer actions', () => {
       const modelButton = controlsRow.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-button]',
       )!;
-      expect(modeButton.textContent).toContain('Full Access');
-      expect(modeButton.className).not.toContain('toolBtnCompact');
+      expect(modeButton.textContent).toBe('');
+      expect(modeButton.getAttribute('aria-description')).toBe('Full Access');
+      expect(modeButton.className).toContain('toolBtnCompact');
       expect(planButton.textContent).toContain('Plan');
       expect(modelButton.textContent).toContain('qwen3.5-plus');
       expect(modelButton.className).not.toContain('toolBtnCompact');
@@ -8460,7 +8524,7 @@ describe('ChatEditor mobile composer actions', () => {
     expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
   });
 
-  it('announces the accept on the right key exactly when a completion matches', () => {
+  it('announces caret movement for any non-empty draft', () => {
     mobileComposer('run');
     visibleFollowup();
     const container = renderChatEditor({ visibleToolbarActions: [] });
@@ -8468,7 +8532,7 @@ describe('ChatEditor mobile composer actions', () => {
       container
         .querySelector('[data-web-shell-mobile-caret-right]')
         ?.getAttribute('aria-label'),
-    ).toBe('Accept suggestion');
+    ).toBe('Move cursor right');
     mobileComposer('other');
     rerenderChatEditor(container, { visibleToolbarActions: [] });
     expect(

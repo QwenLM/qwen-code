@@ -17,7 +17,7 @@ import {
   assertVoiceBaseUrlNetworkAllowed,
   resolveVoiceStreamConfig,
   transcribeVoiceAudio,
-} from '../../services/voice-transcriber.js';
+} from '@qwen-code/serve/support/services/voice-transcriber.js';
 import { openVoiceStream } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import { openQwenAsrRealtimeStream } from '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js';
 import { openVoiceStreamWithRetry } from '@qwen-code/serve/support/ui/voice/voice-stream-retry.js';

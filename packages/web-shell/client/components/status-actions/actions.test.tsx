@@ -138,7 +138,7 @@ it('requires reliable completion of every task for synthesis', () => {
 
 it.each(WEB_SHELL_LANGUAGES)(
   'gates status actions, submits PR suggestions and only fills drafts in %s',
-  (language) => {
+  async (language) => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const host = document.createElement('div');
@@ -149,6 +149,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       onTasks = vi.fn();
     const options = {
       ...owner,
+      language,
       connection: owner,
       primary: true,
       idle: true,
@@ -164,17 +165,19 @@ it.each(WEB_SHELL_LANGUAGES)(
       onTasks,
       tasks: [task],
     };
+    let showDetails = false;
     function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-      return useStatusTail(props).leadingTail;
+      const { leadingTail, prDetails, hasStatusActions } = useStatusTail(props);
+      return (
+        <I18nProvider language={props.language}>
+          <div data-priority={hasStatusActions}>
+            {showDetails ? prDetails : leadingTail}
+          </div>
+        </I18nProvider>
+      );
     }
     function render(overrides: Partial<Parameters<typeof useStatusTail>[0]>) {
-      act(() =>
-        root.render(
-          <I18nProvider language={language}>
-            <Probe props={{ ...options, ...overrides }} />
-          </I18nProvider>,
-        ),
-      );
+      act(() => root.render(<Probe props={{ ...options, ...overrides }} />));
     }
     const off = {
       settings: [
@@ -207,11 +210,24 @@ it.each(WEB_SHELL_LANGUAGES)(
           tasks: [],
         },
         { empty: false },
-        { suggestions: [`  ${text.prompt} `] },
+        { tasks: [{ ...task, status: 'running' as const }] },
+        { tasks: [], summary: { ...summary, workspaceCwd: '/other' } },
       ]) {
         render(blocked);
         expect(host.textContent).toBe('before');
+        expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+          'false',
+        );
       }
+      render({ tasks: [], summary });
+      expect(host.textContent).toContain(text.review);
+      expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+        'true',
+      );
+      render({});
+      expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+        'true',
+      );
       render({
         primary: false,
         workspaceSettingsState: { status: off },
@@ -234,9 +250,9 @@ it.each(WEB_SHELL_LANGUAGES)(
         return true;
       });
       const prOptions = {
-        language,
         watch: null,
         compact: true,
+        fill: vi.fn((_prompt: string) => true),
         submit,
         clear: vi.fn(),
       };
@@ -303,9 +319,101 @@ it.each(WEB_SHELL_LANGUAGES)(
       render({ prOptions, summary });
       expect(chips()).toHaveLength(2);
       expect(chips()[0]!.textContent).toContain('#12');
+      expect(host.querySelector('[data-web-shell-followup-edit]')).toBeNull();
       act(() => chips()[0]!.click());
-      expect(submit).toHaveBeenCalledOnce();
-      expect(submit.mock.calls[0]![0]).toContain(pr.url);
+      expect(prOptions.fill).toHaveBeenCalledOnce();
+      const filled = prOptions.fill.mock.calls[0]![0];
+      expect(filled).toContain(pr.url);
+      expect(filled).toContain(prMessages[language].push);
+      expect(submit).not.toHaveBeenCalled();
+      vi.setSystemTime(now + 300000);
+      act(() => chips()[1]!.click());
+      expect(prOptions.fill).toHaveBeenCalledOnce();
+      vi.setSystemTime(now);
+      showDetails = true;
+      render({ prOptions, summary });
+      const preview = () => {
+        act(() =>
+          host
+            .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+            .click(),
+        );
+        const area = document.querySelector('textarea')!;
+        expect(area.value).toContain(pr.url);
+        expect(area.value).toContain(prMessages[language].push);
+        return area;
+      };
+      const original = preview();
+      render({
+        prOptions: { ...prOptions, preparing: true },
+        summary,
+        blocked: true,
+      });
+      expect(original.isConnected).toBe(true);
+      expect(original.readOnly).toBe(true);
+      expect(chips()[0]!.disabled).toBe(true);
+      render({ prOptions, summary: { ...summary } });
+      expect(original.readOnly).toBe(false);
+      expect(original.isConnected).toBe(true);
+      render({
+        prOptions,
+        summary: {
+          ...summary,
+          prs: [{ ...pr, activity: { ...activity, headSha: 'c'.repeat(40) } }],
+        },
+      });
+      expect(original.isConnected).toBe(false);
+      const replaced = preview();
+      const other = { ...owner, sessionId: 'other' };
+      render({
+        prOptions,
+        connection: other,
+        summary: {
+          ...summary,
+          ...other,
+          prs: [{ ...pr, activity: { ...activity, headSha: 'c'.repeat(40) } }],
+        },
+      });
+      expect(chips()).toHaveLength(3);
+      expect(replaced.isConnected).toBe(false);
+      const expired = preview();
+      vi.setSystemTime(now + 300000);
+      act(() =>
+        expired.nextElementSibling!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        ),
+      );
+      expect(submit).not.toHaveBeenCalled();
+      expect(prOptions.clear).not.toHaveBeenCalled();
+      vi.setSystemTime(now);
+      render({ prOptions, summary });
+      const area = preview();
+      const send = area.nextElementSibling as HTMLButtonElement;
+      const edit = (value: string) =>
+        act(() => {
+          Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            'value',
+          )!.set!.call(area, value);
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      const edited = area.value + '\nCheck tests first.';
+      edit(' \n ');
+      expect(send.disabled).toBe(true);
+      act(() => send.click());
+      expect(submit).not.toHaveBeenCalled();
+      edit(edited);
+      submit.mockReturnValueOnce(false);
+      await act(async () => send.click());
+      expect(area.isConnected).toBe(true);
+      expect(area.value).toBe(edited);
+      expect(prOptions.clear).not.toHaveBeenCalled();
+      act(() => send.click());
+      expect(submit.mock.calls.map(([prompt]) => prompt)).toEqual([
+        edited,
+        edited,
+      ]);
+      expect(area.isConnected).toBe(false);
       expect(chips()).toHaveLength(0);
       render({
         prOptions,
@@ -314,7 +422,7 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...activity, headSha: 'b'.repeat(40) } }],
         },
       });
-      expect(chips()).toHaveLength(2);
+      expect(chips()).toHaveLength(3);
       act(() => chips()[1]!.click());
       expect(chips()[0]!.textContent).toBe(
         `PR #12: ${prMessages[language].labels.all}`,
@@ -350,8 +458,14 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(commentPrompt).toContain(prMessages[language].labels.comment);
       expect(commentPrompt).toContain(prMessages[language].read);
       expect(commentPrompt).not.toContain(prMessages[language].push);
+      showDetails = false;
       render({});
-      expect(host.textContent).toContain(text.draft);
+      const group = host.querySelector('[role="group"]')!;
+      expect(group.textContent).toContain(text.title);
+      expect(group.getAttribute('aria-label')).toBe(text.title);
+      const dismiss = group.querySelector('button[aria-label]')!;
+      expect(dismiss.getAttribute('aria-label')).toBe(text.dismiss);
+      expect(group.textContent).toContain(text.draft);
       editor.getText.mockReturnValueOnce('unsaved');
       act(() => host.querySelector('button')!.click());
       expect(editor.insertText).not.toHaveBeenCalled();

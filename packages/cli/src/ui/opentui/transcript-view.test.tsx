@@ -178,6 +178,7 @@ import {
   projectItemToStreamEvent,
 } from './item-projection.js';
 import { ToolCallStatus, type HistoryItem } from '../types.js';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import { MAX_MOUNTED_ITEMS } from './transcript-window.js';
 import { wrappedRows } from './dialogs-core.js';
 import { EventEmitter } from 'node:events';
@@ -364,6 +365,23 @@ describe('OpenTuiTranscriptView', () => {
       view?.unmount();
       vi.useRealTimers();
     }
+  });
+
+  it('shows allowlisted apiErrorDetail on a compaction failure row', () => {
+    const item: LiveHistoryItem = {
+      kind: 'compaction',
+      id: 'cmp-detail',
+      compression: {
+        isPending: false,
+        originalTokenCount: 100,
+        newTokenCount: 100,
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      },
+    };
+    const view = render(<OpenTuiTranscriptView items={[item]} />);
+    expect(view.container.textContent).toContain('HTTP 429 (rate-limit)');
+    view.unmount();
   });
 
   it('filters restored suppression only at display time, including full-detail mode', () => {

@@ -183,6 +183,15 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
         route: 'POST /autofix-pr/fleet/resume',
       });
     }
+    for (const path of [
+      '/autofix-pr/fleet/audit',
+      '/AUTOFIX-PR/FLEET/AUDIT',
+      '/autofix-pr/fleet/audit/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/audit',
+      });
+    }
   });
 
   it('includes deferred runtime wait in the request span', () => {
@@ -583,6 +592,37 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       }),
       expect.any(Function),
     );
+  });
+
+  it('attributes workspace bookmark mutations to the target workspace and decoded session', () => {
+    for (const [method, route] of [
+      ['PUT', 'PUT /workspaces/:workspace/session/:id/bookmarks/:turnId'],
+      ['DELETE', 'DELETE /workspaces/:workspace/session/:id/bookmarks/:turnId'],
+    ] as const) {
+      const req = mockReq(
+        method,
+        '/workspaces/ws-secondary/session/session%2F1/bookmarks/turn-1',
+      );
+      expect(resolveDaemonTelemetryRoute(req)).toEqual({
+        route,
+        sessionId: 'session/1',
+      });
+
+      const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
+      const res = mockRes(200);
+      mw(req, res, vi.fn() as unknown as NextFunction);
+      res.emit('finish');
+
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method,
+          route,
+          sessionId: 'session/1',
+          workspaceHash: 'hash:/workspace/secondary',
+        }),
+        expect.any(Function),
+      );
+    }
   });
 
   it('attributes Hook-page reads to a stable workspace route and decoded session', () => {
@@ -1349,20 +1389,20 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
 describe('legacy session telemetry route catalog', () => {
   // MCP App calls, attachment uploads, the batch live-state snapshot, Mod rows,
   // restart recovery snapshots, shell runtime, worktree, message group,
-  // streaming search, title suggestion, chapter titles, and Generated UI state
-  // and retirement routes resolve ownership in the handler, preserving two
-  // pre-resolved routes.
-  it('contains 106 unique routes with the audited 104/2 attribution split', () => {
+  // streaming search, title suggestion, chapter titles, turn bookmarks, and
+  // Generated UI state and retirement routes resolve ownership in the handler,
+  // preserving two pre-resolved routes.
+  it('contains 110 unique routes with the audited 108/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(106);
-    expect(new Set(keys).size).toBe(106);
+    expect(keys).toHaveLength(110);
+    expect(new Set(keys).size).toBe(110);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(104);
+    ).toHaveLength(108);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

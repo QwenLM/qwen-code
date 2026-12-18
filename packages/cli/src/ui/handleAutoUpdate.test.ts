@@ -29,7 +29,7 @@ const { mockT, identityT } = vi.hoisted(() => {
   return { identityT, mockT: vi.fn(identityT) };
 });
 
-vi.mock('../i18n/index.js', () => ({ t: mockT }));
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({ t: mockT }));
 
 vi.mock('../utils/installationInfo.js', async () => {
   const actual = await vi.importActual('../utils/installationInfo.js');

@@ -6,6 +6,7 @@
 
 import * as React from 'react';
 import { cn } from '@/lib/utils';
+import { CARE_MODE_MIN_FONT_SCALE } from '../care-mode/care-mode';
 import { useI18n } from '../i18n';
 import {
   cycleFontScalePreference,
@@ -45,14 +46,25 @@ export const FontSizeQuickSwitcher = React.forwardRef<
   ref,
 ) {
   const { t } = useI18n();
-  const { preference, scale, step, cycle, canDecrease, canIncrease } =
-    useFontScale();
+  const {
+    preference,
+    scale,
+    careModeActive,
+    step,
+    cycle,
+    canDecrease,
+    canIncrease,
+  } = useFontScale();
 
   const percent = formatFontScalePercent(scale);
   const currentLabel = t(OPTION_LABEL_KEYS[preference]);
 
   if (compact) {
-    const nextPref = cycleFontScalePreference(preference, scale);
+    const nextPref = cycleFontScalePreference(
+      preference,
+      scale,
+      careModeActive ? CARE_MODE_MIN_FONT_SCALE : undefined,
+    );
     const nextLabel = t(OPTION_LABEL_KEYS[nextPref]);
     const cycleLabel = t('fontScale.quick.cycle', {
       label: currentLabel,

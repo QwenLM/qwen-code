@@ -632,6 +632,16 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(out.body['error']).toBe(code);
     });
 
+    it('anchors the diverged fatal match to the end of stderr', async () => {
+      // A newline-bearing URL is echoed verbatim mid-stderr; an embedded
+      // divergence fatal followed by more output must stay unclassified.
+      const urlNewlineOut = await classify(
+        "warning: url contains a newline in its path component: https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git\nfatal: credential url cannot be parsed: 'https://example.invalid'",
+      );
+      expect(urlNewlineOut.status).toBe(500);
+      expect(String(urlNewlineOut.body['error'])).toMatch(/credential url/i);
+    });
+
     it('preserves a trailing fatal line past the 512-char client cap without widening loose keyword matching', async () => {
       const trailingFatal =
         'fatal: Need to specify how to reconcile divergent branches.';
@@ -703,6 +713,53 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       const emptyHeadMessage = String(emptyHeadOut.body['error']);
       expect(emptyHeadMessage).toBe(tightTail);
       expect(emptyHeadMessage.startsWith('\n...\n')).toBe(false);
+
+      // M10 (`headBudget <= 0`): an oversized single diagnostic line cannot
+      // fit whole, so keep a bounded head prefix plus the start of the tail
+      // inside the 512-char cap instead of dropping the head entirely.
+      const overLongFatal = `fatal: unable to access 'https://example.invalid/${'u'.repeat(600)}': Could not resolve host`;
+      const overLongOut = await classify(
+        `${'x'.repeat(200)}\n${overLongFatal}`,
+      );
+      expect(overLongOut.status).toBe(500);
+      expect(String(overLongOut.body['error'])).toBe(
+        `${'x'.repeat(200)}\n...\n${overLongFatal.slice(0, 307)}`,
+      );
+
+      // A stash-pull failure leads with the recovery pointer (the only
+      // inline reference to the stash entry) and ends with git's detail; a
+      // huge final `error:` line must not drop that notice.
+      const stashNotice = `update failed and your local changes could not be restored automatically; they are kept in stash entry ${'a'.repeat(40)}:`;
+      const hugeRebaseError = `error: could not apply ${'b'.repeat(40)}... ${'s'.repeat(600)}`;
+      const stashOut = await classify(`${stashNotice}\n${hugeRebaseError}`);
+      expect(stashOut.status).toBe(500);
+      const stashMessage = String(stashOut.body['error']);
+      expect(stashMessage.length).toBeLessThanOrEqual(512);
+      expect(stashMessage.startsWith(`${stashNotice}\n...\n`)).toBe(true);
+      expect(stashMessage).toContain('error: could not apply ');
+
+      // The split cut can also land inside a surrogate pair in the head:
+      // drop the dangling high surrogate instead of emitting malformed UTF-16.
+      const splitHead = `${'q'.repeat(252)}\uD83D\uDE00${'r'.repeat(20)}`;
+      const splitOut = await classify(`${splitHead}\n${hugeRebaseError}`);
+      expect(splitOut.status).toBe(500);
+      const splitMessage = String(splitOut.body['error']);
+      expect(splitMessage.length).toBeLessThanOrEqual(512);
+      expect(splitMessage.startsWith(`${'q'.repeat(252)}\n...\n`)).toBe(true);
+
+      // `tailStart === -1`: non-diagnostic long text keeps the first 512 chars.
+      const noDiag = `remote: ${'a'.repeat(600)}`;
+      const noDiagOut = await classify(noDiag);
+      expect(noDiagOut.status).toBe(500);
+      expect(String(noDiagOut.body['error'])).toBe(noDiag.slice(0, 512));
+
+      // M9 (`tailLineEnd <= 512`): an early diagnostic followed by >512 chars of
+      // non-diagnostic tail keeps the head prefix rather than re-slicing.
+      const earlyDiag = 'fatal: early diagnostic line.';
+      const earlyLongTail = `${'p'.repeat(100)}\n${earlyDiag}\n${'t'.repeat(600)}`;
+      const earlyOut = await classify(earlyLongTail);
+      expect(earlyOut.status).toBe(500);
+      expect(String(earlyOut.body['error'])).toBe(earlyLongTail.slice(0, 512));
     });
 
     it('bounds the loose keyword branches to the capped slice', async () => {
@@ -1401,6 +1458,62 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       'untracked\n',
     );
     expect(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'))).toBe(false);
+  });
+
+  it('preserves trailing fatal diagnostics on typed stash pull failure and ignores newline URL injection', async () => {
+    // gitEnv() scrubs every GIT_* variable (including GIT_CONFIG_GLOBAL /
+    // GIT_CONFIG_NOSYSTEM) before spawning git, so a throwaway HOME — which
+    // survives the scrub — is the seam that isolates the global pull policy.
+    const tmpHome = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-gitbranch-home-')),
+    );
+    tmpRoots.push(tmpHome);
+    const prevHome = process.env['HOME'];
+    const prevXdgConfigHome = process.env['XDG_CONFIG_HOME'];
+    process.env['HOME'] = tmpHome;
+    delete process.env['XDG_CONFIG_HOME'];
+    try {
+      const dir = makeRepo();
+      const clone = makeUpstream(dir);
+      git(dir, 'config', '--unset', 'pull.rebase');
+      commitAndPush(clone, 'remote-only.txt', 'remote\n');
+      fs.writeFileSync(path.join(dir, 'local-only.txt'), 'local\n');
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-q', '-m', 'local');
+      fs.writeFileSync(path.join(dir, 'b.txt'), 'untracked\n');
+
+      const stashResp = await request(appWithWorkspace(dir))
+        .post('/workspace/git/pull')
+        .send({ stash: true });
+      expect(stashResp.status).toBe(409);
+      expect(stashResp.body.error).toBe('pull_failed');
+      expect(stashResp.body.message).toContain('restored');
+      expect(stashResp.body.message).toContain(
+        'fatal: Need to specify how to reconcile divergent branches.',
+      );
+      expect(String(stashResp.body.message)).toContain('\n...\n');
+      expect(String(stashResp.body.message).length).toBeLessThanOrEqual(512);
+
+      git(
+        dir,
+        'remote',
+        'set-url',
+        'origin',
+        'https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git',
+      );
+      const urlResp = await request(appWithWorkspace(dir))
+        .post('/workspace/git/pull')
+        .send({});
+      expect(urlResp.status).toBe(500);
+      expect(urlResp.body.error).not.toBe('diverged');
+      expect(String(urlResp.body.error)).toMatch(/newline|credential url/i);
+    } finally {
+      if (prevHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = prevHome;
+      if (prevXdgConfigHome === undefined)
+        delete process.env['XDG_CONFIG_HOME'];
+      else process.env['XDG_CONFIG_HOME'] = prevXdgConfigHome;
+    }
   });
 
   it('discards the local changes and updates with force', async () => {

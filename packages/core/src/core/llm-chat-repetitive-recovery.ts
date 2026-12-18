@@ -182,7 +182,15 @@ export function createRepetitiveRecoveryError(
         : attemptedRecovery
           ? 'Automatic session compaction did not recover the session.'
           : 'Automatic session compaction already ran or failed for this history; stopping to prevent recursive recovery.';
-  const actionableError = new Error(`${info.message} ${detail}`, { cause });
+  const detailSuffix = reactiveInfo?.apiErrorDetail
+    ? ` (${reactiveInfo.apiErrorDetail})`
+    : '';
+  const actionableError = new Error(
+    `${info.message} ${detail}${detailSuffix}`,
+    {
+      cause,
+    },
+  );
   if (info.status !== undefined) {
     Object.assign(actionableError, { status: info.status });
   }
