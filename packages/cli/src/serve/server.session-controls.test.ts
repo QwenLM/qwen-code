@@ -17,10 +17,8 @@ import {
 import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { describe, it, expect, vi } from 'vitest';
-import {
-  BTW_MAX_INPUT_LENGTH,
-  TrustGateError,
-} from '@qwen-code/qwen-code-core';
+import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
 import {
   InvalidClientIdError,
   SessionShellClientRequiredError,
