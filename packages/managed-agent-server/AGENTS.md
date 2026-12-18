@@ -163,7 +163,9 @@ rather than substituting H2 or claiming acceptance.
 
 Before MySQL tests, verify MySQL 8.4, task-owned credentials/permissions, and
 required server settings (`max_allowed_packet >= 134217728` for large-object
-cases; Linux CI uses `--innodb-use-native-aio=0` and `--skip-log-bin`;
+cases; `--transaction-isolation=READ-COMMITTED` so raw test connections satisfy
+the session isolation contract; Linux CI uses `--innodb-use-native-aio=0` and
+`--skip-log-bin`;
 multi-fork runs require one MySQL instance per fork to isolate server-wide
 deadlock counters). Hand-started instances must follow the
 [disposable MySQL safety procedure](README.md#disposable-mysql-safety): capped
