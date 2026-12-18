@@ -31,7 +31,14 @@ import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import {
   WebShellCustomizationProvider,
   type MarkdownTableMode,
+  type WebShellArtifactCustomization,
+  type WebShellCustomization,
 } from './customization';
+import type {
+  ArtifactFilter,
+  TurnOutputOpenRequest,
+} from './components/artifacts/TurnOutputs';
+import type { WebShellArtifactsProvider } from './components/artifacts/session-artifact-contract';
 import {
   I18nProvider,
   languageDirection,
@@ -130,6 +137,10 @@ export interface ManagedAgentWebShellProps
   theme?: WebShellTheme;
   themePresets?: WebShellThemePresets;
   brand?: WebShellBrand;
+  filterArtifact?: ArtifactFilter;
+  artifact?: WebShellArtifactCustomization;
+  artifactsProvider?: WebShellArtifactsProvider;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   /** Optional Care Mode override; defaults to browser-local Care Mode preference. */
   careMode?: boolean;
   className?: string;
@@ -189,6 +200,10 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     theme = WebShellThemeId.Dark,
     themePresets,
     brand = {},
+    filterArtifact,
+    artifact,
+    artifactsProvider,
+    onRightPanelOpen,
     className,
     style,
     baseUrl,
@@ -441,11 +456,23 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     portalRoot,
     props.tokenSyncKey,
   ]);
-  const emptyMap = useMemo(() => new Map(), []);
-  const customization = useMemo(
-    () => ({ markdownTableMode }),
-    [markdownTableMode],
+  const customizationValue = useMemo<WebShellCustomization>(
+    () => ({
+      markdownTableMode,
+      ...(filterArtifact ? { filterArtifact } : {}),
+      ...(artifact ? { artifact } : {}),
+      ...(artifactsProvider ? { artifactsProvider } : {}),
+      ...(onRightPanelOpen ? { hostOwnsArtifactPreview: true } : {}),
+    }),
+    [
+      artifact,
+      artifactsProvider,
+      filterArtifact,
+      markdownTableMode,
+      onRightPanelOpen,
+    ],
   );
+  const emptyMap = useMemo(() => new Map(), []);
   if (acpConversationCwd !== undefined && baseUrl == null) {
     throw new Error(
       'Managed ACP conversation requires a Java Managed Agent baseUrl.',
@@ -475,7 +502,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         <BrandProvider value={brand}>
           <I18nProvider language={resolvedLanguage}>
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <WebShellCustomizationProvider value={customization}>
+              <WebShellCustomizationProvider value={customizationValue}>
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
                     <FontScaleProvider careModeEnabled={props.careMode}>
@@ -553,10 +580,10 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                             }
                             navigationActive={navigationActive}
                             navigationSearch={navigationSearch}
+                            onRightPanelOpen={onRightPanelOpen}
                           />
                         )}
                         {/* The managed-only shell has no App toast state; host
-
                           the window toast channel here so nested controls'
                           requestToast notices are not silently dropped. The
                           scope keeps co-mounted shells from showing each

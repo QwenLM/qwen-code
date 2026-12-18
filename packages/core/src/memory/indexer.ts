@@ -586,7 +586,7 @@ export async function rebuildAutoMemoryIndexAtRoot(
 ): Promise<string> {
   if (!existsSync(root)) return '';
   await resolveTrustedMemoryRoot(root, getMemoryRootTrustedAnchor(root, owner));
-  // Preserve this compatibility entry point's mtime order, even for team roots.
+  // Private roots rank by usage; team roots keep their scan order.
   const { docs, omitted, skipped } = await scanAutoMemoryIndexDocumentsFromRoot(
     root,
     scope,
