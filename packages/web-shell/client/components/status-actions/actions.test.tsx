@@ -138,7 +138,7 @@ it('requires reliable completion of every task for synthesis', () => {
 
 it.each(WEB_SHELL_LANGUAGES)(
   'gates status actions, submits PR suggestions and only fills drafts in %s',
-  (language) => {
+  async (language) => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const host = document.createElement('div');
@@ -387,9 +387,33 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(prOptions.clear).not.toHaveBeenCalled();
       vi.setSystemTime(now);
       render({ prOptions, summary });
-      act(() => chips()[0]!.click());
-      expect(submit).toHaveBeenCalledOnce();
-      expect(submit.mock.calls[0]![0]).toContain(pr.url);
+      const area = preview();
+      const send = area.nextElementSibling as HTMLButtonElement;
+      const edit = (value: string) =>
+        act(() => {
+          Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            'value',
+          )!.set!.call(area, value);
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      const edited = area.value + '\nCheck tests first.';
+      edit(' \n ');
+      expect(send.disabled).toBe(true);
+      act(() => send.click());
+      expect(submit).not.toHaveBeenCalled();
+      edit(edited);
+      submit.mockReturnValueOnce(false);
+      await act(async () => send.click());
+      expect(area.isConnected).toBe(true);
+      expect(area.value).toBe(edited);
+      expect(prOptions.clear).not.toHaveBeenCalled();
+      act(() => send.click());
+      expect(submit.mock.calls.map(([prompt]) => prompt)).toEqual([
+        edited,
+        edited,
+      ]);
+      expect(area.isConnected).toBe(false);
       expect(chips()).toHaveLength(0);
       render({
         prOptions,

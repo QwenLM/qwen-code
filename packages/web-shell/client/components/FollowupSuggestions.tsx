@@ -154,9 +154,15 @@ export function useFillFollowup(
     (text: string) => {
       const editor = editorRef.current;
       if (!editor || editor.isShellMode()) return false;
+      const draft = editor.getText();
+      // The submit path also treats command prefixes in prompt mode specially.
+      if (/^\s*[!/]/.test(draft)) return false;
       // The hidden textarea must be visible before insertText focuses it.
       if (expand) flushSync(expand);
-      const draft = editor.getText();
+      if (draft === text || draft.endsWith('\n' + text)) {
+        editor.focus();
+        return true;
+      }
       const prefix = draft && !draft.endsWith('\n') ? '\n' : '';
       editor.insertText(prefix + text, { position: 'end' });
       return true;

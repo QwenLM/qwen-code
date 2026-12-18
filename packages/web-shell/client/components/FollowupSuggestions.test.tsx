@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import type { ReactNode } from 'react';
+import type { EditorHandle } from '../hooks/useComposerCore';
 import {
   FollowupSuggestions,
   useFillFollowup,
@@ -174,11 +175,13 @@ describe('useFollowupTranscriptTail', () => {
   let result: TailResult;
   const editor = {
     selectFollowupChip: vi.fn(),
+    focus: vi.fn(),
     insertText: vi.fn(),
     getText: vi.fn(() => ''),
     isShellMode: vi.fn(() => false),
   };
-  const editorRef = { current: editor as never };
+  const editorRef: { current: EditorHandle | null } = { current: null };
+  const expand = vi.fn();
   const commit = vi.fn();
 
   function Harness(props: {
@@ -194,13 +197,16 @@ describe('useFollowupTranscriptTail', () => {
       suggestions: props.suggestions,
       hidden: props.hidden,
       disabled: props.disabled,
-      onFill: useFillFollowup(editorRef),
+      onFill: useFillFollowup(editorRef, expand),
       onCommitFollowup: commit,
     });
     return <I18nProvider language="en">{result.tailContent}</I18nProvider>;
   }
 
   function mount(props: Parameters<typeof Harness>[0]) {
+    editorRef.current = editor as unknown as EditorHandle;
+    expand.mockClear();
+    editor.focus.mockClear();
     editor.selectFollowupChip.mockClear();
     editor.insertText.mockClear();
     commit.mockClear();
@@ -270,6 +276,7 @@ describe('useFollowupTranscriptTail', () => {
       '[data-web-shell-followup-chip]',
     )!;
     act(() => chip.click());
+    expect(expand).toHaveBeenCalledBefore(editor.insertText);
     expect(editor.insertText).toHaveBeenCalledExactlyOnceWith(text, {
       position: 'end',
     });
@@ -277,18 +284,31 @@ describe('useFollowupTranscriptTail', () => {
     expect(commit).toHaveBeenCalledOnce();
   });
 
-  it('leaves shell commands and the suggestion list intact', () => {
-    mount({ suggestions: ['A'] });
-    editor.isShellMode.mockReturnValueOnce(true);
-    act(() =>
-      container!
-        .querySelector<HTMLButtonElement>('[data-web-shell-followup-chip]')!
-        .click(),
-    );
-    expect(editor.insertText).not.toHaveBeenCalled();
-    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
-    expect(commit).not.toHaveBeenCalled();
-  });
+  it.each(['!test', '  !test', '/help', '  /help', 'shell', 'missing'])(
+    'does not expand or consume a suggestion for %s',
+    (draft) => {
+      mount({ suggestions: ['A'] });
+      if (draft === 'missing') editorRef.current = null;
+      else if (draft === 'shell') editor.isShellMode.mockReturnValueOnce(true);
+      else editor.getText.mockReturnValueOnce(draft);
+      act(() => container!.querySelector('button')!.click());
+      expect(expand).not.toHaveBeenCalled();
+      expect(editor.insertText).not.toHaveBeenCalled();
+      expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['A', 'draft\nA'])(
+    'refocuses an unchanged suggestion in %j',
+    (draft) => {
+      mount({ suggestions: ['A'] });
+      editor.getText.mockReturnValueOnce(draft);
+      act(() => container!.querySelector('button')!.click());
+      expect(editor.focus).toHaveBeenCalled();
+      expect(editor.insertText).not.toHaveBeenCalled();
+    },
+  );
 
   it('updates tailContent when only leadingTail or only suggestions changes', () => {
     const leadV1 = <div data-lead="v1" />;

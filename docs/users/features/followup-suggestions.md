@@ -38,7 +38,7 @@ When Web Shell prioritizes a PR or task action, it hides both the inline predict
 In Web Shell, set `ui.followupSuggestionCount` to `2` or `3` to show a clickable list of follow-up options directly below the latest assistant response instead of the single inline hint, ordered most likely first:
 
 - Select a suggestion to put the full text in the composer. You can also focus it and press `Enter` or `Space`. On touch devices, selecting a suggestion opens the composer if it is collapsed.
-- If you already have a draft, the suggestion starts on a new line after it. Your existing text, tags and attachments stay in place. Review the combined draft before sending it. In shell mode, exit the shell first.
+- If you already have a draft, the suggestion starts on a new line after it. Your existing text, tags and attachments stay in place. Review the combined draft before sending it. Suggestions leave shell mode and drafts starting with `!` or `/` unchanged.
 - PR shortcuts below a reply fill the full instructions, including the PR URL. In the separate PR header details, selecting the label still sends the prompt and the pencil opens a preview.
 - Chips replace the inline ghost-text hint (and on touch devices, the single tappable fill chip) for that turn — a turn produces one face or the other, never both.
 - Typing does not hide the list. If you return to the session or reload the page in the same tab within 30 minutes of the list first appearing, Web Shell can restore a cached list without another model call. You must still be using the same server, credentials and workspace, and the list must still match the latest completed foreground reply. Used or dismissed lists do not return. Only prompts you send appear in prompt history.

@@ -8,15 +8,18 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-for (const { width, expiry, keyboard } of [
+for (const { width, expiry, keyboard, details } of [
   { width: 1360 },
   { width: 390 },
   { width: 1280, keyboard: true },
+  { width: 1280, details: true },
   { width: 1360, expiry: true },
 ]) {
   const title = expiry
     ? 'PR suggestions yield to the same prediction on expiry'
-    : `PR suggestions fill the composer without sending at ${width}px`;
+    : details
+      ? 'PR header details send the edited prompt and preserve the draft'
+      : `PR suggestions fill the composer without sending at ${width}px`;
   test(`${title} @smoke`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     if (expiry) await page.clock.install();
@@ -100,12 +103,40 @@ for (const { width, expiry, keyboard } of [
       return;
     }
     await expect(page.locator('[data-web-shell-followup-edit]')).toHaveCount(0);
+    if (details) {
+      await page.keyboard.type('unsent draft');
+      await page.locator('[data-web-shell-sidebar-collapse]').click();
+      await page.locator('[data-web-shell-session-pr-summary]').click();
+      await page.locator('[data-web-shell-followup-edit]').first().click();
+      const dialog = page.getByRole('dialog', {
+        name: 'Preview and edit suggestion',
+      });
+      const field = dialog.getByRole('textbox');
+      const prompt = await field.inputValue();
+      expect(prompt).toContain(url);
+      const send = dialog.getByRole('button', { name: 'Send' });
+      await field.fill('  \n ');
+      await expect(send).toBeDisabled();
+      expect(daemon.promptRequests()).toHaveLength(0);
+      const edited = prompt + '\nInspect tests first.';
+      await field.fill(edited);
+      await send.click();
+      await expect.poll(() => daemon.promptRequests().length).toBe(1);
+      expect(daemon.promptRequests()[0]?.body).toMatchObject({
+        prompt: [{ type: 'text', text: edited }],
+      });
+      await expect(editor).toContainText('unsent draft');
+      return;
+    }
     if (keyboard) {
       await chips.first().press('Enter');
     } else {
       await page.keyboard.type('unsent draft');
       await page.keyboard.press('ControlOrMeta+a');
       await chips.first().click();
+      const draft = await editor.innerText();
+      await chips.first().click();
+      await expect(editor).toHaveText(draft, { useInnerText: true });
     }
     await expect(editor).toBeFocused();
     await expect(editor).toContainText(url);

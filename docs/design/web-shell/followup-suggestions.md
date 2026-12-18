@@ -17,7 +17,8 @@ Remove the trailing arrow, edit button and separate send control. Keep the local
 native keyboard activation. A click, tap, Enter or Space expands a collapsed
 composer and focuses the draft. Append on a new line after any existing
 text so a selection cannot be overwritten. Keep attachments and tags in
-place. Leave shell input alone.
+place. Leave shell mode and drafts starting with `!` or `/` alone. Selecting
+the same suggestion again focuses the draft without duplicating its last entry.
 
 `PrSuggestions` checks freshness and fills the full prompt including the
 verified URL. Drafting does not mark a PR action as submitted. Only the
