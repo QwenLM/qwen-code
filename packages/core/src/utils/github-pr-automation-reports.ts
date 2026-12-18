@@ -335,7 +335,6 @@ function splitTopLevelAlternatives(content: string): string[] {
       const start = i;
       i += 1;
       if (content[i] === '^') i += 1;
-      if (content[i] === ']') i += 1;
       while (i < content.length) {
         if (content[i] === '\\') {
           i += 2;
@@ -542,7 +541,6 @@ function findGroupClose(content: string, openIndex: number): number {
     if (ch === '[') {
       i += 1;
       if (content[i] === '^') i += 1;
-      if (content[i] === ']') i += 1;
       while (i < content.length && content[i] !== ']') {
         if (content[i] === '\\') i += 1;
         i += 1;
@@ -755,7 +753,6 @@ function splitAlternativeRanges(
     if (ch === '[') {
       i += 1;
       if (pattern[i] === '^') i += 1;
-      if (pattern[i] === ']') i += 1;
       while (i < end) {
         if (pattern[i] === '\\') {
           i += 2;
@@ -1123,7 +1120,6 @@ function hasCapturingGroup(pattern: string): boolean {
     if (ch === '[') {
       i += 1;
       if (pattern[i] === '^') i += 1;
-      if (pattern[i] === ']') i += 1;
       while (i < pattern.length) {
         if (pattern[i] === '\\') {
           i += 2;

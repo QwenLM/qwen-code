@@ -882,6 +882,17 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       '(?:aaa)a+b',
       'a[a-z]+!',
       'x\\s*(.+)b',
+      'x[]|a+b',
+      'x[^]|a+b',
+      'x[]|\\d+\\.\\d+',
+      'x[]|(?:a+b)c',
+      'x[]|a+b[z]',
+      'x[]|\\d+x',
+      '(x[]|a|aa)+b',
+      '(x[^]|a|aa)+b',
+      '(?:x[]|a|aa)+b',
+      '(x[]|a)+b',
+      '(x[^]|a)+b',
     ]) {
       const result = validatePrAutomationReportRule({
         ...base,
@@ -902,6 +913,15 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
     ]) {
       expect(
         validatePrAutomationReportRule({ ...base, markerPattern: safe }).ok,
+      ).toBe(true);
+    }
+    for (const capturing of ['x[](a)', 'x[^](a)']) {
+      expect(
+        validatePrAutomationReportRule({
+          ...base,
+          markerPattern: 'MARKER',
+          verdictPattern: capturing,
+        }).ok,
       ).toBe(true);
     }
     expect(
