@@ -691,16 +691,57 @@ export async function main({
   try {
     args = parseCliArgs(argv);
   } catch (error) {
-    console.log(
-      `::error::Folder shape check: ${escapeAnnotation(error?.message ?? error)}`,
-    );
+    const message = `Folder shape check: ${String(error?.message ?? error)}`;
+    const line = `::error::${escapeAnnotation(message)}`;
+    if (argv.includes('--json')) {
+      console.error(line);
+      console.log(
+        JSON.stringify(
+          {
+            error: message,
+            strict: argv.includes('--strict'),
+            skipped: false,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log(line);
+    }
     process.exitCode = 1;
     return;
   }
 
+  const emitJsonDiagnostic = (line, payload) => {
+    console.error(line);
+    console.log(JSON.stringify(payload, null, 2));
+  };
+
   const failUsage = (message) => {
-    console.log(`::error::Folder shape check: ${escapeAnnotation(message)}`);
+    const line = `::error::Folder shape check: ${escapeAnnotation(message)}`;
+    if (args.json) {
+      emitJsonDiagnostic(line, {
+        error: message,
+        strict: args.strict,
+        skipped: false,
+      });
+    } else {
+      console.log(line);
+    }
     process.exitCode = 1;
+  };
+
+  const skip = (message) => {
+    if (args.json) {
+      emitJsonDiagnostic(message, {
+        error: message,
+        strict: args.strict,
+        skipped: true,
+      });
+    } else {
+      console.log(message);
+    }
   };
 
   if (args.report) {
@@ -723,7 +764,16 @@ export async function main({
   const failOrWarn = (message) => {
     const level = args.strict ? 'error' : 'warning';
     const tail = args.strict ? 'failing the check' : 'skipping advisory check';
-    console.log(`::${level}::${escapeAnnotation(message)}; ${tail}`);
+    const line = `::${level}::${escapeAnnotation(message)}; ${tail}`;
+    if (args.json) {
+      emitJsonDiagnostic(line, {
+        error: message,
+        strict: args.strict,
+        skipped: !args.strict,
+      });
+    } else {
+      console.log(line);
+    }
     if (args.strict) process.exitCode = 1;
   };
 
@@ -738,7 +788,7 @@ export async function main({
   }
 
   if (baseSha && ZERO_SHA_RE.test(baseSha)) {
-    console.log(
+    skip(
       'Folder shape check skipped (base SHA is all zeros; initial branch push).',
     );
     return;
@@ -748,7 +798,7 @@ export async function main({
     return;
   }
   if (!baseSha && isCi) {
-    console.log(
+    skip(
       `Folder shape check skipped (no BASE_SHA for event '${eventName || 'unknown'}').`,
     );
     return;

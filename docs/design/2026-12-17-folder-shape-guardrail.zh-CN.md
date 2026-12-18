@@ -88,7 +88,7 @@
 - **安全输出转义**：
   - GitHub Actions 注解（`::warning`、`::error`）统一通过 `escapeAnnotation` / `escapeAnnotationProp` 转义 `%`、`\r`、`\n` 及属性分隔符 `:`、`,`。
   - `GITHUB_STEP_SUMMARY` Markdown 表格单元格通过 `formatMarkdownCodeCell` 转义 `|`、`\r`、`\n` 并按内容中连续反引号长度动态加长外层反引号围栏，防止特殊目录名破坏列结构或注入新行。
-- **CLI 参数契约**：支持 `--base <ref>` / `--base=<ref>`、`--head <ref>` / `--head=<ref>`、`--strict`、`--json`、`--report`。缺失参数值、以 `-` 开头的疑似 flag 值、未知参数、缺少 `--base`/`BASE_SHA` 的 `--head`，以及 `--report` 与 `--base`/`--head`/`--strict` 混用，都会直接以退出码 `1` 报错，避免静默忽略参数。`--json` 模式下 PR 标签查询失败的告警改走 stderr，保证 stdout 始终是单一 JSON 文档。
+- **CLI 参数契约**：支持 `--base <ref>` / `--base=<ref>`、`--head <ref>` / `--head=<ref>`、`--strict`、`--json`、`--report`。缺失参数值、以 `-` 开头的疑似 flag 值、未知参数、缺少 `--base`/`BASE_SHA` 的 `--head`，以及 `--report` 与 `--base`/`--head`/`--strict` 混用，都会直接以退出码 `1` 报错，避免静默忽略参数。`--json` 模式下早退诊断行（用法错误、fail-or-warn 降级、跳过返回）与 PR 标签查询失败告警统一输出到 stderr，stdout 始终输出一份保持相同退出码的 JSON 文档。
 - **CI 接入（`.github/workflows/ci.yml`）**：
   - 在 `lint_and_static` 中紧跟 `Check TypeScript file sizes` 之后、位于 `Install dependencies` 之前新增步骤 `Check production folder shape`，执行 `node scripts/check-folder-shape.mjs`。
   - 触发门控与 `Check TypeScript file sizes` 完全一致：`skip_ci != 'true' && github.event_name == 'pull_request' && ci_profile == 'full' && scripts_unit != 'true'`，传入 `GITHUB_TOKEN`、`BASE_SHA`、`HEAD_SHA` 与 `PR_NUMBER`。
@@ -103,7 +103,7 @@
 
 ## 验证计划与验收标准
 
-1. **单测与真实 Git 集成测试**：`scripts/tests/check-folder-shape.test.js` 与同目录的 `scripts/tests/check-folder-shape.edge.test.js`（均控制在 1,000 行以内）覆盖前缀提取、锚定/无锚定前缀族、父目录上下文去重、多段公共前缀收紧、`SOFT_DIR_FILES` / `HARD_DIR_FILES` 精确边界、`parseLsTreeZ` 普通文件 blob 过滤（排除 `120000` 符号链接）、`parseNameStatusZ`（`R`/`C`/`T` 与 POSIX 反斜杠）、Markdown 表格单元格转义、workflow-command 注解转义、循环符号链接目录遍历安全、工作区 `ENOTDIR` 容错、partial-clone `ls-tree` 重试、临时真实 Git 仓库内的绿灯/软提示/硬阻断/标签逃生口/前缀族、开启 `diff.renames=copies` 的同目录重命名、复制、删除、缩小目录、类型变更、符号链接删除/新增记账、含空格路径、detached HEAD、空 diff、浅克隆缺失基线提交、Compare API merge-base 分叉与空载荷、`--base=`/`--head=` 形式、`--head`/`--report` 冲突拒绝、环境变量驱动测量、各 CI 事件缺失 `BASE_SHA`、全零 SHA、API/标签故障降级、非法 CLI 参数、报告模式宽目录分类与前缀族排序/前 30 截断，以及真实仓库 `--report` 性能（`< 2 s`）。
+1. **单测与真实 Git 集成测试**：`scripts/tests/check-folder-shape.test.js` 与同目录的 `scripts/tests/check-folder-shape.edge.test.js`（均控制在 1,000 行以内）覆盖前缀提取、锚定/无锚定前缀族、父目录上下文去重、多段公共前缀收紧、`SOFT_DIR_FILES` / `HARD_DIR_FILES` 精确边界、`parseLsTreeZ` 普通文件 blob 过滤（排除 `120000` 符号链接）、`parseNameStatusZ`（`R`/`C`/`T` 与 POSIX 反斜杠）、Markdown 表格单元格转义、workflow-command 注解转义、循环符号链接目录遍历安全、工作区 `ENOTDIR` 容错、partial-clone `ls-tree` 重试、临时真实 Git 仓库内的绿灯/软提示/硬阻断/标签逃生口/前缀族、开启 `diff.renames=copies` 的同目录重命名、跨目录移动、复制、删除、缩小目录、类型变更、符号链接删除/新增记账、同路径未追踪重建、含空格路径、detached HEAD、空 diff、浅克隆缺失基线提交、Compare API merge-base 分叉与空载荷、flag 形态 Compare API merge-base 拒绝、Compare API revision 百分号编码、`--base=`/`--head=` 形式、`--head`/`--report` 冲突拒绝、环境变量驱动测量、各 CI 事件缺失 `BASE_SHA`、全零 SHA、`--json` 早退 stdout 纯度、API/标签故障降级、非法 CLI 参数、报告模式宽目录分类与前缀族排序/前 30 截断，以及真实仓库 `--report` / `--report --json` 各自耗时（`< 2 s`）。
 2. **CI 契约与工作流体积检查**：
    - `scripts/tests/ci-platform-lanes.test.js` 钉死新步骤顺序、门控、环境变量与命令。
    - `bash .github/scripts/check-workflow-size.sh` 在工作流体积棘轮余量内通过。

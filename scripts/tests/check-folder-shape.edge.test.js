@@ -452,6 +452,117 @@ describe('check-folder-shape boundary and review regressions', () => {
     }
   });
 
+  it('keeps --json stdout to one JSON document on early-exit diagnostics', async () => {
+    const exitBefore = process.exitCode;
+    const realLog = console.log;
+    const realError = console.error;
+    const out = [];
+    const err = [];
+    const reset = () => {
+      out.length = 0;
+      err.length = 0;
+      process.exitCode = 0;
+    };
+    const parseStdout = () => JSON.parse(out.join('\n'));
+    try {
+      console.log = (...args) => out.push(args.join(' '));
+      console.error = (...args) => err.push(args.join(' '));
+
+      reset();
+      await main({ argv: ['--unknown-flag', '--json'], env: {} });
+      expect(process.exitCode).toBe(1);
+      expect(parseStdout().error).toContain('unknown argument');
+      expect(err.join('\n')).toContain('::error::');
+
+      reset();
+      await main({ argv: ['--report', '--strict', '--json'], env: {} });
+      expect(process.exitCode).toBe(1);
+      expect(parseStdout().error).toContain('--report cannot be combined');
+      expect(err.join('\n')).toContain('::error::');
+
+      for (const [args, expectedCode] of [
+        [['--json'], 0],
+        [['--strict', '--json'], 1],
+      ]) {
+        reset();
+        await main({
+          argv: args,
+          env: {
+            GITHUB_ACTIONS: 'true',
+            GITHUB_EVENT_NAME: 'pull_request',
+            BASE_SHA: '',
+          },
+        });
+        expect(process.exitCode).toBe(expectedCode);
+        expect(parseStdout()).toEqual(
+          expect.objectContaining({
+            strict: expectedCode === 1,
+            skipped: expectedCode === 0,
+          }),
+        );
+        expect(err.join('\n')).toContain('BASE_SHA missing for pull_request');
+      }
+
+      for (const [args, env, expectedReason] of [
+        [['--base', '0'.repeat(40), '--json'], {}, 'base SHA is all zeros'],
+        [
+          ['--json'],
+          {
+            GITHUB_ACTIONS: 'true',
+            GITHUB_EVENT_NAME: 'workflow_dispatch',
+            BASE_SHA: '',
+          },
+          'no BASE_SHA for event',
+        ],
+      ]) {
+        reset();
+        await main({ argv: args, env });
+        expect(process.exitCode).toBe(0);
+        expect(parseStdout().skipped).toBe(true);
+        expect(err.join('\n')).toContain(expectedReason);
+      }
+
+      for (const [addStrict, expectedCode, expectedSkipped] of [
+        [true, 1, false],
+        [false, 0, true],
+      ]) {
+        reset();
+        await main({
+          argv: [
+            '--base',
+            'base123',
+            '--head',
+            'head123',
+            ...(addStrict ? ['--strict'] : []),
+            '--json',
+          ],
+          env: { GITHUB_REPOSITORY: 'o/r' },
+          fetchJsonFn: async () => {
+            throw new Error('GET refused');
+          },
+          runGit: async () => {
+            throw new Error('unexpected git');
+          },
+        });
+        expect(process.exitCode).toBe(expectedCode);
+        expect(parseStdout()).toEqual(
+          expect.objectContaining({
+            strict: addStrict,
+            skipped: expectedSkipped,
+          }),
+        );
+        expect(parseStdout().error).toContain('could not run');
+        expect(err.join('\n')).toContain(
+          addStrict ? '::error::' : '::warning::',
+        );
+      }
+    } finally {
+      console.log = realLog;
+      console.error = realError;
+      process.exitCode = exitBefore;
+    }
+  });
+
   it('fails explicitly when the Compare API payload has no merge base', async () => {
     await expect(
       measureDiff({
@@ -462,6 +573,111 @@ describe('check-folder-shape boundary and review regressions', () => {
         headSha: 'def',
       }),
     ).rejects.toThrow('compare API returned no merge base');
+  });
+
+  it('counts a same-path untracked re-creation alongside a new sibling as a net addition', () => {
+    const { tmp, git, runCli } = createTempGitFixture('folder-shape-rewrite-');
+    try {
+      const dir = join(tmp, 'packages/core/src/rewrite');
+      mkdirSync(dir, { recursive: true });
+      for (let i = 1; i <= HARD_DIR_FILES; i++) {
+        writeFileSync(join(dir, `h${i}.ts`), `export const h${i} = ${i};\n`);
+      }
+      git('add', '.');
+      git('commit', '-m', 'base');
+
+      git('rm', '--cached', 'packages/core/src/rewrite/h1.ts');
+      writeFileSync(join(dir, 'h1.ts'), 'export const rewritten = 1;\n');
+      writeFileSync(join(dir, 'c.ts'), 'export const c = 1;\n');
+
+      const res = runCli(['--strict', '--json']);
+      expect(res.status, res.stderr).toBe(1);
+      expect(JSON.parse(res.stdout).hard).toEqual([
+        expect.objectContaining({
+          dir: 'packages/core/src/rewrite',
+          fileCount: HARD_DIR_FILES + 1,
+          netAdded: 1,
+        }),
+      ]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('evaluates only the destination directory for cross-directory moves', () => {
+    const { tmp, git, runCli } = createTempGitFixture('folder-shape-move-');
+    try {
+      const source = join(tmp, 'packages/core/src/source');
+      const dest = join(tmp, 'packages/core/src/dest');
+      const out = join(tmp, 'packages/core/src/out');
+      mkdirSync(source, { recursive: true });
+      mkdirSync(dest, { recursive: true });
+      for (let i = 1; i <= HARD_DIR_FILES + 1; i++) {
+        writeFileSync(join(source, `s${i}.ts`), `export const s${i} = ${i};\n`);
+      }
+      for (let i = 1; i <= HARD_DIR_FILES; i++) {
+        writeFileSync(join(dest, `d${i}.ts`), `export const d${i} = ${i};\n`);
+      }
+      git('add', '.');
+      git('commit', '-m', 'base');
+      const baseSha = git('rev-parse', 'HEAD');
+
+      git('checkout', '-q', '--detach', baseSha);
+      git(
+        'mv',
+        'packages/core/src/source/s61.ts',
+        'packages/core/src/dest/s61.ts',
+      );
+      git('commit', '-m', 'move into full directory');
+      const intoDestSha = git('rev-parse', 'HEAD');
+      const intoDestRes = runCli([
+        '--base',
+        baseSha,
+        '--head',
+        intoDestSha,
+        '--strict',
+        '--json',
+      ]);
+      expect(intoDestRes.status, intoDestRes.stderr).toBe(1);
+      const intoDestJson = JSON.parse(intoDestRes.stdout);
+      expect(intoDestJson.hard).toEqual([
+        expect.objectContaining({
+          dir: 'packages/core/src/dest',
+          fileCount: HARD_DIR_FILES + 1,
+          netAdded: 1,
+        }),
+      ]);
+      expect(intoDestJson.green).toEqual([]);
+      expect(
+        [...intoDestJson.hard, ...intoDestJson.soft].map((entry) => entry.dir),
+      ).not.toContain('packages/core/src/source');
+
+      git('checkout', '-q', '--detach', baseSha);
+      mkdirSync(out, { recursive: true });
+      git(
+        'mv',
+        'packages/core/src/source/s61.ts',
+        'packages/core/src/out/s61.ts',
+      );
+      git('commit', '-m', 'move out of full directory');
+      const outDestSha = git('rev-parse', 'HEAD');
+      const outRes = runCli([
+        '--base',
+        baseSha,
+        '--head',
+        outDestSha,
+        '--strict',
+        '--json',
+      ]);
+      expect(outRes.status, outRes.stderr).toBe(0);
+      const outJson = JSON.parse(outRes.stdout);
+      expect(outJson.hard).toEqual([]);
+      expect(outJson.green).toEqual([
+        { dir: 'packages/core/src/out', fileCount: 1, netAdded: 1 },
+      ]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('handles git typechanges, symlink deletions, symlink additions at the hard boundary, and net-shrinking directories', () => {
@@ -702,6 +918,7 @@ describe('check-folder-shape boundary and review regressions', () => {
     expect(textRes.stdout).toContain('Scanned');
     expect(elapsedMs).toBeLessThan(2000);
 
+    const jsonStart = performance.now();
     const jsonRes = spawnSync(
       process.execPath,
       [
@@ -711,6 +928,7 @@ describe('check-folder-shape boundary and review regressions', () => {
       ],
       { cwd: REPO_ROOT, encoding: 'utf8' },
     );
+    const jsonElapsedMs = performance.now() - jsonStart;
     expect(jsonRes.status, jsonRes.stderr).toBe(0);
     const payload = JSON.parse(jsonRes.stdout);
     expect(payload.totalFiles).toBeGreaterThan(0);
@@ -719,5 +937,6 @@ describe('check-folder-shape boundary and review regressions', () => {
     expect(payload.hardLimit).toBe(HARD_DIR_FILES);
     expect(Array.isArray(payload.wideDirs)).toBe(true);
     expect(Array.isArray(payload.prefixFamilies)).toBe(true);
+    expect(jsonElapsedMs).toBeLessThan(2000);
   });
 });

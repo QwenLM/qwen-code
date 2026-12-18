@@ -451,6 +451,47 @@ describe('ts-file-size-ratchet helpers', () => {
     expect(res.stdout).toContain('invalid git revision');
   });
 
+  it('rejects flag-shaped Compare API merge bases before any git call', async () => {
+    const gitCalls = [];
+    await expect(
+      withMergeBaseDiff(
+        {
+          runGit: async (...args) => {
+            gitCalls.push(args);
+            return '';
+          },
+          fetchJson: async () => ({ merge_base_commit: { sha: '-bad' } }),
+          repo: 'o/r',
+          baseSha: 'abc',
+          headSha: 'def',
+        },
+        async () => 'unreachable',
+      ),
+    ).rejects.toThrow('invalid merge base revision (-bad)');
+    expect(gitCalls).toEqual([]);
+  });
+
+  it('percent-encodes Compare API revisions', async () => {
+    const paths = [];
+    const result = await withMergeBaseDiff(
+      {
+        runGit: async () => '',
+        fetchJson: async (apiPath) => {
+          paths.push(apiPath);
+          return { merge_base_commit: { sha: 'abc123' } };
+        },
+        repo: 'o/r',
+        baseSha: 'feature/foo',
+        headSha: 'release/bar',
+      },
+      async ({ mergeBase }) => mergeBase,
+    );
+    expect(paths).toEqual([
+      '/repos/o/r/compare/feature%2Ffoo...release%2Fbar?per_page=1',
+    ]);
+    expect(result).toBe('abc123');
+  });
+
   it('checks live PR labels for large-file-approved bypass', async () => {
     expect(
       await hasBypassLabel({
