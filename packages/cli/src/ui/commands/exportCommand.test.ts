@@ -25,33 +25,35 @@ const mockSessionServiceMocks = vi.hoisted(() => ({
   loadSession: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => {
-  class SessionService {
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: () => {},
+    error: () => {},
+    info: () => {},
+    warn: () => {},
+  }),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/utils/paths.js', () => ({
+  isSubpath: (parentPath: string, childPath: string) => {
+    const relativePath = path.relative(parentPath, childPath);
+    return (
+      relativePath === '' ||
+      (relativePath !== '..' &&
+        !relativePath.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(relativePath))
+    );
+  },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/services/sessionService.js', () => ({
+  SessionService: class {
     constructor(_cwd: string) {}
     async loadSession(_sessionId: string) {
       return mockSessionServiceMocks.loadSession();
     }
-  }
-
-  return {
-    createDebugLogger: () => ({
-      debug: () => {},
-      error: () => {},
-      info: () => {},
-      warn: () => {},
-    }),
-    isSubpath: (parentPath: string, childPath: string) => {
-      const relativePath = path.relative(parentPath, childPath);
-      return (
-        relativePath === '' ||
-        (relativePath !== '..' &&
-          !relativePath.startsWith(`..${path.sep}`) &&
-          !path.isAbsolute(relativePath))
-      );
-    },
-    SessionService,
-  };
-});
+  },
+}));
 
 vi.mock('../utils/export/index.js', () => ({
   collectSessionData: vi.fn(),
