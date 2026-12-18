@@ -225,6 +225,8 @@ import type {
   AuthenticateRequest,
   CancelNotification,
   ClientCapabilities,
+  DeleteSessionRequest,
+  DeleteSessionResponse,
   InitializeRequest,
   InitializeResponse,
   ListSessionsRequest,
@@ -5963,6 +5965,7 @@ class QwenAgent implements Agent {
           embeddedContext: true,
         },
         sessionCapabilities: {
+          delete: {},
           list: {},
           resume: {},
         },
@@ -7411,6 +7414,64 @@ class QwenAgent implements Agent {
     await config.loadPausedBackgroundAgents(config.getSessionId());
     session.pendingRecoveredAgentsNotice =
       config.consumePendingRecoveredAgentsNotice();
+  }
+
+  async unstable_deleteSession(
+    params: DeleteSessionRequest,
+  ): Promise<DeleteSessionResponse> {
+    if (
+      typeof params.sessionId !== 'string' ||
+      !SESSION_ID_RE.test(params.sessionId)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+
+    const sessionId = normalizeSessionIdForLookup(params.sessionId);
+    const liveSession = this.sessions.get(sessionId);
+    const metaCwd =
+      typeof params._meta?.['cwd'] === 'string' &&
+      params._meta['cwd'].trim().length > 0
+        ? params._meta['cwd']
+        : undefined;
+    const cwd =
+      liveSession?.getConfig().storage.getProjectRoot() ??
+      metaCwd ??
+      this.config.getTargetDir?.() ??
+      process.cwd();
+
+    if (liveSession) {
+      await sessionIdContext.run(sessionId, () =>
+        this.closeStoredSession(sessionId, { cancelReason: 'user' }),
+      );
+    }
+
+    const deletedId = await sessionIdContext.run(sessionId, () =>
+      this.runWithPinnedRuntimeBaseDirForRequest(
+        cwd,
+        async (requestSettings) => {
+          const worktreeRoot = requestSettings?.merged?.worktree?.root;
+          const sessionService =
+            worktreeRoot !== undefined
+              ? new SessionService(cwd, { worktreeRoot })
+              : new SessionService(cwd);
+          const persistedSessionId = await resolvePersistedSessionIdForRestore(
+            sessionService,
+            sessionId,
+          );
+          const targetId = persistedSessionId ?? sessionId;
+          const removed = await sessionService.removeSession(targetId);
+          return removed ? targetId : undefined;
+        },
+      ),
+    );
+
+    if (deletedId) {
+      fireSessionDeleteHook(this.config, deletedId, debugLogger);
+    }
+    return {};
   }
 
   async listSessions(
