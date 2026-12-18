@@ -284,6 +284,12 @@ describe('textUtils', () => {
     it('still strips ANSI sequences and the remaining control bytes', () => {
       expect(sanitizeTerminalLine('\u001b[31mred\u001b[0m\x07')).toBe('red');
     });
+
+    it('strips DEL, which the input buffer keeps for its own editing', () => {
+      // A one-row cell has no use for it: string-width charges it zero
+      // columns while a terminal may act on or render it.
+      expect(sanitizeTerminalLine('a\u007fb')).toBe('ab');
+    });
   });
 
   describe('text cache bounds', () => {

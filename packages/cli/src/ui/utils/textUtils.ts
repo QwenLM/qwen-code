@@ -366,12 +366,15 @@ export function sanitizeTerminalText(value: string): string {
  * completion hint or badge): the same ANSI/VT/C0/C1 strip, then the bidi
  * override/isolate range (Trojan Source) goes too, and the TAB/CR/LF that
  * sanitizer keeps for pasted data flatten to single spaces — a surviving
- * newline paints a second row the caller's width budget never charged.
+ * newline paints a second row the caller's width budget never charged. DEL
+ * goes as well: the input buffer keeps it for its own editing, but a row
+ * charges it zero columns while a terminal may act on it (#17386 R12-1).
  */
 export function sanitizeTerminalLine(value: string): string {
   return stripUnsafeCharacters(value)
     .replace(BIDI_OVERRIDE_CHARS_REGEX, '')
-    .replace(/[\t\r\n]+/g, ' ');
+    .replace(/[\t\r\n]+/g, ' ')
+    .replace(/\u007f/g, '');
 }
 
 /**

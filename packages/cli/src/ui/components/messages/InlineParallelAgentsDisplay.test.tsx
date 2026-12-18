@@ -67,6 +67,28 @@ function makeRegistryConfig(entries: Array<Partial<AgentTask>>): {
   return { config, store };
 }
 
+/** A registry whose one agent has a single recent activity. */
+function configWithActivity(activity: {
+  name: string;
+  description?: string;
+}): Config {
+  return makeRegistryConfig([
+    {
+      agentId: 'general-purpose-c1',
+      kind: 'agent',
+      recentActivities: [{ ...activity, at: 0 }],
+    } as Partial<AgentTask>,
+  ]).config;
+}
+
+/** One parallel-agent call, the row the activity-cell tests render. */
+const oneAgentCall = () =>
+  agentToolCall({
+    callId: 'c1',
+    subagentName: 'general-purpose',
+    taskDescription: 'Agent 1: Correctness',
+  });
+
 function renderInline(options: {
   toolCalls: IndividualToolCallDisplay[];
   config?: Config;
@@ -187,30 +209,18 @@ describe('<InlineParallelAgentsDisplay />', () => {
     // preserves \t by design, so the cell takes the same one-row sanitizer
     // as the name cell — a literal tab measures as zero columns in ink
     // while the terminal expands it to the next tab stop.
-    const registryConfig = (description: string) =>
-      makeRegistryConfig([
-        {
-          agentId: 'general-purpose-c1',
-          kind: 'agent',
-          recentActivities: [{ name: 'shell', description, at: 0 }],
-        } as Partial<AgentTask>,
-      ]).config;
-    const toolCalls = [
-      agentToolCall({
-        callId: 'c1',
-        subagentName: 'general-purpose',
-        taskDescription: 'Agent 1: Correctness',
-      }),
-    ];
     const { lastFrame } = renderInline({
-      toolCalls,
-      config: registryConfig('a\tb'),
+      toolCalls: [oneAgentCall()],
+      config: configWithActivity({ name: 'shell', description: 'a\tb' }),
     });
     const frame = lastFrame() ?? '';
     expect(frame).toContain('shell a b');
     expect(frame).not.toContain('\t');
     // The same row with the tab pre-flattened occupies the same one line.
-    const clean = renderInline({ toolCalls, config: registryConfig('a b') });
+    const clean = renderInline({
+      toolCalls: [oneAgentCall()],
+      config: configWithActivity({ name: 'shell', description: 'a b' }),
+    });
     expect(frame.split('\n').length).toBe(
       (clean.lastFrame() ?? '').split('\n').length,
     );
@@ -220,34 +230,39 @@ describe('<InlineParallelAgentsDisplay />', () => {
     // activityLabel folds newlines in the description but uses an unmapped
     // tool name (no TOOL_DISPLAY_BY_NAME entry) verbatim, so the one-row
     // flattening must happen at the cell like the tab case above.
-    const registryConfig = (name: string) =>
-      makeRegistryConfig([
-        {
-          agentId: 'general-purpose-c1',
-          kind: 'agent',
-          recentActivities: [{ name, description: 'x', at: 0 }],
-        } as Partial<AgentTask>,
-      ]).config;
-    const toolCalls = [
-      agentToolCall({
-        callId: 'c1',
-        subagentName: 'general-purpose',
-        taskDescription: 'Agent 1: Correctness',
-      }),
-    ];
     const { lastFrame } = renderInline({
-      toolCalls,
-      config: registryConfig('evil\nname'),
+      toolCalls: [oneAgentCall()],
+      config: configWithActivity({ name: 'evil\nname', description: 'x' }),
     });
     const frame = lastFrame() ?? '';
     expect(frame).toContain('evil name x');
     const clean = renderInline({
-      toolCalls,
-      config: registryConfig('evil name'),
+      toolCalls: [oneAgentCall()],
+      config: configWithActivity({ name: 'evil name', description: 'x' }),
     });
     expect(frame.split('\n').length).toBe(
       (clean.lastFrame() ?? '').split('\n').length,
     );
+  });
+
+  it('strips a DEL from the activity cell and the name cell (R12-1)', () => {
+    // The input buffer keeps DEL for its own editing, so the one-row
+    // sanitizer has to drop it itself: a raw one is charged zero columns
+    // while a terminal may act on it.
+    const { lastFrame } = renderInline({
+      toolCalls: [
+        agentToolCall({
+          callId: 'c1',
+          subagentName: 'general-purpose',
+          taskDescription: 'Agent 1: a\u007fb',
+        }),
+      ],
+      config: configWithActivity({ name: 'shell', description: 'a\u007fb' }),
+    });
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Agent 1: ab');
+    expect(frame).toContain('shell ab');
+    expect(frame).not.toContain('\u007f');
   });
 
   it('strips escape sequences and control bytes from the agent name', () => {
