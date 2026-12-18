@@ -12,7 +12,7 @@ import { CLIENT_METHODS, type AnyMessage } from '@agentclientprotocol/sdk';
 /* eslint-disable import/no-internal-modules */
 import {
   zCreateTerminalRequest,
-  zKillTerminalCommandRequest,
+  zKillTerminalRequest,
   zReadTextFileRequest,
   zReleaseTerminalRequest,
   zRequestPermissionRequest,
@@ -64,7 +64,7 @@ const daemonClientParamValidators = new Map<
   [CLIENT_METHODS.session_request_permission, zRequestPermissionRequest],
   [CLIENT_METHODS.session_update, zSessionNotification],
   [CLIENT_METHODS.terminal_create, zCreateTerminalRequest],
-  [CLIENT_METHODS.terminal_kill, zKillTerminalCommandRequest],
+  [CLIENT_METHODS.terminal_kill, zKillTerminalRequest],
   [CLIENT_METHODS.terminal_output, zTerminalOutputRequest],
   [CLIENT_METHODS.terminal_release, zReleaseTerminalRequest],
   [CLIENT_METHODS.terminal_wait_for_exit, zWaitForTerminalExitRequest],

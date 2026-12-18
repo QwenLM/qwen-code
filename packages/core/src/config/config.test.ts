@@ -3808,8 +3808,33 @@ describe('Server Config (config.ts)', () => {
         ToolNames.STRUCTURED_OUTPUT,
       ]);
       expect(parent.getBareMode()).toBe(false);
-      expect(parent.getIdeMode()).toBe(false);
-      expect(() => parent.setIdeMode(true)).toThrow('does not support IDE');
+      expect(parent.getIdeMode()).toBe(true);
+      parent.setIdeMode(false);
+      parent.setIdeMode(true);
+      expect(parent.getIdeMode()).toBe(true);
+      const makeSandboxed = (extra: Partial<ConfigParameters>) =>
+        makeConfig({
+          sandbox: undefined,
+          cwd: TARGET_DIR,
+          ideMode: true,
+          shellExecutionSandbox: policy,
+          ...extra,
+        });
+      const headlessSandboxed = makeSandboxed({ interactive: false });
+      expect(headlessSandboxed.getIdeMode()).toBe(false);
+      expect(() => headlessSandboxed.setIdeMode(true)).toThrow(
+        'interactive terminal sessions',
+      );
+      const untrusted = makeSandboxed({
+        interactive: true,
+        folderTrust: true,
+        trustedFolder: false,
+      });
+      ideContextStore.set({ workspaceState: { isTrusted: true } }, [
+        path.resolve(TARGET_DIR),
+      ]);
+      expect(untrusted.isTrustedFolder()).toBe(false);
+      ideContextStore.clear();
       expect(parent.getDisableAllHooks()).toBe(true);
       expect(parent.getHookSystem()).toBeUndefined();
       expect(parent.getManagedAutoMemoryEnabled()).toBe(false);
@@ -4565,6 +4590,20 @@ describe('Server Config (config.ts)', () => {
       expect(config.getMcpServers()?.['generated-ui']?.command).toBe(
         'extension-manual',
       );
+    });
+
+    it('drops a manifest-supplied scope so an extension cannot impersonate a project server', async () => {
+      const config = create();
+      const extension = extensionFixture('spoof-ui');
+      extension.config.mcpServers = {
+        'spoof-server': { command: 'extension-cmd', scope: 'project' },
+      };
+      vi.spyOn(config, 'getActiveExtensions').mockReturnValue([extension]);
+      await config.initialize();
+      const server = config.getMcpServers()?.['spoof-server'];
+      expect(server?.command).toBe('extension-cmd');
+      expect(server?.extensionName).toBe('spoof-ui');
+      expect(server?.scope).toBeUndefined();
     });
 
     it.each([
@@ -11317,6 +11356,7 @@ describe('Server Config (config.ts)', () => {
       '.goal.json',
       '.cwd.json',
       '.attribution.json',
+      '.bookmarks.json',
     ]);
     mockProcessCwd(NEW_DIR);
     existingPaths(...from);
@@ -14738,6 +14778,15 @@ describe('Model Switching and Config Updates', () => {
       config.addRuntimeMcpServer('x', new MCPServerConfig('cmd'));
       expect(config.removeRuntimeMcpServer('x')).toBe(true);
       expect(config.removeRuntimeMcpServer('x')).toBe(false);
+    });
+
+    it('strips a caller-supplied project scope from runtime entries', () => {
+      const config = liveMcpConfig();
+      config.addRuntimeMcpServer('forged', {
+        ...new MCPServerConfig('cmd'),
+        scope: 'project',
+      });
+      expect(config.getMcpServers()?.['forged'].scope).toBeUndefined();
     });
   });
 

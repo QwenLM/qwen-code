@@ -16,12 +16,12 @@ import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth
 import { SettingScope } from '../../config/settings.js';
 const mockCheckAvailability = vi.hoisted(() => vi.fn());
 
-vi.mock('../../config/advisor-model.js', () => ({
+vi.mock('@qwen-code/serve/support/config/advisor-model.js', () => ({
   checkAdvisorModelAvailability: mockCheckAvailability,
   isAdvisorModelEligible: (model: { imageOnly?: boolean }) => !model.imageOnly,
 }));
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string, params?: Record<string, string>) => {
     if (params) {
       return Object.entries(params).reduce(
