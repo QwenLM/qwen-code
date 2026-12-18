@@ -730,17 +730,31 @@ class ManagedActionStoreTest {
         jdbc.update("UPDATE ma_session_record SET session_id=? WHERE record_kind='ACTION' AND tenant_id=? AND session_id=?", child, TENANT, SESSION);
         java.util.function.Supplier<OperationAdmission> decide = () -> transactions.execute(status -> actions.admit(TENANT, child,
                 "owner", "actor", "key", "digest", ACTION, response("allow"), 10));
-        assertThat(decide.get().replayed()).isFalse();
+        var first = decide.get();
+        assertThat(first.replayed()).isFalse();
         assertThat(decide.get().replayed()).isTrue();
+        String operationId = first.operation().operationId();
+        markFailed(child, operationId, "action_response_delivery_failed", 10, 0);
+        var retried = decide.get();
+        assertThat(retried.replayed()).isTrue();
+        assertThat(retried.operation().operationId()).isEqualTo(operationId);
+        assertThat(retried.operation().state()).isEqualTo("PENDING");
+        markFailed(child, operationId, "action_response_delivery_failed", 10, 0);
+        var failed = agents.findOperation(TENANT, child, operationId).orElseThrow();
+        assertThat(failed.state()).isEqualTo("FAILED");
+
         jdbc.update("UPDATE ma_turn SET status='CANCELLED' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
         assertThatThrownBy(decide::get).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo("child_action_unavailable"));
+        assertThat(agents.findOperation(TENANT, child, operationId)).contains(failed);
+
         jdbc.update("UPDATE ma_turn SET status='RUNNING' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
         storeBody("stopped-run", "managed-child-run", run.put("stopRequested", true));
         jdbc.update("UPDATE ma_session_record SET record_resource_id='stopped-run' WHERE tenant_id=? AND session_id=? AND domain='child_run'", TENANT, SESSION);
         assertThat(actions.packageChildGrant(TENANT, "owner", SESSION, child)).isEmpty();
         assertThatThrownBy(decide::get).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo("child_action_unavailable"));
+        assertThat(agents.findOperation(TENANT, child, operationId)).contains(failed);
     }
 
     private OperationAdmission admitAs(String actor, String key, String digest, JsonNode body, long now) {
@@ -751,13 +765,17 @@ class ManagedActionStoreTest {
     // The terminally failed first delivery: budget spent, receipt written,
     // out of every recovery scan.
     private void markFailed(String operationId, String failureCode, int attempts, int exempt) {
+        markFailed(SESSION, operationId, failureCode, attempts, exempt);
+    }
+
+    private void markFailed(String sessionId, String operationId, String failureCode, int attempts, int exempt) {
         jdbc.update("UPDATE ma_operation SET state = 'FAILED', phase = 'FAILED',"
                         + " delivery_state = 'CONFIRMED', admission_stage = 'JAVA_DURABLE',"
                         + " session_status_before = 'ACTIVE', receipt_id = 'rcpt-1',"
                         + " attempt_count = ?, budget_exempt_attempt = ?, available_at = 0,"
                         + " completed_at = 0, failure_code = ? WHERE tenant_id = ?"
                         + " AND session_id = ? AND operation_id = ?",
-                attempts, exempt, failureCode, TENANT, SESSION, operationId);
+                attempts, exempt, failureCode, TENANT, sessionId, operationId);
     }
 
     private void lease(String operationId) {
