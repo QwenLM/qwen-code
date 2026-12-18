@@ -65,7 +65,7 @@ export function resetFormattedSnapshotCacheForTesting(): void {
  * replay so both dedupe against the exact same part.
  */
 export function findLatestAutoMemorySnapshot(
-  contents: readonly Content[],
+  contents: Content[],
 ): Part | undefined {
   for (let i = contents.length - 1; i >= 0; i--) {
     const latest = contents[i].parts?.findLast(
@@ -150,7 +150,7 @@ function areMemoryCatalogSnapshotsEquivalent(
 }
 
 export function getAutoMemorySnapshot(
-  contents: readonly Content[],
+  contents: Content[],
   catalog: string,
 ): Part | undefined {
   if (!catalog) return undefined;
