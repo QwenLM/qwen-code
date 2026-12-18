@@ -109,9 +109,10 @@ Web Shell 的面板天然分为两种不同生命周期：
    - 逐项钉死全部 14 个内置面板的元数据（`titleKey`、`urlPage`、`primaryNavItem`、`ownHeader`、`initialFocus`、`shadowDom`、`sidebarHighlight`、`hubGroup`）与 6 个主视图页面（`urlPage`、`primaryNavItem`）。
    - 校验原型键名（`__proto__`、`toString`）、`CustomSidebarPageKey`、`null` 安全行为。
    - 完整矩阵覆盖 `resolveSidebarPageForInlinePanel` 与 `getVisibleNavigationPage`。
-2. **内联宿主壳测试（`InlinePanelHost.test.tsx`）**：
+2. **内联宿主壳与 Live 设置测试（`InlinePanelHost.test.tsx`、`LiveSettingsPanel.test.tsx`）**：
    - 校验 `canRenderInlinePanel` 对 `status`、`settings`、`projectFeaturesAvailable` 与自定义面板的门控矩阵。
    - 校验共享头部/返回与 `ownHeader` 隐藏逻辑、`channels` ↔ `channel-events` 共享挂载保留、焦点恢复（含 `approvalOverlayActive` 延后恢复）及自定义面板焦点/关闭/`ErrorBoundary` 隔离。
+   - 校验 `LiveSettingsPanel` 已支持分支渲染语音设置卡片并传入标题/插槽 ref、返回按钮显隐，以及加载/不可用/错误状态分支。
 3. **Shadow DOM 回归测试（`shadowDom.test.ts` 与 `AppPanels.registry.test.tsx`）**：
    - `isPluginShadowPanel('channel-events')` 返回 `true`，与 `'channels'` 一致。
    - 在 `shadowDom: { plugins: true, portals: false }` 下，从 Channels 配置（`channels`）切到运行日志（`channel-events`）时，`ChannelsHubPage` 保持在同一个 ShadowRoot 内的同一 DOM 节点上不卸载、不逃逸到 light DOM；冷启动直访 `/channel-events` 同样渲染在 ShadowRoot 内，而 `/settings` 保持在 ShadowRoot 之外。

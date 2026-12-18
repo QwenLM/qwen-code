@@ -109,9 +109,10 @@ Panels sharing a `hubGroup` (currently `'channels'` and `'channel-events'`) moun
    - Pinned per-panel metadata for all 14 inline panels (`titleKey`, `urlPage`, `primaryNavItem`, `ownHeader`, `initialFocus`, `shadowDom`, `sidebarHighlight`, `hubGroup`) and all 6 main-view pages (`urlPage`, `primaryNavItem`).
    - Prototype-key safety (`__proto__`, `toString`), `CustomSidebarPageKey`, and `null` handling.
    - Full matrix coverage for `resolveSidebarPageForInlinePanel` and `getVisibleNavigationPage`.
-2. **Inline host shell tests (`InlinePanelHost.test.tsx`):**
+2. **Inline host shell and Live settings tests (`InlinePanelHost.test.tsx`, `LiveSettingsPanel.test.tsx`):**
    - `canRenderInlinePanel` gate matrix for `status`, `settings`, `projectFeaturesAvailable`, and custom host panels.
    - Shared header/back rendering vs `ownHeader` suppression, shared hub mount-key retention across `channels` ↔ `channel-events`, focus restoration (including deferred restoration across `approvalOverlayActive`), and custom-panel focus/close/`ErrorBoundary` isolation.
+   - `LiveSettingsPanel` supported card rendering with heading/slot refs, back-action visibility, and loading/unavailable/error status branches.
 3. **Shadow DOM tests (`shadowDom.test.ts` & `AppPanels.registry.test.tsx`):**
    - `isPluginShadowPanel('channel-events')` returns `true`, matching `'channels'`.
    - Under `shadowDom: { plugins: true, portals: false }`, switching from Channels Configuration (`channels`) to Activity logs (`channel-events`) keeps `ChannelsHubPage` mounted on the same DOM node inside the shadow root rather than remounting into light DOM; cold navigation to `/channel-events` also renders inside the shadow root while `/settings` stays outside it.
