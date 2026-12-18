@@ -138,11 +138,8 @@ final class HarnessRequestChannel extends HttpClient {
     private final Supplier<byte[]> capabilities;
     private final ManagedTracer tracer;
     private final ManagedMetrics metrics;
-    private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "managed-harness-request-channel");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService waiters = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("managed-harness-request-channel-", 0).factory());
     private final ThreadLocal<String> session = new ThreadLocal<>();
     private final ThreadLocal<Long> deadline = new ThreadLocal<>();
     private final ThreadLocal<BooleanSupplier> lease = ThreadLocal.withInitial(() -> UNLEASED);
