@@ -117,6 +117,11 @@ describe('managed local sidebar health & settings navigation gates', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    });
     await act(async () => {
       root.unmount();
     });
@@ -211,7 +216,8 @@ describe('managed local sidebar health & settings navigation gates', () => {
     expect(latest?.sidebarDaemonIssueCount).toBe(0);
   });
 
-  it('resets 404 hidden state and resumes polling after switching daemon baseUrl', async () => {
+  it('halts polling after 404 across subsequent 15s ticks on the same baseUrl and resumes after switching daemon baseUrl', async () => {
+    vi.useFakeTimers();
     mockRequestRest
       .mockResolvedValueOnce(new Response('Not Found', { status: 404 }))
       .mockResolvedValueOnce(
@@ -240,19 +246,140 @@ describe('managed local sidebar health & settings navigation gates', () => {
 
     await act(async () => {
       root.render(<Harness tick={1} />);
+      await Promise.resolve();
     });
-    await vi.waitFor(() => {
-      expect(mockRequestRest).toHaveBeenCalledTimes(1);
-    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(1);
     expect(latest?.sidebarDaemonHealthStatus).toBeUndefined();
+
+    // Advance >= 30s (two 15s intervals) on the same baseUrl: 404 must keep polling halted.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(1);
 
     mockBaseUrl = 'http://127.0.0.1:4171';
     await act(async () => {
       root.render(<Harness tick={2} />);
-    });
-    await vi.waitFor(() => {
-      expect(latest?.sidebarDaemonHealthStatus).toBe('error');
+      await Promise.resolve();
     });
     expect(mockRequestRest).toHaveBeenCalledTimes(2);
+    expect(latest?.sidebarDaemonHealthStatus).toBe('error');
+  });
+
+  it('suppresses sidebar polling while DaemonStatusDialog is open and actively polling, then resumes when dialog polling pauses or closes', async () => {
+    vi.useFakeTimers();
+    mockRequestRest.mockImplementation(
+      async () =>
+        new Response(JSON.stringify(makeErrorOps()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+
+    let latest: ReturnType<typeof useAppDaemonHealth> | undefined;
+    function Harness({ statusPanelOpen }: { statusPanelOpen: boolean }) {
+      latest = useAppDaemonHealth({
+        daemonAvailable: true,
+        managedMode: true,
+        managedLocalOpsEnabled: true,
+        statusPanelOpen,
+        mobileDrawerOpen: false,
+        selectedLanguage: 'en',
+        overloadRefusal: null,
+        onOverloadRefusalExpired: () => {},
+        t: (key) => key,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness statusPanelOpen={true} />);
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(0);
+
+    // Pausing the dialog's own poller lets the sidebar poller take over.
+    await act(async () => {
+      latest?.setStatusDialogPolling(false);
+      await Promise.resolve();
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(1);
+    expect(latest?.sidebarDaemonHealthStatus).toBe('error');
+
+    // Re-activating dialog polling suppresses further sidebar intervals.
+    await act(async () => {
+      latest?.setStatusDialogPolling(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(1);
+
+    // Closing the dialog resumes sidebar polling immediately.
+    await act(async () => {
+      root.render(<Harness statusPanelOpen={false} />);
+      await Promise.resolve();
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(2);
+  });
+
+  it('suppresses sidebar polling while document.hidden is true and resumes immediately on visibilitychange', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: true,
+    });
+    mockRequestRest.mockImplementation(
+      async () =>
+        new Response(JSON.stringify(makeErrorOps()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+
+    let latest: ReturnType<typeof useAppDaemonHealth> | undefined;
+    function Harness() {
+      latest = useAppDaemonHealth({
+        daemonAvailable: true,
+        managedMode: true,
+        managedLocalOpsEnabled: true,
+        statusPanelOpen: false,
+        mobileDrawerOpen: false,
+        selectedLanguage: 'en',
+        overloadRefusal: null,
+        onOverloadRefusalExpired: () => {},
+        t: (key) => key,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(0);
+    expect(latest?.sidebarDaemonHealthStatus).toBeUndefined();
+
+    // Tab becomes visible -> visibilitychange triggers immediate poll.
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(1);
+    expect(latest?.sidebarDaemonHealthStatus).toBe('error');
+
+    // Hiding the tab again suppresses subsequent interval ticks.
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: true,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    expect(mockRequestRest).toHaveBeenCalledTimes(1);
   });
 });

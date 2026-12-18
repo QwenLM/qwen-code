@@ -254,9 +254,24 @@ describe('managed-local-ops-diagnostics helpers', () => {
       'managed_local_ops_fetch_failed',
     ]);
     expect(issues[0]?.message).toContain('db=DOWN (H2 lock timeout)');
+    expect(managedOpsHealthLevel(unhealthy, 'HTTP 502', false, issues)).toBe(
+      'error',
+    );
     expect(
-      combineDaemonStatusWithManagedOps('ok', unhealthy, null, false),
+      combineDaemonStatusWithManagedOps('ok', unhealthy, null, false, issues),
     ).toBe('error');
+    // Respects a caller-supplied pre-derived issue list without re-deriving.
+    const healthy = makeHealthyOps();
+    expect(
+      combineDaemonStatusWithManagedOps('ok', healthy, null, false, [
+        {
+          severity: 'warning',
+          code: 'managed_local_stale_workers',
+          section: 'managed-local',
+          message: 'synthetic warning',
+        },
+      ]),
+    ).toBe('warning');
   });
 
   it('formats redacted Local Managed runtime lines for clipboard diagnostics export', () => {

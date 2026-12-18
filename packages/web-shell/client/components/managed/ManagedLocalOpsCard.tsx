@@ -42,18 +42,7 @@ export interface ManagedLocalOpsCardProps {
 }
 
 const DEFAULT_TAIL_LINES = 200;
-
-function formatBytes(bytes: number | null | undefined): string {
-  if (
-    bytes === null ||
-    bytes === undefined ||
-    !Number.isFinite(bytes) ||
-    bytes < 0
-  ) {
-    return '—';
-  }
-  return formatManagedBytes(bytes);
-}
+const formatBytes = formatManagedBytes;
 
 function overallBadgeClass(status: ManagedLocalOpsStatus['overallStatus']) {
   if (status === 'ok') return styles.badgeOk;

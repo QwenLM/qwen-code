@@ -151,11 +151,13 @@ export function useManagedLocalOps({
         );
         if (controller.signal.aborted || mySeq !== seqRef.current) return;
         if (result.kind === 'not_found') {
+          hiddenRef.current = true;
           setHidden(true);
           setStatus(null);
           setError(null);
           return;
         }
+        hiddenRef.current = false;
         setHidden(false);
         if (result.kind === 'ok') {
           setStatus(result.data);
@@ -184,6 +186,7 @@ export function useManagedLocalOps({
       abortRef.current?.abort();
       abortRef.current = null;
       inFlightRef.current = false;
+      hiddenRef.current = false;
       setLoading(false);
       setStatus(null);
       setLoadedAt(0);
@@ -391,6 +394,7 @@ export function managedOpsHealthLevel(
   status: ManagedLocalOpsStatusResponse | null | undefined,
   error: string | null | undefined,
   hidden = false,
+  derivedIssues?: readonly DaemonStatusReportIssue[],
 ): DaemonStatusReportLevel | undefined {
   if (hidden || (!status && !error)) return undefined;
   let rank = 0;
@@ -398,7 +402,8 @@ export function managedOpsHealthLevel(
     if (status.overallStatus === 'error') rank = Math.max(rank, 2);
     else if (status.overallStatus === 'degraded') rank = Math.max(rank, 1);
   }
-  const issues = deriveManagedLocalOpsIssues(status, error, hidden);
+  const issues =
+    derivedIssues ?? deriveManagedLocalOpsIssues(status, error, hidden);
   for (const issue of issues) {
     if (issue.severity === 'error') rank = Math.max(rank, 2);
     else if (issue.severity === 'warning') rank = Math.max(rank, 1);
@@ -411,8 +416,14 @@ export function combineDaemonStatusWithManagedOps(
   opsStatus: ManagedLocalOpsStatusResponse | null | undefined,
   opsError: string | null | undefined,
   opsHidden = false,
+  derivedIssues?: readonly DaemonStatusReportIssue[],
 ): DaemonStatusReportLevel {
-  const opsLevel = managedOpsHealthLevel(opsStatus, opsError, opsHidden);
+  const opsLevel = managedOpsHealthLevel(
+    opsStatus,
+    opsError,
+    opsHidden,
+    derivedIssues,
+  );
   if (!opsLevel) return baseStatus;
   return LEVEL_RANK[opsLevel] > LEVEL_RANK[baseStatus] ? opsLevel : baseStatus;
 }

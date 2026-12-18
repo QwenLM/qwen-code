@@ -324,4 +324,74 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
       }),
     ).toEqual({});
   });
+
+  it('falls back to key=value Actuator details for non-UP components while skipping sensitive keys, capping at 3 entries, and truncating at 200 chars', async () => {
+    const longPath = `/var/data/${'segment-'.repeat(35)}managed`;
+    const status = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => Date.parse('2026-12-15T00:00:20.000Z'),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: 'DOWN',
+            components: {
+              diskSpace: {
+                status: 'DOWN',
+                details: {
+                  apiKey: 'unknown-api-key-value',
+                  accessToken: 'unknown-access-token',
+                  dbPassword: 'unknown-db-password',
+                  authHeader: 'Bearer unknown-header',
+                  free: 1024,
+                  threshold: 10485760,
+                  path: `${longPath}\nsecond-line-should-drop`,
+                  fourthKey: 'must-be-capped-out',
+                  fifthKey: 'also-capped-out',
+                },
+              },
+              customCheck: {
+                status: 'DOWN',
+                details: {
+                  credentialBlob: 'must-skip-credential',
+                  nestedObj: { ignored: true },
+                  code: `E_FAIL_${SECRET_TOKEN}`,
+                  retries: 3,
+                  healthy: false,
+                  extra: 'dropped-by-3-cap',
+                },
+              },
+              onlySecrets: {
+                status: 'DOWN',
+                details: {
+                  secretKey: 'hidden',
+                  cookieValue: 'hidden',
+                },
+              },
+            },
+          }),
+          { status: 503, headers: { 'content-type': 'application/json' } },
+        ),
+      processAlive: () => true,
+      readProcessRssBytes: async () => new Map(),
+    });
+
+    const diskDetail = status.java.componentDetails?.['diskSpace'];
+    expect(diskDetail).toBeDefined();
+    expect(diskDetail).toMatch(
+      /^free=1024, threshold=10485760, path=\/var\/data\//,
+    );
+    expect(diskDetail!.endsWith('…')).toBe(true);
+    expect(diskDetail!.length).toBe(201);
+    expect(diskDetail).not.toContain('unknown-api-key-value');
+    expect(diskDetail).not.toContain('unknown-access-token');
+    expect(diskDetail).not.toContain('unknown-db-password');
+    expect(diskDetail).not.toContain('unknown-header');
+    expect(diskDetail).not.toContain('second-line-should-drop');
+    expect(diskDetail).not.toContain('fourthKey');
+    expect(diskDetail).not.toContain('fifthKey');
+
+    expect(status.java.componentDetails?.['customCheck']).toBe(
+      'code=E_FAIL_<redacted>, retries=3, healthy=false',
+    );
+    expect(status.java.componentDetails?.['onlySecrets']).toBeUndefined();
+  });
 });

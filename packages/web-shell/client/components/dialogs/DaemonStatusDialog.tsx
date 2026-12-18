@@ -2225,6 +2225,7 @@ function DaemonStatusDialogInner({
         managedOps.status,
         managedOps.error,
         managedOps.hidden,
+        managedLocalIssues,
       )
     : baseEffectiveStatus;
   const acp = runtime.transport.acp;

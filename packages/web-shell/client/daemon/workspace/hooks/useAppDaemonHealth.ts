@@ -78,6 +78,7 @@ export function useAppDaemonHealth({
 
   const syncManagedLocalOps = useCallback(
     (update: ManagedLocalOpsSyncUpdate) => {
+      managedOpsHiddenRef.current = update.hidden;
       setManagedOpsState(update);
     },
     [],
@@ -100,7 +101,11 @@ export function useAppDaemonHealth({
       setManagedOpsState({ status: null, error: null, hidden: false });
       return undefined;
     }
-    if (!managedOpsPollActive || workspaceBaseUrl === undefined) {
+    if (
+      !managedOpsPollActive ||
+      workspaceBaseUrl === undefined ||
+      managedOpsHiddenRef.current
+    ) {
       return undefined;
     }
 
@@ -112,6 +117,7 @@ export function useAppDaemonHealth({
     let cancelled = false;
     let inFlight = false;
     let abortController: AbortController | null = null;
+    let timer: number | undefined;
 
     const pollOnce = async () => {
       if (
@@ -133,14 +139,21 @@ export function useAppDaemonHealth({
         );
         if (cancelled || controller.signal.aborted) return;
         if (result.kind === 'not_found') {
+          managedOpsHiddenRef.current = true;
+          if (timer !== undefined) {
+            window.clearInterval(timer);
+            timer = undefined;
+          }
           setManagedOpsState({ status: null, error: null, hidden: true });
         } else if (result.kind === 'ok') {
+          managedOpsHiddenRef.current = false;
           setManagedOpsState({
             status: result.data,
             error: null,
             hidden: false,
           });
         } else {
+          managedOpsHiddenRef.current = false;
           setManagedOpsState((prev) => ({
             status: prev.status,
             error: result.message,
@@ -161,7 +174,7 @@ export function useAppDaemonHealth({
     };
 
     void pollOnce();
-    const timer = window.setInterval(() => {
+    timer = window.setInterval(() => {
       void pollOnce();
     }, MANAGED_LOCAL_OPS_SIDEBAR_POLL_MS);
     const onVisibility = () => {
@@ -170,7 +183,9 @@ export function useAppDaemonHealth({
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+      }
       document.removeEventListener('visibilitychange', onVisibility);
       abortController?.abort();
     };
@@ -200,18 +215,29 @@ export function useAppDaemonHealth({
     onRefusalExpired: onOverloadRefusalExpired,
   });
 
-  const managedOpsIssuesCount = managedLocalOpsEnabled
-    ? deriveManagedLocalOpsIssues(
-        managedOpsState.status,
-        managedOpsState.error,
-        managedOpsState.hidden,
-      ).length
-    : 0;
+  const managedOpsIssues = useMemo(
+    () =>
+      managedLocalOpsEnabled
+        ? deriveManagedLocalOpsIssues(
+            managedOpsState.status,
+            managedOpsState.error,
+            managedOpsState.hidden,
+          )
+        : [],
+    [
+      managedLocalOpsEnabled,
+      managedOpsState.status,
+      managedOpsState.error,
+      managedOpsState.hidden,
+    ],
+  );
+  const managedOpsIssuesCount = managedOpsIssues.length;
   const managedOpsLevel = managedLocalOpsEnabled
     ? managedOpsHealthLevel(
         managedOpsState.status,
         managedOpsState.error,
         managedOpsState.hidden,
+        managedOpsIssues,
       )
     : undefined;
   const sidebarDaemonHealthStatus: DaemonStatusReportLevel | undefined =
@@ -226,6 +252,7 @@ export function useAppDaemonHealth({
                 managedOpsState.status,
                 managedOpsState.error,
                 managedOpsState.hidden,
+                managedOpsIssues,
               )
             : daemonHealthStatus
           : managedOpsLevel;
