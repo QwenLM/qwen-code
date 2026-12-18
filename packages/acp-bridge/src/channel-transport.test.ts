@@ -16,6 +16,7 @@ import {
 } from './internal/testUtils.js';
 import { SessionAttachmentStore } from './sessionAttachments.js';
 import { BridgeChannelClosedError, BridgeTimeoutError } from './status.js';
+import { WorkspaceDrainingError } from './bridgeErrors.js';
 
 // Runs a few operations in a frame of its own, so nothing but the returned
 // WeakRef points at the first result once it returns. The first operation is
@@ -123,7 +124,9 @@ describe('channel transport', () => {
     });
 
     try {
-      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const { sessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
       const shutdown = bridge.shutdown();
       const result = shutdown.catch((error: unknown) => error);
       expect(kill).toHaveBeenCalledOnce();
@@ -141,10 +144,18 @@ describe('channel transport', () => {
       // A channel-only failure is not cached: the next shutdown retries the
       // teardown, and callers joining it share that attempt.
       const retry = bridge.shutdown();
+      expect(retry).not.toBe(shutdown);
       expect(bridge.shutdown()).toBe(retry);
       expect(kill).toHaveBeenCalledTimes(2);
+      const settled = vi.fn();
+      void retry.then(settled, settled);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).not.toHaveBeenCalled();
       release();
       await expect(retry).resolves.toBeUndefined();
+      await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(
+        WorkspaceDrainingError,
+      );
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       release();
@@ -154,7 +165,7 @@ describe('channel transport', () => {
   });
 
   it.each(['reject', 'throw'])(
-    'preserves both failures when kill and killSync fail (%s)',
+    'preserves both failures across a shutdown retry (%s)',
     async (failureMode) => {
       const handle = makeChannel();
       const cleanup = handle.channel.kill;
@@ -190,7 +201,12 @@ describe('channel transport', () => {
         });
         // Both stages fail again, each with its own failure: the retried
         // shutdown reports that attempt's failures.
-        await expect(bridge.shutdown()).rejects.toMatchObject({
+        const retryError = await bridge
+          .shutdown()
+          .catch((reason: unknown) => reason);
+        expect(retryError).not.toBe(error);
+        expect(retryError).toBeInstanceOf(AggregateError);
+        expect(retryError).toMatchObject({
           message: label,
           errors: [retryKillFailure, retryForceFailure],
         });

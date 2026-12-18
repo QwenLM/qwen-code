@@ -128,6 +128,14 @@ import {
 import { OpentuiRewindSelector, type RestoreOption } from './session-rewind.js';
 import type { RewindTurn } from './session-rewind-model.js';
 import { OpenTuiHooksDialog } from './dialogs-hooks.js';
+import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  collectManagedHooks,
+  computeHookKey,
+  findManagedHookForRuntimeRow,
+} from '../../config/hook-management.js';
+import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 
 export interface OpenTuiDialogMountProps {
   request: OpenTuiDialogRequest;
@@ -361,6 +369,44 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
     setHelpTabState(next);
   };
   const [helpScroll, setHelpScroll] = useState(0);
+  const [hooksNotice, setHooksNotice] = useState<string | null>(null);
+  const [hooksVersion, setHooksVersion] = useState(0);
+  const hooksToggleGenerationRef = useRef(0);
+  const toggleHookInDialog = async (
+    row: HooksListingRow,
+    resolvedIdentity?: { key: string; name?: string; configDisabled?: boolean },
+  ) => {
+    const generation = ++hooksToggleGenerationRef.current;
+    let key = resolvedIdentity?.key;
+    let effectiveName = resolvedIdentity?.name;
+    let configDisabled = resolvedIdentity?.configDisabled;
+    if (key === undefined) {
+      const managedHooks =
+        typeof settings.forScope === 'function' &&
+        typeof settings.getSystemHooks === 'function' &&
+        typeof settings.getUserHooks === 'function'
+          ? collectManagedHooks(settings).hooks
+          : [];
+      const matched = findManagedHookForRuntimeRow(managedHooks, row);
+      key =
+        matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher);
+      effectiveName = matched !== undefined ? matched.name : row.name;
+      configDisabled =
+        matched?.disabledByConfig === true ||
+        ('enabled' in row.config &&
+          (row.config as { enabled?: unknown }).enabled === false);
+    }
+    const notice = await toggleHookFromDialog(config, settings, {
+      key,
+      ...(effectiveName !== undefined ? { name: effectiveName } : {}),
+      source: row.source,
+      session: row.source === HooksConfigSource.Session,
+      ...(configDisabled ? { configDisabled: true } : {}),
+    });
+    setHooksVersion((version) => version + 1);
+    if (generation !== hooksToggleGenerationRef.current) return;
+    setHooksNotice(notice);
+  };
   const dialogWidth = dialogAreaWidth(dimensions.width);
   const helpBodyRows = computeHelpBodyRows(props.availableTerminalHeight);
   const helpWindowRows = helpCommandWindowRows(helpBodyRows);
@@ -661,15 +707,18 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           config={config}
           settings={settings}
           availableTerminalHeight={props.availableTerminalHeight}
+          refreshToken={hooksVersion}
+          onToggleHook={toggleHookInDialog}
           notice={
-            config?.getHookSystem()
+            hooksNotice ??
+            (config?.getHookSystem()
               ? [
                   t('Reopen this menu to reload hook definitions.'),
                   t(
                     'Hook controls and HTTP security settings require a restart.',
                   ),
                 ].join('\n')
-              : undefined
+              : undefined)
           }
           onClose={onClose}
         />

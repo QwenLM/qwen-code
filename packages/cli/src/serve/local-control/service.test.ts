@@ -25,7 +25,7 @@ import { LocalControlBindError, LocalControlService } from './service.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const sleep = vi.hoisted(() => ({ release: vi.fn() }));
 const sleepInhibitorMock = vi.hoisted(() => ({
@@ -34,7 +34,7 @@ const sleepInhibitorMock = vi.hoisted(() => ({
 }));
 const writeStderrLineSafeMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/services/sleepInhibitor.js', () => ({
   sleepInhibitor: sleepInhibitorMock,
 }));
 
@@ -59,11 +59,16 @@ const { isLanIpv4: realIsLanIpv4, isSoftwareNetwork: realIsSoftwareNetwork } =
 
 // The mock above selects a loopback address, which trips the out-of-private-
 // space warning on every enable; keep the warning out of the test output.
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/stdioHelpers.js')>()),
-  writeStderrLine: vi.fn(),
-  writeStderrLineSafe: writeStderrLineSafeMock,
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLine: vi.fn(),
+    writeStderrLineSafe: writeStderrLineSafeMock,
+  }),
+);
 
 async function unusedPort(): Promise<number> {
   const server = createServer();

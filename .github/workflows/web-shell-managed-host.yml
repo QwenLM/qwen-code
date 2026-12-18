@@ -29,6 +29,8 @@ on:
       - 'packages/acp-bridge/package.json'
       - 'packages/acp-bridge/src/**'
       - 'packages/sdk-typescript/package.json'
+      - 'packages/sdk-protocol/package.json'
+      - 'packages/sdk-protocol/src/**'
       - 'packages/sdk-typescript/src/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/web-shell-managed-host.yml'
@@ -51,6 +53,8 @@ on:
       - 'packages/acp-bridge/package.json'
       - 'packages/acp-bridge/src/**'
       - 'packages/sdk-typescript/package.json'
+      - 'packages/sdk-protocol/package.json'
+      - 'packages/sdk-protocol/src/**'
       - 'packages/sdk-typescript/src/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/web-shell-managed-host.yml'
@@ -163,12 +167,15 @@ jobs:
       # produces them. The SDK build needs acp-bridge too: its daemon sources
       # import `@qwen-code/acp-bridge/<subpath>`, and `tsconfig.reference.json`
       # references core alone, so `tsc --build` never produces that package.
-      # Order is core → acp-bridge → sdk, as in live-host-release.yml.
+      # Order is core → acp-bridge → sdk-protocol → sdk, as in live-host-release.yml.
       - name: 'Build core for the managed host entry'
         run: 'corepack pnpm --filter @qwen-code/qwen-code-core build'
 
       - name: 'Build acp-bridge for the SDK reference build'
         run: 'corepack pnpm --filter @qwen-code/acp-bridge build'
+
+      - name: 'Build sdk-protocol for the SDK reference build'
+        run: 'corepack pnpm --filter @qwen-code/sdk-protocol build'
 
       - name: 'Build the SDK for the managed host entry'
         run: 'corepack pnpm --filter @qwen-code/sdk build'
@@ -219,7 +226,18 @@ jobs:
       - name: 'Verify the host output stays outside the app build directory'
         run: |-
           set -euo pipefail
-          test ! -e 'packages/web-shell/dist/managed-host'
+          (
+            cd packages/web-shell
+            node --input-type=module -e "
+              import { resolveConfig } from 'vite';
+              import { resolve } from 'node:path';
+              const { root, build } = await resolveConfig({
+                configFile: 'vite.lib.config.ts', mode: 'managed-host',
+              }, 'build');
+              if (resolve(root, build.outDir) !== resolve('dist-managed-host'))
+                throw new Error('Unexpected managed host output directory');
+            "
+          )
           node -e "
             const pkg = require('./packages/web-shell/package.json');
             if (pkg.scripts.build.includes('managed-host'))

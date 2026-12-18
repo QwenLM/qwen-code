@@ -564,7 +564,7 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     ).not.toBeNull();
   });
 
-  it('prioritizes the prompt spinner over the background icon and clears it on completion', async () => {
+  it('keeps concurrent background work on the prompt dot and clears its ring on completion', async () => {
     const taskSession = makeSession('background-session', {
       hasActivePrompt: true,
       hasRunningBackgroundTasks: true,
@@ -582,10 +582,12 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       await flushSidebar();
     };
     const busyMarker = () =>
+      container.querySelector(`.${sidebarStyles.sessionStatusDot}`);
+    const fallback = () =>
       container.querySelector(`.${sidebarStyles.sessionLoading}`);
     const isBackgroundBusy = () =>
       busyMarker()?.classList.contains(
-        sidebarStyles.sessionLoadingBackground,
+        sidebarStyles.sessionConcurrentBackground,
       ) === true;
     await update(true, true);
     expect(
@@ -594,14 +596,16 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    // The dot is prompt-gated, so during a turn the busy marker is the only
-    // surface left that can name the background work.
-    expect(busyMarker()?.getAttribute('aria-label')).toBe('Running');
+    expect(busyMarker()?.getAttribute('aria-label')).toBe(
+      'Running · Background tasks running',
+    );
     expect(busyMarker()?.getAttribute('title')).toBe(
       'Running · Background tasks running',
     );
     expect(isBackgroundBusy()).toBe(true);
+    expect(fallback()).toBeNull();
     await update(false, true);
+    expect(fallback()).toBeNull();
     expect(
       container.querySelector('[data-web-shell-session-running]'),
     ).toBeNull();
@@ -614,22 +618,25 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
     ).toBeNull();
-    // The dot is the named carrier in this shape, so the marker must stay
-    // unnamed and carry no title: the row would otherwise announce the same
-    // string twice, and the title only repeats it.
-    expect(busyMarker()?.getAttribute('aria-label')).toBeNull();
-    expect(busyMarker()?.getAttribute('title')).toBeNull();
+    expect(busyMarker()).toBe(icon);
+    expect(icon?.getAttribute('title')).toBe('Background tasks running');
     expect(
       container.querySelectorAll('[aria-label="Background tasks running"]')
         .length,
     ).toBe(1);
-    expect(isBackgroundBusy()).toBe(true);
+    expect(isBackgroundBusy()).toBe(false);
+    expect(
+      icon?.classList.contains(sidebarStyles.sessionBackgroundRunning),
+    ).toBe(true);
     await update(false, false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
     expect(isBackgroundBusy()).toBe(false);
-    expect(busyMarker()?.getAttribute('title')).toBeNull();
+    expect(
+      busyMarker()?.hasAttribute('data-web-shell-session-completed-unread'),
+    ).toBe(true);
+    expect(fallback()?.getAttribute('aria-label')).toBe('Active work');
     await update(false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
@@ -662,12 +669,13 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     active.data = active.sessions;
     renderSidebar(false);
     await flushSidebar();
-    const marker = container.querySelector(`.${sidebarStyles.sessionLoading}`);
-    expect(marker).not.toBeNull();
-    expect(marker?.getAttribute('aria-label')).toBeNull();
     expect(
-      marker?.classList.contains(sidebarStyles.sessionLoadingBackground),
-    ).toBe(true);
+      container.querySelector(`.${sidebarStyles.sessionLoading}`),
+    ).toBeNull();
+    const marker = container.querySelector(
+      `.${sidebarStyles.sessionBackgroundRunning}`,
+    );
+    expect(marker?.getAttribute('aria-label')).toBe('Background tasks running');
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
     ).toBeNull();
@@ -694,9 +702,7 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(archiveItem!.hasAttribute('data-disabled')).toBe(true);
   });
 
-  it('names background work on the marker when a live-starting row hides the dot', async () => {
-    // A live-starting row swaps the status dot for its own spinner, so the
-    // marker becomes the only carrier and must take the name back.
+  it('names background work on the live-starting spinner', async () => {
     active.sessions = [
       makeSession('live-bg', {
         hasRunningBackgroundTasks: true,
@@ -717,12 +723,14 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       expect(
         container.querySelector('[data-live-starting-session]'),
       ).not.toBeNull();
-      const marker = container.querySelector(
-        `.${sidebarStyles.sessionLoading}`,
-      );
-      expect(marker?.getAttribute('aria-label')).toBe(
-        'Background tasks running',
-      );
+      expect(
+        container.querySelector(`.${sidebarStyles.sessionLoading}`),
+      ).toBeNull();
+      expect(
+        container
+          .querySelector('[data-live-starting-session]')
+          ?.getAttribute('aria-label'),
+      ).toMatch(/.+ · Background tasks running$/);
     } finally {
       setLivePresence(workspace.client, undefined);
     }
@@ -3121,6 +3129,35 @@ describe('WebShellSidebar rail navigation', () => {
     );
   });
 
+  it('keeps a touch drag owned by its initiating pointer', async () => {
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const grip = container.querySelector(`.${sidebarStyles.touchGrip}`)!;
+    const bar = container.querySelector('aside')!;
+    const width = () => bar.style.getPropertyValue('--web-shell-sidebar-width');
+    function touch(type: string, pointerId: number, clientX: number) {
+      const event = new PointerEvent(type, { bubbles: true, clientX });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      grip.dispatchEvent(event);
+    }
+    act(() => touch('pointerdown', 1, 356));
+    act(() => touch('pointerdown', 2, 250));
+    act(() => touch('pointermove', 2, 280));
+    expect(width()).toBe('356px');
+    act(() => touch('pointercancel', 2, 280));
+    act(() => touch('pointerup', 3, 300));
+    act(() => touch('pointermove', 1, 390));
+    expect(width()).toBe('390px');
+    act(() => touch('pointerup', 1, 400));
+    const key = 'qwen-code-web-shell-sidebar-width';
+    expect(window.localStorage.getItem(key)).toBe('400');
+    act(() => {
+      touch('pointerdown', 4, 400);
+      touch('pointercancel', 4, 400);
+    });
+    expect(bar.classList.contains(sidebarStyles.resizing)).toBe(false);
+  });
+
   it('mirrors pointer drag resize deltas in Arabic RTL mode', async () => {
     renderSidebar(false, { layout: 'rail', language: 'ar' });
     await flushSidebar();
@@ -3176,7 +3213,7 @@ describe('Recent sessions shared rows', () => {
     workspace.capabilities = capabilities;
   }
 
-  it('renders after Project using the same row structure, with pin and archive only', async () => {
+  it('renders after Project using the same row structure, with pin and archive shortcuts before More actions', async () => {
     enableRecentSessions();
     workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
       sessions: [active.sessions[0]],
@@ -3205,7 +3242,7 @@ describe('Recent sessions shared rows', () => {
       [...row.querySelectorAll('button')].map((button) =>
         button.getAttribute('aria-label'),
       ),
-    ).toEqual(['Pin', 'Archive']);
+    ).toEqual(['Pin', 'Archive', 'More actions']);
     expect(row.textContent).not.toContain('project');
     expect(
       originalRow.compareDocumentPosition(recent) &
@@ -3734,7 +3771,8 @@ describe('Recent sessions shared rows', () => {
           ...document.body.querySelectorAll<HTMLElement>(
             '[data-slot="dropdown-menu-content"] [role="menuitem"]',
           ),
-        ].find((item) => item.textContent === 'Group')!;
+        ].find((item) => item.textContent === 'GroupBackend')!;
+        expect(groupItem).toBeDefined();
         await act(async () => {
           click(groupItem, true);
           await flushSidebar();

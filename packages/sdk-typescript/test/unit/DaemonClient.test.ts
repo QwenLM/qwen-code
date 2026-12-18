@@ -1426,21 +1426,25 @@ describe('DaemonClient', () => {
     });
   });
 
-  describe.each(['lastUserPromptAt', 'recencyAt'] as const)(
-    '%s sorting',
-    (sortBy) => {
+  const sessionSortCases = [
+    ['updatedAt', 'session_last_user_prompt_sort'],
+    ['lastUserPromptAt', 'session_last_user_prompt_sort'],
+    ['recencyAt', 'session_recency_sort'],
+    ['createdAt', 'session_created_at_sort'],
+    ['archivedAt', 'session_archived_at_sort'],
+    ['alphabetical', 'session_archived_at_sort'],
+  ] as const;
+
+  describe.each(sessionSortCases)(
+    '%s sorting with the %s capability',
+    (sortBy, capability) => {
       it('forwards sorting to legacy, qualified and batch routes after capability discovery', async () => {
         const { fetch, calls } = recordingFetch(({ url }) =>
           jsonResponse(
             200,
             url.endsWith('/capabilities')
               ? {
-                  features: [
-                    sortBy === 'recencyAt'
-                      ? 'session_recency_sort'
-                      : 'session_last_user_prompt_sort',
-                    'standalone_sessions_v1',
-                  ],
+                  features: [capability, 'standalone_sessions_v1'],
                 }
               : { sessions: [], workspaces: [] },
           ),
@@ -1468,22 +1472,15 @@ describe('DaemonClient', () => {
           sortBy,
         );
       });
-      it('rejects unsupported sorting before sending a request to an older daemon', async () => {
+      it('rejects unsupported sorting on all routes before sending a list request', async () => {
+        const features = sessionSortCases
+          .map(([, feature]) => feature)
+          .filter((feature) => feature !== capability);
         const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
+          jsonResponse(200, { features }),
         );
         const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        await expect(
-          client.listWorkspaceSessionsPage('/a', { sortBy }),
-        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-        expect(calls).toHaveLength(1);
-      });
-      it('rejects the default sort value too, because older daemons reject the parameter', async () => {
-        const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
-        );
-        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        const options = { sortBy: 'updatedAt' as const };
+        const options = { sortBy };
         await expect(
           client.listWorkspaceSessionsPage('/a', options),
         ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
@@ -2216,6 +2213,18 @@ describe('DaemonClient', () => {
       expect(calls.map((call) => call.url)).toEqual([
         'http://daemon/workspace/image-models',
         'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
+    it('requests configured-model catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.modelConfigurations();
+      await client.workspaceById('secondary').modelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/models',
+        'http://daemon/workspaces/secondary/models',
       ]);
     });
     it('loads configured models and patches a window reset as null', async () => {
@@ -3241,7 +3250,12 @@ describe('DaemonClient', () => {
         title: 'Add a thing',
         body: 'body text',
         base: 'main',
+        draft: true,
       });
+      await ws.workspaceGitHubPullRequestTemplate(
+        '/work/secondary/sub',
+        'sess-1',
+      );
       await ws.workspaceGitHubDefaultBranch();
       await ws.workspaceGitWorktrees();
       await ws.workspaceGitWorktreeStatus('/work/secondary/.qwen/wt');
@@ -3258,6 +3272,10 @@ describe('DaemonClient', () => {
         ['POST', `${base}/git/pull`],
         ['POST', `${base}/git/commit`],
         ['POST', `${base}/github/prs/create`],
+        [
+          'GET',
+          `${base}/github/pr-template?cwd=%2Fwork%2Fsecondary%2Fsub&sessionId=sess-1`,
+        ],
         ['GET', `${base}/github/default-branch`],
         ['GET', `${base}/git/worktrees`],
         [
@@ -3268,7 +3286,7 @@ describe('DaemonClient', () => {
       ]);
       // The destructive one carries the path it was asked for and the force
       // flag the second click adds.
-      expect(JSON.parse(calls[10]!.body!)).toEqual({
+      expect(JSON.parse(calls[11]!.body!)).toEqual({
         path: '/work/secondary/.qwen/wt',
         force: true,
       });
@@ -3290,6 +3308,7 @@ describe('DaemonClient', () => {
         title: 'Add a thing',
         body: 'body text',
         base: 'main',
+        draft: true,
       });
     });
 
@@ -4699,7 +4718,12 @@ describe('DaemonClient', () => {
         throw new Error('native REST fetch must not handle ACP shell');
       }) as unknown as typeof globalThis.fetch;
       const transportFetch = vi.fn(async () =>
-        jsonResponse(200, { exitCode: 0, output: '/work/b', aborted: false }),
+        jsonResponse(200, {
+          exitCode: 0,
+          output: '/work/b',
+          aborted: false,
+          timedOut: false,
+        }),
       );
       const transport: DaemonTransport = {
         type: 'acp-http',
@@ -4717,7 +4741,10 @@ describe('DaemonClient', () => {
       });
 
       await expect(
-        client.shellCommand('session-b', 'pwd', { clientId: 'client-b' }),
+        client.shellCommand('session-b', 'pwd', {
+          clientId: 'client-b',
+          executionId: 'shell-exec-1',
+        }),
       ).resolves.toMatchObject({ output: '/work/b' });
       expect(nativeFetch).not.toHaveBeenCalled();
       expect(transportFetch).toHaveBeenCalledOnce();
@@ -4725,7 +4752,10 @@ describe('DaemonClient', () => {
         'http://daemon/session/session-b/shell',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ command: 'pwd' }),
+          body: JSON.stringify({
+            command: 'pwd',
+            executionId: 'shell-exec-1',
+          }),
           headers: expect.objectContaining({
             Authorization: 'Bearer secret',
             'X-Qwen-Client-Id': 'client-b',
@@ -8343,19 +8373,15 @@ describe('DaemonClient', () => {
       ]);
     });
 
-    it.each(['lastUserPromptAt', 'recencyAt'] as const)(
+    it.each(sessionSortCases)(
       'routes %s through native REST when an ACP transport is configured',
-      async (sortBy) => {
+      async (sortBy, capability) => {
         const { fetch, calls } = recordingFetch((request) =>
           request.url.endsWith('/capabilities')
             ? jsonResponse(200, {
                 v: 1,
                 mode: 'http-bridge',
-                features: [
-                  sortBy === 'recencyAt'
-                    ? 'session_recency_sort'
-                    : 'session_last_user_prompt_sort',
-                ],
+                features: [capability],
                 modelServices: [],
               })
             : jsonResponse(200, { sessions: [] }),

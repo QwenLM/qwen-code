@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/acp-bridge",
   "private": true,
-  "version": "0.29.10",
+  "version": "0.30.6",
   "description": "Shared ACP bridge core (createHttpAcpBridge factory, BridgeClient, defaultSpawnChannelFactory, BridgeFileSystem injection seam) + primitives (EventBus, AcpChannel, in-memory channel, PermissionMediator interface) used by qwen serve, channels, IDE, TUI, and remote-control adapters.",
   "repository": {
     "type": "git",
@@ -100,6 +100,10 @@
       "types": "./dist/spawnChannel.d.ts",
       "import": "./dist/spawnChannel.js"
     },
+    "./standbyChannelPool": {
+      "types": "./dist/standby-channel-pool.d.ts",
+      "import": "./dist/standby-channel-pool.js"
+    },
     "./processRegistry": {
       "types": "./dist/process-registry.d.ts",
       "import": "./dist/process-registry.js"
@@ -176,7 +180,7 @@
     "!dist/**/*.test.*"
   ],
   "dependencies": {
-    "@agentclientprotocol/sdk": "^0.14.1",
+    "@agentclientprotocol/sdk": "^0.22.1",
     "@qwen-code/qwen-code-core": "file:../core"
   },
   "devDependencies": {

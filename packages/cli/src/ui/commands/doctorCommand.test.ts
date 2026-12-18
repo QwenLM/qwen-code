@@ -15,13 +15,23 @@ import { collectMemoryDiagnostics } from '@qwen-code/qwen-code-core';
 import type { Content } from '@google/genai';
 import type { DoctorCheckResult } from '../types.js';
 
-vi.mock('./doctorChecks.js');
+vi.mock('./doctorChecks.js', () => ({ runDoctorChecks: vi.fn() }));
 vi.mock('../../utils/memoryDiagnostics.js');
 vi.mock('../../utils/cpuProfiler.js');
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  collectMemoryDiagnostics: vi.fn(),
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { resolveSlimmingConfig } = await import(
+    '@qwen-code/qwen-code-core/services/compactionInputSlimming.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/tools/tool-names.js')),
+    ...(await import(
+      '@qwen-code/qwen-code-core/tools/tool-result-retention.js'
+    )),
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    resolveSlimmingConfig,
+    collectMemoryDiagnostics: vi.fn(),
+  };
+});
 
 describe('doctorCommand', () => {
   let mockContext: CommandContext;

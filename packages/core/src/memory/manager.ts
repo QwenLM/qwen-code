@@ -312,6 +312,7 @@ export type SessionScannerFn = (
   projectRoot: string,
   sinceMs: number,
   excludeSessionId: string,
+  previouslyExcluded?: string,
 ) => Promise<string[]>;
 
 // ─── Drain options ────────────────────────────────────────────────────────────
@@ -561,6 +562,7 @@ async function defaultSessionScanner(
   projectRoot: string,
   sinceMs: number,
   excludeSessionId: string,
+  previouslyExcluded?: string,
 ): Promise<string[]> {
   const chatsDir = path.join(new Storage(projectRoot).getProjectDir(), 'chats');
   let names: string[];
@@ -577,7 +579,12 @@ async function defaultSessionScanner(
       if (sessionId === excludeSessionId) return;
       try {
         const stats = await fs.stat(path.join(chatsDir, name));
-        if (stats.mtimeMs > sinceMs) results.push(sessionId);
+        // The previous run excluded its active transcript even if it predated the watermark.
+        if (
+          stats.isFile() &&
+          (stats.mtimeMs > sinceMs || sessionId === previouslyExcluded)
+        )
+          results.push(sessionId);
       } catch {
         // skip unreadable files
       }
@@ -907,7 +914,10 @@ export class MemoryManager {
     // opted-out corpus must not pay for forked agents that enrich metadata
     // nothing will ever read. Checked before the pressure probe so a disabled
     // feature reports why it is off rather than an incidental skip reason.
-    if (!params.config.getStructuredMemoryRecallEnabled()) {
+    if (
+      params.config.getManagedAutoMemoryEnabled?.() === false ||
+      !params.config.getStructuredMemoryRecallEnabled()
+    ) {
       return { status: 'skipped', skippedReason: 'disabled' };
     }
     if (this.isUnderMemoryPressure(params.config)) {
@@ -1178,6 +1188,16 @@ export class MemoryManager {
   ): Promise<
     ReturnType<typeof runAutoMemoryExtract> extends Promise<infer T> ? T : never
   > {
+    if (params.config?.getManagedAutoMemoryEnabled?.() === false) {
+      return {
+        touchedTopics: [],
+        skippedReason: 'disabled' as const,
+        cursor: {
+          sessionId: params.sessionId,
+          updatedAt: (params.now ?? new Date()).toISOString(),
+        },
+      } as never;
+    }
     const owner =
       params.projectMemoryOwner ?? params.config?.getProjectMemoryOwner?.();
     if (owner) params = { ...params, projectMemoryOwner: owner };
@@ -2227,11 +2247,18 @@ export class MemoryManager {
     const lastDreamMs = metadata.lastDreamAt
       ? Date.parse(metadata.lastDreamAt)
       : 0;
-    const sessionIds = await this.sessionScanner(
-      params.projectRoot,
-      lastDreamMs,
-      params.sessionId,
-    );
+    const sessionIds = metadata.lastDreamSessionId
+      ? await this.sessionScanner(
+          params.projectRoot,
+          lastDreamMs,
+          params.sessionId,
+          metadata.lastDreamSessionId,
+        )
+      : await this.sessionScanner(
+          params.projectRoot,
+          lastDreamMs,
+          params.sessionId,
+        );
     // Record scan time only after we actually performed the filesystem scan.
     this.dreamLastSessionScanAt.set(params.projectRoot, now.getTime());
     if (sessionIds.length < minSessions) {
@@ -2307,6 +2334,7 @@ export class MemoryManager {
         now,
         abortController.signal,
         lockPath,
+        sessionIds,
         owner,
       ),
     );
@@ -2542,6 +2570,7 @@ export class MemoryManager {
     now: Date,
     abortSignal: AbortSignal,
     lockPath: string,
+    sessionIds: string[],
     owner?: ProjectMemoryOwner,
   ): Promise<MemoryTaskRecord> {
     const dreamStartMs = Date.now();
@@ -2567,7 +2596,7 @@ export class MemoryManager {
           now,
           params.config,
           abortSignal,
-          { projectMemoryOwner: owner },
+          { projectMemoryOwner: owner, sessionIds },
         );
         // Defense-in-depth: runForkedAgent maps cancelled fork-agents
         // to a resolved `{status: 'cancelled'}` rather than a rejection.
@@ -2643,6 +2672,7 @@ export class MemoryManager {
         // bumped lastDreamAt and may re-fire — same trade as the
         // original best-effort behavior.
         try {
+          await result.commitBaseline?.();
           await updateProjectMemoryMetadata(
             params.projectRoot,
             now,

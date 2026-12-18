@@ -13,7 +13,7 @@ import {
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
 } from './bridgeTypes.js';
-import { getSpecificMimeType } from '@qwen-code/qwen-code-core';
+import { getSpecificMimeType } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import {
   SessionAttachmentUploads,
   SessionAttachmentUploadError,
@@ -1056,14 +1056,17 @@ export class SessionAttachmentStore {
     }
   }
 
-  hasRetirementHold(): boolean {
-    if (
+  hasInFlightWork(): boolean {
+    return Boolean(
       this.pendingItems ||
-      this.copying ||
-      this.removingNames.size ||
-      this.uploads.hasActiveUploads()
-    )
-      return true;
+        this.copying ||
+        this.removingNames.size ||
+        this.uploads.hasActiveUploads(),
+    );
+  }
+
+  hasRetirementHold(): boolean {
+    if (this.hasInFlightWork()) return true;
     // Native attachment storage is outside the workspace archive contract.
     for (const directory of new Set([
       this.activeDirectory,

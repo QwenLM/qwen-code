@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 const stdout = vi.hoisted(() => vi.fn((_line: string) => {}));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: stdout,
   writeStderrLineSafe: () => {},
 }));
@@ -372,8 +372,10 @@ describe('runCleanup (real git)', () => {
     });
     expect(kept.lastKnownHeadSha).toBe(headSha);
 
+    expect(kept.activity?.events).toMatchObject([{ kind: 'stopped' }]);
     // A second cleanup on the already-ended watch keeps lastWatch intact.
     runCleanup(7, false);
+    expect(readState(paths.statePath)?.activity).toEqual(kept.activity);
     expect(readState(paths.statePath)!.lastWatch).toEqual({
       every: 10,
       reply: false,

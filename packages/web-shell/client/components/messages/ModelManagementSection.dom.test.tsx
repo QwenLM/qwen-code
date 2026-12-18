@@ -86,12 +86,93 @@ function renderSection(overrides: Partial<ModelManagementProps> = {}) {
   return { container, props };
 }
 
-function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
+function buttonByText(root: ParentNode, text: string): HTMLButtonElement {
   const button = Array.from(
-    container.querySelectorAll<HTMLButtonElement>('button'),
+    root.querySelectorAll<HTMLButtonElement>('button'),
   ).find((b) => b.textContent?.trim() === text);
   if (!button) throw new Error(`button "${text}" not found`);
   return button;
+}
+
+function enterText(field: HTMLInputElement, value: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+function providerDetails(container: HTMLElement, name: string) {
+  chooseAction(container, name, 'Provider configuration');
+  return document.querySelector<HTMLElement>('[role="dialog"]')!;
+}
+
+function closeDetails() {
+  act(() =>
+    buttonByText(document.querySelector('[role="dialog"]')!, 'Close').click(),
+  );
+}
+
+function radio(container: HTMLElement, name: string) {
+  return container.querySelector<HTMLInputElement>(
+    `input[aria-label="${name} · Default"]`,
+  )!;
+}
+
+function actionsButton(container: HTMLElement, model: string) {
+  return container.querySelector<HTMLButtonElement>(
+    `button[aria-label="Model actions · ${model}"]`,
+  );
+}
+
+/** Labels in a row's "⋯" menu; empty when the row has no menu. */
+function menuItems(container: HTMLElement, model: string): string[] {
+  const trigger = actionsButton(container, model);
+  if (!trigger) return [];
+  act(() => {
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const items = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  );
+  const labels = items.map((item) => item.textContent?.trim() ?? '');
+  act(() => {
+    document
+      .querySelector('[role="menu"]')
+      ?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+  });
+  return labels;
+}
+
+function chooseAction(container: HTMLElement, model: string, label: string) {
+  const trigger = actionsButton(container, model);
+  if (!trigger) throw new Error(`no actions for ${model}`);
+  act(() => {
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((candidate) => candidate.textContent?.trim() === label);
+  if (!item) throw new Error(`menu item "${label}" not found for ${model}`);
+  act(() => {
+    item.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+  });
+}
+
+function deleteDialog(): HTMLElement | null {
+  return document.querySelector('[role="alertdialog"]');
+}
+
+function confirmDelete() {
+  act(() => buttonByText(deleteDialog()!, 'Delete').click());
 }
 
 describe('ModelManagementSection', () => {
@@ -135,9 +216,17 @@ describe('ModelManagementSection', () => {
         ],
         onUpdateContextWindow,
       });
-      act(() => buttonByText(container, 'Provider window limit').click());
+      const dialog = providerDetails(container, 'gpt-4o');
+      expect(dialog.textContent).toContain('Provider window limit 65,536');
+      act(() =>
+        dialog
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="Provider window limit gpt-4o"]',
+          )!
+          .click(),
+      );
       await act(async () => {
-        container
+        dialog
           .querySelector('form')!
           .dispatchEvent(
             new Event('submit', { bubbles: true, cancelable: true }),
@@ -147,11 +236,42 @@ describe('ModelManagementSection', () => {
         'saved-model',
         65536,
       );
-      expect(container.querySelector('[role="status"]')?.textContent).toBe(
-        notice,
-      );
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(notice);
     },
   );
+
+  it('keeps the provider window limit draft when reopening provider configuration', () => {
+    const { container } = renderSection({
+      providers: [],
+      configurations: [
+        {
+          key: 'saved-model',
+          authType: 'openai',
+          modelId: 'gpt-4o',
+          contextWindowSize: 65536,
+          purpose: 'chat',
+          canEditContextWindow: true,
+        },
+      ],
+      onUpdateContextWindow: vi.fn(),
+    });
+    const dialog = providerDetails(container, 'gpt-4o');
+    act(() =>
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Provider window limit gpt-4o"]',
+        )!
+        .click(),
+    );
+    enterText(dialog.querySelector<HTMLInputElement>('form input')!, '120000');
+    closeDetails();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(
+      providerDetails(container, 'gpt-4o').querySelector<HTMLInputElement>(
+        'form input',
+      )?.value,
+    ).toBe('120000');
+  });
 
   it('labels an ambiguous saved row and keeps its exact delete action without an ineffective window editor', () => {
     const { container, props } = renderSection({
@@ -169,26 +289,19 @@ describe('ModelManagementSection', () => {
         },
       ],
     });
-    expect(
-      container.querySelector('[aria-label="Delete GPT-4o"]'),
-    ).not.toBeNull();
+    expect(menuItems(container, 'GPT-4o')).toContain('Delete');
     expect(container.textContent).toContain('Saved configuration');
-    expect(container.textContent).toContain(
+    const dialog = providerDetails(container, 'Saved alias');
+    expect(dialog.textContent).toContain(
       'Multiple configurations share this route',
     );
     expect(
-      container.querySelector(
-        '[aria-label="Provider window limit Saved alias"]',
-      ),
+      dialog.querySelector('[aria-label="Provider window limit Saved alias"]'),
     ).toBeNull();
-    act(() =>
-      (
-        container.querySelector(
-          '[aria-label="Delete Saved alias"]',
-        ) as HTMLButtonElement
-      ).click(),
-    );
-    act(() => buttonByText(container, 'Confirm').click());
+    closeDetails();
+    chooseAction(container, 'Saved alias', 'Delete');
+    expect(deleteDialog()?.textContent).toContain('Delete Saved alias?');
+    confirmDelete();
     expect(props.onDeleteModel).toHaveBeenCalledWith({
       key: 'alias-key',
       authType: 'openai',
@@ -215,10 +328,12 @@ describe('ModelManagementSection', () => {
       ],
     });
     expect(
-      container.querySelectorAll('[aria-label="Provider window limit GPT-4o"]'),
+      providerDetails(container, 'GPT-4o').querySelectorAll(
+        '[aria-label="Provider window limit GPT-4o"]',
+      ),
     ).toHaveLength(1);
     expect(
-      container.querySelectorAll('[aria-label="Delete GPT-4o"]'),
+      container.querySelectorAll('[aria-label="Model actions · GPT-4o"]'),
     ).toHaveLength(1);
   });
 
@@ -234,26 +349,17 @@ describe('ModelManagementSection', () => {
         purpose: 'image',
       })),
     });
-    expect(
-      container.querySelector('[aria-label="Delete first"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[aria-label="Delete second"]'),
-    ).not.toBeNull();
-    expect(container.textContent).toContain('Image generation');
-    expect(
-      Array.from(container.querySelectorAll('button')).filter(
-        (button) => button.textContent === 'Set current',
-      ),
-    ).toHaveLength(0);
-    act(() =>
-      (
-        container.querySelector(
-          '[aria-label="Delete second"]',
-        ) as HTMLButtonElement
-      ).click(),
+    expect(menuItems(container, 'first')).toEqual([
+      'Provider configuration',
+      'Delete',
+    ]);
+    expect(radio(container, 'second').disabled).toBe(true);
+    expect(providerDetails(container, 'first').textContent).toContain(
+      'Image generation',
     );
-    act(() => buttonByText(container, 'Confirm').click());
+    closeDetails();
+    chooseAction(container, 'second', 'Delete');
+    confirmDelete();
     expect(props.onDeleteModel).toHaveBeenCalledWith({
       key: 'second',
       authType: 'openai',
@@ -278,10 +384,10 @@ describe('ModelManagementSection', () => {
         onUpdateContextWindow: vi.fn().mockResolvedValue(undefined),
       });
       expect(
-        container.querySelectorAll('[aria-label="Delete image"]'),
+        container.querySelectorAll('[aria-label="Model actions · image"]'),
       ).toHaveLength(1);
       expect(
-        container.querySelectorAll(
+        providerDetails(container, 'image').querySelectorAll(
           '[aria-label="Provider window limit image"]',
         ),
       ).toHaveLength(count === 1 ? 1 : 0);
@@ -297,18 +403,18 @@ describe('ModelManagementSection', () => {
       envKey: 'CUSTOM_MODEL_KEY',
     });
     const { container } = renderSection({ providers: configured });
-    expect(container.textContent).toContain('gpt-4o');
-    expect(container.textContent).toContain('A configured model');
-    expect(container.textContent).toContain('131,072');
-    expect(container.textContent).toContain('Image');
-    expect(container.textContent).toContain('Audio');
-    expect(container.textContent).not.toContain('Video');
-    expect(container.textContent).toContain('CUSTOM_MODEL_KEY');
+    const row = providerDetails(container, 'GPT-4o');
+    expect(row.textContent).toContain('gpt-4o · 131K context · Image · Audio');
+    expect(row.textContent).not.toContain('Video');
+    expect(row.textContent).toContain('A configured model');
+    expect(row.textContent).toContain('https://api.openai.com');
+    expect(row.textContent).toContain('CUSTOM_MODEL_KEY');
   });
   it('isolates model IDs and URLs without pinning display names', () => {
     const { container } = renderSection();
+    const dialog = providerDetails(container, 'GPT-4o');
     for (const marker of ['modelId', 'modelBaseUrl']) {
-      const value = container.querySelector(`[class*="${marker}"]`);
+      const value = dialog.querySelector(`[class*="${marker}"]`);
       expect(value?.tagName).toBe('BDI');
       expect(value?.getAttribute('dir')).toBe('ltr');
     }
@@ -316,105 +422,85 @@ describe('ModelManagementSection', () => {
       container.querySelector('[class*="modelName"]')?.hasAttribute('dir'),
     ).toBe(false);
   });
-  it('lists models grouped by provider', () => {
-    const { container } = renderSection();
-    expect(container.textContent).toContain('GPT-4o');
-    expect(container.textContent).toContain('DeepSeek V4');
-    expect(container.textContent).toContain('openai');
+  it('shows the host or auth type for an older daemon without URL.canParse', () => {
+    const modelProviders = providers();
+    modelProviders[0].models[1].baseUrl = 'not a URL';
+    const canParse = Object.getOwnPropertyDescriptor(URL, 'canParse');
+    Reflect.deleteProperty(URL, 'canParse');
+    try {
+      const { container } = renderSection({ providers: modelProviders });
+      const groups = Array.from(
+        container.querySelectorAll('[class*="host"]'),
+      ).map((group) => group.textContent);
+      expect(groups).toEqual(['api.openai.com', 'openai', 'openai']);
+      expect(container.textContent).toContain('GPT-4o');
+      expect(container.textContent).toContain('DeepSeek V4');
+    } finally {
+      if (canParse) Object.defineProperty(URL, 'canParse', canParse);
+    }
   });
 
-  it('marks the current model and hides its "set current" button', () => {
+  it('summarizes the count and current model in the header', () => {
     const { container } = renderSection();
-    const setButtons = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Set current');
-    // GPT-4o is current (no button); DeepSeek and the runtime model are both
-    // selectable → 2 buttons. Runtime models are selectable but not deletable.
-    expect(setButtons).toHaveLength(2);
+    expect(container.textContent).toContain('3 models · Current: GPT-4o');
   });
 
-  it('selects a model via "set current"', () => {
+  it('keeps provider settings and permitted deletion in the menu and selects via radio', () => {
     const { container, props } = renderSection();
-    act(() => buttonByText(container, 'Set current').click());
-    expect(props.onSelectModel).toHaveBeenCalledWith('deepseek-v4(openai)');
+    expect(menuItems(container, 'DeepSeek V4')).toEqual([
+      'Provider configuration',
+      'Delete',
+    ]);
+    expect(menuItems(container, 'Runtime Model')).toEqual([
+      'Provider configuration',
+    ]);
+    expect(radio(container, 'GPT-4o').checked).toBe(true);
+    expect(radio(container, 'Runtime Model').disabled).toBe(false);
+    act(() => radio(container, 'DeepSeek V4').click());
+    expect(props.onSelectModel).toHaveBeenCalledExactlyOnceWith(
+      'deepseek-v4(openai)',
+    );
+    expect(radio(container, 'GPT-4o').checked).toBe(true);
+  });
+
+  it('blocks a second selection while a model switch is pending', () => {
+    const { container, props } = renderSection({ busy: true });
+    expect(radio(container, 'DeepSeek V4').disabled).toBe(true);
+    act(() => radio(container, 'DeepSeek V4').click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
   });
 
   it('deletes a model after confirmation, passing base id + baseUrl', () => {
     const { container, props } = renderSection();
-    // GPT-4o and DeepSeek are deletable (not runtime); runtime-model is not.
-    // deletes[0] is GPT-4o (first in DOM order) — current models keep their
-    // Delete button, so deleting it is valid and is what this asserts.
-    const deletes = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Delete');
-    expect(deletes).toHaveLength(2);
-    act(() => deletes[0]!.click());
-    // Confirm now visible.
-    act(() => buttonByText(container, 'Confirm').click());
+    chooseAction(container, 'GPT-4o', 'Delete');
+    expect(props.onDeleteModel).not.toHaveBeenCalled();
+    confirmDelete();
     expect(props.onDeleteModel).toHaveBeenCalledWith({
       authType: 'openai',
       modelId: 'gpt-4o',
       baseUrl: 'https://api.openai.com',
     });
+    expect(deleteDialog()).toBeNull();
   });
 
-  it('cancels the delete confirmation without deleting and restores the Delete button', () => {
+  it('cancels the delete confirmation without deleting', () => {
     const { container, props } = renderSection();
-    const deletes = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Delete');
-    act(() => deletes[1]!.click()); // DeepSeek V4 enters confirm mode
-    // Confirm + Cancel now shown for that row.
-    expect(buttonByText(container, 'Confirm')).toBeTruthy();
-    act(() => buttonByText(container, 'Cancel').click());
-    // Back to the default state: Delete buttons restored, nothing deleted.
+    chooseAction(container, 'DeepSeek V4', 'Delete');
+    act(() => buttonByText(deleteDialog()!, 'Cancel').click());
     expect(props.onDeleteModel).not.toHaveBeenCalled();
-    const deletesAfter = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Delete');
-    expect(deletesAfter).toHaveLength(2);
-    expect(
-      Array.from(container.querySelectorAll('button')).some(
-        (b) => b.textContent?.trim() === 'Confirm',
-      ),
-    ).toBe(false);
+    expect(deleteDialog()).toBeNull();
   });
 
   it('dismisses the delete confirmation on Escape', () => {
     const { container, props } = renderSection();
-    const deletes = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Delete');
-    act(() => deletes[1]!.click()); // enter confirm mode
-    expect(buttonByText(container, 'Confirm')).toBeTruthy();
+    chooseAction(container, 'DeepSeek V4', 'Delete');
     act(() => {
-      document.dispatchEvent(
+      deleteDialog()!.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
     });
     expect(props.onDeleteModel).not.toHaveBeenCalled();
-    expect(
-      Array.from(container.querySelectorAll('button')).some(
-        (b) => b.textContent?.trim() === 'Confirm',
-      ),
-    ).toBe(false);
-  });
-
-  it('does not offer delete for runtime models', () => {
-    const { container } = renderSection();
-    // Scope to the runtime model's row (span.modelName → div.modelInfo →
-    // div.modelRow) and assert it offers "Set current" but not "Delete",
-    // rather than just checking the row rendered.
-    const nameEl = Array.from(container.querySelectorAll('span')).find(
-      (s) => s.textContent === 'Runtime Model',
-    );
-    expect(nameEl).toBeTruthy();
-    const row = nameEl!.parentElement!.parentElement!;
-    const labels = Array.from(row.querySelectorAll('button')).map((b) =>
-      b.textContent?.trim(),
-    );
-    expect(labels).not.toContain('Delete');
-    expect(labels).toContain('Set current');
+    expect(deleteDialog()).toBeNull();
   });
 
   it('triggers add', () => {
@@ -428,15 +514,65 @@ describe('ModelManagementSection', () => {
     expect(container.textContent).toContain('No configured models');
   });
 
+  it('offers a filter once the list has more than eight models', () => {
+    const many = (count: number) => {
+      const list = providers();
+      list[0].models = Array.from({ length: count }, (_, index) => ({
+        modelId: `model-${index}(openai)`,
+        baseModelId: `model-${index}`,
+        name: `Model ${index}`,
+        baseUrl: index % 2 ? 'https://odd.example/v1' : undefined,
+        isCurrent: false,
+        isRuntime: false,
+      }));
+      return list;
+    };
+    expect(
+      renderSection({ providers: many(8) }).container.querySelector(
+        'input[type="search"]',
+      ),
+    ).toBeNull();
+    const { container, props } = renderSection({ providers: many(9) });
+    const filter = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter models"]',
+    )!;
+    const type = (value: string) => enterText(filter, value);
+    const names = () =>
+      Array.from(container.querySelectorAll('[class*="nameText"]')).map(
+        (name) => name.textContent,
+      );
+    type('MODEL-7');
+    expect(names()).toEqual(['Model 7']);
+    type('odd.example');
+    expect(names()).toEqual(['Model 1', 'Model 3', 'Model 5', 'Model 7']);
+    type('nothing');
+    expect(names()).toEqual([]);
+    expect(container.textContent).toContain('No models match the filter.');
+
+    type('Model 8');
+    chooseAction(container, 'Model 8', 'Delete');
+    confirmDelete();
+    expect(props.onDeleteModel).toHaveBeenCalledWith({
+      authType: 'openai',
+      modelId: 'model-8',
+    });
+    const { root } = mounted.at(-1)!;
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ModelManagementSection {...props} providers={many(8)} />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    expect(names()).toHaveLength(8);
+  });
+
   it('marks the current model by base id when currentModelId is the base form', () => {
     const { container } = renderSection({ currentModelId: 'deepseek-v4' });
-    const setButtons = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Set current');
-    // deepseek-v4 is now current (matched by baseModelId) → no button; gpt-4o
-    // and the runtime model remain selectable.
-    expect(setButtons).toHaveLength(2);
-    expect(container.textContent).toContain('Current');
+    expect(radio(container, 'DeepSeek V4').checked).toBe(true);
+    expect(radio(container, 'GPT-4o').checked).toBe(false);
+    expect(container.textContent).toContain('Current: DeepSeek V4');
   });
 
   it('marks only the qualified variant current when base ids collide across endpoints', () => {
@@ -480,15 +616,12 @@ describe('ModelManagementSection', () => {
       providers: dupProviders,
       currentModelId: 'gpt-4o(openai)',
     });
-    const currentBadges = Array.from(
-      container.querySelectorAll<HTMLSpanElement>('span'),
-    ).filter((s) => s.textContent?.trim() === 'Current');
-    expect(currentBadges).toHaveLength(1);
-    // The Azure variant (same base id) stays selectable.
-    const setButtons = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Set current');
-    expect(setButtons).toHaveLength(1);
+    expect(
+      container.querySelectorAll('input[type=radio]:checked'),
+    ).toHaveLength(1);
+    expect(radio(container, 'GPT-4o Primary').checked).toBe(true);
+    expect(radio(container, 'GPT-4o Azure').checked).toBe(false);
+    expect(radio(container, 'GPT-4o Azure').disabled).toBe(false);
   });
 
   it('does not guess a current row for a bare id shared by variants', () => {
@@ -522,33 +655,21 @@ describe('ModelManagementSection', () => {
       providers: dupProviders,
       currentModelId: 'gpt-4o',
     });
-    const currentBadges = Array.from(
-      container.querySelectorAll<HTMLSpanElement>('span'),
-    ).filter((s) => s.textContent?.trim() === 'Current');
-    expect(currentBadges).toHaveLength(0);
+    expect(
+      container.querySelectorAll('input[type=radio]:checked'),
+    ).toHaveLength(0);
   });
 
-  it('labels each row action with the model identity for screen readers', () => {
+  it('labels each row menu with the model identity for screen readers', () => {
     const { container } = renderSection();
-    // DeepSeek V4 is selectable and deletable; its buttons name the model.
-    const setCurrent = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Set current DeepSeek V4"]',
-    );
-    const del = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Delete DeepSeek V4"]',
-    );
-    expect(setCurrent).toBeTruthy();
-    expect(del).toBeTruthy();
+    expect(actionsButton(container, 'DeepSeek V4')).toBeTruthy();
+    expect(actionsButton(container, 'GPT-4o')).toBeTruthy();
   });
 
   it('omits baseUrl from the delete target for a model without one', () => {
     const { container, props } = renderSection();
-    // DeepSeek V4 has no baseUrl; its Delete is the second (GPT-4o is first).
-    const deletes = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((b) => b.textContent?.trim() === 'Delete');
-    act(() => deletes[1]!.click());
-    act(() => buttonByText(container, 'Confirm').click());
+    chooseAction(container, 'DeepSeek V4', 'Delete');
+    confirmDelete();
     expect(props.onDeleteModel).toHaveBeenCalledWith({
       authType: 'openai',
       modelId: 'deepseek-v4',
@@ -569,33 +690,26 @@ describe('host model management controls', () => {
     'independently controls add=%s and delete=%s while retaining selection',
     (allowAdd, allowDelete) => {
       const { container, props } = renderSection({ allowAdd, allowDelete });
-      const buttons = Array.from(container.querySelectorAll('button'));
       expect(
-        buttons.some((button) => button.textContent === '+ Add Model'),
-      ).toBe(allowAdd);
-      expect(
-        buttons.some((button) =>
-          button.getAttribute('aria-label')?.startsWith('Delete '),
+        Array.from(container.querySelectorAll('button')).some(
+          (button) => button.textContent === '+ Add Model',
         ),
-      ).toBe(allowDelete);
-      expect(container.textContent).toContain('GPT-4o');
-      const select = buttons.find(
-        (button) =>
-          button.getAttribute('aria-label')?.includes('DeepSeek V4') &&
-          !button.getAttribute('aria-label')?.startsWith('Delete'),
+      ).toBe(allowAdd);
+      expect(menuItems(container, 'DeepSeek V4').includes('Delete')).toBe(
+        allowDelete,
       );
-      act(() => select!.click());
+      expect(menuItems(container, 'GPT-4o').includes('Delete')).toBe(
+        allowDelete,
+      );
+      act(() => radio(container, 'DeepSeek V4').click());
       expect(props.onSelectModel).toHaveBeenCalledWith('deepseek-v4(openai)');
       expect(props.onDeleteModel).not.toHaveBeenCalled();
     },
   );
 
-  it('clears an open delete confirmation when deletion is disabled', () => {
+  it('closes an open delete confirmation when deletion is disabled', () => {
     const { container, props } = renderSection();
-    const button = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Delete GPT-4o"]',
-    )!;
-    act(() => button.click());
+    chooseAction(container, 'GPT-4o', 'Delete');
     const { root } = mounted.at(-1)!;
     const update = (allowDelete: boolean) =>
       act(() =>
@@ -605,13 +719,11 @@ describe('host model management controls', () => {
           </I18nProvider>,
         ),
       );
-    expect(
-      container.querySelector('[aria-label="Confirm GPT-4o"]'),
-    ).not.toBeNull();
+    expect(deleteDialog()).not.toBeNull();
     update(false);
-    expect(container.querySelector('[aria-label="Confirm GPT-4o"]')).toBeNull();
+    expect(deleteDialog()).toBeNull();
     update(true);
-    expect(container.querySelector('[aria-label="Confirm GPT-4o"]')).toBeNull();
+    expect(deleteDialog()).toBeNull();
     expect(props.onDeleteModel).not.toHaveBeenCalled();
   });
 });
@@ -645,9 +757,7 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
       providers: [...providers(), oauthProvider()],
     });
     expect(container.textContent).not.toContain('qwen-oauth');
-    expect(
-      container.querySelector('[aria-label="Delete coder-model"]'),
-    ).toBeNull();
+    expect(actionsButton(container, 'coder-model')).toBeNull();
     // The unrelated OpenAI-compatible rows are untouched.
     expect(container.textContent).toContain('GPT-4o');
   });
@@ -661,9 +771,7 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
       providers: [...providers(), oauthProvider(true)],
     });
     expect(container.textContent).toContain('qwen-oauth');
-    expect(
-      container.querySelector('[aria-label="Delete coder-model"]'),
-    ).not.toBeNull();
+    expect(menuItems(container, 'coder-model')).toContain('Delete');
   });
 
   it('keeps the running OAuth model when it is the only provider group', () => {
@@ -674,9 +782,7 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
       currentModelId: 'coder-model(qwen-oauth)',
     });
     expect(container.textContent).toContain('qwen-oauth');
-    expect(
-      container.querySelector('[aria-label="Delete coder-model"]'),
-    ).not.toBeNull();
+    expect(menuItems(container, 'coder-model')).toContain('Delete');
   });
 
   it('does not resurrect the row through the saved-configuration merge', () => {
@@ -697,9 +803,7 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
     });
     expect(container.textContent).not.toContain('qwen-oauth');
     expect(container.textContent).not.toContain('DYNAMIC_QWEN_OAUTH_BASE_URL');
-    expect(
-      container.querySelector('[aria-label="Delete coder-model"]'),
-    ).toBeNull();
+    expect(actionsButton(container, 'coder-model')).toBeNull();
   });
 
   it('keeps another provider’s model that is also called coder-model', () => {
@@ -718,7 +822,9 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
     });
     // Dropping the hidden entry must not be a name-based filter.
     expect(container.textContent).toContain('coder-model');
-    expect(container.textContent).toContain('https://api.openai.com/v1');
+    expect(providerDetails(container, 'coder-model').textContent).toContain(
+      'https://api.openai.com/v1',
+    );
     expect(container.textContent).not.toContain('qwen-oauth');
   });
 });

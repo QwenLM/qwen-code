@@ -205,7 +205,7 @@ function Harness() {
             <span aria-hidden="true">⠋</span>
             <span>Waiting for a reply</span>
             <span style={{ fontSize: 13 }}>
-              (12s · ↓ 3 tokens · esc to cancel)
+              (12s · ↓ 3 tok · esc to cancel)
             </span>
             <span style={{ marginLeft: 'auto' }}>
               <WaitingMinigameButton
