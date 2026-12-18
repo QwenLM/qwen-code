@@ -69,11 +69,18 @@ vi.mock('./ui/dropdown-menu', () => ({
   DropdownMenuItem: ({
     onSelect,
     children,
+    className,
   }: {
     onSelect?: () => void;
     children: ReactNode;
+    className?: string;
   }) => (
-    <button type="button" data-select-item onClick={onSelect}>
+    <button
+      type="button"
+      data-select-item
+      className={className}
+      onClick={onSelect}
+    >
       {children}
     </button>
   ),
@@ -328,6 +335,8 @@ describe('session-only recovery', () => {
       '[data-testid="turn-model-switch-trigger"]',
     )!;
     expect(trigger.textContent).toBe('换模型重试');
+    expect(trigger.className).toContain('pointer-coarse:min-h-[44px]');
+    expect(item.className).toContain('pointer-coarse:min-h-[44px]');
     expect(
       document
         .querySelector('[data-dropdown-content]')
@@ -473,6 +482,20 @@ describe('session-only recovery', () => {
       '当前会话暂时无法切换模型，请稍后重试。',
     );
     state.workspaceCwd = '/other';
+    render(true);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+  it('clears a failed switch alert when the session changes', async () => {
+    client.sessionStatus.mockResolvedValueOnce({
+      ...idle,
+      hasActivePrompt: true,
+    });
+    const item = render(true);
+    await act(async () => item.click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      '当前会话暂时无法切换模型，请稍后重试。',
+    );
+    state.sessionId = 'b';
     render(true);
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
@@ -711,6 +734,7 @@ describe('session-only recovery', () => {
       '[data-testid="session-recovery-actions"] button',
     )!;
     expect(soloButton.className).not.toContain('rounded-e-none');
+    expect(soloButton.className).toContain('pointer-coarse:min-h-[44px]');
     expect(
       document.querySelector('[data-testid="turn-model-switch-trigger"]'),
     ).toBeNull();
