@@ -57,12 +57,21 @@ Shell and the daemon status endpoint:
     clears open-era `activity`, adopt the terminal state and drop stale
     open-era `activity`. Conversely, a fresher in-memory `observedAt` or an
     unpersisted live write is never regressed by an older sidecar.
+  - **Same-number cross-repository rebind**: When live and sidecar entries
+    carry different canonical URLs for the same PR number, keep the live
+    binding only when it is an unpersisted write or both sides carry
+    `activity.observedAt` and live is strictly newer; an activity-less sidecar
+    entry denotes the persisted binding and wins, so a stale live entry cannot
+    pin a cross-repository rebind forever.
   - **Provenance, provenance-ranked cap, and persisted role**: Preserve the
     higher provenance authority (`worktree > create > default > review`); a
     defined sidecar source only upgrades a live source when strictly stronger
     (a source-less live binding is never demoted to `review`), and overflow is
     capped by provenance authority (weakest first, then oldest position) so
-    unpersisted weak binds cannot evict persisted strong ones. A persisted
+    unpersisted weak binds cannot evict persisted strong ones. Metadata binds
+    stamp `source: 'create'` (or keep a stronger same-PR source such as
+    `worktree`) so the live-only entry ranks in this cap exactly as its
+    persisted counterpart will. A persisted
     `role` follows the sidecar, so an absent sidecar role clears a stale live
     role unless the write is still unpersisted. Take `issues`, `headRefName`,
     and `baseRefName` from the fresher side (falling back to the other side

@@ -46,11 +46,17 @@
     （`merged` 或 `closed`）并清除了 open 阶段 `activity` 时，采纳终态并丢弃过旧
     的 open 阶段 `activity`。反之，较旧的 sidecar 绝不回退更新的内存 `observedAt`
     或尚未落盘的内存写入。
+  - **同号跨仓库重绑**：同一 PR 号在 live 与 sidecar 中的规范化 URL 不同时，
+    仅当 live 为未落盘写入，或两侧都携带 `activity.observedAt` 且 live 严格更新
+    时才保留 live 绑定；不带 activity 的 sidecar 表项代表已落盘绑定并胜出，避免
+    过期的 live 表项永久钉住跨仓库重绑结果。
   - **来源权威、按权威截断与持久化角色**：按来源权威
     （`worktree > create > default > review`）保留更高权威；sidecar 的显式来源
     仅在严格更强时才能升级 live 来源（无来源的 live 绑定绝不会被降级为 `review`），
     超出上限时按来源权威从弱到强、同权威由旧到新淘汰，确保未落盘的弱绑定无法挤掉
-    已落盘的强绑定。已落盘的 `role` 以 sidecar 为准，因此 sidecar 缺省 `role` 会清掉
+    已落盘的强绑定。元数据绑定的 live 新表项同步写入 `source: 'create'`（同一 PR
+    已有更强来源如 `worktree` 时保留），使其在落盘前就与 `upsertSessionPr` 的
+    持久化来源权威一致。已落盘的 `role` 以 sidecar 为准，因此 sidecar 缺省 `role` 会清掉
     过期的 live 角色（未落盘写入除外）；`issues`、`headRefName`、`baseRefName` 优先取
     更新一侧（缺失时补用另一侧）。
   - **显式 unbind 墓碑与未落盘写入的区分**：当 sidecar 为合法空列表
