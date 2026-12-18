@@ -48,7 +48,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试：`packages/core` 7 个套件（476/476 通过，含真实 `bundled-main.js` 防漂移与端到端懒启/回收）+ `packages/cli` 2 个套件（18/18 通过）。
+- 单元测试：`packages/core` 7 个套件（1639/1639 通过，含 `mcp-client-manager.bundled-generated-ui.test.ts` 15/15：真实 `bundled-main.js` 防漂移、端到端懒启/回收、首启失败状态保留、池化空闲回收状态恢复与连接中禁用的状态） + `packages/cli` `generated-ui-settings.test.ts`（17/17 通过）。
 - 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，真实 `dist/cli.js serve` 加载 ACP 会话）：每个 ACP 进程下 `generated-ui/main.js` 子进程由 **1 个（83.8 MiB RSS）** 降为 **0 个（0 MiB RSS）**（按线上 7 个 ACP 进程计立省约 587 MiB）。
 
 ## 后续工作

@@ -48,7 +48,7 @@ This happened because `bundledGeneratedUi` was registered as a standard stdio MC
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests: `packages/core` 7 suites (476/476 passed, including real `bundled-main.js` drift guard and end-to-end lazy spawn/reclaim) + `packages/cli` 2 suites (18/18 passed).
+- Unit tests: `packages/core` 7 suites (1639/1639 passed, including `mcp-client-manager.bundled-generated-ui.test.ts` 15/15 with real `bundled-main.js` drift guard, end-to-end lazy spawn/reclaim, failed-spawn status retention, pooled idle status restore, and disable-during-connect status) + `packages/cli` `generated-ui-settings.test.ts` (17/17 passed).
 - Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, real `dist/cli.js serve` loading an ACP session): `generated-ui/main.js` child processes drop from **1 (83.8 MiB RSS)** to **0 (0 MiB RSS)** per ACP child (~587 MiB saved across 7 live ACP children).
 
 ## Follow-up Work
