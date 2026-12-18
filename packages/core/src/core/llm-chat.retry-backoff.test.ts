@@ -430,7 +430,6 @@ describe('LlmChat retry backoff governance', () => {
         endObservation('valid-stream-attempt', 'success');
         return textStream('Recovered from invalid stream');
       });
-
     const stream = await chat.sendMessageStream(
       'test-model',
       { message: 'test' },
@@ -442,7 +441,6 @@ describe('LlmChat retry backoff governance', () => {
       stream,
       [10_000, 10_000],
     );
-
     expect(caughtError).toBeUndefined();
     expect(hasChunkText(events, 'Recovered from invalid stream')).toBe(true);
     expect(generateContentStream).toHaveBeenCalledTimes(2);
@@ -455,7 +453,6 @@ describe('LlmChat retry backoff governance', () => {
       expect(sample.channelKey).toMatch(/^[a-f0-9]{64}$/);
     }
   });
-
   it('records failed and successful samples across a rate-limit retry', async () => {
     vi.useFakeTimers();
     const { chat, generateContentStream } = createHarness({
@@ -477,7 +474,6 @@ describe('LlmChat retry backoff governance', () => {
         endObservation('rate-limit-recovered', 'success');
         return textStream('Recovered after channel failure');
       });
-
     const stream = await chat.sendMessageStream(
       'test-model',
       { message: 'test' },
@@ -488,7 +484,6 @@ describe('LlmChat retry backoff governance', () => {
     const { events, caughtError } = await collectWithTimerAdvance(stream, [
       10_000,
     ]);
-
     expect(caughtError).toBeUndefined();
     expect(hasChunkText(events, 'Recovered after channel failure')).toBe(true);
     expect(generateContentStream).toHaveBeenCalledTimes(2);
@@ -496,7 +491,6 @@ describe('LlmChat retry backoff governance', () => {
     expect(samples.map((sample) => sample.success)).toEqual([false, true]);
     expect(samples[0]!.executionId).not.toBe(samples[1]!.executionId);
   });
-
   it('forwards onChannelSample through a prepared resume', async () => {
     const routeConfig = {
       authType: AuthType.USE_OPENAI,
@@ -528,7 +522,6 @@ describe('LlmChat retry backoff governance', () => {
       providerPin: llmPreparedProviderPin(routeConfig),
       promptTokensForClamp: 15,
     };
-
     const stream = await chat.sendPreparedMessageStream(
       saved,
       'prepared-prompt',
@@ -537,7 +530,6 @@ describe('LlmChat retry backoff governance', () => {
       onChannelSample,
     );
     const events = await collect(stream);
-
     expect(hasChunkText(events, 'Recovered from prepared')).toBe(true);
     expect(onChannelSample).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -550,7 +542,6 @@ describe('LlmChat retry backoff governance', () => {
       /^[a-f0-9]{64}$/,
     );
   });
-
   it('records samples when MAX_TOKENS escalation retries through continuation recovery', async () => {
     vi.useFakeTimers();
     const { chat, generateContentStream } = createHarness();
@@ -564,7 +555,6 @@ describe('LlmChat retry backoff governance', () => {
         endObservation('escalated-attempt', 'success');
         return textStream('Completed answer');
       });
-
     const stream = await chat.sendMessageStream(
       'test-model',
       { message: 'test' },
@@ -575,7 +565,6 @@ describe('LlmChat retry backoff governance', () => {
     const { events, caughtError } = await collectWithTimerAdvance(stream, [
       10_000,
     ]);
-
     expect(caughtError).toBeUndefined();
     expect(hasChunkText(events, 'Completed answer')).toBe(true);
     expect(generateContentStream).toHaveBeenCalledTimes(2);
@@ -586,7 +575,6 @@ describe('LlmChat retry backoff governance', () => {
       'escalated-attempt',
     ]);
   });
-
   it('drops channel samples when the send is aborted mid-stream', async () => {
     vi.useFakeTimers();
     const { chat, generateContentStream } = createHarness();
@@ -600,7 +588,6 @@ describe('LlmChat retry backoff governance', () => {
         throw new DOMException('aborted', 'AbortError');
       })();
     });
-
     const stream = await chat.sendMessageStream(
       'test-model',
       { message: 'test', config: { abortSignal: controller.signal } },

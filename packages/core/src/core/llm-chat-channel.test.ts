@@ -409,7 +409,6 @@ it('builds channel snapshots only when a sample callback is present', () => {
     request: { authType: 'openai' },
   });
 });
-
 it('syncs the tracker when the route changes and fails attempts on stream errors', async () => {
   const emit = vi.fn();
   const config = configWith(() => null);
@@ -424,7 +423,6 @@ it('syncs the tracker when the route changes and fails attempts on stream errors
   expect(first).toBeDefined();
   tracker.sync({ model: 'shared', config: actualConfig, overrides });
   expect(tracker.current).toBe(first);
-
   const oldObservation = observeModelChannel('s', first!, () =>
     startModelInvocationObservation({
       sessionId: 's',
@@ -444,7 +442,6 @@ it('syncs the tracker when the route changes and fails attempts on stream errors
   expect(emit).toHaveBeenCalledWith(
     expect.objectContaining({ executionId: 'old-route', success: false }),
   );
-
   emit.mockClear();
   const second = tracker.current!;
   const newObservation = observeModelChannel('s', second, () =>

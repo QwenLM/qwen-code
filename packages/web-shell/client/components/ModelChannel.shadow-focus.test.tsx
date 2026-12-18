@@ -16,6 +16,14 @@ function typeValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+const escapeEvent = (composed = false) =>
+  new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+    composed,
+  });
+
 it('tracks a focused save button through a closed shadow root until Escape cancels', async () => {
   await loadLanguage('en');
   localStorage.clear();
@@ -27,11 +35,11 @@ it('tracks a focused save button through a closed shadow root until Escape cance
   const shadow = host.attachShadow({ mode: 'closed' });
   document.body.append(host);
   const root = createRoot(shadow);
+  const query = (selector: string) => shadow.querySelector(selector)!;
   let matched: boolean | undefined;
   const onKeyDown = (event: Event) => {
-    if (event instanceof KeyboardEvent && event.key === 'Escape') {
+    if (event instanceof KeyboardEvent && event.key === 'Escape')
       matched = isChannelAliasInput(event);
-    }
   };
   document.addEventListener('keydown', onKeyDown, true);
   try {
@@ -44,51 +52,27 @@ it('tracks a focused save button through a closed shadow root until Escape cance
         </I18nProvider>,
       ),
     );
-    act(() =>
-      shadow.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
-    );
-    const input = shadow.querySelector<HTMLInputElement>(
-      '[data-channel-input]',
-    )!;
+    act(() => (query('[data-channel-alias]') as HTMLButtonElement).click());
+    const input = query('[data-channel-input]') as HTMLInputElement;
     act(() => typeValue(input, 'Draft'));
     act(() => input.focus());
-    const save = shadow.querySelector<HTMLButtonElement>(
-      '[data-channel-alias-save]',
-    )!;
+    const save = query('[data-channel-alias-save]') as HTMLButtonElement;
     act(() => save.focus());
-    expect(shadow.querySelector('[data-channel-input]')).not.toBeNull();
-
+    expect(query('[data-channel-input]')).not.toBeNull();
     act(() => save.blur());
     matched = undefined;
-    act(() =>
-      document.body.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      ),
-    );
+    act(() => {
+      document.body.dispatchEvent(escapeEvent());
+    });
     expect(matched).toBe(false);
-
     act(() => save.focus());
     matched = undefined;
     act(() => {
-      save.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-        }),
-      );
+      save.dispatchEvent(escapeEvent(true));
     });
     expect(matched).toBe(true);
-    expect(shadow.querySelector('[data-channel-input]')).toBeNull();
-    const edit = shadow.querySelector<HTMLButtonElement>(
-      '[data-channel-alias]',
-    );
-    expect(edit).not.toBeNull();
+    expect(query('[data-channel-input]')).toBeNull();
+    const edit = query('[data-channel-alias]');
     expect(shadow.activeElement).toBe(edit);
     expect(localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`)).toBeNull();
   } finally {

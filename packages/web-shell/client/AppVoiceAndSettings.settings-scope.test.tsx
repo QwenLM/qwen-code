@@ -233,9 +233,7 @@ describe('Settings model pickers honour the persist scope', () => {
     );
     const { container } = renderApp();
     await openSettingsOnSecondary(container);
-
     await click(container, 'open-voice-model-user');
-
     const el = container.querySelector<HTMLButtonElement>(
       '[data-testid="model-select"]',
     );
@@ -246,7 +244,6 @@ describe('Settings model pickers honour the persist scope', () => {
       expect.objectContaining({ id: 'voice-channel', channelKey }),
     ]);
   });
-
   it('pins a stored vision model the scoped catalog no longer offers instead of highlighting row 0', async () => {
     twoWorkspaces();
     testState.settingsByWorkspace['/work/secondary'] = [

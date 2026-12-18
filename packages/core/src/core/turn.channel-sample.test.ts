@@ -5,8 +5,10 @@
  */
 
 import { expect, it, vi } from 'vitest';
-import type { LlmChat, LlmPreparedRequest } from './llm-chat.js';
+import type { LlmPreparedRequest } from './llm-chat.js';
 import { Turn } from './turn.js';
+
+const TurnCtor = Turn as unknown as new (...args: unknown[]) => Turn;
 
 it('suppresses onChannelSample through prepared resume outside session turns', async () => {
   const onChannelSample = vi.fn();
@@ -14,24 +16,12 @@ it('suppresses onChannelSample through prepared resume outside session turns', a
   const sendPreparedMessageStream = vi
     .fn()
     .mockResolvedValue((async function* () {})());
-  const turn = new Turn(
-    {
-      sendMessageStream,
-      sendPreparedMessageStream,
-    } as unknown as LlmChat,
+  const turn = new TurnCtor(
+    { sendMessageStream, sendPreparedMessageStream },
     'prepared-background',
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
+    ...Array<unknown>(8).fill(undefined),
     false,
-    undefined,
-    undefined,
-    undefined,
+    ...Array<unknown>(3).fill(undefined),
     onChannelSample,
   );
   const prepared = {} as unknown as LlmPreparedRequest;

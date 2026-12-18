@@ -909,7 +909,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(recent?.textContent).toContain('Thinking Off');
     localStorage.clear();
   });
-
   it('filters models by saved channel aliases and reacts to alias storage updates', () => {
     localStorage.clear();
     const channelKey = 'c'.repeat(64);
@@ -938,7 +937,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
       )!.set!.call(search, value);
       search.dispatchEvent(new Event('input', { bubbles: true }));
     };
-
     act(() => setSearch('Blue'));
     expect(
       document.querySelector('[data-model-id="channel-model"]'),
