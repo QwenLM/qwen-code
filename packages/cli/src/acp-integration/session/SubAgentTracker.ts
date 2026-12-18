@@ -358,6 +358,7 @@ export class SubAgentTracker {
         fullConfirmationDetails,
         false,
         this.permissionPersistencePolicy,
+        this.ctx.structuredQuestions,
       );
       const offeredPermissionOptions = permissionOptions.map((option) => ({
         ...option,
@@ -369,7 +370,10 @@ export class SubAgentTracker {
           toolCallId: event.callId,
           status: 'pending',
           title,
-          content: buildPermissionRequestContent(fullConfirmationDetails),
+          content: buildPermissionRequestContent(
+            fullConfirmationDetails,
+            this.ctx.structuredQuestions,
+          ),
           locations,
           kind,
           rawInput: state?.args,
@@ -389,17 +393,13 @@ export class SubAgentTracker {
       try {
         // Request permission from client
         const output = await this.permissionRequester(params, abortSignal);
-        const outcome = resolvePermissionOutcome(
+        const { outcome, answers } = resolvePermissionOutcome(
           output,
           offeredPermissionOptions,
+          fullConfirmationDetails,
         );
         // Respond to subagent with the outcome
-        await event.respond(outcome, {
-          answers:
-            'answers' in output
-              ? (output.answers as Record<string, string> | undefined)
-              : undefined,
-        });
+        await event.respond(outcome, { answers });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
           !abortSignal.aborted

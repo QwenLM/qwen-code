@@ -367,14 +367,15 @@ describe('permissionUtils', () => {
   });
 
   it('accepts only an option that was actually offered', () => {
-    const options = toPermissionOptions({
-      type: 'exec',
+    const details = {
+      type: 'exec' as const,
       title: 'Confirm shell',
       command: 'python script.py',
       rootCommand: 'python',
       hideAlwaysAllow: true,
       onConfirm: async () => undefined,
-    });
+    };
+    const options = toPermissionOptions(details);
     expect(
       resolvePermissionOutcome(
         {
@@ -384,8 +385,9 @@ describe('permissionUtils', () => {
           },
         },
         options,
+        details,
       ),
-    ).toBe(ToolConfirmationOutcome.ProceedOnce);
+    ).toMatchObject({ outcome: ToolConfirmationOutcome.ProceedOnce });
     expect(() =>
       resolvePermissionOutcome(
         {
@@ -395,6 +397,7 @@ describe('permissionUtils', () => {
           },
         },
         options,
+        details,
       ),
     ).toThrow('unoffered option');
   });

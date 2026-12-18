@@ -1041,7 +1041,16 @@ describe('SubAgentTracker', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ question: 'Continue?', header: 'Question' }],
+          questions: [
+            {
+              header: 'Continue?',
+              question: 'Continue?',
+              options: [
+                { label: 'Yes', description: 'Continue' },
+                { label: 'No', description: 'Stop' },
+              ],
+            },
+          ],
         } as AgentApprovalRequestEvent['confirmationDetails'],
         respond: respondSpy,
       });
@@ -1194,6 +1203,7 @@ describe('SubAgentTracker', () => {
     });
 
     it('should forward answers payload from ACP permission responses', async () => {
+      Object.assign(mockContext, { structuredQuestions: true });
       requestPermissionSpy.mockResolvedValue({
         outcome: {
           outcome: 'selected',

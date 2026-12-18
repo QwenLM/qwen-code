@@ -4,17 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type {
-  AgentSideConnection,
-  RequestPermissionRequest,
-  RequestPermissionResponse,
-} from '@agentclientprotocol/sdk';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
-  interactionMetaFields,
+  buildPermissionRequestContent,
+  resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
-import { SessionPermissionQueue } from './session-permission-queue.js';
 
 const color = {
   question: 'Which color?',
@@ -29,229 +25,148 @@ const drinks = {
   question: 'Which drinks?',
   header: 'Drinks',
   multiSelect: true,
-  options: ['Tea', 'Water', 'Coffee'].map((label) => ({
-    label,
-    description: label,
-  })),
+  options: [
+    { label: 'Tea', description: 'Green' },
+    { label: 'Coffee', description: 'Black' },
+  ],
 };
-const cancel = 'Cancel and reply in chat';
-
-function setup(questions = [color, drinks], rich = false) {
-  const details = {
-    type: 'ask_user_question' as const,
-    questions,
-    title: 'Ask',
-    onConfirm: vi.fn(),
-  };
-  const params: RequestPermissionRequest = {
-    sessionId: 'session',
-    _meta: { goalTurnId: 'turn' },
-    toolCall: {
-      toolCallId: 'question',
-      rawInput: { questions },
-      _meta: interactionMetaFields(details),
-    },
-    options: toPermissionOptions(details),
-  };
-  const queue = new SessionPermissionQueue(rich);
-  const requestPermission = vi.fn<AgentSideConnection['requestPermission']>();
-  const controller = new AbortController();
-  const settled = vi.fn();
-  const run = (request = params) =>
-    queue.run({ requestPermission }, request, controller.signal, settled);
-  return { run, requestPermission, controller, settled, params };
-}
-
-function select(
-  params: RequestPermissionRequest,
-  name: string,
-): RequestPermissionResponse {
-  const optionId = params.options.find(
-    (option) => option.name === name,
-  )!.optionId;
-  return { outcome: { outcome: 'selected', optionId } };
-}
+const details = {
+  type: 'ask_user_question' as const,
+  questions: [color],
+  title: 'Question',
+  onConfirm: async () => undefined,
+};
+const cancel = {
+  optionId: ToolConfirmationOutcome.Cancel,
+  name: 'Cancel (reply in chat)',
+  kind: 'reject_once',
+};
 
 describe('ACP question choices', () => {
-  it('keeps one queue slot and returns indexed answers in option order', async () => {
-    const { run, requestPermission, settled } = setup();
-    const picks = ['Blue', 'Coffee', 'Tea', 'Done', 'Allow'];
-    requestPermission.mockImplementation(async (params) =>
-      select(params, picks.shift()!),
-    );
-    const result = run();
-    const other = run({
-      sessionId: 'session',
-      toolCall: { toolCallId: 'other' },
-      options: [
-        { name: 'Allow', optionId: 'proceed_once', kind: 'allow_once' },
-      ],
-    });
-    await expect(result).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'proceed_once' },
-      answers: { 0: 'Blue', 1: 'Tea, Coffee' },
-    });
-    await other;
-    expect(settled).toHaveBeenCalledTimes(2);
-    const calls: RequestPermissionRequest[] = requestPermission.mock.calls.map(
-      ([request]) => request,
-    );
-    expect(calls.map((c) => c.toolCall.toolCallId)).toEqual([
-      'question',
-      'question',
-      'question',
-      'question',
-      'other',
+  it('offers only the single-select labels and a chat fallback', () => {
+    const options = toPermissionOptions(details);
+    expect(options).toMatchObject([
+      { name: 'Red', kind: 'allow_once' },
+      { name: 'Blue', kind: 'allow_once' },
+      cancel,
     ]);
-    expect(calls[0]).toMatchObject({
-      sessionId: 'session',
-      _meta: { goalTurnId: 'turn' },
-      toolCall: {
-        title: color.question,
-        content: [
-          {
-            type: 'content',
-            content: {
-              type: 'text',
-              text: expect.stringContaining('Blue — Cool'),
-            },
-          },
-        ],
+    expect(buildPermissionRequestContent(details)).toMatchObject([
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: expect.stringContaining(
+            'Which color?\n- Red — Warm\n- Blue — Cool',
+          ),
+        },
       },
-      options: [
-        { name: 'Red', kind: 'allow_once' },
-        { name: 'Blue', kind: 'allow_once' },
-        { name: cancel, kind: 'reject_once' },
-      ],
+    ]);
+    expect(
+      resolvePermissionOutcome(
+        {
+          outcome: { outcome: 'selected', optionId: options[1].optionId },
+          answers: { '0': 'Red' },
+        },
+        options,
+        details,
+      ),
+    ).toEqual({
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      answers: { '0': 'Blue' },
     });
-    expect(calls[0].toolCall.rawInput).toBeUndefined();
-    expect(calls[0].toolCall._meta?.['qwenQuestions']).toBeUndefined();
-    expect(calls[1].options.map((o) => o.name)).toEqual([
-      'Tea',
-      'Water',
-      'Coffee',
-      cancel,
-    ]);
-    expect(calls[2].options.map((o) => o.name)).toEqual([
-      'Tea',
-      'Water',
-      'Done',
-      cancel,
-    ]);
-    expect(JSON.stringify(calls[2].toolCall.content)).toContain(
-      'Selected: Coffee',
-    );
   });
 
-  it('finishes automatically on the last choice and ignores client-supplied answers', async () => {
-    const { run, requestPermission } = setup([{ ...color, multiSelect: true }]);
-    const picks = ['Blue', 'Red'];
-    requestPermission.mockImplementation(async (params) => ({
-      ...select(params, picks.shift()!),
-      answers: { 0: 'spoof' },
-    }));
-    await expect(run()).resolves.toMatchObject({ answers: { 0: 'Red, Blue' } });
-    expect(requestPermission).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(['cancelled', 'selected'])(
-    'drops partial answers on %s cancellation',
-    async (kind) => {
-      const { run, requestPermission } = setup();
-      requestPermission
-        .mockImplementationOnce(async (p) => select(p, 'Blue'))
-        .mockImplementationOnce(async (p) =>
-          kind === 'selected'
-            ? select(p, cancel)
-            : { outcome: { outcome: 'cancelled' } },
-        );
-      await expect(run()).resolves.toEqual({
-        outcome: { outcome: 'cancelled' },
-      });
-      expect(requestPermission).toHaveBeenCalledTimes(2);
+  it.each([[drinks], [color, drinks]].map((questions) => ({ questions })))(
+    'keeps complex questions readable without offering a partial answer ($questions.length questions)',
+    ({ questions }) => {
+      const request = { ...details, questions };
+      const content = buildPermissionRequestContent(request);
+      for (const question of questions) {
+        for (const { label, description } of question.options) {
+          expect(content).toMatchObject([
+            {
+              content: {
+                text: expect.stringContaining(`- ${label} — ${description}`),
+              },
+            },
+          ]);
+        }
+      }
+      expect(content).toMatchObject([
+        { content: { text: expect.stringContaining('reply in chat') } },
+      ]);
+      const options = toPermissionOptions(request);
+      expect(options).toEqual([cancel]);
+      expect(
+        resolvePermissionOutcome(
+          {
+            outcome: { outcome: 'selected', optionId: cancel.optionId },
+            answers: { '0': 'Red' },
+          },
+          options,
+          request,
+        ),
+      ).toEqual({ outcome: ToolConfirmationOutcome.Cancel });
     },
   );
 
-  it('distinguishes answer labels from questionnaire actions', async () => {
-    const { run, requestPermission } = setup([
+  it('rejects stale IDs, plain approvals and question IDs used for tools', () => {
+    const options = toPermissionOptions(details);
+    const selection = {
+      outcome: { outcome: 'selected' as const, optionId: options[0].optionId },
+    };
+    expect(() =>
+      resolvePermissionOutcome(
+        selection,
+        toPermissionOptions(details),
+        details,
+      ),
+    ).toThrow('unoffered option');
+    expect(() =>
+      resolvePermissionOutcome(
+        {
+          outcome: {
+            outcome: 'selected',
+            optionId: ToolConfirmationOutcome.ProceedOnce,
+          },
+        },
+        options,
+        details,
+      ),
+    ).toThrow('unoffered option');
+    expect(() =>
+      resolvePermissionOutcome(selection, options, {
+        type: 'info',
+        title: 'Tool',
+        prompt: 'Allow?',
+        onConfirm: details.onConfirm,
+      }),
+    ).toThrow('invalid option');
+  });
+
+  it('keeps readable content and custom form answers for opted-in clients', () => {
+    const request = { ...details, questions: [color, drinks] };
+    const options = toPermissionOptions(request, false, undefined, true);
+    expect(options.map((o) => o.name)).toEqual(['Submit', 'Cancel']);
+    expect(buildPermissionRequestContent(request, true)).toMatchObject([
       {
-        ...drinks,
-        options: ['Tea', 'Done', cancel].map((label) => ({
-          label,
-          description: label,
-        })),
+        content: {
+          text: expect.stringContaining(
+            'Which drinks?\n- Tea — Green\n- Coffee — Black',
+          ),
+        },
       },
     ]);
-    const picks = ['Tea', 'Answer “Done”', 'Done'];
-    requestPermission.mockImplementation(async (p) =>
-      select(p, picks.shift()!),
-    );
-    await expect(run()).resolves.toMatchObject({ answers: { 0: 'Tea, Done' } });
-    expect(requestPermission.mock.calls[1][0].options).toMatchObject([
-      { name: 'Answer “Done”' },
-      { name: `Answer “${cancel}”` },
-      { name: 'Done' },
-      { name: cancel },
-    ]);
-  });
-
-  it('rejects a permission approval in place of a choice', async () => {
-    const { run, requestPermission } = setup();
-    requestPermission.mockResolvedValue({
-      outcome: { outcome: 'selected', optionId: 'proceed_once' },
-    });
-    await expect(run()).rejects.toThrow('Unrecognized question option');
-    expect(requestPermission).toHaveBeenCalledOnce();
-  });
-
-  it('rejects stale IDs even for a choice still offered', async () => {
-    const { run, requestPermission } = setup([drinks]);
-    requestPermission
-      .mockImplementationOnce(async (p) => select(p, 'Water'))
-      .mockImplementationOnce(async () =>
-        select(requestPermission.mock.calls[0][0], 'Tea'),
-      );
-    await expect(run()).rejects.toThrow('Unrecognized question option');
-    expect(requestPermission).toHaveBeenCalledTimes(2);
-  });
-
-  it('stops on transport failure and restarts a reissued call at the first question', async () => {
-    const { run, requestPermission } = setup();
-    requestPermission
-      .mockImplementationOnce(async (p) => select(p, 'Red'))
-      .mockRejectedValueOnce(new Error('disconnected'))
-      .mockImplementationOnce(async (p) => select(p, cancel));
-    await expect(run()).rejects.toThrow('disconnected');
-    await run();
-    expect(requestPermission.mock.calls.map(([p]) => p.toolCall.title)).toEqual(
-      [color.question, drinks.question, color.question],
-    );
-  });
-
-  it('ignores late selections after abort and settles only once', async () => {
-    const { run, requestPermission, controller, settled } = setup();
-    let reply!: (response: RequestPermissionResponse) => void;
-    requestPermission.mockReturnValueOnce(
-      new Promise((resolve) => {
-        reply = resolve;
-      }),
-    );
-    const result = run();
-    await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledOnce());
-    controller.abort(new Error('stop'));
-    await expect(result).rejects.toThrow('stop');
-    reply(select(requestPermission.mock.calls[0][0], 'Red'));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(requestPermission).toHaveBeenCalledOnce();
-    expect(settled).toHaveBeenCalledOnce();
-  });
-
-  it('passes the original form and custom answer through for rich clients', async () => {
-    const { run, params, requestPermission } = setup([color], true);
-    const response = { ...select(params, 'Submit'), answers: { 0: 'Violet' } };
-    requestPermission.mockResolvedValue(response);
-    await expect(run()).resolves.toBe(response);
-    expect(requestPermission.mock.calls[0][0]).toBe(params);
-    expect(params.toolCall._meta?.['qwenQuestions']).toEqual([color]);
+    const answers = { '0': 'Violet', '1': 'Tea, Coffee' };
+    expect(
+      resolvePermissionOutcome(
+        {
+          outcome: { outcome: 'selected', optionId: options[0].optionId },
+          answers,
+        },
+        options,
+        request,
+      ),
+    ).toEqual({ outcome: ToolConfirmationOutcome.ProceedOnce, answers });
   });
 });

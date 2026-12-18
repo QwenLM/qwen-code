@@ -364,6 +364,7 @@ export async function runAcpToolBatch(
       details,
       false,
       host.permissionPersistencePolicy,
+      host.ctx.structuredQuestions,
     );
     const offeredOptions = permissionOptions.map((option) => ({ ...option }));
     const params: RequestPermissionRequest = {
@@ -373,7 +374,10 @@ export async function runAcpToolBatch(
         toolCallId: request.callId,
         status: 'pending',
         title: invocation.getDescription(),
-        content: buildPermissionRequestContent(details),
+        content: buildPermissionRequestContent(
+          details,
+          host.ctx.structuredQuestions,
+        ),
         locations: invocation.toolLocations(),
         kind: host.toolCallEmitter.mapToolKind(tool.kind, request.name),
         rawInput: request.args,
@@ -398,9 +402,14 @@ export async function runAcpToolBatch(
       expectedPlanExecutionMode?: string;
     };
     let outcome: ToolConfirmationOutcome;
+    let answers: Record<string, string> | undefined;
     try {
       output = await host.requestPermission(params, tools.signal);
-      outcome = resolvePermissionOutcome(output, offeredOptions);
+      ({ outcome, answers } = resolvePermissionOutcome(
+        output,
+        offeredOptions,
+        details,
+      ));
     } catch (error) {
       // An aborted batch cancels the call itself.
       if (tools.signal.aborted) return;
@@ -460,7 +469,7 @@ export async function runAcpToolBatch(
     }
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
-      answers: output.answers,
+      answers,
       ...(output.expectedPlanExecutionMode !== undefined
         ? { expectedPlanExecutionMode: output.expectedPlanExecutionMode }
         : {}),

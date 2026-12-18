@@ -1788,7 +1788,7 @@ describe('Session', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ header: 'Continue?', question: 'Continue?' }],
+          questions: trustedAnswerQuestions,
         },
         respond,
         timestamp: Date.now(),

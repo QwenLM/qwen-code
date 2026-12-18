@@ -63,6 +63,7 @@ export interface SessionEmitterContext extends SessionUpdateSender {
  * Session context shared by live emitters that may resolve runtime metadata.
  */
 export interface SessionContext extends SessionEmitterContext {
+  readonly structuredQuestions?: boolean;
   readonly config: Config;
   isDisposed?(): boolean;
 }

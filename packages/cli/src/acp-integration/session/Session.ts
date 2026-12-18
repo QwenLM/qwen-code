@@ -2517,7 +2517,7 @@ export class Session implements SessionContext {
    * queue makes unrelated sessions inherit the wait behind a question nobody
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
-  private readonly permissionQueue: SessionPermissionQueue;
+  private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
   readonly hibernation: SessionHibernationController;
 
@@ -2553,9 +2553,8 @@ export class Session implements SessionContext {
     private readonly setCommandReasoningEffort?: (
       effort: ReasoningEffort,
     ) => Promise<void>,
-    structuredQuestions = false,
+    readonly structuredQuestions = false,
   ) {
-    this.permissionQueue = new SessionPermissionQueue(structuredQuestions);
     this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
@@ -3470,9 +3469,10 @@ export class Session implements SessionContext {
         signal,
         approval.subagentId,
       );
-      const outcome = resolvePermissionOutcome(
+      const { outcome } = resolvePermissionOutcome(
         response,
         offeredPermissionOptions,
+        confirmationDetails,
       );
       const resolved = await registry.resolvePendingApproval(
         runId,
@@ -15794,6 +15794,15 @@ export class Session implements SessionContext {
     signal: AbortSignal,
     agentId?: string,
   ): Promise<RequestPermissionResponse> {
+    const { toolCall } = params;
+    if (
+      !this.structuredQuestions &&
+      toolCall._meta?.['qwenInteractionKind'] === 'user_question'
+    ) {
+      // Older form clients recognize questions by rawInput or metadata alone.
+      delete toolCall.rawInput;
+      delete toolCall._meta['qwenQuestions'];
+    }
     return this.permissionQueue.run(
       this.client,
       this.#withPermissionTurn(params),
@@ -19618,8 +19627,10 @@ export class Session implements SessionContext {
               }
 
               // Show permission dialog via ACP requestPermission
-              const content =
-                buildPermissionRequestContent(confirmationDetails);
+              const content = buildPermissionRequestContent(
+                confirmationDetails,
+                this.structuredQuestions,
+              );
 
               // Map tool kind, using switch_mode for exit_plan_mode per ACP spec
               const mappedKind = this.toolCallEmitter.mapToolKind(
@@ -19650,6 +19661,7 @@ export class Session implements SessionContext {
                 this.requiresManagedConversationBinding
                   ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                   : undefined,
+                this.structuredQuestions,
               );
               const offeredPermissionOptions = permissionOptions.map(
                 (option) => ({ ...option }),
@@ -19732,6 +19744,7 @@ export class Session implements SessionContext {
                 expectedPlanExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
+              let answers: Record<string, string> | undefined;
               try {
                 output = (await this.#requestPermissionQueued(
                   params,
@@ -19748,10 +19761,11 @@ export class Session implements SessionContext {
                 const staleTodoPlanApproval =
                   await cancelStaleTodoPlanApproval();
                 if (staleTodoPlanApproval) return staleTodoPlanApproval;
-                outcome = resolvePermissionOutcome(
+                ({ outcome, answers } = resolvePermissionOutcome(
                   output,
                   offeredPermissionOptions,
-                );
+                  confirmationDetails,
+                ));
               } catch (error) {
                 debugLogger.error(
                   `Permission request failed for tool ${toolName}:`,
@@ -19810,7 +19824,7 @@ export class Session implements SessionContext {
               }
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
-                answers: output.answers,
+                answers,
                 ...(output.expectedPlanExecutionMode !== undefined
                   ? {
                       expectedPlanExecutionMode:
@@ -19880,7 +19894,7 @@ export class Session implements SessionContext {
                     ?.recordTrustedUserAnswers(
                       callId,
                       confirmationDetails.questions,
-                      output.answers,
+                      answers,
                     );
                 }
               } catch (error) {

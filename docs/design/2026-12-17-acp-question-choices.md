@@ -17,30 +17,32 @@ They retain `_meta.qwenQuestions`, raw input, Submit/Cancel and indexed `answers
 including custom text. This capability is independent of asynchronous delivery.
 Managed Java sessions and non-ACP SDK transports are separate.
 
-Missing or false means standard choices, including for older rich clients.
-Omit the raw questionnaire from these permission requests so legacy form
-handlers do not intercept them. Clients that can only approve or deny, such
-as the voice adapter and external subagent host, must decline questions to
-avoid treating approval as a vote for the first choice.
+Missing or false means a standard ACP client. Omit raw question data from
+these permission requests so older form handlers do not intercept them.
+Keep the interaction marker so approval-only hosts (Qwen Live and the
+external subagent host) can decline questions without picking the first answer.
 
 ## Interaction
 
-Keep one session permission queue slot and one tool call throughout. Show
-each question in order with descriptions and one-time options. Resolve fresh
-IDs only against that prompt. For multi-select, show the selection and offer
-remaining choices plus Done after the first pick. Selecting every choice
-finishes automatically. Join labels in original order with `, `.
+Every client receives the questions, option labels and descriptions in
+`toolCall.content`. A standard client also sees instructions to cancel and
+reply in a new chat message. Cancellation submits no answers.
 
-Cancel and reply in chat discards all selections. A custom reply requires a
-new message and does not resume the call. Abort, invalid IDs and transport
-errors stop prompting. A restored pending call starts from the first question.
-Only a complete response becomes one internal proceed-once decision with an
-indexed answer map for tool execution and trusted-answer recording. Ordinary
-permission checks and history storage stay unchanged.
+For one single-select question, offer one `allow_once` option per label
+and a `reject_once` option named **Cancel (reply in chat)**. The core tool
+defaults an omitted `multiSelect` to false. Match the selected ID against the
+options offered for this request. Only a question can turn a matching choice
+into a one-time confirmation. Pass the same indexed answer (for example,
+`{ "0": "Blue" }`) to tool confirmation and trusted-answer recording.
+
+For multiple questions or a multi-select question, show all choices with only
+the chat fallback. Keep one permission request per call. Native forms for
+standard clients are tracked in [#21136](https://github.com/QwenLM/qwen-code/issues/21136).
+This change keeps the current ACP SDK and restore behavior.
 
 ## Acceptance
 
-Verify in Zed and with a standard ACP peer that choosing Blue returns Blue to
-the model on the original call. Check multiple questions, multi-select, stale
-IDs, cancellation, abort, transport failure, queue ordering, restore and rich
-custom replies. Check that approval-only hosts never choose an answer.
+Check that choosing Blue returns Blue once on the original call, while
+stale IDs, ordinary approvals and cancellations supply no answer. Check
+the chat fallback for both complex cases, custom text and multiple answers
+on rich clients, and refusal on approval-only hosts.

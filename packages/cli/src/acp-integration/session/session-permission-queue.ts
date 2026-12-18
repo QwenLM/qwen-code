@@ -9,7 +9,6 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
-import { requestQuestionChoices } from './question-choices.js';
 import { requestPermissionWithAbort } from './permissionUtils.js';
 
 /**
@@ -19,8 +18,6 @@ import { requestPermissionWithAbort } from './permissionUtils.js';
 export class SessionPermissionQueue {
   #tail: Promise<void> = Promise.resolve();
   #pendingCount = 0;
-
-  constructor(private readonly structuredQuestions = false) {}
 
   hasPending(): boolean {
     return this.#pendingCount > 0;
@@ -40,20 +37,11 @@ export class SessionPermissionQueue {
       this.#pendingCount = Math.max(0, this.#pendingCount - 1);
     };
     const prior = this.#tail;
-    const transportRequest = prior.then(() => {
-      if (signal.aborted)
-        return requestPermissionWithAbort(client, params, signal);
-      const meta = params.toolCall._meta;
-      if (
-        !this.structuredQuestions &&
-        meta?.['qwenInteractionKind'] === 'user_question'
-      ) {
-        const questions = meta['qwenQuestions'];
-        if (!Array.isArray(questions)) throw new Error('Missing questions.');
-        return requestQuestionChoices(client, params, questions, signal);
-      }
-      return client.requestPermission(params);
-    });
+    const transportRequest = prior.then(() =>
+      signal.aborted
+        ? requestPermissionWithAbort(client, params, signal)
+        : client.requestPermission(params),
+    );
     // Advance the queue when the transport settles OR when the caller's
     // signal aborts — an orphaned RPC must not wedge later requests.
     let abortListener: (() => void) | undefined;

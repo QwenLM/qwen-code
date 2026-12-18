@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
@@ -136,6 +137,7 @@ export function interactionMetaFields(
 
 export function buildPermissionRequestContent(
   confirmation: ToolCallConfirmationDetails,
+  structuredQuestions = false,
 ): ToolCallContent[] {
   const content: ToolCallContent[] = [];
 
@@ -193,6 +195,26 @@ export function buildPermissionRequestContent(
     });
   }
 
+  if (confirmation.type === 'ask_user_question') {
+    const lines = confirmation.questions.map((question) =>
+      [
+        question.question,
+        ...question.options.map(
+          ({ label, description }) => `- ${label} — ${description}`,
+        ),
+      ].join('\n'),
+    );
+    if (!structuredQuestions) {
+      lines.push(
+        'To reply in chat, cancel this request and send your answer as a new message.',
+      );
+    }
+    content.push({
+      type: 'content',
+      content: { type: 'text', text: lines.join('\n\n') },
+    });
+  }
+
   return content;
 }
 
@@ -237,18 +259,31 @@ export function requestPermissionWithAbort(
 }
 
 export function resolvePermissionOutcome(
-  response: RequestPermissionResponse,
+  response: RequestPermissionResponse & { answers?: Record<string, string> },
   offeredOptions: readonly PermissionOption[],
-): ToolConfirmationOutcome {
+  confirmation: ToolCallConfirmationDetails,
+): { outcome: ToolConfirmationOutcome; answers?: Record<string, string> } {
   if (response.outcome.outcome === 'cancelled') {
-    return ToolConfirmationOutcome.Cancel;
+    return { outcome: ToolConfirmationOutcome.Cancel };
   }
 
   const optionId = response.outcome.optionId;
-  if (!offeredOptions.some((option) => option.optionId === optionId)) {
+  const index = offeredOptions.findIndex(
+    (option) => option.optionId === optionId,
+  );
+  if (index === -1) {
     throw new Error(
       `Permission response selected unoffered option: ${optionId}`,
     );
+  }
+  if (
+    confirmation.type === 'ask_user_question' &&
+    optionId.startsWith('question:')
+  ) {
+    return {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      answers: { '0': confirmation.questions[0].options[index].label },
+    };
   }
   if (
     !Object.values(ToolConfirmationOutcome).includes(
@@ -257,13 +292,20 @@ export function resolvePermissionOutcome(
   ) {
     throw new Error(`Permission response selected invalid option: ${optionId}`);
   }
-  return optionId as ToolConfirmationOutcome;
+  return {
+    outcome: optionId as ToolConfirmationOutcome,
+    answers:
+      optionId === ToolConfirmationOutcome.ProceedOnce
+        ? response.answers
+        : undefined,
+  };
 }
 
 export function toPermissionOptions(
   confirmation: ToolCallConfirmationDetails,
   forceHideAlwaysAllow = false,
   persistencePolicy?: PermissionPersistencePolicy,
+  structuredQuestions = false,
 ): PermissionOption[] {
   switch (confirmation.type) {
     case 'edit':
@@ -368,6 +410,27 @@ export function toPermissionOptions(
         },
       ];
     case 'ask_user_question':
+      if (!structuredQuestions) {
+        const [question] = confirmation.questions;
+        const cancel: PermissionOption = {
+          optionId: ToolConfirmationOutcome.Cancel,
+          name: 'Cancel (reply in chat)',
+          kind: 'reject_once',
+        };
+        if (confirmation.questions.length !== 1 || question.multiSelect) {
+          return [cancel];
+        }
+        return [
+          ...question.options.map(
+            ({ label }): PermissionOption => ({
+              optionId: `question:${randomUUID()}`,
+              name: label.trim() === cancel.name ? `Answer “${label}”` : label,
+              kind: 'allow_once',
+            }),
+          ),
+          cancel,
+        ];
+      }
       return [
         {
           optionId: ToolConfirmationOutcome.ProceedOnce,
