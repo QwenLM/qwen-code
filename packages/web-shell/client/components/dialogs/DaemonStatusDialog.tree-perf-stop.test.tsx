@@ -220,6 +220,126 @@ describe('DaemonStatusDialog wiring for tree pressure, perf card, and workspace 
     expect(exported).toContain('coverage=complete');
   });
 
+  it('keeps MemoryPressureCard on the fresher summary while a newer full report belongs to another diagnostics workspace target', () => {
+    const workspaces = [
+      {
+        id: 'ws-primary',
+        cwd: '/work/primary',
+        displayName: 'primary',
+        primary: true,
+        trusted: true,
+      },
+      {
+        id: 'ws-sec',
+        cwd: '/work/secondary',
+        displayName: 'secondary',
+        primary: false,
+        trusted: true,
+      },
+    ];
+    const summary = makeDaemonStatusReport({
+      generatedAt: '2026-12-18T08:05:00.000Z',
+      workspaces,
+      runtime: {
+        ...makeDaemonStatusReport().runtime,
+        process: {
+          rss: 180 * 1024 * 1024,
+          heapUsed: 60 * 1024 * 1024,
+          heapTotal: 80 * 1024 * 1024,
+        },
+        memory: {
+          registeredWorkspaces: 2,
+          activeAcpChildren: 2,
+          children: { rssBytes: 60 * 1024 * 1024, sampled: 1 },
+          pressure: {
+            level: 'normal',
+            ratio: 0.18,
+            source: 'rss',
+            mode: 'observe',
+            rssBytes: 180 * 1024 * 1024,
+            rssRatio: 0.18,
+            availableBytes: 1024 * 1024 * 1024,
+            heapUsedBytes: 60 * 1024 * 1024,
+            heapRatio: 0.06,
+            heapLimitBytes: 1024 * 1024 * 1024,
+          },
+          treePressure: {
+            level: 'normal',
+            ratio: 0.3,
+            source: 'rss',
+            treeRssBytes: 300 * 1024 * 1024,
+            rootRssBytes: 180 * 1024 * 1024,
+            childrenRssBytes: 60 * 1024 * 1024,
+            treeRssRatio: 0.3,
+            availableBytes: 1024 * 1024 * 1024,
+            availableMemorySource: 'host',
+            childrenSampled: 1,
+            activeAcpChildren: 2,
+            coverageComplete: false,
+          },
+        },
+      },
+    });
+    const otherTargetFull = makeDaemonStatusReport({
+      detail: 'full',
+      generatedAt: '2026-12-18T08:06:00.000Z',
+      workspaces,
+      runtime: {
+        ...summary.runtime,
+        process: {
+          rss: 420 * 1024 * 1024,
+          heapUsed: 200 * 1024 * 1024,
+          heapTotal: 256 * 1024 * 1024,
+        },
+        memory: {
+          ...summary.runtime.memory!,
+          treePressure: {
+            ...summary.runtime.memory!.treePressure!,
+            level: 'critical',
+            ratio: 0.9,
+            treeRssBytes: 900 * 1024 * 1024,
+            childrenRssBytes: 720 * 1024 * 1024,
+            childrenSampled: 3,
+            activeAcpChildren: 3,
+            coverageComplete: true,
+          },
+        },
+      },
+      full: {
+        sessions: [],
+        acpConnections: [],
+        workspace: {},
+        workspaceTarget: {
+          id: 'ws-sec',
+          cwd: '/work/secondary',
+          displayName: 'secondary',
+          primary: false,
+        },
+        auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
+      },
+    });
+
+    summaryState = { report: summary, loading: false, error: undefined };
+    fullState = { report: otherTargetFull, loading: false, error: undefined };
+
+    const el = mountDialog();
+    const memoryCard = el.querySelector('[data-daemon-section="memory"]');
+    expect(memoryCard).not.toBeNull();
+    expect(memoryCard!.textContent).toContain('Normal');
+    expect(memoryCard!.textContent).toContain('30.0%');
+    expect(memoryCard!.textContent).not.toContain('Critical');
+    expect(memoryCard!.textContent).toContain('180.0 MB');
+
+    const exported = formatDaemonDiagnosticsSummary({
+      report: summary,
+      fullReport: undefined,
+      effectiveStatus: summary.status,
+      issues: summary.issues,
+    });
+    expect(exported).toContain('Tree pressure: level=normal');
+    expect(exported).toContain('Process: rss=180.0 MiB');
+  });
+
   it('wires runtimeStopClient to WorkspacesCard and mounts DaemonPerfSummaryCard on the Metrics tab', () => {
     const report = makeDaemonStatusReport({
       generatedAt: '2026-12-18T08:02:00.000Z',

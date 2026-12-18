@@ -190,4 +190,48 @@ describe('formatDaemonDiagnosticsSummary (treePressure & runtime.perf)', () => {
     );
     expect(text).not.toContain('Prompt queue wait:');
   });
+
+  it('does not fall back to an older full report for perf or slowRoutes when the summary is fresher', () => {
+    const summary = makeDaemonStatusReport({
+      generatedAt: '2026-12-18T08:05:00.000Z',
+    });
+    const full = makeDaemonStatusReport({
+      detail: 'full',
+      generatedAt: '2026-12-18T08:00:00.000Z',
+      runtime: {
+        ...summary.runtime,
+        perf: {
+          eventLoop: { p50Ms: 2.0, p99Ms: 20, maxMs: 40, meanMs: 4.0 },
+          pipe: {
+            inbound: { count: 1, totalBytes: 64, maxBytes: 64 },
+            outbound: { count: 1, totalBytes: 64, maxBytes: 64 },
+          },
+        },
+        metrics: {
+          series: [],
+          slowRoutes: [
+            {
+              route: '/stale/slow',
+              count: 3,
+              maxMs: 900,
+              avgMs: 600,
+              slowCount: 2,
+              lastSeenAtMs: 1,
+            },
+          ],
+        },
+      },
+    });
+
+    const text = formatDaemonDiagnosticsSummary({
+      report: summary,
+      fullReport: full,
+      effectiveStatus: 'ok',
+      issues: [],
+    });
+
+    expect(text).not.toContain('Performance:');
+    expect(text).not.toContain('/stale/slow');
+    expect(text).toContain('Slow routes (recent 60s):\n  not reported');
+  });
 });

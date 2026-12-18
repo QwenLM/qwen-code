@@ -1936,7 +1936,9 @@ function DaemonStatusDialogInner({
   };
 
   const { daemon, runtime, security, limits, capabilities } = report;
-  const resolvedOverloadReport = overloadReport ?? report;
+  const resolvedOverloadReport = fullTargetMatchesSelection
+    ? (overloadReport ?? report)
+    : report;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
   const liveCleanup = resolvedOverloadReport.runtime.cleanup;
   const freshDaemon = resolvedOverloadReport.daemon;

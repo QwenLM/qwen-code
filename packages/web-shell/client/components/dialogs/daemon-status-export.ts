@@ -813,8 +813,7 @@ export function formatDaemonDiagnosticsSummary({
   );
 
   // Instantaneous runtime performance counters
-  const perf =
-    metricsSource.runtime.perf ?? runtime.perf ?? fullReport?.runtime.perf;
+  const perf = metricsSource.runtime.perf ?? runtime.perf;
   if (perf) {
     lines.push('', 'Performance:');
     const el = perf.eventLoop;
@@ -841,9 +840,7 @@ export function formatDaemonDiagnosticsSummary({
 
   // Slow routes
   const slowRoutes =
-    metricsSource.runtime.metrics?.slowRoutes ??
-    runtime.metrics?.slowRoutes ??
-    fullReport?.runtime.metrics?.slowRoutes;
+    metricsSource.runtime.metrics?.slowRoutes ?? runtime.metrics?.slowRoutes;
   lines.push('', 'Slow routes (recent 60s):');
   if (slowRoutes === undefined) {
     lines.push('  not reported');
