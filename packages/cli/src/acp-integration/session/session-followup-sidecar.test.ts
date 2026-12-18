@@ -15,10 +15,12 @@ import {
   mockChatRecordingService,
   mockClient,
   mockConfig,
+  mockFileHistoryService,
   mockSettings,
   session,
 } from './__tests__/session-test-fixture.js';
 import * as core from '@qwen-code/qwen-code-core';
+import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 
 describe('Session follow-up sidecar persistence', () => {
   setupSessionTests();
@@ -130,5 +132,44 @@ describe('Session follow-up sidecar persistence', () => {
 
     finish({ suggestion: null });
     await promptPromise;
+  });
+
+  it('removes the follow-up sidecar on rewind', () => {
+    const recordingId = 'test-session-id';
+    const transcriptPath = installTranscriptPath(recordingId);
+    const sidecarPath = path.join(
+      path.dirname(transcriptPath),
+      `${recordingId}.followup.json`,
+    );
+    fs.writeFileSync(
+      sidecarPath,
+      JSON.stringify({
+        version: 1,
+        sessionId: recordingId,
+        promptId: `${recordingId}########1`,
+        suggestion: 'Stale suggestion',
+        suggestions: [],
+        updatedAt: 1,
+      }),
+    );
+    const history = [
+      { role: 'user', parts: [{ text: 'A' }] },
+      { role: 'model', parts: [{ text: 'reply' }] },
+    ];
+    markApiHistoryPrompt(history[0]!, 'p1');
+    vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
+    vi.mocked(mockFileHistoryService.getSnapshots).mockReturnValue([
+      {
+        promptId: 'p1',
+        timestamp: new Date('2026-12-18T00:00:00.000Z'),
+        trackedFileBackups: {},
+      },
+    ]);
+    mockChatRecordingService.getRewindTurnIndex.mockReturnValue(0);
+
+    expect(session.rewindToTurn(0, { rewindFiles: false })).toMatchObject({
+      targetTurnIndex: 0,
+    });
+    expect(fs.existsSync(sidecarPath)).toBe(false);
   });
 });

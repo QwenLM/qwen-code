@@ -125,6 +125,36 @@ it('restores server-persisted multi-chip suggestions on cold load without a live
   expect(getRestoredFollowupSuggestion(owner)).toBeUndefined();
 });
 
+it('clears server-restored chips together with ghost state on a newer foreground prompt', () => {
+  render([userTurn1, answerTurn1]);
+  act(() => {
+    publishRestoredFollowupSuggestion(
+      {
+        sessionId: 's',
+        promptId: 's########1',
+        daemonPromptId: 'p1',
+        suggestion: '',
+        suggestions: ['Run unit tests', 'Push branch'],
+      },
+      owner,
+    );
+  });
+  expect(result.followupSuggestions).toEqual(['Run unit tests', 'Push branch']);
+
+  act(() => {
+    invalidateFollowupOnPrompt(owner, [
+      {
+        type: 'user.text.delta',
+        promptId: 'p2',
+        delta: 'New foreground prompt',
+        meta: { source: 'user' },
+      } as never,
+    ]);
+  });
+  expect(getRestoredFollowupSuggestion(owner)).toBeUndefined();
+  expect(result.followupSuggestions).toEqual([]);
+});
+
 it('hides server-restored chips when the loaded transcript has advanced past daemonPromptId', () => {
   render([userTurn1, answerTurn1, userTurn2, answerTurn2]);
   act(() => {
