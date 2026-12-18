@@ -149,6 +149,25 @@ describe('WorkspaceSection optimistic creations', () => {
     expect(container.textContent).toContain('Optimistic row');
   });
 
+  it('keeps an allocated creation row out of the skeleton while the first catalog page is unresolved', async () => {
+    const cwd = '/tmp/creations-loading';
+    const client = makeClient(vi.fn(() => new Promise(() => {})));
+    const session: DaemonSessionSummary = {
+      sessionId: 'opt-loading',
+      workspaceCwd: cwd,
+      displayName: 'Optimistic row',
+      createdAt: new Date().toISOString(),
+    };
+    renderSection(cwd, client, makeCreations(client, cwd, session));
+    await flush();
+    await flush();
+
+    expect(container.textContent).toContain('Optimistic row');
+    expect(
+      container.querySelector('[data-web-shell-workspace-sessions-loading]'),
+    ).toBeNull();
+  });
+
   it('shows a creating placeholder without the empty label before allocation', async () => {
     const cwd = '/tmp/creations-pending';
     const client = makeClient(vi.fn().mockResolvedValue({ sessions: [] }));

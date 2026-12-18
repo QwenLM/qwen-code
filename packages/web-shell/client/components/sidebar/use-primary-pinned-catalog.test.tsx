@@ -36,11 +36,15 @@ function Probe({
   sessionCatalogRequestsEnabled = true,
   nextCursor,
   truncated,
+  groupByParent,
+  sortBy,
 }: {
   error: boolean;
   sessionCatalogRequestsEnabled?: boolean;
   nextCursor?: string;
   truncated?: boolean;
+  groupByParent?: boolean;
+  sortBy?: 'recencyAt';
 }) {
   usePrimaryPinnedCatalog({
     loadPinnedSessions: true,
@@ -51,6 +55,8 @@ function Probe({
     truncated,
     error,
     sourceType: 'default',
+    groupByParent,
+    sortBy,
   });
   return null;
 }
@@ -99,6 +105,23 @@ describe('usePrimaryPinnedCatalog wiring', () => {
     });
     expect(fixtures.calls.at(-1)).toEqual(
       expect.objectContaining({ enabled: true, autoLoad: false }),
+    );
+  });
+  it('forwards groupByParent and sortBy into the pinned query', async () => {
+    await act(async () => {
+      root.render(
+        <Probe error={false} truncated groupByParent sortBy="recencyAt" />,
+      );
+      await Promise.resolve();
+    });
+    expect(fixtures.calls.at(-1)).toEqual(
+      expect.objectContaining({
+        enabled: true,
+        autoLoad: true,
+        groupByParent: true,
+        sortBy: 'recencyAt',
+        group: 'pinned',
+      }),
     );
   });
 });

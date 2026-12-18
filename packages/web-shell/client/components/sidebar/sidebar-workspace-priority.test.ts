@@ -153,6 +153,41 @@ describe('sidebar-workspace-priority', () => {
       getSessionCatalogQueryKey(workspaceSectionQuery),
     );
   });
+  it('forwards groupByParent only when enabled and matches the grouped WorkspaceSection query key', () => {
+    const [grouped] = buildSecondaryActiveQueries(['/work/qwen-code'], {
+      ...QUERY_OPTIONS,
+      sourceType: 'default',
+      groupByParent: true,
+    });
+    const [ungrouped] = buildSecondaryActiveQueries(['/work/qwen-code'], {
+      ...QUERY_OPTIONS,
+      sourceType: 'default',
+    });
+    const [explicitFalse] = buildSecondaryActiveQueries(['/work/qwen-code'], {
+      ...QUERY_OPTIONS,
+      sourceType: 'default',
+      groupByParent: false,
+    });
+    expect(grouped!.options.groupByParent).toBe(true);
+    expect(ungrouped!.options).not.toHaveProperty('groupByParent');
+    expect(explicitFalse!.options).not.toHaveProperty('groupByParent');
+    const groupedSectionQuery: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work/qwen-code',
+      options: {
+        pageSize: SESSION_LIST_PAGE_SIZE,
+        archiveState: 'active',
+        groupByParent: true,
+        sortBy: 'recencyAt',
+        sourceType: 'default',
+        view: 'organized',
+        group: 'all',
+      },
+    };
+    expect(getSessionCatalogQueryKey(grouped!)).toBe(
+      getSessionCatalogQueryKey(groupedSectionQuery),
+    );
+  });
   it('omits secondary pinned queries on live-state daemons unless the active page is truncated', () => {
     const cwds = ['/work/a', '/work/b', '/work/c', '/work/d'];
     const queries = queriesFor(...cwds);
@@ -176,6 +211,15 @@ describe('sidebar-workspace-priority', () => {
         (q) => q.workspaceCwd,
       ),
     ).toEqual(['/work/b', '/work/c']);
+    expect(
+      buildSecondaryPinnedQueries(selected, 'default', {
+        groupByParent: true,
+        sortBy: 'recencyAt',
+      }).map((q) => q.options),
+    ).toEqual([
+      expect.objectContaining({ groupByParent: true, sortBy: 'recencyAt' }),
+      expect.objectContaining({ groupByParent: true, sortBy: 'recencyAt' }),
+    ]);
   });
   it('attributes a truncated page to its own query cwd when the query order differs from the workspace list', () => {
     // Only the middle workspace is truncated and query order differs from workspace order.

@@ -2887,8 +2887,6 @@ export function WebShellSidebar({
     organizationEnabled,
     channelGroupingEnabled,
     secondaryWorkspaceCwds,
-    sessionSort,
-    sessionSortSupported,
     requestSort,
     groupByParent,
     selectedSessionSource,

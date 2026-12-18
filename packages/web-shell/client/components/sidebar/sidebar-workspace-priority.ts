@@ -89,6 +89,7 @@ export function buildSecondaryActiveQueries(
   options: {
     sortBy?: SessionSort;
     sourceType?: CatalogSourceType;
+    groupByParent?: boolean;
     organizationEnabled: boolean;
   },
 ): SessionCatalogQuery[] {
@@ -98,6 +99,7 @@ export function buildSecondaryActiveQueries(
     options: {
       pageSize: SESSION_LIST_PAGE_SIZE,
       archiveState: 'active',
+      ...(options.groupByParent ? { groupByParent: true } : {}),
       ...(options.sortBy !== undefined ? { sortBy: options.sortBy } : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.organizationEnabled

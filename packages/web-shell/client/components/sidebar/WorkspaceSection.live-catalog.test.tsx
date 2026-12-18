@@ -51,7 +51,12 @@ const emptyLiveState = () => ({
   catalogVersion: { generation: 'g', revision: 1 },
   sessions: [],
 });
-type RecordedCall = { cwd: string; group?: string; sortBy?: string };
+type RecordedCall = {
+  cwd: string;
+  group?: string;
+  sortBy?: string;
+  groupByParent?: boolean;
+};
 type ListPage = (options: unknown, cwd: string) => unknown;
 function makeClient(listPage?: ListPage, calls?: RecordedCall[]): DaemonClient {
   const client = {
@@ -62,6 +67,8 @@ function makeClient(listPage?: ListPage, calls?: RecordedCall[]): DaemonClient {
           cwd,
           group: (options as { group?: string })?.group,
           sortBy: (options as { sortBy?: string })?.sortBy,
+          groupByParent: (options as { groupByParent?: boolean })
+            ?.groupByParent,
         });
         if (listPage) return listPage(options, cwd);
         return { sessions: [] };
@@ -208,7 +215,12 @@ describe('WorkspaceSection loading skeleton, sticky header, and touch sizing', (
     ).toBeNull();
   });
 });
-async function mountBoth(client: DaemonClient, sortSupported: boolean) {
+async function mountBoth(
+  client: DaemonClient,
+  sortSupported: boolean,
+  options: { groupByParent?: boolean } = {},
+) {
+  const requestSort = sortSupported ? 'recencyAt' : undefined;
   function Probe() {
     useSidebarSecondaryCatalogs({
       client,
@@ -225,8 +237,8 @@ async function mountBoth(client: DaemonClient, sortSupported: boolean) {
       organizationEnabled: true,
       channelGroupingEnabled: false,
       secondaryWorkspaceCwds: CWDS,
-      sessionSort: 'recencyAt',
-      sessionSortSupported: sortSupported,
+      requestSort,
+      ...(options.groupByParent ? { groupByParent: true } : {}),
       selectedSessionSource: undefined,
       sessionCatalogRequestsEnabled: true,
       statusSurfaceHidden: false,
@@ -248,6 +260,7 @@ async function mountBoth(client: DaemonClient, sortSupported: boolean) {
             expanded
             organizationEnabled
             sortBy="recencyAt"
+            groupByParent={options.groupByParent ?? false}
             sessionLiveStateEnabled
             sessionCatalogRequestsEnabled
           />
@@ -307,5 +320,16 @@ describe('WorkspaceSection + sidebar catalogs share one catalog page', () => {
     await mountBoth(client, false);
     const counts = [...countPerCwd(calls).values()];
     expect(counts.some((n) => n > 1)).toBe(true);
+  });
+  it('shares the grouped active catalog page when groupByParent is enabled on both sides', async () => {
+    const { client, calls } = catalogClient();
+    await mountBoth(client, true, { groupByParent: true });
+    const perCwd = countPerCwd(calls);
+    for (const cwd of CWDS) {
+      expect(perCwd.get(cwd)).toBe(1);
+    }
+    expect(calls.every((call) => call.groupByParent === true)).toBe(true);
+    expect(container.textContent).toContain('/work/alpha chat');
+    expect(container.textContent).toContain('/work/beta chat');
   });
 });

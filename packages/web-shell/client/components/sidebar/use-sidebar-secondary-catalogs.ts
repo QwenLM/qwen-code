@@ -42,8 +42,6 @@ export interface UseSidebarSecondaryCatalogsOptions {
   organizationEnabled: boolean;
   channelGroupingEnabled: boolean;
   secondaryWorkspaceCwds: readonly string[];
-  sessionSort: SessionSort;
-  sessionSortSupported: boolean;
   requestSort?: SessionSort;
   groupByParent?: boolean;
   selectedSessionSource: SessionCatalogQuery['options']['sourceType'];
@@ -69,8 +67,6 @@ export function useSidebarSecondaryCatalogs({
   organizationEnabled,
   channelGroupingEnabled,
   secondaryWorkspaceCwds,
-  sessionSort,
-  sessionSortSupported,
   requestSort,
   groupByParent,
   selectedSessionSource,
@@ -116,16 +112,17 @@ export function useSidebarSecondaryCatalogs({
   const secondaryActiveQueries = useMemo(
     () =>
       buildSecondaryActiveQueries(secondaryWorkspaceCwds, {
-        sortBy: sessionSortSupported ? sessionSort : undefined,
+        sortBy: requestSort,
         sourceType: selectedSessionSource,
+        groupByParent,
         organizationEnabled,
       }),
     [
+      groupByParent,
       organizationEnabled,
+      requestSort,
       secondaryWorkspaceCwds,
       selectedSessionSource,
-      sessionSort,
-      sessionSortSupported,
     ],
   );
   const secondaryStatusQueriesActive =
