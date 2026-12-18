@@ -558,6 +558,8 @@ describe('check-folder-shape boundary and review regressions', () => {
       git('add', '.');
       git('commit', '-m', 'hard breadth from base');
       const hardHeadSha = git('rev-parse', 'HEAD');
+      // Check out a different revision so the HEAD_SHA env value is load-bearing.
+      git('checkout', '-q', '--detach', baseSha);
       const envRes = runCli([], { BASE_SHA: baseSha, HEAD_SHA: hardHeadSha });
       expect(envRes.status, envRes.stderr).toBe(0);
       expect(envRes.stdout).toContain(
