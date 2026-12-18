@@ -97,9 +97,10 @@ const VIEWPORT_PADDING = 8;
 const CARD_OFFSET = 4;
 const MIN_SIDE_FIT_WIDTH = 160;
 // The anchored popover and composer layout transition for up to ~150ms after
-// a window resize; keep re-syncing across that window instead of latching
-// mid-transition coordinates on the first frame.
-const RESIZE_SETTLE_FRAMES = 24;
+// a window resize; keep re-syncing across that window (as a time budget, so
+// high-refresh displays still cover it) instead of latching mid-transition
+// coordinates on the first frame.
+const RESIZE_SETTLE_MS = 400;
 
 export function resolveHoverCardSidePlacement({
   naturalWidth,
@@ -385,11 +386,13 @@ export function ModelHoverCard({
     let resizeFrame = 0;
     const handleResize = () => {
       if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
-      let remaining = RESIZE_SETTLE_FRAMES;
+      const deadline = win.performance.now() + RESIZE_SETTLE_MS;
       const sync = () => {
         updatePosition();
-        remaining -= 1;
-        resizeFrame = remaining > 0 ? win.requestAnimationFrame(sync) : 0;
+        resizeFrame =
+          win.performance.now() < deadline
+            ? win.requestAnimationFrame(sync)
+            : 0;
       };
       sync();
     };
