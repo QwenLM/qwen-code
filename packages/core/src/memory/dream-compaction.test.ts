@@ -162,6 +162,9 @@ describe('dream-compaction', () => {
     expect(plan.metrics.activeTopics).toBe(205);
     expect(plan.metrics.omittedTopics).toBeGreaterThanOrEqual(5);
     expect(plan.metrics.indexChars).toBeGreaterThan(0);
+    // `.every()` below is vacuous on an empty batch, so pin that each omitted
+    // topic actually became a candidate.
+    expect(plan.totalCandidates).toBe(plan.metrics.omittedTopics);
     expect(
       plan.candidates.every((c) => c.reasons.includes('omitted_from_index')),
     ).toBe(true);
