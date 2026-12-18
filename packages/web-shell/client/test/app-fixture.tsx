@@ -682,6 +682,15 @@ const {
       }),
       setWorkspaceSetting: qualifiedSetWorkspaceSetting,
       unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
+      modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
+      updateModelContextWindow: vi
+        .fn()
+        .mockResolvedValue({ updated: true, requiresRestart: true }),
+      deleteModel: vi.fn().mockResolvedValue({
+        removed: true,
+        clearedActiveModel: false,
+        requiresRestart: false,
+      }),
     })),
     workspaceVoice: rootWorkspaceVoice,
     workspaceById: vi.fn(() => ({
@@ -3876,13 +3885,21 @@ vi.doMock('../components/messages/AuthMessage', async () => {
   const { DialogShell } = await import('../components/dialogs/DialogShell');
   const { useI18n } = await import('../i18n');
   return {
-    AuthMessage: (props: { dialog?: boolean }) => {
+    AuthMessage: (props: { dialog?: boolean; onClose?: () => void }) => {
       const { t } = useI18n();
       return props.dialog
         ? React.createElement(
             DialogShell,
-            { title: t('auth.title'), onClose: vi.fn() },
-            React.createElement('div'),
+            { title: t('auth.title'), onClose: props.onClose ?? vi.fn() },
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                'data-testid': 'auth-dialog-close',
+                onClick: props.onClose,
+              },
+              'Close',
+            ),
           )
         : React.createElement('div');
     },
@@ -4546,6 +4563,15 @@ beforeEach(() => {
     }),
     setWorkspaceSetting: qualifiedSetWorkspaceSetting,
     unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
+    modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
+    updateModelContextWindow: vi
+      .fn()
+      .mockResolvedValue({ updated: true, requiresRestart: true }),
+    deleteModel: vi.fn().mockResolvedValue({
+      removed: true,
+      clearedActiveModel: false,
+      requiresRestart: false,
+    }),
   }));
   mockWorkspace.client.workspaceById.mockClear();
   mockWorkspace.client.sessionStatus.mockReset();

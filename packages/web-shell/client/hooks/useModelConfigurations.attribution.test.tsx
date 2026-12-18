@@ -35,14 +35,14 @@ vi.mock('../daemon/session/DaemonSessionProvider', () => ({
 }));
 let root: Root | undefined;
 let result: ReturnType<typeof useModelConfigurations>;
-function Host({ enabled }: { enabled: boolean }) {
-  result = useModelConfigurations(enabled);
+function Host({ enabled, cwd }: { enabled: boolean; cwd?: string }) {
+  result = useModelConfigurations(enabled, cwd);
   return null;
 }
-async function render(enabled: boolean) {
+async function render(enabled: boolean, cwd?: string) {
   root ??= createRoot(document.createElement('div'));
   await act(async () => {
-    root!.render(<Host enabled={enabled} />);
+    root!.render(<Host enabled={enabled} cwd={cwd} />);
   });
 }
 afterEach(async () => {
@@ -87,6 +87,41 @@ it('drops a retained session error and data when the workspace client is replace
   const c5Load = vi.fn(() => new Promise(() => {}));
   clientHolder.current = makeClient(c5Load);
   await render(true);
+  expect(result.data).toBeUndefined();
+  expect(result.models).toEqual([]);
+});
+
+it('loads workspace-qualified configurations when cwd is set and drops stale data across workspace switches', async () => {
+  const byWorkspace = new Map<string, ReturnType<typeof vi.fn>>([
+    [
+      '/work/secondary',
+      vi.fn().mockResolvedValue({ models: [{ modelId: 'secondary-model' }] }),
+    ],
+    ['/work/tertiary', vi.fn(() => new Promise(() => {}))],
+  ]);
+  clientHolder.current = {
+    modelConfigurations: vi
+      .fn()
+      .mockResolvedValue({ models: [{ modelId: 'primary-model' }] }),
+    workspaceByCwd: vi.fn((cwd: string) => {
+      workspaceByCwd(cwd);
+      return {
+        modelConfigurations:
+          byWorkspace.get(cwd) ?? vi.fn().mockResolvedValue({ models: [] }),
+      };
+    }),
+  };
+
+  await render(true, undefined);
+  expect(result.models.map((m) => m.modelId)).toEqual(['primary-model']);
+
+  await render(true, '/work/secondary');
+  expect(workspaceByCwd).toHaveBeenCalledWith('/work/secondary');
+  expect(result.models.map((m) => m.modelId)).toEqual(['secondary-model']);
+
+  // Switching to a pending workspace must clear /work/secondary data immediately.
+  await render(true, '/work/tertiary');
+  expect(workspaceByCwd).toHaveBeenCalledWith('/work/tertiary');
   expect(result.data).toBeUndefined();
   expect(result.models).toEqual([]);
 });

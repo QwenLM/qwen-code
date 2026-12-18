@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { dispatchSettingsSubDialog } from './use-settings-panel-navigation';
+import {
+  buildSettingsModelManagementProps,
+  dispatchSettingsSubDialog,
+  reloadModelCatalogs,
+} from './use-settings-panel-navigation';
 
 function makeDeps(settingsWorkspaceCwd: string | undefined) {
   return {
@@ -79,5 +83,138 @@ describe('dispatchSettingsSubDialog catalog refresh', () => {
     };
     dispatchSettingsSubDialog('compactionModel', 'workspace', excludedDeps);
     expect(excludedDeps.setModelDialogMode).not.toHaveBeenCalled();
+  });
+});
+
+describe('buildSettingsModelManagementProps', () => {
+  const baseArgs = () => ({
+    enabled: true,
+    policy: { allowAdd: true, allowDelete: true },
+    providersState: { providers: [], loading: false, error: undefined },
+    modelConfigurations: { models: [], loading: false, error: undefined },
+    connection: { sessionId: 'sess-1', currentModel: 'gpt-4o(openai)' },
+    t: (key: string) => key,
+    onUpdateContextWindow: vi.fn(),
+    currentModel: 'gpt-4o(openai)',
+    busy: false,
+    onSelectModel: vi.fn(),
+    onDeleteModel: vi.fn(),
+    allowAddRef: { current: { allowAdd: true } },
+    settingsPresentation: undefined,
+    settingsDialogKeyRef: { current: undefined as string | undefined },
+    setShowAuthDialog: vi.fn(),
+  });
+
+  it('omits session currentModelId, disables switching, and blocks onSelectModel for secondary workspaces', () => {
+    const args = baseArgs();
+    const secondaryRef = { current: '/work/secondary' as string | undefined };
+    const props = buildSettingsModelManagementProps({
+      ...args,
+      isSecondaryWorkspace: true,
+      secondaryWorkspaceCwdRef: secondaryRef,
+    })!;
+    expect(props.currentModelId).toBeUndefined();
+    expect(props.selectionDisabled).toBe(true);
+    expect(props.selectionHint).toBe('settings.models.switchOtherWorkspace');
+    props.onSelectModel('secondary-model(openai)');
+    expect(args.onSelectModel).not.toHaveBeenCalled();
+
+    // Even a callback retained before switching to a secondary workspace is blocked via ref.
+    const primaryProps = buildSettingsModelManagementProps({
+      ...args,
+      isSecondaryWorkspace: false,
+      secondaryWorkspaceCwdRef: secondaryRef,
+    })!;
+    primaryProps.onSelectModel('other-model(openai)');
+    expect(args.onSelectModel).not.toHaveBeenCalled();
+  });
+
+  it('disables switching with switchBlocked hint when sessionWriteBlocked is true', () => {
+    const args = baseArgs();
+    const props = buildSettingsModelManagementProps({
+      ...args,
+      sessionWriteBlocked: true,
+    })!;
+    expect(props.currentModelId).toBe('gpt-4o(openai)');
+    expect(props.selectionDisabled).toBe(true);
+    expect(props.selectionHint).toBe('settings.models.switchBlocked');
+    props.onSelectModel('deepseek-v4(openai)');
+    expect(args.onSelectModel).not.toHaveBeenCalled();
+  });
+
+  it('shows welcomePreselectHint on welcome screen and leaves active idle sessions enabled', () => {
+    const welcomeArgs = baseArgs();
+    const welcomeProps = buildSettingsModelManagementProps({
+      ...welcomeArgs,
+      connection: { sessionId: undefined, currentModel: undefined },
+      currentModel: 'welcome-model(openai)',
+    })!;
+    expect(welcomeProps.currentModelId).toBe('welcome-model(openai)');
+    expect(welcomeProps.selectionDisabled).toBe(false);
+    expect(welcomeProps.selectionHint).toBe(
+      'settings.models.welcomePreselectHint',
+    );
+    welcomeProps.onSelectModel('other(openai)');
+    expect(welcomeArgs.onSelectModel).toHaveBeenCalledWith('other(openai)');
+
+    const activeArgs = baseArgs();
+    const activeProps = buildSettingsModelManagementProps(activeArgs)!;
+    expect(activeProps.selectionDisabled).toBe(false);
+    expect(activeProps.selectionHint).toBeUndefined();
+    activeProps.onSelectModel('deepseek-v4(openai)');
+    expect(activeArgs.onSelectModel).toHaveBeenCalledWith(
+      'deepseek-v4(openai)',
+    );
+  });
+});
+
+describe('reloadModelCatalogs', () => {
+  it('reloads only primary catalogs when includeSecondary is false and reloads secondary + absorbs transient rejections when true', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const makeReloader = () => vi.fn().mockResolvedValue(undefined);
+      const primary = {
+        includeSettings: false,
+        includeSecondary: false,
+        reloadModelConfigurations: makeReloader(),
+        reloadProviders: makeReloader(),
+        reloadWorkspaceSettings: makeReloader(),
+        reloadSecondaryModelConfigurations: makeReloader(),
+        reloadSecondaryProviders: makeReloader(),
+        reloadSecondarySettings: makeReloader(),
+        bumpCatalogVersion: vi.fn(),
+      };
+      await reloadModelCatalogs(primary);
+      expect(primary.reloadModelConfigurations).toHaveBeenCalledOnce();
+      expect(primary.reloadProviders).toHaveBeenCalledOnce();
+      expect(primary.reloadWorkspaceSettings).not.toHaveBeenCalled();
+      expect(primary.reloadSecondaryModelConfigurations).not.toHaveBeenCalled();
+      expect(primary.reloadSecondaryProviders).not.toHaveBeenCalled();
+      expect(primary.reloadSecondarySettings).not.toHaveBeenCalled();
+      expect(primary.bumpCatalogVersion).toHaveBeenCalledOnce();
+
+      const secondary = {
+        includeSettings: true,
+        includeSecondary: true,
+        reloadModelConfigurations: makeReloader(),
+        reloadProviders: vi.fn().mockRejectedValue(new Error('transient')),
+        reloadWorkspaceSettings: makeReloader(),
+        reloadSecondaryModelConfigurations: makeReloader(),
+        reloadSecondaryProviders: makeReloader(),
+        reloadSecondarySettings: makeReloader(),
+        bumpCatalogVersion: vi.fn(),
+      };
+      await reloadModelCatalogs(secondary);
+      expect(secondary.reloadWorkspaceSettings).toHaveBeenCalledOnce();
+      expect(
+        secondary.reloadSecondaryModelConfigurations,
+      ).toHaveBeenCalledOnce();
+      expect(secondary.reloadSecondaryProviders).toHaveBeenCalledOnce();
+      expect(secondary.reloadSecondarySettings).toHaveBeenCalledOnce();
+      expect(secondary.bumpCatalogVersion).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

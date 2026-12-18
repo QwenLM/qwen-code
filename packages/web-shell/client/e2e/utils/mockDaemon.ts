@@ -928,7 +928,7 @@ function isDaemonPath(path: string): boolean {
     path === '/remote-workspace-path-suggestions' ||
     path === '/remote-workspaces' ||
     path === '/workspaces' ||
-    /^\/workspaces\/[^/]+\/(voice|providers|settings)\/?$/.test(path) ||
+    /^\/workspaces\/[^/]+\/(voice|providers|settings|models)\/?$/.test(path) ||
     /^\/workspaces\/[^/]+\/skills\/?$/.test(path) ||
     /^\/workspaces\/[^/]+\/(mcp|extensions|memory|hooks)\/?$/.test(path) ||
     /^\/workspaces\/[^/]+\/open\/?$/.test(path) ||
@@ -1000,8 +1000,13 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
-  if (method === 'GET' && path === '/workspace/models') return true;
-  if (method === 'DELETE' && path === '/workspace/models') return true;
+  if (
+    (method === 'GET' || method === 'PATCH' || method === 'DELETE') &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
+    return true;
+  }
   if (method === 'GET' && path === '/workspace-path-suggestions') return true;
   if (method === 'GET' && path === '/remote-workspace-path-suggestions') {
     return true;
@@ -1653,11 +1658,27 @@ async function handleDaemonRoute(
     await json(route, { key, scope, unset: true, requiresRestart: false });
     return;
   }
-  if (method === 'GET' && path === '/workspace/models') {
+  if (
+    method === 'GET' &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
     await json(route, { models: [] });
     return;
   }
-  if (method === 'DELETE' && path === '/workspace/models') {
+  if (
+    method === 'PATCH' &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
+    await json(route, { updated: true, requiresRestart: true });
+    return;
+  }
+  if (
+    method === 'DELETE' &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
     await json(route, { removed: true, clearedActiveModel: false });
     return;
   }

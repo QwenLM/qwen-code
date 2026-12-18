@@ -63,6 +63,7 @@ import {
 import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
 import {
   buildSettingsModelManagementProps,
+  reloadModelCatalogs,
   dispatchSettingsSubDialog,
   reconcileNonUrlPanelNavigation,
   resolveSettingsCrossLinkGates,
@@ -16638,23 +16639,31 @@ export function App({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
   });
-  // Model management adds/deletes in the session workspace, so it keeps the
-  // session catalog above. Only a workspace-scope pick may follow the Settings
-  // selection: a user-scope write is global, so its catalog must stay the
-  // session's or it would offer a model the session can never resolve.
   const scopedCatalogActive =
     modelSettingWorkspaceCwd !== undefined && modelSettingScope === 'workspace';
-  const settingsCatalogEnabled = providersEnabled && scopedCatalogActive;
+  const settingsCatalogWorkspaceCwd =
+    secondarySettingsWorkspaceCwd ?? modelSettingWorkspaceCwd;
+  const settingsCatalogEnabled =
+    projectFeaturesAvailable &&
+    settingsCatalogWorkspaceCwd !== undefined &&
+    (activePanel === 'settings' || (providersEnabled && scopedCatalogActive));
   const settingsCatalogProviders = useProviders({
     autoLoad: settingsCatalogEnabled,
     enabled: settingsCatalogEnabled,
-    workspaceCwd: modelSettingWorkspaceCwd,
+    workspaceCwd: settingsCatalogWorkspaceCwd,
   });
   const pickerProvidersState = scopedCatalogActive
     ? settingsCatalogProviders
     : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
+  const secondaryModelConfigurations = useModelConfigurations(
+    projectFeaturesAvailable &&
+      activePanel === 'settings' &&
+      secondarySettingsWorkspaceCwd !== undefined,
+    secondarySettingsWorkspaceCwd,
+  );
   const reloadModelConfigurations = modelConfigurations.reload;
+  const [modelCatalogVersion, setModelCatalogVersion] = useState(0);
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
     scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
@@ -25487,14 +25496,46 @@ export function App({
     [setPendingReasoningIntent],
   );
 
+  const reloadModelManagementCatalogs = useCallback(
+    (includeSettings: boolean, includeSecondarySettings = includeSettings) =>
+      reloadModelCatalogs({
+        includeSettings,
+        includeSecondary: Boolean(secondarySettingsWorkspaceCwdRef.current),
+        reloadModelConfigurations,
+        reloadProviders,
+        reloadWorkspaceSettings,
+        reloadSecondaryModelConfigurations: secondaryModelConfigurations.reload,
+        reloadSecondaryProviders: settingsCatalogProviders.reload,
+        reloadSecondarySettings: includeSecondarySettings
+          ? secondarySettingsReloadRef.current
+          : undefined,
+        bumpCatalogVersion: () => setModelCatalogVersion((v) => v + 1),
+      }),
+    [
+      reloadModelConfigurations,
+      reloadProviders,
+      reloadWorkspaceSettings,
+      secondaryModelConfigurations.reload,
+      settingsCatalogProviders.reload,
+    ],
+  );
+
   const handleDeleteModel = useCallback(
-    (target: { authType: string; modelId: string; baseUrl?: string }) => {
+    (target: {
+      key?: string;
+      authType: string;
+      modelId: string;
+      baseUrl?: string;
+    }) => {
       if (!modelManagementRef.current.allowDelete) return;
       const owner = sessionOwnerGuard.capture();
       const modelActionToken = ++modelActionTokenRef.current;
+      const targetCwd = secondarySettingsWorkspaceCwdRef.current;
       setModelActionBusy(true);
-      workspaceActions
-        .deleteModel(target)
+      (targetCwd
+        ? workspace.client.workspaceByCwd(targetCwd).deleteModel(target)
+        : workspaceActions.deleteModel(target)
+      )
         .then((result) => {
           if (owner.isCurrent() && result?.runtimeSync?.status === 'failed') {
             store.dispatch([
@@ -25505,8 +25546,6 @@ export function App({
               },
             ]);
           }
-          // A scrubbed fallback requires a restart — surface it like the
-          // settings panel does.
           if (owner.isCurrent() && result?.requiresRestart) {
             store.dispatch([
               {
@@ -25516,27 +25555,7 @@ export function App({
               },
             ]);
           }
-          // A transient reload failure shouldn't surface as "delete failed" —
-          // the model was already removed. Just log it. Reload settings too so a
-          // cleared active model / scrubbed fallback isn't shown stale.
-          void reloadModelConfigurations().catch((error: unknown) =>
-            console.warn(
-              '[web-shell] failed to reload model configurations',
-              error,
-            ),
-          );
-          reloadProviders().catch((err: unknown) => {
-            console.warn(
-              '[web-shell] failed to reload providers after delete',
-              err,
-            );
-          });
-          reloadWorkspaceSettings().catch((err: unknown) => {
-            console.warn(
-              '[web-shell] failed to reload settings after delete',
-              err,
-            );
-          });
+          void reloadModelManagementCatalogs(true);
         })
         .catch((error: unknown) => {
           if (!owner.isCurrent()) return;
@@ -25548,13 +25567,10 @@ export function App({
           }
         });
     },
-    // Depend on the stable `reload` fn, not the whole providersState object,
-    // which useProviders returns fresh each render (would defeat the memo).
     [
+      workspace.client,
       workspaceActions,
-      reloadProviders,
-      reloadModelConfigurations,
-      reloadWorkspaceSettings,
+      reloadModelManagementCatalogs,
       reportError,
       sessionOwnerGuard,
       store,
@@ -25568,18 +25584,8 @@ export function App({
       items.filter((item) => item.message !== t('auth.required')),
     );
     if (!projectFeaturesAvailable) return;
-    void reloadModelConfigurations().catch((error: unknown) =>
-      console.warn('[web-shell] failed to reload model configurations', error),
-    );
-    // Refresh visible Settings after provider installation; hidden Settings
-    // reloads when opened.
-    reloadProviders().catch((err: unknown) => {
-      console.warn(
-        '[web-shell] failed to reload providers after auth dialog close',
-        err,
-      );
-    });
-  }, [reloadProviders, reloadModelConfigurations, projectFeaturesAvailable, t]);
+    void reloadModelManagementCatalogs(false, true);
+  }, [reloadModelManagementCatalogs, projectFeaturesAvailable, t]);
 
   const writeScopedModelSetting = useCallback(
     (
@@ -25863,13 +25869,15 @@ export function App({
     size: number | null,
   ) => {
     const token = ++modelActionTokenRef.current;
+    const targetCwd = secondarySettingsWorkspaceCwdRef.current;
     setModelActionBusy(true);
     try {
-      const result = await workspace.client.updateModelContextWindow(key, size);
-      await Promise.allSettled([
-        reloadModelConfigurations(),
-        reloadProviders(),
-      ]);
+      const result = targetCwd
+        ? await workspace.client
+            .workspaceByCwd(targetCwd)
+            .updateModelContextWindow(key, size)
+        : await workspace.client.updateModelContextWindow(key, size);
+      await reloadModelManagementCatalogs(false);
       return result;
     } finally {
       if (modelActionTokenRef.current === token) setModelActionBusy(false);
@@ -29349,9 +29357,22 @@ export function App({
                               {
                                 enabled: projectFeaturesAvailable,
                                 policy: modelManagementPolicy,
-                                providersState,
-                                modelConfigurations,
+                                providersState: secondarySettingsWorkspaceCwd
+                                  ? settingsCatalogProviders
+                                  : providersState,
+                                modelConfigurations:
+                                  secondarySettingsWorkspaceCwd
+                                    ? secondaryModelConfigurations
+                                    : modelConfigurations,
                                 connection,
+                                isSecondaryWorkspace: Boolean(
+                                  secondarySettingsWorkspaceCwd,
+                                ),
+                                secondaryWorkspaceCwdRef:
+                                  secondarySettingsWorkspaceCwdRef,
+                                sessionWriteBlocked,
+                                t,
+                                catalogVersion: modelCatalogVersion,
                                 onUpdateContextWindow:
                                   handleModelContextWindowUpdate,
                                 currentModel,

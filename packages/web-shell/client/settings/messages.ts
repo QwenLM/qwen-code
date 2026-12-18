@@ -250,7 +250,14 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.advanced': 'Advanced settings',
   'settings.models.count': (v) =>
     v?.count === 1 ? '1 model' : `${v?.count ?? 0} models`,
+  'settings.models.current': 'Current',
   'settings.models.currentSummary': (v) => `Current: ${v?.model ?? ''}`,
+  'settings.models.switchBlocked':
+    'Model switching is temporarily unavailable while the session is loading or syncing.',
+  'settings.models.switchOtherWorkspace':
+    'Model switching applies to the active session workspace. Open a session in this workspace to switch its model.',
+  'settings.models.welcomePreselectHint':
+    'Pre-selects the model for your next new session; settings.json is not updated until a session starts.',
   'settings.models.filter': 'Filter models',
   'settings.models.noMatches': 'No models match the filter.',
   'settings.models.actions': 'Model actions',
@@ -489,7 +496,13 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.auxiliary': '辅助模型',
   'settings.models.advanced': '高级设置',
   'settings.models.count': (v) => `${v?.count ?? 0} 个模型`,
+  'settings.models.current': '当前',
   'settings.models.currentSummary': (v) => `当前：${v?.model ?? ''}`,
+  'settings.models.switchBlocked': '会话正在加载或同步，暂时无法切换模型。',
+  'settings.models.switchOtherWorkspace':
+    '模型切换仅作用于当前会话所在工作区。请在该工作区打开会话后再切换模型。',
+  'settings.models.welcomePreselectHint':
+    '仅预选下一次新建会话使用的模型；会话启动前不会更新 settings.json。',
   'settings.models.filter': '筛选模型',
   'settings.models.noMatches': '没有匹配的模型。',
   'settings.models.actions': '模型操作',
@@ -1082,7 +1095,14 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.auxiliary': 'Вспомогательные модели',
   'settings.models.advanced': 'Дополнительные настройки',
   'settings.models.count': (v) => `Моделей: ${v?.count ?? 0}`,
+  'settings.models.current': 'Текущая',
   'settings.models.currentSummary': (v) => `Текущая: ${v?.model ?? ''}`,
+  'settings.models.switchBlocked':
+    'Переключение модели временно недоступно, пока сессия загружается или синхронизируется.',
+  'settings.models.switchOtherWorkspace':
+    'Переключение модели действует для рабочей области активной сессии. Откройте сессию в этой области, чтобы сменить модель.',
+  'settings.models.welcomePreselectHint':
+    'Предварительно выбирает модель для следующей новой сессии; settings.json не изменяется до запуска сессии.',
   'settings.models.filter': 'Фильтр моделей',
   'settings.models.noMatches': 'Нет моделей, соответствующих фильтру.',
   'settings.models.actions': 'Действия с моделью',
@@ -1643,7 +1663,14 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.auxiliary': 'النماذج المساعدة',
   'settings.models.advanced': 'إعدادات متقدمة',
   'settings.models.count': (v) => `عدد النماذج: ${v?.count ?? 0}`,
+  'settings.models.current': 'الحالي',
   'settings.models.currentSummary': (v) => `الحالي: ${v?.model ?? ''}`,
+  'settings.models.switchBlocked':
+    'تبديل النموذج غير متاح مؤقتًا أثناء تحميل الجلسة أو مزامنتها.',
+  'settings.models.switchOtherWorkspace':
+    'ينطبق تبديل النموذج على مساحة عمل الجلسة النشطة. افتح جلسة في مساحة العمل هذه لتبديل نموذجها.',
+  'settings.models.welcomePreselectHint':
+    'يحدد النموذج مسبقًا للجلسة الجديدة التالية؛ ولا يتم تحديث settings.json حتى تبدأ الجلسة.',
   'settings.models.filter': 'تصفية النماذج',
   'settings.models.noMatches': 'لا توجد نماذج مطابقة للتصفية.',
   'settings.models.actions': 'إجراءات النموذج',

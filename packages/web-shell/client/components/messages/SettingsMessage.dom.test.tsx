@@ -1480,7 +1480,7 @@ describe('SettingsMessage user-scope editing', () => {
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block?.textContent).toContain('GPT-4o');
     const radio = block!.querySelector<HTMLInputElement>(
-      'input[aria-label="GPT-4o · Default"]',
+      'input[aria-label="GPT-4o · Current"]',
     );
     expect(radio).toBeTruthy();
     act(() => radio!.click());

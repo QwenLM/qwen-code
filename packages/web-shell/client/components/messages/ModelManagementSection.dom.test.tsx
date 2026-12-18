@@ -117,7 +117,7 @@ function closeDetails() {
 
 function radio(container: HTMLElement, name: string) {
   return container.querySelector<HTMLInputElement>(
-    `input[aria-label="${name} · Default"]`,
+    `input[aria-label="${name} · Current"]`,
   )!;
 }
 
@@ -826,5 +826,58 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
       'https://api.openai.com/v1',
     );
     expect(container.textContent).not.toContain('qwen-oauth');
+  });
+});
+
+describe('Current column semantics and disabled states', () => {
+  it('labels the radio column Current instead of Default', () => {
+    const { container } = renderSection();
+    const headers = Array.from(
+      container.querySelectorAll('[role="columnheader"]'),
+    ).map((el) => el.textContent?.trim());
+    expect(headers).toContain('Current');
+    expect(headers).not.toContain('Default');
+  });
+
+  it('disables radios with tooltip and status hint when selectionDisabled is true', () => {
+    const onSelectModel = vi.fn();
+    const hint =
+      'Model switching is temporarily unavailable while the session is loading or syncing.';
+    const { container } = renderSection({
+      selectionDisabled: true,
+      selectionHint: hint,
+      onSelectModel,
+    });
+    const gptRadio = radio(container, 'GPT-4o');
+    const dsRadio = radio(container, 'DeepSeek V4');
+    expect(gptRadio.disabled).toBe(true);
+    expect(dsRadio.disabled).toBe(true);
+    expect(dsRadio.title).toBe(hint);
+    expect(dsRadio.closest('label')?.title).toBe(hint);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(hint);
+    // Provider configuration and delete menu remain accessible while only switching is blocked.
+    expect(actionsButton(container, 'GPT-4o')?.disabled).toBe(false);
+    act(() => {
+      dsRadio.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(onSelectModel).not.toHaveBeenCalled();
+  });
+
+  it('renders selectionHint for welcome pre-selection while keeping radios enabled, and hides hint when empty', () => {
+    const hint =
+      'Pre-selects the model for your next new session; settings.json is not updated until a session starts.';
+    const { container } = renderSection({
+      selectionDisabled: false,
+      selectionHint: hint,
+    });
+    expect(radio(container, 'DeepSeek V4').disabled).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(hint);
+
+    const { container: emptyContainer } = renderSection({
+      providers: [],
+      selectionDisabled: true,
+      selectionHint: hint,
+    });
+    expect(emptyContainer.querySelector('[role="status"]')).toBeNull();
   });
 });

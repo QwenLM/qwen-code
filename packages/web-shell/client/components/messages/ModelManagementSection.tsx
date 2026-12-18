@@ -65,12 +65,18 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
     key: string,
     size: number | null,
   ) => Promise<DaemonModelConfigurationUpdateResult>;
-  /** Effective current model id (ACP or base form), for the Default radio. */
+  /** Effective current model id (ACP or base form), for the Current radio. */
   currentModelId: string | undefined;
   loading: boolean;
   error: Error | undefined;
   /** True while a select/delete request is in flight. */
   busy: boolean;
+  /** Disables the Current radio (e.g. session write-blocked or viewing another workspace). */
+  selectionDisabled?: boolean;
+  /** User-visible explanation for disabled switching or welcome pre-selection. */
+  selectionHint?: string;
+  /** Monotonic counter bumped after mutations so scoped defaults reload. */
+  catalogVersion?: number;
   onSelectModel: (modelId: string) => void;
   onDeleteModel: (target: ModelDeleteTarget) => void;
   onAddModel: () => void;
@@ -306,13 +312,19 @@ function ScopedModelSettings({
   client,
   workspaceCwd,
   scope,
+  catalogVersion,
   ...props
 }: ModelManagementProps & {
   client: ReturnType<typeof useWorkspace>['client'];
   workspaceCwd: string;
   scope: DaemonModelPreferenceScope;
 }) {
-  const defaults = useWorkspaceModelDefaults(client, workspaceCwd, scope);
+  const defaults = useWorkspaceModelDefaults(
+    client,
+    workspaceCwd,
+    scope,
+    catalogVersion,
+  );
   return <ModelManagementSection {...props} defaults={defaults} />;
 }
 
@@ -326,6 +338,8 @@ export function ModelManagementSection({
   loading,
   error,
   busy,
+  selectionDisabled = false,
+  selectionHint,
   onSelectModel,
   onDeleteModel,
   onAddModel,
@@ -452,6 +466,11 @@ export function ModelManagementSection({
       {!loading && entries.length === 0 && !error && (
         <div className={styles.hint}>{t('settings.models.empty')}</div>
       )}
+      {entries.length > 0 && selectionHint && (
+        <div className={styles.hint} role="status">
+          {selectionHint}
+        </div>
+      )}
       {entries.length > 0 && visible.length === 0 && (
         <div className={styles.hint}>{t('settings.models.noMatches')}</div>
       )}
@@ -477,7 +496,7 @@ export function ModelManagementSection({
                 </>
               )}
               <span role="columnheader" className={styles.defaultCell}>
-                {t('settings.source.default')}
+                {t('settings.models.current')}
               </span>
             </div>
             {visible.map((entry) => (
@@ -488,10 +507,14 @@ export function ModelManagementSection({
                 radioName={radioName}
                 defaults={showDefaults ? defaults : undefined}
                 busy={busy}
+                selectionDisabled={selectionDisabled}
+                selectionHint={selectionHint}
                 allowDelete={allowDelete}
                 onUpdateContextWindow={onUpdateContextWindow}
                 onSelect={() =>
-                  entry.model && onSelectModel(entry.model.modelId)
+                  !selectionDisabled &&
+                  entry.model &&
+                  onSelectModel(entry.model.modelId)
                 }
                 onDelete={() => {
                   const { model, provider } = entry;
@@ -565,6 +588,8 @@ function ModelRow({
   radioName,
   defaults,
   busy,
+  selectionDisabled,
+  selectionHint,
   allowDelete,
   onUpdateContextWindow,
   onSelect,
@@ -575,6 +600,8 @@ function ModelRow({
   radioName: string;
   defaults: ModelDefaults | undefined;
   busy: boolean;
+  selectionDisabled: boolean;
+  selectionHint: string | undefined;
   allowDelete: boolean;
   onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
   onSelect: () => void;
@@ -595,7 +622,8 @@ function ModelRow({
       : undefined,
     ...capabilities.map(([, label]) => t(label)),
   ].filter(Boolean);
-  const defaultLabel = t('settings.source.default');
+  const currentLabel = t('settings.models.current');
+  const radioTitle = selectionDisabled ? selectionHint : undefined;
 
   return (
     <div role="row" className={styles.row} data-current={entry.current}>
@@ -658,14 +686,15 @@ function ModelRow({
           </>
         ))}
       <div role="cell" className={styles.defaultCell}>
-        <label>
-          <span className={styles.mobile}>{defaultLabel}</span>
+        <label title={radioTitle}>
+          <span className={styles.mobile}>{currentLabel}</span>
           <input
             type="radio"
             name={radioName}
-            aria-label={`${entry.name} · ${defaultLabel}`}
+            aria-label={`${entry.name} · ${currentLabel}`}
             checked={entry.current}
-            disabled={busy || !entry.canSelect}
+            disabled={busy || selectionDisabled || !entry.canSelect}
+            title={radioTitle}
             onChange={onSelect}
           />
         </label>

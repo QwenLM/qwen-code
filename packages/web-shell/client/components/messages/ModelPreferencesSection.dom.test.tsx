@@ -258,6 +258,49 @@ describe('WorkspaceModelSettings', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(preferencesApi.modelPreferences).toHaveBeenCalledOnce();
   });
+
+  it('reloads modelPreferences when catalogVersion increments so deleted secondary models do not linger as ghost rows', async () => {
+    const { container, root } = mount();
+    const removedRow = {
+      ...chat,
+      key: 'openai/removed',
+      modelId: 'removed',
+      name: 'Removed Model',
+    };
+    preferencesApi.modelPreferences
+      .mockReset()
+      .mockResolvedValueOnce({
+        workspaceWritable: true,
+        models: [chat, removedRow],
+      })
+      .mockResolvedValueOnce({ workspaceWritable: true, models: [chat] });
+
+    const renderWithVersion = async (
+      catalogVersion: number,
+      rows: DaemonModelPreferenceRow[],
+    ) => {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <WorkspaceModelSettings
+              {...baseProps(providersFor(rows))}
+              workspaceCwd="/test/secondary"
+              scope="workspace"
+              catalogVersion={catalogVersion}
+            />
+          </I18nProvider>,
+        ),
+      );
+    };
+
+    await renderWithVersion(0, [chat, removedRow]);
+    expect(preferencesApi.modelPreferences).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Removed Model');
+
+    await renderWithVersion(1, [chat]);
+    expect(preferencesApi.modelPreferences).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('Removed Model');
+  });
 });
 
 describe('model defaults in the settings model list', () => {
@@ -431,7 +474,7 @@ describe('model defaults in the settings model list', () => {
       [...view.container.querySelectorAll('[role="columnheader"]')].map(
         (header) => header.textContent,
       ),
-    ).toEqual(['Model name', 'Thinking', 'Context window', 'Default']);
+    ).toEqual(['Model name', 'Thinking', 'Context window', 'Current']);
     expect(view.container.querySelector('[role="switch"]')).toBeNull();
     expect(view.container.textContent).toContain('Always on');
     expect(

@@ -6722,7 +6722,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.auxiliary': '輔助模型',
   'settings.models.advanced': '進階設定',
   'settings.models.count': (v) => `${v?.count ?? 0} 個模型`,
+  'settings.models.current': '當前',
   'settings.models.currentSummary': (v) => `當前：${v?.model ?? ''}`,
+  'settings.models.switchBlocked': '會話正在載入或同步，暫時無法切換模型。',
+  'settings.models.switchOtherWorkspace':
+    '模型切換僅作用於目前會話所在工作區。請在該工作區開啟會話後再切換模型。',
+  'settings.models.welcomePreselectHint':
+    '僅預選下一次新建會話使用的模型；會話啟動前不會更新 settings.json。',
   'settings.models.filter': '篩選模型',
   'settings.models.noMatches': '沒有符合的模型。',
   'settings.models.actions': '模型操作',

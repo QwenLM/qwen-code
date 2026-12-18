@@ -73,6 +73,7 @@ export function useWorkspaceModelDefaults(
   client: DaemonClient,
   workspaceCwd: string,
   scope: DaemonModelPreferenceScope,
+  catalogVersion?: number,
 ): ModelDefaultsState {
   const target = useMemo(
     () => client.workspaceByCwd(workspaceCwd),
@@ -85,6 +86,7 @@ export function useWorkspaceModelDefaults(
   );
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(signals?.settingsVersion, reload, true, true);
+  useWorkspaceEventReload(catalogVersion, reload, true, true);
   return {
     scope,
     data,

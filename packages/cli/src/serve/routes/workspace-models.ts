@@ -17,7 +17,12 @@ import {
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
 } from '../workspace-route-runtime.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+import type { SettingsBroadcastOrigin } from '../settings-broadcast.js';
+import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
   findModelConfiguration,
   findModelConfigurationForDeletion,
@@ -62,6 +67,7 @@ type PersistSettings = (
   workspace: string,
   writes: WorkspaceSettingsWrite[],
   assertGenerationOpen?: () => void,
+  snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
 ) => Promise<void>;
 
 const MAX_MODEL_FIELD_LENGTH = 1024;
@@ -89,12 +95,14 @@ export interface WorkspaceModelsRouteDeps {
     key: string,
     size: number | null,
     assertGenerationOpen: () => void,
+    snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<'user' | 'workspace' | undefined>;
   broadcastSettingsChanged: (
     key: string,
     value: unknown,
     scope: string,
     clientId: string | undefined,
+    origin?: SettingsBroadcastOrigin,
   ) => void;
   parseAndValidateClientId: (
     req: Request,
@@ -103,6 +111,7 @@ export interface WorkspaceModelsRouteDeps {
   syncModelProvidersRuntime?: (
     writeScope: SettingScope,
     method: 'PATCH' | 'DELETE',
+    route?: string,
   ) => Promise<ServeModelProviderRuntimeSyncResult>;
 }
 
@@ -172,6 +181,13 @@ export function registerWorkspaceModelsRoutes(
     broadcastSettingsChanged,
     parseAndValidateClientId,
   } = deps;
+
+  const resolveRuntimeEnv = (
+    runtime: WorkspaceRuntime,
+  ): Readonly<Record<string, string | undefined>> =>
+    runtime.env.mode === 'parent-process'
+      ? (runtime.env.effectiveEnv ?? deps.baseEnv ?? deps.env ?? {})
+      : (runtime.env.effectiveEnv ?? {});
 
   const imageModels = async (
     res: Response,
@@ -260,7 +276,7 @@ export function registerWorkspaceModelsRoutes(
         res,
         runtime.workspaceCwd,
         runtime.trusted,
-        runtime.env.effectiveEnv ?? {},
+        resolveRuntimeEnv(runtime),
         () => runtime.generationGuard?.assertOpen(),
       );
     });
@@ -314,18 +330,83 @@ export function registerWorkspaceModelsRoutes(
         res,
         runtime.workspaceCwd,
         runtime.trusted,
-        runtime.env.effectiveEnv ?? {},
+        resolveRuntimeEnv(runtime),
         () => runtime.generationGuard?.assertOpen(),
         'GET /workspaces/:workspace/models',
       );
     });
   }
 
-  app.patch('/workspace/models', mutate({ strict: true }), async (req, res) => {
-    const assertGenerationOpen =
-      deps.captureGenerationAssertion?.() ?? (() => {});
+  interface ModelsMutationTarget {
+    routeLabel: string;
+    workspaceCwd: string;
+    trusted: boolean | undefined;
+    env: Readonly<Record<string, string | undefined>>;
+    snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>;
+    assertGenerationOpen: () => void;
+    parseClientId: (req: Request, res: Response) => string | undefined | null;
+    runtime?: WorkspaceRuntime;
+  }
+
+  const emitSettingsChanged = (
+    target: ModelsMutationTarget,
+    key: string,
+    value: unknown,
+    scope: string,
+    clientId: string | undefined,
+  ) => {
+    if (target.runtime) {
+      broadcastSettingsChanged(key, value, scope, clientId, {
+        bridge: target.runtime.bridge,
+        workspaceCwd: target.runtime.workspaceCwd,
+      });
+    } else {
+      broadcastSettingsChanged(key, value, scope, clientId);
+    }
+  };
+
+  const shouldSyncRuntime = (
+    target: ModelsMutationTarget,
+    writeScope: SettingScope,
+  ): boolean => {
+    if (!target.runtime) return Boolean(deps.syncModelProvidersRuntime);
+    if (writeScope === SettingScope.User && deps.syncModelProvidersRuntime) {
+      return true;
+    }
+    return Boolean(target.runtime.workspaceService?.reloadModelProviders);
+  };
+
+  const syncRuntime = async (
+    target: ModelsMutationTarget,
+    writeScope: SettingScope,
+    method: 'PATCH' | 'DELETE',
+  ): Promise<ServeModelProviderRuntimeSyncResult | undefined> => {
+    if (!target.runtime) {
+      return deps.syncModelProvidersRuntime?.(writeScope, method);
+    }
+    if (writeScope === SettingScope.User && deps.syncModelProvidersRuntime) {
+      return deps.syncModelProvidersRuntime(
+        SettingScope.User,
+        method,
+        target.routeLabel,
+      );
+    }
+    if (!target.runtime.workspaceService?.reloadModelProviders) {
+      return undefined;
+    }
+    return target.runtime.workspaceService.reloadModelProviders({
+      route: target.routeLabel,
+      workspaceCwd: target.runtime.workspaceCwd,
+    });
+  };
+
+  const handlePatchModels = async (
+    req: Request,
+    res: Response,
+    target: ModelsMutationTarget,
+  ) => {
     try {
-      assertGenerationOpen();
+      target.assertGenerationOpen();
       const body = safeBody(req);
       const key = body['key'];
       const size = body['contextWindowSize'];
@@ -343,7 +424,7 @@ export function registerWorkspaceModelsRoutes(
           .json({ error: 'Invalid model key or context window size' });
         return;
       }
-      const clientId = parseAndValidateClientId(req, res);
+      const clientId = target.parseClientId(req, res);
       if (clientId === null) return;
       if (!deps.updateModelContextWindow) {
         res
@@ -351,13 +432,22 @@ export function registerWorkspaceModelsRoutes(
           .json({ error: 'Model configuration editing is unavailable' });
         return;
       }
-      const scope = await deps.updateModelContextWindow(
-        boundWorkspace,
-        key,
-        size,
-        assertGenerationOpen,
-      );
-      assertGenerationOpen();
+      const scope =
+        target.snapshotEnvironment !== undefined
+          ? await deps.updateModelContextWindow(
+              target.workspaceCwd,
+              key,
+              size,
+              target.assertGenerationOpen,
+              target.snapshotEnvironment,
+            )
+          : await deps.updateModelContextWindow(
+              target.workspaceCwd,
+              key,
+              size,
+              target.assertGenerationOpen,
+            );
+      target.assertGenerationOpen();
       if (!scope) {
         res.status(409).json({
           error:
@@ -366,13 +456,20 @@ export function registerWorkspaceModelsRoutes(
         return;
       }
       try {
-        broadcastSettingsChanged('modelProviders', undefined, scope, clientId);
+        emitSettingsChanged(
+          target,
+          'modelProviders',
+          undefined,
+          scope,
+          clientId,
+        );
       } catch {
         writeStderrLine('qwen serve: model configuration broadcast failed');
       }
       let runtimeSync: ServeModelProviderRuntimeSyncResult | undefined;
       try {
-        runtimeSync = await deps.syncModelProvidersRuntime?.(
+        runtimeSync = await syncRuntime(
+          target,
           scope === 'user' ? SettingScope.User : SettingScope.Workspace,
           'PATCH',
         );
@@ -380,7 +477,7 @@ export function registerWorkspaceModelsRoutes(
         if (sendGenerationClosedError(res, error)) return;
         runtimeSync = { status: 'failed' };
       }
-      assertGenerationOpen();
+      target.assertGenerationOpen();
       res.json({
         updated: true,
         requiresRestart: true,
@@ -388,474 +485,524 @@ export function registerWorkspaceModelsRoutes(
       });
     } catch (error) {
       if (sendGenerationClosedError(res, error)) return;
-      writeStderrLine('qwen serve: PATCH /workspace/models failed');
+      writeStderrLine(`qwen serve: ${target.routeLabel} failed`);
       res.status(500).json({ error: 'Unable to update model configuration' });
     }
+  };
+
+  app.patch('/workspace/models', mutate({ strict: true }), async (req, res) => {
+    const assertGenerationOpen =
+      deps.captureGenerationAssertion?.() ?? (() => {});
+    await handlePatchModels(req, res, {
+      routeLabel: 'PATCH /workspace/models',
+      workspaceCwd: boundWorkspace,
+      trusted: deps.isWorkspaceTrusted?.(),
+      env: deps.env ?? {},
+      assertGenerationOpen,
+      parseClientId: parseAndValidateClientId,
+    });
   });
 
-  app.delete(
-    '/workspace/models',
-    mutate({ strict: true }),
-    async (req: Request, res: Response) => {
-      const assertGenerationOpen =
-        deps.captureGenerationAssertion?.() ?? (() => {});
-      try {
-        assertGenerationOpen();
-      } catch {
-        res.set('Retry-After', '1');
-        res.status(503).json({
-          error: 'Workspace runtime is not active.',
-          code: 'workspace_runtime_unavailable',
-        });
-        return;
-      }
-      const parsed = parseTarget(safeBody(req));
-      if ('error' in parsed) {
-        res.status(400).json({ error: parsed.error, code: parsed.code });
-        return;
-      }
-
-      const clientId = parseAndValidateClientId(req, res);
-      if (clientId === null) return;
-
-      const broadcastWrite = (write: WorkspaceSettingsWrite) => {
-        try {
-          broadcastSettingsChanged(
-            write.key,
-            write.value,
-            scopeToWire(write.scope),
-            clientId,
-          );
-        } catch (err) {
-          writeStderrLine(
-            `qwen serve: DELETE /workspace/models broadcast error (key=${write.key}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      };
-
-      const conflict = new Error(
-        'Model settings changed. Reload and try again.',
-      );
-      let writes: WorkspaceSettingsWrite[];
-      let clearedActiveModel = false;
-      try {
-        const workspaceTrusted = deps.isWorkspaceTrusted?.();
-        const loaded = loadSettings(boundWorkspace, {
-          skipLoadEnvironment: true,
-          skipWorkspaceSettings: workspaceTrusted === false,
-          workspaceTrusted,
-        });
-        const configuration = parsed.key
-          ? findModelConfiguration(loaded, parsed.key)
-          : findModelConfigurationForDeletion(loaded, parsed);
-        if (
-          configuration === 'ambiguous' ||
-          (parsed.key && !configuration) ||
-          (configuration && configuration.authType !== parsed.authType)
-        ) {
-          res.status(409).json({
-            error:
-              'Model configuration changed or is ambiguous. Reload and try again.',
-          });
-          return;
-        }
-        if (!configuration) {
-          res.status(404).json({
-            error: 'Model not found in configured providers',
-            code: 'model_not_found',
-          });
-          return;
-        }
-        const scope = configuration.scope;
-        const modelProviders =
-          loaded.forScope(scope).originalSettings.modelProviders ?? {};
-        const resolvedProviders =
-          loaded.forScope(scope).settings.modelProviders ?? {};
-        const removedBaseUrl = configuration.model.baseUrl;
-        const next = { ...modelProviders };
-        const remainingProviders = { ...loaded.merged.modelProviders };
-        next[configuration.provider] = modelProviders[
-          configuration.provider
-        ]!.filter((_, index) => index !== configuration.index);
-        remainingProviders[configuration.provider] = resolvedProviders[
-          configuration.provider
-        ]!.filter((_, index) => index !== configuration.index);
-        const removedModelId = configuration.model.id;
-        const seenRoutes = new Set<string>();
-        const remaining = Object.entries(remainingProviders).flatMap(
-          ([provider, models]) => {
-            if (!Array.isArray(models)) return [];
-            return models.flatMap((model) => {
-              if (model?.id !== removedModelId) return [];
-              const authType = tryResolveModelProtocol(
-                provider,
-                model,
-                loaded.merged.providerProtocol,
-              );
-              if (!authType || authType === 'qwen-oauth') return [];
-              const route = JSON.stringify([authType, model.baseUrl ?? '']);
-              if (seenRoutes.has(route)) return [];
-              seenRoutes.add(route);
-              return [{ model, authType }];
-            });
-          },
+  if (deps.workspaceRegistry) {
+    app.patch(
+      '/workspaces/:workspace/models',
+      mutate({ strict: true }),
+      async (req, res) => {
+        const runtime = resolveWorkspaceRuntimeFromParam(
+          deps.workspaceRegistry!,
+          req,
+          res,
         );
-
-        writes = [{ scope, key: 'modelProviders', value: next }];
-
-        const activeTarget: RemoveModelTarget = {
-          authType: parsed.authType,
-          modelId: removedModelId,
-          ...(removedBaseUrl ? { baseUrl: removedBaseUrl } : {}),
-        };
-        const isOpenAiFamily = (authType: string | undefined): boolean =>
-          authType === AuthType.USE_OPENAI ||
-          authType === AuthType.USE_OPENAI_RESPONSES;
-        // A User selection must also work outside this workspace. Resolve it
-        // without Workspace overrides, using the same settings merge policies.
-        const userSettings = new LoadedSettings(
-          loaded.system,
-          loaded.systemDefaults,
-          loaded.user,
-          { ...loaded.workspace, settings: {}, originalSettings: {} },
-          false,
-          new Set(),
-        ).merged;
-        let workspaceSelectionSurvives = false;
-        for (const activeScope of getWritableScopes(loaded)) {
-          const settings =
-            activeScope === SettingScope.User ? userSettings : loaded.merged;
-          const scopeModel = loaded.forScope(activeScope).settings.model;
-          const validProviders = Object.fromEntries(
-            Object.entries(settings.modelProviders ?? {}).map(
-              ([providerId, models]) => [
-                providerId,
-                Array.isArray(models)
-                  ? models.filter(
-                      (model) =>
-                        tryResolveModelProtocol(
-                          providerId,
-                          model,
-                          settings.providerProtocol,
-                        ) !== undefined,
-                    )
-                  : models,
-              ],
+        if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+        const env = resolveRuntimeEnv(runtime);
+        await handlePatchModels(req, res, {
+          routeLabel: 'PATCH /workspaces/:workspace/models',
+          workspaceCwd: runtime.workspaceCwd,
+          trusted: runtime.trusted,
+          env,
+          snapshotEnvironment: env,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+          parseClientId: (request, response) =>
+            parseAndValidateWorkspaceClientId(
+              request,
+              response,
+              runtime.bridge,
             ),
-          );
-          const selectionEnv =
-            activeScope === SettingScope.User
-              ? buildRuntimeEnvironment(
-                  userSettings,
-                  os.homedir(),
-                  deps.baseEnv ?? {},
-                  false,
-                ).effectiveEnv
-              : (deps.env ?? {});
-          const selectedAuthType =
-            settings.security?.auth?.selectedType ??
-            getAuthTypeFromEnv(selectionEnv);
-          const activeSelection = selectedAuthType
-            ? resolveCliGenerationConfig({
-                argv: {},
-                settings: { ...settings, modelProviders: validProviders },
-                selectedAuthType,
-                env: selectionEnv,
-              })
-            : undefined;
-          const activeAuthType = activeSelection?.authType;
-          const providersAfterRemoval = { ...settings.modelProviders };
-          if (scope === SettingScope.User || activeScope === scope) {
-            providersAfterRemoval[configuration.provider] =
-              remainingProviders[configuration.provider];
-          }
-          // Match the registry's first-wins route before checking its purpose.
-          // A later conversation alias cannot override an earlier service model.
-          const survivor = Object.entries(providersAfterRemoval)
-            .flatMap(([providerId, models]) =>
-              Array.isArray(models)
-                ? models.map((model) => ({ providerId, model }))
-                : [],
-            )
-            .find(
-              ({ providerId, model }) =>
-                model?.id === settings.model?.name &&
-                tryResolveModelProtocol(
-                  providerId,
-                  model,
-                  settings.providerProtocol,
-                ) === (activeAuthType ?? parsed.authType) &&
-                (model.baseUrl ?? null) ===
-                  (activeSelection
-                    ? activeSelection.registryBaseUrl
-                    : (removedBaseUrl ?? null)),
-            )?.model;
-          const selectionAffected =
-            !survivor || !isConversationModelConfiguration(survivor);
-          const selectionMatches = isActiveModelSelection(
-            settings.model?.name,
-            settings.model?.baseUrl,
-            activeTarget,
-            isOpenAiFamily(activeAuthType) ? undefined : activeAuthType,
-          );
-          if (activeScope === SettingScope.Workspace) {
-            workspaceSelectionSurvives =
-              !selectionAffected || !selectionMatches;
-            clearedActiveModel = !workspaceSelectionSurvives;
-          } else if (!loaded.isTrusted) {
-            clearedActiveModel = selectionAffected && selectionMatches;
-          }
-          if (
-            selectionAffected &&
-            isActiveModelSelection(
-              scopeModel?.name,
-              scopeModel?.baseUrl,
-              activeTarget,
-              isOpenAiFamily(activeAuthType) ? undefined : activeAuthType,
-            )
-          ) {
-            writes.push({ scope: activeScope, key: 'model.name', value: '' });
-            writes.push({
-              scope: activeScope,
-              key: 'model.baseUrl',
-              value: '',
-            });
-          }
-        }
+          runtime,
+        });
+      },
+    );
+  }
 
-        // Decide the Workspace `model` pair once, after both scope views are
-        // known. `model` deep-merges field-wise, so a per-field decision could
-        // pair a copied field with one the workspace already owns; only touch
-        // the pair when the workspace owns neither half, and always write both
-        // keys together (an omitted key cannot override a lower scope on merge).
-        const workspaceModel = loaded.workspace.settings.model;
-        if (
-          loaded.isTrusted &&
-          workspaceModel?.name === undefined &&
-          workspaceModel?.baseUrl === undefined
-        ) {
-          const nameCleared = writes.some(
-            (write) => write.key === 'model.name',
-          );
-          const userCleared = writes.some(
-            (write) =>
-              write.scope === SettingScope.User && write.key === 'model.name',
-          );
-          if (!workspaceSelectionSurvives && !nameCleared) {
-            // The workspace's inherited selection lost its route here (e.g. the
-            // workspace-owned provider list replaced the User's on merge) while
-            // the User view still resolves, so no scope tombstoned it above.
-            // Tombstone it in Workspace scope; an ordinary User-only delete
-            // never reaches this branch because its User tombstone counts.
-            writes.push({
-              scope: SettingScope.Workspace,
-              key: 'model.name',
-              value: '',
-            });
-            writes.push({
-              scope: SettingScope.Workspace,
-              key: 'model.baseUrl',
-              value: '',
-            });
-          } else if (workspaceSelectionSurvives && userCleared) {
-            // Pin inherited fields before clearing their User source; the
-            // Workspace auth override may still have a valid route for them.
-            // Never copy a credential-bearing URL out of the user's private
-            // settings into the shareable workspace file — a '' tombstone only
-            // costs the endpoint disambiguator. A public URL must stay
-            // byte-identical: the runtime disambiguates by exact compare.
-            const inheritedBaseUrl = loaded.merged.model?.baseUrl ?? '';
-            writes.push({
-              scope: SettingScope.Workspace,
-              key: 'model.name',
-              value: loaded.merged.model?.name ?? '',
-            });
-            writes.push({
-              scope: SettingScope.Workspace,
-              key: 'model.baseUrl',
-              value:
-                sanitizeProviderBaseUrl(inheritedBaseUrl) === inheritedBaseUrl
-                  ? inheritedBaseUrl
-                  : '',
-            });
-          }
-        }
+  const handleDeleteModels = async (
+    req: Request,
+    res: Response,
+    target: ModelsMutationTarget,
+  ) => {
+    const { assertGenerationOpen } = target;
+    try {
+      assertGenerationOpen();
+    } catch {
+      res.set('Retry-After', '1');
+      res.status(503).json({
+        error: 'Workspace runtime is not active.',
+        code: 'workspace_runtime_unavailable',
+      });
+      return;
+    }
+    const parsed = parseTarget(safeBody(req));
+    if ('error' in parsed) {
+      res.status(400).json({ error: parsed.error, code: parsed.code });
+      return;
+    }
 
-        // Drop the deleted model from modelFallbacks so it doesn't linger as a
-        // dangling fallback reference the runtime/UI would show as unavailable.
-        // Fallbacks store bare model ids, so only scrub when no other provider
-        // still configures a model with the same id (else the fallback may have
-        // been intended for that other provider's variant). `modelFallbacks` is
-        // scoped independently of `modelProviders`, so resolve and rewrite it in
-        // its own owning scope.
-        const stillConfigured = remaining.length > 0;
-        for (const selectionScope of getWritableScopes(loaded)) {
-          const settings = loaded.forScope(selectionScope).settings;
-          if (
-            typeof settings.voiceModel === 'string' &&
-            settings.voiceModel.trim() === removedModelId &&
-            !stillConfigured
-          ) {
-            writes.push({
-              scope: selectionScope,
-              key: 'voiceModel',
-              value: '',
-            });
-          }
-          for (const key of [
-            'voiceModel',
-            'imageModel',
-            'advisorModel',
-            'visionModel',
-            'fastModel',
-            'compactionModel',
-          ] as const) {
-            const value = settings[key];
-            if (typeof value !== 'string' || !value) continue;
-            const separator = value.indexOf('\0');
-            let selector: ReturnType<typeof resolveModelId>;
-            try {
-              selector = resolveModelId(
-                separator < 0 ? value : value.slice(0, separator),
-              );
-            } catch {
-              continue;
-            }
-            const endpoint =
-              separator < 0 ? undefined : value.slice(separator + 1);
-            if (
-              key === 'voiceModel' &&
-              !selector?.authType &&
-              endpoint === undefined
-            )
-              continue;
-            if (
-              selector?.modelId === removedModelId &&
-              (!selector.authType || selector.authType === parsed.authType) &&
-              (endpoint === undefined || endpoint === (removedBaseUrl ?? '')) &&
-              !remaining.some(
-                ({ model, authType }) =>
-                  (!selector.authType || authType === selector.authType) &&
-                  (endpoint === undefined ||
-                    endpoint === (model.baseUrl ?? '')) &&
-                  (key === 'voiceModel'
-                    ? true
-                    : key === 'imageModel'
-                      ? isImageModelConfiguration(model, authType)
-                      : key === 'fastModel'
-                        ? !model.imageOnly &&
-                          !model.voiceOnly &&
-                          !model.realtimeOnly &&
-                          !model.visionOnly
-                        : key === 'visionModel'
-                          ? !model.imageOnly &&
-                            !model.voiceOnly &&
-                            !model.realtimeOnly &&
-                            !model.fastOnly
-                          : isConversationModelConfiguration(model)),
-              )
-            ) {
-              writes.push({ scope: selectionScope, key, value: '' });
-            }
-          }
-        }
-        const fallbacksScope = getOwnKeyScope(loaded, 'modelFallbacks');
-        const fallbacks = fallbacksScope
-          ? loaded.forScope(fallbacksScope).settings.modelFallbacks
-          : undefined;
-        if (
-          !stillConfigured &&
-          fallbacksScope &&
-          typeof fallbacks === 'string' &&
-          fallbacks.length > 0
-        ) {
-          const original = fallbacks
-            .split(',')
-            .map((entry) => entry.trim())
-            .filter(Boolean);
-          const kept = original.filter((id) => id !== removedModelId);
-          if (kept.length !== original.length) {
-            writes.push({
-              scope: fallbacksScope,
-              key: 'modelFallbacks',
-              value: kept.join(','),
-            });
-          }
-        }
+    const clientId = target.parseClientId(req, res);
+    if (clientId === null) return;
 
-        const snapshots = getWritableScopes(loaded).map((scope) => ({
-          scope,
-          value: JSON.stringify(loaded.forScope(scope).originalSettings),
-        }));
-        let checked = false;
-        const assertCanPersist = () => {
-          assertGenerationOpen();
-          if (checked) return;
-          // The writer calls this inside its settings lock, before any scope commits.
-          const fresh = loadSettings(boundWorkspace, {
-            skipLoadEnvironment: true,
-            skipWorkspaceSettings: workspaceTrusted === false,
-            workspaceTrusted,
-          });
-          if (
-            snapshots.some(
-              ({ scope, value }) =>
-                JSON.stringify(fresh.forScope(scope).originalSettings) !==
-                value,
-            )
-          )
-            throw conflict;
-          checked = true;
-        };
-        try {
-          await persistSettings(boundWorkspace, writes, assertCanPersist);
-        } catch (err) {
-          // A multi-key write can fail after committing some keys — surface the
-          // committed ones to live clients before reporting the failure.
-          if (err instanceof WorkspaceSettingsPartialPersistError) {
-            assertGenerationOpen();
-            for (const write of err.committedWrites) broadcastWrite(write);
-          }
-          throw err;
-        }
+    const broadcastWrite = (write: WorkspaceSettingsWrite) => {
+      try {
+        emitSettingsChanged(
+          target,
+          write.key,
+          write.value,
+          scopeToWire(write.scope),
+          clientId,
+        );
       } catch (err) {
-        if (
-          err === conflict ||
-          (err instanceof WorkspaceSettingsPartialPersistError &&
-            err.committedWrites.length === 0 &&
-            err.cause === conflict)
-        ) {
-          res.status(409).json({ error: conflict.message });
-          return;
-        }
-        if (sendGenerationClosedError(res, err)) return;
         writeStderrLine(
-          `qwen serve: DELETE /workspace/models error (authType=${parsed.authType}, modelId=${parsed.modelId}): ${
+          `qwen serve: ${target.routeLabel} broadcast error (key=${write.key}): ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
-        // On a partial persist, tell the caller which keys committed so it can
-        // reconcile (e.g. modelProviders removed but model.name not cleared).
-        if (err instanceof WorkspaceSettingsPartialPersistError) {
-          const providerWrite = err.committedWrites.find(
-            (write) => write.key === 'modelProviders',
+      }
+    };
+
+    const loadTargetSettings = () =>
+      target.snapshotEnvironment !== undefined
+        ? readSettingsSnapshot(target.workspaceCwd, {
+            environment: target.snapshotEnvironment,
+            workspaceTrusted: target.trusted !== false,
+          })
+        : loadSettings(target.workspaceCwd, {
+            skipLoadEnvironment: true,
+            skipWorkspaceSettings: target.trusted === false,
+            workspaceTrusted: target.trusted,
+          });
+
+    const conflict = new Error('Model settings changed. Reload and try again.');
+    let writes: WorkspaceSettingsWrite[];
+    let clearedActiveModel = false;
+    try {
+      const loaded = loadTargetSettings();
+      const configuration = parsed.key
+        ? findModelConfiguration(loaded, parsed.key)
+        : findModelConfigurationForDeletion(loaded, parsed);
+      if (
+        configuration === 'ambiguous' ||
+        (parsed.key && !configuration) ||
+        (configuration && configuration.authType !== parsed.authType)
+      ) {
+        res.status(409).json({
+          error:
+            'Model configuration changed or is ambiguous. Reload and try again.',
+        });
+        return;
+      }
+      if (!configuration) {
+        res.status(404).json({
+          error: 'Model not found in configured providers',
+          code: 'model_not_found',
+        });
+        return;
+      }
+      const scope = configuration.scope;
+      const modelProviders =
+        loaded.forScope(scope).originalSettings.modelProviders ?? {};
+      const resolvedProviders =
+        loaded.forScope(scope).settings.modelProviders ?? {};
+      const removedBaseUrl = configuration.model.baseUrl;
+      const next = { ...modelProviders };
+      const remainingProviders = { ...loaded.merged.modelProviders };
+      next[configuration.provider] = modelProviders[
+        configuration.provider
+      ]!.filter((_, index) => index !== configuration.index);
+      remainingProviders[configuration.provider] = resolvedProviders[
+        configuration.provider
+      ]!.filter((_, index) => index !== configuration.index);
+      const removedModelId = configuration.model.id;
+      const seenRoutes = new Set<string>();
+      const remaining = Object.entries(remainingProviders).flatMap(
+        ([provider, models]) => {
+          if (!Array.isArray(models)) return [];
+          return models.flatMap((model) => {
+            if (model?.id !== removedModelId) return [];
+            const authType = tryResolveModelProtocol(
+              provider,
+              model,
+              loaded.merged.providerProtocol,
+            );
+            if (!authType || authType === 'qwen-oauth') return [];
+            const route = JSON.stringify([authType, model.baseUrl ?? '']);
+            if (seenRoutes.has(route)) return [];
+            seenRoutes.add(route);
+            return [{ model, authType }];
+          });
+        },
+      );
+
+      writes = [{ scope, key: 'modelProviders', value: next }];
+
+      const activeTarget: RemoveModelTarget = {
+        authType: parsed.authType,
+        modelId: removedModelId,
+        ...(removedBaseUrl ? { baseUrl: removedBaseUrl } : {}),
+      };
+      const isOpenAiFamily = (authType: string | undefined): boolean =>
+        authType === AuthType.USE_OPENAI ||
+        authType === AuthType.USE_OPENAI_RESPONSES;
+      // A User selection must also work outside this workspace. Resolve it
+      // without Workspace overrides, using the same settings merge policies.
+      const userSettings = new LoadedSettings(
+        loaded.system,
+        loaded.systemDefaults,
+        loaded.user,
+        { ...loaded.workspace, settings: {}, originalSettings: {} },
+        false,
+        new Set(),
+      ).merged;
+      let workspaceSelectionSurvives = false;
+      for (const activeScope of getWritableScopes(loaded)) {
+        const settings =
+          activeScope === SettingScope.User ? userSettings : loaded.merged;
+        const scopeModel = loaded.forScope(activeScope).settings.model;
+        const validProviders = Object.fromEntries(
+          Object.entries(settings.modelProviders ?? {}).map(
+            ([providerId, models]) => [
+              providerId,
+              Array.isArray(models)
+                ? models.filter(
+                    (model) =>
+                      tryResolveModelProtocol(
+                        providerId,
+                        model,
+                        settings.providerProtocol,
+                      ) !== undefined,
+                  )
+                : models,
+            ],
+          ),
+        );
+        const selectionEnv =
+          activeScope === SettingScope.User
+            ? buildRuntimeEnvironment(
+                userSettings,
+                os.homedir(),
+                deps.baseEnv ?? {},
+                false,
+              ).effectiveEnv
+            : target.env;
+        const selectedAuthType =
+          settings.security?.auth?.selectedType ??
+          getAuthTypeFromEnv(selectionEnv);
+        const activeSelection = selectedAuthType
+          ? resolveCliGenerationConfig({
+              argv: {},
+              settings: { ...settings, modelProviders: validProviders },
+              selectedAuthType,
+              env: selectionEnv,
+            })
+          : undefined;
+        const activeAuthType = activeSelection?.authType;
+        const providersAfterRemoval = { ...settings.modelProviders };
+        if (scope === SettingScope.User || activeScope === scope) {
+          providersAfterRemoval[configuration.provider] =
+            remainingProviders[configuration.provider];
+        }
+        // Match the registry's first-wins route before checking its purpose.
+        // A later conversation alias cannot override an earlier service model.
+        const survivor = Object.entries(providersAfterRemoval)
+          .flatMap(([providerId, models]) =>
+            Array.isArray(models)
+              ? models.map((model) => ({ providerId, model }))
+              : [],
+          )
+          .find(
+            ({ providerId, model }) =>
+              model?.id === settings.model?.name &&
+              tryResolveModelProtocol(
+                providerId,
+                model,
+                settings.providerProtocol,
+              ) === (activeAuthType ?? parsed.authType) &&
+              (model.baseUrl ?? null) ===
+                (activeSelection
+                  ? activeSelection.registryBaseUrl
+                  : (removedBaseUrl ?? null)),
+          )?.model;
+        const selectionAffected =
+          !survivor || !isConversationModelConfiguration(survivor);
+        const selectionMatches = isActiveModelSelection(
+          settings.model?.name,
+          settings.model?.baseUrl,
+          activeTarget,
+          isOpenAiFamily(activeAuthType) ? undefined : activeAuthType,
+        );
+        if (activeScope === SettingScope.Workspace) {
+          workspaceSelectionSurvives = !selectionAffected || !selectionMatches;
+          clearedActiveModel = !workspaceSelectionSurvives;
+        } else if (!loaded.isTrusted) {
+          clearedActiveModel = selectionAffected && selectionMatches;
+        }
+        if (
+          selectionAffected &&
+          isActiveModelSelection(
+            scopeModel?.name,
+            scopeModel?.baseUrl,
+            activeTarget,
+            isOpenAiFamily(activeAuthType) ? undefined : activeAuthType,
+          )
+        ) {
+          writes.push({ scope: activeScope, key: 'model.name', value: '' });
+          writes.push({
+            scope: activeScope,
+            key: 'model.baseUrl',
+            value: '',
+          });
+        }
+      }
+
+      // Decide the Workspace `model` pair once, after both scope views are
+      // known. `model` deep-merges field-wise, so a per-field decision could
+      // pair a copied field with one the workspace already owns; only touch
+      // the pair when the workspace owns neither half, and always write both
+      // keys together (an omitted key cannot override a lower scope on merge).
+      const workspaceModel = loaded.workspace.settings.model;
+      if (
+        loaded.isTrusted &&
+        workspaceModel?.name === undefined &&
+        workspaceModel?.baseUrl === undefined
+      ) {
+        const nameCleared = writes.some((write) => write.key === 'model.name');
+        const userCleared = writes.some(
+          (write) =>
+            write.scope === SettingScope.User && write.key === 'model.name',
+        );
+        if (!workspaceSelectionSurvives && !nameCleared) {
+          // The workspace's inherited selection lost its route here (e.g. the
+          // workspace-owned provider list replaced the User's on merge) while
+          // the User view still resolves, so no scope tombstoned it above.
+          // Tombstone it in Workspace scope; an ordinary User-only delete
+          // never reaches this branch because its User tombstone counts.
+          writes.push({
+            scope: SettingScope.Workspace,
+            key: 'model.name',
+            value: '',
+          });
+          writes.push({
+            scope: SettingScope.Workspace,
+            key: 'model.baseUrl',
+            value: '',
+          });
+        } else if (workspaceSelectionSurvives && userCleared) {
+          // Pin inherited fields before clearing their User source; the
+          // Workspace auth override may still have a valid route for them.
+          // Never copy a credential-bearing URL out of the user's private
+          // settings into the shareable workspace file — a '' tombstone only
+          // costs the endpoint disambiguator. A public URL must stay
+          // byte-identical: the runtime disambiguates by exact compare.
+          const inheritedBaseUrl = loaded.merged.model?.baseUrl ?? '';
+          writes.push({
+            scope: SettingScope.Workspace,
+            key: 'model.name',
+            value: loaded.merged.model?.name ?? '',
+          });
+          writes.push({
+            scope: SettingScope.Workspace,
+            key: 'model.baseUrl',
+            value:
+              sanitizeProviderBaseUrl(inheritedBaseUrl) === inheritedBaseUrl
+                ? inheritedBaseUrl
+                : '',
+          });
+        }
+      }
+
+      // Drop the deleted model from modelFallbacks so it doesn't linger as a
+      // dangling fallback reference the runtime/UI would show as unavailable.
+      // Fallbacks store bare model ids, so only scrub when no other provider
+      // still configures a model with the same id (else the fallback may have
+      // been intended for that other provider's variant). `modelFallbacks` is
+      // scoped independently of `modelProviders`, so resolve and rewrite it in
+      // its own owning scope.
+      const stillConfigured = remaining.length > 0;
+      for (const selectionScope of getWritableScopes(loaded)) {
+        const settings = loaded.forScope(selectionScope).settings;
+        if (
+          typeof settings.voiceModel === 'string' &&
+          settings.voiceModel.trim() === removedModelId &&
+          !stillConfigured
+        ) {
+          writes.push({
+            scope: selectionScope,
+            key: 'voiceModel',
+            value: '',
+          });
+        }
+        for (const key of [
+          'voiceModel',
+          'imageModel',
+          'advisorModel',
+          'visionModel',
+          'fastModel',
+          'compactionModel',
+        ] as const) {
+          const value = settings[key];
+          if (typeof value !== 'string' || !value) continue;
+          const separator = value.indexOf('\0');
+          let selector: ReturnType<typeof resolveModelId>;
+          try {
+            selector = resolveModelId(
+              separator < 0 ? value : value.slice(0, separator),
+            );
+          } catch {
+            continue;
+          }
+          const endpoint =
+            separator < 0 ? undefined : value.slice(separator + 1);
+          if (
+            key === 'voiceModel' &&
+            !selector?.authType &&
+            endpoint === undefined
+          )
+            continue;
+          if (
+            selector?.modelId === removedModelId &&
+            (!selector.authType || selector.authType === parsed.authType) &&
+            (endpoint === undefined || endpoint === (removedBaseUrl ?? '')) &&
+            !remaining.some(
+              ({ model, authType }) =>
+                (!selector.authType || authType === selector.authType) &&
+                (endpoint === undefined ||
+                  endpoint === (model.baseUrl ?? '')) &&
+                (key === 'voiceModel'
+                  ? true
+                  : key === 'imageModel'
+                    ? isImageModelConfiguration(model, authType)
+                    : key === 'fastModel'
+                      ? !model.imageOnly &&
+                        !model.voiceOnly &&
+                        !model.realtimeOnly &&
+                        !model.visionOnly
+                      : key === 'visionModel'
+                        ? !model.imageOnly &&
+                          !model.voiceOnly &&
+                          !model.realtimeOnly &&
+                          !model.fastOnly
+                        : isConversationModelConfiguration(model)),
+            )
+          ) {
+            writes.push({ scope: selectionScope, key, value: '' });
+          }
+        }
+      }
+      const fallbacksScope = getOwnKeyScope(loaded, 'modelFallbacks');
+      const fallbacks = fallbacksScope
+        ? loaded.forScope(fallbacksScope).settings.modelFallbacks
+        : undefined;
+      if (
+        !stillConfigured &&
+        fallbacksScope &&
+        typeof fallbacks === 'string' &&
+        fallbacks.length > 0
+      ) {
+        const original = fallbacks
+          .split(',')
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        const kept = original.filter((id) => id !== removedModelId);
+        if (kept.length !== original.length) {
+          writes.push({
+            scope: fallbacksScope,
+            key: 'modelFallbacks',
+            value: kept.join(','),
+          });
+        }
+      }
+
+      const snapshots = getWritableScopes(loaded).map((scope) => ({
+        scope,
+        value: JSON.stringify(loaded.forScope(scope).originalSettings),
+      }));
+      let checked = false;
+      const assertCanPersist = () => {
+        assertGenerationOpen();
+        if (checked) return;
+        // The writer calls this inside its settings lock, before any scope commits.
+        const fresh = loadTargetSettings();
+        if (
+          snapshots.some(
+            ({ scope, value }) =>
+              JSON.stringify(fresh.forScope(scope).originalSettings) !== value,
+          )
+        )
+          throw conflict;
+        checked = true;
+      };
+      try {
+        if (target.snapshotEnvironment !== undefined) {
+          await persistSettings(
+            target.workspaceCwd,
+            writes,
+            assertCanPersist,
+            target.snapshotEnvironment,
           );
-          if (providerWrite && deps.syncModelProvidersRuntime) {
+        } else {
+          await persistSettings(target.workspaceCwd, writes, assertCanPersist);
+        }
+      } catch (err) {
+        // A multi-key write can fail after committing some keys — surface the
+        // committed ones to live clients before reporting the failure.
+        if (err instanceof WorkspaceSettingsPartialPersistError) {
+          assertGenerationOpen();
+          for (const write of err.committedWrites) broadcastWrite(write);
+        }
+        throw err;
+      }
+    } catch (err) {
+      if (
+        err === conflict ||
+        (err instanceof WorkspaceSettingsPartialPersistError &&
+          err.committedWrites.length === 0 &&
+          err.cause === conflict)
+      ) {
+        res.status(409).json({ error: conflict.message });
+        return;
+      }
+      if (sendGenerationClosedError(res, err)) return;
+      writeStderrLine(
+        `qwen serve: ${target.routeLabel} error (authType=${parsed.authType}, modelId=${parsed.modelId}): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      // On a partial persist, tell the caller which keys committed so it can
+      // reconcile (e.g. modelProviders removed but model.name not cleared).
+      if (err instanceof WorkspaceSettingsPartialPersistError) {
+        const providerWrite = err.committedWrites.find(
+          (write) => write.key === 'modelProviders',
+        );
+        if (providerWrite) {
+          const syncScope = err.committedWrites.some(
+            (write) => write.scope === SettingScope.User,
+          )
+            ? SettingScope.User
+            : providerWrite.scope;
+          if (shouldSyncRuntime(target, syncScope)) {
             try {
-              await deps.syncModelProvidersRuntime(
-                err.committedWrites.some(
-                  (write) => write.scope === SettingScope.User,
-                )
-                  ? SettingScope.User
-                  : providerWrite.scope,
-                'DELETE',
-              );
+              await syncRuntime(target, syncScope, 'DELETE');
             } catch (syncError) {
               if (sendGenerationClosedError(res, syncError)) return;
               writeStderrLine(
-                'qwen serve: DELETE /workspace/models runtime sync failed after partial persistence',
+                `qwen serve: ${target.routeLabel} runtime sync failed after partial persistence`,
               );
             }
             try {
@@ -865,61 +1012,107 @@ export function registerWorkspaceModelsRoutes(
               throw generationError;
             }
           }
-          res.status(500).json({
-            error: 'Model removal only partially persisted',
-            code: 'partial_persist_error',
-            committedKeys: err.committedWrites.map((write) => write.key),
-          });
-          return;
         }
         res.status(500).json({
-          error: 'Failed to remove model',
-          code: 'internal_error',
+          error: 'Model removal only partially persisted',
+          code: 'partial_persist_error',
+          committedKeys: err.committedWrites.map((write) => write.key),
         });
         return;
       }
+      res.status(500).json({
+        error: 'Failed to remove model',
+        code: 'internal_error',
+      });
+      return;
+    }
 
+    try {
+      assertGenerationOpen();
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      throw err;
+    }
+    for (const write of writes) broadcastWrite(write);
+    let runtimeSync: ServeModelProviderRuntimeSyncResult | undefined;
+    const syncScope = writes.some((write) => write.scope === SettingScope.User)
+      ? SettingScope.User
+      : writes[0]!.scope;
+    if (shouldSyncRuntime(target, syncScope)) {
+      try {
+        runtimeSync = await syncRuntime(target, syncScope, 'DELETE');
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        writeStderrLine(
+          `qwen serve: ${target.routeLabel} runtime sync failed after persistence`,
+        );
+        runtimeSync = { status: 'failed' };
+      }
       try {
         assertGenerationOpen();
       } catch (err) {
         if (sendGenerationClosedError(res, err)) return;
         throw err;
       }
-      for (const write of writes) broadcastWrite(write);
-      let runtimeSync: ServeModelProviderRuntimeSyncResult | undefined;
-      if (deps.syncModelProvidersRuntime) {
-        try {
-          runtimeSync = await deps.syncModelProvidersRuntime(
-            writes.some((write) => write.scope === SettingScope.User)
-              ? SettingScope.User
-              : writes[0]!.scope,
-            'DELETE',
-          );
-        } catch (err) {
-          if (sendGenerationClosedError(res, err)) return;
-          writeStderrLine(
-            'qwen serve: DELETE /workspace/models runtime sync failed after persistence',
-          );
-          runtimeSync = { status: 'failed' };
-        }
-        try {
-          assertGenerationOpen();
-        } catch (err) {
-          if (sendGenerationClosedError(res, err)) return;
-          throw err;
-        }
-      }
+    }
 
-      // Surface restart-required so the UI can prompt (e.g. modelFallbacks).
-      const requiresRestart = writes.some(
-        (w) => getSettingDefinition(w.key)?.requiresRestart === true,
-      );
-      res.status(200).json({
-        removed: true,
-        clearedActiveModel,
-        requiresRestart,
-        ...(runtimeSync ? { runtimeSync } : {}),
+    // Surface restart-required so the UI can prompt (e.g. modelFallbacks).
+    const requiresRestart = writes.some(
+      (w) => getSettingDefinition(w.key)?.requiresRestart === true,
+    );
+    res.status(200).json({
+      removed: true,
+      clearedActiveModel,
+      requiresRestart,
+      ...(runtimeSync ? { runtimeSync } : {}),
+    });
+  };
+
+  app.delete(
+    '/workspace/models',
+    mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const assertGenerationOpen =
+        deps.captureGenerationAssertion?.() ?? (() => {});
+      await handleDeleteModels(req, res, {
+        routeLabel: 'DELETE /workspace/models',
+        workspaceCwd: boundWorkspace,
+        trusted: deps.isWorkspaceTrusted?.(),
+        env: deps.env ?? {},
+        assertGenerationOpen,
+        parseClientId: parseAndValidateClientId,
       });
     },
   );
+
+  if (deps.workspaceRegistry) {
+    app.delete(
+      '/workspaces/:workspace/models',
+      mutate({ strict: true }),
+      async (req: Request, res: Response) => {
+        const runtime = resolveWorkspaceRuntimeFromParam(
+          deps.workspaceRegistry!,
+          req,
+          res,
+        );
+        if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+        const env = resolveRuntimeEnv(runtime);
+        await handleDeleteModels(req, res, {
+          routeLabel: 'DELETE /workspaces/:workspace/models',
+          workspaceCwd: runtime.workspaceCwd,
+          trusted: runtime.trusted,
+          env,
+          snapshotEnvironment: env,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+          parseClientId: (request, response) =>
+            parseAndValidateWorkspaceClientId(
+              request,
+              response,
+              runtime.bridge,
+            ),
+          runtime,
+        });
+      },
+    );
+  }
 }

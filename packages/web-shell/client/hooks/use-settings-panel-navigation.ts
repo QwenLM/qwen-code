@@ -39,6 +39,41 @@ export function resolveSettingsCrossLinkGates({
   };
 }
 
+export function reloadModelCatalogs(args: {
+  includeSettings: boolean;
+  includeSecondary: boolean;
+  reloadModelConfigurations: () => Promise<unknown>;
+  reloadProviders: () => Promise<unknown>;
+  reloadWorkspaceSettings: () => Promise<unknown>;
+  reloadSecondaryModelConfigurations: () => Promise<unknown>;
+  reloadSecondaryProviders: () => Promise<unknown>;
+  reloadSecondarySettings?: () => Promise<unknown>;
+  bumpCatalogVersion: () => void;
+}) {
+  const tasks: Array<Promise<unknown>> = [
+    args.reloadModelConfigurations(),
+    args.reloadProviders(),
+    ...(args.includeSettings ? [args.reloadWorkspaceSettings()] : []),
+    ...(args.includeSecondary
+      ? [
+          args.reloadSecondaryModelConfigurations(),
+          args.reloadSecondaryProviders(),
+          ...(args.reloadSecondarySettings
+            ? [args.reloadSecondarySettings()]
+            : []),
+        ]
+      : []),
+  ];
+  args.bumpCatalogVersion();
+  return Promise.allSettled(
+    tasks.map((task) =>
+      task.catch((err: unknown) => {
+        console.warn('[web-shell] failed to reload model catalogs', err);
+      }),
+    ),
+  );
+}
+
 export function buildSettingsModelManagementProps(args: {
   enabled: boolean;
   policy: Pick<ModelManagementProps, 'allowAdd' | 'allowDelete'>;
@@ -56,6 +91,16 @@ export function buildSettingsModelManagementProps(args: {
     sessionId?: string;
     currentModel?: string;
   };
+  isSecondaryWorkspace?: boolean;
+  secondaryWorkspaceCwdRef?: MutableRefObject<string | undefined>;
+  sessionWriteBlocked?: boolean;
+  t?: (
+    key:
+      | 'settings.models.switchOtherWorkspace'
+      | 'settings.models.switchBlocked'
+      | 'settings.models.welcomePreselectHint',
+  ) => string;
+  catalogVersion?: number;
   onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
   currentModel?: string;
   busy: boolean;
@@ -67,19 +112,37 @@ export function buildSettingsModelManagementProps(args: {
   setShowAuthDialog: (show: boolean) => void;
 }): ModelManagementProps | undefined {
   if (!args.enabled) return undefined;
+  const isSecondary = Boolean(args.isSecondaryWorkspace);
+  const selectionDisabled = isSecondary || Boolean(args.sessionWriteBlocked);
+  const selectionHint = args.t
+    ? isSecondary
+      ? args.t('settings.models.switchOtherWorkspace')
+      : args.sessionWriteBlocked
+        ? args.t('settings.models.switchBlocked')
+        : !args.connection.sessionId
+          ? args.t('settings.models.welcomePreselectHint')
+          : undefined
+    : undefined;
   return {
     ...args.policy,
     providers: args.providersState.providers,
     configurations: args.modelConfigurations.models,
     onUpdateContextWindow: args.onUpdateContextWindow,
-    currentModelId:
-      (args.connection.sessionId
-        ? args.connection.currentModel
-        : args.currentModel || args.connection.currentModel) ?? undefined,
+    currentModelId: isSecondary
+      ? undefined
+      : ((args.connection.sessionId
+          ? args.connection.currentModel
+          : args.currentModel || args.connection.currentModel) ?? undefined),
     loading: args.providersState.loading || args.modelConfigurations.loading,
     error: args.providersState.error ?? args.modelConfigurations.error,
     busy: args.busy,
-    onSelectModel: args.onSelectModel,
+    selectionDisabled,
+    selectionHint,
+    catalogVersion: args.catalogVersion,
+    onSelectModel: (modelId) => {
+      if (selectionDisabled || args.secondaryWorkspaceCwdRef?.current) return;
+      args.onSelectModel(modelId);
+    },
     onDeleteModel: args.onDeleteModel,
     onAddModel: () => {
       if (

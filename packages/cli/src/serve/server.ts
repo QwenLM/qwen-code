@@ -3842,8 +3842,11 @@ export function createServeApp(
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
-      syncModelProvidersRuntime: (writeScope, method) =>
-        syncModelProvidersRuntime(`${method} /workspace/models`, writeScope),
+      syncModelProvidersRuntime: (writeScope, method, route) =>
+        syncModelProvidersRuntime(
+          route ?? `${method} /workspace/models`,
+          writeScope,
+        ),
     });
   }
 
