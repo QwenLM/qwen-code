@@ -5,13 +5,13 @@ import {
   vi,
   beforeEach,
   afterEach,
+  onTestFinished,
   type Mock,
 } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import * as nodeFs from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -326,13 +327,24 @@ class LiveGithubChannel extends GithubChannel {
   }
 }
 
+// Async filesystem work lets the worker drain Vitest RPC replies between
+// cases, even when the mocked GitHub calls resolve entirely in microtasks.
+async function useTestHome(prefix: string) {
+  const savedQwenHome = process.env.QWEN_HOME;
+  const home = await mkdtemp(join(tmpdir(), prefix));
+  process.env.QWEN_HOME = home;
+  onTestFinished(async () => {
+    if (savedQwenHome === undefined) delete process.env.QWEN_HOME;
+    else process.env.QWEN_HOME = savedQwenHome;
+    await rm(home, { recursive: true, force: true });
+  });
+}
+
 describe('GithubChannel', () => {
   let channel: TestableGithubChannel;
-  let savedQwenHome: string | undefined;
 
+  beforeEach(() => useTestHome('qwen-gh-test-'));
   beforeEach(() => {
-    savedQwenHome = process.env.QWEN_HOME;
-    process.env.QWEN_HOME = mkdtempSync(join(tmpdir(), 'qwen-gh-test-'));
     vi.clearAllMocks();
     // The bound/watch describe installs a persistent paginate routing
     // implementation; clear it so a shuffled watch test cannot route this
@@ -355,9 +367,6 @@ describe('GithubChannel', () => {
   });
 
   afterEach(() => {
-    rmSync(process.env.QWEN_HOME!, { recursive: true, force: true });
-    if (savedQwenHome === undefined) delete process.env.QWEN_HOME;
-    else process.env.QWEN_HOME = savedQwenHome;
     vi.unstubAllEnvs();
   });
 
@@ -11334,7 +11343,6 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     listPrBindings: Mock;
     deliverPrompt: Mock;
   };
-  let savedQwenHome: string | undefined;
 
   function makePrMeta(overrides: Record<string, unknown> = {}) {
     return {
@@ -11349,9 +11357,8 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     };
   }
 
+  beforeEach(() => useTestHome('qwen-gh-bound-'));
   beforeEach(() => {
-    savedQwenHome = process.env.QWEN_HOME;
-    process.env.QWEN_HOME = mkdtempSync(join(tmpdir(), 'qwen-gh-bound-'));
     vi.clearAllMocks();
     // clearAllMocks keeps implementations, so a persistent issues.get (and
     // the watch describe's persistent paginate routing) would leak in from an
@@ -11378,9 +11385,6 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
 
   afterEach(() => {
     channel?.disconnect();
-    rmSync(process.env.QWEN_HOME!, { recursive: true, force: true });
-    if (savedQwenHome === undefined) delete process.env.QWEN_HOME;
-    else process.env.QWEN_HOME = savedQwenHome;
   });
 
   async function initChannel(

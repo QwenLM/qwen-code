@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -11,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { verifyDesktopUpdater } from './verify-desktop-updater.mjs';
 
 const SCRIPT = fileURLToPath(
   new URL('./create-desktop-update-manifest.mjs', import.meta.url),
@@ -333,5 +337,105 @@ describe('desktop updater manifest platforms', () => {
     assert.notEqual(code, 0);
     assert.match(stderr, new RegExp(`Missing updater signature for ${DEB}`));
     assert.doesNotMatch(stdout, /::warning::/);
+  });
+});
+
+describe('signed desktop verification', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const id = Buffer.from('12345678');
+  const encode = (value) => Buffer.from(value).toString('base64');
+  const pub = Buffer.concat([
+    Buffer.from('Ed'),
+    id,
+    Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url'),
+  ]);
+  const anchor = encode(`untrusted comment: test key\n${encode(pub)}\n`);
+
+  function fixture(t) {
+    const input = mkdtempSync(join(tmpdir(), 'verify-desktop-updater-'));
+    t.after(() => rmSync(input, { recursive: true, force: true }));
+    const output = join(input, 'metadata');
+    const run = () => verifyDesktopUpdater(input, output, anchor);
+    return { input, output, run };
+  }
+
+  function signUpdater(input, name, algorithm = 'ED') {
+    const bytes = Buffer.from(`payload for ${name}`);
+    const message =
+      algorithm === 'ED'
+        ? createHash('blake2b512').update(bytes).digest()
+        : bytes;
+    const signature = sign(null, message, privateKey);
+    const trusted = 'timestamp:1234\tfile:Original Name.rpm';
+    const comment = Buffer.concat([signature, Buffer.from(trusted)]);
+    const text = [
+      'untrusted comment: signature from tauri secret key',
+      encode(Buffer.concat([Buffer.from(algorithm), id, signature])),
+      `trusted comment: ${trusted}`,
+      encode(sign(null, comment, privateKey)),
+    ].join('\n');
+    writeFileSync(join(input, name), bytes);
+    writeFileSync(join(input, `${name}.sig`), encode(text));
+    return text;
+  }
+
+  it('retains only signature digests and empty updater files', (t) => {
+    const { input, output, run } = fixture(t);
+    const names = FULL_RELEASE;
+    for (const name of names)
+      signUpdater(input, name, name === DEB ? 'Ed' : 'ED');
+    for (const name of ['a.dmg', 'RPM-GPG-KEY-Qwen-Code', 'other.sig']) {
+      writeFileSync(join(input, name), 'do not forward');
+    }
+    run();
+    assert.deepEqual(
+      readdirSync(output).sort(),
+      names.flatMap((name) => [name, `${name}.sig`]).sort(),
+    );
+    const manifest = join(input, 'manifest.json');
+    const result = spawnSync(process.execPath, [
+      SCRIPT,
+      '--assets',
+      output,
+      '--repository',
+      REPOSITORY,
+      '--tag',
+      `desktop-v${VERSION}`,
+      '--version',
+      VERSION,
+      '--output',
+      manifest,
+    ]);
+    assert.equal(result.status, 0);
+    const { platforms } = JSON.parse(readFileSync(manifest, 'utf8'));
+    assert.equal(Object.keys(platforms).length, names.length);
+    for (const name of names) {
+      assert.equal(readFileSync(join(output, name)).length, 0);
+      assert.equal(
+        readFileSync(join(output, `${name}.sig`), 'utf8'),
+        createHash('sha256')
+          .update(readFileSync(join(input, `${name}.sig`)))
+          .digest('hex'),
+      );
+    }
+  });
+
+  it('rejects missing signatures and altered packages or comments', (t) => {
+    const { input, output, run } = fixture(t);
+    assert.throws(run, /No updater artifacts/);
+    writeFileSync(join(input, 'a.rpm'), 'unsigned');
+    assert.throws(run, /Missing updater signature/);
+    signUpdater(input, 'a.rpm');
+    writeFileSync(join(input, 'a.rpm'), 'tampered');
+    assert.throws(run, /Invalid updater signature/);
+    const signature = signUpdater(input, 'a.rpm');
+    const sidecar = join(input, 'a.rpm.sig');
+    writeFileSync(sidecar, encode(signature.replace('1234', '5555')));
+    assert.throws(run, /Invalid updater signature/);
+    writeFileSync(sidecar, encode(signature + '\nextra data'));
+    assert.throws(run, /Invalid updater signature envelope/);
+    writeFileSync(sidecar, encode(signature) + '!');
+    assert.throws(run, /Invalid updater Base64/);
+    assert.equal(existsSync(output), false);
   });
 });

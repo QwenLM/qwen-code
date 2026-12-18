@@ -31,6 +31,7 @@ import {
   deriveWorktreeConfig,
 } from '../../config/config.js';
 import type { ExecutionEnvironment } from '../../services/execution-environment.js';
+import { UsageHistory } from '../../telemetry/usage-history.js';
 import { DEFAULT_QWEN_MODEL } from '../../config/models.js';
 import {
   createContentGenerator,
@@ -53,6 +54,7 @@ import {
 } from '../../core/toolCallIdUtils.js';
 import { executeToolCall } from '../../core/nonInteractiveToolExecutor.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
+import { SubagentManager } from '../../subagents/subagent-manager.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import {
   Kind,
@@ -491,6 +493,10 @@ describe('subagent.ts', () => {
 
     beforeEach(async () => {
       vi.clearAllMocks();
+      vi.mocked(SubagentManager.prototype.addChangeListener).mockReturnValue(
+        () => {},
+      );
+      vi.mocked(SubagentManager.prototype.listSubagents).mockResolvedValue([]);
 
       vi.mocked(createContentGenerator).mockResolvedValue({
         getGenerativeModel: vi.fn(),
@@ -4008,6 +4014,25 @@ describe('subagent.ts', () => {
           } finally {
             vi.unstubAllEnvs();
           }
+        });
+
+        it('records a kind: "agent" span on UsageHistory for headless execution', async () => {
+          const { config } = await createMockConfig();
+          const history = new UsageHistory(config, config.getSessionId());
+          mockSendMessageStream.mockReset();
+          mockSendMessageStream.mockImplementationOnce(async () =>
+            streamOf(partsChunk([{ text: 'done' }])),
+          );
+          const scope = await createAgent(config);
+          await scope.execute(new ContextState(), new AbortController().signal);
+          const span = history
+            .snapshot()
+            .executionSpans.find((s) => s.kind === 'agent');
+          expect(span).toMatchObject({
+            kind: 'agent',
+            agentId: scope.getCore().subagentId,
+          });
+          expect(span!.endMs).toBeGreaterThanOrEqual(span!.startMs);
         });
       });
     });

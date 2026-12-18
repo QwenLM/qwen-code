@@ -770,4 +770,87 @@ describe('session recency', () => {
       openSpy.mockRestore();
     }
   });
+
+  it('classifies ELOOP as transient error when O_NOFOLLOW is unavailable (atomic replace race)', async () => {
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-recency-no-nofollow-'),
+    );
+    const target = sessionRecencyPath(dir, SESSION_ID);
+    const replacement = `${target}.replacement`;
+    const NEXT_PROMPT = '2026-01-03T00:00:00.000Z';
+    fs.writeFileSync(target, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    fs.writeFileSync(
+      replacement,
+      JSON.stringify({ version: 1, recencyAt: NEXT_PROMPT }),
+    );
+
+    const openFlags: number[] = [];
+    let swapBeforeNextOpen: (() => void) | undefined;
+    const realO_NOFOLLOW = fs.constants?.O_NOFOLLOW;
+    const realO_NONBLOCK = fs.constants?.O_NONBLOCK;
+
+    vi.resetModules();
+    vi.doMock('node:fs', async () => {
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const promises = {
+        ...actual.promises,
+        open: vi.fn(
+          async (
+            filePath: fs.PathLike,
+            flags?: string | number,
+            mode?: fs.Mode,
+          ) => {
+            if (typeof flags === 'number') openFlags.push(flags);
+            const swap = swapBeforeNextOpen;
+            swapBeforeNextOpen = undefined;
+            swap?.();
+            return actual.promises.open(filePath, flags, mode);
+          },
+        ),
+      };
+      const modified = {
+        ...actual,
+        constants: { ...actual.constants, O_NOFOLLOW: undefined },
+        promises,
+      };
+      return { ...modified, default: modified };
+    });
+
+    try {
+      const { readSessionRecencyOutcomeAsync: readWithoutNoFollow } =
+        await import('./session-recency.js');
+
+      // Positive control: the fallback arm reads a valid regular sidecar cleanly
+      // without O_NOFOLLOW (and preserves O_NONBLOCK where available).
+      await expect(readWithoutNoFollow(target)).resolves.toEqual({
+        kind: 'valid',
+        value: PROMPT,
+      });
+      expect(openFlags).toHaveLength(1);
+      if (typeof realO_NOFOLLOW === 'number') {
+        expect(openFlags[0]! & realO_NOFOLLOW).toBe(0);
+      }
+      if (typeof realO_NONBLOCK === 'number') {
+        expect(openFlags[0]! & realO_NONBLOCK).toBe(realO_NONBLOCK);
+      }
+
+      // Concurrent atomic replace between pre-open lstat and open causes
+      // openNoFollow's identity check to throw ELOOP. Without native O_NOFOLLOW
+      // this must classify as transient 'error' rather than pinning 'unreadable'.
+      swapBeforeNextOpen = () => fs.renameSync(replacement, target);
+      await expect(readWithoutNoFollow(target)).resolves.toEqual({
+        kind: 'error',
+      });
+
+      // Subsequent lookup reads the replacement sidecar cleanly.
+      await expect(readWithoutNoFollow(target)).resolves.toEqual({
+        kind: 'valid',
+        value: NEXT_PROMPT,
+      });
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

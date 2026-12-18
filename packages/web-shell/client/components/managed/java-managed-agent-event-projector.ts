@@ -147,6 +147,10 @@ function eventType(
       return 'stream_gap';
     case 'action.updated':
       return 'action_updated';
+    case 'artifact.created':
+    case 'artifact.updated':
+    case 'artifact.removed':
+      return 'artifact_changed';
     case 'session.context.changed':
     case 'session.approval.changed':
     case 'session.updated':
@@ -183,7 +187,7 @@ function normalizeData(
     return {
       ...value,
       toolCallId: value['toolCallId'] ?? value['callId'],
-      toolName: value['toolName'] ?? value['name'] ?? value['title'],
+      toolName: value['toolName'] ?? value['name'],
       failed:
         value['failed'] === true ||
         ['failed', 'cancelled'].includes(String(value['status']).toLowerCase()),

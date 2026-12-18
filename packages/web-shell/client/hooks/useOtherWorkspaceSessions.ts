@@ -48,6 +48,7 @@ export interface OtherWorkspaceSessionsResult {
    * is scheduled the moment the store becomes active again.
    */
   notReadyCwds: string[];
+  stale: boolean;
   reload: () => Promise<void>;
 }
 
@@ -57,6 +58,7 @@ export function useOtherWorkspaceSessions(
   enabled = true,
   pollIntervalMs?: number,
   shouldPollWorkspace?: (workspaceCwd: string) => boolean,
+  sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -75,10 +77,10 @@ export function useOtherWorkspaceSessions(
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
           archiveState: 'active',
-          sourceType: WEB_SHELL_SESSION_SOURCE_TYPE,
+          sourceType,
         },
       })),
-    [targetsKey],
+    [sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,
@@ -154,11 +156,22 @@ export function useOtherWorkspaceSessions(
     });
     return notReady;
   }, [enabled, queries, snapshots]);
+  const stale = useMemo(
+    () =>
+      enabled &&
+      snapshots.some(
+        (snapshot) =>
+          snapshot.page !== undefined &&
+          snapshot.error !== undefined &&
+          snapshot.loading !== true,
+      ),
+    [enabled, snapshots],
+  );
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const reload = useCallback(async () => {
     if (queries.length === 0) return;
     await Promise.allSettled(queries.map((query) => store.refresh(query)));
   }, [queries, store]);
 
-  return { sessions, loading, queriedCwds, notReadyCwds, reload };
+  return { sessions, loading, queriedCwds, notReadyCwds, stale, reload };
 }

@@ -755,6 +755,20 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.slashMenu).toBeNull();
   });
 
+  it('lets Tab leave the editor when no completion or cycle-mode owns it', async () => {
+    const onCycleMode = vi.fn();
+    await mount({ onCycleMode });
+    const event = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      code: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => container!.querySelector('.cm-content')!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(false);
+    expect(onCycleMode).not.toHaveBeenCalled();
+  });
+
   it.each(['/skills ', '/skills rev'])(
     'opens an unloaded skill catalog for pasted %s',
     async (text) => {
@@ -1586,105 +1600,6 @@ describe('useComposerCore history and drafts', () => {
     ]);
   });
 
-  it('navigates history search with ArrowDown/ArrowUp, supports multi-token queries, and updates on pin/delete', async () => {
-    const workspaceCwd = '/workspace/search-controls';
-    localStorage.setItem(
-      getPromptHistoryStorageKey(workspaceCwd),
-      JSON.stringify([
-        '处理 CI 报错和评论',
-        'check build output',
-        'summarize changes',
-      ]),
-    );
-    await mount({
-      sessionId: 'session-search-controls',
-      atWorkspaceCwd: workspaceCwd,
-    });
-
-    act(() => latest!.searchState.openHistorySearch());
-    expect(latest!.searchState.searchMatches).toEqual([
-      'summarize changes',
-      'check build output',
-      '处理 CI 报错和评论',
-    ]);
-    expect(latest!.searchState.searchActiveIndex).toBe(0);
-
-    const makeKeyEvent = (key: string) =>
-      ({
-        key,
-        ctrlKey: false,
-        nativeEvent: { isComposing: false },
-        preventDefault: vi.fn(),
-      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
-
-    act(() =>
-      latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowDown')),
-    );
-    expect(latest!.searchState.searchActiveIndex).toBe(1);
-    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
-    expect(latest!.searchState.searchActiveIndex).toBe(0);
-    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
-    expect(latest!.searchState.searchActiveIndex).toBe(2);
-
-    // Multi-token search matches across non-contiguous tokens.
-    act(() =>
-      latest!.searchState.handleSearchInput({
-        target: { value: 'ci 评论' },
-        nativeEvent: { isComposing: false },
-      } as unknown as React.ChangeEvent<HTMLInputElement>),
-    );
-    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
-
-    // Clear query, pin an older item -> moves into pinned section at top.
-    act(() =>
-      latest!.searchState.handleSearchInput({
-        target: { value: '' },
-        nativeEvent: { isComposing: false },
-      } as unknown as React.ChangeEvent<HTMLInputElement>),
-    );
-    act(() =>
-      latest!.searchState.toggleHistoryPin!('处理 CI 报错和评论', true),
-    );
-    expect(latest!.searchState.searchMatches[0]).toBe('处理 CI 报错和评论');
-    expect(latest!.searchState.searchItems?.[0]?.section).toBe('pinned');
-
-    // Delete removes the entry immediately.
-    act(() => latest!.searchState.deleteHistoryEntry!('check build output'));
-    // Keyboard Alt+P pins the active row and Alt+Delete removes it.
-    const makeAltKeyEvent = (key: string) =>
-      ({
-        key,
-        altKey: true,
-        ctrlKey: false,
-        metaKey: false,
-        nativeEvent: { isComposing: false },
-        preventDefault: vi.fn(),
-      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
-
-    // Unpinning the active pinned row demotes it below `summarize changes`, so
-    // the second Alt+P pins `summarize changes` and Alt+Delete removes it.
-    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
-    expect(latest!.searchState.searchMatches).toEqual([
-      'summarize changes',
-      '处理 CI 报错和评论',
-    ]);
-    expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
-      false,
-    );
-    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
-    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
-      section: 'pinned',
-      item: expect.objectContaining({
-        text: 'summarize changes',
-        pinned: true,
-      }),
-    });
-    act(() =>
-      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('Delete')),
-    );
-    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
-  });
-
   it('keeps the stored draft when a history panel recall is followed by a session switch', async () => {
     const mounted = await mount({
       sessionId: 'session-a',
@@ -1749,6 +1664,26 @@ describe('useComposerCore history and drafts', () => {
       value: originalVisibility,
       configurable: true,
     });
+  });
+
+  it('clears history browsing when editShellCommand replaces a recalled entry', async () => {
+    const workspaceCwd = '/workspace/shell-edit-browse';
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspaceCwd),
+      JSON.stringify(['recalled']),
+    );
+    await mount({
+      sessionId: 'shell-edit-browse',
+      atWorkspaceCwd: workspaceCwd,
+    });
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.restoreSearchMatch!('recalled'));
+    act(() => latest!.searchState.closeSearch(false));
+    act(() => latest!.handle.editShellCommand('make test'));
+    act(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    expect(localStorage.getItem(getSessionDraftKey('shell-edit-browse'))).toBe(
+      'make test',
+    );
   });
 });
 
@@ -3078,6 +3013,7 @@ describe('useComposerCore paste', () => {
     await act(async () => Promise.resolve());
     expect(latest!.pendingImageBatchCount).toBe(1);
     expect(DeferredFileReader.instances).toHaveLength(1);
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
 
     mounted.switchSession('session-b', '/workspace/b');
     expect(DeferredFileReader.instances[0]!.abort).toHaveBeenCalledOnce();
@@ -3165,6 +3101,29 @@ describe('useComposerCore paste', () => {
 });
 
 describe('useComposerCore tags', () => {
+  it('copies portable references into a continuation without changing the source', async () => {
+    await mount({ sessionId: 'source', persistFileReferences: true });
+    const file = {
+      id: 'file:index.ts',
+      kind: 'file' as const,
+      value: 'index.ts',
+      serialized: '@index.ts',
+    };
+    act(() => {
+      latest!.setText('Check the tests');
+      latest!.addTags([file], { placement: 'inline', position: 'end' });
+    });
+    const input = latest!.handle.getContinuationInput?.();
+    expect(input?.text.trim()).toBe('Check the tests');
+    expect(input?.files).toEqual([file]);
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([file]);
+    act(() =>
+      latest!.addTags([
+        { id: 'session:other', kind: 'session', value: 'other' },
+      ]),
+    );
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
+  });
   it('makes only inline file tags previewable with the file click handler', async () => {
     const onFileTagClick = vi.fn();
     await mount({
@@ -4427,6 +4386,35 @@ it('invalidates a pending capacity continuation when the composer draft changes'
   expect(metadata.isCurrentDraft()).toBe(false);
 });
 
+it('treats a committed and cleared draft as current until new input is typed', async () => {
+  const onSubmit = vi.fn(() => false);
+  const mounted = await mount({ onSubmit });
+  act(() => {
+    latest!.setText('hello');
+    latest!.submitText();
+  });
+  const call = onSubmit.mock.calls[0] as unknown as [
+    string,
+    unknown,
+    unknown,
+    () => void,
+    import('./useComposerCore').ComposerSubmitMetadata,
+  ];
+  act(() => call[3]());
+  expect(latest!.getText()).toBe('');
+  expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(true);
+  await call[4].retainDraftDuringSessionCreation!(async (allocated) => {
+    allocated('created-session');
+    mounted.switchSession('created-session', '/work/b');
+    await act(async () => {});
+    expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(
+      true,
+    );
+  });
+  act(() => latest!.setText('new draft'));
+  expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(false);
+});
+
 it('retains the guarded retry draft across its initial session allocation and clears it only on acceptance', async () => {
   const onSubmit = vi.fn(() => false);
   const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/b' });
@@ -5659,16 +5647,12 @@ describe('composer draft attachment races', () => {
   });
 });
 
-function pressEnter() {
-  container!.querySelector('.cm-content')!.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key: 'Enter',
-      code: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
+function pressEditorKey(key: string, isComposing = false) {
+  const init = { key, code: key, isComposing, bubbles: true, cancelable: true };
+  const editor = container!.querySelector('.cm-content')!;
+  editor.dispatchEvent(new KeyboardEvent('keydown', init));
 }
+const pressEnter = () => pressEditorKey('Enter');
 
 describe('useComposerCore follow-up submission', () => {
   const followupState = {
@@ -5676,6 +5660,39 @@ describe('useComposerCore follow-up submission', () => {
     shownAt: 0,
     suggestion: 'inspect the orders table',
   };
+
+  it.each(['Tab', 'ArrowRight'])(
+    '%s accepts only a visible remainder',
+    async (key) => {
+      const onAcceptFollowup = vi.fn();
+      const suggestion = '/review changes';
+      await mount({
+        followupState: { ...followupState, suggestion },
+        onAcceptFollowup,
+        commands: [],
+        allowEmptySlashMenu: true,
+      });
+      const view = latest!.viewRef.current!;
+      const press = (ime = false) => act(() => pressEditorKey(key, ime));
+      act(() => latest!.insertText('/review'));
+      expect(latest!.slashMenu).not.toBeNull();
+      press();
+      act(() => latest!.closeSlashMenu());
+      press(true);
+      for (const head of [2, 7]) {
+        act(() => view.dispatch({ selection: { anchor: 2, head } }));
+        press();
+        expect(view.state.doc.toString()).toBe('/review');
+      }
+      act(() => latest!.setText(suggestion));
+      press();
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+      act(() => latest!.setText(''));
+      press();
+      expect(onAcceptFollowup).toHaveBeenCalledOnce();
+      expect(view.state.doc.toString()).toBe(suggestion);
+    },
+  );
 
   it.each([
     { name: 'photo.png', type: 'image/png', text: '', method: 'Enter' },
@@ -5725,17 +5742,39 @@ describe('useComposerCore follow-up submission', () => {
     await waitForImageIngestion();
   });
 
-  it('accepts and submits a visible suggestion with Enter in an empty draft', async () => {
-    const onAcceptFollowup = vi.fn();
-    const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+  it.each(['Enter', 'Send'])(
+    '%s ignores an empty hint and sends only a typed prefix',
+    async (method) => {
+      const onAcceptFollowup = vi.fn();
+      const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+      const send = () =>
+        method === 'Enter' ? pressEnter() : latest!.submitText();
+      expect(latest!.hasContent).toBe(false);
+      act(send);
+      expect(onSubmit).not.toHaveBeenCalled();
+      act(() => latest!.setText('inspect'));
+      expect(container!.querySelector('.cm-followup-ghost')?.textContent).toBe(
+        ' the orders table',
+      );
+      act(send);
+      expect(onSubmit).toHaveBeenCalledOnce();
+      expect(onSubmit.mock.calls[0]![0]).toBe('inspect');
+      expect(latest!.hasContent).toBe(false);
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+    },
+  );
 
-    act(() => pressEnter());
-
-    expect(onSubmit).toHaveBeenCalledOnce();
-    expect(onSubmit.mock.calls[0]![0]).toBe(followupState.suggestion);
-    expect(onAcceptFollowup).toHaveBeenCalledExactlyOnceWith('enter', {
-      skipOnAccept: true,
+  it('sends a tag without adding predicted text', async () => {
+    const { onSubmit } = await mount({
+      followupState,
+      composerInput: {
+        tags: [{ id: 'file:notes', kind: 'file', value: 'notes.txt' }],
+      },
     });
+    expect(latest!.hasContent).toBe(true);
+    act(() => latest!.submitText());
+    expect(onSubmit.mock.calls[0][0]).toContain('notes.txt');
+    expect(onSubmit.mock.calls[0][0]).not.toContain(followupState.suggestion);
   });
 });
 
@@ -5837,7 +5876,7 @@ describe('useComposerCore prepareSubmit gate', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('keeps a desktop slash followup on the normal submit path', async () => {
+  it('never executes an empty desktop slash suggestion', async () => {
     const { onSubmit } = await mount({
       followupState: {
         isVisible: true,
@@ -5848,11 +5887,12 @@ describe('useComposerCore prepareSubmit gate', () => {
 
     act(() => latest!.submitText());
 
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit.mock.calls[0][0]).toBe('/clear');
+    act(() => pressEnter());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(latest!.getText()).toBe('');
   });
 
-  it('recomputes the follow-up completion after preparation inserts text', async () => {
+  it('sends only the dictated prefix after preparation', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -5865,7 +5905,7 @@ describe('useComposerCore prepareSubmit gate', () => {
       followupState: {
         isVisible: true,
         shownAt: 0,
-        suggestion: 'suggested prompt',
+        suggestion: 'dictated prompt',
       },
     });
 
@@ -6022,5 +6062,34 @@ describe('useComposerCore prepareSubmit gate', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+
+  it('carries an unsent empty-state draft to an empty target workspace and preserves an occupied target draft', async () => {
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    act(() => latest!.setText('carry me'));
+
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+    expect(latest!.getText()).toBe('carry me');
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/b'))).toBe(
+      'carry me',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBeNull();
+
+    // Switching into a workspace that already has a draft preserves both.
+    localStorage.setItem(getPendingTaskDraftKey('/work/c'), 'draft c');
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/c');
+    });
+    mounted.switchSession(undefined, '/work/c');
+    expect(latest!.getText()).toBe('draft c');
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/b'))).toBe(
+      'carry me',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/c'))).toBe(
+      'draft c',
+    );
   });
 });

@@ -9,13 +9,17 @@ import * as path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import {
-  ExtensionManager,
-  hashDaemonWorkspace,
-  type Extension,
-  type ExtensionStoreSnapshot,
+  ExtensionStore,
+  canonicalizeWorkspacePath,
+} from '@qwen-code/qwen-code-core/extension/extension-store.js';
+import { createExtensionTurnReader } from '@qwen-code/qwen-code-core/extension/turn-readers.js';
+import type {
+  Extension,
+  ExtensionStoreSnapshot,
 } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { createServeApp } from '../server.js';
 import { ClientMcpSenderRegistry } from '../acp-http/client-mcp-sender-registry.js';
 import {
@@ -32,7 +36,7 @@ import {
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { ConversationWorkspace } from '../conversations/conversation-workspace.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import * as settingsModule from '../../config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 
 const extensionId = 'a'.repeat(64);
 const baseOpts: ServeOptions = {
@@ -655,6 +659,7 @@ describe('extension management v2 REST versioned installs', () => {
         skipWorkspaceSettings: false,
         workspaceTrusted: true,
         consumeCorruptionEnvVars: false,
+        preserveInvalidWorkspaceSettings: true,
       });
       // Only the target workspace runtime is refreshed; primary is untouched.
       expect(
@@ -930,6 +935,710 @@ describe('extension management v2 REST versioned installs', () => {
       ).resolves.toMatchObject({ status: 'failed' });
       expect(commit).not.toHaveBeenCalled();
     } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('advertises versioned_workspace_extensions in GET /capabilities', async () => {
+    const h = await makeHarness();
+    try {
+      const response = await auth(request(h.app).get('/capabilities'));
+      expect(response.status).toBe(200);
+      expect(response.body.features).toContain(
+        'versioned_workspace_extensions',
+      );
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('validates sourceDigest, suppressGlobalFallback, and POST /extensions/prune inputs with 400', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    try {
+      for (const badDigest of [
+        '',
+        '   ',
+        123,
+        'bad\ndigest',
+        'a'.repeat(257),
+      ]) {
+        const res = await auth(
+          request(h.app)
+            .post('/extensions/install')
+            .send({
+              source: 'https://example.com/demo.zip',
+              consent: true,
+              sourceDigest: badDigest,
+              activation: {
+                scope: 'workspace',
+                workspaceId: h.secondary.workspaceId,
+                versioned: true,
+              },
+            }),
+        );
+        expect(res.status).toBe(400);
+        expect(res.body.error).toContain('`sourceDigest`');
+      }
+
+      const badBatchFlag = await auth(
+        request(h.app)
+          .put(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/activation`,
+          )
+          .send({
+            extensionNames: ['demo'],
+            state: 'inherit',
+            suppressGlobalFallback: 'yes',
+          }),
+      );
+      expect(badBatchFlag.status).toBe(400);
+      expect(badBatchFlag.body.error).toBe(
+        '`suppressGlobalFallback` must be a boolean',
+      );
+
+      const batchFlagWithEnabled = await auth(
+        request(h.app)
+          .put(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/activation`,
+          )
+          .send({
+            extensionNames: ['demo'],
+            state: 'enabled',
+            suppressGlobalFallback: true,
+          }),
+      );
+      expect(batchFlagWithEnabled.status).toBe(400);
+      expect(batchFlagWithEnabled.body.error).toBe(
+        '`suppressGlobalFallback` requires `state: "inherit"`',
+      );
+
+      const badDeleteQuery = await auth(
+        request(h.app).delete(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/${extensionId}/activation?suppressGlobalFallback=maybe`,
+        ),
+      );
+      expect(badDeleteQuery.status).toBe(400);
+
+      const mismatchDelete = await auth(
+        request(h.app)
+          .delete(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/${extensionId}/activation?suppressGlobalFallback=true`,
+          )
+          .send({ suppressGlobalFallback: false }),
+      );
+      expect(mismatchDelete.status).toBe(400);
+
+      for (const badBody of [
+        { dryRun: 'true' },
+        { missingWorkspaces: 1 },
+        { pruneDisabled: 'no' },
+      ]) {
+        const res = await auth(
+          request(h.app).post('/extensions/prune').send(badBody),
+        );
+        expect(res.status).toBe(400);
+      }
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('completes end-to-end versioned workspace HTTP flow: list metadata, sourceDigest, workspace-scoped batch, suppressGlobalFallback, and HTTP prune', async () => {
+    const h = await makeHarness();
+    const qwenHome = path.join(h.scratch, 'qwen-home');
+    await fsp.mkdir(qwenHome, { recursive: true });
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    try {
+      const makeLocalSource = async (
+        dirName: string,
+        name: string,
+        version: string,
+      ) => {
+        const dir = path.join(h.scratch, dirName);
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(
+          path.join(dir, 'qwen-extension.json'),
+          JSON.stringify({ name, version }),
+        );
+        return dir;
+      };
+      const globalSrc = await makeLocalSource('src-global', 'demo', '1.0.0');
+      const v2Src = await makeLocalSource('src-v2', 'demo', '2.0.0');
+      const v3Src = await makeLocalSource('src-v3', 'declared-ext', '1.0.0');
+
+      // 1. Install legacy global plain extension `demo@1.0.0`.
+      const installGlobal = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: globalSrc,
+            consent: true,
+            activation: { scope: 'user' },
+          }),
+      );
+      expect(installGlobal.status).toBe(202);
+      const globalOp = await pollOperation(
+        h.app,
+        installGlobal.body.operationId,
+      );
+      expect(globalOp.status).toBe('succeeded');
+
+      // 2. Install versioned `demo@2.0.0` into primary and secondary with distinct sourceDigests.
+      const installPrimary = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: v2Src,
+            consent: true,
+            sourceDigest: 'sha256:primary-archive',
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.primary.workspaceId,
+              versioned: true,
+              declarationOwned: false,
+            },
+          }),
+      );
+      expect(installPrimary.status).toBe(202);
+      const primaryOp = await pollOperation(
+        h.app,
+        installPrimary.body.operationId,
+      );
+      expect(primaryOp.status).toBe('succeeded');
+      expect(primaryOp.result).toMatchObject({
+        status: 'installed',
+        name: 'demo',
+        version: '2.0.0',
+        sourceDigest: 'sha256:primary-archive',
+      });
+      const v2Id: string = primaryOp.result.extensionId;
+      const v2VersionKey: string = primaryOp.result.versionKey;
+      const v2VersionSlot: string = primaryOp.result.versionSlot;
+      expect(v2VersionKey).toMatch(/^content:demo:/);
+      expect(v2VersionSlot).toMatch(/^2\.0\.0-/);
+
+      const installSecondary = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: v2Src,
+            consent: true,
+            sourceDigest: 'sha256:secondary-archive',
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+              declarationOwned: false,
+            },
+          }),
+      );
+      expect(installSecondary.status).toBe(202);
+      const secondaryOp = await pollOperation(
+        h.app,
+        installSecondary.body.operationId,
+      );
+      expect(secondaryOp.status).toBe('succeeded');
+      expect(secondaryOp.result.extensionId).toBe(v2Id);
+      expect(secondaryOp.result.sourceDigest).toBe('sha256:secondary-archive');
+
+      // 3. GET /workspaces/:workspace/extensions returns versionKey, versionSlot, and per-workspace sourceDigest.
+      const listPrimary = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.primary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(listPrimary.status).toBe(200);
+      expect(listPrimary.body.extensions).toContainEqual(
+        expect.objectContaining({
+          extensionId: v2Id,
+          name: 'demo',
+          version: '2.0.0',
+          versionKey: v2VersionKey,
+          versionSlot: v2VersionSlot,
+          sourceDigest: 'sha256:primary-archive',
+          effectiveActivation: 'enabled',
+        }),
+      );
+
+      const listSecondary = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(listSecondary.status).toBe(200);
+      expect(listSecondary.body.extensions).toContainEqual(
+        expect.objectContaining({
+          extensionId: v2Id,
+          name: 'demo',
+          version: '2.0.0',
+          versionKey: v2VersionKey,
+          versionSlot: v2VersionSlot,
+          sourceDigest: 'sha256:secondary-archive',
+          effectiveActivation: 'enabled',
+        }),
+      );
+
+      // 4. PUT /workspaces/:workspace/extensions/activation is workspace-scoped:
+      // an active turn-reader in primary does NOT block batch activation in secondary.
+      const storeDir = path.join(qwenHome, 'extension-store');
+      const releasePrimaryReader = await createExtensionTurnReader(
+        storeDir,
+        canonicalizeWorkspacePath(h.primary.workspaceCwd),
+      );
+      try {
+        const batchDisableSecondary = await auth(
+          request(h.app)
+            .put(
+              `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/activation`,
+            )
+            .send({ extensionNames: ['demo'], state: 'disabled' }),
+        );
+        expect(batchDisableSecondary.status).toBe(202);
+        const batchOp = await pollOperation(
+          h.app,
+          batchDisableSecondary.body.operationId,
+        );
+        expect(batchOp.status).toBe('succeeded');
+
+        // Primary itself IS blocked by its own turn reader.
+        const blockedPrimary = await auth(
+          request(h.app)
+            .put(
+              `/workspaces/${encodeURIComponent(h.primary.workspaceId)}/extensions/activation`,
+            )
+            .send({ extensionNames: ['demo'], state: 'disabled' }),
+        );
+        expect(blockedPrimary.status).toBe(202);
+        const blockedOp = await pollOperation(
+          h.app,
+          blockedPrimary.body.operationId,
+        );
+        expect(blockedOp).toMatchObject({
+          status: 'failed',
+          code: 'extension_store_in_use',
+        });
+      } finally {
+        await releasePrimaryReader();
+      }
+
+      // 5. Unbind primary with suppressGlobalFallback=true -> does NOT revive global demo@1.0.0.
+      const unbindPrimary = await auth(
+        request(h.app).delete(
+          `/workspaces/${encodeURIComponent(h.primary.workspaceId)}/extensions/${v2Id}/activation?suppressGlobalFallback=true`,
+        ),
+      );
+      expect(unbindPrimary.status).toBe(202);
+      expect(
+        await pollOperation(h.app, unbindPrimary.body.operationId),
+      ).toMatchObject({ status: 'succeeded', result: { status: 'disabled' } });
+
+      const afterUnbindPrimary = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.primary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterUnbindPrimary.body.extensions).toContainEqual(
+        expect.objectContaining({
+          name: 'demo',
+          version: '1.0.0',
+          workspaceActivation: 'disabled',
+          effectiveActivation: 'disabled',
+        }),
+      );
+
+      // 6. Install a declaration-owned extension in secondary with sourceDigest so
+      // GET /workspaces/:ws/extensions echoes sourceDigest and POST /extensions/prune protects it.
+      const installDeclared = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: v3Src,
+            consent: true,
+            sourceDigest: 'sha256:declared-archive',
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+              declarationOwned: true,
+            },
+          }),
+      );
+      expect(installDeclared.status).toBe(202);
+      const declaredOp = await pollOperation(
+        h.app,
+        installDeclared.body.operationId,
+      );
+      expect(declaredOp.status).toBe('succeeded');
+      expect(declaredOp.result.sourceDigest).toBe('sha256:declared-archive');
+      const declaredId: string = declaredOp.result.extensionId;
+
+      const listWithDeclared = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(listWithDeclared.status).toBe(200);
+      expect(listWithDeclared.body.extensions).toContainEqual(
+        expect.objectContaining({
+          extensionId: declaredId,
+          name: 'declared-ext',
+          sourceDigest: 'sha256:declared-archive',
+          effectiveActivation: 'enabled',
+        }),
+      );
+
+      // 7. POST /extensions/prune dryRun + pruneDisabled reclaims disabled-only demo@2.0.0
+      // without reviving global demo@1.0.0 in secondary, and protects declared-ext.
+      const dryRunPrune = await auth(
+        request(h.app)
+          .post('/extensions/prune')
+          .send({ dryRun: true, pruneDisabled: true }),
+      );
+      expect(dryRunPrune.status).toBe(202);
+      expect(
+        await pollOperation(h.app, dryRunPrune.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          dryRun: true,
+          removedWorkspaceRefs: 1,
+          pruned: [
+            {
+              extensionId: v2Id,
+              name: 'demo',
+              versionSlot: v2VersionSlot,
+            },
+          ],
+        },
+      });
+
+      const actualPrune = await auth(
+        request(h.app).post('/extensions/prune').send({ pruneDisabled: true }),
+      );
+      expect(actualPrune.status).toBe(202);
+      expect(
+        await pollOperation(h.app, actualPrune.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          dryRun: false,
+          removedWorkspaceRefs: 1,
+          pruned: [
+            {
+              extensionId: v2Id,
+              name: 'demo',
+              versionSlot: v2VersionSlot,
+            },
+          ],
+        },
+      });
+
+      // Secondary stays disabled on demo@1.0.0 (no global revival) and still has declared-ext active.
+      const afterPruneSecondary = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterPruneSecondary.body.extensions).toContainEqual(
+        expect.objectContaining({
+          name: 'demo',
+          version: '1.0.0',
+          workspaceActivation: 'disabled',
+          effectiveActivation: 'disabled',
+        }),
+      );
+      expect(afterPruneSecondary.body.extensions).toContainEqual(
+        expect.objectContaining({
+          extensionId: declaredId,
+          name: 'declared-ext',
+          effectiveActivation: 'enabled',
+        }),
+      );
+
+      // 8. Re-install versioned demo@2.0.0 into secondary, then batch-unbind with
+      // state: 'inherit' + suppressGlobalFallback: true and prune without pruneDisabled.
+      const reinstallSecondary = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: v2Src,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+              declarationOwned: false,
+            },
+          }),
+      );
+      expect(reinstallSecondary.status).toBe(202);
+      expect(
+        await pollOperation(h.app, reinstallSecondary.body.operationId),
+      ).toMatchObject({ status: 'succeeded' });
+
+      const batchUnbind = await auth(
+        request(h.app)
+          .put(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/activation`,
+          )
+          .send({
+            extensionNames: ['demo'],
+            state: 'inherit',
+            suppressGlobalFallback: true,
+          }),
+      );
+      expect(batchUnbind.status).toBe(202);
+      expect(
+        await pollOperation(h.app, batchUnbind.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'updated',
+          updated: true,
+          results: [
+            {
+              name: 'demo',
+              workspaceActivation: 'disabled',
+              effectiveActivation: 'disabled',
+            },
+          ],
+        },
+      });
+
+      const plainPrune = await auth(
+        request(h.app).post('/extensions/prune').send({}),
+      );
+      expect(plainPrune.status).toBe(202);
+      expect(
+        await pollOperation(h.app, plainPrune.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          dryRun: false,
+          removedWorkspaceRefs: 0,
+          pruned: [
+            {
+              extensionId: v2Id,
+              name: 'demo',
+              versionSlot: v2VersionSlot,
+            },
+          ],
+        },
+      });
+
+      // 9. POST /extensions/prune with missingWorkspaces: true drops deleted workspace bindings.
+      const ephemeralWs = path.join(h.scratch, 'ephemeral-ws');
+      await fsp.mkdir(ephemeralWs, { recursive: true });
+      const canonicalEphemeral = canonicalizeWorkspacePath(ephemeralWs);
+      const ephemeralRuntime = makeRuntime(canonicalEphemeral, {
+        primary: false,
+        trusted: true,
+        workspaceId: hashDaemonWorkspace(canonicalEphemeral),
+      });
+      h.registry.add(ephemeralRuntime);
+      const installEphemeral = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: v2Src,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: ephemeralRuntime.workspaceId,
+              versioned: true,
+              declarationOwned: false,
+            },
+          }),
+      );
+      expect(installEphemeral.status).toBe(202);
+      expect(
+        await pollOperation(h.app, installEphemeral.body.operationId),
+      ).toMatchObject({ status: 'succeeded' });
+
+      await fsp.rm(ephemeralWs, { recursive: true, force: true });
+      const pruneMissing = await auth(
+        request(h.app)
+          .post('/extensions/prune')
+          .send({ missingWorkspaces: true }),
+      );
+      expect(pruneMissing.status).toBe(202);
+      expect(
+        await pollOperation(h.app, pruneMissing.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          dryRun: false,
+          removedWorkspaceRefs: 1,
+          pruned: [
+            {
+              extensionId: v2Id,
+              name: 'demo',
+              versionSlot: v2VersionSlot,
+            },
+          ],
+        },
+      });
+
+      // 10. Body-only DELETE suppressGlobalFallback (no query param) works for
+      // both declaration-owned and host-bound versioned extensions.
+      const globalDeclaredSrc = await makeLocalSource(
+        'src-global-declared',
+        'declared-ext',
+        '0.9.0',
+      );
+      const installGlobalDeclared = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: globalDeclaredSrc,
+            consent: true,
+            activation: { scope: 'user' },
+          }),
+      );
+      expect(installGlobalDeclared.status).toBe(202);
+      expect(
+        await pollOperation(h.app, installGlobalDeclared.body.operationId),
+      ).toMatchObject({ status: 'succeeded' });
+
+      const unbindDeclaredViaBody = await auth(
+        request(h.app)
+          .delete(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/${declaredId}/activation`,
+          )
+          .send({ suppressGlobalFallback: true }),
+      );
+      expect(unbindDeclaredViaBody.status).toBe(202);
+      expect(
+        await pollOperation(h.app, unbindDeclaredViaBody.body.operationId),
+      ).toMatchObject({ status: 'succeeded', result: { status: 'disabled' } });
+
+      const afterUnbindDeclared = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterUnbindDeclared.status).toBe(200);
+      expect(afterUnbindDeclared.body.extensions).toContainEqual(
+        expect.objectContaining({
+          name: 'declared-ext',
+          version: '0.9.0',
+          workspaceActivation: 'disabled',
+          effectiveActivation: 'disabled',
+        }),
+      );
+
+      // 11. Discriminating test for cross-workspace declaration protection in
+      // POST /extensions/prune: install a slot with declarationOwned: false,
+      // disable it, and declare it in secondary's .qwen/extensions.json.
+      // Because policy.declarationOwned is NOT set, only additionalProtectedIds
+      // protects it from pruneDisabled; removing the manifest allows reclamation.
+      const manifestProtectedSrc = await makeLocalSource(
+        'src-manifest-protected',
+        'manifest-protected',
+        '1.0.0',
+      );
+      const installProtected = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: manifestProtectedSrc,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+              declarationOwned: false,
+            },
+          }),
+      );
+      expect(installProtected.status).toBe(202);
+      const protectedOp = await pollOperation(
+        h.app,
+        installProtected.body.operationId,
+      );
+      expect(protectedOp.status).toBe('succeeded');
+      const protectedId: string = protectedOp.result.extensionId;
+      const protectedVersionKey: string = protectedOp.result.versionKey;
+      const protectedVersionSlot: string = protectedOp.result.versionSlot;
+
+      const disableProtected = await auth(
+        request(h.app)
+          .put(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/${protectedId}/activation`,
+          )
+          .send({ state: 'disabled' }),
+      );
+      expect(disableProtected.status).toBe(202);
+      expect(
+        await pollOperation(h.app, disableProtected.body.operationId),
+      ).toMatchObject({ status: 'succeeded' });
+
+      const secondaryManifestDir = path.join(h.secondary.workspaceCwd, '.qwen');
+      const secondaryManifestPath = path.join(
+        secondaryManifestDir,
+        'extensions.json',
+      );
+      await fsp.mkdir(secondaryManifestDir, { recursive: true });
+      await fsp.writeFile(
+        secondaryManifestPath,
+        JSON.stringify({
+          version: 1,
+          extensions: {
+            'manifest-protected': {
+              source: { type: 'local', source: manifestProtectedSrc },
+              versionKey: protectedVersionKey,
+              enabled: false,
+            },
+          },
+        }),
+      );
+
+      const pruneWhileDeclared = await auth(
+        request(h.app).post('/extensions/prune').send({ pruneDisabled: true }),
+      );
+      expect(pruneWhileDeclared.status).toBe(202);
+      expect(
+        await pollOperation(h.app, pruneWhileDeclared.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          pruned: [],
+          removedWorkspaceRefs: 0,
+        },
+      });
+
+      // Control run: once secondary's manifest no longer declares the slot,
+      // POST /extensions/prune { pruneDisabled: true } reclaims it.
+      await fsp.rm(secondaryManifestPath, { force: true });
+      const pruneAfterManifestRemoved = await auth(
+        request(h.app).post('/extensions/prune').send({ pruneDisabled: true }),
+      );
+      expect(pruneAfterManifestRemoved.status).toBe(202);
+      expect(
+        await pollOperation(h.app, pruneAfterManifestRemoved.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          dryRun: false,
+          removedWorkspaceRefs: 1,
+          pruned: [
+            {
+              extensionId: protectedId,
+              name: 'manifest-protected',
+              versionSlot: protectedVersionSlot,
+            },
+          ],
+        },
+      });
+    } finally {
+      vi.unstubAllEnvs();
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
   });

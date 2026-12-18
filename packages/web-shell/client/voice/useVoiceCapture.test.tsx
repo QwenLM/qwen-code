@@ -333,8 +333,75 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('recording');
   });
 
-  it('times out and cleans up when mobile audio resume stalls', async () => {
+  it('resumes a context interrupted while microphone permission is pending', async () => {
+    const getUserMedia = vi.fn(async () => {
+      const context = MockAudioContext.latest!;
+      context.state = 'interrupted';
+      context.resume.mockImplementationOnce(async () => {
+        context.state = 'running';
+      });
+      return { getTracks: () => [track] };
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+    const result = await renderHookHost();
+
+    await act(async () => {
+      result.start();
+    });
+    await vi.waitFor(() => expect(MockWebSocket.latest).toBeDefined());
+
+    expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+    await act(async () => {
+      MockWebSocket.latest!.onopen?.();
+    });
+    expect(capture?.status).toBe('recording');
+  });
+
+  it('does not open a socket when the hold ends during post-mic resume', async () => {
     vi.useFakeTimers();
+    try {
+      const close = vi.fn(async () => {});
+      const getUserMedia = vi.fn(async () => {
+        const context = MockAudioContext.latest!;
+        context.state = 'interrupted';
+        context.resume.mockImplementationOnce(
+          () => new Promise<void>(() => undefined),
+        );
+        context.close = close;
+        return { getTracks: () => [track] };
+      });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+      const result = await renderHookHost();
+
+      await act(async () => {
+        result.start();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+
+      act(() => result.releaseHold());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      expect(capture?.status).toBe('idle');
+      expect(close).toHaveBeenCalledOnce();
+      expect(MockWebSocket.latest).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  function stallAudioResume() {
     const close = vi.fn(async () => {});
     class StalledAudioContext extends MockAudioContext {
       override state = 'suspended';
@@ -345,6 +412,12 @@ describe('useVoiceCapture', () => {
       value: StalledAudioContext,
       configurable: true,
     });
+    return close;
+  }
+
+  it('times out and cleans up when mobile audio resume stalls', async () => {
+    vi.useFakeTimers();
+    const close = stallAudioResume();
     const result = await renderHookHost();
 
     await act(async () => {
@@ -387,6 +460,33 @@ describe('useVoiceCapture', () => {
 
     expect(onError).toHaveBeenCalledWith('No voice model is configured.');
     expect(capture?.status).toBe('error');
+  });
+
+  it('releases the microphone if the hold ends during audio startup', async () => {
+    const close = stallAudioResume();
+    const result = await renderHookHost();
+    await act(async () => result.start());
+    expect(capture?.status).toBe('connecting');
+    expect(track.stop).not.toHaveBeenCalled();
+    act(() => result.releaseHold());
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(capture?.status).toBe('idle');
+    expect(MockWebSocket.latest).toBeUndefined();
+  });
+
+  it('keeps a microphone failure visible when the held field is released', async () => {
+    const result = await renderHookHost();
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      new DOMException('Denied', 'NotAllowedError'),
+    );
+    await act(async () => {
+      result.start();
+    });
+    expect(capture?.status).toBe('error');
+    act(() => result.releaseHold());
+    expect(capture?.status).toBe('error');
+    expect(onFinal).not.toHaveBeenCalled();
   });
 
   it('delivers final transcripts and returns to idle', async () => {

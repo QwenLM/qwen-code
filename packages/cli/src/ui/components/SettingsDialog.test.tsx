@@ -24,7 +24,10 @@
 import { render } from 'ink-testing-library';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SettingsDialog } from './SettingsDialog.js';
-import { LoadedSettings, SettingScope } from '../../config/settings.js';
+import {
+  LoadedSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { VimModeProvider } from '../contexts/VimModeContext.js';
 import { KeypressProvider } from '../contexts/KeypressContext.js';
 import { act } from 'react';
@@ -33,8 +36,8 @@ import {
   getSettingDefinition,
   saveModifiedSettings,
   TEST_ONLY,
-} from '../../config/settingsUtils.js';
-import { OUTPUT_LANGUAGE_AUTO } from '../../i18n/languageUtils.js';
+} from '@qwen-code/settings/config/settingsUtils.js';
+import { OUTPUT_LANGUAGE_AUTO } from '@qwen-code/serve/support/i18n/languageUtils.js';
 
 // Mock the VimModeContext
 const mockToggleVimEnabled = vi.fn();
@@ -100,14 +103,19 @@ const createMockSettings = (
     new Set(),
   );
 
-vi.mock('../../config/settingsSchema.js', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('../../config/settingsSchema.js')>();
-  return {
-    ...original,
-    getSettingsSchema: vi.fn(original.getSettingsSchema),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsSchema.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsSchema.js')
+      >();
+    return {
+      ...original,
+      getSettingsSchema: vi.fn(original.getSettingsSchema),
+    };
+  },
+);
 
 vi.mock('../contexts/VimModeContext.js', async () => {
   const actual = await vi.importActual('../contexts/VimModeContext.js');
@@ -130,16 +138,20 @@ vi.mock('../contexts/VimModeContext.js', async () => {
   };
 });
 
-vi.mock('../../config/settingsUtils.js', async () => {
-  const actual = await vi.importActual('../../config/settingsUtils.js');
+vi.mock('@qwen-code/settings/config/settingsUtils.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/settings/config/settingsUtils.js',
+  );
   return {
     ...actual,
     saveModifiedSettings: vi.fn(),
   };
 });
 
-vi.mock('../../i18n/languageUtils.js', async () => {
-  const actual = await vi.importActual('../../i18n/languageUtils.js');
+vi.mock('@qwen-code/serve/support/i18n/languageUtils.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/serve/support/i18n/languageUtils.js',
+  );
   return {
     ...actual,
     updateOutputLanguageFile: vi.fn(),

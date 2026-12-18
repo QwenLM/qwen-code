@@ -23,7 +23,7 @@ import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   type HostedActionParkRegistration,
   registerHostedActionPark,
@@ -857,13 +857,15 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
+        const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
         const deltas = new HostedTextDeltaStream(
           session.managed,
           promptId,
-          () => session.eventIngests?.get(promptId)?.wake(),
+          wakeIngest,
           ephemeralDeltasEnabled
             ? ensureHostedPromptDeltaBuffer(session, promptId)
             : undefined,
+          wakeIngest,
         );
         const commit = async (
           type: 'assistant' | 'tool_result',
@@ -922,8 +924,20 @@ export async function executeHostedTurn(
                     : undefined,
                   extensionAgents: extensionAgentsOf(session),
                   allowedToolNames: session.extensionAgentTools,
+                  processChildMember: !!(
+                    session.externalPackageChildren &&
+                    session.publicChildExtensionAgent
+                  ),
+                  extensionChild: session.externalPackageChildren
+                    ? session.publicChildExtensionAgent?.extensionAgent
+                    : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
+                  deliverables: session.stores?.deliverables,
+                  deliverableTracking: (() => {
+                    session.deliverableTracking?.untrackedWorkspacePaths.clear();
+                    return session.deliverableTracking;
+                  })(),
                   childRuns: session.childRuns,
                   monitors: session.monitors,
                   loops: session.loops,
@@ -1136,10 +1150,18 @@ export async function executeHostedTurn(
                       }
                     : {}),
                   ...(deltas ? { textDeltas: deltas } : {}),
+                  completeFinalOutput: async (attempt, usage, parts, model) => {
+                    const message = messageRecord('assistant', parts, model);
+                    const streamed = await deltas.takeMessageId();
+                    if (streamed !== undefined) message.uuid = streamed;
+                    await attempt(true, usage, message);
+                    parentUuid = message.uuid;
+                  },
                 });
           if (
             crashBeforeCommitSession === sessionId &&
-            !crashBeforeCommitFired
+            !crashBeforeCommitFired &&
+            !result.outputCommitted
           ) {
             // The stream's Finished marker is already durable (the model layer's
             // finally committed a usage-only output_committed); the assistant
@@ -1160,11 +1182,12 @@ export async function executeHostedTurn(
                 abort.signal.addEventListener('abort', release, { once: true });
             });
           }
-          await commit(
-            'assistant',
-            result.parts ?? [{ text: result.text }],
-            result.model,
-          );
+          if (!result.outputCommitted)
+            await commit(
+              'assistant',
+              result.parts ?? [{ text: result.text }],
+              result.model,
+            );
         } catch (cause) {
           if (monitorWakeNeedsRecovery(cause)) throw cause;
           const outcome = settledTurnOutcome(abort);

@@ -10,9 +10,11 @@ import type { MockInstance } from 'vitest';
 // Mock execFileSync before gh.ts is loaded. vi.mock is hoisted by vitest
 // above all imports, so gh.ts sees the mock when it imports node:child_process.
 const mockExecFileSync = vi.hoisted(() => vi.fn());
+const mockExecFile = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', () => ({
-  default: { execFileSync: mockExecFileSync },
+  default: { execFileSync: mockExecFileSync, execFile: mockExecFile },
   execFileSync: mockExecFileSync,
+  execFile: mockExecFile,
 }));
 
 import {
@@ -21,10 +23,14 @@ import {
   setGhHost,
   parseNdjson,
   gh,
+  ghAsync,
   ghRaw,
   ghWithInput,
   ghWithInputRetried,
   ensureAuthenticated,
+  ensureLocalAuth,
+  GH_NOT_AUTHENTICATED_MESSAGE,
+  isGhAuthError,
   isOwnerRepo,
   ghApiAllNested,
   currentUser,
@@ -639,5 +645,225 @@ describe('ghApiAllNested() paginates, decodes, and fails closed', () => {
     expect(
       ghApiAllNested('repos/o/r/commits/sha/check-runs', 'check_runs'),
     ).toHaveLength(509);
+  });
+});
+
+describe('ensureLocalAuth() & isGhAuthError()', () => {
+  let atomsWaitSpy: MockInstance<typeof Atomics.wait>;
+
+  beforeEach(() => {
+    mockExecFileSync.mockReset();
+    setGhHost(undefined);
+    vi.stubEnv('GH_HOST', '');
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv('GH_ENTERPRISE_TOKEN', '');
+    vi.stubEnv('GITHUB_ENTERPRISE_TOKEN', '');
+    atomsWaitSpy = vi.spyOn(Atomics, 'wait').mockReturnValue('ok');
+  });
+
+  afterEach(() => {
+    atomsWaitSpy.mockRestore();
+    setGhHost(undefined);
+  });
+
+  it('skips spawning gh when GH_TOKEN or GITHUB_TOKEN is set for github.com or *.ghe.com', () => {
+    vi.stubEnv('GH_TOKEN', 'tok_dotcom');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    setGhHost('corp.ghe.com');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', 'tok_fallback');
+    setGhHost('www.github.com:443');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it('does not accept GH_TOKEN for a GHES host, and accepts GH_ENTERPRISE_TOKEN without spawning', () => {
+    vi.stubEnv('GH_TOKEN', 'tok_dotcom_only');
+    setGhHost('ghe.example.com');
+    mockExecFileSync.mockReturnValueOnce(Buffer.from(''));
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+    expect(mockExecFileSync).toHaveBeenCalledWith(
+      'gh',
+      ['auth', 'token', '--hostname', 'ghe.example.com'],
+      expect.objectContaining({
+        stdio: ['ignore', 'ignore', 'pipe'],
+      }),
+    );
+
+    mockExecFileSync.mockReset();
+    vi.stubEnv('GH_ENTERPRISE_TOKEN', 'tok_ghe');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it('normalizes hostnames for gh auth token while preserving non-default ports and never buffering stdout', () => {
+    setGhHost('GHE.Corp:8443');
+    mockExecFileSync.mockReturnValueOnce(Buffer.from(''));
+    ensureLocalAuth();
+    expect(mockExecFileSync).toHaveBeenCalledWith(
+      'gh',
+      ['auth', 'token', '--hostname', 'ghe.corp:8443'],
+      expect.objectContaining({
+        stdio: ['ignore', 'ignore', 'pipe'],
+        timeout: 10_000,
+        env: expect.objectContaining({
+          CLICOLOR_FORCE: '0',
+          GH_HOST: 'GHE.Corp:8443',
+        }),
+      }),
+    );
+  });
+
+  it('retries once on transient keyring failure, skips retry on ENOENT, and throws clear login message', () => {
+    mockExecFileSync
+      .mockImplementationOnce(() => {
+        throw new Error('keyring locked');
+      })
+      .mockReturnValueOnce(Buffer.from(''));
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).toHaveBeenCalledTimes(2);
+    expect(atomsWaitSpy).toHaveBeenCalledTimes(1);
+
+    mockExecFileSync.mockReset();
+    atomsWaitSpy.mockClear();
+    const enoent = new Error('spawn gh ENOENT') as NodeJS.ErrnoException;
+    enoent.code = 'ENOENT';
+    mockExecFileSync.mockImplementation(() => {
+      throw enoent;
+    });
+    expect(() => ensureLocalAuth()).toThrow(GH_NOT_AUTHENTICATED_MESSAGE);
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+    expect(atomsWaitSpy).not.toHaveBeenCalled();
+  });
+
+  it('detects real gh authentication failures without false positives', () => {
+    expect(
+      isGhAuthError(
+        Object.assign(new Error('fail'), {
+          stderr: 'gh: Bad credentials (HTTP 401)',
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isGhAuthError(
+        new Error('To get started with GitHub CLI, please run:  gh auth login'),
+      ),
+    ).toBe(true);
+    expect(
+      isGhAuthError(
+        Object.assign(new Error('fail'), {
+          stderr: 'no oauth token found for ghe.corp',
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isGhAuthError(
+        Object.assign(new Error('fail'), {
+          stderr: 'gh: Not Found (HTTP 404)',
+        }),
+      ),
+    ).toBe(false);
+    expect(isGhAuthError(new Error('gh: HTTP 502: Bad Gateway'))).toBe(false);
+  });
+});
+
+describe('ghAsync()', () => {
+  beforeEach(() => {
+    mockExecFile.mockReset();
+  });
+
+  it('normalizes CRLF, trims output, and forwards ghEnv + timeout', async () => {
+    setGhHost('ghe.example.com');
+    try {
+      mockExecFile.mockImplementationOnce(
+        (
+          _bin: string,
+          _args: string[],
+          opts: { env?: Record<string, string>; timeout?: number },
+          cb: (err: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          expect(opts.env?.['GH_HOST']).toBe('ghe.example.com');
+          expect(opts.timeout).toBeGreaterThan(0);
+          cb(null, 'line1\r\nline2\r\n', '');
+        },
+      );
+      await expect(
+        ghAsync(['api', 'repos/o/r/actions/jobs/1/logs'], { timeoutMs: 5000 }),
+      ).resolves.toBe('line1\nline2');
+    } finally {
+      setGhHost(undefined);
+    }
+  });
+
+  it('does not retry non-transient 404 errors and attaches stderr', async () => {
+    mockExecFile.mockImplementationOnce(
+      (
+        _bin: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(new Error('Command failed'), '', 'gh: Not Found (HTTP 404)\n');
+      },
+    );
+    await expect(
+      ghAsync(['api', 'repos/o/r/actions/jobs/99/logs']),
+    ).rejects.toMatchObject({ stderr: 'gh: Not Found (HTTP 404)\n' });
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts retry when remaining timeoutMs cannot fit the backoff delay', async () => {
+    mockExecFile.mockImplementationOnce(
+      (
+        _bin: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(new Error('Command failed'), '', 'Bad Gateway (HTTP 502)');
+      },
+    );
+    await expect(
+      ghAsync(['api', 'repos/o/r/actions/jobs/1/logs'], { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ stderr: 'Bad Gateway (HTTP 502)' });
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a transient 502 when timeoutMs allows and succeeds on retry', async () => {
+    vi.useFakeTimers();
+    try {
+      mockExecFile
+        .mockImplementationOnce(
+          (
+            _bin: string,
+            _args: string[],
+            _opts: unknown,
+            cb: (err: Error | null, stdout: string, stderr: string) => void,
+          ) => {
+            cb(new Error('Command failed'), '', 'Bad Gateway (HTTP 502)');
+          },
+        )
+        .mockImplementationOnce(
+          (
+            _bin: string,
+            _args: string[],
+            _opts: unknown,
+            cb: (err: Error | null, stdout: string, stderr: string) => void,
+          ) => {
+            cb(null, 'ok\n', '');
+          },
+        );
+      const pending = ghAsync(['api', 'repos/o/r/actions/jobs/1/logs'], {
+        timeoutMs: 30_000,
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(pending).resolves.toBe('ok');
+      expect(mockExecFile).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
