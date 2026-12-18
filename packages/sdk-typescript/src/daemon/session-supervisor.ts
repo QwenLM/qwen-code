@@ -70,14 +70,14 @@ export function validateSupervisorResult(
 ) {
   const result = value as { items: SessionSupervisorItem[]; roundId?: string };
   if (
+    !Array.isArray(result?.items) ||
+    result.items.length !== ids.size ||
     ((roundId !== undefined || result?.roundId !== undefined) &&
       (typeof result?.roundId !== 'string' ||
         !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(result.roundId) ||
         (roundId !== undefined &&
           roundId !== 'new' &&
-          result.roundId !== roundId) ||
-        result.items?.length !== ids.size)) ||
-    !Array.isArray(result?.items) ||
+          result.roundId !== roundId))) ||
     result.items.some(
       (item) =>
         item?.workspaceId !== workspaceId ||

@@ -108,6 +108,33 @@ it('classifies eventless idle sessions by exact reference with no tools or ambie
   ]);
 });
 
+it('triages 5–10 PR signals and skips more than 10', async () => {
+  const fetch = transport();
+  const signals = (count: number) =>
+    Array.from({ length: count }, (_, i) => `#${i + 1} open`);
+  const results = await createSupervisorTriage()({
+    ...options,
+    sessions: [
+      { ...session, sessionId: 'five', prSignals: signals(5) },
+      { ...session, sessionId: 'ten', prSignals: signals(10) },
+      { ...session, sessionId: 'eleven', prSignals: signals(11) },
+    ],
+  });
+  expect(results.map((r) => r.category)).toEqual([
+    'followup',
+    'followup',
+    'unknown',
+  ]);
+  expect(results[2].diagnostic).toBe('insufficient');
+  const sent = JSON.parse(
+    JSON.parse(String(fetch.mock.calls[0][1].body)).messages[1].content,
+  ) as Array<{ sessionId: string; prSignals: string[] }>;
+  expect(sent.map((s) => [s.sessionId, s.prSignals.length])).toEqual([
+    ['five', 5],
+    ['ten', 10],
+  ]);
+});
+
 it('keeps local floors, rejects incomplete, ambiguous and suspect inputs, blocks mixed scope', async () => {
   const fetch = transport();
   const run = createSupervisorTriage();

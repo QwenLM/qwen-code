@@ -119,12 +119,13 @@ async function start(remote = false) {
       body: JSON.stringify(body),
       signal,
     });
-  const confirm = (body: unknown) =>
+  const confirm = (body: unknown, headers = {}) =>
     fetch(url.replace('/triage', '/follow-up'), {
       method: 'POST',
       headers: {
         Authorization: 'Bearer test',
         'Content-Type': 'application/json',
+        ...headers,
       },
       body: JSON.stringify(body),
     });
@@ -144,15 +145,28 @@ async function start(remote = false) {
 
 describe('Session Supervisor HTTP', () => {
   it('never reads on GET, strict denial, wrong token or remote listener', async () => {
-    const { url, post, read } = await start();
+    const { url, post, read, confirm, followUp } = await start();
     expect((await fetch(url)).status).toBe(404);
     expect((await post(selection, { 'x-deny': 'true' })).status).toBe(401);
     expect(
       (await post(selection, { Authorization: 'Bearer other' })).status,
     ).toBe(403);
+    const body = {
+      sessionId: 's',
+      version: 'v',
+      prompt: 'progress',
+      confirmed: true,
+    };
+    expect((await confirm(body, { 'x-deny': 'true' })).status).toBe(401);
+    expect(
+      (await confirm(body, { Authorization: 'Bearer other' })).status,
+    ).toBe(403);
+    expect(followUp).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
     const remote = await start(true);
     expect((await remote.post()).status).toBe(403);
+    expect((await remote.confirm(body)).status).toBe(403);
+    expect(remote.followUp).not.toHaveBeenCalled();
     expect(remote.read).not.toHaveBeenCalled();
   });
   it('rejects extra data, duplicates, missing model and invalid sizes before lookup', async () => {
