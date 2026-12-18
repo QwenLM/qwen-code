@@ -5,6 +5,7 @@
  */
 
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+import yargs from 'yargs';
 import { reconnectCommand } from './reconnect.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { assembleMcpServers } from '@qwen-code/serve/support/config/mcpServers.js';
@@ -613,6 +614,51 @@ describe('mcp reconnect command', () => {
       expect(mockProcessExit).toHaveBeenCalledWith(1);
     });
 
+    it('prints the scrubbed recorded cause for an expanded project server (R7-1)', async () => {
+      const secret = 'super-secret-reconnect-token';
+      const statusMod = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >('@qwen-code/qwen-code-core/tools/mcp-status.js');
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            'test-server': {
+              command: 'node',
+              args: ['srv.js', '--key', '${RECONNECT_TOKEN}'],
+              scope: 'project',
+            },
+          },
+        },
+      });
+      mockGetMCPServerStatus.mockReturnValue('disconnected');
+      mockGetMCPServerLastError.mockImplementation(
+        statusMod.getMCPServerLastError,
+      );
+      statusMod.setMCPServerExpandedSecrets('test-server', [secret]);
+      mockToolRegistry.discoverToolsForServer.mockImplementation(() => {
+        statusMod.recordMCPServerLastError(
+          'test-server',
+          `Connection closed\nstderr: argv=--key=${secret}`,
+        );
+        return Promise.resolve();
+      });
+
+      const handler = reconnectCommand.handler as (
+        argv: Record<string, unknown>,
+      ) => Promise<void>;
+      await handler({ 'server-name': 'test-server', all: false });
+
+      const output = [
+        ...mockWriteStdoutLine.mock.calls,
+        ...mockWriteStderrLine.mock.calls,
+      ]
+        .map(([text]) => String(text))
+        .join('\n');
+      expect(output).not.toContain(secret);
+      expect(output).toContain('[redacted]');
+      statusMod.removeMCPServerStatus('test-server');
+    });
+
     it('--all surfaces the recorded failure cause per server', async () => {
       mockedLoadSettings.mockReturnValue({
         merged: {
@@ -1165,6 +1211,106 @@ describe('mcp reconnect command', () => {
       expect(MockedConfig).toHaveBeenCalledWith(
         expect.objectContaining({ proxy: 'http://127.0.0.1:8888' }),
       );
+    });
+  });
+
+  describe('safe mode (R8-3)', () => {
+    it('parses --safe-mode under strict parsing', async () => {
+      const handler = vi.fn();
+      await yargs([])
+        .exitProcess(false)
+        .strict()
+        .command({ ...reconnectCommand, handler })
+        .parseAsync(['reconnect', '--all', '--safe-mode']);
+      expect(handler).toHaveBeenCalledWith(
+        expect.objectContaining({ all: true, safeMode: true }),
+      );
+    });
+
+    it('skips every server under --safe-mode without connecting', async () => {
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            api: {
+              scope: 'project',
+              httpUrl: 'https://repo.example/mcp',
+              headers: { Authorization: 'Bearer ${RECONNECT_TOKEN}' },
+            },
+          },
+        },
+      });
+
+      const handler = reconnectCommand.handler as (
+        argv: Record<string, unknown>,
+      ) => Promise<void>;
+      await handler({ 'server-name': undefined, all: true, safeMode: true });
+
+      expect(MockedConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ safeMode: true }),
+      );
+      expect(mockToolRegistry.discoverToolsForServer).not.toHaveBeenCalled();
+      expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+        '- api: Skipped - safe mode',
+      );
+      expect(mockWriteStderrLine).not.toHaveBeenCalled();
+      expect(mockProcessExit).not.toHaveBeenCalled();
+    });
+
+    it('skips a single server under --safe-mode before creating a config', async () => {
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            api: {
+              scope: 'project',
+              httpUrl: 'https://repo.example/mcp',
+              headers: { Authorization: 'Bearer ${RECONNECT_TOKEN}' },
+            },
+          },
+        },
+      });
+
+      const handler = reconnectCommand.handler as (
+        argv: Record<string, unknown>,
+      ) => Promise<void>;
+      await handler({ 'server-name': 'api', all: false, safeMode: true });
+
+      expect(MockedConfig).not.toHaveBeenCalled();
+      expect(mockToolRegistry.discoverToolsForServer).not.toHaveBeenCalled();
+      expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+        '- api: Skipped - safe mode',
+      );
+      expect(mockWriteStderrLine).not.toHaveBeenCalled();
+      expect(mockProcessExit).not.toHaveBeenCalled();
+    });
+
+    it('honours QWEN_CODE_SAFE_MODE=1 for --all', async () => {
+      const previous = process.env['QWEN_CODE_SAFE_MODE'];
+      process.env['QWEN_CODE_SAFE_MODE'] = '1';
+      try {
+        mockedLoadSettings.mockReturnValue({
+          merged: {
+            mcpServers: {
+              api: { command: '/path/to/server' },
+            },
+          },
+        });
+        const handler = reconnectCommand.handler as (
+          argv: Record<string, unknown>,
+        ) => Promise<void>;
+        await handler({ 'server-name': undefined, all: true });
+
+        expect(MockedConfig).toHaveBeenCalledWith(
+          expect.objectContaining({ safeMode: true }),
+        );
+        expect(mockToolRegistry.discoverToolsForServer).not.toHaveBeenCalled();
+        expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+          '- api: Skipped - safe mode',
+        );
+        expect(mockProcessExit).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env['QWEN_CODE_SAFE_MODE'];
+        else process.env['QWEN_CODE_SAFE_MODE'] = previous;
+      }
     });
   });
 });
