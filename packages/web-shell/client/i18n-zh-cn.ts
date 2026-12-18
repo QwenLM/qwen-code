@@ -11,6 +11,7 @@ import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-mess
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_ZH } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
@@ -32,6 +33,7 @@ import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
@@ -40,14 +42,19 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markd
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH } from './components/managed/local-workspace-managed-import-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_ZH } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
+import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
@@ -357,8 +364,6 @@ export const ZH: Messages = {
   'managed.discarded': '已丢弃本次请求。草稿已放回输入框。',
   'managed.newRequired': '请新建任务后发送消息。',
   'managed.truncated': '[详情已截断]',
-  'managed.userShell.timedOut': '已超时',
-  'managed.userShell.exitCode': (v) => `退出码：${v?.code}`,
   'managed.actions.title': '待处理请求',
   'managed.actions.root': '当前会话',
   'managed.actions.child': (v) => `子会话 · ${v?.session}`,
@@ -1112,7 +1117,6 @@ export const ZH: Messages = {
   'timeline.noActivity': '无活动',
   'timeline.sessionTimeline': '会话时间线',
   'timeline.outline': '会话目录',
-  'turn.failedCalls': (v) => `失败 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 轮`,
   'timeline.chapter': '会话章节',
   'timeline.chapterTurns': (v) => `${v?.count ?? 0} 轮`,
@@ -1488,6 +1492,8 @@ export const ZH: Messages = {
   'restartRecovery.hide': '收起',
   'restartRecovery.continue': '继续',
   'restartRecovery.continueAll': '全部继续',
+  'restartRecovery.dismiss': '忽略',
+  'restartRecovery.dismissAll': '全部忽略',
   'restartRecovery.confirmToolTurn': '确认并继续',
   'restartRecovery.toolTurnHint':
     '任务在工具调用中中断；继续会先把未完成的调用标记为失败，再由模型接续。',
@@ -1497,8 +1503,11 @@ export const ZH: Messages = {
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',
+  'restartRecovery.dismissFailed': '无法忽略',
   'restartRecovery.batchStopped':
     'Daemon 未回复；前面的会话可能已在运行，请先确认会话状态再重试。',
+  'restartRecovery.dismissBatchStopped':
+    'Daemon 未回复；前面的忽略操作可能已生效，请刷新后再重试。',
   'restartRecovery.loadFailed': '无法读取中断任务',
   'restartRecovery.retry': '重试',
   'restartRecovery.truncated':
@@ -1770,9 +1779,7 @@ export const ZH: Messages = {
   'contextUsage.ofUsed': '占已用量',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': '已用',
-  'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '查看明细',
-  'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'daemon.title': 'Daemon 状态',
   'daemon.connection.title': '远程连接',
   'daemon.connection.target': '当前目标',
@@ -2113,6 +2120,13 @@ export const ZH: Messages = {
   'editor.historyCancel': '取消',
   'editor.historyDeletePrompt': '移除此条历史？',
   'editor.historyDeleteConfirm': '移除',
+  'editor.longSessionHintShort': '会话较长，建议新建会话',
+  'editor.longSessionHint': '会话较长，新建会话可能获得更好的效果。',
+  'editor.continuationTitle': '引用当前会话，在新会话中继续任务',
+  'editor.continuationPrompt': '请先阅读原会话，从上次停下的地方继续。',
+  'editor.continuationUnavailable': '暂时无法读取原会话，请重试或移除引用。',
+  'editor.continuationAttachments':
+    '仅支持接续文字和文件引用，请先处理其他附件或输入。',
   'editor.newSessionSuggestionTitle': '这条消息看起来像新话题',
   'editor.newSessionSuggestionStart': '在新会话发送',
   'editor.btwSuggestionTitle': '这条消息看起来像顺带一问',
@@ -2654,6 +2668,17 @@ export const ZH: Messages = {
       : '本地文件需要重新连接。打开「本地文件」即可重新授权。',
   ...FILES_MESSAGES_ZH,
   ...ACTIVITY_MESSAGES_ZH,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
+        'runningCommands.history.failed': (v) => `失败 ${v?.count}`,
+        'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
+        'runningCommands.history.unknown': (v) => `未知 ${v?.count}`,
+        'runningCommands.history.first': '定位首个失败的命令',
+        'runningCommands.history.poll': (v) =>
+          `等待 ${v?.waits} 次 · 检查 ${v?.checks} 次`,
+      } satisfies Messages)),
   'rightPanel.add': '添加页签',
   'attachment.showPreview': '预览',
   'attachment.showSource': '源码',
@@ -3018,6 +3043,10 @@ export const ZH: Messages = {
     `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `重试中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': '有活动任务',
   'sidebar.activityUnknown': '后台活动状态未知',
   'sidebar.waitingForApproval': '等待批准',
@@ -3278,6 +3307,17 @@ export const ZH: Messages = {
   'shell.result.empty': '无输出',
   'shell.result.unavailable': '无法获取此工具调用的输出。',
   'shell.result.exited': (v) => `退出码 ${v?.code}`,
+  'shell.card.aborted': '已中止',
+  'shell.card.timedOut': '已超时',
+  'shell.card.failed': '失败',
+  'shell.card.exitCode': (v) => `退出码 ${v?.code}`,
+  'shell.card.rerun': '重新运行',
+  'shell.card.edit': '编辑命令',
+  'shell.card.stop': '停止',
+  'shell.card.openTerminal': '在终端中打开',
+  'shell.card.expand': '展开全部',
+  'shell.card.collapse': '收起',
+  'shell.card.copyOutput': '复制输出',
   'turnCalls.open': '查看工具调用',
   'turnCalls.title': '工具调用',
   'turnCalls.count': (v) => `共 ${v?.count ?? 0} 次工具调用`,
@@ -3492,6 +3532,20 @@ export const ZH: Messages = {
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'recap.unavailable': '暂无可用摘要。',
+        'recap.goal': '目标（请求摘录）',
+        'recap.done': '已完成',
+        'recap.blocked': '阻塞',
+        'recap.next': '下一步',
+        'recap.request': '定位请求',
+        'recap.answer': '定位回复',
+        'recap.draft': '将下一步填入草稿',
+        'recap.sourceMissing': '来源已不可用，请重新运行 /recap。',
+        'recap.draftBlocked': '草稿未改动。请核对来源，并使用空白消息输入框。',
+      }),
   'rewind.action': '回退',
   'rewind.confirm': '确认回退',
   'rewind.empty': '当前会话没有可回退的快照。',
@@ -4013,13 +4067,14 @@ export const ZH: Messages = {
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
-  'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
   'model.search': '搜索模型',
   'reasoning.options': '选项',
   'reasoning.thinking': '深度思考',
   'reasoning.thinkingOff': '深度思考已关闭',
   'reasoning.effort': '思考强度',
+  'reasoning.effort.none': '关闭',
+  'reasoning.effort.default': '开启',
   'reasoning.effort.low': '低',
   'reasoning.effort.medium': '中',
   'reasoning.effort.high': '高',
@@ -4278,6 +4333,7 @@ export const ZH: Messages = {
   'contextUsage.unavailable': '当前会话无法读取上下文使用情况。',
   'contextUsage.unknown': '当前会话尚无已观测的上下文占用数据。',
   ...TOKEN_USAGE_MESSAGES_ZH,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH,
   ...CHANNEL_EVENTS_MESSAGES_ZH,
   'trajectory.title': '轨迹',
   'trajectory.description': '查看时间和 token',
@@ -4393,6 +4449,11 @@ export const ZH: Messages = {
   'status.disconnected': '断开连接',
   'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.retryNow': '立即重试',
+  'stream.retryStatus': (v) =>
+    `重试中 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `重试中（第 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} 次），${v?.remaining ?? '0s'} 后重试`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -5588,12 +5649,16 @@ export const ZH: Messages = {
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
-  'welcome.explore': '了解项目',
-  'welcome.explorePrompt':
-    '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
-  'welcome.run': '如何运行',
-  'welcome.runPrompt':
-    '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': '了解项目',
+        'welcome.explorePrompt':
+          '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
+        'welcome.run': '如何运行',
+        'welcome.runPrompt':
+          '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
+      } satisfies Messages)),
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
@@ -5620,6 +5685,7 @@ export const ZH: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...DAEMON_CLEANUP_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
@@ -5628,13 +5694,18 @@ export const ZH: Messages = {
   ...OVERVIEW_MESSAGES_ZH,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S1_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
+  ...WATCH_FIX_CHECK_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
+  ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
+  ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,
 };

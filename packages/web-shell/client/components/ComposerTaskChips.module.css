@@ -103,6 +103,15 @@
   );
 }
 
+.chip[data-kind='shell'] {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.chip[data-kind='shell'] .chipLabel {
+  max-inline-size: 22ch;
+}
+
 .chipLabel {
   overflow: hidden;
   white-space: nowrap;

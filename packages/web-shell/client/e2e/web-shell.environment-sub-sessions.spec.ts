@@ -280,6 +280,13 @@ test('unifies active sub-session fleet into the bottom composer chips with popov
   await expect(sessionChip).toBeVisible();
   await expect(sessionChip).toHaveText('1 sub-session waiting (1/5)');
 
+  if (evidenceOut) {
+    mkdirSync(evidenceOut, { recursive: true });
+    await page.screenshot({
+      path: resolve(evidenceOut, 'after-desktop-collapsed.png'),
+    });
+  }
+
   await sessionChip.click();
   const list = page.getByTestId('composer-task-list');
   await expect(list).toBeVisible();
@@ -359,9 +366,9 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
   );
   await expect(sessionChip).toBeVisible();
   await expect(sessionChip).toHaveText('5 sub-sessions (0/10)');
-  await expect(chips.locator('button[data-kind="shell"]')).toHaveText(
-    '1 shell',
-  );
+  const shellChip = chips.locator('button[data-kind="shell"]');
+  await expect(shellChip).toContainText('1 shell');
+  await expect(shellChip).toContainText('npm run test:watch');
 
   if (evidenceOut) {
     mkdirSync(evidenceOut, { recursive: true });

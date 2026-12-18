@@ -16,8 +16,8 @@ import {
 import { listMcpServers } from './list.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
-import { assembleMcpServers } from '../../config/mcpServers.js';
-import { loadMcpApprovals } from '../../config/mcpApprovals.js';
+import { assembleMcpServers } from '@qwen-code/serve/support/config/mcpServers.js';
+import { loadMcpApprovals } from '@qwen-code/serve/support/config/mcpApprovals.js';
 import {
   createMcpClient,
   createTransport,
@@ -45,7 +45,7 @@ const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const mockRecordMCPServerLastError = vi.hoisted(() => vi.fn());
 const mockGetStderrTail = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),
@@ -54,10 +54,10 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(),
 }));
-vi.mock('../../config/mcpServers.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpServers.js', () => ({
   assembleMcpServers: vi.fn((servers) => servers ?? {}),
 }));
-vi.mock('../../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   loadMcpApprovals: vi.fn(() => ({
     getState: vi.fn(() => 'approved'),
   })),

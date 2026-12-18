@@ -2767,7 +2767,7 @@ syncBuiltinESMExports();
 
     writeFile(
       rootDir,
-      'packages/cli/src/i18n/locales/en.json',
+      'packages/serve/src/support/i18n/locales/en.json',
       '{"hello":"world"}\n',
     );
     writeFile(

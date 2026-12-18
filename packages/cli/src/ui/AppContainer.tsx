@@ -1393,8 +1393,9 @@ export const AppContainer = (props: AppContainerProps) => {
     });
 
     registerCleanup(async () => {
-      if (config.getShellExecutionSandbox?.()) return;
-      const ideClient = await IdeClient.getInstance();
+      const sandboxed = Boolean(config.getShellExecutionSandbox?.());
+      if (sandboxed && !config.getIdeMode()) return;
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       await ideClient.disconnect();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3350,7 +3351,7 @@ export const AppContainer = (props: AppContainerProps) => {
         humanInputProvenanceUnavailableRef.current = false;
         setPendingPastes(new Map());
       }
-      const displayText = options?.displayText;
+      let displayText = options?.displayText;
       const unchangedRestoredSubmission =
         restoredSubmission !== null &&
         restoredSubmission.modelText === (displayText ?? submittedValue);
@@ -3371,7 +3372,7 @@ export const AppContainer = (props: AppContainerProps) => {
       const provenanceEnabled =
         !vimEnabled && submittedPromptCandidate !== undefined;
       const trimmedSubmittedPrompt = submittedPromptCandidate?.trim();
-      let submittedPrompt = submittedPromptProvenanceUnavailable
+      const submittedPrompt = submittedPromptProvenanceUnavailable
         ? undefined
         : !provenanceEnabled
           ? undefined
@@ -3403,19 +3404,6 @@ export const AppContainer = (props: AppContainerProps) => {
       if (isSlashCommand(userPromptText) || isBtwCommand(userPromptText)) {
         humanInput = undefined;
       }
-      const submissionMetadata =
-        displayText !== undefined ||
-        humanInput !== undefined ||
-        pasteExpansions?.size
-          ? ([
-              {
-                displayText,
-                humanInput,
-                ...(hasUnknownInput ? { hasUnknownInput: true } : {}),
-                ...(pasteExpansions?.size ? { pasteExpansions } : {}),
-              },
-            ] as const)
-          : ([] as const);
       // A cancelled turn comes back to the composer as the user's own text;
       // re-send the model-bound copy so its consumed notice is not lost.
       if (
@@ -3533,10 +3521,28 @@ export const AppContainer = (props: AppContainerProps) => {
         }
       }
       // The one-shot notices above are model-only context; whenever one was
-      // added, the composer-side text is the display projection (#11553).
-      if (submittedPrompt === undefined && submittedValue !== userPromptText) {
-        submittedPrompt = userPromptText;
+      // added and no projection already carries the composer text, keep it in
+      // displayText without fabricating submittedPrompt provenance (#11553).
+      if (
+        submittedPrompt === undefined &&
+        displayText === undefined &&
+        submittedValue !== userPromptText
+      ) {
+        displayText = userPromptText;
       }
+      const submissionMetadata =
+        displayText !== undefined ||
+        humanInput !== undefined ||
+        pasteExpansions?.size
+          ? ([
+              {
+                displayText,
+                humanInput,
+                ...(hasUnknownInput ? { hasUnknownInput: true } : {}),
+                ...(pasteExpansions?.size ? { pasteExpansions } : {}),
+              },
+            ] as const)
+          : ([] as const);
       if (options?.deferUntilIdle) {
         addMessage(
           submittedValue,

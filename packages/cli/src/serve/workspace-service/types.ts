@@ -25,20 +25,20 @@ import type {
   ServeWorkspacePreflightStatus,
   DaemonStatusProvider,
 } from '@qwen-code/acp-bridge';
-import type { SkillToggleBlock } from '../../config/skill-settings.js';
+import type { SkillToggleBlock } from '@qwen-code/serve/support/config/skill-settings.js';
 import type { WorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import type {
   PermissionRuleType,
   PermissionSettingsScope,
   QwenPermissionSettings,
-} from '../../config/permission-settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
 import type {
   SettingScope,
   EnvReloadResult,
   LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
-import type { WorkspaceVoiceStatus } from '../../services/voice-service.js';
-import type { VoiceMode } from '../../services/voice-settings.js';
+import type { WorkspaceVoiceStatus } from '@qwen-code/serve/support/services/voice-service.js';
+import type { VoiceMode } from '@qwen-code/serve/support/services/voice-settings.js';
 import type { WorkspaceProvidersStatusProvider } from '../workspace-providers-status.js';
 import type { WorkspaceSkillsStatusProvider } from '../workspace-skills-status.js';
 import type { ServeModelProviderRuntimeSyncResult } from '../types.js';

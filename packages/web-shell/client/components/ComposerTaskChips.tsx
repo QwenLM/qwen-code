@@ -51,6 +51,8 @@ import {
   type SubSessionFleetBucket,
   type SubSessionFleetEntry,
 } from './panels/sub-session-fleet-model';
+import { sanitizeControlChars } from './messages/toolFormatting';
+import { useLiveRuntimeMs } from './tasks/task-runtime-format';
 import styles from './ComposerTaskChips.module.css';
 
 export interface ComposerSubSessionFleetProps {
@@ -74,6 +76,7 @@ export interface ComposerTaskChipsProps {
   tasks: readonly ComposerChipTask[];
   /** Active session key; resets any open task list when switching sessions. */
   sessionKey?: string;
+  taskSnapshotAt?: number;
   /** Whether background agents get a chip (hosts without agent surfaces opt out). */
   includeAgents: boolean;
   /** Select a task; direct single-chip activation also allows collapsing it. */
@@ -129,10 +132,21 @@ function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
   }
 }
 
+function shellTaskLabel(
+  task: Extract<ComposerChipTask, { kind: 'shell' }>,
+): string {
+  return (
+    task.label.trim() ||
+    task.description.trim() ||
+    task.command.trim() ||
+    task.id
+  );
+}
+
 function taskLabel(task: ComposerChipTask): string {
   switch (task.kind) {
     case 'shell':
-      return task.command;
+      return shellTaskLabel(task);
     case 'monitor':
       return task.description;
     case 'session':
@@ -162,6 +176,32 @@ function isWaiting(task: ComposerChipTask): boolean {
 
 function isMoving(task: ComposerChipTask): boolean {
   return task.status === 'running' || task.status === 'pausing';
+}
+
+function ShellChipLabel({
+  task,
+  receivedAt,
+  count,
+}: {
+  task: Extract<ComposerChipTask, { kind: 'shell' }>;
+  receivedAt?: number;
+  count: string;
+}) {
+  const { liveRuntimeMs, now } = useLiveRuntimeMs(
+    task.id,
+    true,
+    task.runtimeMs,
+  );
+  if (!receivedAt || now - receivedAt >= 10_000)
+    return <span className={styles.chipLabel}>{count}</span>;
+  const name = sanitizeControlChars(explainDisplayLabel(taskLabel(task)));
+  return (
+    <>
+      <span className="sr-only">{count}: </span>
+      <bdi className={styles.chipLabel}>{name}</bdi>
+      <bdi className={styles.elapsed}> · {formatRuntime(liveRuntimeMs)}</bdi>
+    </>
+  );
 }
 
 function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
@@ -260,6 +300,7 @@ export const ComposerTaskChips = forwardRef<
   {
     tasks,
     sessionKey,
+    taskSnapshotAt,
     includeAgents,
     onSelectTask,
     isTaskOpen,
@@ -981,7 +1022,15 @@ export const ComposerTaskChips = forwardRef<
                   <CirclePauseIcon />
                 )}
               </span>
-              <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              {single?.kind === 'shell' && single.status === 'running' ? (
+                <ShellChipLabel
+                  task={single}
+                  receivedAt={taskSnapshotAt}
+                  count={groupLabel(group)}
+                />
+              ) : (
+                <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              )}
             </button>
           );
           // The wrapper is unconditional so the chip node keeps its identity
