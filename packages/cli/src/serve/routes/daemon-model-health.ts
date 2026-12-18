@@ -28,6 +28,18 @@ export interface RegisterDaemonModelHealthRoutesDeps {
   authorize?: (req: Request) => boolean;
 }
 
+export function collectConfiguredProviderHealthTargetsFromSettings(
+  settings: Pick<Settings, 'modelProviders' | 'providerProtocol' | 'security'>,
+  env: Record<string, string | undefined> = {},
+): ConfiguredProviderHealthTarget[] {
+  return collectConfiguredProviderHealthTargets(
+    settings.modelProviders,
+    settings.providerProtocol,
+    env,
+    settings,
+  );
+}
+
 export function collectConfiguredProviderHealthTargets(
   modelProviders: Record<string, ModelConfig[] | undefined> | undefined,
   providerProtocol: ProviderProtocolConfig | undefined,

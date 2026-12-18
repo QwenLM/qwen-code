@@ -152,7 +152,7 @@ import {
   type ConfiguredProviderHealthTarget,
 } from './model-route-health.js';
 import {
-  collectConfiguredProviderHealthTargets,
+  collectConfiguredProviderHealthTargetsFromSettings,
   registerDaemonModelHealthRoutes,
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
@@ -3078,12 +3078,9 @@ export function createServeApp(
       deps.resolveConfiguredProviderHealthTargets ??
       (() => {
         try {
-          const settings = loadLiveSettings();
-          return collectConfiguredProviderHealthTargets(
-            settings.modelProviders,
-            settings.providerProtocol,
+          return collectConfiguredProviderHealthTargetsFromSettings(
+            loadLiveSettings(),
             daemonEnvAtBoot,
-            settings,
           );
         } catch {
           return [];
