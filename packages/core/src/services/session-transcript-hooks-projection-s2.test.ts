@@ -377,15 +377,17 @@ describe('session transcript S2: hook projection fast path & debounced persisten
 
     // Re-load projection from disk (hookTurns cache empty) and invoke
     // readProjectedHookTurn directly to prove loadFullIndex is called 0 times
-    // on a cache-miss sidecar filter pass.
+    // on a cache-miss sidecar filter pass and that disk_hit parses ad === 0.
     clearSessionTranscriptIndexCacheEntriesForTest();
+    projModes.length = 0;
     await reader.readTurnIndexPage(SESSION_ID);
+    expect(projModes.map((e) => e.mode)).toEqual(['disk_hit']);
     const stat = await fs.stat(filePath);
     const cachedProjection = getCachedTurnProjection({
       filePath,
       fileIdentity: { dev: stat.dev, ino: stat.ino },
       snapshotSize: stat.size,
-      lastUpdated: stat.mtime.toISOString(),
+      lastUpdated: new Date(stat.mtimeMs).toISOString(),
     });
     expect(cachedProjection).toBeDefined();
     const loadFullIndex = vi.fn(async () => {

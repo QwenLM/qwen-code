@@ -311,40 +311,41 @@ async function loadCachedTelemetrySidecar(
   while (true) {
     const existing = telemetrySidecarCache.get(key);
 
-    // Fast stat-only check: avoid opening the file when nothing changed.
-    try {
-      const lstat = await fsPromises.lstat(filePath);
-      if (lstat.isFile()) {
-        if (
-          existing &&
-          existing.dev === lstat.dev &&
-          existing.ino === lstat.ino &&
-          existing.size === lstat.size &&
-          existing.mtimeMs === lstat.mtimeMs &&
-          existing.ctimeMs === lstat.ctimeMs &&
-          existing.parsedBytes === lstat.size
-        ) {
-          touchSidecarCacheEntry(key, existing);
-          sidecarCacheStatsForTest.hits += 1;
-          return {
-            kind: 'loaded',
-            records: existing.records,
-            hookRecordsByPromptId: existing.hookRecordsByPromptId,
-            trailingRecords: [],
-          };
+    // Fast stat-only check when already cached: avoid opening the file if unchanged.
+    if (existing) {
+      try {
+        const lstat = await fsPromises.lstat(filePath);
+        if (lstat.isFile()) {
+          if (
+            existing.dev === lstat.dev &&
+            existing.ino === lstat.ino &&
+            existing.size === lstat.size &&
+            existing.mtimeMs === lstat.mtimeMs &&
+            existing.ctimeMs === lstat.ctimeMs &&
+            existing.parsedBytes === lstat.size
+          ) {
+            touchSidecarCacheEntry(key, existing);
+            sidecarCacheStatsForTest.hits += 1;
+            return {
+              kind: 'loaded',
+              records: existing.records,
+              hookRecordsByPromptId: existing.hookRecordsByPromptId,
+              trailingRecords: [],
+            };
+          }
+          if (lstat.size > SIDECAR_CACHE_MAX_FILE_BYTES) {
+            deleteSidecarCacheEntry(key);
+            return { kind: 'stream' };
+          }
         }
-        if (lstat.size > SIDECAR_CACHE_MAX_FILE_BYTES) {
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
           deleteSidecarCacheEntry(key);
-          return { kind: 'stream' };
+          return { kind: 'empty' };
         }
+        // Fall through to openNoFollow for uniform error handling.
       }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        deleteSidecarCacheEntry(key);
-        return { kind: 'empty' };
-      }
-      // Fall through to openNoFollow for uniform error handling.
     }
 
     const inFlight = inFlightSidecarLoads.get(key);
