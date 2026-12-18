@@ -83,6 +83,30 @@ describe('hourly ledger coverage', () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
+  it('uses a provider total only when components are absent, just like the daily ledger', async () => {
+    write(home, [
+      row({ totalTokens: 999 }),
+      row({
+        model: 'total-only',
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 42,
+      }),
+    ]);
+    const sources = await loadUsageDashboardSources([home]);
+    const result = await hourly(sources);
+    expect(result.partial).toBe(false);
+    expect(result.hours[9]).toMatchObject({
+      totalTokens: 152,
+      models: [
+        { model: 'first', totalTokens: 110 },
+        { model: 'total-only', totalTokens: 42 },
+      ],
+    });
+  });
+
   it('uses snapshot evidence, subtracts only exact copies across roots, and normalizes reasoning once', async () => {
     const a = path.join(home, 'a');
     const b = path.join(home, 'b');

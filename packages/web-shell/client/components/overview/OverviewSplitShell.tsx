@@ -310,6 +310,7 @@ export interface OverviewWithSideSessionProps {
   sideSession: OverviewSideSessionController;
   host?: OverviewSideSessionHost;
   displayRows: readonly OverviewDisplayRow[];
+  cardsById: ReadonlyMap<string, SessionCard>;
   sessionByIdentity: ReadonlyMap<string, DaemonSessionSummary>;
   registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
   scopeByWorkspace: boolean;
@@ -416,6 +417,7 @@ export function OverviewWithSideSession({
   sideSession,
   host,
   displayRows,
+  cardsById,
   sessionByIdentity,
   registeredWorkspaces,
   scopeByWorkspace,
@@ -540,6 +542,7 @@ export function OverviewWithSideSession({
                 sessionSummary={sessionByIdentity.get(
                   sideSession.activeIdentity!,
                 )}
+                cardsById={cardsById}
                 registeredWorkspaces={registeredWorkspaces}
                 scopeByWorkspace={scopeByWorkspace}
                 overlay={overlay}
