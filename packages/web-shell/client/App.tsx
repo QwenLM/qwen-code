@@ -31538,10 +31538,10 @@ export function App({
                         !effectiveComposerCollapsed &&
                         tokenUsageHeaderItemVisible &&
                         !isChatEmptyState &&
-                        (connection.status === 'connected' ||
+                        ((connection.status === 'connected' &&
+                          freshHelpers.showFreshComposerUsage(connection)) ||
                           connection.status === 'connecting') &&
-                        connection.sessionId &&
-                        freshHelpers.showFreshComposerUsage(connection) && (
+                        connection.sessionId && (
                           <ComposerUsageStats
                             sessionId={connection.sessionId}
                             loadStats={loadComposerUsageStats}

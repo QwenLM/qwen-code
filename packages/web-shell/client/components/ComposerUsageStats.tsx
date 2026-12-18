@@ -242,16 +242,21 @@ export function ComposerUsageStats({
     return () => document.removeEventListener('visibilitychange', refresh);
   }, [active, refresh]);
 
+  const cachedEntry = readCachedEntry(loadStats, sessionId);
   const live = status?.sessionId === sessionId ? status : undefined;
-  const cached = live ? undefined : readCachedEntry(loadStats, sessionId);
+  const cached = live ? undefined : cachedEntry;
   const displayed = live ?? cached?.reading;
   if (!displayed || displayed.sessionId !== sessionId) return null;
   const totals = summarizeSessionUsage(displayed);
   if (totals.total <= 0) return null;
 
-  // The live snapshot belongs to the composer's current model; a cached
-  // snapshot keeps the model it was recorded with, never the outgoing one.
-  const speedModel = cached ? cached.model : currentModel;
+  // A cached snapshot keeps the model it was recorded with, never the
+  // outgoing one. The live snapshot uses the composer's current model, or
+  // the same recorded model when the composer has not reported one, so the
+  // same snapshot cannot read differently live and from cache.
+  const speedModel = cached
+    ? cached.model
+    : (currentModel ?? cachedEntry?.model);
   const speedReading = resolvePrimaryOutputSpeed(displayed, totals, speedModel);
   const speed = speedReading?.speed;
   const speedText =

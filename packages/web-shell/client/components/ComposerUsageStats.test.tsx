@@ -598,7 +598,10 @@ describe('ComposerUsageStats', () => {
       .mockResolvedValueOnce(modelSpeedStats())
       .mockReturnValueOnce(refresh.promise)
       .mockReturnValueOnce(stalled.promise);
-    const { update } = render({ loadStats, currentModel: 'qwen4-max' });
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+    });
     await flush();
     expect(loadStats).toHaveBeenCalledTimes(1);
 
@@ -614,6 +617,10 @@ describe('ComposerUsageStats', () => {
     ];
     refresh.resolve(refreshed);
     await flush();
+    // Live and cached renders resolve the same recorded model.
+    expect(container.textContent).toContain('6 turns');
+    expect(container.textContent).toContain('50 tok/s');
+    expect(container.textContent).not.toContain('200 tok/s');
     unmountLast();
 
     const second = render({ loadStats, currentModel: 'deepseek-flash' });
