@@ -9,9 +9,11 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 
 const debugLogger = createDebugLogger('STREAMING_TOOL_CALL_PARSER');
-// Matches JS `\s` plus NEL (U+0085) and ZWSP (U+200B), which gateways may emit
-// as keep-alive/padding deltas outside JSON strings or before slot creation.
-const WHITESPACE_LIKE_ONLY = /^[\s\u0085\u200b]*$/;
+// Matches Unicode whitespace (`\p{White_Space}`, including NEL U+0085) and
+// format controls (`\p{Cf}`, including ZWSP U+200B, ZWNJ U+200C, ZWJ U+200D,
+// WJ U+2060, BOM U+FEFF) that gateways may emit as keep-alive/padding deltas
+// before slot creation or outside JSON structures (depth === 0 && !inString).
+const WHITESPACE_LIKE_ONLY = /^[\p{White_Space}\p{Cf}]*$/u;
 
 function isCompleteJsonBuffer(buffer: string, depth: number): boolean {
   if (depth !== 0 || !buffer.trim()) return false;

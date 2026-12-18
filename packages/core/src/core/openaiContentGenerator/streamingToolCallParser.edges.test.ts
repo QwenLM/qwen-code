@@ -83,6 +83,9 @@ describe('StreamingToolCallParser identity and whitespace edges', () => {
     '\u2003',
     '\u2028',
     '\u200B',
+    '\u200C',
+    '\u200D',
+    '\u2060',
     '\u0085',
   ])(
     'ignores post-completion whitespace-like replay %j without degrading args',
@@ -169,6 +172,9 @@ describe('StreamingToolCallParser identity and whitespace edges', () => {
     '\u2003',
     '\u2028',
     '\u200B',
+    '\u200C',
+    '\u200D',
+    '\u2060',
     '\u0085',
   ])(
     'does not create a phantom buffer for a leading id-less whitespace chunk %j',
@@ -196,6 +202,9 @@ describe('StreamingToolCallParser identity and whitespace edges', () => {
     '\u2003',
     '\u2028',
     '\u200B',
+    '\u200C',
+    '\u200D',
+    '\u2060',
     '\u0085',
   ])(
     'ignores id-less whitespace %j after an empty no-arg opener and preserves in-string chunks',
