@@ -14,6 +14,7 @@ import {
 } from './dream-operations.js';
 
 const pathAliases = vi.hoisted(() => new Map<string, string>());
+const backupWriteFailures = vi.hoisted(() => new Set<string>());
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -23,6 +24,20 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       actual.lstat(pathAliases.get(String(filePath)) ?? filePath),
     realpath: (filePath: Parameters<typeof actual.realpath>[0]) =>
       actual.realpath(pathAliases.get(String(filePath)) ?? filePath),
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      if (!backupWriteFailures.has(String(args[0]))) return handle;
+      return {
+        writeFile: async () => {
+          throw Object.assign(
+            new Error('ENOSPC: no space left on device, write'),
+            { code: 'ENOSPC' },
+          );
+        },
+        sync: () => handle.sync(),
+        close: () => handle.close(),
+      } as unknown as fs.FileHandle;
+    },
   };
 });
 
@@ -64,6 +79,7 @@ describe('Dream operations', () => {
 
   afterEach(async () => {
     pathAliases.clear();
+    backupWriteFailures.clear();
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
@@ -482,5 +498,91 @@ describe('Dream operations', () => {
     const archiveFeedbackDir = path.join(memoryRoot, 'archive', 'feedback');
     const entries = await fs.readdir(archiveFeedbackDir).catch(() => []);
     expect(entries).toEqual([]);
+  });
+
+  it('rejects a source edited during the pre-delete callback and keeps the newer bytes', async () => {
+    const relativePath = 'feedback/late-edit.md';
+    const source = path.join(memoryRoot, relativePath);
+    await fs.writeFile(source, memory('feedback', 'Original'));
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [relativePath],
+        archive: [relativePath],
+        operations: [],
+      }),
+    );
+
+    await expect(
+      applyDreamOperations(memoryRoot, before, undefined, async () => {
+        await fs.writeFile(source, memory('feedback', 'Edited while waiting'));
+      }),
+    ).rejects.toThrow('source changed during the run');
+
+    await expect(fs.readFile(source, 'utf-8')).resolves.toContain(
+      'Edited while waiting',
+    );
+    const entries = await fs
+      .readdir(path.join(memoryRoot, 'archive', 'feedback'))
+      .catch(() => [] as string[]);
+    expect(entries).toEqual([]);
+  });
+
+  it('removes the partial archive file when the backup write fails', async () => {
+    const relativePath = 'feedback/partial.md';
+    const source = path.join(memoryRoot, relativePath);
+    const archiveDir = path.join(memoryRoot, 'archive', 'feedback');
+    await fs.writeFile(source, memory('feedback', 'Partial'));
+    await fs.mkdir(archiveDir, { recursive: true });
+    backupWriteFailures.add(
+      path.join(await fs.realpath(archiveDir), 'partial.md'),
+    );
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [],
+        archive: [relativePath],
+        operations: [],
+      }),
+    );
+
+    await expect(applyDreamOperations(memoryRoot, before)).rejects.toThrow(
+      'ENOSPC',
+    );
+
+    await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Partial');
+    await expect(fs.readdir(archiveDir)).resolves.toEqual([]);
+  });
+
+  it('keeps the archive backup when its source vanishes before cleanup', async () => {
+    const relativePath = 'feedback/vanished.md';
+    const source = path.join(memoryRoot, relativePath);
+    await fs.writeFile(source, memory('feedback', 'Vanishing'));
+    const before = await snapshotDeletes(memoryRoot, relativePath);
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [],
+        archive: [relativePath],
+        operations: [],
+      }),
+    );
+
+    await expect(
+      applyDreamOperations(memoryRoot, before, undefined, async () => {
+        // A concurrent run removes the source while this attempt waits on its
+        // pre-delete callback; the backup is then the only remaining copy.
+        await fs.unlink(source);
+      }),
+    ).rejects.toThrow('ENOENT');
+
+    await expect(
+      fs.readFile(path.join(memoryRoot, 'archive', relativePath), 'utf-8'),
+    ).resolves.toContain('Vanishing');
   });
 });

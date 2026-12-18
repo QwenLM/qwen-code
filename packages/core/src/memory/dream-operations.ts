@@ -221,8 +221,10 @@ async function createExclusiveArchiveBackup(
         : `${stem}-${Date.now()}-${randomBytes(4).toString('hex')}${ext}`;
     const candidatePath = path.join(targetDir, fileName);
     let handle: fs.FileHandle | undefined;
+    let createdCandidate = false;
     try {
       handle = await fs.open(candidatePath, 'wx');
+      createdCandidate = true;
       await handle.writeFile(content, 'utf-8');
       await handle.sync();
       await handle.close();
@@ -232,6 +234,9 @@ async function createExclusiveArchiveBackup(
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
         continue;
       }
+      // A write or sync failure after the exclusive create must not leave a
+      // partial file that a later recovery reads as a valid backup.
+      if (createdCandidate) await fs.unlink(candidatePath).catch(() => {});
       throw error;
     }
     const stats = await fs.lstat(candidatePath);
@@ -278,7 +283,7 @@ export async function applyDreamOperations(
     throw error;
   }
 
-  const createdBackups: string[] = [];
+  const createdBackups: Array<{ backupPath: string; sourcePath: string }> = [];
   try {
     const manifest = parseManifest(JSON.parse(raw) as unknown);
     const realRoot = await fs.realpath(memoryRoot);
@@ -424,7 +429,7 @@ export async function applyDreamOperations(
         item.relativePath,
         expectedContent,
       );
-      createdBackups.push(backupPath);
+      createdBackups.push({ backupPath, sourcePath: item.filePath });
       verifiedArchives.push({
         relativePath: item.relativePath,
         backupPath,
@@ -433,8 +438,13 @@ export async function applyDreamOperations(
       });
     }
 
-    // Re-verify sources and archive backups immediately before unlinking so
-    // concurrent edits or archive tamper abort safely with zero source loss.
+    abortSignal?.throwIfAborted();
+    if (removals.length > 0) await beforeDelete?.();
+
+    // Re-verify sources and archive backups after the awaited pre-delete
+    // callback and immediately before unlinking, so a concurrent edit or
+    // archive tamper landing during that await still aborts with zero source
+    // loss.
     await Promise.all(
       removals.map(async ({ relativePath, filePath }) => {
         const recheckedPath = await resolveExistingFile(
@@ -479,8 +489,6 @@ export async function applyDreamOperations(
       ),
     );
 
-    abortSignal?.throwIfAborted();
-    if (removals.length > 0) await beforeDelete?.();
     // Once unlinking starts, keep archive backups intact even if aborted midway.
     createdBackups.length = 0;
     for (const { filePath } of removals) {
@@ -497,7 +505,15 @@ export async function applyDreamOperations(
     };
   } catch (error) {
     await Promise.all(
-      createdBackups.map((backupPath) => fs.unlink(backupPath).catch(() => {})),
+      createdBackups.map(async ({ backupPath, sourcePath }) => {
+        // Keep a backup whose source is already gone: removing it would
+        // destroy the only remaining copy of that memory.
+        const sourcePresent = await fs
+          .lstat(sourcePath)
+          .then((stats) => stats.isFile())
+          .catch(() => false);
+        if (sourcePresent) await fs.unlink(backupPath).catch(() => {});
+      }),
     );
     throw error;
   } finally {

@@ -377,4 +377,39 @@ describe('Dream compaction acceptance and recoverability', () => {
 
     await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
   });
+
+  it('rejects and restores a pinned file the run removed without reporting it', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const pinnedFile = path.join(memoryRoot, 'pinned', 'rule.md');
+    await fs.mkdir(path.dirname(pinnedFile), { recursive: true });
+    const original = structuredDoc({
+      type: 'feedback',
+      name: 'Pinned Rule',
+      description: 'Read-only rule',
+      body: 'Original pinned content.',
+    });
+    await fs.writeFile(pinnedFile, original);
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        // The agent holds a shell, so an unreported `rm` leaves no written
+        // path for the reported-write filter to attribute.
+        await fs.unlink(pinnedFile);
+        return {
+          status: 'completed',
+          filesTouched: [],
+        };
+      },
+    );
+
+    await expect(
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-18T10:00:00.000Z'),
+        mockConfig,
+      ),
+    ).rejects.toThrow('delete protected memory');
+
+    await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
+  });
 });

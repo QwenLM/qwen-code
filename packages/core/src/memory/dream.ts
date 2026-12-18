@@ -180,16 +180,18 @@ export function diffDreamSnapshots(
   };
 }
 
+type DreamViolation = {
+  relativePath: string;
+  reason: 'invalid' | 'protected' | 'protected-deleted';
+};
+
 function collectInvalidOrProtectedDreamChanges(
   before: Map<string, DreamSnapshotEntry>,
   after: Map<string, DreamSnapshotEntry>,
   includedPaths?: ReadonlySet<string>,
   options: { skipPreviouslyInvalid?: boolean } = {},
-): Array<{ relativePath: string; reason: 'invalid' | 'protected' }> {
-  const violations: Array<{
-    relativePath: string;
-    reason: 'invalid' | 'protected';
-  }> = [];
+): DreamViolation[] {
+  const violations: DreamViolation[] = [];
   for (const [relativePath, entry] of after) {
     if (includedPaths && !includedPaths.has(relativePath)) continue;
     const previous = before.get(relativePath);
@@ -212,6 +214,15 @@ function collectInvalidOrProtectedDreamChanges(
       violations.push({ relativePath, reason: 'invalid' });
     }
   }
+  // The loop above only sees files that survived, so a protected file this run
+  // removed would escape the guard: sweep the pre-run snapshot as well.
+  for (const relativePath of before.keys()) {
+    if (after.has(relativePath)) continue;
+    if (includedPaths && !includedPaths.has(relativePath)) continue;
+    if (isProtectedDreamRelativePath(relativePath)) {
+      violations.push({ relativePath, reason: 'protected-deleted' });
+    }
+  }
   return violations;
 }
 
@@ -228,6 +239,11 @@ export function validateDreamSnapshotChanges(
     options,
   );
   if (!first) return;
+  if (first.reason === 'protected-deleted') {
+    throw new Error(
+      `Dream attempted to delete protected memory: ${first.relativePath}`,
+    );
+  }
   if (first.reason === 'protected') {
     throw new Error(
       `Dream attempted to modify protected memory: ${first.relativePath}`,
@@ -265,10 +281,32 @@ async function resolveRollbackFilePath(
 }
 
 /**
+ * Resolve where a protected file this run removed has to be recreated. Its
+ * parent directory must still exist and pass the same symlink and containment
+ * checks as an existing rollback target.
+ */
+async function resolveRemovedRollbackFilePath(
+  memoryRoot: string,
+  relativePath: string,
+): Promise<string | undefined> {
+  const segments = relativePath.split('/');
+  const basename = segments.pop();
+  if (!basename || segments.length === 0) return undefined;
+  const parentDir = await resolveRollbackFilePath(
+    memoryRoot,
+    segments.join('/'),
+  );
+  return parentDir && path.join(parentDir, basename);
+}
+
+/**
  * Restore any pre-dream originals that a failed or invalid Dream rewrite
  * corrupted, and clean up newly-created invalid files. Only touches a file if
- * its on-disk bytes still match the failed snapshot, so concurrent external
- * edits are never clobbered.
+ * its on-disk bytes still match the failed snapshot, so an edit landing after
+ * that snapshot is never clobbered. A protected file changed during the run is
+ * reverted even though its author is unknown: no runtime writer may touch
+ * `pinned/`, and reverting is the only way to keep the pre-run bytes of a rule
+ * that steers later sessions.
  */
 export async function restoreFailedDreamChanges(
   memoryRoot: string,
@@ -283,7 +321,25 @@ export async function restoreFailedDreamChanges(
     includedPaths,
     options,
   );
-  for (const { relativePath } of violations) {
+  for (const { relativePath, reason } of violations) {
+    if (reason === 'protected-deleted') {
+      const removed = before.get(relativePath);
+      if (!removed) continue;
+      const removedPath = await resolveRemovedRollbackFilePath(
+        memoryRoot,
+        relativePath,
+      );
+      if (!removedPath) continue;
+      // Recreate the file only while it is still absent, so a writer that
+      // already restored it keeps its own bytes.
+      const existing = await fs.lstat(removedPath).catch(() => undefined);
+      if (existing) continue;
+      await atomicWriteFile(removedPath, removed.content, {
+        encoding: 'utf-8',
+        noFollow: true,
+      }).catch(() => {});
+      continue;
+    }
     const failedEntry = after.get(relativePath);
     if (!failedEntry) continue;
     const targetPath = await resolveRollbackFilePath(memoryRoot, relativePath);
