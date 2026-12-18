@@ -133,7 +133,7 @@ type TestableAcpBridge = AcpBridge & {
     extMethod: ReturnType<typeof vi.fn>;
     newSession?: ReturnType<typeof vi.fn>;
     loadSession?: ReturnType<typeof vi.fn>;
-    unstable_resumeSession?: ReturnType<typeof vi.fn>;
+    resumeSession?: ReturnType<typeof vi.fn>;
     setSessionMode?: ReturnType<typeof vi.fn>;
     prompt?: ReturnType<typeof vi.fn>;
   };
@@ -498,13 +498,13 @@ describe('AcpBridge', () => {
 
   it('binds a resumed session through the session-scoped runtime add', async () => {
     const extMethod = vi.fn().mockResolvedValue({});
-    const unstable_resumeSession = vi.fn().mockResolvedValue({});
+    const resumeSession = vi.fn().mockResolvedValue({});
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
     }) as unknown as TestableAcpBridge;
     bridge.child = { killed: false, exitCode: null };
-    bridge.connection = { extMethod, unstable_resumeSession };
+    bridge.connection = { extMethod, resumeSession };
     bridge.channelLoopMcpServer = {};
 
     await expect(
@@ -1359,7 +1359,7 @@ describe('AcpBridge', () => {
     bridge.child = { killed: false, exitCode: null };
     bridge.connection = {
       extMethod: vi.fn(),
-      unstable_resumeSession: resumeSession,
+      resumeSession,
       setSessionMode,
     } as TestableAcpBridge['connection'];
     const bindingToken = {};
@@ -1398,7 +1398,7 @@ describe('AcpBridge', () => {
     bridge.child = { killed: false, exitCode: null };
     bridge.connection = {
       extMethod,
-      unstable_resumeSession: vi.fn().mockResolvedValue({}),
+      resumeSession: vi.fn().mockResolvedValue({}),
       setSessionMode: vi.fn().mockRejectedValue(modeError),
     } as TestableAcpBridge['connection'];
 
@@ -1425,7 +1425,7 @@ describe('AcpBridge', () => {
     bridge.connection = {
       extMethod: vi.fn(),
       newSession: vi.fn().mockResolvedValue({ sessionId: 'new-session' }),
-      unstable_resumeSession: vi.fn().mockResolvedValue({}),
+      resumeSession: vi.fn().mockResolvedValue({}),
       setSessionMode,
     } as TestableAcpBridge['connection'];
 
