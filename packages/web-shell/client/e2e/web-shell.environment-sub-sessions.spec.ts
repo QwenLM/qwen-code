@@ -310,6 +310,35 @@ test('unifies active sub-session fleet into the bottom composer chips with popov
   await expect(page.getByTestId('environment-panel')).toBeVisible();
 });
 
+test('keeps a docked environment panel open when opening a fleet sub-session row', async ({
+  page,
+}, testInfo) => {
+  await mountFleetSession(page, testInfo, {
+    subSessions: launches,
+    viewport: { width: 1800, height: 1000 },
+  });
+
+  const sessionChip = page
+    .getByTestId('composer-task-chips')
+    .locator('button[data-kind="session"][data-fleet="true"]');
+  await sessionChip.click();
+  await page.getByTestId('composer-fleet-open-panel').click();
+
+  const panel = page.getByTestId('environment-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveAttribute('data-floating', 'false');
+
+  await sessionChip.click();
+  const list = page.getByTestId('composer-task-list');
+  await expect(list).toBeVisible();
+  await list.getByTestId('composer-task-open').first().click();
+
+  await expect(list).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveAttribute('data-floating', 'true');
+  await expect(panel).toContainText('Sub-sessions');
+});
+
 test('keeps mobile top area clear and expands sub-session fleet popover cleanly on 390px viewport @smoke', async ({
   page,
 }, testInfo) => {

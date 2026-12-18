@@ -356,6 +356,68 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     expect(slot.querySelector('[data-testid="composer-task-list"]')).toBeNull();
   });
 
+  it('routes fleet row activation through onOpenSubSession when provided', () => {
+    const a = makeSubSession({ id: 'a', sessionId: 'sess-a' });
+    const b = makeSubSession({ id: 'b', sessionId: 'sess-b' });
+    const onSelectTask = vi.fn();
+    const onOpenSubSession = vi.fn();
+    renderChips({
+      tasks: [a, b],
+      onSelectTask,
+      withPortalSlot: true,
+      fleet: {
+        sessionKey: 'parent-1',
+        subSessions: [a, b],
+        onOpenSubSession,
+      },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    act(() => chip.click());
+    const slot = container.querySelector('[data-testid="portal-slot"]')!;
+    const open = slot.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    act(() => open.click());
+
+    expect(onOpenSubSession).toHaveBeenCalledWith(a);
+    expect(onSelectTask).not.toHaveBeenCalled();
+    expect(slot.querySelector('[data-testid="composer-task-list"]')).toBeNull();
+  });
+
+  it('counts waiting remote runs in the fleet chip label', () => {
+    const local = makeSubSession({ id: 'local', sessionId: 'sess-local' });
+    const done = makeSubSession({
+      id: 'done',
+      sessionId: 'sess-done',
+      status: 'completed',
+      endTime: 5,
+    });
+    const remoteRun: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'parent-1',
+      runId: 'remote-wait',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      executionMode: 'managed-host',
+      status: 'awaiting_approval',
+      activityAt: 100,
+    };
+    renderChips({
+      tasks: [local, ...getRemoteRunChipTasks([remoteRun])],
+      fleet: {
+        sessionKey: 'parent-1',
+        subSessions: [local, done],
+      },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 sub-session waiting (1/2)');
+  });
+
   it('resets popover state on session switch, supports zh-CN, and keeps coexisting remote-run rows', () => {
     const a = makeSubSession({
       id: 'a',

@@ -60,6 +60,7 @@ export interface ComposerSubSessionFleetProps {
   subSessions: readonly DaemonSessionSubSessionTaskStatus[];
   baseWorkspaceCwd?: string;
   catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
+  onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
   onCancelSubSession?: (
     task: DaemonSessionSubSessionTaskStatus,
   ) => Promise<void> | void;
@@ -505,6 +506,16 @@ export const ComposerTaskChips = forwardRef<
     }
   };
 
+  const openFleetTask = (task: DaemonSessionSubSessionTaskStatus) => {
+    chipRefs.current.get('session')?.focus({ preventScroll: true });
+    setOpenKind(null);
+    if (subSessionFleet?.onOpenSubSession) {
+      subSessionFleet.onOpenSubSession(task);
+    } else {
+      onSelectTask(task);
+    }
+  };
+
   const handleListKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
@@ -804,7 +815,7 @@ export const ComposerTaskChips = forwardRef<
                   type="button"
                   className={styles.listRowMain}
                   data-testid="composer-task-open"
-                  onClick={() => selectTask(entry.task, 'session')}
+                  onClick={() => openFleetTask(entry.task)}
                   onKeyDown={handleListKeyDown}
                 >
                   <FleetBucketIcon bucket={entry.bucket} />

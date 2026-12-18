@@ -479,6 +479,7 @@ describe('App sub-sessions in the environment panel', () => {
     expect(
       container.querySelector('[data-testid="sub-session-fleet-banner"]'),
     ).toBeNull();
+    expect(testState.latestTaskChipsSessionKey).toBe('session-1');
     expect(testState.latestTaskChipsSubSessionFleet).toMatchObject({
       sessionKey: 'session-1',
       subSessions: [
@@ -489,6 +490,9 @@ describe('App sub-sessions in the environment panel', () => {
     expect(typeof testState.latestTaskChipsSubSessionFleet?.onOpenPanel).toBe(
       'function',
     );
+    expect(
+      typeof testState.latestTaskChipsSubSessionFleet?.onOpenSubSession,
+    ).toBe('function');
     unmount();
   });
 

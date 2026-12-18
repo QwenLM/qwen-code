@@ -339,6 +339,7 @@ export function useEnvironmentSubSessions(deps: {
         subSessions: tasks,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
+        onOpenSubSession,
         onCancelSubSession,
         cancellingSubSessionIds: cancellingIds,
         onOpenPanel,
