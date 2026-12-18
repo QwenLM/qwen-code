@@ -139,7 +139,21 @@ describe('session-followup-sidecar', () => {
     fs.writeFileSync(file, '{not-json');
     expect(readSessionFollowupSidecar(file)).toBeUndefined();
 
-    fs.writeFileSync(file, ' '.repeat(MAX_SESSION_FOLLOWUP_SIDECAR_BYTES + 1));
+    const oversizedValid = JSON.stringify({
+      version: 1,
+      sessionId: 's',
+      promptId: 'p',
+      suggestion: 'ok',
+      suggestions: [],
+      updatedAt: 1,
+    });
+    fs.writeFileSync(
+      file,
+      `${oversizedValid.slice(0, -1)}${' '.repeat(MAX_SESSION_FOLLOWUP_SIDECAR_BYTES)}}`,
+    );
+    expect(
+      parseSessionFollowupSidecar(JSON.parse(fs.readFileSync(file, 'utf8'))),
+    ).toBeDefined();
     expect(readSessionFollowupSidecar(file)).toBeUndefined();
 
     const target = path.join(dir, 'target.json');

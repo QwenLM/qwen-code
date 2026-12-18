@@ -6900,8 +6900,8 @@ export class Session implements SessionContext {
   ): void {
     if (result.stopReason !== 'end_turn') return;
     const ac = new AbortController();
-    const promptId =
-      this.config.getSessionId() + '########' + String(this.turn);
+    const recordingSessionId = this.config.getSessionId();
+    const promptId = recordingSessionId + '########' + String(this.turn);
     void (async () => {
       let started: number | undefined;
       const report = (reason: string | undefined, count = 0) => {
@@ -7007,7 +7007,7 @@ export class Session implements SessionContext {
           };
           await persistSessionFollowupSidecar(
             this.config.getChatRecordingService(),
-            payload,
+            { ...payload, sessionId: recordingSessionId },
             () => !ac.signal.aborted && !this.closing,
           );
           if (ac.signal.aborted) return report('aborted');

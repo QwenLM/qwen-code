@@ -34,7 +34,7 @@ This left a common multi-session gap: when a user submits a prompt and switches 
 
 ### 2. ACP Write & Invalidation (`packages/cli/src/acp-integration/session/Session.ts`)
 
-- In `#maybeEmitFollowupSuggestion`, after a non-empty suggestion or list is generated, flush `ChatRecordingService` (best-effort), re-check `!ac.signal.aborted && !this.closing`, and atomically write `<sessionId>.followup.json` before emitting `qwen/notify/session/prompt-suggestion`.
+- In `#maybeEmitFollowupSuggestion`, after a non-empty suggestion or list is generated, flush `ChatRecordingService` (best-effort), re-check `!ac.signal.aborted && !this.closing`, and atomically write `<sessionId>.followup.json` before emitting `qwen/notify/session/prompt-suggestion`. The sidecar `sessionId` is the recording session id (`Config.getSessionId()`) so it stays aligned with the transcript after recording-id rotation such as `/clear`, while the live notification keeps the ACP transport `sessionId`.
 - `#cancelAndClearFollowupSuggestion()` aborts any in-flight `followupAbort` and removes `.followup.json` on:
   - every new `prompt()` start,
   - `rewindToTurn()`,
@@ -47,7 +47,7 @@ This left a common multi-session gap: when a user submits a prompt and switches 
   2. Read and validate `<storageSessionId>.followup.json` and check session ID ownership.
   3. Scan the bounded 256 KiB tail of `<storageSessionId>.jsonl` backwards (`isFollowupSidecarFresh`):
      - Fail closed on missing/empty transcript, `system/rewind`, `system/session_clear`, newer foreground `user` record without a matching `turn_result`, mismatched `turn_result.promptId`, or non-`end_turn` / non-`completed` `turn_result`.
-     - Ignore trailing metadata records (`custom_title`, `ui_telemetry`, `branch_checkpoint`, `session_source`) and subtype-tagged non-foreground user records.
+     - Ignore trailing metadata records (`custom_title`, `ui_telemetry`, `branch_checkpoint`, `session_source`) and non-foreground user records: non-empty `subtype`, `backgroundTurn !== undefined`, or `isSidechain === true`.
      - Remove stale sidecars automatically on mismatch.
   4. Attach `followupSuggestion` to the `/load` response via `withFollowupSuggestion` (omitted when absent, preserving backward compatibility).
 

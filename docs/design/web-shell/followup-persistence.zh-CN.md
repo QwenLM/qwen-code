@@ -34,7 +34,7 @@
 
 ### 2. ACP 写入与失效（`packages/cli/src/acp-integration/session/Session.ts`）
 
-- 在 `#maybeEmitFollowupSuggestion` 生成非空建议后，尽力 `flush()` `ChatRecordingService`，再次确认 `!ac.signal.aborted && !this.closing`，先原子写入 `<sessionId>.followup.json` 再发出 `qwen/notify/session/prompt-suggestion`。
+- 在 `#maybeEmitFollowupSuggestion` 生成非空建议后，尽力 `flush()` `ChatRecordingService`，再次确认 `!ac.signal.aborted && !this.closing`，先原子写入 `<sessionId>.followup.json` 再发出 `qwen/notify/session/prompt-suggestion`。侧车 `sessionId` 使用录音会话 id（`Config.getSessionId()`），因此 `/clear` 等录音 id 轮换后仍与 transcript 对齐；实时通知仍保留 ACP transport 的 `sessionId`。
 - 新增 `#cancelAndClearFollowupSuggestion()`，在以下时机同时中止在途 `followupAbort` 并删除 `.followup.json`：
   - 每次新 `prompt()` 开始时；
   - `rewindToTurn()` 时；
@@ -47,7 +47,7 @@
   2. 读取并校验 `<storageSessionId>.followup.json` 形状及会话 ID 归属。
   3. 倒序扫描 `<storageSessionId>.jsonl` 尾部 256 KiB（`isFollowupSidecarFresh`）：
      - transcript 缺失/为空、存在 `system/rewind` 或 `system/session_clear`、存在尚未匹配 `turn_result` 的更新前台 `user` 记录、`turn_result.promptId` 不匹配、或 `turn_result` 非 `completed` + `end_turn` 时一律 fail-closed。
-     - 跳过尾部元数据记录（`custom_title`、`ui_telemetry`、`branch_checkpoint`、`session_source`）及带 `subtype` 的非前台用户记录。
+     - 跳过尾部元数据记录（`custom_title`、`ui_telemetry`、`branch_checkpoint`、`session_source`）及非前台用户记录：`subtype` 非空、`backgroundTurn !== undefined` 或 `isSidechain === true`。
      - 判定过期时自动删除过期侧车。
   4. 通过 `withFollowupSuggestion` 将 `followupSuggestion` 挂到 `/load` 响应上（无有效建议时省略字段，保持向后兼容）。
 
