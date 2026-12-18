@@ -194,4 +194,49 @@ describe('ManagedUsageTab', () => {
     await act(async () => {});
     expect(getStatistics).toHaveBeenCalledTimes(2);
   });
+
+  it('renders UsageHistory when session-stats returns minute and turn history', async () => {
+    const getStatistics = vi.fn().mockResolvedValue({
+      ...diagnosticStats,
+      promptCount: 4,
+      usageHistory: {
+        truncated: false,
+        minutes: [
+          {
+            startMs: 1_766_000_040_000,
+            requests: 2,
+            errors: 0,
+            durationMs: 1_200,
+            cacheInput: 100,
+            cached: 20,
+            contextTokens: 100,
+            retry: false,
+            compression: false,
+            modelChange: false,
+          },
+        ],
+        turns: [
+          {
+            turnId: 'turn-1',
+            startMs: 1_766_000_000_000,
+            requests: 2,
+            errors: 0,
+            slowestMs: 700,
+          },
+        ],
+      },
+    });
+    const { container } = renderTab(getStatistics);
+    await act(async () => {});
+    const historyDetails = container.querySelector<HTMLDetailsElement>(
+      '[data-testid="token-usage-history"]',
+    );
+    expect(historyDetails).toBeTruthy();
+    expect(historyDetails!.textContent).toContain('Live history');
+    await act(async () => {
+      historyDetails!.open = true;
+      historyDetails!.dispatchEvent(new Event('toggle'));
+    });
+    expect(historyDetails!.textContent).toContain('700ms');
+  });
 });

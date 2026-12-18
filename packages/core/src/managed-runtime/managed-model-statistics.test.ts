@@ -13,6 +13,7 @@ import {
   createManagedModelStatistics,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
+  upgradeManagedModelStatisticsToV2,
 } from './managed-model-statistics.js';
 import type { ModelInvocationObservation } from '../telemetry/model-observation.js';
 
@@ -20,6 +21,19 @@ const fixtures = JSON.parse(
   readFileSync(
     new URL(
       './contracts/managed-model-statistics-v1.fixtures.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+) as {
+  valid: Array<{ name: string; kind: string; body: unknown }>;
+  invalid: Array<{ name: string; kind: string; body: unknown }>;
+};
+
+const fixturesV2 = JSON.parse(
+  readFileSync(
+    new URL(
+      './contracts/managed-model-statistics-v2.fixtures.json',
       import.meta.url,
     ),
     'utf8',
@@ -49,6 +63,12 @@ describe('bounded Managed model statistics', () => {
     expect(parseManagedStatisticsEnvelope(kind, body)).toEqual(body);
   });
   it.each(fixtures.invalid)('rejects shared $name', ({ kind, body }) => {
+    expect(() => parseManagedStatisticsEnvelope(kind, body)).toThrow();
+  });
+  it.each(fixturesV2.valid)('accepts shared v2 $name', ({ kind, body }) => {
+    expect(parseManagedStatisticsEnvelope(kind, body)).toEqual(body);
+  });
+  it.each(fixturesV2.invalid)('rejects shared v2 $name', ({ kind, body }) => {
     expect(() => parseManagedStatisticsEnvelope(kind, body)).toThrow();
   });
 
@@ -247,5 +267,66 @@ describe('bounded Managed model statistics', () => {
     expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(
       40 * 1024,
     );
+  });
+
+  it('accumulates v2 full-window output speed and enriched per-request sample fields', () => {
+    const statistics = createManagedModelStatistics();
+    recordManagedModelObservation(
+      statistics,
+      observation({
+        startedAt: 1000,
+        at: 3450,
+        durationMs: 2450,
+        ttftMs: 420,
+        generationMs: 2030,
+        firstVisibleOffsetMs: 460,
+        usage: {
+          promptTokenCount: 18420,
+          candidatesTokenCount: 612,
+          totalTokenCount: 19032,
+          cachedContentTokenCount: 14200,
+          thoughtsTokenCount: 180,
+        },
+      }),
+      { turnId: 'turn-42', attemptId: 'attempt-9' },
+    );
+    expect(statistics.version).toBe(2);
+    expect(statistics.totals.timing).toEqual({
+      ttftCount: 1,
+      totalTtftMs: 420,
+      generationCount: 1,
+      totalGenerationMs: 2030,
+      throughputOutputTokens: 612,
+      totalTimedGenerationMs: 2030,
+      totalOutputSpeedTokens: 612,
+      totalOutputSpeedDurationMs: 2450,
+    });
+    expect(statistics.recent[0]).toMatchObject({
+      startedAt: 1000,
+      at: 3450,
+      model: 'qwen-test',
+      turnId: 'turn-42',
+      attemptId: 'attempt-9',
+      firstVisibleOffsetMs: 460,
+      inputTokens: 18420,
+      cachedTokens: 14200,
+      thoughtsTokens: 180,
+      totalTokens: 19032,
+      outputTokens: 612,
+    });
+  });
+
+  it('upgrades restored v1 statistics cleanly to v2', () => {
+    const v1Body = structuredClone(fixtures.valid[0].body) as {
+      statistics: ReturnType<typeof createManagedModelStatistics>;
+    };
+    const upgraded = upgradeManagedModelStatisticsToV2(v1Body.statistics);
+    expect(upgraded.version).toBe(2);
+    expect(upgraded.totals.timing.totalTimedGenerationMs).toBe(0);
+    expect(upgraded.totals.timing.totalOutputSpeedTokens).toBe(0);
+    expect(upgraded.totals.timing.totalOutputSpeedDurationMs).toBe(0);
+    expect(() =>
+      parseManagedStatisticsEnvelope(fixtures.valid[0].kind, v1Body),
+    ).not.toThrow();
   });
 });

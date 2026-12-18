@@ -27,7 +27,9 @@ import {
   MANAGED_MODEL_STATISTICS_KINDS,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
+  upgradeManagedModelStatisticsToV2,
   type ManagedCommittedContext,
+  type ManagedModelObservationContext,
   type ManagedStatisticsBudget,
 } from './managed-model-statistics.js';
 
@@ -60,6 +62,7 @@ export class ManagedSessionDiagnostics {
   private dirty = false;
   private observations = 0;
   private mainContext: ManagedCommittedContext | null = null;
+  private activeAttemptId: string | null = null;
 
   constructor(private readonly session: ManagedSession) {}
 
@@ -277,14 +280,21 @@ export class ManagedSessionDiagnostics {
     return this.budget;
   }
 
-  run<T>(source: ModelObservationSource, operation: () => T): T {
+  run<T>(
+    source: ModelObservationSource,
+    operation: () => T,
+    context?: ManagedModelObservationContext,
+  ): T {
     return withModelObservationScope(
       {
         sessionId: this.session.authority.sessionHeader.sessionKey.sessionId,
         source,
         observe: (event) => {
           this.observations++;
-          recordManagedModelObservation(this.statistics, event);
+          recordManagedModelObservation(this.statistics, event, {
+            turnId: context?.turnId ?? null,
+            attemptId: context?.attemptId ?? this.activeAttemptId,
+          });
           this.dirty = true;
           if (event.source === 'main' && this.mainContext) {
             this.mainContext.inputTokens =
@@ -307,6 +317,10 @@ export class ManagedSessionDiagnostics {
     this.mainContext = context;
   }
 
+  setActiveAttemptId(attemptId: string | null): void {
+    this.activeAttemptId = attemptId;
+  }
+
   serialCommit<T>(commit: () => Promise<T>): Promise<T> {
     const pending = this.queue.then(commit);
     this.queue = pending.catch(() => {
@@ -322,6 +336,7 @@ export class ManagedSessionDiagnostics {
     budget: ManagedStatisticsBudget | null = this.budget,
   ): Promise<ManagedSessionDurableRef> {
     const observations = this.observations;
+    upgradeManagedModelStatisticsToV2(this.statistics);
     this.statistics.snapshotRevision = ++this.revision;
     this.statistics.rawOutputTokensTotal =
       uiTelemetryService.getTotalOutputTokens(

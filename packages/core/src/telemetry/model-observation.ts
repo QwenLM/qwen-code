@@ -25,12 +25,14 @@ export interface ModelInvocationObservation {
   readonly source: ModelObservationSource;
   readonly model: string;
   readonly authType?: string;
+  readonly startedAt?: number;
   readonly at: number;
   readonly outcome: ModelObservationOutcome;
   readonly durationMs: number;
   readonly usage?: GenerateContentResponseUsageMetadata;
   readonly ttftMs?: number;
   readonly generationMs?: number;
+  readonly firstVisibleOffsetMs?: number;
   readonly failureKind: ModelObservationFailure | null;
   readonly statusCode: number | null;
   readonly backoffRetryOrdinal: number;
@@ -83,6 +85,8 @@ export function startModelInvocationObservation(input: {
   let model = input.model;
   let ttftMs: number | undefined;
   let generationMs: number | undefined;
+  let firstVisibleOffsetMs: number | undefined;
+  const startedAt = count(input.startedAt);
   const failed = () => {
     try {
       scope.observationFailed();
@@ -116,12 +120,14 @@ export function startModelInvocationObservation(input: {
         source: scope.source,
         model,
         authType: input.authType,
+        startedAt,
         at: count(Date.now()),
         outcome,
         durationMs: count(Date.now() - input.startedAt),
         ...(usage ? { usage } : {}),
         ...(ttftMs === undefined ? {} : { ttftMs }),
         ...(generationMs === undefined ? {} : { generationMs }),
+        ...(firstVisibleOffsetMs === undefined ? {} : { firstVisibleOffsetMs }),
         failureKind,
         statusCode,
         backoffRetryOrdinal: count(input.retryAttempt - 1),
@@ -135,7 +141,11 @@ export function startModelInvocationObservation(input: {
     update(
       reportedUsage?: GenerateContentResponseUsageMetadata,
       reportedModel?: string,
-      timing?: { ttftMs?: number; generationMs?: number },
+      timing?: {
+        ttftMs?: number;
+        generationMs?: number;
+        firstVisibleOffsetMs?: number;
+      },
     ) {
       if (ended) return;
       if (reportedUsage) {
@@ -160,6 +170,8 @@ export function startModelInvocationObservation(input: {
       if (timing?.ttftMs !== undefined) ttftMs = count(timing.ttftMs);
       if (timing?.generationMs !== undefined)
         generationMs = count(timing.generationMs);
+      if (timing?.firstVisibleOffsetMs !== undefined)
+        firstVisibleOffsetMs = count(timing.firstVisibleOffsetMs);
     },
     touchStream() {
       if (ended) return;

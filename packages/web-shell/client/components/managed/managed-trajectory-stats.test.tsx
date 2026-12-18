@@ -16,6 +16,7 @@ import {
   applyTrajectorySummarySupplement,
   summarizeTrajectory,
 } from '../../trajectory/summarizeTrajectory';
+import { analyzeTrajectory } from '../../trajectory/trajectory-analysis';
 import { ManagedTrajectoryView } from '../../trajectory/ManagedTrajectoryView';
 import { TrajectoryPanel } from '../artifacts/TrajectoryPanel';
 import {
@@ -763,5 +764,151 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
     expect(
       olderRequests[1]?.kind === 'request' && olderRequests[1].timing.startedAt,
     ).toBe(4_001);
+  });
+
+  it('paginates durable listModelAttempts (>20) and unlocks P4 per-request token, context, and growth insights', async () => {
+    const events: ManagedAgentSessionEvent[] = [
+      {
+        id: 1,
+        sessionId: SESSION_ID,
+        turnId: 'turn-1',
+        type: 'accepted',
+        at: 1_000,
+        data: { itemId: 'u-1', prompt: [{ type: 'text', text: 'Turn 1' }] },
+      },
+      {
+        id: 2,
+        sessionId: SESSION_ID,
+        turnId: 'turn-1',
+        type: 'assistant_delta',
+        at: 15_000,
+        data: { itemId: 'a-1', text: 'Done 1' },
+      },
+      {
+        id: 3,
+        sessionId: SESSION_ID,
+        turnId: 'turn-2',
+        type: 'accepted',
+        at: 20_000,
+        data: { itemId: 'u-2', prompt: [{ type: 'text', text: 'Turn 2' }] },
+      },
+      {
+        id: 4,
+        sessionId: SESSION_ID,
+        turnId: 'turn-2',
+        type: 'assistant_delta',
+        at: 40_000,
+        data: { itemId: 'a-2', text: 'Done 2' },
+      },
+    ];
+
+    // 22 durable attempts across 2 pages; attempt #22 jumps context 4x to trigger a P4 growth insight.
+    const allAttempts = Array.from({ length: 22 }, (_, i) => {
+      const idx = i + 1;
+      const turnId = idx <= 12 ? 'turn-1' : 'turn-2';
+      const startedAt =
+        turnId === 'turn-1' ? 1_000 + idx * 1_000 : 20_000 + (idx - 12) * 1_000;
+      const inputTokens = idx === 22 ? 12_000 : 2_000 + idx * 50;
+      return {
+        executionId: `00000000-0000-4000-8000-${String(idx).padStart(12, '0')}`,
+        source: 'main' as const,
+        modelKey: MODEL_KEY,
+        startedAt,
+        at: startedAt + 500,
+        outcome: 'success' as const,
+        durationMs: 500,
+        ttftMs: 100,
+        generationMs: 400,
+        firstVisibleOffsetMs: 110,
+        model: 'qwen3.8-max',
+        turnId,
+        attemptId: `att-${idx}`,
+        inputTokens,
+        outputTokens: 200,
+        cachedTokens: 1_000,
+        thoughtsTokens: 20,
+        totalTokens: inputTokens + 200,
+        failureKind: null,
+        statusCode: null,
+        backoffRetryOrdinal: 0,
+      };
+    });
+
+    const listModelAttempts = vi.fn(
+      async (_sid: string, opts: { cursor?: string }) => {
+        if (!opts.cursor) {
+          return {
+            schemaVersion: 1 as const,
+            sessionId: SESSION_ID,
+            scope: 'self' as const,
+            readRevision: '40',
+            coveredThroughSequence: '40',
+            availability: 'available' as const,
+            coverageReasons: [],
+            items: allAttempts.slice(10).reverse(),
+            hasMore: true,
+            nextCursor: 'page-2',
+          };
+        }
+        return {
+          schemaVersion: 1 as const,
+          sessionId: SESSION_ID,
+          scope: 'self' as const,
+          readRevision: '40',
+          coveredThroughSequence: '40',
+          availability: 'available' as const,
+          coverageReasons: [],
+          items: allAttempts.slice(0, 10).reverse(),
+          hasMore: false,
+          nextCursor: null,
+        };
+      },
+    );
+
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript: vi.fn().mockResolvedValue({
+        events,
+        lastEventId: 4,
+        olderCursor: null,
+      }),
+      diagnostics: {
+        getStatistics: vi.fn().mockResolvedValue(makeStats()),
+        listModelAttempts,
+      },
+    } as unknown as ManagedAgentProvider;
+
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST);
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    expect(listModelAttempts).toHaveBeenCalledTimes(2);
+
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const requests = trajectory.rows.filter((row) => row.kind === 'request');
+    expect(requests).toHaveLength(22);
+    expect(
+      requests.filter((row) => row.kind === 'request' && row.turnIndex === 1),
+    ).toHaveLength(12);
+    expect(
+      requests.filter((row) => row.kind === 'request' && row.turnIndex === 2),
+    ).toHaveLength(10);
+    expect(
+      requests[0]?.kind === 'request' &&
+        requests[0].timing.firstVisibleOffsetMs,
+    ).toBe(110);
+
+    const analysis = analyzeTrajectory(trajectory.rows);
+    expect(analysis.tokens).toHaveLength(22);
+    expect(analysis.tokens.every((point) => point.value !== undefined)).toBe(
+      true,
+    );
+    expect(analysis.context[21]?.value).toBe(12_000);
+    expect(analysis.insights).toContainEqual(
+      expect.objectContaining({
+        kind: 'growth',
+        evidence: '#22 · 3050 → 12000',
+      }),
+    );
   });
 });

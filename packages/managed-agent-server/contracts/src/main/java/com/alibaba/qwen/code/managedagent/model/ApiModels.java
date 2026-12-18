@@ -1064,6 +1064,16 @@ public final class ApiModels {
         }
     }
 
+    public record WebShellModelAttemptsQueryRequest(@NotBlank String sessionId,
+            @Size(max = 128) String turnId, @Size(max = 32) String source,
+            @Size(max = 512) String cursor, @Min(1) @Max(200) Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown model attempts request field: " + name);
+        }
+    }
+
     public record WebShellTaskGetRequest(@NotBlank String sessionId,
             @NotBlank String taskId) {
     }

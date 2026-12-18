@@ -576,4 +576,36 @@ class ManagedSessionUsageRollupTest {
     private void tasks(String parent, TaskRow... rows) {
         when(records.listUsageTasks(eq("t"), eq(parent), anyInt())).thenReturn(List.of(rows));
     }
+
+    @Test
+    void rollsUpV2TimingAcrossV2SubtreesAndDowngradesCleanlyWhenMixedWithV1() throws Exception {
+        ObjectNode v2Template = JSON.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
+                .get("valid").get(0).get("body").get("statistics").deepCopy();
+        ObjectNode childV2 = v2Template.deepCopy();
+        ((ObjectNode) childV2.at("/recent/0")).put("executionId", "33333333-3333-4333-8333-333333333333");
+
+        var rootSession = mock(SessionRecord.class);
+        when(rootSession.sessionId()).thenReturn("root");
+        var childSession = mock(SessionRecord.class);
+        when(childSession.sessionId()).thenReturn("child");
+        when(sessions.requireReadableSession("t", "a", "root")).thenReturn(rootSession);
+        when(sessions.requireReadableSession("t", "a", "child")).thenReturn(childSession);
+        when(records.findModelDiagnostics("t", "root")).thenReturn(read(v2Template));
+        when(records.findModelDiagnostics("t", "child")).thenReturn(read(childV2));
+        tasks("root", link("root", "child", "run-v2", "child_agent", 1, 100L));
+        tasks("child");
+
+        JsonNode pureV2 = service.statistics("t", "a", "root", true);
+        assertThat(pureV2.at("/rollup/statistics/version").asInt()).isEqualTo(2);
+        assertThat(pureV2.at("/rollup/statistics/totals/timing/totalOutputSpeedDurationMs").asLong()).isEqualTo(4900L);
+        assertThat(pureV2.at("/rollup/statistics/totals/timing/totalOutputSpeedTokens").asLong()).isEqualTo(1224L);
+
+        // Now mix v2 parent with v1 child: rollup must drop v2-only timing keys and emit version 1.
+        session("child", 50L);
+        JsonNode mixed = service.statistics("t", "a", "root", true);
+        assertThat(mixed.at("/rollup/statistics/version").asInt()).isEqualTo(1);
+        assertThat(mixed.at("/rollup/statistics/totals/timing").has("totalOutputSpeedDurationMs")).isFalse();
+        assertThat(mixed.at("/rollup/statistics/recent/0").has("inputTokens")).isFalse();
+    }
 }

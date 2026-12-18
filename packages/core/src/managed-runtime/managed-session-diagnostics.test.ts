@@ -429,4 +429,59 @@ describe('Managed diagnostic restore', () => {
       expect(state.publish).not.toHaveBeenCalled();
     },
   );
+
+  it('stamps turnId and attemptId onto v2 samples recorded inside diagnostics.run', async () => {
+    const state = fixture([]);
+    await state.diagnostics.restore();
+    state.diagnostics.setActiveAttemptId('attempt-7');
+    const { startModelInvocationObservation } = await import(
+      '../telemetry/model-observation.js'
+    );
+    state.diagnostics.run(
+      'main',
+      () => {
+        const obs = startModelInvocationObservation({
+          sessionId: state.sessionId,
+          executionId: '22222222-2222-4222-8222-222222222222',
+          model: 'qwen-test',
+          startedAt: 500,
+          retryAttempt: 1,
+        });
+        obs?.update(
+          {
+            promptTokenCount: 100,
+            candidatesTokenCount: 40,
+            cachedContentTokenCount: 50,
+            thoughtsTokenCount: 10,
+            totalTokenCount: 140,
+          },
+          'qwen-test',
+          { ttftMs: 50, generationMs: 150, firstVisibleOffsetMs: 60 },
+        );
+        obs?.finish('success');
+      },
+      { turnId: 'turn-99' },
+    );
+    state.diagnostics.setActiveAttemptId(null);
+    await state.diagnostics.publish(MANAGED_MODEL_STATISTICS_KINDS.snapshot);
+    const saved = JSON.parse(state.publish.mock.calls[0][1].toString());
+    expect(saved.statistics.version).toBe(2);
+    expect(saved.statistics.recent[0]).toMatchObject({
+      executionId: '22222222-2222-4222-8222-222222222222',
+      turnId: 'turn-99',
+      attemptId: 'attempt-7',
+      startedAt: 500,
+      firstVisibleOffsetMs: 60,
+      inputTokens: 100,
+      cachedTokens: 50,
+      thoughtsTokens: 10,
+      totalTokens: 140,
+      outputTokens: 40,
+    });
+    expect(saved.statistics.totals.timing).toMatchObject({
+      totalTimedGenerationMs: 150,
+      totalOutputSpeedTokens: 40,
+      totalOutputSpeedDurationMs: 200,
+    });
+  });
 });

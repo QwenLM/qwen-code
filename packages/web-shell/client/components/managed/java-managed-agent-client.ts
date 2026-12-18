@@ -553,6 +553,17 @@ export class JavaManagedAgentClient {
     );
   }
 
+  listDiagnosticModelAttempts(
+    request: Schemas['WebShellModelAttemptsQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['ManagedDiagnosticModelAttemptsPage']>(
+      '/session-model-attempts/query',
+      request,
+      signal,
+    );
+  }
+
   getActivityStatistics(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['ManagedDiagnosticActivityStats']>(
       '/session-activity-stats/query',

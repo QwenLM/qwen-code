@@ -346,6 +346,21 @@ const server = http.createServer((req, res) => {
       });
       return;
     }
+    if (path.endsWith('/session-model-attempts/query')) {
+      json(200, {
+        schemaVersion: 1,
+        sessionId: 's1',
+        scope: 'self',
+        readRevision: null,
+        coveredThroughSequence: null,
+        availability: 'not_recorded',
+        coverageReasons: ['not_recorded'],
+        items: [],
+        hasMore: false,
+        nextCursor: null,
+      });
+      return;
+    }
     if (path.endsWith('/deliverables/query')) {
       json(200, { data: [], nextCursor: null, hasMore: false });
       return;

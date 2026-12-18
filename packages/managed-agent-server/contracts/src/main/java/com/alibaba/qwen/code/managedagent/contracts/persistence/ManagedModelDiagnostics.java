@@ -18,8 +18,10 @@ public final class ManagedModelDiagnostics {
     public static final String MAIN_KIND = "managed-hosted-model-usage-v2";
     public static final String HOOK_KIND = "managed-hook-model-usage-v2";
     public static final String STATS_KIND = "managed-session-model-stats";
+    public static final String ATTEMPT_PROJECTION_KIND = "managed-model-attempt-projection";
     public static final String CONTEXT_DOMAIN = "hosted_context_usage";
     public static final String STATS_DOMAIN = "hosted_session_statistics";
+    public static final String ATTEMPTS_DOMAIN = "hosted_model_attempts";
     public static final Set<String> KINDS = Set.of(MAIN_KIND, HOOK_KIND, STATS_KIND);
     public static final List<String> SOURCES = List.of("main", "hook", "compression");
     public static final List<String> GAPS = List.of("legacy_history", "unclosed_turn", "unclosed_model_attempt",
@@ -28,6 +30,17 @@ public final class ManagedModelDiagnostics {
             "memoryFiles", "skills", "startupContext", "messages");
     private static final long MAX_SAFE = 9_007_199_254_740_991L;
     private static final Set<String> TOKENS = Set.of("prompt", "candidates", "total", "cached", "thoughts");
+    private static final Set<String> TIMING_V1 = Set.of("ttftCount", "totalTtftMs", "generationCount",
+            "totalGenerationMs", "throughputOutputTokens");
+    private static final Set<String> TIMING_V2 = Set.of("ttftCount", "totalTtftMs", "generationCount",
+            "totalGenerationMs", "throughputOutputTokens", "totalTimedGenerationMs",
+            "totalOutputSpeedTokens", "totalOutputSpeedDurationMs");
+    private static final Set<String> SAMPLE_V1 = Set.of("executionId", "source", "modelKey", "at", "outcome",
+            "durationMs", "ttftMs", "generationMs", "outputTokens", "failureKind", "statusCode", "backoffRetryOrdinal");
+    private static final Set<String> SAMPLE_V2 = Set.of("executionId", "source", "modelKey", "at", "outcome",
+            "durationMs", "ttftMs", "generationMs", "outputTokens", "failureKind", "statusCode", "backoffRetryOrdinal",
+            "startedAt", "model", "turnId", "attemptId", "firstVisibleOffsetMs",
+            "inputTokens", "cachedTokens", "thoughtsTokens", "totalTokens");
     private static final List<String> OUTCOMES = List.of("success", "error", "cancelled", "interrupted");
     private static final List<String> FAILURES = List.of("http", "transport", "timeout", "other");
 
@@ -80,7 +93,8 @@ public final class ManagedModelDiagnostics {
         closed(statistics, Set.of("version", "snapshotRevision", "observedAt", "rawOutputTokensTotal", "coverage",
                 "totals", "sources", "models", "overflow", "recent", "modelBreakdownOmitted", "samplesTruncated"), "statistics");
         require(encodedSize(statistics) <= 40_960, "Statistics exceed 40 KiB.");
-        count(statistics.get("version"), 1, 1, "statistics.version");
+        count(statistics.get("version"), 1, 2, "statistics.version");
+        int version = statistics.get("version").intValue();
         count(statistics.get("snapshotRevision"), 1, MAX_SAFE, "snapshotRevision");
         counter(statistics.get("observedAt"), "observedAt");
         rawOutput(statistics.get("rawOutputTokensTotal"), "rawOutputTokensTotal");
@@ -95,10 +109,10 @@ public final class ManagedModelDiagnostics {
             require(index > previous, "Coverage gaps must be unique and ordered.");
             previous = index;
         }
-        bucket(statistics.get("totals"));
+        bucket(statistics.get("totals"), version);
         closed(statistics.get("sources"), Set.copyOf(SOURCES), "sources");
-        SOURCES.forEach(source -> bucket(statistics.get("sources").get(source)));
-        bucket(statistics.get("overflow"));
+        SOURCES.forEach(source -> bucket(statistics.get("sources").get(source), version));
+        bucket(statistics.get("overflow"), version);
         JsonNode models = statistics.get("models");
         require(models.isArray() && models.size() <= 16, "Statistics have too many models.");
         require(!statistics.get("modelBreakdownOmitted").booleanValue() || models.isEmpty(),
@@ -110,15 +124,19 @@ public final class ManagedModelDiagnostics {
             require(keys.add(model.get("key").textValue()), "Model keys must be unique.");
             text(model.get("name"), 128, true, "model.name");
             bool(model.get("nameTruncated"), "nameTruncated");
-            bucket(model.get("metrics"));
+            bucket(model.get("metrics"), version);
         }
         JsonNode recent = statistics.get("recent");
         require(recent.isArray() && recent.size() <= 20, "Statistics have too many samples.");
         Set<String> executions = new HashSet<>();
         for (JsonNode sample : recent) {
-            sample(sample);
+            sample(sample, version);
             require(executions.add(sample.get("executionId").textValue()), "Duplicate model observation sample.");
         }
+    }
+
+    public static void requireAttemptRecord(JsonNode record) {
+        sample(record, 2);
     }
 
     public static void requireContext(JsonNode context) {
@@ -163,13 +181,13 @@ public final class ManagedModelDiagnostics {
         }
     }
 
-    private static void bucket(JsonNode bucket) {
+    private static void bucket(JsonNode bucket, int version) {
         closed(bucket, Set.of("requests", "tokens", "usageKnown", "latencyMs", "timing", "failures", "backoffRetries"), "metrics");
         counters(bucket.get("requests"), Set.of("total", "success", "error", "cancelled", "interrupted"), "requests");
         counters(bucket.get("tokens"), TOKENS, "tokens");
         counters(bucket.get("usageKnown"), TOKENS, "usageKnown");
         counter(bucket.get("latencyMs"), "latencyMs");
-        counters(bucket.get("timing"), Set.of("ttftCount", "totalTtftMs", "generationCount", "totalGenerationMs", "throughputOutputTokens"), "timing");
+        counters(bucket.get("timing"), version == 2 ? TIMING_V2 : TIMING_V1, "timing");
         counters(bucket.get("failures"), Set.copyOf(FAILURES), "failures");
         counter(bucket.get("backoffRetries"), "backoffRetries");
         long total = bucket.get("requests").get("total").longValue();
@@ -180,9 +198,8 @@ public final class ManagedModelDiagnostics {
         }
     }
 
-    private static void sample(JsonNode sample) {
-        closed(sample, Set.of("executionId", "source", "modelKey", "at", "outcome", "durationMs", "ttftMs", "generationMs",
-                "outputTokens", "failureKind", "statusCode", "backoffRetryOrdinal"), "sample");
+    private static void sample(JsonNode sample, int version) {
+        closed(sample, version == 2 ? SAMPLE_V2 : SAMPLE_V1, "sample");
         String execution = id(sample.get("executionId"), "executionId");
         try {
             require(UUID.fromString(execution).toString().equals(execution), "Invalid execution id.");
@@ -203,6 +220,16 @@ public final class ManagedModelDiagnostics {
         }
         if (!sample.get("statusCode").isNull()) {
             count(sample.get("statusCode"), 100, 599, "statusCode");
+        }
+        if (version == 2) {
+            counter(sample.get("startedAt"), "startedAt");
+            text(sample.get("model"), 128, true, "sample.model");
+            text(sample.get("turnId"), 512, true, "sample.turnId");
+            text(sample.get("attemptId"), 512, true, "sample.attemptId");
+            for (String field : List.of("firstVisibleOffsetMs", "inputTokens",
+                    "cachedTokens", "thoughtsTokens", "totalTokens")) {
+                nullableCount(sample.get(field), field);
+            }
         }
     }
 

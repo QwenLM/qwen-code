@@ -4,16 +4,24 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ModelDiagnostics;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore.AttemptPage;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore.RecentAttempts;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore.TurnWindow;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -22,7 +30,9 @@ import static org.mockito.Mockito.when;
 class ManagedSessionDiagnosticsServiceTest {
     private final ManagedAgentService sessions = mock(ManagedAgentService.class);
     private final ManagedExtensionRecordStore records = mock(ManagedExtensionRecordStore.class);
-    private final ManagedSessionDiagnosticsService service = new ManagedSessionDiagnosticsService(sessions, records);
+    private final ManagedModelAttemptStore attempts = mock(ManagedModelAttemptStore.class);
+    private final ManagedSessionDiagnosticsService service = new ManagedSessionDiagnosticsService(
+            sessions, records, null, attempts);
 
     @Test
     void publishesOnlyTheBoundedPublicFieldsAndPreservesCoverageAndFreshness() throws Exception {
@@ -35,6 +45,12 @@ class ManagedSessionDiagnosticsServiceTest {
         when(records.findModelDiagnostics("tenant", "session")).thenReturn(new ModelDiagnostics(
                 fixture.get("context"), fixture.get("statistics"), 10L, 11L, 0L, 12L, true,
                 List.of("unclosed_turn")));
+        when(records.diagnosticCommittedSequence("tenant", "session")).thenReturn("12");
+        when(attempts.countSessionTurns("tenant", "session")).thenReturn(3L);
+        when(attempts.listRecentAttempts(eq("tenant"), eq("session"), eq(12L), anyInt()))
+                .thenReturn(new RecentAttempts(List.of(), false));
+        when(attempts.listSessionTurns(eq("tenant"), eq("session"), anyInt())).thenReturn(List.of());
+        when(attempts.listCompactionTimestamps(eq("tenant"), eq("session"), eq(12L), anyInt())).thenReturn(List.of());
 
         JsonNode context = service.context("tenant", "actor", "session");
         assertThat(context.path("context").has("providerPin")).isFalse();
@@ -50,6 +66,7 @@ class ManagedSessionDiagnosticsServiceTest {
         assertThat(statistics.path("availability").asText()).isEqualTo("partial");
         assertThat(statistics.path("coverageReasons").get(0).asText()).isEqualTo("unclosed_turn");
         assertThat(statistics.path("readRevision").asText()).isEqualTo("12");
+        assertThat(statistics.path("promptCount").asLong()).isEqualTo(3L);
         assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticStats", statistics)).isEmpty();
     }
 
@@ -61,7 +78,9 @@ class ManagedSessionDiagnosticsServiceTest {
                 .isInstanceOf(ManagedAgentException.class);
         assertThatThrownBy(() -> service.statistics("tenant", "stranger", "session"))
                 .isInstanceOf(ManagedAgentException.class);
-        verifyNoInteractions(records);
+        assertThatThrownBy(() -> service.modelAttempts("tenant", "stranger", "session", null, null, null, 20))
+                .isInstanceOf(ManagedAgentException.class);
+        verifyNoInteractions(records, attempts);
     }
 
     @Test
@@ -71,9 +90,79 @@ class ManagedSessionDiagnosticsServiceTest {
         when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
         when(records.findModelDiagnostics("tenant", "session"))
                 .thenReturn(new ModelDiagnostics(null, null, null, null, null, null, false, List.of()));
+        when(attempts.countSessionTurns("tenant", "session")).thenReturn(0L);
+        when(attempts.listSessionTurns(eq("tenant"), eq("session"), anyInt())).thenReturn(List.of());
         JsonNode result = service.statistics("tenant", "actor", "session");
         assertThat(result.path("availability").asText()).isEqualTo("unsupported");
         assertThat(result.path("statistics").isNull()).isTrue();
         verify(records).findModelDiagnostics("tenant", "session");
+    }
+
+    @Test
+    void enrichesStatisticsAndPaginatesModelAttemptsWithOpenApiConformance() throws Exception {
+        var mapper = new ObjectMapper();
+        var v2 = mapper.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
+                .get("valid").get(0).get("body");
+        ObjectNode okAttempt = v2.at("/statistics/recent/0").deepCopy();
+        ObjectNode failedAttempt = okAttempt.deepCopy();
+        failedAttempt.put("executionId", "22222222-2222-4222-8222-222222222222")
+                .put("startedAt", 1766000060000L).put("at", 1766000061500L)
+                .put("durationMs", 1500).put("outcome", "error")
+                .put("failureKind", "http").put("statusCode", 429)
+                .put("backoffRetryOrdinal", 1).put("model", "qwen-other")
+                .put("modelKey", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
+                .put("turnId", "turn-2");
+
+        var session = mock(SessionRecord.class);
+        when(session.sessionId()).thenReturn("session");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
+        when(records.findModelDiagnostics("tenant", "session")).thenReturn(new ModelDiagnostics(
+                null, v2.get("statistics"), null, 20L, 0L, 20L, false, List.of()));
+        when(records.diagnosticReadRevision("tenant", "session")).thenReturn("20");
+        when(records.diagnosticCommittedSequence("tenant", "session")).thenReturn("20");
+        when(attempts.countSessionTurns("tenant", "session")).thenReturn(2L);
+        when(attempts.listRecentAttempts("tenant", "session", 20L, 500))
+                .thenReturn(new RecentAttempts(List.of(failedAttempt, okAttempt), false));
+        when(attempts.listSessionTurns("tenant", "session", 200)).thenReturn(List.of(
+                new TurnWindow("turn-2", 1766000060000L, 1766000062000L, "qwen-other", "COMPLETED"),
+                new TurnWindow("turn-1", 1766000000000L, 1766000003000L, "qwen-test", "COMPLETED")));
+        when(attempts.listCompactionTimestamps("tenant", "session", 20L, 60))
+                .thenReturn(List.of(1766000061000L));
+
+        JsonNode stats = service.statistics("tenant", "actor", "session");
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticStats", stats)).isEmpty();
+        assertThat(stats.path("promptCount").asLong()).isEqualTo(2L);
+        assertThat(stats.path("recentSamples")).hasSize(2);
+        assertThat(stats.path("recentSamples").get(0).path("executionId").asText())
+                .isEqualTo("11111111-1111-4111-8111-111111111111");
+        assertThat(stats.path("recentFailures")).hasSize(1);
+        assertThat(stats.path("recentFailures").get(0).path("kind").asText()).isEqualTo("http_429");
+        assertThat(stats.path("failuresByKind").path("http_429").asLong()).isEqualTo(1L);
+        assertThat(stats.path("usageHistory").path("minutes")).hasSize(2);
+        assertThat(stats.path("usageHistory").path("minutes").get(1).path("retry").asBoolean()).isTrue();
+        assertThat(stats.path("usageHistory").path("minutes").get(1).path("compression").asBoolean()).isTrue();
+        assertThat(stats.path("usageHistory").path("minutes").get(1).path("modelChange").asBoolean()).isTrue();
+        assertThat(stats.path("usageHistory").path("turns")).hasSize(2);
+
+        when(attempts.listAttempts(eq("tenant"), eq("session"), isNull(), isNull(), eq(20L), isNull(), isNull(), eq(1)))
+                .thenReturn(new AttemptPage(List.of(failedAttempt), true, false,
+                        1766000061500L, "22222222-2222-4222-8222-222222222222"));
+        JsonNode page = service.modelAttempts("tenant", "actor", "session", null, null, null, 1);
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticModelAttemptsPage", page))
+                .isEmpty();
+        assertThat(page.path("availability").asText()).isEqualTo("available");
+        assertThat(page.path("hasMore").asBoolean()).isTrue();
+        String cursor = page.path("nextCursor").asText();
+        assertThat(cursor).isNotBlank();
+
+        // Cursor bound to unfiltered query must be rejected when replayed with a source filter.
+        assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "session", null, "main", cursor, 1))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("cursor");
+        assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "session", null, "invalid", null, 1))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "session", null, null, null, 201))
+                .isInstanceOf(ManagedAgentException.class);
     }
 }
