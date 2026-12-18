@@ -72,7 +72,7 @@ const REVIEW_RULE: PrAutomationReportRule = {
   markerPattern: '<!-- review-report:v1 -->',
   verdictPattern: 'Verdict:\\s*([a-z-]+)',
   headShaPattern: 'Head:\\s*([0-9a-f]{7,40})',
-  summaryPattern: 'Summary: (.+)',
+  summaryPattern: 'Summary:\\s*(.+)',
   statusMap: {
     'merge-ready': 'passed',
     'needs-changes': 'blocked',
@@ -625,7 +625,7 @@ describe('extractPrAutomationReports', () => {
       checkNamePattern: '^verify',
       markerPattern: 'verified',
       verdictPattern: 'result=([a-z-]+)',
-      summaryPattern: 'summary: (.+)',
+      summaryPattern: 'summary:\\s*(.+)',
       statusMap: { 'merge-ready': 'passed' },
     };
     const reports = extractPrAutomationReports(
@@ -815,6 +815,11 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       'b+(a+)?b+x',
       '\\s*(.+)$',
       '\\s*(.+)b',
+      '(a+)(b+)',
+      'a+(b)a+',
+      'b+(a+)?c+',
+      '(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)c',
+      '(a|b)+(c|d)+(e|f)+(g|h)+x',
     ]) {
       const result = validatePrAutomationReportRule({
         ...base,
@@ -838,12 +843,9 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       '^(a+b+c)$',
       '^(v?\\d+\\.\\d+)$',
       '^(\\d+\\.\\d+\\.\\d+)$',
-      '(a+)(b+)',
-      'a+(b)a+',
-      'b+(a+)?c+',
-      '(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)c',
-      '(a|b)+(c|d)+(e|f)+(g|h)+x',
       'Summary: (.+)',
+      'Summary:\\s*(.+)',
+      'Verdict:\\s*(.+)',
       '^([a-z]+:[ \\t]*[a-z]+)$',
     ]) {
       expect(
@@ -863,6 +865,54 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error).toContain('capturing group');
     }
+  });
+
+  it('rejects unanchored unbounded quantifiers while keeping literal-prefixed and anchored rules', () => {
+    const base = { id: 'rule', name: 'Rule', source: 'bot_comment' };
+    for (const unsafe of [
+      'a+b',
+      '\\d+x',
+      '\\d+\\.\\d+',
+      '\\w+\\s+passed',
+      '\\d+[a-z]+',
+      '[a-z]+[0-9]+',
+      '(\\w+)\\s+(\\d+)\\s+passed',
+      '(a+)(b+)(a+)(b+)(a+)(b+)x',
+      '(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)(a+)(b+)c',
+      '(?:aaa)a+b',
+      'a[a-z]+!',
+      'x\\s*(.+)b',
+    ]) {
+      const result = validatePrAutomationReportRule({
+        ...base,
+        markerPattern: unsafe,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain('unsafe');
+    }
+    for (const safe of [
+      '^\\d+[a-z]+$',
+      '^a+b$',
+      'Verdict:\\s*([a-z-]+)',
+      'Summary:\\s*(.+)',
+      'Verdict:\\s*(.+)',
+      'Head:\\s*([0-9a-f]{7,40})',
+      '(?:\\d{4}-){3}([a-z]+)',
+      '(?:foo|bar)+',
+    ]) {
+      expect(
+        validatePrAutomationReportRule({ ...base, markerPattern: safe }).ok,
+      ).toBe(true);
+    }
+    expect(
+      validatePrAutomationReportRule({
+        ...base,
+        markerPattern: 'MARKER',
+        verdictPattern: 'Verdict:\\s*([a-z-]+)',
+        headShaPattern: 'Head:\\s*([0-9a-f]{7,40})',
+        summaryPattern: 'Summary:\\s*(.+)',
+      }).ok,
+    ).toBe(true);
   });
 
   it('rejects missing required patterns, malformed status maps, findings keys, and author filters', () => {

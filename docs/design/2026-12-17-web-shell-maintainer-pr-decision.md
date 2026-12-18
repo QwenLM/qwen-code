@@ -61,7 +61,7 @@ As a result, maintainers still had to leave Web Shell and open GitHub for almost
 
 - Queries GitHub GraphQL `CheckRun` flat `title` and `summary` fields (matching GitHub GraphQL API v4) alongside `comments(last: 100)`.
 - Built-in zero-config extraction surfaces check runs with non-empty `title`/`summary`.
-- Declarative rules (`PrAutomationReportRule`, optionally loaded from `<workspaceCwd>/.qwen/pr-automation-reports.json`, max 64 KiB, regular file only) validate regex syntax and reject unsafe nested-quantifier, repeated-alternation, and adjacent variable-quantifier ReDoS patterns fail-closed.
+- Declarative rules (`PrAutomationReportRule`, optionally loaded from `<workspaceCwd>/.qwen/pr-automation-reports.json`, max 64 KiB, regular file only) validate regex syntax and reject unsafe nested-quantifier, repeated-alternation, adjacent variable-quantifier, and unanchored unbounded-quantifier ReDoS patterns fail-closed; literal-prefixed or anchored rules (`Verdict:\s*([a-z-]+)`, `Summary:\s*(.+)`, `^\d+\.\d+\.\d+$`) stay accepted, and a terminal ambiguous group is allowed when nothing can fail after it.
 - Bot comments edited in place are ranked by `updatedAt ?? createdAt` (never by comment ID alone).
 - Staleness (`isStale`): true when both report `headSha` and PR `currentHeadSha` exist and do not prefix-match case-insensitively; stale reports set `status: 'stale'` while preserving `rawStatus` and `verdict`.
 - Report enrichment in `GET .../decision` is fail-open (report fetch failure surfaces `automationReportsError` without blocking core decision data), cached for 30s keyed by `(gitRoot, decision.url, decision.headSha)`, and evicted immediately on `?refresh=1` or mutation.

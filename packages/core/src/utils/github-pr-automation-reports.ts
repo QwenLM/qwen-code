@@ -705,15 +705,261 @@ function resetRegexAdjacency(frame: RegexScanFrame): void {
   clearPendingRegexAtom(frame);
 }
 
+function parseGroupOpen(
+  pattern: string,
+  openIndex: number,
+): { contentStart: number; zeroWidth: boolean } {
+  if (pattern[openIndex + 1] !== '?') {
+    return { contentStart: openIndex + 1, zeroWidth: false };
+  }
+  const kind = pattern[openIndex + 2];
+  if (kind === ':' || kind === '=' || kind === '!') {
+    return { contentStart: openIndex + 3, zeroWidth: kind !== ':' };
+  }
+  if (kind === '<') {
+    const after = pattern[openIndex + 3];
+    if (after === '=' || after === '!') {
+      return { contentStart: openIndex + 4, zeroWidth: true };
+    }
+    const close = pattern.indexOf('>', openIndex + 3);
+    return {
+      contentStart: close > openIndex ? close + 1 : openIndex + 2,
+      zeroWidth: false,
+    };
+  }
+  return { contentStart: openIndex + 2, zeroWidth: false };
+}
+
+function isTerminalAfter(pattern: string, index: number): boolean {
+  for (let i = index; i < pattern.length; i += 1) {
+    if (pattern[i] !== ')') return false;
+  }
+  return true;
+}
+
+function splitAlternativeRanges(
+  pattern: string,
+  start: number,
+  end: number,
+): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let segmentStart = start;
+  let depth = 0;
+  let i = start;
+  while (i < end) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      if (pattern[i] === '^') i += 1;
+      if (pattern[i] === ']') i += 1;
+      while (i < end) {
+        if (pattern[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (pattern[i] === ']') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === '|' && depth === 0) {
+      ranges.push([segmentStart, i]);
+      segmentStart = i + 1;
+    }
+    i += 1;
+  }
+  ranges.push([segmentStart, end]);
+  return ranges;
+}
+
+function hasUnboundedTailRisk(
+  pattern: string,
+  nextIndex: number,
+  atomSet: Set<string> | undefined,
+  firstSet: Set<string> | undefined,
+): boolean {
+  if (isTerminalAfter(pattern, nextIndex)) return false;
+  if (!atomSet || !firstSet) return true;
+  return setsOverlap(firstSet, atomSet);
+}
+
+function segmentHasUnboundedRisk(
+  pattern: string,
+  start: number,
+  end: number,
+  firstSet: Set<string> | undefined,
+): boolean {
+  let i = start;
+  while (i < end) {
+    const ch = pattern[i];
+    if (ch === '^') return false;
+    if (ch === '\\') {
+      const escaped = pattern[i + 1] ?? '';
+      if (escaped === 'b' || escaped === 'B') {
+        i += 2;
+        continue;
+      }
+      const quantifier = readQuantifier(pattern, i + 2);
+      if (
+        quantifier.found &&
+        quantifier.unbounded &&
+        hasUnboundedTailRisk(
+          pattern,
+          quantifier.nextIndex,
+          charSetForEscape(escaped),
+          firstSet,
+        )
+      ) {
+        return true;
+      }
+      i = quantifier.found ? quantifier.nextIndex : i + 2;
+      continue;
+    }
+    if (ch === '[') {
+      const parsed = readCharClass(pattern, i);
+      const quantifier = readQuantifier(pattern, parsed.nextIndex);
+      if (
+        quantifier.found &&
+        quantifier.unbounded &&
+        hasUnboundedTailRisk(
+          pattern,
+          quantifier.nextIndex,
+          parsed.set,
+          firstSet,
+        )
+      ) {
+        return true;
+      }
+      i = quantifier.found ? quantifier.nextIndex : parsed.nextIndex;
+      continue;
+    }
+    if (ch === '.') {
+      const quantifier = readQuantifier(pattern, i + 1);
+      if (
+        quantifier.found &&
+        quantifier.unbounded &&
+        hasUnboundedTailRisk(pattern, quantifier.nextIndex, undefined, firstSet)
+      ) {
+        return true;
+      }
+      i = quantifier.found ? quantifier.nextIndex : i + 1;
+      continue;
+    }
+    if (ch === '(') {
+      const { contentStart, zeroWidth } = parseGroupOpen(pattern, i);
+      const close = findGroupClose(pattern, i);
+      if (close < 0 || close >= end) {
+        i += 1;
+        continue;
+      }
+      const quantifier = readQuantifier(pattern, close + 1);
+      if (!zeroWidth && quantifier.found && quantifier.unbounded) {
+        const groupSet = firstCharSetOfContent(
+          pattern.slice(contentStart, close),
+        );
+        if (
+          hasUnboundedTailRisk(
+            pattern,
+            quantifier.nextIndex,
+            groupSet,
+            firstSet,
+          )
+        ) {
+          return true;
+        }
+      }
+      if (rangeHasUnboundedRisk(pattern, contentStart, close, firstSet)) {
+        return true;
+      }
+      i = quantifier.found ? quantifier.nextIndex : close + 1;
+      continue;
+    }
+    if ('$*+?{}|)'.includes(ch)) {
+      i += 1;
+      continue;
+    }
+    const quantifier = readQuantifier(pattern, i + 1);
+    if (
+      quantifier.found &&
+      quantifier.unbounded &&
+      hasUnboundedTailRisk(
+        pattern,
+        quantifier.nextIndex,
+        new Set([ch]),
+        firstSet,
+      )
+    ) {
+      return true;
+    }
+    i = quantifier.found ? quantifier.nextIndex : i + 1;
+  }
+  return false;
+}
+
+function rangeHasUnboundedRisk(
+  pattern: string,
+  start: number,
+  end: number,
+  firstSet: Set<string> | undefined,
+): boolean {
+  for (const [segmentStart, segmentEnd] of splitAlternativeRanges(
+    pattern,
+    start,
+    end,
+  )) {
+    if (segmentHasUnboundedRisk(pattern, segmentStart, segmentEnd, firstSet)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Unanchored patterns are retried at every input position, so an unbounded
+ * quantifier followed by a failing suffix becomes quadratic unless the
+ * pattern starts with a consuming character outside the quantifier's own
+ * character set (`Verdict:\s*([a-z-]+)` is linear, `a+b` is not). Anchored
+ * branches and quantifiers whose remainder is only closing parentheses are
+ * exempt.
+ */
+function hasUnanchoredQuantifierRisk(pattern: string): boolean {
+  for (const branch of splitTopLevelAlternatives(pattern)) {
+    if (
+      rangeHasUnboundedRisk(
+        branch,
+        0,
+        branch.length,
+        firstCharSetOfContent(branch),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Conservative detector for user-supplied regexes: rejects repeated groups
  * carrying a variable quantifier (`(a+)+`, `(a+){1,10}`, `(a{2,5})+`),
- * repeated groups with ambiguous alternation (`(a|aa)+`), and adjacent
+ * repeated groups with ambiguous alternation (`(a|aa)+`), adjacent
  * variable quantifiers with overlapping character sets (`a+a+b`,
- * `(a+)(a+)b`), while allowing clearly disjoint cases such as
- * `(?:foo|bar)+`.
+ * `(a+)(a+)b`), and unanchored unbounded quantifiers that would backtrack
+ * quadratically on untrusted text, while allowing clearly disjoint cases
+ * such as `(?:foo|bar)+`.
  */
 function isUnsafeRegexPattern(pattern: string): boolean {
+  if (hasUnanchoredQuantifierRisk(pattern)) return true;
   const stack: RegexScanFrame[] = [createRegexScanFrame(0, null)];
   const top = () => stack[stack.length - 1]!;
   let i = 0;
@@ -736,34 +982,9 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       continue;
     }
     if (ch === '(') {
-      let contentStart = i + 1;
-      if (pattern[i + 1] === '?') {
-        if (
-          pattern[i + 2] === ':' ||
-          pattern[i + 2] === '=' ||
-          pattern[i + 2] === '!'
-        ) {
-          contentStart = i + 3;
-        } else if (
-          pattern[i + 2] === '<' &&
-          (pattern[i + 3] === '=' || pattern[i + 3] === '!')
-        ) {
-          contentStart = i + 4;
-        } else if (pattern[i + 2] === '<') {
-          const close = pattern.indexOf('>', i + 3);
-          contentStart = close > i ? close + 1 : i + 2;
-        } else {
-          contentStart = i + 2;
-        }
-      }
+      const { contentStart, zeroWidth } = parseGroupOpen(pattern, i);
       const parent = top();
       const previousVariableAtomSetBeforeGroup = parent.lastVariableAtomSet;
-      const zeroWidth =
-        pattern[i + 1] === '?' &&
-        (pattern[i + 2] === '=' ||
-          pattern[i + 2] === '!' ||
-          (pattern[i + 2] === '<' &&
-            (pattern[i + 3] === '=' || pattern[i + 3] === '!')));
       resetRegexAdjacency(parent);
       stack.push(
         createRegexScanFrame(
@@ -811,7 +1032,9 @@ function isUnsafeRegexPattern(pattern: string): boolean {
             (previousVariableSet !== undefined &&
               groupFirstSet !== undefined &&
               !setsOverlap(previousVariableSet, groupFirstSet));
-          if (!disjoint) return true;
+          if (!disjoint && !isTerminalAfter(pattern, quantifier.nextIndex)) {
+            return true;
+          }
           parent.lastVariableAtomSet =
             previousVariableSet !== null &&
             quantifier.found &&
@@ -953,7 +1176,7 @@ function validateRulePattern(
   if (isUnsafeRegexPattern(value)) {
     return {
       ok: false,
-      error: `${label} contains an unsafe nested-quantifier or repeated-alternation pattern.`,
+      error: `${label} contains an unsafe nested-quantifier, repeated-alternation, or unanchored variable-quantifier pattern.`,
     };
   }
   if (options?.requireCapture && !hasCapturingGroup(value)) {
