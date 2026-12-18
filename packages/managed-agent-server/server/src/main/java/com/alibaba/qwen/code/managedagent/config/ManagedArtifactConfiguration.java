@@ -25,7 +25,7 @@ public class ManagedArtifactConfiguration {
 
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler managedAgentScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.threadNamePrefix("managed-agent-").build();
+        return builder.poolSize(4).threadNamePrefix("managed-agent-").build();
     }
 
     @Bean(defaultCandidate = false)

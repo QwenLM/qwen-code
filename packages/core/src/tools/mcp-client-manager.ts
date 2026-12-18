@@ -48,6 +48,14 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 import { connectionIdOf } from './mcp-pool-key.js';
 import type { ConnectionId } from './mcp-pool-events.js';
 import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from './mcp-env-resolver.js';
+import {
+  redactMcpServerError,
+  setMCPServerExpandedSecrets,
+} from './mcp-status.js';
+import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
   InvalidMcpConfigError,
@@ -1125,10 +1133,45 @@ export class McpClientManager {
    * pins its assets dir to share one pool entry across worktree sessions.
    * Every discovery entry point resolves servers through here so the recipe
    * cannot diverge.
+   *
+   * Approved project `.mcp.json` entries are expanded here, BEFORE
+   * populateMcpServerCommand stamps a default cwd and BEFORE connectionIdOf
+   * fingerprints the config. The expanded config flows to every downstream
+   * consumer (transport, pool key, OAuth set/clear) so oauthRecoveryKey stays
+   * consistent; never mix raw and expanded configs across those consumers.
    */
   private getEffectiveMcpServers(): Record<string, MCPServerConfig> {
+    const configured = this.cliConfig.getMcpServers() || {};
+    const isUntrusted = this.cliConfig.isTrustedFolder?.() === false;
+    let resolvedServers = configured;
+    if (!isUntrusted) {
+      let changed = false;
+      const entries: Array<[string, MCPServerConfig]> = [];
+      for (const [name, config] of Object.entries(configured)) {
+        if (
+          config.scope === 'project' &&
+          !this.cliConfig.isMcpServerPendingApproval?.(name) &&
+          !this.cliConfig.isMcpServerDisabled?.(name)
+        ) {
+          const expanded = resolveProjectMcpServerEnvVars(config);
+          if (expanded !== config) {
+            changed = true;
+            setMCPServerExpandedSecrets(
+              name,
+              collectExpandedMcpSecretValues(config, expanded),
+            );
+          }
+          entries.push([name, expanded]);
+        } else {
+          entries.push([name, config]);
+        }
+      }
+      if (changed) {
+        resolvedServers = Object.fromEntries(entries);
+      }
+    }
     return populateMcpServerCommand(
-      this.cliConfig.getMcpServers() || {},
+      resolvedServers,
       this.cliConfig.getMcpServerCommand(),
       this.cliConfig.getTargetDir(),
     );
@@ -1319,8 +1362,9 @@ export class McpClientManager {
             this.eventEmitter?.emit('mcp-client-update', this.clients);
             // Log the error but don't let a single failed server stop the others
             debugLogger.error(
-              `Error during discovery for server '${name}': ${getErrorMessage(
-                error,
+              `Error during discovery for server '${name}': ${redactMcpServerError(
+                name,
+                getErrorMessage(error),
               )}`,
             );
           }
@@ -1530,7 +1574,7 @@ export class McpClientManager {
         await existingClient.disconnect();
       } catch (error) {
         debugLogger.error(
-          `Error stopping client '${serverName}': ${getErrorMessage(error)}`,
+          `Error stopping client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
         );
       } finally {
         this.clients.delete(serverName);
@@ -1643,8 +1687,9 @@ export class McpClientManager {
       }
       // Log the error but don't throw: callers expect best-effort discovery.
       debugLogger.error(
-        `Error during discovery for server '${serverName}': ${getErrorMessage(
-          error,
+        `Error during discovery for server '${serverName}': ${redactMcpServerError(
+          serverName,
+          getErrorMessage(error),
         )}`,
       );
     } finally {
@@ -1792,7 +1837,7 @@ export class McpClientManager {
             conn.release();
           } catch (err) {
             debugLogger.debug(
-              `Pool release error (ignored): ${getErrorMessage(err)}`,
+              `Pool release error (ignored): ${redactMcpServerError(name, getErrorMessage(err))}`,
             );
           }
           this.pooledConnections.delete(name);
@@ -1861,7 +1906,7 @@ export class McpClientManager {
               // propagation because that operation has a single caller-owned
               // outcome.
               debugLogger.error(
-                `Pool metadata refresh failed for ${name}: ${getErrorMessage(err)}`,
+                `Pool metadata refresh failed for ${name}: ${redactMcpServerError(name, getErrorMessage(err))}`,
               );
             }
             return;
@@ -1920,7 +1965,7 @@ export class McpClientManager {
               // mediated client can authenticate, but do not auto-retry here.
               await probeMcpServerForOAuth(name, config);
               debugLogger.error(
-                `Pool acquire failed for ${name}: ${getErrorMessage(err)}`,
+                `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(err))}`,
               );
             }
           }
@@ -2026,12 +2071,12 @@ export class McpClientManager {
   }
 
   private releaseAllPooledConnections(): void {
-    for (const conn of this.pooledConnections.values()) {
+    for (const [name, conn] of this.pooledConnections) {
       try {
         conn.release();
       } catch (err) {
         debugLogger.debug(
-          `Pool release error (ignored): ${getErrorMessage(err)}`,
+          `Pool release error (ignored): ${redactMcpServerError(name, getErrorMessage(err))}`,
         );
       }
     }
@@ -2139,7 +2184,7 @@ export class McpClientManager {
           await client.disconnect();
         } catch (error) {
           debugLogger.error(
-            `Error stopping client '${name}': ${getErrorMessage(error)}`,
+            `Error stopping client '${name}': ${redactMcpServerError(name, getErrorMessage(error))}`,
           );
         }
       },
@@ -2196,7 +2241,7 @@ export class McpClientManager {
         await client.disconnect();
       } catch (error) {
         debugLogger.error(
-          `Error disconnecting client '${serverName}': ${getErrorMessage(error)}`,
+          `Error disconnecting client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
         );
       } finally {
         this.clients.delete(serverName);
@@ -2383,7 +2428,7 @@ export class McpClientManager {
       }
     } catch (error) {
       debugLogger.error(
-        `Error during health check for server '${serverName}': ${getErrorMessage(error)}`,
+        `Error during health check for server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
       );
     }
   }
@@ -2412,7 +2457,7 @@ export class McpClientManager {
       debugLogger.info(`Successfully reconnected to server '${serverName}'`);
     } catch (error) {
       debugLogger.error(
-        `Failed to reconnect to server '${serverName}': ${getErrorMessage(error)}`,
+        `Failed to reconnect to server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
       );
     } finally {
       this.isReconnecting.set(serverName, false);
@@ -2665,10 +2710,10 @@ export class McpClientManager {
           this.serverDiscoveryPromises.delete(name);
           recordStartupEvent(`mcp_server_ready:${name}`, {
             outcome: 'failed',
-            reason: getErrorMessage(error),
+            reason: redactMcpServerError(name, getErrorMessage(error)),
           });
           debugLogger.error(
-            `Error during incremental discovery for server '${name}': ${getErrorMessage(error)}`,
+            `Error during incremental discovery for server '${name}': ${redactMcpServerError(name, getErrorMessage(error))}`,
           );
         }
       });
@@ -2782,14 +2827,14 @@ export class McpClientManager {
             }
           } catch (err) {
             debugLogger.warn(
-              `Descendant pid sweep for timed-out server '${serverName}' threw: ${getErrorMessage(err)}. Proceeding with disconnect.`,
+              `Descendant pid sweep for timed-out server '${serverName}' threw: ${redactMcpServerError(serverName, getErrorMessage(err))}. Proceeding with disconnect.`,
             );
           }
           try {
             await client.disconnect();
           } catch (err) {
             debugLogger.debug(
-              `Forced disconnect of timed-out server '${serverName}' threw: ${getErrorMessage(err)}`,
+              `Forced disconnect of timed-out server '${serverName}' threw: ${redactMcpServerError(serverName, getErrorMessage(err))}`,
             );
           }
         }
@@ -2945,7 +2990,7 @@ export class McpClientManager {
         await client.disconnect();
       } catch (error) {
         debugLogger.error(
-          `Error disconnecting removed server '${serverName}': ${getErrorMessage(error)}`,
+          `Error disconnecting removed server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
         );
       }
       this.clients.delete(serverName);
@@ -3314,7 +3359,7 @@ export class McpClientManager {
     } catch (error) {
       // Log the error but don't throw: the read only needs a live transport.
       debugLogger.error(
-        `Error during discovery after lazy spawn of '${serverName}': ${getErrorMessage(error)}`,
+        `Error during discovery after lazy spawn of '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
       );
     }
   }

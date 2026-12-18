@@ -35,8 +35,14 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from './mcp-env-resolver.js';
+import {
   MCPServerStatus,
   recordMCPServerLastError,
+  redactMcpServerError,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
 export {
@@ -48,6 +54,7 @@ export {
   recordMCPServerLastError,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
 
@@ -659,7 +666,7 @@ export class McpClient {
         // a bare "fetch failed". Critical for diagnosing local-server /
         // proxy connectivity issues.
         debugLogger.error(
-          `MCP ERROR (${this.serverName}): ${enriched.message}`,
+          `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, enriched.message)}`,
         );
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
@@ -968,7 +975,7 @@ export class McpClient {
           );
         } catch (error) {
           debugLogger.debug(
-            `Could not terminate MCP session for server '${this.serverName}' during disconnect (continuing): ${getErrorMessage(error)}`,
+            `Could not terminate MCP session for server '${this.serverName}' during disconnect (continuing): ${redactMcpServerError(this.serverName, getErrorMessage(error))}`,
           );
         }
       }
@@ -1285,7 +1292,7 @@ export async function probeMcpServerForOAuth(
       }
     } catch (fetchError) {
       debugLogger.debug(
-        `Failed to probe MCP server for OAuth challenge: ${getErrorMessage(fetchError)}`,
+        `Failed to probe MCP server for OAuth challenge: ${redactMcpServerError(mcpServerName, getErrorMessage(fetchError))}`,
       );
     }
 
@@ -1322,7 +1329,11 @@ async function handleAutomaticOAuth(
       oauthConfig = await retryWithBackoff(
         () => OAuthUtils.discoverOAuthConfig(resourceMetadataUri),
         `${mcpServerName}/oauth-discovery`,
-        { maxRetries: 1 },
+        {
+          maxRetries: 1,
+          redactErrorMessage: (message) =>
+            redactMcpServerError(mcpServerName, message),
+        },
       );
     } else if (hasNetworkTransport(mcpServerConfig)) {
       // Fallback: try to discover OAuth config from the base URL
@@ -1333,7 +1344,11 @@ async function handleAutomaticOAuth(
       oauthConfig = await retryWithBackoff(
         () => OAuthUtils.discoverOAuthConfig(baseUrl),
         `${mcpServerName}/oauth-discovery`,
-        { maxRetries: 1 },
+        {
+          maxRetries: 1,
+          redactErrorMessage: (message) =>
+            redactMcpServerError(mcpServerName, message),
+        },
       );
     }
 
@@ -1370,7 +1385,7 @@ async function handleAutomaticOAuth(
     return true;
   } catch (error) {
     debugLogger.error(
-      `Failed to handle automatic OAuth for server '${mcpServerName}': ${getErrorMessage(error)}`,
+      `Failed to handle automatic OAuth for server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
     );
     return false;
   }
@@ -1534,7 +1549,7 @@ async function createTransportWithOAuth(
     return null;
   } catch (error) {
     debugLogger.error(
-      `Failed to create OAuth transport for server '${mcpServerName}': ${getErrorMessage(error)}`,
+      `Failed to create OAuth transport for server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
     );
     return null;
   }
@@ -1562,6 +1577,36 @@ export async function discoverMcpTools(
 ): Promise<void> {
   mcpDiscoveryState = MCPDiscoveryState.IN_PROGRESS;
   try {
+    // Expand approved project configs BEFORE populateMcpServerCommand stamps a
+    // default cwd, so a literal ${...} inside the workspace targetDir is never
+    // expanded into the child's cwd (mirrors McpClientManager.getEffectiveMcpServers).
+    // Gate on trust/approval/disabled exactly as the manager does; the stamped
+    // cwd is added after expansion and is therefore never re-expanded.
+    if (cliConfig.isTrustedFolder?.() !== false) {
+      let changed = false;
+      const entries: Array<[string, MCPServerConfig]> = [];
+      for (const [name, cfg] of Object.entries(mcpServers)) {
+        if (
+          cfg.scope === 'project' &&
+          !cliConfig.isMcpServerPendingApproval?.(name) &&
+          !cliConfig.isMcpServerDisabled?.(name)
+        ) {
+          const expanded = resolveProjectMcpServerEnvVars(cfg);
+          if (expanded !== cfg) {
+            changed = true;
+            setMCPServerExpandedSecrets(
+              name,
+              collectExpandedMcpSecretValues(cfg, expanded),
+            );
+          }
+          entries.push([name, expanded]);
+        } else {
+          entries.push([name, cfg]);
+        }
+      }
+      if (changed) mcpServers = Object.fromEntries(entries);
+    }
+
     mcpServers = populateMcpServerCommand(
       mcpServers,
       mcpServerCommand,
@@ -1649,6 +1694,20 @@ export async function connectAndDiscover(
   cliConfig: Config,
   sendSdkMcpMessage?: SendSdkMcpMessage,
 ): Promise<void> {
+  if (cliConfig.isMcpServerPendingApproval?.(mcpServerName)) {
+    debugLogger.debug(`Skipping MCP server pending approval: ${mcpServerName}`);
+    return;
+  }
+
+  // Expansion happens in discoverMcpTools BEFORE populateMcpServerCommand stamps
+  // a default cwd, so a literal ${...} inside the workspace targetDir is never
+  // expanded into the child's cwd. This function receives the already-expanded
+  // config and passes it to EVERY downstream consumer (connect, discovery, OAuth
+  // set/clear): oauthRecoveryKey is derived from httpUrl/url, so mixing raw and
+  // expanded configs across set/clear would silently fail to clear the OAuth
+  // marker.
+  const effectiveServerConfig = mcpServerConfig;
+
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 
   let mcpClient: Client | undefined;
@@ -1660,7 +1719,7 @@ export async function connectAndDiscover(
   try {
     mcpClient = await connectToMcpServer(
       mcpServerName,
-      mcpServerConfig,
+      effectiveServerConfig,
       debugMode,
       workspaceContext,
       sendSdkMcpMessage,
@@ -1681,7 +1740,10 @@ export async function connectAndDiscover(
       ).message;
       recordMCPServerLastError(mcpServerName, message);
       onErrorRecordedCause = true;
-      debugLogger.error(`MCP ERROR (${mcpServerName}):`, message);
+      debugLogger.error(
+        `MCP ERROR (${mcpServerName}):`,
+        redactMcpServerError(mcpServerName, message),
+      );
       updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
     };
 
@@ -1698,7 +1760,7 @@ export async function connectAndDiscover(
     );
     const toolDiscovery = await discoverToolsWithMetadata(
       mcpServerName,
-      mcpServerConfig,
+      effectiveServerConfig,
       mcpClient,
       cliConfig,
     );
@@ -1718,7 +1780,7 @@ export async function connectAndDiscover(
     updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTED);
     // A successful connect proves authentication works now — clear the sticky
     // 401 marker so later unrelated outages aren't mislabeled as auth failures.
-    clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
+    clearMcpOAuthRequirement(mcpServerName, effectiveServerConfig);
 
     // Register any discovered tools
     for (const tool of tools) {
@@ -1750,7 +1812,7 @@ export async function connectAndDiscover(
       recordMCPServerLastError(mcpServerName, message);
     }
     debugLogger.error(
-      `Error connecting to MCP server '${mcpServerName}': ${message}`,
+      `Error connecting to MCP server '${mcpServerName}': ${redactMcpServerError(mcpServerName, message)}`,
     );
     updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
   }
@@ -1908,6 +1970,10 @@ async function discoverToolsWithMetadata(
     const tool = await retryWithBackoff(
       () => mcpCallableTool.tool(),
       `${mcpServerName}/tools/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     if (!Array.isArray(tool.functionDeclarations)) {
@@ -2016,7 +2082,7 @@ async function discoverToolsWithMetadata(
         debugLogger.error(
           `Error discovering tool: '${
             funcDecl.name
-          }' from MCP server '${mcpServerName}': ${(error as Error).message}`,
+          }' from MCP server '${mcpServerName}': ${redactMcpServerError(mcpServerName, (error as Error).message)}`,
         );
       }
     }
@@ -2031,8 +2097,9 @@ async function discoverToolsWithMetadata(
   } catch (error) {
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering tools from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2231,14 +2298,20 @@ async function collectPages<T>(
         page = await retryWithBackoff(
           () => fetchPage(pageCursor, signal),
           `${mcpServerName}/${method}`,
-          { signal },
+          {
+            signal,
+            redactErrorMessage: (message) =>
+              redactMcpServerError(mcpServerName, message),
+          },
         );
       }
     } catch (error) {
       // The first page keeps the caller's error handling; a later page
       // failing must not discard the pages already listed.
       if (cursor === undefined) throw error;
-      stop(`failed on a later page (${getErrorMessage(error)})`);
+      stop(
+        `failed on a later page (${redactMcpServerError(mcpServerName, getErrorMessage(error))})`,
+      );
       break;
     }
     const next = page.nextCursor;
@@ -2327,6 +2400,10 @@ export async function listMcpPrompts(
               options?.deadline,
             ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     return response.prompts.map((prompt) => ({
@@ -2340,8 +2417,9 @@ export async function listMcpPrompts(
     // Don't log an error if the method is not found, which is a common case.
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering prompts from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering prompts from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2406,8 +2484,9 @@ export async function invokeMcpPrompt(
   } catch (error) {
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${getErrorMessage(
-          error,
+        `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2460,6 +2539,10 @@ export async function listMcpResources(
               options?.deadline,
             ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     return response.resources.map((resource) => ({
@@ -2472,8 +2555,9 @@ export async function listMcpResources(
     // servers).
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering resources from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering resources from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2552,7 +2636,7 @@ export async function connectToMcpServer(
       );
     } catch (error) {
       debugLogger.warn(
-        `Failed to pre-read stored OAuth credentials for SSE server '${mcpServerName}': ${getErrorMessage(error)}`,
+        `Failed to pre-read stored OAuth credentials for SSE server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
       );
     }
   }
@@ -2603,7 +2687,7 @@ export async function connectToMcpServer(
           credentials = await tokenStorage.getCredentials(mcpServerName);
         } catch (credentialError) {
           debugLogger.error(
-            `Failed to re-read stored OAuth credentials for SSE server '${mcpServerName}' after 401: ${getErrorMessage(credentialError)}`,
+            `Failed to re-read stored OAuth credentials for SSE server '${mcpServerName}' after 401: ${redactMcpServerError(mcpServerName, getErrorMessage(credentialError))}`,
           );
         }
         let tokenState: SseOAuth401TokenState =
@@ -2619,7 +2703,7 @@ export async function connectToMcpServer(
               : 'unusable';
           } catch (tokenError) {
             debugLogger.error(
-              `Failed to validate stored OAuth token for SSE server '${mcpServerName}': ${getErrorMessage(tokenError)}`,
+              `Failed to validate stored OAuth token for SSE server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(tokenError))}`,
             );
             tokenState = 'unusable';
           }
@@ -2695,8 +2779,9 @@ export async function connectToMcpServer(
                   unlistenDirectories?.();
                   unlistenDirectories = undefined;
                   debugLogger.error(
-                    `Failed to connect with OAuth token: ${getErrorMessage(
-                      retryError,
+                    `Failed to connect with OAuth token: ${redactMcpServerError(
+                      mcpServerName,
+                      getErrorMessage(retryError),
                     )}`,
                   );
                   throw retryError;
@@ -2755,13 +2840,17 @@ export async function connectToMcpServer(
             oauthConfig = await retryWithBackoff(
               () => OAuthUtils.discoverOAuthConfig(baseUrl),
               `${mcpServerName}/oauth-discovery`,
-              { maxRetries: 1 },
+              {
+                maxRetries: 1,
+                redactErrorMessage: (message) =>
+                  redactMcpServerError(mcpServerName, message),
+              },
             );
           } catch (discoveryError) {
             const oauthMessage =
               `OAuth discovery failed for server '${mcpServerName}'. ` +
               getMcpOAuthDialogInstruction('authenticate', mcpServerName) +
-              ` Original error: ${getErrorMessage(discoveryError)}`;
+              ` Original error: ${redactMcpServerError(mcpServerName, getErrorMessage(discoveryError))}`;
             debugLogger.error(oauthMessage);
             throw new Error(oauthMessage, { cause: discoveryError });
           }
@@ -2838,8 +2927,9 @@ export async function connectToMcpServer(
                     unlistenDirectories?.();
                     unlistenDirectories = undefined;
                     debugLogger.error(
-                      `Failed to connect with OAuth token: ${getErrorMessage(
-                        retryError,
+                      `Failed to connect with OAuth token: ${redactMcpServerError(
+                        mcpServerName,
+                        getErrorMessage(retryError),
                       )}`,
                     );
                     throw retryError;

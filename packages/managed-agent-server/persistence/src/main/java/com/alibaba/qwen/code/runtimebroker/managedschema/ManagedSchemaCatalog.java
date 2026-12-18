@@ -276,17 +276,24 @@ final class ManagedSchemaCatalog {
         boolean nativeDatabase = "MySQL".equals(connection.getMetaData().getDatabaseProductName())
                 || isMariaDb(connection);
         if (nativeDatabase) {
+            // Do not baseline a history-free catalog before its workspace collation matches V5.
+            boolean checkWorkspaceId = "ma_workspace".equals(name) && table.columns().stream()
+                    .anyMatch(column -> "workspace_id".equals(column.name()) && column.collation() == null);
             try (var statement =
                     connection.prepareStatement(
-                            "SELECT COLUMN_NAME,COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS"
+                            "SELECT COLUMN_NAME,COLUMN_TYPE,COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS"
                                     + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")) {
                 statement.setString(1, schema(connection));
                 statement.setString(2, name);
                 try (var result = statement.executeQuery()) {
                     while (result.next()) {
-                        unsigned.put(
-                                lower(result.getString(1)),
-                                lower(result.getString(2)).contains("unsigned"));
+                        String column = lower(result.getString(1));
+                        unsigned.put(column, lower(result.getString(2)).contains("unsigned"));
+                        if (checkWorkspaceId && "workspace_id".equals(column)
+                                && !"utf8mb4_bin".equalsIgnoreCase(result.getString(3))) {
+                            throw new SQLException("Managed schema collation differs: ma_workspace.workspace_id"
+                                    + " must use utf8mb4_bin");
+                        }
                     }
                 }
             }

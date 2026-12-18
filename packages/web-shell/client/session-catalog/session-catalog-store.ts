@@ -9,6 +9,18 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  applyOptimisticCreatedSessionToPage,
+  buildOptimisticCreatedSession,
+  selectOptimisticCreatedEntries,
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+} from './session-catalog-optimistic.js';
+
+export {
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+};
 
 import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
 
@@ -261,6 +273,7 @@ export class SessionCatalogStore {
     string,
     ReturnType<typeof setTimeout>
   >();
+  private readonly createdSyncPendingWorkspaces = new Set<string>();
   private readonly liveStateWorkspaceUsers = new Map<string, number>();
   private liveStateWorkspaceVersion = 0;
   private disposeGeneration = 0;
@@ -309,6 +322,7 @@ export class SessionCatalogStore {
       for (const timer of this.trailingRefreshTimers.values())
         clearTimeout(timer);
       this.trailingRefreshTimers.clear();
+      this.createdSyncPendingWorkspaces.clear();
     }
     for (const entry of this.entries.values()) {
       this.clearPollTimer(entry);
@@ -922,6 +936,7 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     options: { background?: boolean; interactive?: boolean } = {},
   ): void {
+    this.createdSyncPendingWorkspaces.delete(workspaceCwd);
     const background = options.background === true;
     const hidden = this.isHidden();
     const liveStateEnabled = this.isWorkspaceLiveStateEnabled(workspaceCwd);
@@ -1572,6 +1587,65 @@ export class SessionCatalogStore {
     return true;
   }
 
+  insertCreatedSession(
+    workspaceCwd: string,
+    sessionId: string,
+    metadata?: OptimisticCreatedSessionInput,
+  ): boolean {
+    if (!workspaceCwd || !sessionId) return false;
+    const pendingTitle = this.pendingSessionTitles
+      .get(workspaceCwd)
+      ?.get(sessionId);
+    const displayName = metadata?.displayName?.trim() || pendingTitle;
+    if (displayName) {
+      this.rememberSessionDisplayName(sessionId, displayName, workspaceCwd);
+    }
+    const optimistic = buildOptimisticCreatedSession(
+      workspaceCwd,
+      sessionId,
+      displayName,
+      metadata,
+    );
+    const matching = selectOptimisticCreatedEntries(
+      this.entries.values(),
+      workspaceCwd,
+      optimistic,
+    );
+    if (matching.length === 0) return false;
+    for (const entry of matching) {
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      entry.lastCommittedSeq = ++this.commitSeq;
+      this.setSnapshot(entry, {
+        ...entry.snapshot,
+        page: applyOptimisticCreatedSessionToPage(
+          page,
+          workspaceCwd,
+          sessionId,
+          optimistic,
+          displayName,
+          metadata,
+          entry.query.options?.pageSize,
+        ),
+      });
+    }
+    this.notifyWorkspacePageListeners(workspaceCwd);
+    return true;
+  }
+
+  hasPendingCreatedSync(workspaceCwd: string): boolean {
+    return this.createdSyncPendingWorkspaces.has(workspaceCwd);
+  }
+
+  scheduleCreatedWorkspaceSync(
+    workspaceCwd: string,
+    delayMs = SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  ): void {
+    if (this.paused) return;
+    this.createdSyncPendingWorkspaces.add(workspaceCwd);
+    this.scheduleWorkspaceRefresh(workspaceCwd, delayMs);
+  }
+
   scheduleWorkspaceRefresh(
     workspaceCwd: string,
     delayMs = SESSION_CATALOG_TRAILING_REFRESH_MS,
@@ -1581,6 +1655,7 @@ export class SessionCatalogStore {
     if (current !== undefined) clearTimeout(current);
     const timer = setTimeout(() => {
       this.trailingRefreshTimers.delete(workspaceCwd);
+      this.createdSyncPendingWorkspaces.delete(workspaceCwd);
       this.invalidateWorkspace(workspaceCwd, { background: true });
     }, delayMs);
     this.trailingRefreshTimers.set(workspaceCwd, timer);
@@ -1598,6 +1673,7 @@ export class SessionCatalogStore {
     for (const timer of this.trailingRefreshTimers.values())
       clearTimeout(timer);
     this.trailingRefreshTimers.clear();
+    this.createdSyncPendingWorkspaces.clear();
     const hadLiveStateUsers = this.liveStateWorkspaceUsers.size > 0;
     this.disposeGeneration += 1;
     this.liveStateWorkspaceUsers.clear();
