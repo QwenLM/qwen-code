@@ -8678,6 +8678,9 @@ export class Session implements SessionContext {
     responseInterrupt.begin();
     // Whether the round's request reached history, on every exit.
     let pushed = false;
+    const releaseModelSend = this.retryStatusNotifier.beginModelSend(
+      round.modelOverride,
+    );
     try {
       ({ stop: roundStop } = await sendRound(
         this.config.getLlmClient(),
@@ -8872,6 +8875,7 @@ export class Session implements SessionContext {
         };
       }
     } finally {
+      releaseModelSend();
       this.retryStatusNotifier.clear();
       await this.messageEmitter.flushBestEffort();
       this.mods?.settleModelText(

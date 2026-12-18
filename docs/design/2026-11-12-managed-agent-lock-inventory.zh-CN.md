@@ -68,8 +68,8 @@
 
 `ma_tenant_guard` 每个 `(tenant_id, guard_domain)` 一行，获取方式是先以 `SELECT … FOR UPDATE` 锁定已有行；仅在行缺失时才执行 `INSERT … ON DUPLICATE KEY UPDATE` 再做一次确认性的 `SELECT … FOR UPDATE`（在 `READ COMMITTED` 下执行，使缺失行探测不产生间隙锁）。共有两个 domain：
 
-- `runtime_placement`（placement）。原语是 `JdbcRuntimeBindingRepository.lockPlacementDomain`，包装方法有 `JdbcWorkspaceLifecycleStore.lockPlacement`、`JournalFencing.lockPlacementBounded`、`WorkspaceMigrationAdmission.lockTenant` 和 `WorkspaceStorageKindGuard.lockDomain`。`lockTenant` 这个名字里写的是 "tenant"，实际锁的却是 placement 行。运维存储注册也使用这个 domain，用一个哨兵键（`external-storage-registration/1`）作为有意设置的跨租户锁；`LocalStorageOwners` 则按主机哨兵键（`local-storage-host/<hostId>`）加锁。
-- `output_publication`（publication）。原语是 `ToolPublicationRetentionStore.lockTenant`，`ToolPublicationStore` 和 `ToolPublicationAdmissionStore` 里各有带上限的本地包装方法。CSI retention root（`JdbcCsiFilesRetirementGuard.lockRetentionRoot` 和 `initializeRetentionRoot`）锁的也是同一行。
+- `placement`（runtime placement）。原语是 `JdbcRuntimeBindingRepository.lockPlacementDomain`，包装方法有 `JdbcWorkspaceLifecycleStore.lockPlacement`、`JournalFencing.lockPlacementBounded`、`WorkspaceMigrationAdmission.lockTenant` 和 `WorkspaceStorageKindGuard.lockDomain`。`lockTenant` 这个名字里写的是 "tenant"，实际锁的却是 placement 行。运维存储注册也使用这个 domain，用一个哨兵键（`external-storage-registration/1`）作为有意设置的跨租户锁；`LocalStorageOwners` 则按主机哨兵键（`local-storage-host/<hostId>`）加锁。
+- `publication`（output publication）。原语是 `ToolPublicationRetentionStore.lockTenant`，`ToolPublicationStore` 和 `ToolPublicationAdmissionStore` 里各有带上限的本地包装方法。CSI retention root（`JdbcCsiFilesRetirementGuard.lockRetentionRoot` 和 `initializeRetentionRoot`）锁的也是同一行。（在标准升序 `uk_ma_tenant_guard_business_key` 下，`'placement' < 'publication'` 与先 placement 后 publication 的加锁顺序一致。）
 
 在基线上，下面的重新生成命令在生产代码中匹配到 121 行：15 行方法声明和 106 行调用。调用行中包含包装方法体和重载转发，因此下表按入口操作分组，而不是按原始行数。`WorkspaceStorageKindGuard.lockDomain` 一族（23 个调用点，分布在九个 storage 与 worktree store 中）并入 G4。
 

@@ -199,13 +199,18 @@ class ManagedSchemaTest {
                     + " FOREIGN KEY (tenant_id, session_id) REFERENCES ma_session(tenant_id, session_id)");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(foreignKey));
-        DataSource ascendingGuard = initialized();
-        try (var connection = ascendingGuard.getConnection(); var statement = connection.createStatement()) {
-            statement.execute("ALTER TABLE ma_tenant_guard DROP INDEX uk_ma_tenant_guard_business_key");
-            statement.execute("ALTER TABLE ma_tenant_guard ADD CONSTRAINT uk_ma_tenant_guard_business_key"
-                    + " UNIQUE (tenant_id, guard_domain)");
+        assertTrue(ManagedSchemaContract.GuardDomain.RUNTIME_PLACEMENT.value()
+                .compareTo(ManagedSchemaContract.GuardDomain.OUTPUT_PUBLICATION.value()) < 0);
+        DataSource guardDomain = initialized();
+        try (var connection = guardDomain.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'placement')");
+            statement.execute("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'publication')");
+            for (String invalid : Set.of("runtime_placement", "output_publication", "placement ", "publication ")) {
+                assertThrows(SQLException.class, () -> statement.execute(
+                        "INSERT INTO ma_tenant_guard (tenant_id, guard_domain)"
+                                + " VALUES ('tenant-invalid', '" + invalid + "')"));
+            }
         }
-        assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(ascendingGuard));
     }
 
     @Test
