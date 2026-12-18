@@ -249,4 +249,51 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     expect(onLiveSessionChange).toHaveBeenCalledTimes(2);
   });
+
+  it('pins the session-id and archive clause guards of the shared presence hook', () => {
+    const onLiveSessionChange = vi.fn();
+    const onTerminalArchived = vi.fn();
+
+    mocks.innerConnection = {
+      status: 'connected',
+      sessionId: 'other-sess',
+      sessionArchived: false,
+      workspaceCwd: '/repo/alpha',
+    };
+    const otherSession = render(
+      pane({ onLiveSessionChange, onTerminalArchived }),
+    );
+    expect(onLiveSessionChange).toHaveBeenCalledTimes(1);
+    expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
+    otherSession.unmount();
+
+    onLiveSessionChange.mockClear();
+    onTerminalArchived.mockClear();
+    mocks.innerConnection = {
+      status: 'connected',
+      sessionId: undefined,
+      sessionArchived: true,
+      workspaceCwd: '/repo/alpha',
+    };
+    const stillConnected = render(
+      pane({ onLiveSessionChange, onTerminalArchived }),
+    );
+    expect(onTerminalArchived).not.toHaveBeenCalled();
+    expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
+    stillConnected.unmount();
+
+    onTerminalArchived.mockClear();
+    mocks.innerConnection = {
+      status: 'disconnected',
+      sessionId: 'sess-1',
+      sessionArchived: true,
+      workspaceCwd: '/repo/alpha',
+    };
+    const lingeringSessionId = render(
+      pane({ onLiveSessionChange, onTerminalArchived }),
+    );
+    expect(onTerminalArchived).not.toHaveBeenCalled();
+    expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
+    lingeringSessionId.unmount();
+  });
 });
