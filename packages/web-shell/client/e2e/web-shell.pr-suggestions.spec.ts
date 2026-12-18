@@ -16,7 +16,7 @@ for (const { width, expiry, keyboard, details } of [
   { width: 1360, expiry: true },
 ]) {
   const title = expiry
-    ? 'PR suggestions yield to the same prediction on expiry'
+    ? 'PR suggestions coexist with inline completion and expire independently'
     : details
       ? 'PR header details send the edited prompt and preserve the draft'
       : `PR suggestions fill the composer without sending at ${width}px`;
@@ -77,7 +77,7 @@ for (const { width, expiry, keyboard, details } of [
       replayCompleteEvent({ sessionId, replayedCount: 3 }),
     );
     const chips = page.locator('[data-web-shell-followup-chip]');
-    await expect(chips).toHaveCount(width === 390 ? 2 : 3);
+    await expect(chips).toHaveCount(3);
     await expect(chips.first()).toHaveText('PR #200: Resolve conflicts & push');
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     await editor.click();
@@ -89,14 +89,13 @@ for (const { width, expiry, keyboard, details } of [
         data: { sessionId, promptId, suggestion: 'Run tests' },
       });
       await page.clock.fastForward(500);
-      await expect(ghost).toHaveCount(0);
-      await editor.press('ArrowRight');
-      await expect(editor.locator('.cm-placeholder')).toBeVisible();
-      await page.clock.fastForward(300_000);
-      await expect(chips).toHaveCount(0);
       await expect(ghost).toHaveText('Run tests');
       await editor.press('ArrowRight');
       await expect(ghost).toHaveCount(0);
+      await expect(chips).toHaveCount(3);
+      await expect(editor).toHaveText('Run tests');
+      await page.clock.fastForward(300_000);
+      await expect(chips).toHaveCount(0);
       await expect(editor).toHaveText('Run tests');
       expect(daemon.promptRequests()).toHaveLength(0);
       expect(daemon.modelRequests()).toHaveLength(0);
