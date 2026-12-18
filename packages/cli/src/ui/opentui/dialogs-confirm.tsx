@@ -53,6 +53,7 @@ import { buildHumanReadableRuleLabel } from '@qwen-code/qwen-code-core/permissio
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react';
 import { decodePasteBytes, type PasteEvent } from '@opentui/core';
+import wrapAnsi from 'wrap-ansi';
 import { C } from './theme.js';
 import { Command, matchesCommand, toOriginalKey } from './key-map.js';
 import {
@@ -66,11 +67,9 @@ import {
 import { renderDiffBody } from './diff-render.js';
 import {
   CONFIRMATION_MAX_BODY_ROWS,
-  headWindowPhysical,
   hiddenLinesLabel,
   hiddenTailLinesLabel,
   tailWindow,
-  tailWindowPhysical,
 } from './messages.js';
 import {
   cpLen,
@@ -105,7 +104,7 @@ export interface PendingToolConfirmation {
   confirmationDetails: ToolCallConfirmationDetails;
 }
 
-/** Max body rows before the tail window truncates (keeps dialogs bounded). */
+/** Max body rows on the first page. */
 const MAX_BODY_ROWS = CONFIRMATION_MAX_BODY_ROWS;
 
 /**
@@ -141,17 +140,7 @@ function customFieldWindow(
   };
 }
 
-/**
- * Rows reserved around an EXPANDED body: the inline confirmation's chrome
- * (padding, question, outcome list, waiting row) plus the transcript region
- * that keeps its place above it. The expanded tail window is budgeted as
- * terminal height minus this reserve, so the end of the content — where the
- * options still are — stays on screen (ink reaches the same visible outcome
- * through terminal scrollback). Deliberately generous: erring low makes the
- * window taller than the chrome allows and pushes the options off screen,
- * erring high only hides a few payload rows, which the expanded window's own
- * hidden-rows label reports.
- */
+/** Rows reserved for the question, choices, and space around the dialog. */
 const EXPANDED_BODY_RESERVE_ROWS = 20;
 
 interface OutcomeOption {
@@ -360,84 +349,73 @@ function DiffBody({ fileDiff }: { fileDiff: string }) {
   );
 }
 
-/**
- * Plain, sanitized text body. Long bodies keep their head (ink MaxSizedBox
- * overflowDirection 'bottom' parity) with a hidden-tail indicator plus the
- * ink ShowMoreLines hint; ctrl-s expands the full text. The cap counts
- * WRAPPED rows — a single JSON-stringified payload line can wrap to dozens
- * of physical rows, which a logical-row window never bounds.
- */
 function TextBody({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false);
   const { width, height } = useTerminalDimensions();
-  const rows = useMemo(() => sanitizeTerminalText(text).split('\n'), [text]);
-  const window = useMemo(
-    () => headWindowPhysical(rows, width, MAX_BODY_ROWS),
-    [rows, width],
-  );
-  const expandedWindow = useMemo(
+  const rows = useMemo(
     () =>
-      tailWindowPhysical(
-        rows,
-        width,
-        Math.max(height - EXPANDED_BODY_RESERVE_ROWS, 1),
-      ),
-    [rows, width, height],
+      // InlineConfirmation and its body together inset the text by six cells.
+      wrapAnsi(sanitizeTerminalText(text), Math.max(width - 6, 2), {
+        hard: true,
+        trim: false,
+        wordWrap: false,
+      }).split('\n'),
+    [text, width],
   );
-  // The ctrl-s promise is "show more lines": offer and honor it only when
-  // expansion actually reveals rows the collapsed window hides. On short
-  // terminals the expanded tail window is strictly smaller — pressing it
-  // would drop head rows, so the handler refuses and the hint must not
-  // claim otherwise (R5-2, ink MaxSizedBox honesty parity).
-  const canExpand =
-    window.hiddenRows > 0 && expandedWindow.hiddenRows < window.hiddenRows;
+  const [startRow, setStartRow] = useState(0);
+  useEffect(() => {
+    setStartRow(0);
+  }, [rows, height]);
 
+  const expandedRows = Math.max(height - EXPANDED_BODY_RESERVE_ROWS, 4);
+  const firstPageRows = Math.min(MAX_BODY_ROWS, expandedRows);
+  const needsPaging = rows.length > firstPageRows;
+  const getPageEnd = (start: number) => {
+    if (!needsPaging) return rows.length;
+    const rowBudget = start === 0 ? firstPageRows : expandedRows;
+    const remainingRows = rows.length - start;
+    const hiddenBefore = start > 0 ? 1 : 0;
+    const hintRows = 1;
+    const contentRows = rowBudget - hiddenBefore - hintRows;
+    // On a non-final page, the hidden-tail label takes one additional row.
+    return remainingRows <= contentRows ? rows.length : start + contentRows - 1;
+  };
+
+  const start = needsPaging && startRow < rows.length ? startRow : 0;
+  const end = getPageEnd(start);
   useKeyboard((key) => {
-    // A body that fits must ignore ctrl-s: the expanded tail window can be
-    // shorter than the fitting body and would silently drop its head rows.
-    // The same guard covers short terminals, where the expanded tail window
-    // is strictly smaller than the collapsed head it would replace — the
-    // key's on-screen promise is "show more lines".
-    if (key.ctrl && toOriginalKey(key).name === 's' && canExpand) {
-      setExpanded(true);
+    if (key.ctrl && toOriginalKey(key).name === 's' && needsPaging) {
+      setStartRow((previous) => {
+        const next = getPageEnd(previous);
+        return next < rows.length ? next : 0;
+      });
     }
   });
 
-  if (expanded) {
-    // ink's expanded screen shows the tail with no label (its head lives in
-    // terminal scrollback); the alt-screen viewport has no scrollback to
-    // point at, so when the tail window itself still drops rows the label is
-    // the only trace of what is missing.
-    return (
-      <box flexDirection="column">
-        {expandedWindow.visible.map((row, i) => (
-          <text key={`${i}`}>{row}</text>
-        ))}
-        {expandedWindow.hiddenRows > 0 ? (
-          // The tail window keeps the LAST rows, so what it drops is the
-          // head — the same label the transcript's tail windows use (R5-1).
-          <text fg={C.dim}>{hiddenLinesLabel(expandedWindow.hiddenRows)}</text>
-        ) : null}
-      </box>
-    );
-  }
-  if (window.hiddenRows === 0) {
-    return (
-      <box flexDirection="column">
-        {rows.map((row, i) => (
-          <text key={`${i}`}>{row}</text>
-        ))}
-      </box>
-    );
-  }
   return (
     <box flexDirection="column">
-      {window.visible.map((row, i) => (
-        <text key={`${i}`}>{row}</text>
+      {start > 0 && (
+        <text fg={C.dim} wrapMode="none">
+          {hiddenLinesLabel(start)}
+        </text>
+      )}
+      {rows.slice(start, end).map((row, index) => (
+        <text key={`${start + index}`} wrapMode="none">
+          {row}
+        </text>
       ))}
-      <text fg={C.dim}>{hiddenTailLinesLabel(window.hiddenRows)}</text>
-      {canExpand ? (
-        <text fg={C.dim}>Press ctrl-s to show more lines</text>
+      {end < rows.length ? (
+        <>
+          <text fg={C.dim} wrapMode="none">
+            {hiddenTailLinesLabel(rows.length - end)}
+          </text>
+          <text fg={C.dim} wrapMode="none">
+            Press ctrl-s to show more lines
+          </text>
+        </>
+      ) : start > 0 ? (
+        <text fg={C.dim} wrapMode="none">
+          Press ctrl-s to return to the start
+        </text>
       ) : null}
     </box>
   );
