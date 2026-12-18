@@ -661,6 +661,16 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(textarea.value).toBe('git status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
   });
+  it('applies a mobile paste of a bang command over a select-all selection', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'git status'));
+    act(() => changeTextarea(textarea, '!status', 7));
+    expect(core().shellMode).toBe(true);
+    expect(textarea.value).toBe('status');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([6, 6]);
+  });
   it('defers a lone composing bang in shell mode until compositionend', async () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();

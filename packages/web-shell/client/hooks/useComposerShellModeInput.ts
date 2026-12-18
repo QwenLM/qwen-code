@@ -116,7 +116,8 @@ export function useComposerShellModeInput(
       if (
         current.shellModeRef.current &&
         change.text !== previous &&
-        previous.endsWith(change.text)
+        previous.endsWith(change.text) &&
+        (target.selectionStart ?? 0) === 1
       ) {
         target.value = previous;
         target.setSelectionRange?.(0, 0);

@@ -19,7 +19,10 @@
   background: color-mix(in srgb, var(--warning-color) 12%, transparent);
   color: var(--warning-color);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
@@ -65,7 +68,10 @@
   margin-inline-start: 1px;
   border-radius: 4px;
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1;
 }
 
@@ -81,7 +87,10 @@
 
 .hint {
   color: var(--chat-editor-text-dimmed, #666);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   white-space: nowrap;
   user-select: none;
