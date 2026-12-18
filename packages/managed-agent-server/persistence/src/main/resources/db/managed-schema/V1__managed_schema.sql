@@ -16,7 +16,7 @@ CREATE TABLE ma_session (
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     version BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Optimistic concurrency version of the record.',
-    CONSTRAINT pk_ma_session PRIMARY KEY (tenant_id, session_id),
+    CONSTRAINT uk_ma_session_business_key UNIQUE (tenant_id, session_id),
     deleted_at BIGINT UNSIGNED COMMENT 'Logical deletion time in Unix epoch milliseconds.',
     workspace_id VARCHAR(512) COMMENT 'Workspace identity within the tenant.',
     workspace_generation BIGINT UNSIGNED COMMENT 'Workspace generation captured for this binding.',
@@ -80,7 +80,7 @@ CREATE TABLE ma_session (
     is_harness_pull_held TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the current placement is held by a work poller that receives every call for the Session through its poll; cleared by each takeover.',
     CONSTRAINT ck_ma_harness_pull_held CHECK (is_harness_pull_held = 0 OR (is_harness_pull_held = 1 AND harness_instance_id IS NOT NULL)),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
-    CONSTRAINT uk_ma_session_id UNIQUE (id),
+    CONSTRAINT pk_ma_session_id PRIMARY KEY (id),
     CONSTRAINT ck_ma_session_boolean_values CHECK ((is_recovery_protected >= 0 AND is_recovery_protected <= 1) AND (is_resource_gc_completed >= 0 AND is_resource_gc_completed <= 1) AND (is_plan_enabled >= 0 AND is_plan_enabled <= 1))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Managed Session identity, lifecycle, Workspace binding, and execution preferences.';
 
@@ -1209,10 +1209,13 @@ CREATE INDEX idx_ma_storage_owner_binding ON ma_storage_owner (binding_id, runti
 CREATE TABLE ma_tenant_guard (
     tenant_id VARCHAR(96) NOT NULL COMMENT 'Readable lock scope: tenant identity or an explicit cross-tenant/host sentinel.',
     guard_domain VARCHAR(32) NOT NULL COMMENT 'Lock domain: runtime_placement or output_publication.',
-    CONSTRAINT pk_ma_tenant_guard PRIMARY KEY (tenant_id, guard_domain),
+    -- Order guard_domain DESC so 'runtime_placement' sorts before 'output_publication',
+    -- matching the placement-before-publication lock order so secondary-index duplicate
+    -- next-key waits on 'runtime_placement' do not block inserting 'output_publication' (#21129).
+    CONSTRAINT uk_ma_tenant_guard_business_key UNIQUE (tenant_id, guard_domain DESC),
     CONSTRAINT ck_ma_guard_domain CHECK ((CASE guard_domain WHEN 'runtime_placement' THEN 17 WHEN 'output_publication' THEN 18 ELSE -1 END = CHAR_LENGTH(guard_domain))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
-    CONSTRAINT uk_ma_tenant_guard_id UNIQUE (id)
+    CONSTRAINT pk_ma_tenant_guard_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Tenant-scoped lock rows coordinating Runtime placement and output publication.';
 
 CREATE TABLE ma_read_lease (

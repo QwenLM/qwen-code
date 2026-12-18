@@ -2726,7 +2726,6 @@ export const ZH: Messages = {
   'sidebar.more': '更多',
   'sidebar.navigation': '主导航',
   'sidebar.toggleMenu': '切换菜单',
-  'sidebar.newChat': '新对话',
   'sidebar.newTask': '新建会话',
   'sidebar.overloadPaused': '系统过载 · 暂停新建',
   'sidebar.overloadDetail': (v) =>
@@ -3206,6 +3205,7 @@ export const ZH: Messages = {
   'background.peerProcess': (v) => `进程（${v?.who ?? ''}）`,
   'background.source': '来源',
   'background.pending': '等待处理',
+  'background.pendingCompact': '待处理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 轮后台 Shell 任务`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} 轮后台监视任务`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} 轮后台智能体任务`,

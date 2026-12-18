@@ -596,7 +596,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Node 22.23.4 x64 (component CSS 2,013,707), +32 over the 2,171,015 row;
 // the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides' ledger rows are
 // kept, so re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_047;
+// Merging main 6ad7a9fe7532 (through #20963) with this PR's compact
+// background-task completion row (a ChevronRightIcon import, expand/collapse
+// state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
+// measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
+// 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
+// Merging main 268a15438750 (18 commits: #21183 mobile turn headers, #21192
+// compact background-task row, #21175 Event Inbox Copilot, #21198 model row
+// reveal, #21205 inline follow-ups, #21251 CodeQL split, managed-agent
+// locking/polling work, and ACP lifecycle methods #21222-#21224) on top of
+// this PR's compression feedback/cancel work measures 2,172,868 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 2,016,937), +25 over main's
+// 2,172,843 pin; the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides'
+// ledger rows are kept, so re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_868;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

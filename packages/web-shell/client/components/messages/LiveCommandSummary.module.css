@@ -22,13 +22,22 @@
 
 .label {
   display: flex;
+  align-items: baseline;
   gap: 0.5em;
 }
 
 .description {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--foreground);
+}
+
+.inlineCommand {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.95em;
 }
 
 .command {
