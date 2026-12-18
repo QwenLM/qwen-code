@@ -304,6 +304,7 @@ const OUTBOUND_GUARDED_CONNECTION_METHODS = new Set<PropertyKey>([
   'newSession',
   'loadSession',
   'unstable_forkSession',
+  'unstable_deleteSession',
   'listSessions',
   'resumeSession',
   'closeSession',
