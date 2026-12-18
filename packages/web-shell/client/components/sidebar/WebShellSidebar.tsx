@@ -9361,9 +9361,6 @@ export function WebShellSidebar({
               type="button"
               title={t('sidebar.splitView')}
               aria-label={t('sidebar.splitView')}
-              aria-current={
-                railLayout && activePage === 'split' ? 'page' : undefined
-              }
               onClick={() => openNavigation(onOpenSplitView)}
             >
               <Columns2Icon size={16} strokeWidth={1.2} />
@@ -10147,7 +10144,6 @@ export function WebShellSidebar({
             moreActive={
               (sessionsOverviewEntryVisible && activePage === 'sessions') ||
               (workspacesOverviewEntryVisible && activePage === 'workspaces') ||
-              (splitViewEntryVisible && activePage === 'split') ||
               (daemonStatusEntryVisible && activePage === 'status') ||
               customFooterItems.some((item) => item.active)
             }

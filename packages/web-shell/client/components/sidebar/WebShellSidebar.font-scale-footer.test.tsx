@@ -183,6 +183,17 @@ describe('WebShellSidebar rail font-scale placement', () => {
     expect(moreTrigger.getAttribute('aria-current')).toBe('page');
   });
 
+  it('marks the rail More trigger active when Session Overview is active', () => {
+    const { container } = mountSidebar({
+      activePage: 'sessions',
+      canOpenSessionsOverview: true,
+    });
+    const moreTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(moreTrigger.getAttribute('aria-current')).toBe('page');
+  });
+
   it('keeps custom footer.render in homeFooter while keeping font-scale inside the rail More menu', () => {
     const { container } = mountSidebar({
       footer: {
