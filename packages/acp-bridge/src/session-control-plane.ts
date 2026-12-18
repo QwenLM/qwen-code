@@ -3000,6 +3000,7 @@ export function createSessionControlPlane(
     isStandaloneSourceType: isReservedStandaloneSessionSourceType,
     onDiagnostic: (line) =>
       opts.onDiagnosticLine?.(`qwen serve: ${line}`, 'warn'),
+    onControlRpcOutcome: opts.onControlRpcOutcome,
   });
 
   // Per-workspace bridge model: the bridge hosts AT MOST one
@@ -3430,7 +3431,7 @@ export function createSessionControlPlane(
       }).catch((err) => {
         writeStderrLine(
           `qwen serve: deferred close (${opts.trigger}) failed for ` +
-            `${JSON.stringify(entry.sessionId)}: ${err instanceof Error ? (err.stack ?? err.message) : extractErrorMessage(err)}`,
+            `${JSON.stringify(entry.sessionId)}: ${extractErrorMessage(err)}`,
         );
       });
     } finally {
@@ -7308,7 +7309,9 @@ export function createSessionControlPlane(
     }
     if (Array.isArray(state.configOptions)) {
       state.configOptions = state.configOptions.map((option) =>
-        option.id === 'mode' ? { ...option, currentValue: mode } : option,
+        option.id === 'mode' && option.type === 'select'
+          ? { ...option, currentValue: mode }
+          : option,
       );
     }
   };
@@ -9272,7 +9275,7 @@ export function createSessionControlPlane(
         );
       }
       // Mark this id as in-flight restore BEFORE the ACP
-      // `loadSession`/`unstable_resumeSession` call. Restore-time
+      // `loadSession`/`resumeSession` call. Restore-time
       // guardrail events arriving during that ACP call hit
       // `bufferEarlyEvent` BEFORE the post-restore
       // `createSessionEntry -> drainEarlyEvents` clears the tombstone,
@@ -9392,9 +9395,7 @@ export function createSessionControlPlane(
                   : {}),
               },
             });
-            return await restoreChannel.connection.unstable_resumeSession(
-              request,
-            );
+            return await restoreChannel.connection.resumeSession(request);
           },
         );
         const observedRestore = raceChannelUnavailable(
@@ -14136,7 +14137,13 @@ export function createSessionControlPlane(
         validateSessionDisplayName(metadata.displayName);
         const nextDisplayName = metadata.displayName || undefined;
         const titleSource = metadata.titleSource ?? 'manual';
-        if (entry.displayName !== nextDisplayName) {
+        const wasUntitled = entry.displayName === undefined;
+        // A folded initial automatic title must never clobber a title that
+        // already exists (for example a manual rename that landed while the
+        // fresh spawn was still attaching).
+        const skipInitialTitleClobber =
+          metadata.initialTitle === true && !wasUntitled;
+        if (!skipInitialTitleClobber && entry.displayName !== nextDisplayName) {
           entry.displayName = nextDisplayName;
           // The catalog exposes display names; an actual rename is a
           // static-metadata change. Mark before the SSE publish so the
@@ -14151,11 +14158,16 @@ export function createSessionControlPlane(
           );
           if (nextDisplayName) {
             entry.connection
-              .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-                sessionId,
-                displayName: nextDisplayName,
-                titleSource,
-              })
+              .extMethod(
+                SERVE_CONTROL_EXT_METHODS.sessionTitle,
+                metadata.initialTitle === true && wasUntitled
+                  ? { sessionId, initialDisplayName: nextDisplayName }
+                  : {
+                      sessionId,
+                      displayName: nextDisplayName,
+                      titleSource,
+                    },
+              )
               .then((res: unknown) => {
                 const r = res as { persisted?: boolean } | undefined;
                 if (r && r.persisted === false) {

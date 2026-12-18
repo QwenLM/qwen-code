@@ -458,6 +458,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/managed-deliverables-messages.ts',
+      './client/components/managed/managed-deliverables-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/artifacts/turn-output-snapshot-download.ts',
       './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
     ],
@@ -540,6 +544,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s3-messages.ts',
       './client/components/dialogs/workspace-prs-s3-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s4-messages.ts',
+      './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
     ],
     [
       './client/components/autofixPr/watch-fleet-messages.ts',

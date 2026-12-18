@@ -670,12 +670,12 @@ public class ManagedAgentService implements UserMessagePolicy {
             String agentId, String agentRevision, String title, Map<String, Object> metadata,
             List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
             List<Map<String, Object>> skills, String modelId,
-            List<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin> extensionPins,
-            SessionWorktreeService.Request worktree, com.alibaba.qwen.code.managedagent.model.SessionModelConfig modelConfig,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile) {
-        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title, metadata,
-                blocks, selection, approvalMode, planMode, skills, modelId, extensionPins, worktree, modelConfig,
-                memoryStoreId, requestedToolProfile, null);
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, null);
     }
 
     /**
@@ -763,7 +763,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
-                && !(WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile)
+                && !((!"qwen-code".equals(agentId) || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }
@@ -862,7 +862,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
         try {
-            admission = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+            SessionCreationCommand creationCommand = SessionCreationCommand.builder()
                     .tenantId(tenantId)
                     .actorId(actorId)
                     .idempotencyKey(idempotencyKey)
@@ -889,7 +889,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .memoryStoreId(memoryStoreId)
                     .requestedToolProfile(requestedToolProfile)
                     .sessionId(sessionId)
-                    .build());
+                    .build();
+            admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {
             // A duplicate without this key's receipt is the requested Session ID itself.
             admission = sessionId == null
@@ -1403,6 +1404,17 @@ public class ManagedAgentService implements UserMessagePolicy {
                 ? null : recovery.projection(session, actorId));
     }
 
+    /**
+     * Authorized WebShell Session read without the recovery projection, which
+     * can ask the Hosted Harness for live evidence. Callers deciding whether a
+     * Turn may start or surfacing recovery state must call
+     * {@link #getWebShellSession(String, String, String)} instead.
+     */
+    public WebShellSession getWebShellSessionMetadata(String tenantId, String actorId,
+            String sessionId) {
+        return webShellSession(requireReadableSession(tenantId, actorId, sessionId), actorId);
+    }
+
     public PublicList<PublicSession> listPublicSessions(String tenantId,
             String actorId, String cursor, int requestedLimit) {
         return listPublicSessions(tenantId, actorId, cursor, requestedLimit, null, null);
@@ -1505,8 +1517,42 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(400, "invalid_request",
                     "The Turn id is invalid.");
         }
-        requireReadableSession(tenantId, actorId, sessionId);
-        return store.findTurnSummary(tenantId, sessionId, turnId)
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        return publicTurnOf(session, turnId);
+    }
+
+    public Optional<PublicTurn> findPublicTurnByIdempotencyKey(String tenantId,
+            String actorId, String sessionId, String idempotencyKey) {
+        if (actorId == null || actorId.isBlank()) {
+            throw new ManagedAgentException(401, "actor_required",
+                    "A trusted actor is required");
+        }
+        validateIdempotencyKey(idempotencyKey);
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        StoreModels.CommandRecord command = store.findCommand(tenantId, SUBMIT,
+                idempotencyKey).orElse(null);
+        if (command == null) {
+            return Optional.empty();
+        }
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
+            if (!recordedByCaller(command, actorId)) {
+                requireReplayCreator(session, actorId);
+            }
+            throw new ManagedAgentException(409, "idempotency_conflict",
+                    "The idempotency key was reused with different content.");
+        }
+        if (!recordedByCaller(command, actorId)) {
+            requireReplayCreator(session, actorId);
+        }
+        if (command.turnId() == null) {
+            return Optional.empty();
+        }
+        return Optional.of(publicTurnOf(session, command.turnId()));
+    }
+
+    private PublicTurn publicTurnOf(SessionRecord session, String turnId) {
+        return store.findTurnSummary(session.tenantId(), session.sessionId(), turnId)
                 .map(ManagedAgentService::publicTurn)
                 .orElseThrow(() -> new ManagedAgentException(404,
                         "turn_not_found", "The Turn was not found."));
@@ -1902,7 +1948,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && harness.supportsPublicChildAgents()
-                && store.findChildLineage(session.tenantId(), session.sessionId()) == null;
+                && store.findChildLineage(session.tenantId(), session.sessionId()) == null
+                && (!store.hasExternalPackageChildAdmission(session.tenantId(), session.sessionId())
+                        || workspaces.externalPackageChildrenAllowed(session.workspace()));
     }
 
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
@@ -1994,7 +2042,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return AgentStateStore.HARNESS_ACTION_PARKED.equals(turn.errorCode()) ? null : turn.errorCode();
     }
 
-    PublicEvent publicEvent(EventRecord event) {
+    public PublicEvent publicEvent(EventRecord event) {
         return new PublicEvent(event.schemaVersion(),
                 event.projectionVersion(), event.sequence(), event.eventId(),
                 event.sessionId(), event.turnId(), event.itemId(),

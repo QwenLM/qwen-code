@@ -346,6 +346,33 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  // `المخرجات` is already the panel title (`environment.artifacts`), so reuse
+  // the `workflow.deliverables.title` term to keep the two headings apart.
+  'managed.deliverables.groupDeliverables': (v) =>
+    `مخرجات الجلسة (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `المراجع (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `عرض أول ${arPlural(
+      v?.count,
+      '0 مخرجات',
+      'مخرج واحد',
+      'مخرجان',
+      `${v?.count ?? 0} مخرجات`,
+      `${v?.count ?? 0} مخرجًا`,
+      `${v?.count ?? 0} مخرج`,
+    )}؛ تم إخفاء العناصر الأقدم.`,
+  'managed.deliverables.previewTooLarge':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم المعاينة المضمنة.',
+  'managed.deliverables.noticeOversized':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم التنزيل؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeUnavailable':
+    'محتوى المخرج غير متاح حالياً؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeManaged':
+    'مخرج منطقي مُدار (بيانات وصفية فقط، لا يوجد محتوى ثنائي قابل للتنزيل).',
+  'managed.deliverables.field.id': 'المعرّف',
+  'managed.deliverables.field.path': 'المسار',
+  'managed.deliverables.field.managedId': 'المعرّف المُدار',
+  'managed.deliverables.turnHistory': 'سجل الأدوار',
   'managed.phase.created': 'تم الإنشاء',
   'managed.creationSkillsFromSettings':
     'تُضاف المهارات المفعّلة في صفحة المهارات إلى الجلسات المُدارة الجديدة. تحتفظ الجلسات الحالية بمهاراتها الأصلية.',
@@ -1099,6 +1126,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'common.all': 'الكل',
   'common.add': 'إضافة',
   'common.close': 'إغلاق',
+  'common.done': 'تم',
   'common.continue': 'متابعة',
   'common.current': 'الحالي',
   'common.disabled': 'معطّل',
@@ -2158,7 +2186,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.more': 'المزيد',
   'sidebar.navigation': 'التنقل الرئيسي',
   'sidebar.toggleMenu': 'تبديل القائمة',
-  'sidebar.newChat': 'دردشة جديدة',
   'sidebar.newTask': 'جلسة جديدة',
   'sidebar.newWorktreeTask': 'جلسة شجرة عمل جديدة',
   'sidebar.moveWorkspaceUp': 'تحريك لأعلى',
@@ -2726,6 +2753,35 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تعليق جديد من @${v?.['author'] ?? ''}`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `تعليق جديد من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestComment': 'أحدث تعليق',
+  'sidebar.sessionPrLatestCommentAt': (v) =>
+    `أحدث تعليق · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `أحدث تعليق من @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `أحدث تعليق من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrVerificationRunning': 'التحقق المعزول قيد التشغيل',
+  'sidebar.sessionPrVerificationPassed': 'نجح التحقق المعزول',
+  'sidebar.sessionPrVerificationPassedWithFindings':
+    'نجح التحقق المعزول مع ملاحظات',
+  'sidebar.sessionPrVerificationFailed': 'فشل التحقق المعزول',
+  'sidebar.sessionPrVerificationInconclusive': 'التحقق المعزول غير حاسم',
+  'sidebar.sessionPrVerificationIncomplete': 'التحقق المعزول غير مكتمل',
+  'sidebar.sessionPrVerificationStaleHead': (v) =>
+    `الالتزام السابق ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': 'جاهز للدمج',
+  'sidebar.sessionPrVerificationReasonFindings': 'توجد ملاحظات',
+  'sidebar.sessionPrVerificationReasonBlocked': 'محظور',
+  'sidebar.sessionPrVerificationReasonFlaky': 'اختبارات غير مستقرة',
+  'sidebar.sessionPrVerificationReasonBuildFailed': 'فشل البناء',
+  'sidebar.sessionPrVerificationReasonCancelled': 'تم الإلغاء',
+  'sidebar.sessionPrVerificationReasonTimeout': 'انتهت المهلة',
+  'sidebar.sessionPrVerificationReasonInfraError': 'خطأ في البنية التحتية',
+  'sidebar.sessionPrVerificationReasonSkipped': 'تم التخطي',
+  'sidebar.sessionPrVerificationReasonUnavailable': 'النتائج غير متاحة',
+  'sidebar.sessionPrVerificationReasonInconclusive': 'لا يوجد حكم منظم',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} ناجح · ${v?.['failed'] ?? 0} فاشل · الإجمالي ${v?.['total'] ?? 0}`,
   'sidebar.sessionPrCommentsUnavailable': 'التعليقات غير متاحة',
   'sidebar.sessionPrCommentsSyncedAt': (v) =>
     `مزامنة التعليقات ${v?.['time'] ?? ''}`,

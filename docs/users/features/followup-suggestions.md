@@ -31,7 +31,7 @@ On desktop, press `Tab` or `Right Arrow`, or click the suggested text, to fill t
 
 Keyboard completion requires a visible hint, a caret at the end of the draft and no selection. On touch, once typing hides the suggestion, the editing row’s right arrow moves the caret instead of completing the draft.
 
-When Web Shell prioritizes a PR or task action, it hides both the inline prediction and the list of model suggestions. You cannot accept a hidden prediction with a shortcut.
+Use the task toolbar above the composer to open PR details, local conflicts or failed subtasks. Use the left and right arrow keys to move between tasks and shortcuts. Dismissing status suggestions leaves your tasks and inline suggestion available. PR prompts and subtask summaries stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden.
 
 ## Clickable follow-up chips
 

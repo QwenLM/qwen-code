@@ -1309,4 +1309,44 @@ describe('session-model-persistence', () => {
       data: { authMethods: [] },
     });
   });
+
+  it('offers the terminal auth method on subscription rollback failure for terminal clients', async () => {
+    let currentAuth = AuthType.QWEN_SUBSCRIPTION;
+    let currentModel = 'legacy-api-model';
+    const switchModel = vi.fn(async (authType: AuthType, modelId: string) => {
+      currentAuth = authType;
+      currentModel = modelId;
+    });
+    const config = {
+      getModel: () => currentModel,
+      getAuthType: () => currentAuth,
+      switchModel,
+      getAvailableModelsForAuthType: () => {
+        throw new Error('subscription models unavailable');
+      },
+    } as unknown as Config;
+
+    await expect(
+      restoreSessionModelThenAuthenticate(
+        config,
+        recordingProjection({
+          lastCompletedUuid: 'leaf',
+          turnParentUuids: [],
+          sessionModel: {
+            modelId: 'recorded-api-model',
+            authType: AuthType.USE_OPENAI,
+          },
+        }),
+        vi.fn().mockRejectedValue(new Error('Missing API key')),
+        'qwen3.8-max',
+        undefined,
+        true,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: {
+        authMethods: [{ id: AuthType.USE_OPENAI, type: 'terminal' }],
+      },
+    });
+  });
 });
