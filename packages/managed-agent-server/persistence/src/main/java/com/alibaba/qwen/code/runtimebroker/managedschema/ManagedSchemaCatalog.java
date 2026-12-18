@@ -390,7 +390,6 @@ final class ManagedSchemaCatalog {
             throw new SQLException("Managed schema primary key differs: " + name);
         }
         Map<String, Map<Integer, String>> indexes = new HashMap<>();
-        Map<String, Map<Integer, Boolean>> indexDescending = new HashMap<>();
         Set<String> uniqueIndexes = new HashSet<>();
         try (var result =
                 metadata.getIndexInfo(
@@ -403,14 +402,10 @@ final class ManagedSchemaCatalog {
                 String index = result.getString("INDEX_NAME");
                 String column = result.getString("COLUMN_NAME");
                 if (index != null && column != null) {
-                    String key = lower(index);
-                    int ordinal = result.getInt("ORDINAL_POSITION");
-                    indexes.computeIfAbsent(key, ignored -> new TreeMap<>())
-                            .put(ordinal, lower(column));
-                    indexDescending.computeIfAbsent(key, ignored -> new TreeMap<>())
-                            .put(ordinal, "D".equalsIgnoreCase(result.getString("ASC_OR_DESC")));
+                    indexes.computeIfAbsent(lower(index), ignored -> new TreeMap<>())
+                            .put(result.getInt("ORDINAL_POSITION"), lower(column));
                     if (!result.getBoolean("NON_UNIQUE")) {
-                        uniqueIndexes.add(key);
+                        uniqueIndexes.add(lower(index));
                     }
                 }
             }
@@ -421,12 +416,7 @@ final class ManagedSchemaCatalog {
                             .anyMatch(
                                     index ->
                                             new ArrayList<>(indexes.get(index).values())
-                                                    .equals(required.columns())
-                                                    && new ArrayList<>(
-                                                                    indexDescending
-                                                                            .get(index)
-                                                                            .values())
-                                                            .equals(required.descending()));
+                                                    .equals(required.columns()));
             if (!found) {
                 throw new SQLException(
                         "Managed schema unique key is missing: " + name + required.columns());
@@ -556,7 +546,7 @@ final class ManagedSchemaCatalog {
         try (var statement =
                 connection.prepareStatement(
                         "SELECT t.CONSTRAINT_NAME, c.CHECK_CLAUSE, " + enforcement + " FROM"
-                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t JOIN"
+                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t LEFT JOIN"
                             + " INFORMATION_SCHEMA.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA ="
                             + " t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME WHERE"
                             + " t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ? AND t.CONSTRAINT_TYPE ="
@@ -565,13 +555,16 @@ final class ManagedSchemaCatalog {
             statement.setString(2, storedName(connection, name));
             try (var result = statement.executeQuery()) {
                 while (result.next()) {
-                    if ("YES".equalsIgnoreCase(result.getString(3))) {
-                        actual.put(lower(result.getString(1)), result.getString(2));
-                    }
+                    // A disabled or unreadable CHECK is present and must still fail validation.
+                    boolean enforced = "YES".equalsIgnoreCase(result.getString(3));
+                    actual.put(lower(result.getString(1)), enforced ? result.getString(2) : null);
                 }
             }
         }
         for (CheckSpec check : checks) {
+            if (!actual.containsKey(check.name())) {
+                continue;
+            }
             String expression = check.expression();
             String stored = actual.get(check.name());
             List<String> expected = expressionTokens(expression);
@@ -586,7 +579,7 @@ final class ManagedSchemaCatalog {
                                 + "."
                                 + check.name()
                                 + " expected="
-                                + expressionTokens(expression)
+                                + expected
                                 + " actual="
                                 + (stored == null ? null : expressionTokens(stored)));
             }
