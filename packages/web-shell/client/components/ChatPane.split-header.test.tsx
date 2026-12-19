@@ -828,7 +828,7 @@ describe('ChatPane split header and reconnect', () => {
         },
       },
     ];
-    const onOpenSession = vi.fn();
+    const onOpenSession = Object.assign(vi.fn(), { canOpen: () => true });
     render({
       sessionSummary: {
         sessionId: 'sess-1',
@@ -865,7 +865,7 @@ describe('ChatPane split header and reconnect', () => {
         },
       },
     ];
-    const onOpenSession = vi.fn();
+    const onOpenSession = Object.assign(vi.fn(), { canOpen: () => true });
     render({
       sessionSummary: {
         sessionId: 'sess-1',
