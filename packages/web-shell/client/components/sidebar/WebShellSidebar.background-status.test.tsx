@@ -265,4 +265,74 @@ describe('WebShellSidebar background status readability', () => {
       approvalRow?.querySelector('[data-web-shell-session-background-tag]'),
     ).toBeNull();
   });
+
+  it('labels background work once on a detailed row, only where the tag renders', async () => {
+    // Detailed rows open the secondary meta line, where main also renders a
+    // background pill; without suppression the same row reads "BackgroundBG".
+    window.localStorage.setItem('web-shell:session-layout', 'detailed');
+    try {
+      const bgOnly = {
+        sessionId: 'detailed-bg-1',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Detailed BG Only',
+        hasActivePrompt: false,
+        hasRunningBackgroundTasks: true,
+        activeWorkState: 'active' as const,
+      };
+      const approval = {
+        sessionId: 'detailed-approval-1',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Detailed Approval BG',
+        hasActivePrompt: false,
+        hasRunningBackgroundTasks: true,
+        isWaitingForPermission: true,
+      };
+      const errored = {
+        sessionId: 'detailed-error-1',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Detailed Errored',
+        hasActivePrompt: false,
+        hasRunningBackgroundTasks: false,
+        hasTurnError: true,
+        activeWorkState: 'idle' as const,
+      };
+      active.sessions = [bgOnly, approval, errored];
+      active.data = active.sessions;
+
+      renderSidebar({ containerWidth: 260 }, 'en');
+      await flushSidebar();
+
+      const bgRow = findRow('Detailed BG Only');
+      expect(
+        bgRow?.querySelector(
+          '[data-web-shell-session-background-tag="background-only"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        bgRow?.querySelector(
+          '[data-web-shell-session-secondary-status="background"]',
+        ),
+      ).toBeNull();
+
+      // Attention suppresses the tag, so the secondary pill must survive.
+      const approvalRow = findRow('Detailed Approval BG');
+      expect(
+        approvalRow?.querySelector('[data-web-shell-session-background-tag]'),
+      ).toBeNull();
+      expect(
+        approvalRow?.querySelector(
+          '[data-web-shell-session-secondary-status="background"]',
+        ),
+      ).not.toBeNull();
+
+      const errorRow = findRow('Detailed Errored');
+      expect(
+        errorRow?.querySelector(
+          '[data-web-shell-session-secondary-status="error"]',
+        ),
+      ).not.toBeNull();
+    } finally {
+      window.localStorage.removeItem('web-shell:session-layout');
+    }
+  });
 });

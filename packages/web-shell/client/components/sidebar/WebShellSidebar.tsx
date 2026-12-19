@@ -7528,6 +7528,12 @@ export function WebShellSidebar({
         ),
         liveStarting,
       });
+      // The tag next to the title already names background work; keeping main's
+      // background-kind secondary pill too would label the same row twice.
+      const rowSecondaryStatusBadge =
+        bgTagVariant && secondaryStatusBadge?.kind === 'background'
+          ? undefined
+          : secondaryStatusBadge;
       const actions = buildSessionActions(session, standalone, options);
       const showRename = actions.some((item) => item.id === 'rename');
       const inlineActions = recent
@@ -7606,7 +7612,7 @@ export function WebShellSidebar({
           scheduledTaskMarker,
           attention,
           retryingBadge,
-          secondaryStatusBadge,
+          secondaryStatusBadge: rowSecondaryStatusBadge,
           needsContinuation,
           worktreeLabel,
         });
@@ -7716,7 +7722,7 @@ export function WebShellSidebar({
                 attention={attention}
                 needsUserInput={Boolean(needsUserInput)}
                 retryingBadge={retryingBadge}
-                secondaryStatusBadge={secondaryStatusBadge}
+                secondaryStatusBadge={rowSecondaryStatusBadge}
                 needsContinuation={needsContinuation}
                 continuationLabel={t('sidebar.continuationNeeded')}
                 continuationShortLabel={t('sidebar.continuationNeededShort')}
