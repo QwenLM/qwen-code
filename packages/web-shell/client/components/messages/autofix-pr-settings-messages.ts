@@ -29,7 +29,6 @@ export interface AutofixPrSettingsMessages {
   deleteMergedBranchDescription: string;
   deleteMergedBranchDisabledHint: string;
   repairGroupTitle: string;
-  repairPendingRuntimeNotice: string;
   repairPrimaryModelLabel: string;
   repairPrimaryModelDescription: string;
   repairFallbacksLabel: string;
@@ -128,8 +127,6 @@ const EN_MESSAGES: AutofixPrSettingsMessages = {
   deleteMergedBranchDisabledHint:
     'Available only when Post-Merge Action is set to Safe closeout.',
   repairGroupTitle: 'PR Repair Routing (serve.autofixPr.repair)',
-  repairPendingRuntimeNotice:
-    'Saved now, not yet applied: the daemon starts honoring this repair pool once the companion repair-routing change lands. Rounds keep using the session model until then.',
   repairPrimaryModelLabel: 'Primary Repair Model',
   repairPrimaryModelDescription:
     'Optional model(provider) used for automated PR repair rounds. Leave blank to inherit the session model.',
@@ -247,8 +244,6 @@ const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
   deleteMergedBranchDisabledHint:
     '仅当「PR 合入后动作」为安全收尾（safe_closeout）时可开启。',
   repairGroupTitle: 'PR 修复模型路由（serve.autofixPr.repair）',
-  repairPendingRuntimeNotice:
-    '此处配置会立即保存，但尚未生效：需等配套的修复路由改动合入后 Daemon 才会按此模型池派发；在此之前修复轮次仍沿用会话当前模型。',
   repairPrimaryModelLabel: 'PR 修复主模型',
   repairPrimaryModelDescription:
     '自动化 PR 修复轮次优先使用的 model(provider)；留空则沿用会话当前模型。',
@@ -359,8 +354,6 @@ const ZH_TW_MESSAGES: AutofixPrSettingsMessages = {
   deleteMergedBranchDisabledHint:
     '僅當「PR 合入後動作」為安全收尾（safe_closeout）時可開啟。',
   repairGroupTitle: 'PR 修復模型路由（serve.autofixPr.repair）',
-  repairPendingRuntimeNotice:
-    '此處設定會立即儲存，但尚未生效：需等配套的修復路由變更合入後 Daemon 才會依此模型池派發；在此之前修復輪次仍沿用會話目前模型。',
   repairPrimaryModelLabel: 'PR 修復主模型',
   repairPrimaryModelDescription:
     '自動 PR 修復輪次優先使用的 model(provider)；留空則沿用會話目前模型。',

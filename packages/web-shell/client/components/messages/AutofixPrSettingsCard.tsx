@@ -698,13 +698,6 @@ export function AutofixPrSettingsCard({
             <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               {messages.repairGroupTitle}
             </h4>
-            <p
-              className="text-xs text-muted-foreground"
-              data-testid="autofix-pr-repair-pending-runtime"
-            >
-              {messages.repairPendingRuntimeNotice}
-            </p>
-
             <Field className="gap-2">
               <FieldContent>
                 <FieldTitle>

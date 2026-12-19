@@ -626,21 +626,6 @@ describe('AutofixPrSettingsCard', () => {
     expect(container.textContent).not.toContain('Failed to save');
   });
 
-  it('marks the repair pool as saved-but-not-yet-applied', () => {
-    const container = renderCard(
-      {
-        settings: makeSettings(),
-        scope: 'user',
-        onSaveSetting: vi.fn(),
-      },
-      'en',
-    );
-    const notice = container.querySelector(
-      '[data-testid="autofix-pr-repair-pending-runtime"]',
-    );
-    expect(notice?.textContent).toContain('not yet applied');
-  });
-
   it('mounts inside SettingsMessage Daemon category with workspace read-only guard and saves under user scope', async () => {
     const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
     const container = renderPanel(
