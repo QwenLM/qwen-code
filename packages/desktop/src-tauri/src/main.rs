@@ -1042,6 +1042,9 @@ fn is_allowed_navigation(
         || runtime_origin
             .as_ref()
             .is_some_and(|allowed| is_same_origin(url, allowed))
+        // `on_navigation` receives only the target URL, so registered preview
+        // origins cannot be confined to subframes here; the preview frame's own
+        // sandbox omits allow-top-navigation, which is the real guard.
         || (runtime_origin.is_some()
             && lock(preview_origins)
                 .values()
