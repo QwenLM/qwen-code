@@ -12,7 +12,12 @@ import type {
   ToolInvocation,
 } from './tools.js';
 import { Kind, BaseDeclarativeTool, BaseToolInvocation } from './tools.js';
-import { type Config, matchesAnyServerPattern } from '../config/config.js';
+import type { Config } from '../config/config.js';
+import { canDeclareAsyncQuestions } from '../config/interaction-tools.js';
+import {
+  isMcpServerExcluded,
+  matchesAnyServerPattern,
+} from '../config/mcp-server-config.js';
 import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -23,6 +28,7 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import { parse } from 'shell-quote';
 import { ToolErrorType } from './tool-error.js';
 import { AGENT_HOST_TOOL_NAMES, ToolNames } from './tool-names.js';
+import { findTurnedOffTools, type TurnedOffTools } from './turned-off-tools.js';
 import {
   MANAGED_RUNTIME_TOOL_NAMES,
   type ExecutionEnvironment,
@@ -752,6 +758,41 @@ export class ToolRegistry {
   }
 
   /**
+   * Replaces one MCP server's tools with a new listing of them, after the
+   * server reported a change. Unlike removing the tools and registering the
+   * listing, a tool that remains keeps its revealed state: the model has
+   * already seen it in this session.
+   */
+  replaceMcpToolsByServer(
+    serverName: string,
+    tools: readonly DiscoveredMCPTool[],
+  ): void {
+    // Registered name → the server's own name for the tool.
+    const revealed = new Map<string, string>();
+    for (const [name, tool] of this.tools) {
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        this.revealedDeferred.has(name)
+      ) {
+        revealed.set(name, tool.serverToolName);
+      }
+    }
+    this.removeMcpToolsByServer(serverName);
+    for (const tool of tools) this.registerTool(tool);
+    for (const [name, serverToolName] of revealed) {
+      const tool = this.tools.get(name);
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        tool.serverToolName === serverToolName
+      ) {
+        this.revealedDeferred.add(name);
+      }
+    }
+  }
+
+  /**
    * Disconnects an MCP server by removing its tools, prompts, and disconnecting the client.
    * Unlike disableMcpServer, this does NOT add the server to the exclusion list.
    * @param serverName The name of the server to disconnect.
@@ -798,7 +839,12 @@ export class ToolRegistry {
         // while isMcpServerDisabled still returns false, mis-reporting
         // an intentional disable as a connectivity failure.
         const currentExcluded = this.config.getExcludedMcpServers() || [];
-        if (!matchesAnyServerPattern(serverName, currentExcluded)) {
+        const alreadyExcluded =
+          !this.config.isSafeMode?.() &&
+          this.config.isFirstPartyRuntimeMcpServer?.(serverName)
+            ? isMcpServerExcluded(serverName, currentExcluded)
+            : matchesAnyServerPattern(serverName, currentExcluded);
+        if (!alreadyExcluded) {
           this.config.setExcludedMcpServers([...currentExcluded, serverName]);
         }
       } finally {
@@ -1065,7 +1111,7 @@ export class ToolRegistry {
     const includeDeferred = options?.includeDeferred === true;
     return Array.from(this.tools.values())
       .filter((tool) => this.isToolAvailable(tool.name))
-      .filter((tool) => this.isToolDeclared(tool.name))
+      .filter((tool) => this.canAdvertiseTool(tool.name))
       .filter((tool) => this.isMemoryRecallToolDeclared(tool.name))
       .filter(
         (tool) =>
@@ -1096,13 +1142,14 @@ export class ToolRegistry {
   private getCodeModeFunctionDeclarations(
     allowedNames?: ReadonlySet<string>,
   ): FunctionDeclaration[] {
-    const plan = this.getCodeModeBindingPlan(allowedNames);
+    const plan = this.buildCodeModeBindingPlan(allowedNames, true);
     return Array.from(this.tools.values())
       .filter((tool) => {
         const exposure = getToolExposure(tool.name);
         if (exposure === 'exec') return true;
         return (
           exposure === 'direct-only' &&
+          this.canAdvertiseTool(tool.name) &&
           (!allowedNames || allowedNames.has(tool.name))
         );
       })
@@ -1121,11 +1168,20 @@ export class ToolRegistry {
   getCodeModeBindingPlan(
     allowedNames?: ReadonlySet<string>,
   ): CodeModeBindingPlan {
+    return this.buildCodeModeBindingPlan(allowedNames, false);
+  }
+
+  private buildCodeModeBindingPlan(
+    allowedNames: ReadonlySet<string> | undefined,
+    forDeclaration: boolean,
+  ): CodeModeBindingPlan {
     const plan = planCodeModeBindings(
       Array.from(this.tools.values()).filter(
         (tool) =>
           this.isToolAvailable(tool.name) &&
-          this.isToolDeclared(tool.name) &&
+          (forDeclaration
+            ? this.canAdvertiseTool(tool.name)
+            : this.isToolDeclared(tool.name)) &&
           this.isMemoryRecallToolDeclared(tool.name),
       ),
       (name) => this.isDeferredAndHidden(name),
@@ -1360,7 +1416,7 @@ export class ToolRegistry {
         this.isToolAvailable(tool.name) &&
         this.isEffectivelyDeferred(tool) &&
         !tool.alwaysLoad &&
-        this.isToolDeclared(tool.name) &&
+        this.canAdvertiseTool(tool.name) &&
         !this.config.getVisibleTools().has(tool.name)
       ) {
         summary.push({
@@ -1474,14 +1530,36 @@ export class ToolRegistry {
     const declarations: FunctionDeclaration[] = [];
     for (const name of toolNames) {
       const tool = this.getTool(name);
-      if (tool && this.isToolDeclared(tool.name)) {
+      if (tool && this.canAdvertiseTool(tool.name)) {
         declarations.push(tool.schema);
       }
     }
     return declarations;
   }
 
+  // Prompt schemas describe the host. Discovery and execution (including
+  // tool_call and exec) still require a responder on the current turn.
+  private canAdvertiseTool(name: string): boolean {
+    if (
+      name === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      name === ToolNames.WAIT_FOR_USER_INPUT
+    ) {
+      return canDeclareAsyncQuestions(this.config);
+    }
+    return (
+      (name === ToolNames.PROPOSE_GOAL &&
+        this.config.getGoalProposalHostSupported?.()) ||
+      this.isToolDeclared(name)
+    );
+  }
+
   isToolDeclared(name: string): boolean {
+    if (
+      name === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      name === ToolNames.WAIT_FOR_USER_INPUT
+    ) {
+      return this.config.getAsyncUserQuestionWaiter() !== undefined;
+    }
     const tool = this.tools.get(name);
     if (tool && isMediaPolicyToolHiddenFromModel(this.config, tool)) {
       return false;
@@ -1503,6 +1581,16 @@ export class ToolRegistry {
   getAllToolNames(): string[] {
     const names = new Set([...this.tools.keys(), ...this.factories.keys()]);
     return Array.from(names).filter((name) => this.isToolAvailable(name));
+  }
+
+  /**
+   * Of `names`, the built-in tools this session turned off; see
+   * {@link findTurnedOffTools}.
+   */
+  findTurnedOffTools(
+    names: readonly string[],
+  ): Promise<TurnedOffTools | undefined> {
+    return findTurnedOffTools(this.config, this.getAllToolNames(), names);
   }
 
   /**

@@ -169,137 +169,161 @@ describe.skipIf(process.platform === 'win32')(
   },
 );
 
-describe.skipIf(process.platform === 'win32')(
-  'SDK release integration handoff',
-  () => {
-    it('uses a job-specific SDK image and tests its immutable ID without pruning peers', () => {
-      const root = mkdtempSync(join(tmpdir(), 'sdk-image-'));
-      directories.push(root);
-      const step = parse(
-        readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
-      ).jobs['build-sdk'].steps.find(
-        (step) => step.name === 'Run SDK Integration Tests',
-      );
-      const commands = {
-        npm: 'printf "%s\\n" "$*" >> "$TRACE"',
-        docker: `if [ "$1" = image ]; then
+it.skipIf(process.platform === 'win32').each([
+  ['current', '', 'mirrors.aliyun.com', 'selected by probe'],
+  [
+    'pinned',
+    'mirror.example:8080',
+    'mirror.example:8080',
+    'configured by runner',
+  ],
+  [
+    'invalid',
+    'mirror.example unexpected',
+    'mirrors.aliyun.com',
+    'Ignoring invalid APT_MIRROR',
+  ],
+  ['older', '', '', 'Selected release ref has no apt mirror helper'],
+])(
+  'preserves the isolated SDK image and handles apt configuration (%s)',
+  (source, aptMirror, expectedMirror, diagnostic) => {
+    const root = mkdtempSync(join(tmpdir(), 'sdk-image-'));
+    directories.push(root);
+    const step = parse(
+      readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
+    ).jobs['build-sdk'].steps.find(
+      (step) => step.name === 'Run SDK Integration Tests',
+    );
+    const commands = {
+      npm: `printf "%s\\n" "$*" >> "$TRACE"
+      if [ "$2" = build:sandbox ]; then
+        printf 'build flags: %s\\n' "$BUILD_SANDBOX_FLAGS" >> "$TRACE"
+      fi`,
+      curl: `for arg do
+        case "$arg" in
+          http://mirrors.aliyun.com/*) printf '206 2000000'; exit 0 ;;
+        esac
+      done
+      printf '206 100000'`,
+      docker: `if [ "$1" = image ]; then
       printf '%s\\n' "$*" >> "$TRACE"
       echo sha256:tested-image
     fi`,
-        npx: 'printf "%s %s\\n" "$QWEN_SANDBOX" "$QWEN_SANDBOX_IMAGE" >> "$TRACE"',
-        xargs: 'exit 0',
-      };
-      for (const [name, body] of Object.entries(commands)) {
-        write(root, `bin/${name}`, `#!/bin/sh\n${body}\n`);
-        chmodSync(join(root, 'bin', name), 0o755);
-      }
-      write(root, 'package.json', '{"scripts":{}}');
-      const trace = join(root, 'trace');
-      const result = spawnSync(
-        'bash',
-        ['-e', '-o', 'pipefail', '-c', step.run],
-        {
-          cwd: root,
-          env: {
-            ...process.env,
-            PATH: `${root}/bin:${process.env.PATH}`,
-            TRACE: trace,
-            RELEASE_CONTAINER_OWNER: '123-1-build-sdk',
-          },
-          encoding: 'utf8',
-        },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(trace, 'utf8').trim().split('\n')).toEqual([
-        'run test:integration:sdk:sandbox:none',
-        'run build:sandbox -- --no-prune -i qwen-sdk-release:123-1-build-sdk',
-        'image inspect --format {{.Id}} qwen-sdk-release:123-1-build-sdk',
-        'docker sha256:tested-image',
-      ]);
-    });
-
-    it.each([
-      ['build-sdk', ''],
-      ['release-sdk', ''],
-      ['build-sdk', 'false'],
-      ['release-sdk', 'docker'],
-    ])(
-      'runs the checked-out release suite in %s (failing mode: %s)',
-      (job, failMode) => {
-        const root = mkdtempSync(join(tmpdir(), 'sdk-release-integration-'));
-        directories.push(root);
-        const workflow = parse(
-          readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
-        );
-        const steps = workflow.jobs[job].steps;
-        const step = steps.find(
-          (entry) => entry.name === 'Run SDK Integration Tests',
-        );
-        const pack = steps.find(
-          (entry) =>
-            entry.name === 'Pack the tested SDK without lifecycle scripts',
-        );
-        expect(steps.indexOf(pack)).toBeGreaterThan(steps.indexOf(step));
-        expect(step['continue-on-error']).toBeUndefined();
-
-        write(
-          root,
-          'package.json',
-          JSON.stringify({
-            scripts: { 'test:integration:sdk:release': 'vitest run' },
-          }),
-        );
-        const commands = {
-          npm: `case "$2" in
-        test:integration:sdk:release)
-          printf 'suite %s %s\n' "$QWEN_SANDBOX" "$QWEN_SANDBOX_IMAGE" >> "$TRACE"
-          [ -z "$OPENAI_API_KEY$OPENAI_BASE_URL$OPENAI_MODEL" ] || exit 41
-          [ "$QWEN_SANDBOX" != "$FAIL_MODE" ] || exit 42
-          ;;
-        build:sandbox) printf 'build\n' >> "$TRACE" ;;
-        *) exit 43 ;;
-      esac`,
-          docker: 'if [ "$1" = image ]; then echo sha256:tested-image; fi',
-          npx: 'exit 44',
-          xargs: 'exit 0',
-        };
-        for (const [name, body] of Object.entries(commands)) {
-          write(root, `bin/${name}`, `#!/bin/sh\n${body}\n`);
-          chmodSync(join(root, 'bin', name), 0o755);
-        }
-
-        const trace = join(root, 'trace');
-        const result = spawnSync(
-          'bash',
-          ['-e', '-o', 'pipefail', '-c', step.run],
-          {
-            cwd: root,
-            env: {
-              ...process.env,
-              PATH: `${root}/bin:${process.env.PATH}`,
-              TRACE: trace,
-              FAIL_MODE: failMode,
-              RELEASE_CONTAINER_OWNER: '123-1-build-sdk',
-              QWEN_SANDBOX_IMAGE: '',
-              OPENAI_API_KEY: 'provider-key',
-              OPENAI_BASE_URL: 'http://provider.invalid',
-              OPENAI_MODEL: 'provider-model',
-            },
-            encoding: 'utf8',
-          },
-        );
-        expect(result.status, result.stderr).toBe(failMode ? 42 : 0);
-        expect(
-          readFileSync(trace, 'utf8')
-            .trimEnd()
-            .split('\n')
-            .map((line) => line.trimEnd()),
-        ).toEqual(
-          failMode === 'false'
-            ? ['suite false']
-            : ['suite false', 'build', 'suite docker sha256:tested-image'],
-        );
+      npx: 'printf "%s %s\\n" "$QWEN_SANDBOX" "$QWEN_SANDBOX_IMAGE" >> "$TRACE"',
+      xargs: 'exit 0',
+    };
+    for (const [name, body] of Object.entries(commands)) {
+      write(root, `bin/${name}`, `#!/bin/sh\n${body}\n`);
+      chmodSync(join(root, 'bin', name), 0o755);
+    }
+    write(root, 'package.json', '{"scripts":{}}');
+    const mirrorHelper = '.github/scripts/apt-mirror-probe.sh';
+    if (source !== 'older') {
+      write(root, mirrorHelper, readFileSync(mirrorHelper));
+    }
+    const trace = join(root, 'trace');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: `${root}/bin:${process.env.PATH}`,
+        TRACE: trace,
+        APT_MIRROR: aptMirror,
+        BUILD_SANDBOX_FLAGS: '--build-arg EXISTING=1',
+        ...(step.env?.APT_MIRROR !== undefined
+          ? { APT_MIRROR: step.env.APT_MIRROR }
+          : {}),
+        RELEASE_CONTAINER_OWNER: '123-1-build-sdk',
       },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(diagnostic);
+    expect(readFileSync(trace, 'utf8').trim().split('\n')).toEqual([
+      'run test:integration:sdk:sandbox:none',
+      'run build:sandbox -- --no-prune -i qwen-sdk-release:123-1-build-sdk',
+      `build flags: --build-arg EXISTING=1${expectedMirror ? ` --build-arg APT_MIRROR=${expectedMirror}` : ''}`,
+      'image inspect --format {{.Id}} qwen-sdk-release:123-1-build-sdk',
+      'docker sha256:tested-image',
+    ]);
+  },
+);
+
+it.skipIf(process.platform === 'win32').each([
+  ['build-sdk', ''],
+  ['release-sdk', ''],
+  ['build-sdk', 'false'],
+  ['release-sdk', 'docker'],
+])(
+  'runs the checked-out release suite in %s (failing mode: %s)',
+  (job, failMode) => {
+    const root = mkdtempSync(join(tmpdir(), 'sdk-release-integration-'));
+    directories.push(root);
+    const workflow = parse(
+      readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
+    );
+    const steps = workflow.jobs[job].steps;
+    const step = steps.find(
+      (entry) => entry.name === 'Run SDK Integration Tests',
+    );
+    const pack = steps.find(
+      (entry) => entry.name === 'Pack the tested SDK without lifecycle scripts',
+    );
+    expect(steps.indexOf(pack)).toBeGreaterThan(steps.indexOf(step));
+    expect(step['continue-on-error']).toBeUndefined();
+
+    write(
+      root,
+      'package.json',
+      JSON.stringify({
+        scripts: { 'test:integration:sdk:release': 'vitest run' },
+      }),
+    );
+    const commands = {
+      npm: `case "$2" in
+    test:integration:sdk:release)
+      printf 'suite %s %s\n' "$QWEN_SANDBOX" "$QWEN_SANDBOX_IMAGE" >> "$TRACE"
+      [ -z "$OPENAI_API_KEY$OPENAI_BASE_URL$OPENAI_MODEL" ] || exit 41
+      [ "$QWEN_SANDBOX" != "$FAIL_MODE" ] || exit 42
+      ;;
+    build:sandbox) printf 'build\n' >> "$TRACE" ;;
+    *) exit 43 ;;
+  esac`,
+      docker: 'if [ "$1" = image ]; then echo sha256:tested-image; fi',
+      npx: 'exit 44',
+      xargs: 'exit 0',
+    };
+    for (const [name, body] of Object.entries(commands)) {
+      write(root, `bin/${name}`, `#!/bin/sh\n${body}\n`);
+      chmodSync(join(root, 'bin', name), 0o755);
+    }
+
+    const trace = join(root, 'trace');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: `${root}/bin:${process.env.PATH}`,
+        TRACE: trace,
+        FAIL_MODE: failMode,
+        RELEASE_CONTAINER_OWNER: '123-1-build-sdk',
+        QWEN_SANDBOX_IMAGE: '',
+        OPENAI_API_KEY: 'provider-key',
+        OPENAI_BASE_URL: 'http://provider.invalid',
+        OPENAI_MODEL: 'provider-model',
+      },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(failMode ? 42 : 0);
+    expect(
+      readFileSync(trace, 'utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line) => line.trimEnd()),
+    ).toEqual(
+      failMode === 'false'
+        ? ['suite false']
+        : ['suite false', 'build', 'suite docker sha256:tested-image'],
     );
   },
 );

@@ -1663,12 +1663,11 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
-        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
-        const standalone =
-          'npm run test:standalone:runtimes:ci heap= workers=4/6';
-        const scriptsUnit =
-          'npm run test:scripts:unit -- --retry=2 heap= workers=2/3';
+        const ehpaDisable = '--disable-warning=UNDICI-EHPA';
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=4/6`;
+        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=2/3`;
+        const standalone = `npm run test:standalone:runtimes:ci heap=${ehpaDisable} workers=4/6`;
+        const scriptsUnit = `npm run test:scripts:unit -- --retry=2 heap=${ehpaDisable} workers=2/3`;
 
         // The two lanes run at once, so only the side lane's order is fixed.
         const passing = run('passing');
@@ -1982,7 +1981,7 @@ describe('package scripts', () => {
     );
     chmodSync(path.join(bin, 'npm'), 0o755);
     const heap = heapCap(readPackageJson().scripts['test:ci:workspaces']);
-    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
+    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} --disable-warning=UNDICI-EHPA workers=2/3`;
     const rpcReport = (workspace, version = '0.27.2') =>
       [
         `> ${workspace}@${version} test:ci`,
@@ -3134,8 +3133,11 @@ describe('package scripts', () => {
     expect(workspaceTestStep).toContain(
       '.github/scripts/run-release-workspace-tests.sh',
     );
-    expect(workspaceTestScript).toContain('npm run test:release:workspaces');
-    expect(workspaceTestScript).not.toContain('npm run test:ci');
+    expect(workspaceTestScript).toContain(
+      "NODE_OPTIONS='--max-old-space-size=3072'",
+    );
+    expect(workspaceTestScript).toContain("'--coverage.enabled=false'");
+    expect(workspaceTestScript).not.toContain('npm run test:ci --workspaces');
     expect(scriptsTestStep).toContain('npm run test:scripts');
     for (const cappedStep of [workspaceTestStep, scriptsTestStep]) {
       for (const name of ['VITEST_MAX_THREADS', 'VITEST_MAX_FORKS']) {

@@ -4,17 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as path from 'node:path';
+import path from 'node:path';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
-import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { collectBoundSessionIds } from '../scheduled-task-keepalive.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import {
+  runWithWorkspaceRuntimeStorage,
+  workspaceChatsDirs,
+} from '../workspace-runtime-storage.js';
 import { sessionLiveOnBridge } from './session-archive.js';
 import { isBridgeSessionRetirementFenced } from './session-list.js';
 import { resolveManagedWorktreePath } from './worktree-snapshot-binding.js';
@@ -24,6 +27,7 @@ export interface RetentionScopeDescriptor {
   readonly repoTop: string | undefined;
   readonly root: string | undefined;
   readonly limit: number;
+  readonly cleanArchived?: boolean;
   readonly settingsError?: string;
   readonly sharedWithNonActive?: boolean;
   readonly nonActiveRepoSiblings?: readonly WorkspaceRuntime[];
@@ -67,18 +71,6 @@ function normalizeChatsDirKey(dir: string): string {
   return process.platform === 'win32' || process.platform === 'darwin'
     ? resolved.toLowerCase()
     : resolved;
-}
-
-export function workspaceChatsDirs(
-  runtime: WorkspaceRuntime,
-): readonly [string, string] {
-  const service = new SessionService(runtime.workspaceCwd, {
-    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-  });
-  return [
-    path.dirname(service.getWorktreeSessionPathForArchiveState('', 'active')),
-    path.dirname(service.getWorktreeSessionPathForArchiveState('', 'archived')),
-  ] as const;
 }
 
 export function hasDistinctWorkspaceChatsDirs(
@@ -309,7 +301,11 @@ export function rootHoldersSweepable(
 ): boolean {
   return (
     holders.length > 0 &&
-    holders.every((holder) => holder.repoTop === repoTop && holder.limit > 0)
+    holders.every(
+      (holder) =>
+        holder.repoTop === repoTop &&
+        (holder.limit > 0 || holder.cleanArchived === true),
+    )
   );
 }
 
@@ -352,12 +348,20 @@ export function resolveLiveRepoSiblings(
  */
 export function refreshSiblingRetentionSettings(
   siblings: readonly RetentionScopeDescriptor[],
-  readSettings: (runtime: WorkspaceRuntime) => { limit: number },
+  readSettings: (runtime: WorkspaceRuntime) => {
+    limit: number;
+    cleanArchived?: boolean;
+  },
 ): RetentionScopeDescriptor[] {
   return siblings.map((sibling) => {
     try {
-      const { limit } = readSettings(sibling.runtime);
-      return { ...sibling, limit, settingsError: undefined };
+      const { limit, cleanArchived } = readSettings(sibling.runtime);
+      return {
+        ...sibling,
+        limit,
+        cleanArchived: cleanArchived === true,
+        settingsError: undefined,
+      };
     } catch (error) {
       return {
         ...sibling,
@@ -372,7 +376,8 @@ export function refreshSiblingRetentionSettings(
  * sweeping by the shared retention scheduler. Every sibling sharing the same
  * repository must be active, trusted, and have valid settings, and every
  * sibling sharing the management root must be registered in the scheduler with
- * `limit > 0` and distinct `chats/` storage directories.
+ * a positive `maxRetained` or `cleanArchived` opt-in and distinct `chats/`
+ * storage directories.
  */
 export function computeCoordinatedSharedRoots(
   scopes: readonly RetentionScopeDescriptor[],

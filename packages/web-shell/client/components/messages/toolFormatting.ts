@@ -41,6 +41,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   list_directory: 'ListFiles',
   lsp: 'Lsp',
   ask_user_question: 'AskUserQuestion',
+  ask_user_question_async: 'AskUserQuestionAsync',
+  wait_for_user_input: 'WaitForUserInput',
   cron_create: 'CronCreate',
   cron_list: 'CronList',
   cron_delete: 'CronDelete',
@@ -91,6 +93,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   omni_understand_video_segments: 'UnderstandVideoSegments',
   omni_recall_media_memory: 'RecallMediaMemory',
   display_image: 'DisplayImage',
+  prune_tool_result: 'PruneToolResult',
   bash: 'Shell',
   shell: 'Shell Command',
   read: 'ReadFile',
@@ -204,8 +207,9 @@ export function getQuestionAnswerResult(tool: ACPToolCall): {
 }
 
 export function truncateText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return text.slice(0, max) + '...';
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return chars.slice(0, max).join('') + '...';
 }
 
 /**

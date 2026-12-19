@@ -13,7 +13,35 @@ export const RELAUNCH_EXIT_CODE = 42;
 
 export const UPDATE_RELAUNCH_EXIT_CODE = 43;
 
-export const UPDATE_COMPLETE_EXIT_CODE = 44;
+/**
+ * Exit code returned to scripts/cli-entry.js after an in-place update so the
+ * wrapper relaunches the CLI. Kept above FatalError codes (41-55, notably
+ * FatalSandboxError = 44) and sysexits (64-78).
+ */
+export const UPDATE_COMPLETE_EXIT_CODE = 79;
+
+const LEGACY_UPDATE_COMPLETE_EXIT_CODE = 44;
+export const UPDATE_COMPLETE_EXIT_CODE_ENV_VAR =
+  'QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE';
+
+/**
+ * Resolves the exit code that signals a completed update to the outer
+ * `cli-entry.js` wrapper and consumes the handshake env var so child processes
+ * do not inherit it. Older global npm wrappers still listen for exit code 44
+ * when booting a newer managed-npm bundle (`QWEN_CODE_MANAGED_NPM_UPDATE=true`)
+ * without stamping `QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE`.
+ */
+export function resolveUpdateCompleteExitCode(): number {
+  const launcherCode = process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR];
+  delete process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR];
+  if (
+    process.env['QWEN_CODE_MANAGED_NPM_UPDATE'] === 'true' &&
+    launcherCode !== String(UPDATE_COMPLETE_EXIT_CODE)
+  ) {
+    return LEGACY_UPDATE_COMPLETE_EXIT_CODE;
+  }
+  return UPDATE_COMPLETE_EXIT_CODE;
+}
 
 export {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,

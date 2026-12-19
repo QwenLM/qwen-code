@@ -25,10 +25,16 @@ export interface ManagedAcpModelOption {
   label: string;
 }
 
+export interface ManagedAcpModeOption {
+  modeId: string;
+  label: string;
+}
+
 export interface ManagedAcpConfigState {
   models: readonly ManagedAcpModelOption[];
   currentModelId?: string;
   modes: readonly string[];
+  modeOptions: readonly ManagedAcpModeOption[];
   currentModeId?: string;
 }
 
@@ -246,8 +252,20 @@ export function parseManagedAcpConfigState(
   const seenModels = new Set<string>();
   let currentModelId: string | undefined;
   const modes: string[] = [];
-  const seenModes = new Set<string>();
+  const modeOptions: ManagedAcpModeOption[] = [];
+  const modeIndexById = new Map<string, number>();
   let currentModeId: string | undefined;
+
+  const upsertMode = (id: string, explicitLabel?: string) => {
+    const existingIndex = modeIndexById.get(id);
+    if (existingIndex === undefined) {
+      modeIndexById.set(id, modeOptions.length);
+      modes.push(id);
+      modeOptions.push({ modeId: id, label: explicitLabel ?? id });
+    } else if (explicitLabel && modeOptions[existingIndex]?.label === id) {
+      modeOptions[existingIndex] = { modeId: id, label: explicitLabel };
+    }
+  };
 
   const rawOptions = payload?.['configOptions'];
   if (Array.isArray(rawOptions)) {
@@ -275,9 +293,8 @@ export function parseManagedAcpConfigState(
         for (const choice of choices) {
           const item = object(choice);
           const id = nonEmptyString(item?.['value']);
-          if (!id || seenModes.has(id)) continue;
-          seenModes.add(id);
-          modes.push(id);
+          if (!id) continue;
+          upsertMode(id, nonEmptyString(item?.['name']));
         }
       }
     }
@@ -313,9 +330,8 @@ export function parseManagedAcpConfigState(
       for (const entry of available) {
         const item = object(entry);
         const id = nonEmptyString(item?.['id'] ?? item?.['modeId']);
-        if (!id || seenModes.has(id)) continue;
-        seenModes.add(id);
-        modes.push(id);
+        if (!id) continue;
+        upsertMode(id, nonEmptyString(item?.['name'] ?? item?.['label']));
       }
     }
   }
@@ -324,6 +340,7 @@ export function parseManagedAcpConfigState(
     models,
     ...(currentModelId ? { currentModelId } : {}),
     modes,
+    modeOptions,
     ...(currentModeId ? { currentModeId } : {}),
   };
 }
@@ -371,6 +388,7 @@ export class ManagedAcpClient {
   private readonly fetchImpl: typeof fetch;
   private readonly reconnectDelaysMs: readonly number[];
   private readonly transportMode: ManagedAcpTransportMode;
+  private readonly mcpFrameListeners = new Set<(frame: RpcObject) => void>();
   private connection: Connection | undefined;
   private nextId = 1;
 
@@ -405,6 +423,107 @@ export class ManagedAcpClient {
 
   getCapabilities(): ManagedAcpCapabilities | undefined {
     return this.connection?.capabilities;
+  }
+
+  getActiveTransport(): 'http' | 'ws' | undefined {
+    const connection = this.connection;
+    if (!connection || connection.abort.signal.aborted) return undefined;
+    return connection.mode;
+  }
+
+  subscribeMcpFrames(listener: (frame: RpcObject) => void): () => void {
+    this.mcpFrameListeners.add(listener);
+    return () => {
+      this.mcpFrameListeners.delete(listener);
+    };
+  }
+
+  async probeCapabilities(
+    signal?: AbortSignal,
+  ): Promise<ManagedAcpCapabilities> {
+    const abort = new AbortController();
+    const onExternalAbort = () =>
+      abort.abort(signal?.reason ?? new Error('ACP capability probe aborted.'));
+    if (signal?.aborted) {
+      onExternalAbort();
+    } else {
+      signal?.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      abort.abort(new Error('ACP capability probe timed out.'));
+    }, WS_CONNECT_TIMEOUT_MS);
+
+    const probeConnection: Connection = {
+      mode: this.transportMode === 'ws' ? 'ws' : 'http',
+      abort,
+      pending: new Map(),
+      adoptedTurnActive: false,
+    };
+
+    try {
+      abort.signal.throwIfAborted();
+      if (this.transportMode === 'ws') {
+        const ticket = await this.mintWsTicket(probeConnection);
+        const ws = await this.connectWs(probeConnection, ticket);
+        probeConnection.ws = ws;
+        abort.signal.throwIfAborted();
+        const initialized = object(
+          await this.call(probeConnection, 'initialize', {
+            protocolVersion: 1,
+            clientCapabilities: { session: { notices: {} } },
+          }).result,
+        );
+        if (initialized?.['protocolVersion'] !== 1) {
+          throw new Error('Managed Agent did not initialize ACP v1.');
+        }
+        return parseCapabilities(object(initialized['agentCapabilities']));
+      }
+
+      const id = this.nextId++;
+      const response = await this.exchange(probeConnection, 'POST', undefined, {
+        jsonrpc: '2.0',
+        id,
+        method: 'initialize',
+        params: {
+          protocolVersion: 1,
+          clientCapabilities: { session: { notices: {} } },
+        },
+      });
+      const initialized = object(await response.json());
+      const result = object(initialized?.['result']);
+      probeConnection.id =
+        response.headers.get('Acp-Connection-Id') ?? undefined;
+      if (initialized?.['id'] !== id || result?.['protocolVersion'] !== 1) {
+        throw new Error('Managed Agent did not initialize ACP v1.');
+      }
+      return parseCapabilities(object(result['agentCapabilities']));
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
+      const cleanupError = new Error('ACP capability probe finished.');
+      if (!probeConnection.abort.signal.aborted) {
+        probeConnection.abort.abort(cleanupError);
+      }
+      for (const pending of probeConnection.pending.values()) {
+        pending.reject(cleanupError);
+      }
+      probeConnection.pending.clear();
+      if (probeConnection.ws) {
+        const ws = probeConnection.ws;
+        probeConnection.ws = undefined;
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close(1000, 'ACP capability probe finished.');
+        } catch {
+          /* already closed */
+        }
+      } else if (probeConnection.id) {
+        void this.exchange(probeConnection, 'DELETE').catch(() => undefined);
+      }
+    }
   }
 
   async open(cwd: string, sessionId?: string): Promise<string> {
@@ -751,16 +870,22 @@ export class ManagedAcpClient {
           parsed = JSON.parse(text) as unknown;
         } catch {
           const failure = new AcpProtocolError('Invalid ACP WebSocket frame.');
+          const isCurrent = this.connection === connection;
           this.retire(connection, failure);
-          this.options.onDisconnect(connection.sessionId, failure);
+          if (isCurrent) {
+            this.options.onDisconnect(connection.sessionId, failure);
+          }
           return;
         }
         try {
           this.receive(connection, connection.sessionId, parsed);
         } catch (error) {
           const failure = errorValue(error);
+          const isCurrent = this.connection === connection;
           this.retire(connection, failure);
-          this.options.onDisconnect(connection.sessionId, failure);
+          if (isCurrent) {
+            this.options.onDisconnect(connection.sessionId, failure);
+          }
         }
       };
 
@@ -780,12 +905,15 @@ export class ManagedAcpClient {
           settleReject(new AcpWsFallbackError(message));
           return;
         }
-        if (this.connection !== connection || connection.abort.signal.aborted) {
+        if (connection.abort.signal.aborted) {
           return;
         }
+        const isCurrent = this.connection === connection;
         const failure = new Error(message);
         this.retire(connection, failure);
-        this.options.onDisconnect(connection.sessionId, failure);
+        if (isCurrent) {
+          this.options.onDisconnect(connection.sessionId, failure);
+        }
       };
     });
   }
@@ -1226,6 +1354,9 @@ export class ManagedAcpClient {
       frame['type'].startsWith('mcp_')
     ) {
       this.options.onMcpFrame?.(frame);
+      for (const listener of [...this.mcpFrameListeners]) {
+        listener(frame);
+      }
       return;
     }
     if (frame['jsonrpc'] !== '2.0')

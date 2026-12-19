@@ -18,6 +18,7 @@ import {
   parseLineTolerant,
   read as readJsonl,
 } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
+import { restoreToolResultDisplayEnvelope } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import type {
   ChatRecord,
   SessionTranscriptCursorState,
@@ -30,7 +31,7 @@ import {
 } from '@qwen-code/acp-bridge/eventBus';
 import { createTranscriptMessageUpdate } from '@qwen-code/acp-bridge/transcriptReplay';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
-import { replayTranscriptRecordPage } from '../acp-integration/session/history-replay-page.js';
+import { replayTranscriptRecordPage } from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
 const PREFIX = 'subagent.';
@@ -183,9 +184,13 @@ function findToolCallMetrics(
   records: readonly ChatRecord[],
   toolCallId: string,
 ): ToolCallMetrics {
-  const toolResult = records.find(
+  const rawResult = records.find(
     (record) => record.toolCallResult?.callId === toolCallId,
   )?.toolCallResult;
+  const toolResult = rawResult
+    ? restoreToolResultDisplayEnvelope({ toolCallResult: rawResult })
+        .toolCallResult
+    : undefined;
   const display = asRecord(toolResult?.resultDisplay);
   const summary = asRecord(display?.['executionSummary']);
   return {

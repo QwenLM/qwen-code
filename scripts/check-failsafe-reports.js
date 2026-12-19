@@ -13,16 +13,21 @@
 // `*IT` class of the job's family must have run at least one test (so an
 // abstract base class must not end in IT), and no other test class may have
 // run. The reports also record Maven's user properties, so a run under
-// -Dit.test or -Dfailsafe.includesFile/excludesFile fails too. The Hosted
-// shards require the exact class-only selector from their validated manifest.
+// -Dit.test or -Dfailsafe.includesFile/excludesFile fails too. Shards require
+// the exact class-only selector computed from the source tree or Hosted manifest.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const isHosted = (className) => /^Hosted.*IT$/.test(className);
+const isMySql = (className) => /IT$/.test(className) && !isHosted(className);
 const isGate = (className) => /^Hosted.*Gate$/.test(className);
 const [family, ...modules] = process.argv.slice(2);
-const sharded = family === 'hosted-shard' || family === 'hosted-shard-selector';
+const mysqlShard =
+  family === 'mysql-shard' || family === 'mysql-shard-selector';
+const sharded =
+  mysqlShard || family === 'hosted-shard' || family === 'hosted-shard-selector';
+const printSelector = sharded && family.endsWith('-selector');
 const shard = sharded ? modules.shift() : undefined;
 const gcMqClass = 'SessionResourceCollectionMySqlIT';
 const optIn = new Map([
@@ -37,21 +42,38 @@ const inFamily = optIn
       ['hosted', isHosted],
       ['hosted-shard', isHosted],
       ['hosted-shard-selector', isHosted],
-      [
-        'non-hosted',
-        (className) => /IT$/.test(className) && !isHosted(className),
-      ],
+      ['non-hosted', isMySql],
+      ['mysql-shard', isMySql],
+      ['mysql-shard-selector', isMySql],
       ['hosted-gates', isGate],
     ]).get(family);
 if (!inFamily || modules.length === 0 || (sharded && modules.length !== 1)) {
   console.error(
     'usage: node scripts/check-failsafe-reports.js hosted|non-hosted|hosted-gates|o4-mysql|o4-oss|event-transport|event-transport-multi-node <maven-module-dir>...\n' +
-      '       node scripts/check-failsafe-reports.js hosted-shard|hosted-shard-selector <shard> <maven-module-dir>',
+      '       node scripts/check-failsafe-reports.js hosted-shard|hosted-shard-selector|mysql-shard|mysql-shard-selector <shard> <maven-module-dir>',
   );
   process.exit(2);
 }
 
 const simpleName = (className) => className.split('.').at(-1);
+
+function mysqlShardClasses(sources) {
+  if (shard !== 'persistence' && shard !== 'integration') {
+    throw new Error(`Unknown MySQL shard: ${shard}`);
+  }
+  const classes = sources.filter((name) => {
+    if (!/^\w+(?:\.\w+)+$/.test(name)) {
+      throw new Error(`Invalid MySQL test class: ${name}`);
+    }
+    const persistence = name.startsWith(
+      'com.alibaba.qwen.code.managedagent.persistence.',
+    );
+    return persistence === (shard === 'persistence');
+  });
+  if (classes.length === 0)
+    throw new Error(`MySQL shard ${shard} has no classes`);
+  return classes.sort();
+}
 
 function hostedShardClasses(expected) {
   const roster = JSON.parse(
@@ -153,7 +175,8 @@ for (const requestedModule of modules) {
     .filter((className) => {
       const name = simpleName(className);
       if (!rosterExempt(module, name)) return true;
-      console.log(`${module}: ${name} runs under surefire, not failsafe`);
+      if (!printSelector)
+        console.log(`${module}: ${name} runs under surefire, not failsafe`);
       return false;
     })
     .filter((className) => {
@@ -178,7 +201,8 @@ for (const requestedModule of modules) {
         );
         return true;
       }
-      console.log(`${module}: ${name} runs only with -D${property}=true`);
+      if (!printSelector)
+        console.log(`${module}: ${name} runs only with -D${property}=true`);
       return false;
     });
   for (const name of boundNames(module)) {
@@ -189,9 +213,13 @@ for (const requestedModule of modules) {
       );
     }
   }
-  const expected = sharded ? hostedShardClasses(sources) : sources;
+  const expected = mysqlShard
+    ? mysqlShardClasses(sources)
+    : sharded
+      ? hostedShardClasses(sources)
+      : sources;
   const selector = sharded ? expected.join(',') : undefined;
-  if (family === 'hosted-shard-selector') {
+  if (printSelector) {
     if (failed) process.exit(1);
     console.log(selector);
     continue;
@@ -237,7 +265,7 @@ for (const requestedModule of modules) {
     if (sharded && (count('failure') || count('error'))) {
       failed = true;
       console.error(
-        `::error::${module}: ${file} contains a failed Hosted case`,
+        `::error::${module}: ${file} contains a failed ${mysqlShard ? 'MySQL' : 'Hosted'} case`,
       );
     }
     if (

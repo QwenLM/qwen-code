@@ -1143,6 +1143,20 @@ describe('qwen-triage tmux workflow', () => {
     expect(
       matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
     ).toBe(true);
+    // So do the text helpers that moved out of textUtils.
+    expect(matches(['packages/serve/src/support/utils/terminal-text.ts'])).toBe(
+      true,
+    );
+    // So does the history gap notice, which moved with the ACP history replay.
+    expect(
+      matches(['packages/serve/src/support/ui/utils/history-gap-notice.ts']),
+    ).toBe(true);
+    // So do the session export modules.
+    expect(
+      matches([
+        'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ]),
+    ).toBe(true);
     // So do the moved voice modules.
     for (const file of [
       'packages/serve/src/support/ui/voice/voice-stream-session.ts',
@@ -9105,7 +9119,11 @@ describe('qwen-triage verify hardening round 2', () => {
       'utf8',
     );
     expect(globalsCss).toContain('@supports (-webkit-touch-callout: none)');
-    expect(globalsCss).toContain('font-size: 16px;');
+    // The auto-zoom floor is scale-aware: still 16px at the standard font
+    // scale, and never capped back down to 16px at the larger presets.
+    expect(globalsCss).toContain(
+      'font-size: max(16px, var(--web-shell-text-base, 14px));',
+    );
 
     const serveCommand = readFileSync(
       'packages/cli/src/commands/serve.ts',
@@ -17835,22 +17853,32 @@ describe('qwen-triage automatic verify on push', () => {
       'review_requested',
       'closed',
     ]);
-    // The fork screen serves the TRIAGE lane only. Listing every action here
-    // would spend a precheck on every external push for a run whose jobs all
-    // skip — the automatic lane never accepts a fork head.
+    // The fork screen serves automatic triage on open/ready for all forks, and
+    // on push/reopen only as a candidate pre-filter for non-draft author-owned
+    // personal User forks with a trusted author_association (so external fork
+    // pushes still skip precheck-pr and authorize with zero compute).
     const precheck = doc().jobs['precheck-pr'].if;
     expect(precheck).toContain("github.event.action == 'opened'");
     expect(precheck).toContain("github.event.action == 'ready_for_review'");
-    expect(precheck).not.toContain('synchronize');
-    expect(precheck).not.toContain('reopened');
-    // This skip has no arm of its own: its correctness rests entirely on
-    // authorize's fork clause reading the precheck DECISION, so a skipped
-    // precheck yields an empty decision and denies. Pin that dependency here
-    // rather than leaving it implicit — if the clause ever stops consulting
-    // the decision, a fork push would reach authorize unscreened.
+    expect(precheck).toContain("github.event.action == 'synchronize'");
+    expect(precheck).toContain("github.event.action == 'reopened'");
+    expect(precheck).toContain("vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'");
+    expect(precheck).toContain(
+      "github.event.pull_request.head.repo.owner.type == 'User'",
+    );
+    expect(precheck).toContain(
+      'github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login',
+    );
+    // On synchronize/reopened, authorize admits a fork PR ONLY when precheck-pr
+    // API-verified write permission; decision == 'allow_triage' is scoped to
+    // opened/ready_for_review so a read-only collaborator push never reaches
+    // authorize on a hosted runner.
     const authorizeIf = doc().jobs.authorize.if;
     expect(authorizeIf).toContain(
       'contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
+    );
+    expect(authorizeIf).toContain(
+      "needs.precheck-pr.outputs.verified_write_permission == 'true'",
     );
     expect(authorizeIf).toContain(
       "needs.precheck-pr.outputs.decision == 'allow_triage'",

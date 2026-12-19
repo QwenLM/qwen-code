@@ -363,8 +363,9 @@ without the `prepare` build and unpack the tree `test_build` built once.
 pass.
 
 The [Linux unit sharding design](../../design/2026-12-12-linux-unit-sharding.md)
-describes how CLI and core pair expensive files using checked-in JUnit weights.
-Each shard's job summary lists first-attempt Vitest durations by workspace.
+describes how CLI, core and web-shell pair expensive files using checked-in
+JUnit weights. Each shard's job summary lists first-attempt Vitest durations by
+workspace.
 The two lanes overlap, so adding those durations overstates elapsed time.
 
 `test_build` is the only job that builds. It builds through

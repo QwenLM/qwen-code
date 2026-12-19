@@ -27,9 +27,12 @@ import type {
   ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
-import type { LoadedSettings, Settings } from '../config/settings.js';
+import type {
+  LoadedSettings,
+  Settings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getModelPreferenceKey,
   type ModelPreference,
@@ -42,8 +45,8 @@ import {
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
-} from '../utils/modelConfigUtils.js';
-import type { CliGenerationConfigInputs } from '../utils/modelConfigUtils.js';
+} from '@qwen-code/serve/support/utils/modelConfigUtils.js';
+import type { CliGenerationConfigInputs } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
@@ -55,7 +58,7 @@ import { publicAuxModelSelectorValue } from '@qwen-code/serve/support/utils/aux-
 import {
   buildModelReasoningRoutePreview,
   getGptReasoningOverrideState,
-} from '../acp-integration/model-configuration.js';
+} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { snapshotProcessEnv } from './env-snapshot.js';
 import { getModelConfigurationKey } from './model-configuration.js';
 
@@ -171,7 +174,9 @@ export function listWorkspacePreferenceModels(
         Number.isSafeInteger(generation.contextWindowSize) &&
         generation.contextWindowSize > 0
           ? generation.contextWindowSize
-          : tokenLimit(generation.model, 'input');
+          : tokenLimit(generation.model, 'input', {
+              baseUrl: generation.baseUrl,
+            });
       const provider = URL.canParse(generation.baseUrl ?? '')
         ? new URL(generation.baseUrl!).host
         : undefined;
@@ -261,12 +266,14 @@ function buildWorkspaceProvidersStatus(
               skipLoadEnvironment: true,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             }
           : {
               consumeCorruptionEnvVars: true,
               skipLoadEnvironment: options.workspaceTrusted === false,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             },
       );
     const settings = loaded.merged;
@@ -461,7 +468,9 @@ function buildWorkspaceProvidersStatus(
         contextLimit:
           model.contextWindowSize !== undefined && model.contextWindowSize > 0
             ? model.contextWindowSize
-            : tokenLimit(effectiveModelId),
+            : tokenLimit(effectiveModelId, 'input', {
+                baseUrl: model.baseUrl,
+              }),
         ...(model.modalities !== undefined
           ? { modalities: model.modalities }
           : {}),

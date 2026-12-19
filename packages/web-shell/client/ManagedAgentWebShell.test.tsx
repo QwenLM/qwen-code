@@ -81,6 +81,7 @@ import { createJavaManagedAgentProvider } from './components/managed/java-manage
 import shellStyles from './App.module.css';
 import { artifact } from './components/managed/managed-tool-result.test-fixtures';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
+import { FONT_SCALE_STORAGE_KEY } from './typography/font-scale';
 
 describe('ManagedAgentWebShell', () => {
   let container: HTMLDivElement;
@@ -225,6 +226,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -350,6 +352,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -471,6 +474,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -721,6 +725,7 @@ describe('ManagedAgentWebShell', () => {
             managedAgentProvider={provider}
             navigationTarget={navigationTarget}
             theme="light"
+            themePresets={{ light: 'classic-light' }}
             language="en"
             style={{ ['--background' as string]: 'oklch(0.9 0 0)' }}
           />,
@@ -728,6 +733,13 @@ describe('ManagedAgentWebShell', () => {
       );
       expect(slot.classList.contains('dark')).toBe(false);
       expect(slot.lang).toBe('en');
+      const shell = container.querySelector('[data-web-shell-root]');
+      for (const target of [slot, shell]) {
+        expect(target?.getAttribute('data-web-shell-preset')).toBe(
+          'classic-light',
+        );
+        expect(target?.hasAttribute('data-web-shell-custom-colors')).toBe(true);
+      }
       // The host slot lives outside the shell, so it only inherits theme tokens
       // if the entry copies them across.
       expect(slot.style.getPropertyValue('--background')).toBe(
@@ -735,6 +747,43 @@ describe('ManagedAgentWebShell', () => {
       );
     } finally {
       navigationTarget.remove();
+    }
+  });
+
+  it('copies the font-scale attribute and tokens to host slots and follows preference changes', async () => {
+    localStorage.setItem(FONT_SCALE_STORAGE_KEY, 'large');
+    const provider = { storageKey: 'slot-font-scale' } as ManagedAgentProvider;
+    const navigationTarget = document.createElement('div');
+    document.body.appendChild(navigationTarget);
+    try {
+      await act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={navigationTarget}
+          />,
+        ),
+      );
+      const slot = navigationTarget.firstElementChild as HTMLElement;
+      expect(slot.getAttribute('data-web-shell-font-scale')).toBe('large');
+      expect(slot.style.getPropertyValue('--web-shell-text-base')).toBe(
+        '16.1px',
+      );
+
+      localStorage.setItem(FONT_SCALE_STORAGE_KEY, 'xxlarge');
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: FONT_SCALE_STORAGE_KEY,
+            newValue: 'xxlarge',
+          }),
+        );
+      });
+      expect(slot.getAttribute('data-web-shell-font-scale')).toBe('xxlarge');
+      expect(slot.style.getPropertyValue('--web-shell-text-base')).toBe('21px');
+    } finally {
+      navigationTarget.remove();
+      localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
     }
   });
 

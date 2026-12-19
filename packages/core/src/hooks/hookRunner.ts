@@ -5,6 +5,14 @@
  */
 
 import { holdTurnResourcesFor } from '../skills/turn-skill-snapshot.js';
+import {
+  isPortableHook,
+  portableInvocation,
+} from '../extension/agent-plugins-v1/hooks.js';
+import {
+  portableInput,
+  portableResult,
+} from '../extension/agent-plugins-v1/hook-protocol.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -1551,11 +1559,15 @@ export class HookRunner {
               options?.asyncMode ? 'async' : 'sync',
             )
           : undefined;
-      const { executable, args, env } = this.commandInvocation(
-        hookConfig,
-        input,
-        options?.environment,
-      );
+      const {
+        executable,
+        args,
+        env,
+        cwd = input.cwd,
+      } = this.commandInvocation(hookConfig, input, options?.environment);
+      const portable = isPortableHook(hookConfig);
+      let chunks: Buffer[] | undefined = portable ? [] : undefined;
+      let bytes = 0;
 
       let processUnit: HookCommandCgroup | undefined;
       if (options?.waitForProcessTree) {
@@ -1649,7 +1661,7 @@ export class HookRunner {
         });
         child = spawn(launch?.executable ?? executable, launch?.args ?? args, {
           env: launch?.env ?? env,
-          cwd: input.cwd,
+          cwd,
           stdio: processUnit
             ? ['pipe', 'pipe', 'pipe', 'pipe']
             : ['pipe', 'pipe', 'pipe'],
@@ -1847,7 +1859,9 @@ export class HookRunner {
         // Wrap write operations in try-catch to handle synchronous EPIPE errors
         // that occur when the child process exits before we finish writing
         try {
-          child.stdin.write(JSON.stringify(input));
+          child.stdin.write(
+            JSON.stringify(portable ? portableInput(input) : input),
+          );
           child.stdin.end();
         } catch (err) {
           // Ignore EPIPE errors which happen when the child process closes stdin early
@@ -1859,6 +1873,12 @@ export class HookRunner {
 
       // Collect stdout
       child.stdout?.on('data', (data: Buffer) => {
+        if (portable) {
+          bytes += data.length;
+          if (bytes > MAX_OUTPUT_LENGTH) chunks = undefined;
+          else chunks?.push(data);
+          return;
+        }
         if (stdout.length < MAX_OUTPUT_LENGTH) {
           const remaining = MAX_OUTPUT_LENGTH - stdout.length;
           stdout += data.slice(0, remaining).toString();
@@ -1932,6 +1952,12 @@ export class HookRunner {
           return;
         }
 
+        if (portable) {
+          finish(
+            portableResult(hookConfig, eventName, exitCode, duration, chunks),
+          );
+          return;
+        }
         const { result, isMissingCommand } = this.buildCommandResult(
           hookConfig,
           eventName,
@@ -2007,18 +2033,25 @@ export class HookRunner {
     };
     let executable: string;
     let args: string[];
+    const portable = isPortableHook(hookConfig)
+      ? portableInvocation(hookConfig, env)
+      : undefined;
     if (hookConfig.args !== undefined) {
       const substitute = (value: string) =>
         value.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, () => input.cwd);
-      executable = substitute(hookConfig.command);
-      args = hookConfig.args.map(substitute);
+      executable = portable?.command ?? substitute(hookConfig.command);
+      args = portable?.args ?? hookConfig.args.map(substitute);
       if (process.platform === 'win32') {
         if (/\.(cmd|bat)$/i.test(executable)) {
           throw new Error(
             `"${executable}" is a .cmd or .bat file, which cannot run without a shell. Remove "args" to run it through the shell, or run the script it wraps with its interpreter, such as node.`,
           );
         }
-        executable = resolveWindowsHookExecutable(executable, input.cwd, env);
+        executable = resolveWindowsHookExecutable(
+          executable,
+          portable?.cwd ?? input.cwd,
+          env,
+        );
       }
     } else {
       const shellConfig = this.getShellConfigForHook(hookConfig);
@@ -2028,7 +2061,7 @@ export class HookRunner {
         this.expandCommand(hookConfig.command, input, shellConfig.shell),
       ];
     }
-    return { executable, args, env };
+    return { executable, args, env, ...(portable && { cwd: portable.cwd }) };
   }
 
   commandResult(

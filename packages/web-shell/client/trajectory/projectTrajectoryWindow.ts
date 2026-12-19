@@ -16,6 +16,7 @@ import type {
   DaemonTranscriptState,
   DaemonUiEvent,
 } from '@qwen-code/sdk/daemon';
+import { extractManagedPhase, hasManagedPhaseMeta } from './managed-phase-meta';
 import type { TrajectoryEntry } from './types';
 
 /**
@@ -81,7 +82,7 @@ export function projectTrajectoryWindow(
   // of events but only a handful of frames.
   let pending: DaemonUiEvent[] = [];
   const meters: Array<{
-    entry: Extract<TrajectoryEntry, { kind: 'timing' | 'usage' }>;
+    entry: Extract<TrajectoryEntry, { kind: 'timing' | 'usage' | 'turnPhase' }>;
     afterBlockCount: number;
   }> = [];
 
@@ -110,6 +111,21 @@ export function projectTrajectoryWindow(
       });
       continue;
     }
+    if (update && hasManagedPhaseMeta(update)) {
+      const phase = extractManagedPhase(update);
+      if (phase) {
+        flush();
+        meters.push({
+          entry: {
+            kind: 'turnPhase',
+            ...(phase.turnId !== undefined ? { turnId: phase.turnId } : {}),
+            phaseTimings: phase.phaseTimings,
+          },
+          afterBlockCount: state.blocks.length,
+        });
+      }
+      continue;
+    }
     try {
       for (const uiEvent of normalizeDaemonEvent(event)) {
         if (!keepForTranscript(event, uiEvent)) continue;
@@ -118,8 +134,25 @@ export function projectTrajectoryWindow(
           uiEvent.parentToolCallId === undefined
         ) {
           flush();
+          // Replay zero-fills an unreported side to satisfy ACP's numeric
+          // fields, so the marker — not the number — carries "not reported".
+          const meta = update?.['_meta'];
+          const raw = isRecord(meta) ? meta['usage'] : undefined;
+          const marked = isRecord(meta) ? meta['usageMissing'] : undefined;
+          const entry: TrajectoryEntry = {
+            kind: 'usage',
+            usage: uiEvent.usage,
+          };
+          const absent = (side: 'input' | 'output', field: string) =>
+            (Array.isArray(marked) && marked.includes(side)) ||
+            (isRecord(raw) && !Number.isFinite(raw[field]));
+          const noInput = absent('input', 'inputTokens');
+          const noOutput = absent('output', 'outputTokens');
+          if (noInput && noOutput) entry.missingUsage = 'both';
+          else if (noInput) entry.missingUsage = 'input';
+          else if (noOutput) entry.missingUsage = 'output';
           meters.push({
-            entry: { kind: 'usage', usage: uiEvent.usage },
+            entry,
             afterBlockCount: state.blocks.length,
           });
         }

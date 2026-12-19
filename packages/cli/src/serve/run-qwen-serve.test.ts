@@ -62,11 +62,17 @@ import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import * as nativeDirectoryPicker from './native-directory-picker.js';
 import * as localPathOpen from './local-path-open.js';
 import * as gitAvailability from './git-availability.js';
+import * as branchPreparation from './branch-worktree-preparation.js';
+import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
+import {
+  BASE_BRIDGE_SNAPSHOT,
+  makeRuntimeBridge,
+} from './runtime-bridge-test-fixture.js';
 import {
   loadServeFastPathEnvironment,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { loadEnvironment } from '../config/environment.js';
+import { loadEnvironment } from '@qwen-code/settings/config/environment.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import { isOwnInterfaceAddress } from './local-bind-addresses.js';
@@ -85,10 +91,7 @@ import {
   DEFAULT_MAX_JOURNAL_EVENTS,
   JOURNAL_GROWTH_HARD_CAP_BYTES,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
-import type {
-  BridgeDaemonStatusSnapshot,
-  HttpAcpBridge,
-} from '@qwen-code/acp-bridge/bridgeTypes';
+import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   ServeWorkspaceSkillsStatus,
   ServeWorkspaceSkillStatus,
@@ -102,18 +105,18 @@ import * as loopLag from '@qwen-code/qwen-code-core/telemetry/event-loop-lag.js'
 import * as serverModule from './server.js';
 import * as daemonLoggerModule from './daemon-logger.js';
 import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
-import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
+import * as sharedEnvKeysModule from '@qwen-code/settings/config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import * as pemCertificateBlocks from './pem-certificate-blocks.js';
 import * as webShellResolver from './web-shell-resolver.js';
 import * as webShellStatic from './web-shell-static.js';
 import { applyOpenWithAuth } from './open-with-auth.js';
-import * as settingsRuntime from '../config/settings.js';
-import * as environmentRuntime from '../config/environment.js';
-import * as trustedFoldersRuntime from '../config/trustedFolders.js';
-import * as trustPolicyRuntime from '../config/daemon-trust-policy.js';
-import * as trustPolicyMonitorRuntime from '../config/daemon-trust-policy-monitor.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as environmentRuntime from '@qwen-code/settings/config/environment.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
+import * as trustPolicyRuntime from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import * as trustPolicyMonitorRuntime from '@qwen-code/serve/support/config/daemon-trust-policy-monitor.js';
 import * as workspaceServiceRuntime from './workspace-service/index.js';
 import type { QueryWorkspaceStatusFn } from './workspace-service/types.js';
 import {
@@ -124,7 +127,7 @@ import {
 import type {
   ServiceInfo,
   ServiceInfoWorker,
-} from '../commands/channel/pidfile.js';
+} from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js';
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {
@@ -177,27 +180,6 @@ afterAll(() => {
   }
   fs.rmSync(isolatedTestRuntimeDir, { recursive: true, force: true });
 });
-
-const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
-  limits: {
-    maxSessions: 20,
-    maxPendingPromptsPerSession: 5,
-    eventRingSize: 8_000,
-    eventRingMaxBytes: 8 * 1024 * 1024,
-    compactedReplayMaxBytes: 4 * 1024 * 1024,
-    maxJournalEvents: 10_000,
-    maxJournalBytes: 8 * 1024 * 1024,
-    journalGrowth: null,
-    channelIdleTimeoutMs: 0,
-    sessionIdleTimeoutMs: 1_800_000,
-    sessionPromptSettledCloseGraceMs: 0,
-  },
-  sessionCount: 0,
-  pendingPermissionCount: 0,
-  channelLive: true,
-  permissionPolicy: 'first-responder',
-  sessions: [],
-};
 
 describe('createBoundChannelDeliveryHandler', () => {
   const info = {
@@ -793,37 +775,6 @@ describe('createBoundChannelDeliveryHandler', () => {
     });
   });
 });
-
-function makeRuntimeBridge(): HttpAcpBridge {
-  return {
-    // The fake stands in for production bridges built through
-    // `createSpawnChannelFactory`, which carry the forwarding attestation.
-    mandatoryLeaseAttested: true,
-    spawnOrAttach: vi.fn(),
-    shutdown: vi.fn().mockResolvedValue(undefined),
-    killAllSync: vi.fn(),
-    getSession: vi.fn(),
-    getAllSessions: vi.fn().mockReturnValue([]),
-    publishWorkspaceEvent: vi.fn(),
-    getEventRing: vi.fn().mockReturnValue({ getAll: () => [] }),
-    resume: vi.fn(),
-    preheat: vi.fn().mockResolvedValue(undefined),
-    invokeWorkspaceCommand: vi.fn().mockResolvedValue({ configsFailed: 0 }),
-    sessionCount: 0,
-    pendingPermissionCount: 0,
-    activePromptCount: 0,
-    activeWork: false,
-    activeWorkCoverage: {
-      total: 0,
-      covered: 0,
-      onNegotiatedChannel: 0,
-      oldestCoveredReportAt: null,
-    },
-    lastActivityAt: null,
-    getDaemonStatusSnapshot: vi.fn().mockReturnValue(BASE_BRIDGE_SNAPSHOT),
-    isChannelLive: vi.fn().mockReturnValue(true),
-  } as unknown as HttpAcpBridge;
-}
 
 function makeLifecycleRuntimeBridge(): HttpAcpBridge {
   return {
@@ -2944,6 +2895,25 @@ describe('extractContextFilename (#4297 fold-in 7 P2-1 helper)', () => {
 });
 
 describe('subSessionConcurrencyCapsFromSettings', () => {
+  it.each([1, 2, 100])('passes through depth %i', (maxSubSessionDepth) => {
+    expect(
+      subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }),
+    ).toEqual({ maxSubSessionDepth });
+  });
+
+  it.each([0, -1, 1.5, '2', 101, Infinity])(
+    'rejects depth %s',
+    (maxSubSessionDepth) => {
+      const warn = vi.fn();
+      expect(
+        subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }, warn),
+      ).toEqual({});
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('maxSubSessionDepth'),
+      );
+    },
+  );
+
   it('passes through positive integer caps', () => {
     expect(
       subSessionConcurrencyCapsFromSettings({
@@ -6022,11 +5992,13 @@ describe('runQwenServe telemetry validation', () => {
           cwd: canonicalizeWorkspace(primary),
           primary: true,
           removable: false,
+          startup: true,
         }),
         expect.objectContaining({
           cwd: canonicalizeWorkspace(secondary),
           primary: false,
-          removable: false,
+          removable: true,
+          startup: true,
         }),
       ]);
 
@@ -8116,10 +8088,22 @@ describe('runQwenServe deployment profiles', () => {
         qwenCore.SessionService.prototype,
         'getWorktreeSessionPath',
       );
+      const recovery = vi.spyOn(
+        branchPreparation,
+        'recoverBranchWorktreePreparations',
+      );
       const attach = vi.spyOn(
         daemonHousekeeping,
         'attachServeDaemonHousekeeping',
       );
+      const createTracker = recoveryTracker.createBranchWorktreeRecoveryTracker;
+      const trackerFactory = vi
+        .spyOn(recoveryTracker, 'createBranchWorktreeRecoveryTracker')
+        .mockImplementation((options) => {
+          const tracker = createTracker(options);
+          vi.spyOn(tracker, 'schedule');
+          return tracker;
+        });
       const openaiLoggingDir = path.join(workspace, 'custom-openai-logs');
       let handle: RunHandle | undefined;
       let restoreBridge: (() => void) | undefined;
@@ -8160,17 +8144,34 @@ describe('runQwenServe deployment profiles', () => {
             bridge: makeRuntimeBridge(),
           });
         }
-        if (hosted) expect(chats).not.toHaveBeenCalled();
-        else expect(chats).toHaveBeenCalled();
         expect(attach).toHaveBeenCalledTimes(hosted ? 0 : 1);
-        if (!hosted) {
+        const tracker = trackerFactory.mock.results[0]?.value;
+        if (hosted) {
+          const scheduledCalls = tracker
+            ? vi.mocked(tracker.schedule).mock.calls.length
+            : 0;
+          expect(scheduledCalls).toBe(0);
+          await handle.close();
+          handle = undefined;
+          expect(recovery).not.toHaveBeenCalled();
+          expect(chats).not.toHaveBeenCalled();
+        } else {
+          expect(tracker).toBeDefined();
+          await vi.waitFor(() =>
+            expect(vi.mocked(tracker!.schedule)).toHaveBeenCalled(),
+          );
+          await vi.waitFor(() => expect(chats).toHaveBeenCalled());
+          expect(recovery).toHaveBeenCalled();
           expect(attach.mock.lastCall?.[3]).toBeTypeOf('function');
           expect(attach.mock.lastCall?.[4]).toBe(openaiLoggingDir);
+          expect(attach.mock.lastCall?.[5]).toBeDefined();
         }
       } finally {
         await handle?.close();
         restoreBridge?.();
+        trackerFactory.mockRestore();
         chats.mockRestore();
+        recovery.mockRestore();
         attach.mockRestore();
         fs.rmSync(workspace, { recursive: true, force: true });
       }
@@ -12276,7 +12277,7 @@ describe('runQwenServe runtime startup failures', () => {
         'Explicit workspace',
         'Restored workspace',
       ]);
-      expect(restoredRemovable).toEqual([false, false, true]);
+      expect(restoredRemovable).toEqual([false, true, true]);
       // `qwen daemon restart` replays only the explicit startup workspaces;
       // the restored registration stays a removable registration.
       expect(
@@ -14461,6 +14462,7 @@ describe('runQwenServe runtime startup failures', () => {
           QWEN_DEFERRED_WEBHOOK_SECRET: 'workspace-secret',
         }),
         overlayKeys: Object.freeze(['QWEN_DEFERRED_WEBHOOK_SECRET']),
+        workspaceOverlayKeys: Object.freeze([]),
         envFilePaths: Object.freeze([]),
         envFileReadFailed: false,
         envFileReadFailures: Object.freeze([]),
@@ -15346,7 +15348,11 @@ describe('runQwenServe runtime startup failures', () => {
       throw new Error('keepalive dispose failed');
     });
     const stopWorkspaceGitState = vi.fn();
-    const stopSubSession = vi.fn();
+    let releaseSubSessionStop!: () => void;
+    const subSessionStopGate = new Promise<void>((resolve) => {
+      releaseSubSessionStop = resolve;
+    });
+    const stopSubSession = vi.fn(() => subSessionStopGate);
     const disposeEventLoopMonitor = vi.fn();
     vi.spyOn(loopLag, 'startEventLoopLagMonitor').mockReturnValueOnce({
       snapshot: () => ({
@@ -15432,9 +15438,15 @@ describe('runQwenServe runtime startup failures', () => {
     );
     expect(stopScheduledTaskKeepalive).toHaveBeenCalledOnce();
     expect(stopWorkspaceGitState).toHaveBeenCalledOnce();
-    expect(stopSubSession).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(stopSubSession).toHaveBeenCalledOnce(), {
+      timeout: 1_000,
+    });
+    expect(bridge.shutdown).not.toHaveBeenCalled();
+    releaseSubSessionStop();
+    await vi.waitFor(() => expect(bridge.shutdown).toHaveBeenCalledOnce(), {
+      timeout: 1_000,
+    });
     expect(disposeEventLoopMonitor).toHaveBeenCalledOnce();
-    expect(bridge.shutdown).toHaveBeenCalledOnce();
     await expect(handle.runtimeReady).rejects.toThrow(
       'Daemon runtime stopped before mounting.',
     );
@@ -22766,6 +22778,7 @@ describe('runQwenServe channel worker supervisor', () => {
               : 'primary-secret',
         }),
         overlayKeys: Object.freeze(['QWEN_SHARED_WEBHOOK_SECRET']),
+        workspaceOverlayKeys: Object.freeze(['QWEN_SHARED_WEBHOOK_SECRET']),
         envFilePaths: Object.freeze([]),
         envFileReadFailed: false,
         envFileReadFailures: Object.freeze([]),

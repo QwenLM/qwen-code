@@ -13,6 +13,7 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
@@ -77,7 +78,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
                     ManagedTracer tracer = context.getBean(ManagedTracer.class);
                     RuntimeBrokerService service = mock(RuntimeBrokerService.class);
                     RuntimeBrokerHttpProtocol protocol = new RuntimeBrokerHttpProtocol(
-                            "broker-secret", service, tracer);
+                            "broker-secret", service, null, tracer);
                     try {
                         CountDownLatch closed = new CountDownLatch(1);
                         AtomicInteger status = new AtomicInteger();
@@ -166,10 +167,11 @@ class RuntimeBrokerHttpProtocolTraceTest {
                         return new CompletableFuture<>();
                     });
                     RuntimeBrokerHttpProtocol protocol = new RuntimeBrokerHttpProtocol(
-                            "broker-secret", service, tracer);
+                            "broker-secret", service, null, tracer);
                     CountDownLatch closed = new CountDownLatch(1);
                     AtomicInteger status = new AtomicInteger();
                     ByteArrayOutputStream responseBody = new ByteArrayOutputStream();
+                    Map<String, String> responseHeaders = new java.util.concurrent.ConcurrentHashMap<>();
                     Map<String, String> headers = Map.of(
                             "Authorization", "Bearer broker-secret",
                             TraceContext.TRACEPARENT, "00-" + TRACE_ID + "-" + PARENT_SPAN_ID + "-01");
@@ -193,6 +195,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
 
                         @Override
                         public void setResponseHeader(String name, String value) {
+                            responseHeaders.put(name, value);
                         }
 
                         @Override
@@ -230,6 +233,15 @@ class RuntimeBrokerHttpProtocolTraceTest {
                     assertThat(spans).hasSize(1);
                     SpanData span = spans.getFirst();
                     assertThat(span.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(responseHeaders).containsEntry("X-Trace-Id", TRACE_ID);
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("managed_agent.surface")))
+                            .isEqualTo("internal");
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("session.id")))
+                            .isEqualTo("sess-1");
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("managed_agent.request_id")))
+                            .isEqualTo("req-1");
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("managed_agent.error_code")))
+                            .isEqualTo("runtime_broker_unavailable");
                     assertThat(span.getAttributes().get(AttributeKey.longKey("http.response.status_code")))
                             .isEqualTo(503L);
                     assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
@@ -240,7 +252,9 @@ class RuntimeBrokerHttpProtocolTraceTest {
     void answersAMalformedQueryAndReleasesTheExchange() throws Exception {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getRuntimeBroker().setToken("broker-secret");
-        try (var controller = new RuntimeBrokerHttpController(properties, mock(RuntimeBrokerService.class), null)) {
+        var absentBeans = new StaticListableBeanFactory();
+        try (var controller = new RuntimeBrokerHttpController(properties, mock(RuntimeBrokerService.class),
+                null, absentBeans.getBeanProvider(ManagedTracer.class))) {
             for (String token : List.of("broker-secret", "wrong")) {
                 var request = new MockHttpServletRequest("GET", RuntimeBrokerHttpController.ROUTE_PREFIX + "/executions");
                 request.setQueryString("x=%zz");
