@@ -272,27 +272,37 @@ function applyUpdate(catalog: Catalog, parent: string, text: string): boolean {
   )
     return false;
   let section: CatalogSection | undefined;
+  // The header digest binds the parent block only, so replay is the sole place
+  // that can notice a body addressing one target twice. Last-value-wins would
+  // reconstruct an ambiguous block as if it were unambiguous.
+  let addressed = new Set<string>();
   let changed = false;
   for (const line of lines.slice(3, -1)) {
     if (catalog.sections.has(line)) {
       section = catalog.sections.get(line);
+      addressed = new Set();
       continue;
     }
     if (!section) return false;
     if (line.startsWith(REPLACE_WARNING)) {
       const warning = line.slice(REPLACE_WARNING.length);
-      if (!section.warning || !isIndexWarning(warning)) return false;
+      if (
+        !section.warning ||
+        !isIndexWarning(warning) ||
+        addressed.has(REPLACE_WARNING)
+      )
+        return false;
+      addressed.add(REPLACE_WARNING);
       section.warning = warning;
       changed = true;
       continue;
     }
     const key = entryPath(line);
+    const target = key ?? (line.startsWith('Remove ') ? line.slice(7) : '');
+    if (!target || addressed.has(target)) return false;
+    addressed.add(target);
     if (key) section.entries.set(key, line);
-    else if (
-      !line.startsWith('Remove ') ||
-      !section.entries.delete(line.slice(7))
-    )
-      return false;
+    else if (!section.entries.delete(target)) return false;
     changed = true;
   }
   return changed;

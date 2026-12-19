@@ -364,6 +364,132 @@ describe('incremental legacy catalogs', () => {
       ]).at(-1)?.parts,
     ).toEqual([parts[9]]);
   });
+
+  // The header digest authenticates the parent block only, so a body that
+  // addresses one target twice is the one ambiguity replay itself must catch.
+  it.each([
+    {
+      name: 'path',
+      base: entries,
+      next: [...entries.slice(1), '- [New](notes/new.md) — new detail'],
+      repeat: '- [New](notes/new.md) — new detail',
+    },
+    {
+      name: 'warning',
+      base: [
+        ...entries,
+        '',
+        '> WARNING: MEMORY.md is too large; only part of it was written.',
+      ],
+      next: [
+        ...entries,
+        '',
+        '> WARNING: MEMORY.md is 320 lines (limit 200). Only part of it was loaded.',
+      ],
+      repeat:
+        'Replace index warning: > WARNING: MEMORY.md is 320 lines (limit 200). Only part of it was loaded.',
+    },
+  ])(
+    'reseeds a full snapshot when an update repeats one $name',
+    ({ base, next, repeat }) => {
+      const history: Content[] = [];
+      appendAutoMemorySnapshot(
+        history,
+        getAutoMemorySnapshot(history, render(base))!,
+      );
+      const nextCatalog = render(next);
+      const update = getAutoMemorySnapshot(history, nextCatalog)!;
+      expect(update.text).toContain('update v1');
+      expect(update.text!.split(repeat)).toHaveLength(2);
+      const ambiguous: Content[] = [
+        {
+          role: 'user',
+          parts: [
+            { text: 'ask' },
+            history[0].parts![0],
+            {
+              ...update,
+              text: update.text!.replace(repeat, `${repeat}\n${repeat}`),
+            },
+          ],
+        },
+      ];
+      expect(ambiguous[0].parts!.at(-1)!.text!.split('\n')).toHaveLength(
+        update.text!.split('\n').length + 1,
+      );
+      expect(restoreMemoryCatalogs(structuredClone(ambiguous))).toEqual([
+        { role: 'user', parts: [{ text: 'ask' }] },
+      ]);
+      expect(getAutoMemorySnapshot(ambiguous, nextCatalog)?.text).toContain(
+        'full snapshot',
+      );
+    },
+  );
+
+  it('replaces the same relative path once per section in a single update', () => {
+    const history: Content[] = [];
+    appendAutoMemorySnapshot(
+      history,
+      getAutoMemorySnapshot(history, render(entries))!,
+    );
+    const update = getAutoMemorySnapshot(
+      history,
+      buildAutoMemoryIndexContext(
+        '/project',
+        [
+          entries[0].replace('saved detail', 'project edit'),
+          ...entries.slice(1),
+        ].join('\n'),
+        {
+          memoryDir: '/user',
+          indexContent: entries[0].replace('saved detail', 'user edit'),
+        },
+      ),
+    )!;
+    expect(update.text).toContain('update v1');
+    expect(
+      update.text!.match(/^- \[Note 0\]\(notes\/0\.md\) — /gm),
+    ).toHaveLength(2);
+    expect(
+      restoreMemoryCatalogs([
+        ...structuredClone(history),
+        { role: 'user', parts: [update] },
+      ]),
+    ).toHaveLength(2);
+  });
+
+  it('re-anchors when an update costs as much as the snapshot it replaces', () => {
+    const long = 'x'.repeat(200);
+    const seed = (catalog: string) => {
+      const history: Content[] = [];
+      appendAutoMemorySnapshot(
+        history,
+        getAutoMemorySnapshot(history, catalog)!,
+      );
+      return history;
+    };
+    // One changed entry in a one-entry catalog: the update repeats that entry
+    // and still carries the header, note and heading.
+    const small = seed(
+      buildAutoMemoryIndexContext('/project', '- [Note](notes/0.md)'),
+    );
+    expect(
+      getAutoMemorySnapshot(
+        small,
+        buildAutoMemoryIndexContext(
+          '/project',
+          `- [Note](notes/0.md) — ${long}`,
+        ),
+      )?.text,
+    ).toContain('full snapshot');
+    const large = seed(render(entries));
+    expect(
+      getAutoMemorySnapshot(
+        large,
+        render([`- [Note 0](notes/0.md) — ${long}`, ...entries.slice(1)]),
+      )?.text,
+    ).toContain('update v1');
+  });
 });
 
 describe('legacy index rebuild on body-only edits', () => {
