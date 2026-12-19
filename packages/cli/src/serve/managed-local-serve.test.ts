@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
     }) => ({}),
   ),
   startWeb: vi.fn(),
+  startGateway: vi.fn(),
+  validateWorkspace: vi.fn(),
   stdout: vi.fn(),
   stderr: vi.fn(),
   loadModels: vi.fn(),
@@ -58,12 +60,16 @@ vi.mock('./managed-local-web.js', () => ({
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
+vi.mock('./managed-local-gateway.js', () => ({
+  startManagedLocalGateway: mocks.startGateway,
+}));
 vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync } = await import('node:fs');
   const path = await import('node:path');
   return {
     runQwenServe: mocks.startWeb,
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
+      mocks.validateWorkspace(raw);
       if (!path.isAbsolute(raw)) {
         throw new Error(
           `Invalid --workspace "${raw}": must be an absolute path.`,
@@ -451,6 +457,7 @@ describe('Managed local startup supervision', () => {
               javaUrl: 'http://127.0.0.1:5011',
               tenantId: state.installationId,
               productScope: 'local:installation',
+              approvalMode: 'default',
               dataDirectory: directory,
               localOps: expect.objectContaining({
                 startedAt: expect.any(String),
@@ -699,9 +706,19 @@ describe('Managed local startup supervision', () => {
         close,
       });
 
-      const handle = await runManagedLocalServe({ port: 4170 });
+      const handle = await runManagedLocalServe({
+        port: 4170,
+        approvalMode: 'auto-edit',
+      });
       expect(markStartupReady).toHaveBeenCalledTimes(1);
-      expect(mocks.startWeb).toHaveBeenCalled();
+      expect(mocks.startWeb).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          managedLocalWeb: expect.objectContaining({
+            approvalMode: 'auto-edit',
+          }),
+        }),
+      );
       expect(mocks.stderr.mock.calls.flat().join('\n')).toContain(
         'failed to persist Managed local startup metadata',
       );
@@ -825,4 +842,132 @@ describe('Managed local startup supervision', () => {
       }
     },
   );
+
+  it('starts the lightweight pure Managed gateway without calling runQwenServe or legacy workspace validation when managedOnly is true', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-local-only-serve-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    await mkdir(path.join(directory, 'harness'), { recursive: true });
+    const release = vi.fn(async () => {});
+    const gatewayClose = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+
+    try {
+      mocks.loadModels.mockReturnValue({ models: [], defaultModelId: null });
+      mocks.stdout.mockClear();
+      mocks.stderr.mockClear();
+      mocks.startWeb.mockClear();
+      mocks.startGateway.mockClear();
+      mocks.validateWorkspace.mockClear();
+      mocks.openState.mockResolvedValueOnce({
+        directory,
+        state: {
+          schemaVersion: 1,
+          installationId: '11111111-1111-4111-8111-111111111111',
+          publicToken: 'state-public-token',
+          harnessToken: 'harness-tok',
+          brokerToken: 'broker-tok',
+          signingKey: 'signing-key-0123456789abcdef0123456789',
+          writerBindingKey: 'writer-key',
+          runtimeCredentialKey: 'runtime-cred-key',
+          capabilityDigest: 'sha256:digest',
+          javaPort: 5011,
+          harnessPort: 5012,
+        } satisfies ManagedLocalState,
+        release,
+      });
+      mocks.spawn.mockImplementation((_command, _args, options) => {
+        const pid = 334_567 + children.length;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            Object.assign(child, { signalCode: 'SIGTERM' });
+            child.emit('exit', null, 'SIGTERM');
+            return true;
+          }),
+        }) as unknown as ChildProcess;
+        if (children.length === 0) {
+          const runtimeDir = (
+            options as { env?: NodeJS.ProcessEnv } | undefined
+          )?.env?.['QWEN_RUNTIME_DIR'];
+          if (runtimeDir) {
+            mkdirSync(runtimeDir, { recursive: true });
+            writeFileSync(
+              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+              JSON.stringify({
+                format: HOSTED_HARNESS_HEALTH_FORMAT,
+                pid,
+                instanceId: 'managed-local',
+                bootId: '33333333-3333-4333-8333-333333333333',
+                state: 'ACCEPTING',
+                pollStatus: 'ok',
+                startedAt: Date.now(),
+                lastPollAt: Date.now(),
+                updatedAt: Date.now(),
+              }),
+            );
+          }
+        }
+        children.push(child);
+        return child;
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('ready'))
+          .mockResolvedValueOnce(new Response('{}')),
+      );
+      mocks.startGateway.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:4199',
+        port: 4199,
+        server: new EventEmitter(),
+        close: gatewayClose,
+      });
+
+      const handle = await runManagedLocalServe({
+        port: 4199,
+        managedOnly: true,
+        token: 'explicit-frontdoor-token',
+      });
+
+      expect(mocks.startWeb).not.toHaveBeenCalled();
+      expect(mocks.validateWorkspace).not.toHaveBeenCalled();
+      expect(mocks.startGateway).toHaveBeenCalledOnce();
+      expect(mocks.startGateway.mock.calls[0]?.[0]).toMatchObject({
+        port: 4199,
+        hostname: '127.0.0.1',
+        token: 'explicit-frontdoor-token',
+        dataDirectory: directory,
+        webShellDir: '/package/web-shell',
+        managedLocalWeb: {
+          javaUrl: 'http://127.0.0.1:5011',
+          dataDirectory: directory,
+          localOps: {
+            javaPid: 334_568,
+            harnessPid: 334_567,
+          },
+        },
+      });
+      const stdoutLines = mocks.stdout.mock.calls.flat().join('\n');
+      expect(stdoutLines).toContain(
+        'Mode: managed-only (no legacy local daemon)',
+      );
+      expect(stdoutLines).toContain(
+        'WebShell: http://127.0.0.1:4199/#token=explicit-frontdoor-token',
+      );
+      expect(handle.url).toBe('http://127.0.0.1:4199');
+      expect(handle.resolvedToken).toBe('explicit-frontdoor-token');
+
+      await handle.close();
+      expect(gatewayClose).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });
