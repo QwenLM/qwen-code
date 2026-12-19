@@ -464,6 +464,14 @@ export interface DaemonBridgeTelemetryMetrics {
     apiErrors?: number,
     apiRetries?: number,
   ): void;
+  /**
+   * Route-attributed model request outcome emitted directly by ACP children
+   * on both successes and failures (including immediate 401/403/429/5xx errors
+   * without a usage frame) to feed the daemon-wide model route health tracker.
+   */
+  modelRouteHealth?(
+    event: import('./model-route-health.js').ModelRouteHealthEvent,
+  ): void;
 }
 
 export function createDaemonBridgeTelemetry(): {
