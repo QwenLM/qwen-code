@@ -476,7 +476,9 @@ import {
 } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import type {
   AvailableCommand,
+  ClientCapabilities,
   ContentBlock,
+  CreateElicitationRequest,
   EmbeddedResourceResource,
   PromptRequest,
   PromptResponse,
@@ -647,6 +649,7 @@ import {
   resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
+import { maybeAskUserViaElicitation } from './ask-user-elicitation.js';
 import { SessionPermissionQueue } from './session-permission-queue.js';
 import {
   prepareRestoredApiHistory,
@@ -2553,6 +2556,7 @@ export class Session implements SessionContext {
     private readonly setCommandReasoningEffort?: (
       effort: ReasoningEffort,
     ) => Promise<void>,
+    readonly clientCapabilities?: ClientCapabilities,
   ) {
     this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
@@ -4117,7 +4121,10 @@ export class Session implements SessionContext {
    * in-flight requests and prompts serialize per-session, not per-child.
    */
   #registerSubSessionSpawner(): void {
-    if (process.env[QWEN_CODE_SERVE_ENV] !== '1') {
+    if (
+      process.env[QWEN_CODE_SERVE_ENV] !== '1' ||
+      this.config.getShellExecutionSandbox?.()
+    ) {
       return;
     }
     const request = async (
@@ -4220,6 +4227,32 @@ export class Session implements SessionContext {
     if (process.env[QWEN_CODE_SERVE_ENV] !== '1') {
       return;
     }
+    this.config.updateAutofixWatch = async ({
+      action,
+      prUrl,
+      task,
+      autonomous,
+      takeOver,
+    }) => {
+      const promptId =
+        getInvocationContext()?.promptId ?? promptIdContext.getStore();
+      if (!promptId) throw new Error('No active prompt for Watch and Fix');
+      const result = await this.client.extMethod(
+        SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
+        {
+          callerSessionId: this.sessionId,
+          promptId,
+          action,
+          prUrl,
+          task,
+          autonomous,
+          ...(takeOver === true ? { takeOver: true } : {}),
+        },
+      );
+      if (result['ok'] !== true || result['task'] !== task) {
+        throw new Error('Invalid Watch and Fix acknowledgment');
+      }
+    };
     this.config.setCurrentSessionScheduledTaskCreator(async (req) => {
       let resp: Record<string, unknown>;
       try {
@@ -5416,6 +5449,7 @@ export class Session implements SessionContext {
     this.unsubscribeChatRecordingFailure = undefined;
     this.config.setSubSessionSpawner(undefined);
     this.config.setSubSessionQuerier(undefined);
+    this.config.updateAutofixWatch = undefined;
     this.config.setCurrentSessionScheduledTaskCreator(undefined);
     this.config
       .getWorkflowRunRegistry?.()
@@ -5436,13 +5470,15 @@ export class Session implements SessionContext {
         recorder?.recordBackgroundNotificationDelivery(taskId);
       }
     }
-    this.mods ??= AcpModSession.create(
-      this.config,
-      this.settings,
-      this.sessionId,
-      this.client,
-      this.modRowSites,
-    );
+    if (!this.config.getShellExecutionSandbox?.()) {
+      this.mods ??= AcpModSession.create(
+        this.config,
+        this.settings,
+        this.sessionId,
+        this.client,
+        this.modRowSites,
+      );
+    }
     this.modsInstalled = true;
   }
 
@@ -15799,6 +15835,17 @@ export class Session implements SessionContext {
     );
   }
 
+  #requestElicitationQueued = (
+    params: CreateElicitationRequest,
+    signal: AbortSignal,
+  ) =>
+    this.permissionQueue.runElicitation(
+      this.client,
+      params,
+      signal,
+      this.usageHistory.beginWait(),
+    );
+
   async #requestSlashCommandConfirmation(
     title: string,
     content: string,
@@ -16538,6 +16585,7 @@ export class Session implements SessionContext {
       sendUpdate: (update) => this.sendUpdate(update),
       requestPermission: (params, signal) =>
         this.#requestPermissionQueued(params, signal),
+      requestElicitation: this.#requestElicitationQueued,
       permissionPersistencePolicy: this.requiresManagedConversationBinding
         ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
         : undefined,
@@ -18627,6 +18675,8 @@ export class Session implements SessionContext {
               this.requiresManagedConversationBinding
                 ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                 : undefined,
+              undefined,
+              this.#requestElicitationQueued,
             );
 
             // Set up sub-agent tool tracking
@@ -19730,13 +19780,23 @@ export class Session implements SessionContext {
               };
               let outcome: ToolConfirmationOutcome;
               try {
-                output = (await this.#requestPermissionQueued(
-                  params,
-                  activeToolAbortSignal,
-                )) as RequestPermissionResponse & {
-                  answers?: Record<string, string>;
-                  expectedPlanExecutionMode?: string;
-                };
+                const elicitation = await maybeAskUserViaElicitation({
+                  ctx: this,
+                  toolCallId: callId,
+                  details: confirmationDetails,
+                  signal: activeToolAbortSignal,
+                  requestElicitation: this.#requestElicitationQueued,
+                  logWarn: (message, error) => debugLogger.warn(message, error),
+                });
+                output =
+                  elicitation?.output ??
+                  ((await this.#requestPermissionQueued(
+                    params,
+                    activeToolAbortSignal,
+                  )) as RequestPermissionResponse & {
+                    answers?: Record<string, string>;
+                    expectedPlanExecutionMode?: string;
+                  });
                 const permissionRequestCancellation =
                   cancelBeforeExecutionIfAborted(toolName);
                 if (permissionRequestCancellation) {
@@ -19745,10 +19805,9 @@ export class Session implements SessionContext {
                 const staleTodoPlanApproval =
                   await cancelStaleTodoPlanApproval();
                 if (staleTodoPlanApproval) return staleTodoPlanApproval;
-                outcome = resolvePermissionOutcome(
-                  output,
-                  offeredPermissionOptions,
-                );
+                outcome =
+                  elicitation?.outcome ??
+                  resolvePermissionOutcome(output, offeredPermissionOptions);
               } catch (error) {
                 debugLogger.error(
                   `Permission request failed for tool ${toolName}:`,
@@ -21443,8 +21502,10 @@ export class Session implements SessionContext {
       switch (part.type) {
         case 'text':
           if (sshWorkspace) return { text: part.text };
-          collectExtensionMentionRefs(part.text, extensionMentions);
-          collectMcpServerMentionRefs(part.text, mcpServerMentions);
+          if (!this.config.getShellExecutionSandbox?.()) {
+            collectExtensionMentionRefs(part.text, extensionMentions);
+            collectMcpServerMentionRefs(part.text, mcpServerMentions);
+          }
           for (const pathSpec of extractAtPathCommands(part.text)) {
             if (!path.isAbsolute(pathSpec)) continue;
             const resolved = path.resolve(

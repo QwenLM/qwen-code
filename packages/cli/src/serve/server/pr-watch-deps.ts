@@ -18,6 +18,11 @@ import {
   linkedTasks,
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
+import {
+  observeAutofixWatch,
+  listAutofixWatchIntents,
+  readAutofixWatch,
+} from './autofix-watch-ownership.js';
 import { strictWatchCheckout } from './strict-watch-owner.js';
 import { runStrictVerifier } from './strict-verification-runner.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
@@ -48,6 +53,7 @@ import type {
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
 import {
   AutofixCentralDriver,
+  type CentralDriverPromptDeliveryResult,
   resolveStrictWorkspaceRuntime,
 } from './autofix-central-driver.js';
 import {
@@ -532,7 +538,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     sessionId: string,
     promptText: string,
     idempotencyKey: string,
-  ): Promise<{ deduplicated: boolean; settled?: Promise<void> }> => {
+    assertCurrent?: () => void,
+    guard?: () => Promise<void>,
+  ): Promise<CentralDriverPromptDeliveryResult> => {
     const deps = admissionDeps();
     if (!deps) throw new Error('PR watch: no archive coordinator');
     // The caller obligations admitSessionPrompt documents, in the route's
@@ -546,8 +554,21 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           runtime.bridge,
           sessionId,
         );
+        if (guard) await guard();
         runtime.generationGuard?.assertOpen();
+        if (assertCurrent || guard) {
+          assertCurrent?.();
+          const summary = runtime.bridge.getSessionSummary(sessionId);
+          if (
+            summary.hasActivePrompt ||
+            (summary.pendingPromptCount ?? 0) > 0
+          ) {
+            throw new Error('Autofix deferred: session busy');
+          }
+        }
         // Synchronous, so no await separates the assert from the call.
+        let failed = false;
+        let cancelled = false;
         const admission = withPrimedTranscriptTailUuid(
           runtime.bridge,
           sessionId,
@@ -565,10 +586,19 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 requestedChannelPrompt: true,
               },
               idempotencyKey,
+              onTurnFailed:
+                assertCurrent || guard
+                  ? (outcome) => {
+                      failed = true;
+                      cancelled = outcome === 'cancelled';
+                    }
+                  : undefined,
             }),
         );
         return {
           deduplicated: admission.deduplicated,
+          failed: () => failed,
+          cancelled: () => cancelled,
           ...(!admission.deduplicated ? { settled: admission.settled } : {}),
         };
       }),
@@ -591,12 +621,32 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           wakeDormant: sources.wakeDormant,
           wakeSession: (runtime, sessionId) =>
             wakeSessionForRuntime(runtime, sessionId),
-          deliverPrompt: ({ runtime, sessionId, promptText, idempotencyKey }) =>
+          deliverPrompt: ({
+            runtime,
+            sessionId,
+            promptText,
+            idempotencyKey,
+            assertCurrent,
+            prUrl,
+          }) =>
             admitPromptWithSettlement(
               runtime,
               sessionId,
               promptText,
               idempotencyKey,
+              assertCurrent,
+              prUrl
+                ? async () => {
+                    const pr = prWatchIdentityFromUrl(prUrl);
+                    if (!pr) return;
+                    const native = await readAutofixWatch(pr);
+                    if (native && !native.disabled) {
+                      throw new Error(
+                        'Autofix deferred: PR is owned by a native watch',
+                      );
+                    }
+                  }
+                : undefined,
             ),
           archiveCoordinator: sources.archiveCoordinator,
           ghCwd: watchDir,
@@ -643,7 +693,37 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         })
       : undefined);
 
+  const gate = centralDriver?.gate ?? sources.autofixGate;
+  if (gate) {
+    watch.nativeIntents = listAutofixWatchIntents;
+    watch.observeAutofix = (runtime, url, observation, startedAt) =>
+      observeAutofixWatch(
+        {
+          registry: sources.workspaceRegistry,
+          gate,
+          wake: wakeSessionForRuntime,
+          admit: (target, id, prompt, key, guard) =>
+            admitPromptWithSettlement(
+              target,
+              id,
+              prompt,
+              key,
+              undefined,
+              guard,
+            ),
+        },
+        runtime,
+        url,
+        observation,
+        startedAt,
+      );
+  }
+
   const drain: PrWatchDrainDeps = {
+    hasAutofixOwner: async (pr) => {
+      const owner = await readAutofixWatch(pr);
+      return owner !== undefined && !owner.disabled;
+    },
     watchDir,
     locks,
     // The explicit setting keeps the legacy single winner when it carries no
