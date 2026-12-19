@@ -802,6 +802,7 @@ export interface BridgeClientSessionEntry {
   sourceId?: string;
   displayName?: string;
   displayNameSource?: 'auto' | 'manual';
+  pendingInitialTitle?: { displayName: string; token: symbol };
   events: EventBus;
   restoreState?: BridgeSessionState;
   artifacts: SessionArtifactStore;
@@ -3598,6 +3599,7 @@ export class BridgeClient implements Client {
       ) {
         return;
       }
+      entry.pendingInitialTitle = undefined;
       entry.displayName = title;
       entry.displayNameSource = titleSource === 'manual' ? 'manual' : 'auto';
       // The child appends the automatic title as a `custom_title` record to

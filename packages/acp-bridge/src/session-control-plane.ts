@@ -789,6 +789,13 @@ interface SessionEntry {
   displayName?: string;
   /** Precedence guard: a late auto title must not overwrite a manual rename. */
   displayNameSource?: 'auto' | 'manual';
+  /**
+   * Optimistic initial title still awaiting its child persist. It lets a
+   * same-name manual PATCH during that window upgrade the source instead of
+   * being dropped as a no-op, and keeps a failed persist from reverting a
+   * title the child has already re-asserted.
+   */
+  pendingInitialTitle?: { displayName: string; token: symbol };
   /** Id of the session that spawned this one (via `create_sub_session`).
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
@@ -14061,11 +14068,19 @@ export function createSessionControlPlane(
       if (entry.displayName === undefined) {
         const previousDisplayName = entry.displayName;
         const previousDisplayNameSource = entry.displayNameSource;
+        const token = Symbol('initial-title');
+        entry.pendingInitialTitle = { displayName, token };
+        const clearPending = () => {
+          if (entry.pendingInitialTitle?.token === token) {
+            entry.pendingInitialTitle = undefined;
+          }
+        };
         const revertOptimistic = () => {
           if (
             byId.get(sessionId) !== entry ||
             entry.displayNameSource === 'manual' ||
-            entry.displayName !== displayName
+            entry.displayName !== displayName ||
+            entry.pendingInitialTitle?.token !== token
           ) {
             return;
           }
@@ -14086,8 +14101,10 @@ export function createSessionControlPlane(
             const outcome = result as { persisted?: boolean } | undefined;
             if (outcome?.persisted !== true) {
               revertOptimistic();
+              clearPending();
               return;
             }
+            clearPending();
             markSessionCatalogChanged();
             // A manual rename can already be visible while its write queues
             // behind the automatic title write.
@@ -14105,6 +14122,7 @@ export function createSessionControlPlane(
           })
           .catch((error: unknown) => {
             revertOptimistic();
+            clearPending();
             writeStderrLine(
               `qwen serve: failed to initialize displayName for ${sessionId}: ${String(error)}`,
             );
@@ -14179,7 +14197,19 @@ export function createSessionControlPlane(
         // fresh spawn was still attaching).
         const skipInitialTitleClobber =
           metadata.initialTitle === true && !wasUntitled;
-        if (!skipInitialTitleClobber && entry.displayName !== nextDisplayName) {
+        // A manual PATCH repeating the still-pending optimistic initial title
+        // is a user confirmation, not a no-op: upgrade the source and persist
+        // it so a late auto title cannot replace it and a failed initial
+        // persist cannot revert it.
+        const upgradesPendingInitialTitle =
+          titleSource === 'manual' &&
+          entry.displayNameSource !== 'manual' &&
+          entry.pendingInitialTitle?.displayName === nextDisplayName;
+        if (
+          !skipInitialTitleClobber &&
+          (entry.displayName !== nextDisplayName || upgradesPendingInitialTitle)
+        ) {
+          entry.pendingInitialTitle = undefined;
           entry.displayName = nextDisplayName;
           entry.displayNameSource = nextDisplayName ? titleSource : undefined;
           // The catalog exposes display names; an actual rename is a

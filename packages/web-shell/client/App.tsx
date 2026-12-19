@@ -230,12 +230,9 @@ import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
-import {
-  MessageSenderProvider,
-  useMessageSenderContextValue,
-} from './messageSenderContext';
+import { useMessageSenderContextValue } from './messageSenderContext';
+import { MessageSenderProviderHost } from './MessageSenderProviderHost';
 import { createSenderNavigationGate } from './senderNavigation';
-import { useSenderCatalogRevision } from './useSenderCatalogRevision';
 import { TurnCallsProvider } from './turnCallsContext';
 import {
   useModelConfigurations,
@@ -7072,15 +7069,13 @@ export function App({
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
-  const senderCatalogRevision = useSenderCatalogRevision(workspace.client);
-  const messageSenderContextValue = useMessageSenderContextValue({
+  const senderHostProps = {
     currentSessionSummary,
     sessionId: connection.sessionId,
     workspaceCwd: connection.workspaceCwd,
     client: workspace.client,
     peekSenderTitle: peekSessionCatalogSummary,
     openSessionPanel,
-    catalogRevision: senderCatalogRevision,
     canOpenSender: createSenderNavigationGate(
       currentSessionSummary,
       workspaces,
@@ -7088,7 +7083,9 @@ export function App({
       connection,
       lockedWorkspaceCwd,
     ),
-  });
+  };
+  const senderHostOpener =
+    useMessageSenderContextValue(senderHostProps).onOpenSession;
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
       const resolvedSource =
@@ -30155,7 +30152,7 @@ export function App({
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}
                         onOpenSessionInChat={handleOpenSessionFromSplit}
-                        onOpenSession={messageSenderContextValue.onOpenSession}
+                        onOpenSession={senderHostOpener}
                         toolbarActions={
                           showMobileAccess ? (
                             <LocalControlQrButton
@@ -30559,11 +30556,11 @@ export function App({
                                   });
                                 }}
                               >
-                                <MessageSenderProvider
-                                  value={messageSenderContextValue}
+                                <MessageSenderProviderHost
+                                  {...senderHostProps}
                                 >
                                   {messageListWithWorkflowDetails}
-                                </MessageSenderProvider>
+                                </MessageSenderProviderHost>
                               </SubagentDetailsProvider>
                             );
                             const messageList = monitorDetailsSupported ? (

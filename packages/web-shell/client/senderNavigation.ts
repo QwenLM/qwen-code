@@ -11,6 +11,10 @@ import {
 } from './components/sidebar/SessionTreeControls';
 import { canOpenParentWorkspace } from './components/sidebar/parent-workspace-gate';
 import { resolveSessionPrWorkspaceScope } from './components/sidebar/session-pr-refresh';
+import {
+  isDaemonLinkCallerParent,
+  isSenderLineageResolved,
+} from './senderGuards';
 
 /**
  * The sender pill uses the header parent link's workspace scope and trust
@@ -86,19 +90,17 @@ export function canOpenSenderSession(
   // Fail closed until the current session's lineage resolves so a daemon-link
   // caller cannot pass as a local sender on a colliding workspace path.
   if (
-    !matchingSummary &&
-    options.currentParentSessionId === undefined &&
-    options.currentLineageResolved !== true
+    !isSenderLineageResolved({
+      matchingSummary,
+      currentParentSessionId: options.currentParentSessionId,
+      currentLineageResolved: options.currentLineageResolved,
+    })
   ) {
     return false;
   }
   const parentSessionId =
     options.currentParentSessionId ?? matchingSummary?.parentSessionId;
-  if (
-    parentSessionId?.startsWith('daemon-link:') &&
-    options.targetSessionId !== undefined &&
-    parentSessionId.endsWith(`:${options.targetSessionId}`)
-  ) {
+  if (isDaemonLinkCallerParent(parentSessionId, options.targetSessionId)) {
     return false;
   }
   const currentWorkspaceCwd = resolveSessionPrWorkspaceScope({

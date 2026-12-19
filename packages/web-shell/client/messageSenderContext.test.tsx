@@ -212,6 +212,23 @@ describe('useMessageSenderContextValue', () => {
     expect(opener).toHaveBeenCalledWith(request);
   });
 
+  it('keeps a host opener without its own gate static', () => {
+    const captured: SenderValue[] = [];
+    const opener = vi.fn() as SenderSessionOpener;
+    const request: OpenSessionRequest = { sessionId: 'sender' };
+    render(
+      <Host
+        currentSessionSummary={{ sessionId: 'self' }}
+        onOpenSession={opener}
+        onValue={(value) => captured.push(value)}
+      />,
+    );
+    const value = captured[captured.length - 1];
+    expect(value?.onOpenSession?.canOpen?.(request)).toBe(false);
+    value?.onOpenSession?.(request);
+    expect(opener).not.toHaveBeenCalled();
+  });
+
   it('falls back to the catalog-peek parent when the live summary is missing or stale', () => {
     const captured: SenderValue[] = [];
     const peekSenderTitle = vi.fn((_client: never, sid: string) =>

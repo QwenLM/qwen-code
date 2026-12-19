@@ -57,12 +57,8 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall } from '../adapters/types';
 import { SubagentDetailsProvider } from '../subagentDetailsContext';
-import {
-  MessageSenderProvider,
-  useMessageSenderContextValue,
-  type SenderSessionOpener,
-} from '../messageSenderContext';
-import { useSenderCatalogRevision } from '../useSenderCatalogRevision';
+import type { SenderSessionOpener } from '../messageSenderContext';
+import { MessageSenderProviderHost } from '../MessageSenderProviderHost';
 import { peekSessionCatalogSummary } from '../session-catalog/session-catalog-store';
 import { MonitorDetailsProvider } from '../monitorDetailsContext';
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
@@ -491,16 +487,6 @@ export function ChatPane({
   const actions = useActions();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
-  const senderCatalogRevision = useSenderCatalogRevision(workspace.client);
-  const messageSenderContextValue = useMessageSenderContextValue({
-    currentSessionSummary: sessionSummary,
-    sessionId: connection.sessionId,
-    workspaceCwd: connection.workspaceCwd ?? workspaceCwd,
-    client: workspace.client,
-    peekSenderTitle: peekSessionCatalogSummary,
-    onOpenSession,
-    catalogRevision: senderCatalogRevision,
-  });
   const showModelHealth = useContext(ModelHealthEnabledContext);
   const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
     enabled:
@@ -2858,7 +2844,14 @@ export function ChatPane({
               : undefined
           }
         >
-          <MessageSenderProvider value={messageSenderContextValue}>
+          <MessageSenderProviderHost
+            currentSessionSummary={sessionSummary}
+            sessionId={connection.sessionId}
+            workspaceCwd={connection.workspaceCwd ?? workspaceCwd}
+            client={workspace.client}
+            peekSenderTitle={peekSessionCatalogSummary}
+            onOpenSession={onOpenSession}
+          >
             <McpAppVisibilityContext.Provider
               value={parentSurfaceVisible && !hidden}
             >
@@ -3173,7 +3166,7 @@ export function ChatPane({
                 </DaemonStatusCardsContext.Provider>
               </McpAppReadOnlyContext.Provider>
             </McpAppVisibilityContext.Provider>
-          </MessageSenderProvider>
+          </MessageSenderProviderHost>
         </SubagentDetailsProvider>
       </OptionalMonitorDetailsProvider>
     </section>

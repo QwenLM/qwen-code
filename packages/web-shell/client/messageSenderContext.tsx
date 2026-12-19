@@ -13,6 +13,10 @@ import {
   type ReactNode,
 } from 'react';
 import type { OpenSessionRequest } from './subagentDetailsContext';
+import {
+  isDaemonLinkCallerParent,
+  isSenderLineageResolved,
+} from './senderGuards';
 
 export type SenderSessionOpener = ((request: OpenSessionRequest) => void) & {
   /** Host navigation gate; a false answer keeps the sender label static. */
@@ -97,8 +101,10 @@ export function useMessageSenderContextValue({
     matchingSummary?.parentSessionId ?? cachedCurrent?.parentSessionId;
   // Mirrors the gate's fail-closed check so consumers re-render once the
   // current session's lineage resolves, even when it has no parent.
-  const lineageResolved =
-    matchingSummary !== undefined || cachedCurrent !== undefined;
+  const lineageResolved = isSenderLineageResolved({
+    matchingSummary,
+    currentLineageResolved: cachedCurrent !== undefined,
+  });
   const parentSessionIdRef = useRef(parentSessionId);
   parentSessionIdRef.current = parentSessionId;
   const onOpenSession = useMemo<SenderSessionOpener | undefined>(() => {
@@ -108,13 +114,12 @@ export function useMessageSenderContextValue({
       // here so a pane's daemon-link caller and unresolved cold-start lineage
       // stay static too.
       const allowed = (request: OpenSessionRequest) => {
-        if (!lineageResolved) return false;
-        const currentParent = parentSessionIdRef.current;
         if (
-          request.sessionId !== undefined &&
-          currentParent?.startsWith('daemon-link:') &&
-          currentParent.endsWith(`:${request.sessionId}`)
-        ) {
+          !isSenderLineageResolved({ currentLineageResolved: lineageResolved })
+        )
+          return false;
+        const currentParent = parentSessionIdRef.current;
+        if (isDaemonLinkCallerParent(currentParent, request.sessionId)) {
           return false;
         }
         return (
@@ -123,7 +128,7 @@ export function useMessageSenderContextValue({
         );
       };
       const permitted = (request: OpenSessionRequest) =>
-        allowed(request) && hostOnOpenSession.canOpen?.(request) !== false;
+        allowed(request) && hostOnOpenSession.canOpen?.(request) === true;
       const open = ((request: OpenSessionRequest) => {
         if (permitted(request)) hostOnOpenSession(request);
       }) as SenderSessionOpener;

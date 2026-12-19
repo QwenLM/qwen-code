@@ -291,6 +291,221 @@ describe('createAcpSessionBridge session title source', () => {
     }
   });
 
+  it('upgrades a same-name manual rename while the initial title is pending', async () => {
+    const initialWrite = deferred<Record<string, unknown>>();
+    const titleUpdates: Array<Record<string, unknown>> = [];
+    let handle: ReturnType<typeof makeChannel> | undefined;
+    const bridge = makeBridge({
+      channelFactory: async () => {
+        handle = makeChannel({
+          extMethodImpl: (method, params) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionTitle) {
+              titleUpdates.push(params as Record<string, unknown>);
+              if (params['initialDisplayName'] !== undefined) {
+                return initialWrite.promise;
+              }
+            }
+            return { persisted: true };
+          },
+        });
+        return handle.channel;
+      },
+    });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
+      const abort = new AbortController();
+      const iter = bridge.subscribeEvents(sessionId, {
+        signal: abort.signal,
+      });
+      const metadataEvents: Array<Record<string, unknown>> = [];
+      const collecting = (async () => {
+        for await (const e of iter) {
+          if (e.type === 'session_metadata_updated') {
+            metadataEvents.push(e.data as Record<string, unknown>);
+          }
+        }
+      })();
+
+      expect(bridge.initializeSessionTitle?.(sessionId, 'Same title')).toEqual({
+        displayName: 'Same title',
+      });
+      await vi.waitFor(() => expect(titleUpdates).toHaveLength(1));
+
+      bridge.updateSessionMetadata(sessionId, { displayName: 'Same title' });
+      await vi.waitFor(() => expect(titleUpdates).toHaveLength(2));
+      expect(titleUpdates[1]).toEqual({
+        sessionId,
+        displayName: 'Same title',
+        titleSource: 'manual',
+      });
+      await vi.waitFor(() => expect(metadataEvents).toHaveLength(1));
+      expect(metadataEvents[0]).toMatchObject({
+        sessionId,
+        displayName: 'Same title',
+        titleSource: 'manual',
+      });
+
+      initialWrite.resolve({ persisted: false });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+        'Same title',
+      );
+
+      void handle!.agentConnection.extNotification(
+        'qwen/notify/session/title-update',
+        {
+          v: 1,
+          sessionId,
+          title: 'Late auto title',
+          titleSource: 'auto',
+        },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      abort.abort();
+      await collecting;
+      expect(metadataEvents).toHaveLength(1);
+      expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+        'Same title',
+      );
+      await bridge.closeSession(sessionId);
+    } finally {
+      initialWrite.resolve({ persisted: false });
+      await bridge.shutdown();
+    }
+  });
+
+  it('keeps a manual child title when the pending initial persist fails', async () => {
+    const initialWrite = deferred<Record<string, unknown>>();
+    let initialCalls = 0;
+    let handle: ReturnType<typeof makeChannel> | undefined;
+    const bridge = makeBridge({
+      channelFactory: async () => {
+        handle = makeChannel({
+          extMethodImpl: (method, params) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionTitle) {
+              if (params['initialDisplayName'] !== undefined) {
+                initialCalls++;
+                return initialWrite.promise;
+              }
+            }
+            return { persisted: true };
+          },
+        });
+        return handle.channel;
+      },
+    });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
+      const abort = new AbortController();
+      const iter = bridge.subscribeEvents(sessionId, {
+        signal: abort.signal,
+      });
+      const metadataEvents: Array<Record<string, unknown>> = [];
+      const collecting = (async () => {
+        for await (const e of iter) {
+          if (e.type === 'session_metadata_updated') {
+            metadataEvents.push(e.data as Record<string, unknown>);
+          }
+        }
+      })();
+
+      bridge.initializeSessionTitle?.(sessionId, 'Auto title');
+      await vi.waitFor(() => expect(initialCalls).toBe(1));
+      void handle!.agentConnection.extNotification(
+        'qwen/notify/session/title-update',
+        {
+          v: 1,
+          sessionId,
+          title: 'Manual child title',
+          titleSource: 'manual',
+        },
+      );
+      await vi.waitFor(() => expect(metadataEvents).toHaveLength(1));
+
+      initialWrite.resolve({ persisted: false });
+      await new Promise((r) => setTimeout(r, 20));
+      abort.abort();
+      await collecting;
+      expect(metadataEvents).toHaveLength(1);
+      expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+        'Manual child title',
+      );
+      await bridge.closeSession(sessionId);
+    } finally {
+      initialWrite.resolve({ persisted: false });
+      await bridge.shutdown();
+    }
+  });
+
+  it('keeps a child title re-asserting the optimistic name when the initial persist fails', async () => {
+    const initialWrite = deferred<Record<string, unknown>>();
+    let initialCalls = 0;
+    let handle: ReturnType<typeof makeChannel> | undefined;
+    const bridge = makeBridge({
+      channelFactory: async () => {
+        handle = makeChannel({
+          extMethodImpl: (method, params) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionTitle) {
+              if (params['initialDisplayName'] !== undefined) {
+                initialCalls++;
+                return initialWrite.promise;
+              }
+            }
+            return { persisted: true };
+          },
+        });
+        return handle.channel;
+      },
+    });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
+      const abort = new AbortController();
+      const iter = bridge.subscribeEvents(sessionId, {
+        signal: abort.signal,
+      });
+      const metadataEvents: Array<Record<string, unknown>> = [];
+      const collecting = (async () => {
+        for await (const e of iter) {
+          if (e.type === 'session_metadata_updated') {
+            metadataEvents.push(e.data as Record<string, unknown>);
+          }
+        }
+      })();
+
+      bridge.initializeSessionTitle?.(sessionId, 'Same title');
+      await vi.waitFor(() => expect(initialCalls).toBe(1));
+      void handle!.agentConnection.extNotification(
+        'qwen/notify/session/title-update',
+        {
+          v: 1,
+          sessionId,
+          title: 'Same title',
+          titleSource: 'auto',
+        },
+      );
+      await vi.waitFor(() => expect(metadataEvents).toHaveLength(1));
+
+      initialWrite.resolve({ persisted: false });
+      await new Promise((r) => setTimeout(r, 20));
+      abort.abort();
+      await collecting;
+      expect(metadataEvents).toHaveLength(1);
+      expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+        'Same title',
+      );
+      await bridge.closeSession(sessionId);
+    } finally {
+      initialWrite.resolve({ persisted: false });
+      await bridge.shutdown();
+    }
+  });
+
   it('accepts an explicit /rename --auto over a live manual title', async () => {
     let capturedConn: AgentSideConnection | undefined;
     const bridge = makeBridge({
