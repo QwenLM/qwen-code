@@ -190,6 +190,28 @@ describe('useContextUsageControls', () => {
     expect(h.controls.captureOwner().isCurrent()).toBe(true);
   });
 
+  it('captures the pre-compression token and window snapshot before the refresh', async () => {
+    const h = mount();
+    h.update({ tokenCount: 84_200, contextWindow: 100_000 });
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress();
+    });
+    h.update({ tokenCount: 95_000, contextWindow: 120_000 });
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toMatchObject({
+      kind: 'completed',
+      beforeTokens: 84_200,
+      beforeContextWindow: 100_000,
+      afterTokens: 30,
+      contextWindow: 100,
+    });
+  });
+
   it.each(['command', 'reading'])(
     'settles compression after same-session recovery during the %s',
     async (phase) => {
@@ -206,7 +228,12 @@ describe('useContextUsageControls', () => {
         h.read.resolve(usage());
         await operation;
       });
-      expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+      expect(h.controls.result).toEqual({
+        kind: 'completed',
+        usage: usage(),
+        afterTokens: 30,
+        contextWindow: 100,
+      });
       expect(h.controls.compressing).toBe(false);
     },
   );
@@ -308,7 +335,12 @@ describe('useContextUsageControls', () => {
       await operation;
     });
     expect(await operation).toBe('completed');
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage(),
+      afterTokens: 30,
+      contextWindow: 100,
+    });
     expect(h.controls.canCompress).toBe(true);
   });
 
@@ -518,6 +550,8 @@ describe('useContextUsageControls', () => {
       expect(h.controls.result).toEqual({
         kind: 'completed',
         usage: usage('session-b'),
+        afterTokens: 30,
+        contextWindow: 100,
       });
       h.sendPrompt.mockResolvedValueOnce({ stopReason: 'cancelled' });
       await act(async () => h.controls.compress());
@@ -542,9 +576,11 @@ describe('useContextUsageControls', () => {
         await operation;
       });
       expect(await operation).toBe(failRead ? 'refreshFailed' : 'failed');
-      expect(h.controls.result).toEqual({
-        kind: failRead ? 'refreshFailed' : 'failed',
-      });
+      expect(h.controls.result).toEqual(
+        failRead
+          ? { kind: 'refreshFailed' }
+          : { kind: 'failed', message: 'compression failed' },
+      );
       expect(h.controls.canCompress).toBe(true);
       expect(h.sendPrompt).toHaveBeenCalledTimes(1);
     }
@@ -566,7 +602,10 @@ describe('useContextUsageControls', () => {
       await operation;
     });
     expect(await operation).toBe('failed');
-    expect(h.controls.result).toEqual({ kind: 'failed' });
+    expect(h.controls.result).toEqual({
+      kind: 'failed',
+      message: 'compression failed',
+    });
     expect(h.controls.compressing).toBe(false);
     expect(h.getContextUsage).not.toHaveBeenCalled();
   });
@@ -619,6 +658,8 @@ describe('useContextUsageControls', () => {
     expect(h.controls.result).toEqual({
       kind: 'completed',
       usage: usage('session-a'),
+      afterTokens: 30,
+      contextWindow: 100,
     });
 
     let second!: Promise<unknown>;
@@ -673,7 +714,12 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage(),
+      afterTokens: 30,
+      contextWindow: 100,
+    });
   });
 
   it('sends plain /compress when custom instructions are blank', async () => {
@@ -690,7 +736,12 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage(),
+      afterTokens: 30,
+      contextWindow: 100,
+    });
   });
 
   it('ignores custom instructions on the backend compression path', async () => {
@@ -821,6 +872,8 @@ describe('useContextUsageControls', () => {
     expect(h.controls.result).toEqual({
       kind: 'completed',
       usage: usage('session-a'),
+      afterTokens: 30,
+      contextWindow: 100,
     });
   });
 
@@ -843,7 +896,12 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage(),
+      afterTokens: 30,
+      contextWindow: 100,
+    });
   });
 
   it('reports cancellation unavailable while the backend post-compression reading is pending', async () => {
@@ -875,7 +933,12 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage(),
+      afterTokens: 30,
+      contextWindow: 100,
+    });
   });
 
   it('settles cancelled when abort lands after compressContext resolves', async () => {
