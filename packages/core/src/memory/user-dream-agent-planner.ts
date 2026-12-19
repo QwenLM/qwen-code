@@ -19,6 +19,11 @@ import {
 } from './paths.js';
 import { createMemoryScopedAgentConfig } from './memory-scoped-agent-config.js';
 import { DREAM_OPERATIONS_FILENAME } from './dream-operations.js';
+import {
+  analyzeDreamCompactionSafe,
+  renderDreamPriorityPromptSection,
+  type DreamCompactionPlan,
+} from './dream-compaction.js';
 import { scanUserAutoMemoryTopicDocuments } from './scan.js';
 import { renderWriterKeywordVocabularySnapshot } from './writer-keyword-vocabulary.js';
 import {
@@ -42,8 +47,8 @@ Rules:
 - Use description for what the memory says and usage_scenarios for future tasks where it would help.
 - Every memory must have one fixed category, 1-3 usage_scenarios, and 2-6 keywords in YAML frontmatter; keep each keyword and usage_scenario at most 64 characters and keywords unique case-insensitively.
 - Use discriminative retrieval terms or short phrases; prefer domain-qualified phrases over generic single words and put at most 2 exact identifiers last.
-- Compress repetition; split only at semantic retrieval boundaries.
-- Preserve the complete rule or fact, including Why and How to apply when present.
+- Compress repeated explanations and incidental logs; split only when resulting parts are useful independently.
+- Preserve the complete rule or fact, including applicability, exceptions, evidence, unresolved conflicts, and Why / How to apply when present. Age or length alone never justifies discarding a fact.
 - Do not edit MEMORY.md. The runtime rebuilds it after your work.
 - If nothing needs consolidation, do nothing.
 
@@ -52,12 +57,19 @@ ${MEMORY_FRONTMATTER_EXAMPLE.join('\n')}`;
 
 export function buildUserConsolidationTaskPrompt(
   memoryRoot: string,
-  options: { keywordVocabularySnapshot?: string } = {},
+  options: {
+    keywordVocabularySnapshot?: string;
+    compactionPlan?: DreamCompactionPlan;
+  } = {},
 ): string {
+  const priorityPromptSection = options.compactionPlan
+    ? renderDreamPriorityPromptSection(options.compactionPlan)
+    : '';
   return [
     `User Memory directory: \`${memoryRoot}\``,
     'This directory already exists. Only read and write inside it.',
     'Do not read any project memory, repository file, or transcript.',
+    ...(priorityPromptSection ? ['', priorityPromptSection] : []),
     '',
     '## Inspect and consolidate',
     '',
@@ -69,9 +81,10 @@ export function buildUserConsolidationTaskPrompt(
     '- Keep 2-6 discriminative retrieval terms or short phrases, each at most 64 characters and unique case-insensitively; prefer domain-qualified phrases over generic single words, with at most 2 exact identifiers last.',
     '- Remove duplicate, generic, or corpus-wide hub keywords.',
     '- Refresh `description`, `category`, `usage_scenarios`, and `keywords` whenever body meaning changes.',
-    '- Inspect memories over roughly 1,200 characters and remove repetition or incidental detail.',
-    '- Strongly compress or split memories over 2,400 characters.',
-    '- Split only into semantic retrieval units, never at fixed character positions.',
+    '- Inspect memories over roughly 1,200 characters and remove repeated explanations or incidental investigation logs.',
+    '- Strongly compress or split memories over 2,400 characters; split only when each part is useful independently, never at fixed character positions.',
+    '- Preserve the current conclusion, applicability, exceptions, evidence, and unresolved conflicts awaiting verification; never discard a fact solely due to age or length.',
+    '- Leave concise, unchanged files untouched to avoid needless rewrites.',
     '- Write every new, split, or canonical replacement file before scheduling an old file for deletion.',
     '',
     options.keywordVocabularySnapshot?.trim() ?? '',
@@ -99,9 +112,15 @@ export async function planUserAutoMemoryDreamByAgent(
   config: Config,
   projectRoot: string,
   abortSignal?: AbortSignal,
+  options: { compactionPlan?: DreamCompactionPlan } = {},
 ): Promise<ForkedAgentResult> {
   const memoryRoot = getUserAutoMemoryRoot();
-  const docs = await scanUserAutoMemoryTopicDocuments().catch(() => []);
+  const [docs, compactionPlan] = await Promise.all([
+    scanUserAutoMemoryTopicDocuments().catch(() => []),
+    options.compactionPlan
+      ? Promise.resolve(options.compactionPlan)
+      : analyzeDreamCompactionSafe(memoryRoot, 'user'),
+  ]);
   const scopedConfig = createMemoryScopedAgentConfig(config, projectRoot, {
     includeUserMemory: true,
     includeProjectMemory: false,
@@ -115,6 +134,7 @@ export async function planUserAutoMemoryDreamByAgent(
       keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(docs, {
         scopes: ['user'],
       }),
+      compactionPlan,
     }),
     systemPrompt: USER_DREAM_SYSTEM_PROMPT,
     maxTurns: config.getMemoryAgentMaxTurns() ?? MAX_TURNS,
