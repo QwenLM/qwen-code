@@ -2919,6 +2919,11 @@ describe('StandaloneSessionService', () => {
       const sidecar = path.join(temp, `${sessionId}.pr.json`);
       await writeSessionPrs(sidecar, [
         {
+          number: 5,
+          url: 'https://example.com/persisted-only',
+          createdAt: '2026-08-23T23:59:00.000Z',
+        },
+        {
           number: 7,
           url: 'https://example.com/repo-a',
           createdAt: '2026-08-24T00:00:00.000Z',
@@ -2981,6 +2986,7 @@ describe('StandaloneSessionService', () => {
       try {
         await expect(harness.service.get(sessionId)).resolves.toMatchObject({
           prs: [
+            { number: 5, url: 'https://example.com/persisted-only' },
             ...['repo-a', 'repo-b'].map((repo) => ({
               number: 7,
               url: `https://example.com/${repo}${repo === liveRepo ? '/' : ''}`,

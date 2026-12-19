@@ -421,6 +421,7 @@ describe('createServeApp', () => {
     it.each([
       { persisted: 'ab', live: 'a' },
       { persisted: 'ab', live: 'ba' },
+      { persisted: 'ab', live: 'c' },
       { persisted: 'a', live: 'ab' },
     ])(
       'keeps same-numbered PRs and their own snapshots (sidecar $persisted, live $live)',
@@ -443,7 +444,9 @@ describe('createServeApp', () => {
           { number: 7, url: 'https://github.com/repo-a/o/issues/7' },
         ];
         const b = 'https://github.com/repo-b/o/pull/42';
+        const c = 'https://github.com/repo-c/o/pull/42';
         const liveA = 'https://github.com/REPO-A/o/pull/42/?view=1';
+        const liveUrls: Record<string, string> = { a: liveA, b, c };
         const snapshot = {
           state: 'merged' as const,
           activity: { observedAt: '2026-05-17T12:01:00.000Z' },
@@ -479,7 +482,7 @@ describe('createServeApp', () => {
               hasActivePrompt: false,
               prs: Array.from(live, (repo) => ({
                 number: 42,
-                url: repo === 'a' ? liveA : b,
+                url: liveUrls[repo],
                 state: 'open' as const,
               })),
             },
@@ -490,12 +493,19 @@ describe('createServeApp', () => {
 
         const merged = result.sessions.find((s) => s.sessionId === id);
         expect(merged?.prs).toEqual([
-          { number: 42, url: liveA, ...snapshot },
+          {
+            number: 42,
+            url: live.includes('a') ? liveA : storedA.url,
+            ...snapshot,
+          },
           {
             number: 42,
             url: b,
             ...(live.includes('b') ? { state: 'open' } : {}),
           },
+          ...(live.includes('c')
+            ? [{ number: 42, url: c, state: 'open' }]
+            : []),
         ]);
       },
     );
