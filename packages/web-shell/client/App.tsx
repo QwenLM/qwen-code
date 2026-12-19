@@ -236,7 +236,8 @@ import {
   useImageModelConfigurations,
 } from './hooks/useModelConfigurations';
 import { useModelRefresh } from './hooks/useModelRefresh';
-import { MonitorDetailsProvider } from './monitorDetailsContext';
+import { BackgroundStatusHost } from './components/BackgroundStatusHost';
+import { SessionDetailsHost } from './components/SessionDetailsHost';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
 import { createToolRevealStore, ToolRevealProvider } from './toolRevealContext';
 import { findMonitorTaskForTool } from './utils/monitorTasks';
@@ -340,6 +341,7 @@ import {
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
   ComposerTaskChips,
+  useCancelComposerTask,
   type ComposerTaskChipsHandle,
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
@@ -13239,10 +13241,16 @@ export function App({
     [closeTasksPanel, openMonitorPanel],
   );
   const handleOpenShellDetails = useCallback(
-    (task: DaemonSessionShellTaskStatus) => {
+    (
+      task: DaemonSessionShellTaskStatus,
+      sourceSessionId?: string,
+      sourceSessionActions?: DaemonSessionActions,
+    ) => {
       closeTasksPanel();
       setBackgroundTasksRefreshTrigger((value) => value + 1);
-      openShellPanel(task);
+      // Forward the opener's session identity so the transcript card pins the
+      // same tab id as the split-view and subagent surfaces.
+      openShellPanel(task, sourceSessionId, sourceSessionActions);
     },
     [closeTasksPanel, openShellPanel],
   );
@@ -24611,6 +24619,10 @@ export function App({
     },
     [expandMobileComposerIfCollapsed],
   );
+  const handleCancelComposerTask = useCancelComposerTask(
+    sessionActions,
+    setBackgroundTasksRefreshTrigger,
+  );
   const handleCanScrollToBottomChange = useCallback(
     (canScrollToBottom: boolean) => {
       setCanScrollMessageListToBottom(canScrollToBottom);
@@ -28149,6 +28161,14 @@ export function App({
             value={DAEMON_STATUS_CARD_RENDERERS}
           >
           <ArrowKeyHistoryProvider disabledByHost={disableArrowKeyHistory}>
+          <BackgroundStatusHost
+            agentTasks={environmentAgentTasks}
+            getMessages={getLatestMessages}
+            messageListRef={messageListRef}
+            revealStore={toolRevealStore}
+            setTasksRefresh={setBackgroundTasksRefreshTrigger}
+            onOpenShell={openShellPanel}
+          >
           <FontScaleProvider>
         <div
           ref={appRootRef}
@@ -30597,14 +30617,15 @@ export function App({
                                 {messageListWithWorkflowDetails}
                               </SubagentDetailsProvider>
                             );
-                            const messageList = monitorDetailsSupported ? (
-                              <MonitorDetailsProvider
-                                onOpen={openMonitorPanelFromTool}
+                            const messageList = (
+                              <SessionDetailsHost
+                                tasks={sessionTasks}
+                                monitorDetailsSupported={monitorDetailsSupported}
+                                onOpenMonitor={openMonitorPanelFromTool}
+                                onOpenShell={handleOpenShellDetails}
                               >
                                 {messageListWithSubagentDetails}
-                              </MonitorDetailsProvider>
-                            ) : (
-                              messageListWithSubagentDetails
+                              </SessionDetailsHost>
                             );
 
                             const btwPanel =
@@ -31062,6 +31083,8 @@ export function App({
                               onSelectTask={openComposerTask}
                               isTaskOpen={isComposerTaskOpen}
                               onExplainTask={explainComposerTask}
+                              onCancelTask={handleCancelComposerTask}
+                              mainPromptIdle={!sessionHasActivePrompt && streamingState === 'idle'}
                               onReturnToInput={handleReturnToEditor}
                               activeScheduledCount={
                                 CustomFooter ? 0 : sessionScheduledTasks.activeSessionCount
@@ -31799,6 +31822,7 @@ export function App({
         </div>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
         </FontScaleProvider>
+        </BackgroundStatusHost>
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
