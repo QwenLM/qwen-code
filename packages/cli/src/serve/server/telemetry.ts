@@ -1131,6 +1131,12 @@ function computeDaemonTelemetryRoute(
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
   }
+  if (method === 'GET' && path === '/daemon/model-health') {
+    return { route: 'GET /daemon/model-health' };
+  }
+  if (method === 'POST' && path === '/daemon/model-health/provider') {
+    return { route: 'POST /daemon/model-health/provider' };
+  }
   if ((method === 'GET' || method === 'POST') && path === '/daemon/cleanup') {
     return { route: `${method} /daemon/cleanup` };
   }

@@ -12,6 +12,7 @@ import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_ZH } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
@@ -2439,6 +2440,16 @@ export const ZH: Messages = {
   'autofixPrWatches.phase.abandonedFix': '后台修复被中断，下一轮会重做',
   'autofixPrWatches.phase.watching': '监视中',
   'autofixPrWatches.phase.idle': '最近没有检查',
+  'autofixPrWatches.health.initializing': '首轮检查中',
+  'autofixPrWatches.health.watching': '正常看守',
+  'autofixPrWatches.health.fixing': '修复中',
+  'autofixPrWatches.health.stalled': '看守中断',
+  'autofixPrWatches.health.degraded': '看守降级',
+  'autofixPrWatches.health.needs_human': '需要人工处理',
+  'autofixPrWatches.health.paused': '已暂停',
+  'autofixPrWatches.health.completed': '已完成',
+  'autofixPrWatches.manualRecovery':
+    '无法在此恢复。请回到原会话，核对该 PR 和定时任务后再恢复。',
   'autofixPrWatches.pushes': (v) => `推送 ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `上次检查 ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': '尚未检查',
@@ -2471,6 +2482,7 @@ export const ZH: Messages = {
     `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以停止该监视`,
   'autofixPrWatches.resumeFailed': '恢复监视失败',
   'autofixPrWatches.startFailed': '启动 /autofix-pr 失败',
+  'autofixPrWatches.fleetPaused': '所有 PR 监视已暂停。',
   'autofixPr.action.resume': '恢复监视',
   'autofixPr.action.resumeHint': (v) =>
     `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
@@ -3035,6 +3047,18 @@ export const ZH: Messages = {
   'sidebar.renameAiSuggesting': '正在生成标题…',
   'sidebar.renameAiSuggestEmpty': '对话内容不足，无法生成标题',
   'sidebar.renameAiSuggestTooLarge': '对话内容过大，无法生成标题',
+  'sidebar.renameAiSuggestNoModel':
+    '没有可用的快速模型，请在模型设置中配置后重试',
+  'sidebar.renameAiSuggestRateLimited':
+    '快速模型被限流或额度不足，请稍后重试或在模型设置中更换快速模型',
+  'sidebar.renameAiSuggestAuthError':
+    '快速模型鉴权失败，请检查 API Key 或在模型设置中更换快速模型',
+  'sidebar.renameAiSuggestNetworkError':
+    '无法连接快速模型服务，请检查网络或服务地址后重试',
+  'sidebar.renameAiSuggestTimeout':
+    '快速模型响应超时，请稍后重试或在模型设置中更换快速模型',
+  'sidebar.renameAiSuggestInvalidResponse':
+    '快速模型返回了无法识别的内容，请重试或在模型设置中更换快速模型',
   'sidebar.renameAiSuggestFailed': '生成标题失败',
   'sidebar.deleteFailed': '删除会话失败',
   'sidebar.newSessionFailed': '创建新会话失败',
@@ -5666,6 +5690,7 @@ export const ZH: Messages = {
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH,
   ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,

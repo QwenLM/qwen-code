@@ -5,7 +5,10 @@
  */
 
 import { createContext, useContext } from 'react';
-import type { DaemonAutofixPrWatchList } from '@qwen-code/web-shell/daemon-react-sdk';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonAutofixPrWatchList,
+} from '@qwen-code/web-shell/daemon-react-sdk';
 import type { AutofixPrWatchesState } from '../../hooks/useAutofixPrWatches';
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
 import type {
@@ -53,6 +56,7 @@ export interface AutofixPrStartOutcome {
   transport: 'rest' | 'legacy_session' | 'legacy_new_session';
   queued?: boolean;
   degraded?: boolean;
+  paused?: boolean;
   alreadyInFlight?: boolean;
   error?: string;
 }
@@ -79,7 +83,12 @@ export interface AutofixPrBatchStartSummary {
   started: number;
   queued: number;
   degradedCount: number;
-  failed: Array<{ prNumber: number; prUrl: string; error: string }>;
+  failed: Array<{
+    prNumber: number;
+    prUrl: string;
+    error: string;
+    paused?: boolean;
+  }>;
   results?: AutofixPrBatchStartItemResult[];
 }
 
@@ -179,6 +188,11 @@ export interface AutofixPrContextValue {
   ) => DaemonAutofixPrWatchList | undefined;
   /** Whether a new `/autofix-pr` session can be started for `workspaceCwd`. */
   canStartInWorkspace: (workspaceCwd?: string) => boolean;
+  /** Resolve the confirmed owning workspace cwd for a native watch. */
+  resolveNativeWatchOwnerCwd?: (
+    watch: DaemonAutofixPrWatch,
+    listRoot?: string,
+  ) => string | undefined;
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
   startInNewSession: (request: AutofixPrStartSessionRequest) => Promise<void>;
   /** Run `/autofix-pr` in an existing session, whose own checkout it fixes. */

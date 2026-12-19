@@ -415,6 +415,31 @@ describe('model shortcuts', () => {
     act(() => root.render(<Probe />));
     expect(retained?.channelKey).toBe('a'.repeat(64));
   });
+  it('keeps favorite controls without section headings for flattened health-sorted rows', () => {
+    const toggleFavorite = vi.fn();
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <ModelShortcutRow
+            mobile={false}
+            item={{
+              id: 'm1',
+              label: 'Model',
+              section: 'model.favorites',
+              flat: true,
+              toggleFavorite,
+            }}
+          >
+            <button data-id="m1">Model</button>
+          </ModelShortcutRow>
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toBe('Model');
+    expect(stars()).toHaveLength(1);
+    act(() => stars()[0].click());
+    expect(toggleFavorite).toHaveBeenCalledTimes(1);
+  });
   it('keeps selection available when storage is malformed or blocked', () => {
     localStorage.setItem(key, '{');
     render(key);

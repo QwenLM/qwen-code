@@ -21,6 +21,8 @@ import {
   resolveSidebarResourceSummary,
   SidebarHealthStrips,
 } from './SidebarHealthStrips';
+import { getFastModelCopy } from './fast-model-copy';
+import type { DaemonFastModelIssue } from '../../daemon/index.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -698,6 +700,115 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
         );
       }
     }
+  });
+
+  it('shows a fast-model warning strip only for an invalid diagnostic and opens settings on click', () => {
+    const onOpenFastModelSettings = vi.fn();
+    const invalidDiagnostic = {
+      state: 'invalid' as const,
+      issue: 'missing_credential' as const,
+      model: 'openai:fast-model',
+    };
+    const summary = resolveSidebarResourceSummary({
+      overloadPaused: false,
+      ...healthySnapshots,
+      fastModelDiagnostic: invalidDiagnostic,
+      showResourceStrip: false,
+      language: 'zh-CN',
+    });
+    expect(summary.hasRailAlert).toBe(true);
+    expect(summary.hasStrips).toBe(true);
+    expect(summary.railStripCount).toBe(1);
+
+    const el = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={invalidDiagnostic}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    const strip = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fast-model-strip]',
+    )!;
+    expect(strip).not.toBeNull();
+    expect(strip.dataset.issue).toBe('missing_credential');
+    expect(strip.textContent).toContain('快速模型不可用');
+    expect(strip.getAttribute('aria-label')).toContain('openai:fast-model');
+    expect(strip.getAttribute('aria-label')).toContain('缺少 API Key');
+    act(() => strip.click());
+    expect(onOpenFastModelSettings).toHaveBeenCalledTimes(1);
+
+    act(() => root!.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const unmatched = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={{ state: 'invalid', issue: 'model_not_found' }}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    const unmatchedStrip = unmatched.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fast-model-strip]',
+    )!;
+    expect(unmatchedStrip.getAttribute('aria-label')).toContain('模型未配置');
+    expect(unmatchedStrip.getAttribute('aria-label')).not.toContain('(');
+
+    act(() => root!.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const healthy = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={{ state: 'ok', model: 'openai:fast-model' }}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    expect(healthy.innerHTML).toBe('');
+  });
+
+  it('falls back to the malformed-selector reason for an unknown fast-model issue code', () => {
+    const copy = getFastModelCopy('en');
+    const detail = copy.issueDetail({
+      state: 'invalid',
+      issue: 'future_issue' as DaemonFastModelIssue,
+    });
+    expect(detail).toContain('invalid selector format');
+    expect(detail).not.toContain('future_issue');
   });
 
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {

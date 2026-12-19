@@ -118,6 +118,49 @@ export function getSessionIdentity(session: SessionIdentity): string {
   return `${session.workspaceCwd}\0${session.sessionId}`;
 }
 
+export function sessionCardMatchesMonitorCard(
+  card: SessionCard,
+  monitorCard: {
+    sessionId: string;
+    workspaceCwd: string;
+    isStandalone: boolean;
+  },
+): boolean {
+  if (card.sessionId !== monitorCard.sessionId) return false;
+  const standalone = openSessionContext(card) !== undefined;
+  if (standalone !== monitorCard.isStandalone) return false;
+  return (
+    standalone || (card.workspaceCwd || '') === (monitorCard.workspaceCwd || '')
+  );
+}
+
+export type SessionCardIndex = ReadonlyMap<string, readonly SessionCard[]>;
+
+export function indexSessionCardsBySessionId(
+  cards: readonly SessionCard[],
+): SessionCardIndex {
+  const index = new Map<string, SessionCard[]>();
+  for (const card of cards) {
+    const group = index.get(card.sessionId);
+    if (group) group.push(card);
+    else index.set(card.sessionId, [card]);
+  }
+  return index;
+}
+
+export function findSessionCardForMonitorCard(
+  index: SessionCardIndex,
+  monitorCard: {
+    sessionId: string;
+    workspaceCwd: string;
+    isStandalone: boolean;
+  },
+): SessionCard | undefined {
+  return index
+    .get(monitorCard.sessionId)
+    ?.find((card) => sessionCardMatchesMonitorCard(card, monitorCard));
+}
+
 export function getStackMemberLabel(
   card: SessionCard | undefined,
   sessionId: string,

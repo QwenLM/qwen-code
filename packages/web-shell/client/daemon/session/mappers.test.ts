@@ -2250,3 +2250,37 @@ it('preserves reasoningPreview and description when applySessionConfigContext up
     }),
   ]);
 });
+
+it('preserves provider route metadata when session context replaces model details', () => {
+  const providers = workspaceProvidersWithConfigOptions(undefined);
+  const providerModel = providers.providers[0]!.models[0]!;
+  providerModel.preferenceKey = 'qwen-oauth/qwen3.8-max#route-a';
+  providerModel.registryRouteKey = 'route-a';
+  providerModel.endpointHost = 'api.example.test';
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    providers,
+    models: mapProviderStatus(providers).models,
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'session-route',
+      workspaceCwd: '/workspace',
+      state: {
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    },
+    current.models,
+  );
+  expect(after.models?.[0]).toMatchObject({
+    id: 'qwen3.8-max',
+    preferenceKey: 'qwen-oauth/qwen3.8-max#route-a',
+    registryRouteKey: 'route-a',
+    endpointHost: 'api.example.test',
+  });
+});
