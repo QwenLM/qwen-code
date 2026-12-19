@@ -70,6 +70,12 @@ import {
   toPermissionOptions,
   type PermissionPersistencePolicy,
 } from './permissionUtils.js';
+import {
+  createElicitationWithAbort,
+  type ElicitationRequester,
+  shouldUseFormElicitationForAskUser,
+  tryAskUserQuestionViaElicitation,
+} from './ask-user-elicitation.js';
 import { SubAgentTracker } from './SubAgentTracker.js';
 import type { SessionContext } from './types.js';
 
@@ -124,6 +130,8 @@ export interface AcpToolBatchHost {
     params: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<RequestPermissionResponse>;
+  /** `elicitation/create`, serialized with permissions when supported. */
+  requestElicitation?: ElicitationRequester;
   readonly permissionPersistencePolicy?: PermissionPersistencePolicy;
   sendModeUpdate(): Promise<void>;
   /** A tool entered plan mode. */
@@ -327,6 +335,8 @@ export async function runAcpToolBatch(
       stopBatch,
       (params, requestSignal) => host.requestPermission(params, requestSignal),
       host.permissionPersistencePolicy,
+      undefined,
+      host.requestElicitation,
     );
     const cleanups = tracker.setup(eventEmitter, tools.signal);
     state.cleanupTracker = () => cleanups.forEach((cleanup) => cleanup());
@@ -393,14 +403,44 @@ export async function runAcpToolBatch(
       },
     };
 
-    let output: RequestPermissionResponse & {
-      answers?: Record<string, string>;
-      expectedPlanExecutionMode?: string;
-    };
     let outcome: ToolConfirmationOutcome;
+    let resolvedAnswers: Record<string, string> | undefined;
+    let expectedPlanExecutionMode: string | undefined;
+    let responseMeta: Record<string, unknown> | null | undefined;
     try {
-      output = await host.requestPermission(params, tools.signal);
-      outcome = resolvePermissionOutcome(output, offeredOptions);
+      const elicitationResult =
+        details.type === 'ask_user_question' &&
+        shouldUseFormElicitationForAskUser(host.ctx.clientCapabilities)
+          ? await tryAskUserQuestionViaElicitation({
+              sessionId: host.ctx.sessionId,
+              toolCallId: request.callId,
+              details,
+              signal: tools.signal,
+              requestElicitation:
+                host.requestElicitation ??
+                ((req, sig) =>
+                  createElicitationWithAbort(host.client, req, sig)),
+              logWarn: (message, error) => debugLogger.warn(message, error),
+            })
+          : undefined;
+
+      if (elicitationResult) {
+        outcome = elicitationResult.outcome;
+        resolvedAnswers = elicitationResult.answers;
+        responseMeta = elicitationResult._meta;
+      } else {
+        const output = (await host.requestPermission(
+          params,
+          tools.signal,
+        )) as RequestPermissionResponse & {
+          answers?: Record<string, string>;
+          expectedPlanExecutionMode?: string;
+        };
+        outcome = resolvePermissionOutcome(output, offeredOptions);
+        resolvedAnswers = output.answers;
+        expectedPlanExecutionMode = output.expectedPlanExecutionMode;
+        responseMeta = output._meta;
+      }
     } catch (error) {
       // An aborted batch cancels the call itself.
       if (tools.signal.aborted) return;
@@ -431,7 +471,7 @@ export async function runAcpToolBatch(
     if (outcome === ToolConfirmationOutcome.Cancel) {
       // Retain the user's decision before later awaits can race application exit.
       const cancelReason =
-        output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+        responseMeta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
       if (
         details.type === 'ask_user_question' &&
         cancelReason === 'session_closed'
@@ -460,9 +500,9 @@ export async function runAcpToolBatch(
     }
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
-      answers: output.answers,
-      ...(output.expectedPlanExecutionMode !== undefined
-        ? { expectedPlanExecutionMode: output.expectedPlanExecutionMode }
+      answers: resolvedAnswers,
+      ...(expectedPlanExecutionMode !== undefined
+        ? { expectedPlanExecutionMode }
         : {}),
     };
     if (outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault) {
