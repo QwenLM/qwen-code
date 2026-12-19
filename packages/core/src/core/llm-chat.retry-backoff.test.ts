@@ -761,6 +761,7 @@ describe('LlmChat retry backoff governance', () => {
     const { chat, generateContentStream } = createHarness(
       { baseUrl: 'a' },
       {
+        // Snapshot reads runtime first; live tracker reads catalog first.
         getActiveRuntimeModelSnapshot: () => (runtimeReads++, undefined),
         getAllConfiguredModels: () => [
           { ...route, baseUrl: runtimeReads ? 'a' : 'b' },
