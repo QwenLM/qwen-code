@@ -771,6 +771,18 @@ public enum SurfaceRegistry {
             "/internal/managed-ops/v1/queues/summary",
             Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
             EnumSet.of(Capability.OPS_QUEUES_SUMMARY)),
+    INTERNAL_OPS_UI_INDEX(Method.GET,
+            "/internal/managed-ops/v1/ui",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.OPS_UI_INDEX)),
+    INTERNAL_OPS_UI_STYLES(Method.GET,
+            "/internal/managed-ops/v1/ui/styles.css",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.OPS_UI_STYLES)),
+    INTERNAL_OPS_UI_SCRIPT(Method.GET,
+            "/internal/managed-ops/v1/ui/app.js",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.OPS_UI_SCRIPT)),
     INTERNAL_APPROVAL_QUERY(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/approval:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
@@ -1233,7 +1245,10 @@ public enum SurfaceRegistry {
         OPS_RECOVERY_INBOX,
         OPS_TENANTS_TOP,
         OPS_TENANT_THROTTLE,
-        OPS_QUEUES_SUMMARY
+        OPS_QUEUES_SUMMARY,
+        OPS_UI_INDEX,
+        OPS_UI_STYLES,
+        OPS_UI_SCRIPT
     }
 
     /**

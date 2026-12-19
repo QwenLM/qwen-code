@@ -2,7 +2,7 @@
 
 [English](2026-12-19-managed-multi-tenant-status.md) | [简体中文](2026-12-19-managed-multi-tenant-status.zh-CN.md)
 
-Status: Implemented (S1–S4 & S6; S5 internal ops UI deferred to follow-up)
+Status: Implemented (S1–S6 complete; S5 served strictly on `/internal/managed-ops/v1/ui`)
 Date: 2026-12-19 (Updated: 2026-12-20)
 
 ## Problem Statement & Current State

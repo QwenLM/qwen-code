@@ -2,7 +2,7 @@
 
 [English](2026-12-19-managed-multi-tenant-status.md) | [简体中文](2026-12-19-managed-multi-tenant-status.zh-CN.md)
 
-状态：已实现（S1–S4 与 S6；S5 内部运维台前端 UI 延后至跟进 PR）
+状态：已实现（S1–S6 全部落地；S5 独占挂载于内部端口 `/internal/managed-ops/v1/ui`）
 日期：2026-12-19（更新：2026-12-20）
 
 ## 问题陈述与现状
