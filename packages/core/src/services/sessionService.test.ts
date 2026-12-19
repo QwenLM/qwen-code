@@ -2043,6 +2043,9 @@ describe('SessionService', () => {
       // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
       // hand-off (1) → 18.
       expect(assertCleanupOwned).toHaveBeenCalledTimes(18);
+      expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
+        force: true,
+      });
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -2652,6 +2655,12 @@ describe('SessionService', () => {
         kind === 'archive' ? inChats('.cwd.json') : inArchive('.cwd.json'),
         { force: true },
       );
+      expect(rmSyncSpy).toHaveBeenCalledWith(
+        kind === 'archive'
+          ? inChats('.followup.json')
+          : inArchive('.followup.json'),
+        { force: true },
+      );
     },
     warnsOnWorktreeSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind, '.worktree.json');
@@ -2806,6 +2815,9 @@ describe('SessionService', () => {
 
     it('should move the bookmarks sidecar into the archive directory', () =>
       mirrored.movesSidecar('archive', '.bookmarks.json'));
+
+    it('should move the follow-up sidecar into the archive directory', () =>
+      mirrored.movesSidecar('archive', '.followup.json'));
 
     it('should keep retained bookmarks on an archive conflict', () =>
       mirrored.reconcilesBookmarksSidecarOnConflict('archive'));
@@ -3027,6 +3039,9 @@ describe('SessionService', () => {
 
     it('should move the bookmarks sidecar back to the active directory', () =>
       mirrored.movesSidecar('unarchive', '.bookmarks.json'));
+
+    it('should move the follow-up sidecar back to the active directory', () =>
+      mirrored.movesSidecar('unarchive', '.followup.json'));
 
     it('should keep retained bookmarks on an unarchive conflict', () =>
       mirrored.reconcilesBookmarksSidecarOnConflict('unarchive'));

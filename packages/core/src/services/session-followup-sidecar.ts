@@ -119,10 +119,7 @@ export function parseSessionFollowupSidecar(
   };
 }
 
-export function readSessionFollowupSidecar(
-  filePath: string,
-): SessionFollowupSidecar | undefined {
-  let raw: string;
+function readBoundedSidecarText(filePath: string): string | undefined {
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
@@ -130,7 +127,7 @@ export function readSessionFollowupSidecar(
     if (!stat.isFile() || stat.size > MAX_SESSION_FOLLOWUP_SIDECAR_BYTES) {
       return undefined;
     }
-    raw = fs.readFileSync(fd, 'utf8');
+    return fs.readFileSync(fd, 'utf8');
   } catch {
     return undefined;
   } finally {
@@ -142,6 +139,13 @@ export function readSessionFollowupSidecar(
       }
     }
   }
+}
+
+export function readSessionFollowupSidecar(
+  filePath: string,
+): SessionFollowupSidecar | undefined {
+  const raw = readBoundedSidecarText(filePath);
+  if (raw === undefined) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -158,9 +162,15 @@ export function writeSessionFollowupSidecar(
 ): boolean {
   const validated = parseSessionFollowupSidecar({ version: 1, ...data });
   if (!validated) return false;
+  const serialized = `${JSON.stringify(validated, null, 2)}\n`;
+  if (
+    Buffer.byteLength(serialized, 'utf8') > MAX_SESSION_FOLLOWUP_SIDECAR_BYTES
+  ) {
+    return false;
+  }
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    atomicWriteFileSync(filePath, `${JSON.stringify(validated, null, 2)}\n`, {
+    atomicWriteFileSync(filePath, serialized, {
       mode: 0o600,
       noFollow: true,
     });
@@ -194,26 +204,8 @@ export function moveSessionFollowupSidecar(from: string, to: string): void {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return;
     if (code !== 'EXDEV') throw error;
-    let raw: string;
-    let fd: number | undefined;
-    try {
-      fd = openSyncNoFollow(from, { nonBlocking: true });
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.size > MAX_SESSION_FOLLOWUP_SIDECAR_BYTES) {
-        return;
-      }
-      raw = fs.readFileSync(fd, 'utf8');
-    } catch {
-      return;
-    } finally {
-      if (fd !== undefined) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // Best-effort descriptor cleanup.
-        }
-      }
-    }
+    const raw = readBoundedSidecarText(from);
+    if (raw === undefined) return;
     atomicWriteFileSync(to, raw, { mode: 0o600, noFollow: true });
     try {
       fs.unlinkSync(from);

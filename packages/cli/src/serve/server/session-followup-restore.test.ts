@@ -21,16 +21,20 @@ import {
 
 const settingsMock = vi.hoisted(() => ({
   enableFollowupSuggestions: true as boolean | undefined,
+  reads: 0,
 }));
 
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
-  readSettingsSnapshot: () => ({
-    merged: {
-      ui: {
-        enableFollowupSuggestions: settingsMock.enableFollowupSuggestions,
+  readSettingsSnapshot: () => {
+    settingsMock.reads += 1;
+    return {
+      merged: {
+        ui: {
+          enableFollowupSuggestions: settingsMock.enableFollowupSuggestions,
+        },
       },
-    },
-  }),
+    };
+  },
 }));
 
 describe('session-followup-restore', () => {
@@ -57,6 +61,7 @@ describe('session-followup-restore', () => {
 
   beforeEach(() => {
     settingsMock.enableFollowupSuggestions = true;
+    settingsMock.reads = 0;
   });
 
   afterEach(() => {
@@ -274,11 +279,15 @@ describe('session-followup-restore', () => {
     }
   });
 
-  it('restores a legacy sidecar without daemonPromptId when an assistant record follows', async () => {
+  it('restores a sidecar without daemonPromptId only for its own latest completed turn', async () => {
     const dir = makeDir();
     const transcriptPath = path.join(dir, 'sess-1.jsonl');
     writeTranscript(transcriptPath, [
-      { type: 'user', message: { parts: [{ text: 'Fix bug' }] } },
+      {
+        type: 'user',
+        promptId: 'sess-1########1',
+        message: { parts: [{ text: 'Fix bug' }] },
+      },
       { type: 'assistant', message: { parts: [{ text: 'Done' }] } },
     ]);
     writeSessionFollowupSidecar(
@@ -306,6 +315,155 @@ describe('session-followup-restore', () => {
       promptId: 'sess-1########1',
       suggestion: 'Next step',
     });
+  });
+
+  it('rejects and removes a sidecar without daemonPromptId that cannot be bound to the latest turn', async () => {
+    const cases: Array<{
+      name: string;
+      records: Array<Record<string, unknown>>;
+    }> = [
+      {
+        name: 'newer out-of-band turn after the sidecar turn',
+        records: [
+          {
+            type: 'user',
+            promptId: 'sess-1########1',
+            message: { parts: [{ text: 'Fix bug' }] },
+          },
+          { type: 'assistant', message: { parts: [{ text: 'Done' }] } },
+          {
+            type: 'user',
+            promptId: 'resumed########1',
+            message: { parts: [{ text: 'Interactive follow-up' }] },
+          },
+          { type: 'assistant', message: { parts: [{ text: 'Also done' }] } },
+          {
+            type: 'system',
+            subtype: 'turn_result',
+            systemPayload: {
+              promptId: 'resumed-turn',
+              state: 'completed',
+              stopReason: 'end_turn',
+            },
+          },
+        ],
+      },
+      {
+        name: 'latest user record has no prompt id',
+        records: [
+          { type: 'user', message: { parts: [{ text: 'Fix bug' }] } },
+          { type: 'assistant', message: { parts: [{ text: 'Done' }] } },
+        ],
+      },
+      {
+        name: 'own turn has only a sidechain reply',
+        records: [
+          {
+            type: 'user',
+            promptId: 'sess-1########1',
+            message: { parts: [{ text: 'Fix bug' }] },
+          },
+          {
+            type: 'assistant',
+            isSidechain: true,
+            message: { parts: [{ text: 'Subagent reply' }] },
+          },
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      const dir = makeDir();
+      const transcriptPath = path.join(dir, 'sess-1.jsonl');
+      const sidecarPath =
+        sessionFollowupSidecarPathForTranscript(transcriptPath);
+      writeTranscript(transcriptPath, c.records);
+      writeSessionFollowupSidecar(sidecarPath, {
+        sessionId: 'sess-1',
+        promptId: 'sess-1########1',
+        suggestion: 'Old suggestion',
+        suggestions: [],
+        updatedAt: Date.now(),
+      });
+
+      const restored = await readRestoredFollowupSuggestion({
+        sessionService: { getSessionTranscriptPath: () => transcriptPath },
+        sessionId: 'sess-1',
+        storageSessionId: 'sess-1',
+        workspaceCwd: dir,
+        workspaceTrusted: true,
+        environment: {},
+      });
+
+      expect({ case: c.name, restored }).toEqual({
+        case: c.name,
+        restored: undefined,
+      });
+      expect({ case: c.name, exists: fs.existsSync(sidecarPath) }).toEqual({
+        case: c.name,
+        exists: false,
+      });
+    }
+  });
+
+  it('keeps the sidecar when the transcript is unreadable instead of treating it as stale', async () => {
+    const dir = makeDir();
+    const transcriptPath = path.join(dir, 'sess-1.jsonl');
+    const sidecarPath = sessionFollowupSidecarPathForTranscript(transcriptPath);
+    writeTranscript(transcriptPath, [
+      {
+        type: 'system',
+        subtype: 'turn_result',
+        systemPayload: {
+          promptId: 'dp-5',
+          state: 'completed',
+          stopReason: 'end_turn',
+        },
+      },
+    ]);
+    writeSessionFollowupSidecar(sidecarPath, {
+      sessionId: 'sess-1',
+      promptId: 'sess-1########5',
+      daemonPromptId: 'dp-5',
+      suggestion: 'Run tests',
+      suggestions: [],
+      updatedAt: Date.now(),
+    });
+    fs.chmodSync(transcriptPath, 0o000);
+    try {
+      const restored = await readRestoredFollowupSuggestion({
+        sessionService: { getSessionTranscriptPath: () => transcriptPath },
+        sessionId: 'sess-1',
+        storageSessionId: 'sess-1',
+        workspaceCwd: dir,
+        workspaceTrusted: true,
+        environment: {},
+      });
+      expect(restored).toBeUndefined();
+      expect(fs.existsSync(sidecarPath)).toBe(true);
+    } finally {
+      fs.chmodSync(transcriptPath, 0o600);
+    }
+  });
+
+  it('does not read settings when no sidecar exists', async () => {
+    const dir = makeDir();
+    const transcriptPath = path.join(dir, 'sess-1.jsonl');
+    writeTranscript(transcriptPath, [
+      { type: 'user', message: { parts: [{ text: 'Fix bug' }] } },
+    ]);
+
+    const restored = await readRestoredFollowupSuggestion({
+      sessionService: { getSessionTranscriptPath: () => transcriptPath },
+      sessionId: 'sess-1',
+      storageSessionId: 'sess-1',
+      workspaceCwd: dir,
+      workspaceTrusted: true,
+      environment: {},
+    });
+
+    expect(restored).toBeUndefined();
+    expect(settingsMock.reads).toBe(0);
   });
 
   it('ignores a sidecar owned by another session without deleting it', async () => {
@@ -395,7 +553,7 @@ describe('session-followup-restore', () => {
         suggestions: [],
         updatedAt: 1,
       }),
-    ).toBe(false);
+    ).toBe('stale');
 
     const base = { sessionId: 's' } as BridgeRestoredSession;
     expect(withFollowupSuggestion(base, undefined)).toBe(base);

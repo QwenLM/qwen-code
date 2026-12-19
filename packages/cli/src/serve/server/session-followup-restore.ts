@@ -54,7 +54,7 @@ function isNonForegroundUserRecord(record: Record<string, unknown>): boolean {
 
 async function readTranscriptTailLines(
   transcriptPath: string,
-): Promise<string[] | undefined> {
+): Promise<string[] | 'missing' | undefined> {
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(transcriptPath, 'r');
@@ -81,26 +81,33 @@ async function readTranscriptTailLines(
       lines.shift();
     }
     return lines;
-  } catch {
-    return undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? 'missing'
+      : undefined;
   } finally {
     await handle?.close().catch(() => undefined);
   }
 }
 
+export type FollowupSidecarFreshness = 'fresh' | 'stale' | 'unknown';
+
 /**
  * Verifies that `sidecar` still matches the session's latest completed
- * foreground `end_turn` in the persisted transcript tail. Fails closed on
- * missing/unreadable transcripts, rewinds, session clears, newer foreground
- * turns, or non-`end_turn` outcomes.
+ * foreground `end_turn` in the persisted transcript tail. Rewinds, session
+ * clears, newer foreground turns and non-`end_turn` outcomes are `stale`; an
+ * unreadable transcript or a tail that never reaches the sidecar's turn is
+ * `unknown`, which callers must treat as not restorable without deleting.
  */
 export async function isFollowupSidecarFresh(
   transcriptPath: string,
   sidecar: SessionFollowupSidecar,
-): Promise<boolean> {
+): Promise<FollowupSidecarFreshness> {
   const lines = await readTranscriptTailLines(transcriptPath);
-  if (!lines || lines.length === 0) return false;
+  if (lines === undefined) return 'unknown';
+  if (lines === 'missing' || lines.length === 0) return 'stale';
 
+  let sawCompletion = false;
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const raw = lines[i]?.trim();
     if (!raw) continue;
@@ -123,22 +130,21 @@ export async function isFollowupSidecarFresh(
     if (type === 'system') {
       const subtype = record['subtype'];
       if (subtype === 'rewind' || subtype === 'session_clear') {
-        return false;
+        return 'stale';
       }
       if (subtype === 'turn_result') {
         const payload = record['systemPayload'];
-        if (typeof payload !== 'object' || payload === null) return false;
+        if (typeof payload !== 'object' || payload === null) return 'stale';
         const p = payload as Record<string, unknown>;
-        const state = p['state'];
-        const stopReason = p['stopReason'];
-        const promptId = p['promptId'];
+        const completed =
+          p['state'] === 'completed' && p['stopReason'] === 'end_turn';
         if (sidecar.daemonPromptId !== undefined) {
-          if (promptId !== sidecar.daemonPromptId) {
-            return false;
-          }
-          return state === 'completed' && stopReason === 'end_turn';
+          return p['promptId'] === sidecar.daemonPromptId && completed
+            ? 'fresh'
+            : 'stale';
         }
-        return state === 'completed' && stopReason === 'end_turn';
+        if (!sawCompletion && !completed) return 'stale';
+        sawCompletion = true;
       }
       continue;
     }
@@ -147,17 +153,26 @@ export async function isFollowupSidecarFresh(
       if (isNonForegroundUserRecord(record)) {
         continue;
       }
-      // Reached a foreground user message before any matching turn_result (e.g.
-      // an interrupted or newer prompt started after the sidecar was written).
-      return false;
+      // The first foreground user record owns the latest turn. A daemon
+      // sidecar must have matched its turn_result before reaching it; a
+      // sidecar without a daemon prompt id must belong to this exact turn.
+      return sidecar.daemonPromptId === undefined &&
+        sawCompletion &&
+        record['promptId'] === sidecar.promptId
+        ? 'fresh'
+        : 'stale';
     }
 
-    if (type === 'assistant' && sidecar.daemonPromptId === undefined) {
-      return true;
+    if (
+      type === 'assistant' &&
+      sidecar.daemonPromptId === undefined &&
+      record['isSidechain'] !== true
+    ) {
+      sawCompletion = true;
     }
   }
 
-  return false;
+  return 'unknown';
 }
 
 /**
@@ -177,15 +192,6 @@ export async function readRestoredFollowupSuggestion(options: {
     if (typeof options.sessionService.getSessionTranscriptPath !== 'function') {
       return undefined;
     }
-    if (
-      isFollowupSuggestionsDisabled({
-        workspaceCwd: options.workspaceCwd,
-        workspaceTrusted: options.workspaceTrusted,
-        environment: options.environment,
-      })
-    ) {
-      return undefined;
-    }
     const transcriptPath = options.sessionService.getSessionTranscriptPath(
       options.storageSessionId,
     );
@@ -198,9 +204,18 @@ export async function readRestoredFollowupSuggestion(options: {
     ) {
       return undefined;
     }
-    const fresh = await isFollowupSidecarFresh(transcriptPath, sidecar);
-    if (!fresh) {
-      removeSessionFollowupSidecar(sidecarPath);
+    if (
+      isFollowupSuggestionsDisabled({
+        workspaceCwd: options.workspaceCwd,
+        workspaceTrusted: options.workspaceTrusted,
+        environment: options.environment,
+      })
+    ) {
+      return undefined;
+    }
+    const freshness = await isFollowupSidecarFresh(transcriptPath, sidecar);
+    if (freshness !== 'fresh') {
+      if (freshness === 'stale') removeSessionFollowupSidecar(sidecarPath);
       return undefined;
     }
     return {

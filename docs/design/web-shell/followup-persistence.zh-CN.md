@@ -26,7 +26,7 @@
 
 ### 1. 会话侧车存储（`packages/core/src/services/session-followup-sidecar.ts`）
 
-- 原子写入（`atomicWriteFileSync`、`mode: 0o600`、`noFollow: true`）至 `<chatsDir>/<sessionId>.followup.json`，单文件上限 16 KiB，最多 3 条建议，每条上限 4096 字符。
+- 原子写入（`atomicWriteFileSync`、`mode: 0o600`、`noFollow: true`）至 `<chatsDir>/<sessionId>.followup.json`，单文件上限 16 KiB，最多 3 条建议，每条上限 4096 字符。写入端与读取端执行同一个 16 KiB 序列化字节上限，读取端会拒绝的载荷（例如长多字节建议）不会被写入。
 - 结构（`version: 1`）：`sessionId`、`promptId`、可选 `daemonPromptId`、`suggestion`、`suggestions`、`updatedAt`。
 - 在 `ChatRecordingService` 暴露 `getActiveTranscriptPath()`（兼容带租约的 worktree 会话），保证侧车文件始终与 `<sessionId>.jsonl` 同目录。
 - 在 `SessionService` 的删除、冲突调解与归档/反归档/移动路径同步清理或搬运 `.followup.json`。
@@ -43,12 +43,13 @@
 ### 3. 服务端新鲜度核验与 `/load` 注入（`packages/cli/src/serve/server/session-followup-restore.ts`、`session-restore.ts`）
 
 - 在 `restoreSessionCore` 的 `action === 'load'` 且 `!session.hasActivePrompt` 路径上：
-  1. 通过 `readSettingsSnapshot` 读取工作区实时配置，若 `ui.enableFollowupSuggestions === false` 则省略字段（不删侧车）。
-  2. 读取并校验 `<storageSessionId>.followup.json` 形状及会话 ID 归属。
-  3. 倒序扫描 `<storageSessionId>.jsonl` 尾部 256 KiB（`isFollowupSidecarFresh`）：
-     - transcript 缺失/为空、存在 `system/rewind` 或 `system/session_clear`、存在尚未匹配 `turn_result` 的更新前台 `user` 记录、`turn_result.promptId` 不匹配、或 `turn_result` 非 `completed` + `end_turn` 时一律 fail-closed。
+  1. 读取并校验 `<storageSessionId>.followup.json` 形状及会话 ID 归属；没有侧车时加载路径不做任何配置 I/O。
+  2. 通过 `readSettingsSnapshot` 读取工作区实时配置，若 `ui.enableFollowupSuggestions === false` 则省略字段（不删侧车）。
+  3. 该读取与恢复后的其他 transcript 读取并发执行，随后倒序扫描 `<storageSessionId>.jsonl` 尾部 256 KiB（`isFollowupSidecarFresh`）：
+     - 判为过期：transcript 缺失/为空、存在 `system/rewind` 或 `system/session_clear`、存在尚未匹配 `turn_result` 的更新前台 `user` 记录、`turn_result.promptId` 不匹配、或 `turn_result` 非 `completed` + `end_turn`。
+     - 不带 `daemonPromptId` 的侧车（daemon 之外写入）仅当最新前台 `user` 记录携带侧车自己的 `promptId`、且其后有 `completed` + `end_turn` 的 `turn_result` 或非 sidechain 的 `assistant` 记录时才算新鲜；否则判为过期，同一 transcript 上的带外轮次无法让它复活。
      - 跳过尾部元数据记录（`custom_title`、`ui_telemetry`、`branch_checkpoint`、`session_source`）及非前台用户记录：`subtype` 非空、`backgroundTurn !== undefined` 或 `isSidechain === true`。
-     - 判定过期时自动删除过期侧车。
+     - 只有确认过期才删除侧车。transcript 暂时不可读（如瞬时 `EMFILE`/`EACCES`）或尾部扫描未覆盖到侧车所属轮次时，本次响应省略字段但保留侧车。
   4. 通过 `withFollowupSuggestion` 将 `followupSuggestion` 挂到 `/load` 响应上（无有效建议时省略字段，保持向后兼容）。
 
 ### 4. SDK 与 Web Shell 恢复（`packages/sdk-typescript`、`packages/web-shell`）

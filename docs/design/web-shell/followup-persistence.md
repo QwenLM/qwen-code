@@ -26,7 +26,7 @@ This left a common multi-session gap: when a user submits a prompt and switches 
 
 ### 1. Per-session Sidecar (`packages/core/src/services/session-followup-sidecar.ts`)
 
-- Stored atomically (`atomicWriteFileSync`, `mode: 0o600`, `noFollow: true`) at `<chatsDir>/<sessionId>.followup.json`, bounded to 16 KiB, max 3 items, max 4096 chars per item.
+- Stored atomically (`atomicWriteFileSync`, `mode: 0o600`, `noFollow: true`) at `<chatsDir>/<sessionId>.followup.json`, bounded to 16 KiB, max 3 items, max 4096 chars per item. The writer enforces the same 16 KiB serialized-byte cap as the reader, so a payload the reader would reject (for example long multi-byte suggestions) is never written.
 - Schema (`version: 1`): `sessionId`, `promptId`, optional `daemonPromptId`, `suggestion`, `suggestions`, `updatedAt`.
 - `ChatRecordingService.getActiveTranscriptPath()` resolves the active transcript path (including leased worktree sessions) so the sidecar always sits beside `<sessionId>.jsonl`.
 - `SessionService` deletes `.followup.json` on session removal and conflict reconciliation, and moves it alongside the transcript on archive/unarchive/move.
@@ -43,12 +43,13 @@ This left a common multi-session gap: when a user submits a prompt and switches 
 ### 3. Server Freshness Verification & `/load` Hydration (`packages/cli/src/serve/server/session-followup-restore.ts`, `session-restore.ts`)
 
 - On `restoreSessionCore` when `action === 'load'` and `!session.hasActivePrompt`:
-  1. Respect live workspace settings via `readSettingsSnapshot` (`ui.enableFollowupSuggestions === false` omits the field without deleting the sidecar).
-  2. Read and validate `<storageSessionId>.followup.json` and check session ID ownership.
-  3. Scan the bounded 256 KiB tail of `<storageSessionId>.jsonl` backwards (`isFollowupSidecarFresh`):
-     - Fail closed on missing/empty transcript, `system/rewind`, `system/session_clear`, newer foreground `user` record without a matching `turn_result`, mismatched `turn_result.promptId`, or non-`end_turn` / non-`completed` `turn_result`.
+  1. Read and validate `<storageSessionId>.followup.json` and check session ID ownership; with no sidecar the load path does no settings I/O.
+  2. Respect live workspace settings via `readSettingsSnapshot` (`ui.enableFollowupSuggestions === false` omits the field without deleting the sidecar).
+  3. Run this read concurrently with the other post-restore transcript reads, then scan the bounded 256 KiB tail of `<storageSessionId>.jsonl` backwards (`isFollowupSidecarFresh`):
+     - Treat as stale: missing/empty transcript, `system/rewind`, `system/session_clear`, newer foreground `user` record without a matching `turn_result`, mismatched `turn_result.promptId`, or non-`end_turn` / non-`completed` `turn_result`.
+     - A sidecar without `daemonPromptId` (written outside the daemon) is fresh only when the latest foreground `user` record carries the sidecar's own `promptId` and a completed `end_turn` `turn_result` or non-sidechain `assistant` record follows it; otherwise it is stale, so an out-of-band turn on the same transcript cannot resurrect it.
      - Ignore trailing metadata records (`custom_title`, `ui_telemetry`, `branch_checkpoint`, `session_source`) and non-foreground user records: non-empty `subtype`, `backgroundTurn !== undefined`, or `isSidechain === true`.
-     - Remove stale sidecars automatically on mismatch.
+     - Remove the sidecar only when it is affirmatively stale. An unreadable transcript (for example a transient `EMFILE`/`EACCES`) or a tail that never reaches the sidecar's turn omits the field for that response but keeps the sidecar.
   4. Attach `followupSuggestion` to the `/load` response via `withFollowupSuggestion` (omitted when absent, preserving backward compatibility).
 
 ### 4. SDK & Web Shell Restore (`packages/sdk-typescript`, `packages/web-shell`)

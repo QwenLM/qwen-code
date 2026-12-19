@@ -169,6 +169,37 @@ describe('session-followup-sidecar', () => {
     expect(readSessionFollowupSidecar(link)).toBeUndefined();
   });
 
+  it('refuses to write a payload the bounded reader would reject', () => {
+    const dir = makeDir();
+    const file = sessionFollowupSidecarPath(dir, 's1');
+    const cjk = '测'.repeat(MAX_FOLLOWUP_SUGGESTION_TEXT_LENGTH);
+
+    expect(
+      writeSessionFollowupSidecar(file, {
+        sessionId: 's1',
+        promptId: 's1########1',
+        suggestion: '',
+        suggestions: [cjk, cjk],
+        updatedAt: 1,
+      }),
+    ).toBe(false);
+    expect(fs.existsSync(file)).toBe(false);
+
+    expect(
+      writeSessionFollowupSidecar(file, {
+        sessionId: 's1',
+        promptId: 's1########1',
+        suggestion: '',
+        suggestions: [cjk],
+        updatedAt: 1,
+      }),
+    ).toBe(true);
+    expect(fs.statSync(file).size).toBeLessThanOrEqual(
+      MAX_SESSION_FOLLOWUP_SIDECAR_BYTES,
+    );
+    expect(readSessionFollowupSidecar(file)?.suggestions).toEqual([cjk]);
+  });
+
   it('removes and moves sidecars cleanly', () => {
     const dir = makeDir();
     const from = sessionFollowupSidecarPath(dir, 's1');
