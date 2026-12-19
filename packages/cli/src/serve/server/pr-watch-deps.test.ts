@@ -503,6 +503,76 @@ describe('createPrWatchDeps', () => {
     expect(target.bridge.killSession).not.toHaveBeenCalled();
   });
 
+  it('defers a central repair while the human session is busy', async () => {
+    const target = runtime({
+      generationGuard: createWorkspaceGenerationGuard(),
+    });
+    let busy = true;
+    Object.assign(target.bridge, {
+      listWorkspaceSessions: () => [{ sessionId: SESSION }],
+      getSessionSummary: () => ({ hasActivePrompt: busy }),
+    });
+    const driver = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [target],
+        getEntryByWorkspaceCwd: () => ({
+          state: 'active',
+          current: { runtime: target, guard: target.generationGuard },
+        }),
+      } as never,
+      subscription: resolvePrWatchSubscription(
+        {
+          events: new Set(),
+          explicit: true,
+          wakeDormant: true,
+          actions: undefined,
+        },
+        [],
+      ),
+      autofixPr: {
+        centralDriver: true,
+        maxConcurrentRounds: 2,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    })!.autofixCentralDriver!;
+    admitSessionPromptMock.mockReturnValue({ deduplicated: false });
+    const submit = async () => {
+      const result = driver.submitEvent({
+        prKey: 'github.com/o/r#42',
+        prNumber: 42,
+        prUrl: URL,
+        host: 'github.com',
+        repo: 'o/r',
+        sessionId: SESSION,
+        workspaceCwd: CWD,
+        reason: 'ci_failure',
+        fingerprint: 'ci',
+        summary: 'failure',
+        detectedAt: new Date().toISOString(),
+      });
+      if (result.status !== 'started') throw new Error(result.status);
+      await result.gateResult.done;
+    };
+    await submit();
+    expect(admitSessionPromptMock).not.toHaveBeenCalled();
+    busy = false;
+    admitSessionPromptMock.mockImplementationOnce(
+      (_, input: { onTurnFailed: () => void }) => ({
+        deduplicated: false,
+        settled: Promise.resolve().then(input.onTurnFailed),
+      }),
+    );
+    await submit();
+    await submit();
+    expect(admitSessionPromptMock).toHaveBeenCalledTimes(2);
+    driver.dispose();
+  });
+
   it('admits relayed text as a channel turn so no binding backfill runs', async () => {
     admitSessionPromptMock.mockReturnValue({ deduplicated: false });
     const { drain } = build();
