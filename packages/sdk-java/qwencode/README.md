@@ -404,6 +404,8 @@ try {
 }
 ```
 
+With the process transport, startup waits for both the CLI acknowledgement and tool discovery for every registered server. The startup deadline is the shorter of 25 seconds and the configured turn timeout. During a prompt, the message timeout applies separately to each wait for a line. A timeout leaves the process running and does not guarantee that the CLI has stopped the previous turn.
+
 Pass additional servers as separate constructor arguments. Each session snapshots registrations at startup and requires a CLI advertising `can_handle_mcp_message`. Up to four handlers run at once, with a limit of 64 outstanding calls per session. Only tools with text results are supported. Handlers may run concurrently and should finish within the CLI's 30-second MCP timeout. Exceptions return a generic tool error. Cancellation and session close interrupt handlers and discard late results. Handlers should cooperate with interruption.
 
 ### Session Control Features

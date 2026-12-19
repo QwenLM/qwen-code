@@ -36,6 +36,19 @@ class McpRuntimeTest {
     }
 
     @Test
+    void waitsForBothServersAcrossRestart() throws Exception {
+        server.tool("echo", "Echo", schema, args -> "ok");
+        wire.multiple = true;
+        Session session = new Session(wire, server, new SdkMcpServer("other"));
+        try {
+            session.start();
+            assertEquals(2, wire.handshakes);
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
     void successfulCallAndHandlerFailure() throws Exception {
         server.tool("echo", "Echo", schema, args -> args.getString("value"));
         server.tool("fail", "Fail", schema, args -> {
@@ -88,6 +101,8 @@ class McpRuntimeTest {
                 assertTrue(runtime.dispatch(JSON.parseObject("{'type':'control_cancel_request','request_id':'outer'}")));
             }
             assertTrue(interrupted.await(3, TimeUnit.SECONDS));
+            runtime.close();
+            assertTrue(runtime.awaitTermination(5));
             assertTrue(wire.output.isEmpty());
         } finally {
             runtime.close();
@@ -198,6 +213,87 @@ class McpRuntimeTest {
         }
     }
 
+    @Test
+    void validatesFramesAndPreservesVersionAndSnapshot() throws Exception {
+        server.tool("echo", "Echo", schema, args -> "ok");
+        McpRuntime runtime = new McpRuntime(wire, new SdkMcpServer[] {server});
+        try {
+            schema.put("changed", true);
+            server.tool("later", "Later", JSON.parseObject("{'type':'object'}"), args -> "later");
+            assertFalse(runtime.dispatch(JSON.parseObject("{'type':'control_request'}")));
+            assertFalse(runtime.dispatch(JSON.parseObject("{'type':'control_request','request':{'subtype':'can_use_tool'}}")));
+            assertTrue(runtime.dispatch(request("initialize", Map.of("protocolVersion", "2024-11-05"))));
+            assertEquals("2024-11-05", wire.result().getString("protocolVersion"));
+            assertTrue(runtime.dispatch(request("tools/list", Map.of())));
+            assertEquals(java.util.List.of(Map.of("name", "echo", "description", "Echo", "inputSchema", Map.of("type", "object"))),
+                    wire.result().getJSONArray("tools"));
+            assertTrue(runtime.dispatch(request("ping", Map.of())));
+            assertTrue(wire.result().isEmpty());
+            for (String field : new String[] {"jsonrpc", "method", "id", "params"}) {
+                JSONObject invalid = call("echo");
+                invalid.getJSONObject("request").getJSONObject("message").put(field, false);
+                assertError(runtime, invalid, "params".equals(field) ? -32602 : -32600);
+            }
+            JSONObject unknown = call("echo");
+            unknown.getJSONObject("request").put("server_name", "unknown");
+            assertError(runtime, unknown, -32602);
+            assertError(runtime, request("tools/call", Map.of("name", "echo", "arguments", 1)), -32602);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private void assertError(McpRuntime runtime, JSONObject request, int code) {
+        assertTrue(runtime.dispatch(request));
+        JSONObject rpc = wire.output.remove().getJSONObject("response").getJSONObject("mcp_response");
+        assertEquals(code, rpc.getJSONObject("error").getIntValue("code"));
+    }
+
+    @Test
+    void assertionErrorReleasesSlot() throws Exception {
+        server.tool("broken", "Broken", schema, args -> {
+            throw new AssertionError("private");
+        });
+        McpRuntime runtime = new McpRuntime(wire, new SdkMcpServer[] {server});
+        try {
+            for (int i = 0; i < 2; i++) {
+                assertTrue(runtime.dispatch(call("broken")));
+                assertTrue(wire.result().getBooleanValue("isError"));
+            }
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void boundsCallsAndRejectsDuplicateRpcIds() throws Exception {
+        CountDownLatch started = new CountDownLatch(4);
+        java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger();
+        server.tool("wait", "Wait", schema, args -> {
+            count.incrementAndGet();
+            started.countDown();
+            new CountDownLatch(1).await();
+            return "late";
+        });
+        McpRuntime runtime = new McpRuntime(wire, new SdkMcpServer[] {server});
+        try {
+            for (int i = 0; i < 64; i++) {
+                JSONObject frame = call("wait");
+                frame.put("request_id", "call-" + i);
+                frame.getJSONObject("request").getJSONObject("message").put("id", i);
+                assertTrue(runtime.dispatch(frame));
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertError(runtime, call("wait"), -32600);
+            JSONObject excess = call("wait");
+            excess.getJSONObject("request").getJSONObject("message").put("id", 64);
+            assertError(runtime, excess, -32000);
+            assertEquals(4, count.get());
+        } finally {
+            runtime.close();
+        }
+    }
+
     private static JSONObject call(String name) {
         return request("tools/call", Map.of("name", name, "arguments", Map.of("value", "hello")));
     }
@@ -211,6 +307,8 @@ class McpRuntimeTest {
     private static final class Wire implements Transport {
         final BlockingQueue<JSONObject> output = new LinkedBlockingQueue<>();
         boolean closed;
+        boolean multiple;
+        int handshakes;
         boolean unsupported;
         boolean eof;
         boolean failWrites;
@@ -247,7 +345,18 @@ class McpRuntimeTest {
                 reply = reply.replace("true", "false");
             }
             assertFalse(read.apply(String.format(reply, "unrelated")));
-            assertTrue(read.apply(String.format(reply, init.getString("request_id"))));
+            boolean done = read.apply(String.format(reply, init.getString("request_id")));
+            if (multiple) {
+                assertEquals(Map.of("type", "sdk", "name", "other"), config.getJSONObject("other"));
+                assertFalse(done);
+                JSONObject list = request("tools/list", Map.of());
+                list.getJSONObject("request").put("server_name", "other");
+                done = read.apply(list.toJSONString());
+                assertTrue(output.remove().getJSONObject("response").getJSONObject("mcp_response")
+                        .getJSONObject("result").getJSONArray("tools").isEmpty());
+            }
+            assertTrue(done);
+            handshakes++;
         }
 
         @Override
@@ -255,7 +364,11 @@ class McpRuntimeTest {
             if (failWrites) {
                 throw new IOException("write failed");
             }
-            output.add(JSON.parseObject(message).getJSONObject("response"));
+            JSONObject frame = JSON.parseObject(message);
+            assertEquals("control_response", frame.getString("type"));
+            JSONObject response = frame.getJSONObject("response");
+            assertEquals("success", response.getString("subtype"));
+            output.add(response);
         }
 
         @Override

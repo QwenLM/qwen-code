@@ -6,9 +6,13 @@ import java.util.Map;
 import java.util.Objects;
 
 import com.alibaba.fastjson2.JSONObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Local, tools-only MCP server. Finish registration before creating a Session. */
 public final class SdkMcpServer {
+    private static final Logger log = LoggerFactory.getLogger(SdkMcpServer.class);
+
     @FunctionalInterface
     public interface Handler {
         /** Validate arguments and return text. Respect thread interruption on cancellation. */
@@ -30,7 +34,7 @@ public final class SdkMcpServer {
         if (tool == null || tool.isBlank() || handlers.containsKey(tool)) {
             throw new IllegalArgumentException("Missing or duplicate tool: " + tool);
         }
-        if (!"object".equals(inputSchema.getString("type"))) {
+        if (inputSchema == null || !"object".equals(inputSchema.getString("type"))) {
             throw new IllegalArgumentException("Expected object input schema");
         }
         Objects.requireNonNull(handler);
@@ -58,7 +62,14 @@ public final class SdkMcpServer {
         try {
             JSONObject args = params.getJSONObject("arguments");
             return text(handler.call(args == null ? new JSONObject() : args), false);
-        } catch (Exception e) {
+        } catch (VirtualMachineError | ThreadDeath fatal) {
+            throw fatal;
+        } catch (Throwable e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            } else {
+                log.warn("MCP tool {} failed ({})", params.getString("name"), e.getClass().getName());
+            }
             return text("Tool execution failed", true);
         }
     }

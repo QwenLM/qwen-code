@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.cli.session;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -18,6 +19,7 @@ import com.alibaba.qwen.code.cli.transport.Transport;
 
 final class McpRuntime {
     private static final Set<String> VERSIONS = Set.of("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25");
+    private final Set<String> discovered = new HashSet<>();
     private final Transport transport;
     private volatile IOException writeFailure;
     private final Map<String, SdkMcpServer> servers = new HashMap<>();
@@ -48,9 +50,12 @@ final class McpRuntime {
             frame.getJSONObject("request").put("sdkMcpServers", config);
         }
         AtomicReference<String> result = new AtomicReference<>();
-        transport.inputWaitForMultiLine(frame.toJSONString(), line -> {
+        transport.exchangeControl(frame.toJSONString(), line -> {
             JSONObject incoming = JSON.parseObject(line);
-            if (dispatch(incoming) || !"control_response".equals(incoming.getString("type"))) {
+            if (dispatch(incoming)) {
+                return result.get() != null && (!initialize || discovered.containsAll(servers.keySet()));
+            }
+            if (!"control_response".equals(incoming.getString("type"))) {
                 return false;
             }
             JSONObject response = incoming.getJSONObject("response");
@@ -58,8 +63,15 @@ final class McpRuntime {
                 return false;
             }
             result.set(line);
-            return true;
-        });
+            JSONObject payload = response.getJSONObject("response");
+            if (!initialize || !"success".equals(response.getString("subtype")) || payload == null
+                    || payload.getJSONObject("capabilities") == null
+                    || !payload.getJSONObject("capabilities").getBooleanValue("can_handle_mcp_message")) {
+                return true;
+            }
+            // The CLI can start discovery only after acknowledging SDK initialization.
+            return discovered.containsAll(servers.keySet());
+        }, initialize);
         checkWrite();
         if (result.get() == null) {
             throw new IOException("Missing CLI control response");
@@ -67,6 +79,9 @@ final class McpRuntime {
         JSONObject response = JSON.parseObject(result.get()).getJSONObject("response");
         if (initialize && !"success".equals(response.getString("subtype"))) {
             throw new IOException("CLI rejected SDK initialization: " + response.getString("error"));
+        }
+        if (initialize && !discovered.containsAll(servers.keySet())) {
+            throw new IOException("CLI did not complete MCP tool discovery");
         }
         return result.get();
     }
@@ -136,6 +151,7 @@ final class McpRuntime {
             reply(id, rpcId, Map.of());
         } else if ("tools/list".equals(method)) {
             reply(id, rpcId, Map.of("tools", server.tools()));
+            discovered.add(server.name);
         } else if ("tools/call".equals(method)) {
             if (params == null || !(params.get("name") instanceof String)
                     || (params.containsKey("arguments") && !(params.get("arguments") instanceof JSONObject))) {
@@ -153,7 +169,15 @@ final class McpRuntime {
                 Call call = new Call(server, rpcId);
                 pending.put(id, call);
                 call.future = workers.submit(() -> {
-                    Map<String, Object> result = server.invoke(params);
+                    Map<String, Object> result;
+                    try {
+                        result = server.invoke(params);
+                    } catch (Error fatal) {
+                        synchronized (McpRuntime.this) {
+                            pending.remove(id, call);
+                        }
+                        throw fatal;
+                    }
                     synchronized (McpRuntime.this) {
                         if (pending.remove(id, call)) {
                             reply(id, rpcId, result);
@@ -210,6 +234,10 @@ final class McpRuntime {
         pending.values().forEach(call -> call.future.cancel(true));
         pending.clear();
         workers.purge();
+    }
+
+    boolean awaitTermination(long seconds) throws InterruptedException {
+        return workers.awaitTermination(seconds, TimeUnit.SECONDS);
     }
 
     synchronized void close() {

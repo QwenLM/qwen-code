@@ -68,6 +68,11 @@ public interface Transport {
      */
     void inputWaitForMultiLine(String message, Function<String, Boolean> callBackFunction) throws IOException;
 
+    /** Read interleaved control traffic using the control deadline where supported. */
+    default void exchangeControl(String message, Function<String, Boolean> callback, boolean initialize) throws IOException {
+        inputWaitForMultiLine(message, callback);
+    }
+
     /**
      * Sends a message without waiting for a response.
      *

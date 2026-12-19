@@ -351,7 +351,7 @@ public class Session {
                 throw new IOException("CLI stream ended without a result");
             }
         } catch (Exception e) {
-            if (active != null) {
+            if (active != null && !(e.getCause() instanceof TimeoutException)) {
                 active.close();
                 try {
                     transport.close();
