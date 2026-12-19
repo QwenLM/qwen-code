@@ -211,7 +211,11 @@ function isValidId(value: unknown, disallowNul = false): value is string {
 
 function normalizeOptionalModelServiceId(value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'string' || /\p{Cc}/u.test(value)) {
+  if (
+    typeof value !== 'string' ||
+    value.length > MAX_ID_LENGTH * 2 ||
+    /\p{Cc}/u.test(value)
+  ) {
     throw new InboxExecutionError('Invalid modelServiceId', 400);
   }
   const trimmed = value.trim();

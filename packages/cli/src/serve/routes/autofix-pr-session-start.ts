@@ -566,15 +566,19 @@ export function registerAutofixPrSessionStartRoutes(
           };
 
           let appliedModelServiceId: string | undefined;
+          let holdsSwitchingGuard = false;
           if (headerIdempotencyKey !== undefined || windowKey?.created) {
             if (switchingPrKeys.has(prKey)) {
               rollback();
               return { kind: 'busy' };
             }
             switchingPrKeys.add(prKey);
-            let modelResult: AutofixPrStartApplySessionModelResult;
-            try {
-              modelResult = await applySessionModel({
+            holdsSwitchingGuard = true;
+          }
+
+          try {
+            if (holdsSwitchingGuard) {
+              const modelResult = await applySessionModel({
                 runtime,
                 sessionId,
                 prKey,
@@ -583,51 +587,39 @@ export function registerAutofixPrSessionStartRoutes(
                   : {}),
                 ...(clientId !== undefined ? { clientId } : {}),
               });
-            } catch (err) {
-              rollback();
-              throw err;
-            } finally {
-              switchingPrKeys.delete(prKey);
-            }
-            try {
               assertCurrent?.();
-            } catch (err) {
-              rollback();
-              throw err;
+              if (modelResult.applied) {
+                appliedModelServiceId = modelResult.modelServiceId;
+              } else if (modelResult.reason !== 'unconfigured') {
+                rollback();
+                const reason = modelResult.reason;
+                const status =
+                  reason === 'model_not_registered' ||
+                  reason === 'invalid_model_service_id'
+                    ? 400
+                    : reason === 'rate_limited'
+                      ? 429
+                      : reason === 'aborted'
+                        ? 409
+                        : 502;
+                const code =
+                  reason === 'model_not_registered' ||
+                  reason === 'invalid_model_service_id'
+                    ? 'invalid_model_service_id'
+                    : 'model_switch_failed';
+                return {
+                  kind: 'model_failed',
+                  status,
+                  code,
+                  reason,
+                  error:
+                    ('message' in modelResult && modelResult.message) ||
+                    `Failed to switch session model (${reason})`,
+                };
+              }
             }
-            if (modelResult.applied) {
-              appliedModelServiceId = modelResult.modelServiceId;
-            } else if (modelResult.reason !== 'unconfigured') {
-              rollback();
-              const reason = modelResult.reason;
-              const status =
-                reason === 'model_not_registered' ||
-                reason === 'invalid_model_service_id'
-                  ? 400
-                  : reason === 'rate_limited'
-                    ? 429
-                    : reason === 'aborted'
-                      ? 409
-                      : 502;
-              const code =
-                reason === 'model_not_registered' ||
-                reason === 'invalid_model_service_id'
-                  ? 'invalid_model_service_id'
-                  : 'model_switch_failed';
-              return {
-                kind: 'model_failed',
-                status,
-                code,
-                reason,
-                error:
-                  ('message' in modelResult && modelResult.message) ||
-                  `Failed to switch session model (${reason})`,
-              };
-            }
-          }
 
-          const admitBody = async (): Promise<AdmitOutcome> => {
-            try {
+            const admitBody = async (): Promise<AdmitOutcome> => {
               const native = nativeSupported
                 ? await readAutofixWatch(parsedPr)
                 : undefined;
@@ -686,18 +678,17 @@ export function registerAutofixPrSessionStartRoutes(
                   ? { appliedModelServiceId }
                   : {}),
               };
-            } catch (err) {
-              rollback();
-              throw err;
-            }
-          };
-          try {
+            };
             return await (nativeSupported
               ? withAutofixWatchIdentityLock(parsedPr, admitBody)
               : admitBody());
           } catch (err) {
             rollback();
             throw err;
+          } finally {
+            if (holdsSwitchingGuard) {
+              switchingPrKeys.delete(prKey);
+            }
           }
         },
       );

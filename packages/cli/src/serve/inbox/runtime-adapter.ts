@@ -734,6 +734,7 @@ export function createInboxRuntimeExecutorDeps(
     fallbackRepairRouter;
   const coldRestoredAt = new Map<string, number>();
   const COLD_RESTORE_HANDOFF_TTL_MS = 30_000;
+  const MAX_COLD_RESTORE_HANDOFF_ENTRIES = 512;
 
   const consumeColdRestoredHandoff = (
     workspaceId: string,
@@ -758,7 +759,14 @@ export function createInboxRuntimeExecutorDeps(
         coldRestoredAt.delete(entryKey);
       }
     }
-    coldRestoredAt.set(`${workspaceId}\0${sessionId}`, nowMs);
+    const key = `${workspaceId}\0${sessionId}`;
+    coldRestoredAt.delete(key);
+    coldRestoredAt.set(key, nowMs);
+    while (coldRestoredAt.size > MAX_COLD_RESTORE_HANDOFF_ENTRIES) {
+      const oldest = coldRestoredAt.keys().next().value;
+      if (oldest === undefined) break;
+      coldRestoredAt.delete(oldest);
+    }
   };
 
   type PreparedLiveSession =

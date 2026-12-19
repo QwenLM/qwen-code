@@ -162,6 +162,7 @@ import {
 } from './inbox/runtime-adapter.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
+import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -887,6 +888,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   autofixFleet?: AutofixConcurrencyGate;
   readWatchEvidence?: ReadWatchEvidence;
   getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
+  repairModelRouter?: PrRepairModelRouter;
 }
 
 /**
@@ -3154,6 +3156,9 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+        ...(deps.repairModelRouter
+          ? { repairModelRouter: deps.repairModelRouter }
+          : {}),
       }),
     });
   }
@@ -4083,6 +4088,9 @@ export function createServeApp(
     sendBridgeError,
     daemonLog,
     promptDeadlineMs: opts.promptDeadlineMs,
+    ...(deps.repairModelRouter
+      ? { repairModelRouter: deps.repairModelRouter }
+      : {}),
   });
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     sessionArtifactsPersistenceAvailable:

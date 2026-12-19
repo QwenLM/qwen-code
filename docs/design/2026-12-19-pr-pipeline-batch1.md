@@ -44,7 +44,7 @@ Empirical analysis of 48 hours of live daemon workload on this host (`qwen-code`
 - **Entry points**:
   - `AutofixCentralDriver.executeBoundedRound` applies the repair pool before repair turns (explicitly excluding `merged` notifications and read-only audits) and records per-PR success/failure outcomes.
   - `POST .../autofix-pr/start` accepts optional `modelServiceId` (max 256 chars, no control chars) and executes model switching outside the OS pidfile lock with per-PR serialization (`switchingPrKeys`).
-  - `POST .../inbox/execute` (`dispatch_playbook`) accepts optional `modelServiceId` and falls back to the configured repair pool, failing closed per item if model switching fails so costly models are not invoked inadvertently.
+  - `POST /daemon/inbox/agent/execute` (`dispatch_playbook`) accepts optional `modelServiceId` and falls back to the configured repair pool, failing closed per item if model switching fails so costly models are not invoked inadvertently.
 
 ### 2. Verification-Failed Signal & Watch Fleet Batch Merge (S2)
 

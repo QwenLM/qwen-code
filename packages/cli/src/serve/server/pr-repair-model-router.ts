@@ -793,11 +793,21 @@ export class PrRepairModelRouter {
     onEvent: (event: RepairModelRouterEvent) => void,
   ): Promise<RepairModelApplyResult> {
     const raw = options.explicitModelServiceId ?? '';
+    if (
+      raw.length > AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH * 2 ||
+      hasControlChars(raw)
+    ) {
+      return {
+        applied: false,
+        reason: 'invalid_model_service_id',
+        message: `modelServiceId must be 1-${AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH} characters without control characters.`,
+        attempts,
+      };
+    }
     const trimmed = raw.trim();
     if (
       trimmed.length === 0 ||
-      trimmed.length > AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH ||
-      hasControlChars(raw)
+      trimmed.length > AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH
     ) {
       return {
         applied: false,

@@ -44,7 +44,7 @@
 - **三条接入入口**：
   - `AutofixCentralDriver.executeBoundedRound` 在修复轮发 prompt 前应用修复模型池（显式排除 `merged` 通知和只读审计子会话），并在轮次结束后回写每 PR 成功/失败结果。
   - `POST .../autofix-pr/start` 支持可选 `modelServiceId`（最长 256 字符、禁控制字符），在 OS pidfile 锁外通过 `switchingPrKeys` 串行切模后再进入短临界区准入。
-  - `POST .../inbox/execute`（`dispatch_playbook`）支持可选 `modelServiceId` 或回退默认修复池；切模失败按条目 fail-closed 报错，防止静默误用昂贵模型。
+  - `POST /daemon/inbox/agent/execute`（`dispatch_playbook`）支持可选 `modelServiceId` 或回退默认修复池；切模失败按条目 fail-closed 报错，防止静默误用昂贵模型。
 
 ### 2. 验证失败一等信号与 Watch Fleet 批量合并（S2）
 
