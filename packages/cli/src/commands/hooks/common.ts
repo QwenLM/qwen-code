@@ -177,14 +177,7 @@ export function terminalSafeJson(
  * and neutralize ANSI escapes, like the sessions listing does.
  */
 export function sanitizeText(value: string): string {
-  return sanitizeTerminalLine(
-    value.replace(/[\r\n\t\u2028\u2029]/g, ' '),
-  ).replace(
-    // The shared editor helper intentionally preserves DEL; this output must not.
-    // eslint-disable-next-line no-control-regex
-    /\x7f/g,
-    '',
-  );
+  return sanitizeTerminalLine(value.replace(/[\r\n\t\u2028\u2029]/g, ' '));
 }
 
 export function healthLabel(hook: ManagedHook): string {
