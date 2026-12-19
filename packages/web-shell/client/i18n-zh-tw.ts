@@ -3042,8 +3042,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPr': (v) => `拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
-  'sidebar.sessionPrOpenConsole': (v) =>
-    `在 Web Shell 中開啟拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrOpenExternal': (v) =>
     `在 GitHub 上開啟拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrStateDraft': '草稿',

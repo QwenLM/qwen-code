@@ -3204,8 +3204,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionPr': (v) => `Pull Request #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `Pull Request #${v?.number ?? ''} (${v?.count ?? 0} total)`,
-  'sidebar.sessionPrOpenConsole': (v) =>
-    `Open pull request #${v?.number ?? ''} in Web Shell`,
   'sidebar.sessionPrOpenExternal': (v) =>
     `Open pull request #${v?.number ?? ''} on GitHub`,
   'sidebar.sessionGoal': (v) =>

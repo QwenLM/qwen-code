@@ -487,6 +487,72 @@ describe('PrDecisionConsole', () => {
     ).not.toBeNull();
   });
 
+  it('demotes passed merge-ready verification to neutral when either head SHA is missing', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse(
+        { automationReports: [] },
+        {
+          verification: {
+            status: 'passed',
+            reason: 'merge_ready',
+            updatedAt: '2026-12-17T02:00:00Z',
+            isStale: false,
+          },
+        },
+      ),
+    );
+    mount();
+    await flush();
+
+    const card = container.querySelector(
+      '[data-testid="pr-decision-verification"]',
+    );
+    expect(card?.getAttribute('data-tone')).toBe('neutral');
+    const reasonPill = container.querySelector(
+      '[data-testid="pr-decision-verification-reason"]',
+    );
+    expect(reasonPill?.className).not.toContain('pillSuccess');
+  });
+
+  it('deduplicates rule:qwen-triage-verify even when it points to a newer incomplete comment URL', async () => {
+    const response = sampleResponse(
+      {
+        automationReports: [
+          {
+            id: 'rule:qwen-triage-verify',
+            name: 'PR Verification',
+            source: 'bot_comment',
+            status: 'inconclusive',
+            isStale: false,
+            url: 'https://github.com/org/repo/pull/108#issuecomment-999',
+          },
+        ],
+      },
+      {
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha: HEAD_SHA,
+          updatedAt: '2026-12-17T02:00:00Z',
+          isStale: false,
+          url: 'https://github.com/org/repo/pull/108#issuecomment-5',
+        },
+      },
+    );
+    workspaceJsonRequest.mockResolvedValue(response);
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-rule:qwen-triage-verify"]',
+      ),
+    ).toBeNull();
+  });
+
   it('hides write-only actions for read-only users and keeps label editing for triage users', async () => {
     workspaceJsonRequest.mockResolvedValue(
       sampleResponse({}, { viewerPermission: 'read' }),

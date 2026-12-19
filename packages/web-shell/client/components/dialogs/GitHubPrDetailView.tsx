@@ -99,6 +99,7 @@ export interface GitHubPrDetailViewProps {
   workspaceCwd: string;
   gitCwd?: string;
   gitSessionId?: string;
+  repo?: string;
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
@@ -114,6 +115,7 @@ export function GitHubPrDetailView({
   workspaceCwd,
   gitCwd,
   gitSessionId,
+  repo,
   now,
   onBack,
   onActionTriggered,
@@ -144,14 +146,19 @@ export function GitHubPrDetailView({
   useEffect(() => {
     setFilterQuery('');
     setLiveDecision(null);
-  }, [pr.number, workspaceCwd]);
+  }, [pr.number, workspaceCwd, repo]);
 
   useEffect(() => {
     let cancelled = false;
     setFilesState({ kind: 'loading' });
     client
       .workspaceByCwd(workspaceCwd)
-      .workspaceGitHubPullRequestFiles(pr.number, gitCwd, gitSessionId)
+      .workspaceGitHubPullRequestFiles(
+        pr.number,
+        gitCwd,
+        gitSessionId,
+        ...(repo ? [repo] : []),
+      )
       .then((res) => {
         if (cancelled) return;
         if (!res.available) {
@@ -173,7 +180,15 @@ export function GitHubPrDetailView({
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, pr.number, gitCwd, gitSessionId, reloadNonce]);
+  }, [
+    client,
+    workspaceCwd,
+    pr.number,
+    gitCwd,
+    gitSessionId,
+    repo,
+    reloadNonce,
+  ]);
 
   const hiddenCount =
     filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
@@ -328,7 +343,7 @@ export function GitHubPrDetailView({
           </span>
         </div>
         <h3 className={styles.title} data-testid="pr-detail-title">
-          {effectiveTitle}
+          {effectiveTitle || t('sidebar.sessionPr', { number: pr.number })}
         </h3>
       </div>
 
@@ -369,6 +384,7 @@ export function GitHubPrDetailView({
           workspaceCwd={workspaceCwd}
           gitCwd={gitCwd}
           gitSessionId={gitSessionId}
+          repo={repo}
           now={now}
           onDecisionMutated={onDecisionMutated}
           onDecisionLoaded={setLiveDecision}

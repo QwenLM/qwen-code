@@ -226,14 +226,10 @@ describe('GitHubPrsContent initial target PR', () => {
     expect(container.querySelector('[data-testid="pr-row-42"]')).not.toBeNull();
   });
 
-  it('falls back to a state-all search when the target is not on the first page', async () => {
-    workspaceGitHubPullRequests
-      .mockResolvedValueOnce(
-        listPayload([pr({ number: 43, title: 'Other PR' })]),
-      )
-      .mockResolvedValueOnce(
-        listPayload([pr({ number: 77, title: 'Closed target' })]),
-      );
+  it('opens the target PR immediately even when not on the first list page without running a URL search', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(
+      listPayload([pr({ number: 43, title: 'Other PR' })]),
+    );
     workspaceGitHubPullRequestFiles.mockResolvedValue(filesPayload(77));
     workspaceJsonRequest.mockResolvedValue(decisionResponse(77));
     mount({
@@ -242,12 +238,18 @@ describe('GitHubPrsContent initial target PR', () => {
     });
     await flushWithDecision(77);
 
-    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(2);
-    expect(workspaceGitHubPullRequests.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({
-        state: 'all',
-        search: 'https://github.com/o/r/pull/77',
-      }),
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+      77,
+      undefined,
+      undefined,
+      'o/r',
+    );
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      encodeURIComponent('/repo'),
+      '/github/prs/77/decision?repo=o%2Fr',
+      'GET /workspaces/:workspace/github/prs/:number/decision',
+      expect.any(Object),
     );
     expect(
       container.querySelector('[data-testid="pr-decision-console"]'),
@@ -257,18 +259,56 @@ describe('GitHubPrsContent initial target PR', () => {
     ).toContain('Decision title 77');
   });
 
-  it('still opens the target console from the number when both list queries miss it', async () => {
-    workspaceGitHubPullRequests
-      .mockResolvedValueOnce(listPayload([]))
-      .mockResolvedValueOnce(listPayload([]));
+  it('does not confuse a cross-repository PR with a same-numbered workspace PR', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(
+      listPayload([
+        pr({
+          number: 42,
+          title: 'Wrong repo PR 42',
+          url: 'https://github.com/o/r/pull/42',
+        }),
+      ]),
+    );
+    workspaceGitHubPullRequestFiles.mockResolvedValue(filesPayload(42));
+    const crossDecision = decisionResponse(42);
+    crossDecision.decision.url = 'https://github.com/other/repo/pull/42';
+    crossDecision.decision.title = 'Other repo PR 42';
+    workspaceJsonRequest.mockResolvedValue(crossDecision);
+    mount({
+      initialPrNumber: 42,
+      initialPrUrl: 'https://github.com/other/repo/pull/42',
+    });
+    await flush();
+
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+      42,
+      undefined,
+      undefined,
+      'other/repo',
+    );
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      encodeURIComponent('/repo'),
+      '/github/prs/42/decision?repo=other%2Frepo',
+      'GET /workspaces/:workspace/github/prs/:number/decision',
+      expect.any(Object),
+    );
+    expect(
+      container.querySelector('[data-testid="pr-detail-title"]')?.textContent,
+    ).toContain('Other repo PR 42');
+  });
+
+  it('still opens the target console from the number alone when the list misses it', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([]));
     workspaceGitHubPullRequestFiles.mockResolvedValue(filesPayload(88));
     workspaceJsonRequest.mockResolvedValue(decisionResponse(88));
     mount({ initialPrNumber: 88 });
     await flushWithDecision(88);
 
-    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(2);
-    expect(workspaceGitHubPullRequests.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({ state: 'all', search: '#88' }),
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+      88,
+      undefined,
+      undefined,
     );
     expect(
       container.querySelector('[data-testid="pr-decision-console"]'),

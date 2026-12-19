@@ -312,6 +312,43 @@ function PullRequestRow({
  * Clicking a PR row opens an in-app detail view with lazy-loaded changed files;
  * each row also keeps a direct external link icon button to GitHub.
  */
+const PR_URL_PATH_PATTERN =
+  /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/;
+
+function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return undefined;
+    }
+    const match = PR_URL_PATH_PATTERN.exec(parsed.pathname);
+    if (!match) return undefined;
+    const host = parsed.hostname.toLowerCase();
+    const ownerRepo = `${match[1]}/${match[2]}`;
+    return host === 'github.com' ? ownerRepo : `${host}/${ownerRepo}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesTargetPullRequest(
+  candidate: DaemonGitHubPullRequest,
+  number: number,
+  url: string | undefined,
+): boolean {
+  if (candidate.number !== number) return false;
+  if (!url) return true;
+  const targetRepo = extractRepoSlugFromPrUrl(url)?.toLowerCase();
+  const candidateRepo = extractRepoSlugFromPrUrl(candidate.url)?.toLowerCase();
+  if (targetRepo && candidateRepo) {
+    return targetRepo === candidateRepo;
+  }
+  const normalize = (value: string) =>
+    value.split(/[?#]/, 1)[0]!.replace(/\/+$/, '').toLowerCase();
+  return normalize(candidate.url) === normalize(url);
+}
+
 function fallbackPullRequest(
   number: number,
   url?: string,
@@ -374,7 +411,16 @@ export function GitHubPrsContent({
   const [error, setError] = useState<PrsLoadError | null>(null);
   const [refreshError, setRefreshError] = useState<PrsLoadError | null>(null);
   const [selectedPr, setSelectedPr] = useState<DaemonGitHubPullRequest | null>(
-    null,
+    () =>
+      initialPrNumber !== undefined
+        ? fallbackPullRequest(initialPrNumber, initialPrUrl)
+        : null,
+  );
+  const [selectedPrRepo, setSelectedPrRepo] = useState<string | undefined>(
+    () =>
+      initialPrNumber !== undefined
+        ? extractRepoSlugFromPrUrl(initialPrUrl)
+        : undefined,
   );
   const [now, setNow] = useState(Date.now() / 1000);
 
@@ -396,11 +442,7 @@ export function GitHubPrsContent({
     initialPrNumber !== undefined
       ? `${initialPrNumber}:${initialPrUrl ?? ''}`
       : undefined;
-  const resolvedTargetKeyRef = useRef<string | null>(null);
-  const fallbackTargetRef = useRef<{
-    key: string;
-    controller: AbortController;
-  } | null>(null);
+  const resolvedTargetKeyRef = useRef<string | null>(targetKey ?? null);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 60_000);
@@ -578,78 +620,32 @@ export function GitHubPrsContent({
     };
   }, [loadPullRequests]);
 
-  useEffect(
-    () => () => {
-      fallbackTargetRef.current?.controller.abort();
-      fallbackTargetRef.current = null;
-    },
-    [],
-  );
-
   useEffect(() => {
-    resolvedTargetKeyRef.current = null;
-    fallbackTargetRef.current?.controller.abort();
-    fallbackTargetRef.current = null;
-    if (initialPrNumber === undefined) return;
-    setSelectedPr(null);
+    if (targetKey === undefined) {
+      resolvedTargetKeyRef.current = null;
+      return;
+    }
+    if (resolvedTargetKeyRef.current === targetKey) return;
+    resolvedTargetKeyRef.current = targetKey;
+    const found = listRef.current?.available
+      ? listRef.current.pullRequests.find((candidate) =>
+          matchesTargetPullRequest(candidate, initialPrNumber!, initialPrUrl),
+        )
+      : undefined;
+    setSelectedPr(found ?? fallbackPullRequest(initialPrNumber!, initialPrUrl));
+    setSelectedPrRepo(extractRepoSlugFromPrUrl(initialPrUrl));
   }, [initialPrNumber, initialPrUrl, targetKey]);
 
   useEffect(() => {
-    if (
-      initialPrNumber === undefined ||
-      targetKey === undefined ||
-      resolvedTargetKeyRef.current === targetKey
-    ) {
-      return;
-    }
-    if (list === null && loading) return;
-    if (list?.available) {
-      const found = list.pullRequests.find(
-        (candidate) => candidate.number === initialPrNumber,
-      );
-      if (found) {
-        resolvedTargetKeyRef.current = targetKey;
-        setSelectedPr(found);
-        return;
-      }
-    }
-    if (fallbackTargetRef.current?.key === targetKey) return;
-    const controller = new AbortController();
-    fallbackTargetRef.current = { key: targetKey, controller };
-    void client
-      .workspaceByCwd(workspaceCwd)
-      .workspaceGitHubPullRequests({
-        state: 'all',
-        search: initialPrUrl ?? `#${initialPrNumber}`,
-        limit: PR_LIST_DEFAULT_LIMIT,
-        signal: controller.signal,
-      })
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        const found = result.available
-          ? result.pullRequests.find(
-              (candidate) => candidate.number === initialPrNumber,
-            )
-          : undefined;
-        resolvedTargetKeyRef.current = targetKey;
-        setSelectedPr(
-          found ?? fallbackPullRequest(initialPrNumber, initialPrUrl),
-        );
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        resolvedTargetKeyRef.current = targetKey;
-        setSelectedPr(fallbackPullRequest(initialPrNumber, initialPrUrl));
-      });
-  }, [
-    client,
-    initialPrNumber,
-    initialPrUrl,
-    list,
-    loading,
-    targetKey,
-    workspaceCwd,
-  ]);
+    if (initialPrNumber === undefined || !list?.available) return;
+    const found = list.pullRequests.find((candidate) =>
+      matchesTargetPullRequest(candidate, initialPrNumber, initialPrUrl),
+    );
+    if (!found) return;
+    setSelectedPr((prev) =>
+      prev && prev.number === initialPrNumber && !prev.title ? found : prev,
+    );
+  }, [initialPrNumber, initialPrUrl, list]);
 
   useEffect(() => {
     if (selectedPr) return;
@@ -731,10 +727,12 @@ export function GitHubPrsContent({
           workspaceCwd={workspaceCwd}
           gitCwd={gitCwd}
           gitSessionId={gitSessionId}
+          repo={selectedPrRepo}
           now={now}
           onBack={() => {
             restoreRowNumberRef.current = selectedPr.number;
             setSelectedPr(null);
+            setSelectedPrRepo(undefined);
           }}
           onActionTriggered={onActionTriggered}
           onDecisionMutated={handleRefresh}
@@ -813,7 +811,10 @@ export function GitHubPrsContent({
             onOpenSession={onOpenSession}
             onNewWorktreeSession={onNewWorktreeSession}
             onBoundToSession={recordBoundSession}
-            onOpenDetail={setSelectedPr}
+            onOpenDetail={(pr) => {
+              setSelectedPr(pr);
+              setSelectedPrRepo(undefined);
+            }}
             onActionTriggered={onActionTriggered}
           />
         ))}

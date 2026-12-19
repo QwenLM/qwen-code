@@ -352,9 +352,10 @@ function SessionPrDetailGroup({
             data-web-shell-session-pr-open-external={pr.number}
             onClick={(event) => {
               event.stopPropagation();
-              openExternalLink(event, pr.url, {
+              const openedByShell = openExternalLink(event, pr.url, {
                 onOpened: () => acknowledgePrAttention(session.sessionId, pr),
               });
+              if (!openedByShell) acknowledgePrAttention(session.sessionId, pr);
             }}
             onAuxClick={(event) => {
               if (event.button !== 1) return;

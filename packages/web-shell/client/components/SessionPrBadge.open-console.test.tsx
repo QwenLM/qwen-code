@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
 import { resetPrAttentionAckForTests } from '../utils/prAttention';
-import { SessionPrBadge } from './SessionPrBadge';
+import { PrConsoleOpenerContext, SessionPrBadge } from './SessionPrBadge';
 
 const openerState = vi.hoisted(() => ({
   handle: true,
@@ -128,6 +128,48 @@ describe('SessionPrBadge in-app console opener', () => {
       });
       expect(onActivate).toHaveBeenCalledWith(button);
       expect(onOpenPrConsole).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('opens the console through PrConsoleOpenerContext when workspaceCwd is provided', () => {
+    const contextOpener = vi.fn(() => true);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <PrConsoleOpenerContext.Provider value={contextOpener}>
+              <SessionPrBadge
+                prs={[pr]}
+                sessionId="sess-overview"
+                workspaceCwd="/repo/demo"
+                gitCwd="/repo/demo/.worktrees/wt-1"
+                gitSessionId="sess-overview"
+              />
+            </PrConsoleOpenerContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-pr-badge]',
+      )!;
+      expect(button.hasAttribute('data-web-shell-pr-open-console')).toBe(true);
+      act(() => {
+        button.click();
+      });
+      expect(contextOpener).toHaveBeenCalledWith({
+        number: pr.number,
+        url: pr.url,
+        workspaceCwd: '/repo/demo',
+        gitCwd: '/repo/demo/.worktrees/wt-1',
+        gitSessionId: 'sess-overview',
+      });
+      expect(openerState.calls).toHaveLength(0);
     } finally {
       act(() => root.unmount());
       container.remove();

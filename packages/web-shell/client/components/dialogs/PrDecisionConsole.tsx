@@ -68,6 +68,7 @@ export interface PrDecisionConsoleProps {
   workspaceCwd: string;
   gitCwd?: string;
   gitSessionId?: string;
+  repo?: string;
   now: number;
   onDecisionMutated?: () => void;
   onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
@@ -133,10 +134,24 @@ function reportToneClass(status: DaemonPrAutomationReport['status']): string {
 
 type VerificationTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
 
+function isCurrentHeadVerification(
+  verification: DaemonGitHubPrVerification,
+  currentHeadSha: string | undefined,
+): boolean {
+  return Boolean(
+    verification.headSha && currentHeadSha && !verification.isStale,
+  );
+}
+
 function verificationTone(
   verification: DaemonGitHubPrVerification,
+  currentHeadSha: string | undefined,
 ): VerificationTone {
   if (verification.isStale) return 'neutral';
+  if (verification.status === 'running') return 'info';
+  if (!isCurrentHeadVerification(verification, currentHeadSha)) {
+    return 'neutral';
+  }
   switch (verification.status) {
     case 'passed':
       return 'success';
@@ -144,8 +159,6 @@ function verificationTone(
       return 'warning';
     case 'failed':
       return 'danger';
-    case 'running':
-      return 'info';
     case 'inconclusive':
     case 'incomplete':
     default:
@@ -174,6 +187,7 @@ function isDuplicateVerificationReport(
   verification: DaemonGitHubPrVerification | undefined,
 ): boolean {
   if (!verification || report.source !== 'bot_comment') return false;
+  if (report.id === 'rule:qwen-triage-verify') return true;
   if (verification.url && report.url && verification.url === report.url) {
     return true;
   }
@@ -237,6 +251,7 @@ export function PrDecisionConsole({
   workspaceCwd,
   gitCwd,
   gitSessionId,
+  repo,
   now,
   onDecisionMutated,
   onDecisionLoaded,
@@ -285,8 +300,9 @@ export function PrDecisionConsole({
     () => ({
       ...(gitCwd ? { cwd: gitCwd } : {}),
       ...(gitSessionId ? { sessionId: gitSessionId } : {}),
+      ...(repo ? { repo } : {}),
     }),
-    [gitCwd, gitSessionId],
+    [gitCwd, gitSessionId, repo],
   );
 
   const loadDecision = useCallback(
@@ -575,8 +591,11 @@ export function PrDecisionConsole({
       : (decision.mergeStateStatus ?? (decision.isDraft ? 'draft' : 'unknown'));
 
   const verification = decision.verification;
+  const verificationCurrentHead = verification
+    ? isCurrentHeadVerification(verification, decision.headSha)
+    : false;
   const verificationToneValue = verification
-    ? verificationTone(verification)
+    ? verificationTone(verification, decision.headSha)
     : undefined;
   const automationReports = (response?.automationReports ?? []).filter(
     (report) => !isDuplicateVerificationReport(report, verification),
@@ -717,7 +736,7 @@ export function PrDecisionConsole({
                     className={`${styles.pill} ${
                       verification.status === 'passed' &&
                       verification.reason === 'merge_ready' &&
-                      !verification.isStale
+                      verificationCurrentHead
                         ? styles.pillSuccess
                         : styles.pillNeutral
                     }`}

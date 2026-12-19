@@ -48,6 +48,7 @@ import {
   SessionDetailsTooltip,
   type SessionDetailsContentProps,
 } from './sidebar/SessionDetailsTooltip';
+import { dismissSessionDetailsHover } from './sidebar/sidebar-hover-suppression';
 import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
 import {
   createSessionPrWorkspaceBindings,
@@ -488,15 +489,22 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
       openPrExternally();
       return;
     }
+    dismissSessionDetailsHover();
     acknowledgePrAttention(session.sessionId, primary);
   };
   const prConsoleOpenAdapter = onOpenPrConsole
-    ? (request: PrConsoleOpenRequest) =>
-        onOpenPrConsole({
-          number: request.number,
-          url: request.url,
-          state: 'open',
-        })
+    ? (request: PrConsoleOpenRequest) => {
+        const matched = openable.find(
+          (entry) => entry.number === request.number,
+        );
+        return onOpenPrConsole(
+          matched ?? {
+            number: request.number,
+            url: request.url,
+            state: 'open',
+          },
+        );
+      }
     : undefined;
 
   const compactDot =
@@ -523,7 +531,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
       aria-label={ariaLabel}
       title={titleLabel}
       aria-haspopup="dialog"
-      aria-expanded={resolvedOpenPrConsole ? undefined : detailsOpen}
+      aria-expanded={detailsOpen}
       onClick={handleSummaryClick}
       onAuxClick={(event) => {
         if (!resolvedOpenPrConsole || compact || event.button !== 1) return;

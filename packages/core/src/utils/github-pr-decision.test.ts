@@ -1483,6 +1483,48 @@ describe('github-pr-decision', () => {
       expect(fromEarlyPage.verification?.commentId).toBe('IC_verify_old');
     });
 
+    it('prefers a more recently edited verify comment over a later-created stale one', () => {
+      const decision = parseDecision(
+        decisionPayload({
+          pullRequest: {
+            comments: {
+              nodes: [
+                {
+                  id: 'IC_edited_latest',
+                  author: { login: 'qwen-code-review-bot' },
+                  createdAt: '2026-12-17T01:00:00Z',
+                  updatedAt: '2026-12-17T05:00:00Z',
+                  body: [
+                    '<!-- qwen-triage:verify -->',
+                    `<!-- qwen-triage:verify-head=${HEAD_SHA} -->`,
+                    '<!-- qwen-triage:verify-verdict=passed:merge_ready -->',
+                    '',
+                    'Updated report body',
+                  ].join('\n'),
+                  url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-edited',
+                },
+                {
+                  id: 'IC_created_later_older_edit',
+                  author: { login: 'qwen-code-review-bot' },
+                  createdAt: '2026-12-17T02:00:00Z',
+                  updatedAt: '2026-12-17T03:00:00Z',
+                  body: [
+                    '<!-- qwen-triage:verify -->',
+                    `<!-- qwen-triage:verify-head=${HEAD_SHA} -->`,
+                    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+                  ].join('\n'),
+                  url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-older',
+                },
+              ],
+            },
+          },
+        }),
+      );
+      expect(decision.verification?.commentId).toBe('IC_edited_latest');
+      expect(decision.verification?.status).toBe('passed');
+      expect(decision.verification?.reason).toBe('merge_ready');
+    });
+
     it('returns typed errors for malformed and GraphQL failure payloads', () => {
       expect(parseGitHubPullRequestDecisionGraphQl('{}', 'not-a-url')).toEqual({
         kind: 'error',

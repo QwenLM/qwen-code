@@ -170,7 +170,10 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
       onOpenPrConsole,
     });
 
-    act(() => summary(container).click());
+    const trigger = summary(container);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    act(() => trigger.click());
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
     const sheet = portalRoot.querySelector(
       '[data-web-shell-session-action-sheet]',
     );

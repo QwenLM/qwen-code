@@ -102,6 +102,14 @@ interface SessionPrBadgeProps {
    * back to opening the PR on GitHub.
    */
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
+  /**
+   * Workspace owning the session. When supplied inside a
+   * {@link PrConsoleOpenerContext}, plain clicks open the in-app decision
+   * console for that workspace without threading an explicit callback.
+   */
+  workspaceCwd?: string;
+  gitCwd?: string;
+  gitSessionId?: string;
 }
 
 export interface PrConsoleOpenRequest {
@@ -1011,8 +1019,24 @@ export function SessionPrBadge({
   watchIconOnly = false,
   onActivate,
   onOpenPrConsole,
+  workspaceCwd,
+  gitCwd,
+  gitSessionId,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
+  const contextOpenPrConsole = usePrConsoleOpener();
+  const resolvedOpenPrConsole =
+    onOpenPrConsole ??
+    (workspaceCwd && contextOpenPrConsole
+      ? (pr: DaemonSessionPrInfo) =>
+          contextOpenPrConsole({
+            number: pr.number,
+            url: pr.url,
+            workspaceCwd,
+            gitCwd,
+            gitSessionId,
+          })
+      : undefined);
   const openExternalLink = useExternalLinkOpener();
   const autofixPr = useAutofixPrOptional();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
@@ -1120,17 +1144,20 @@ export function SessionPrBadge({
         }}
       >
         <TooltipTrigger asChild>
-          {onActivate || onOpenPrConsole ? (
+          {onActivate || resolvedOpenPrConsole ? (
             <button
               type="button"
               className={badgeClassName}
               data-web-shell-pr-badge=""
-              data-web-shell-pr-open-console={onOpenPrConsole ? '' : undefined}
+              data-web-shell-pr-open-console={
+                resolvedOpenPrConsole ? '' : undefined
+              }
               aria-label={ariaParts.join(' · ')}
               aria-haspopup="dialog"
               {...(tabIndex !== undefined ? { tabIndex } : {})}
               onClick={(event) => {
                 event.stopPropagation();
+                dismissSelf();
                 // A desktop mouse in a narrow drawer still means "open in a new
                 // tab" with a modifier held; the button has no href to honor it.
                 if (
@@ -1147,7 +1174,7 @@ export function SessionPrBadge({
                   return;
                 }
                 event.preventDefault();
-                const handled = onOpenPrConsole?.(primary);
+                const handled = resolvedOpenPrConsole?.(primary);
                 if (handled === false) {
                   openPrInNewTab();
                   return;
