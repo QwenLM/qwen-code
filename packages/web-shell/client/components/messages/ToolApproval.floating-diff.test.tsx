@@ -30,8 +30,11 @@ beforeEach(() => {
       if (this.hasAttribute('data-plan-interactive')) {
         return new DOMRect(0, 100, 500, height);
       }
-      const first = this.lastElementChild?.textContent === 'first change';
-      return new DOMRect(0, first ? 100 + offset : 120, 500, 18);
+      if (this.lastElementChild?.textContent === 'first change') {
+        const region = this.closest('[data-plan-interactive]')!;
+        return new DOMRect(0, 100 + offset - region.scrollTop, 500, 18);
+      }
+      return new DOMRect(0, 120, 500, 18);
     },
   );
 });
@@ -111,8 +114,7 @@ it('preserves manual scroll until the next request', () => {
   expect(renderDiff('two').scrollTop).toBeCloseTo(762.5);
 });
 
-it('waits for a hidden pane to become visible and then stops observing', () => {
-  height = 0;
+function mockResizeObserver() {
   const disconnect = vi.fn();
   const observe = vi.fn();
   let resize!: () => void;
@@ -126,6 +128,44 @@ it('waits for a hidden pane to become visible and then stops observing', () => {
       disconnect = disconnect;
     },
   );
+  return { observe, disconnect, resize: () => resize() };
+}
+
+it('does not observe an already visible pane', () => {
+  const { observe } = mockResizeObserver();
+  renderDiff();
+  expect(observe).not.toHaveBeenCalled();
+});
+
+it('leaves a hidden pane at the top without ResizeObserver', () => {
+  height = 0;
+  vi.stubGlobal('ResizeObserver', undefined);
+  expect(renderDiff().scrollTop).toBe(0);
+});
+
+it('disconnects when a hidden approval is dismissed before resize', () => {
+  height = 0;
+  const { observe, disconnect } = mockResizeObserver();
+  const region = renderDiff();
+  expect(observe).toHaveBeenCalledWith(region);
+  expect(disconnect).not.toHaveBeenCalled();
+  act(() => root.render(null));
+  expect(disconnect).toHaveBeenCalled();
+});
+
+it('reveals the first change relative to the existing scroll position', () => {
+  height = 0;
+  const { resize } = mockResizeObserver();
+  const region = renderDiff();
+  height = 150;
+  region.scrollTop = 100;
+  resize();
+  expect(region.scrollTop).toBeCloseTo(462.5);
+});
+
+it('waits for a hidden pane to become visible and then stops observing', () => {
+  height = 0;
+  const { observe, disconnect, resize } = mockResizeObserver();
   const region = renderDiff();
   expect(observe).toHaveBeenCalledWith(region);
   resize();
