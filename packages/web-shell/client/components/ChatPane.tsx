@@ -188,6 +188,10 @@ import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
+import {
+  buildComposerCompressionStripProps,
+  hasComposerSubmissionAttachments,
+} from './composer/composer-compression-strip-policy';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
 import { useApprovalModes } from '../hooks/useApprovalModes';
@@ -1324,9 +1328,8 @@ export function ChatPane({
         return true;
       }
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
-      const slashCommand = trimmed
-        .match(SLASH_COMMAND_PATTERN)?.[1]
-        ?.toLowerCase();
+      const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
+      const slashCommand = slashMatch?.[1]?.toLowerCase();
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1337,11 +1340,22 @@ export function ChatPane({
         );
         return true;
       }
-      if (slashCommand === 'compress' && backendCompressContext) {
-        runBackendCompressSlashCommand(contextUsageControlsRef.current, (key) =>
-          reportError(new Error(t(key)), t('messageDelete.commandFailed')),
-        );
-        return true;
+      if (slashCommand === 'compress') {
+        const controls = contextUsageControlsRef.current;
+        if (backendCompressContext || controls?.canCompress) {
+          if (hasComposerSubmissionAttachments(images, files, metadata)) {
+            const message = t('composerCompression.attachmentsUnsupported');
+            reportError(new Error(message), message);
+            return false;
+          }
+          runBackendCompressSlashCommand(
+            controls,
+            (key) =>
+              reportError(new Error(t(key)), t('messageDelete.commandFailed')),
+            trimmed.slice(slashMatch?.[0].length ?? 0).trim(),
+          );
+          return true;
+        }
       }
       const planOperation = planCommand
         ? parsePlanCommand(planCommand[1] ?? '', planMode)
@@ -2535,8 +2549,21 @@ export function ChatPane({
       : paneStatus === 'approval'
         ? styles.paneStatusApproval
         : styles.paneStatusRunning;
+  const compression = buildComposerCompressionStripProps(
+    contextUsageControls,
+    observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
+    observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
+    connection.sessionId,
+    contextUsageAvailable && onOpenContextUsage
+      ? handleOpenContextUsage
+      : undefined,
+    () => (isCoarsePointerDevice() ? undefined : editorRef.current?.focus()),
+  );
   const showComposerStatus =
-    !readOnly && (queuedPrompts.length > 0 || liveGoalSnapshot?.goal);
+    !readOnly &&
+    (queuedPrompts.length > 0 ||
+      liveGoalSnapshot?.goal ||
+      Boolean(compression.controls));
   const headerPrWorkspaces =
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
@@ -2942,6 +2969,7 @@ export function ChatPane({
                           </div>
                         )}
                         <StreamingStatus
+                          compression={compression}
                           showResponseTokensPerSecond={
                             showResponseTokensPerSecond && !approvalActive
                           }
@@ -2980,6 +3008,7 @@ export function ChatPane({
                         />
                         {showComposerStatus && (
                           <ComposerStatusStack
+                            compression={compression}
                             queued={{
                               prompts: queuedPrompts,
                               t,
@@ -3041,17 +3070,13 @@ export function ChatPane({
                       queuedMessages: queuedTexts,
                       onPopQueuedMessages: editLastQueuedPrompt,
                       onClearQueuedMessages: clearQueuedPrompts,
-                      tokenCount: observedContextUsageAvailable
-                        ? (connection.tokenCount ?? 0)
-                        : 0,
-                      contextWindow: observedContextUsageAvailable
-                        ? (connection.contextWindow ?? 0)
-                        : 0,
+                      tokenCount: compression.tokenCount,
+                      contextWindow: compression.contextWindow,
                       onShowContextUsage: contextUsageAvailable
                         ? handleShowContextUsage
                         : undefined,
                       contextUsageControls: onOpenContextUsage
-                        ? contextUsageControls
+                        ? compression.controls
                         : undefined,
                       onOpenContextUsage:
                         contextUsageAvailable && onOpenContextUsage

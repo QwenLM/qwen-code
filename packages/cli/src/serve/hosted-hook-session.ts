@@ -1138,6 +1138,12 @@ export class HostedHookSession {
     return this.catalog && structuredClone(this.catalog);
   }
 
+  hasHooks(event: HookEventName | string): boolean {
+    return (
+      this.catalog?.hooks.some((hook) => hook.eventName === event) ?? false
+    );
+  }
+
   setMessagesProvider(provider?: () => Array<Record<string, unknown>>): void {
     this.messagesProvider = provider;
   }

@@ -110,8 +110,8 @@ const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
       ['.workspacePickerLabel', 12, 1.33334, 16],
       ['.sessionDetailsTooltip', 12, 1.66667, 20],
       ['.sessionSearchSnippet', 12, 1.33334, 16],
-      ['.sessionAttention', 12, 1.66667, 20],
-      ['.sessionContinuation', 12, 1.66667, 20],
+      ['.sessionAttention', 11, 1.5, 16.5],
+      ['.sessionContinuation', 11, 1.5, 16.5],
       [
         '.sessionSecondaryMeta .sessionAttention, .sessionSecondaryMeta .sessionContinuation',
         11,
