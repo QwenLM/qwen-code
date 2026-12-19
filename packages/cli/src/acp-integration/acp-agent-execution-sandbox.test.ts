@@ -124,9 +124,14 @@ vi.mock('./session/Session.js', () => ({
   registerCreateSubSessionTool: vi.fn().mockResolvedValue(undefined),
 }));
 
+import * as languageUtils from '@qwen-code/serve/support/i18n/languageUtils.js';
 import { runAcpAgent } from './acpAgent.js';
 import { loadCliConfig } from '../config/config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  executionSandboxPolicyBinding,
+  SERVE_EXECUTION_SANDBOX_BINDING_ENV,
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 
 function makeSandboxedMockConfig(cwd: string, sessionId: string) {
   const sandboxPolicy = {
@@ -315,6 +320,39 @@ describe('ACP agent under tools.executionSandbox', () => {
     await runPromise;
   });
 
+  it('switches UI language without writing user settings or output files', async () => {
+    const write = vi
+      .spyOn(languageUtils, 'writeOutputLanguageAndRegisterPath')
+      .mockImplementation(() => {});
+    try {
+      const run = runAcpAgent(bootstrap.config, settings, {
+        acp: true,
+      } as CliArgs);
+      await vi.waitFor(() => expect(transport.agent).toBeDefined());
+      const agent = transport.agent!;
+      await agent.initialize({ protocolVersion: 1 });
+      const { sessionId } = await agent.newSession({ cwd, mcpServers: [] });
+      vi.mocked(settings.setValue).mockClear();
+      await expect(
+        agent.extMethod!(SERVE_CONTROL_EXT_METHODS.sessionLanguage, {
+          sessionId,
+          language: 'en',
+          syncOutputLanguage: true,
+        }),
+      ).resolves.toMatchObject({
+        language: 'en',
+        outputLanguage: null,
+        refreshed: false,
+      });
+      expect(settings.setValue).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      transport.close();
+      await run;
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it('rejects session MCP servers, blocked ext-methods, and file rewind while permitting conversation-only rewind', async () => {
     const argv = { acp: true } as unknown as CliArgs;
     const runPromise = runAcpAgent(bootstrap.config, settings, argv);
@@ -392,5 +430,56 @@ describe('ACP agent under tools.executionSandbox', () => {
         externalToolGuardRequired: true,
       }),
     ).rejects.toThrow('does not support managed ACP runtime');
+  });
+
+  it.each([{}, { backend: 'auto' as const }])(
+    'initializes when the daemon pins %j and the ACP child resolves auto',
+    async (backend) => {
+      const argv = { acp: true } as unknown as CliArgs;
+      process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV] =
+        executionSandboxPolicyBinding({
+          ...backend,
+          filesystem: 'workspace-write',
+          network: 'closed',
+        });
+      try {
+        const runPromise = runAcpAgent(bootstrap.config, settings, argv);
+        await vi.waitFor(() => expect(transport.agent).toBeDefined());
+        await expect(
+          transport.agent!.initialize({ protocolVersion: 1 }),
+        ).resolves.toMatchObject({
+          agentCapabilities: { mcpCapabilities: { sse: false, http: false } },
+        });
+        transport.close();
+        await runPromise;
+      } finally {
+        delete process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV];
+      }
+    },
+  );
+
+  it('refuses initialize when the operator policy drifted after the daemon pinned it', async () => {
+    const argv = { acp: true } as unknown as CliArgs;
+    process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV] =
+      executionSandboxPolicyBinding({
+        backend: 'auto',
+        filesystem: 'read-only',
+        network: 'closed',
+      });
+    try {
+      const runPromise = runAcpAgent(bootstrap.config, settings, argv);
+      await vi.waitFor(() => expect(transport.agent).toBeDefined());
+      await expect(
+        transport.agent!.initialize({ protocolVersion: 1 }),
+      ).rejects.toMatchObject({
+        code: -32602,
+        data: { errorKind: 'unsupported_operation' },
+      });
+      expect(vi.mocked(loadCliConfig)).not.toHaveBeenCalled();
+      transport.close();
+      await runPromise;
+    } finally {
+      delete process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV];
+    }
   });
 });

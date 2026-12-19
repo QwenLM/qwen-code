@@ -9,12 +9,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   addModelStatisticsGap,
+  boundManagedCommittedContext,
   boundManagedModelStatistics,
   createManagedModelStatistics,
   type ManagedModelStatistics,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
   upgradeManagedModelStatisticsToV2,
+  validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
 import type { ModelInvocationObservation } from '../telemetry/model-observation.js';
 
@@ -61,9 +63,11 @@ const observation = (
 
 describe('bounded Managed model statistics', () => {
   it.each(fixtures.valid)('accepts shared $name', ({ kind, body }) => {
+    expect(() => validateManagedStatisticsEnvelope(kind, body)).not.toThrow();
     expect(parseManagedStatisticsEnvelope(kind, body)).toEqual(body);
   });
   it.each(fixtures.invalid)('rejects shared $name', ({ kind, body }) => {
+    expect(() => validateManagedStatisticsEnvelope(kind, body)).toThrow();
     expect(() => parseManagedStatisticsEnvelope(kind, body)).toThrow();
   });
   it.each(fixturesV2.valid)('accepts shared v2 $name', ({ kind, body }) => {
@@ -71,6 +75,22 @@ describe('bounded Managed model statistics', () => {
   });
   it.each(fixturesV2.invalid)('rejects shared v2 $name', ({ kind, body }) => {
     expect(() => parseManagedStatisticsEnvelope(kind, body)).toThrow();
+  });
+
+  it('returns copies that share no object with their input', () => {
+    const { kind, body } = fixtures.valid.find(
+      ({ name }) => name === 'main-zero',
+    )!;
+    const original = structuredClone(body);
+    const parsed = parseManagedStatisticsEnvelope(kind, body);
+    const statistics = boundManagedModelStatistics(parsed.statistics);
+    const context = boundManagedCommittedContext(parsed.context!);
+    statistics.totals.requests.total = 7;
+    context.breakdown.messages = 7;
+    expect(parsed).toEqual(original);
+    parsed.statistics.totals.requests.total = 7;
+    parsed.context!.breakdown.messages = 7;
+    expect(body).toEqual(original);
   });
 
   it.each([-1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(

@@ -331,9 +331,7 @@ function validateBucket(value: unknown, version: 1 | 2): void {
   count(b['backoffRetries'], 'backoffRetries');
 }
 
-export function parseManagedModelStatistics(
-  value: unknown,
-): ManagedModelStatistics {
+function validateStatistics(value: unknown): void {
   const s = closed(
     value,
     [
@@ -455,12 +453,9 @@ export function parseManagedModelStatistics(
     MANAGED_MODEL_STATISTICS_LIMITS.statisticsBytes,
     'statistics',
   );
-  return structuredClone(value) as ManagedModelStatistics;
 }
 
-export function parseManagedCommittedContext(
-  value: unknown,
-): ManagedCommittedContext {
+function validateContext(value: unknown): void {
   const c = closed(
     value,
     [
@@ -523,13 +518,13 @@ export function parseManagedCommittedContext(
   flag(c['attributionComplete'], 'attributionComplete');
   flag(c['detailsTruncated'], 'detailsTruncated');
   byteLimit(value, MANAGED_MODEL_STATISTICS_LIMITS.contextBytes, 'context');
-  return structuredClone(value) as ManagedCommittedContext;
 }
 
-export function parseManagedStatisticsEnvelope(
+/** Checks an envelope without copying it; parseManagedStatisticsEnvelope copies. */
+export function validateManagedStatisticsEnvelope(
   kind: string,
   value: unknown,
-): ManagedStatisticsEnvelope {
+): void {
   const main = kind === MANAGED_MODEL_STATISTICS_KINDS.main;
   const hook = kind === MANAGED_MODEL_STATISTICS_KINDS.hook;
   if (!main && !hook && kind !== MANAGED_MODEL_STATISTICS_KINDS.snapshot)
@@ -575,14 +570,22 @@ export function parseManagedStatisticsEnvelope(
     if (b['budget'] !== null) count(b['budget'], 'budget');
     rawTokens(b['outputTokensAtTurnStart'], 'outputTokensAtTurnStart');
   }
-  parseManagedModelStatistics(e['statistics']);
+  validateStatistics(e['statistics']);
   if (e['context'] !== null) {
     if (!main) fail('only main carries context');
-    const context = parseManagedCommittedContext(e['context']);
+    validateContext(e['context']);
+    const context = e['context'] as ManagedCommittedContext;
     if (context.turnId !== e['turnId'] || context.model !== e['model'])
       fail('context binding');
   }
   byteLimit(value, MANAGED_MODEL_STATISTICS_LIMITS.envelopeBytes, 'envelope');
+}
+
+export function parseManagedStatisticsEnvelope(
+  kind: string,
+  value: unknown,
+): ManagedStatisticsEnvelope {
+  validateManagedStatisticsEnvelope(kind, value);
   return structuredClone(value) as ManagedStatisticsEnvelope;
 }
 
@@ -973,7 +976,8 @@ export function boundManagedModelStatistics(
     result.models = [];
     result.modelBreakdownOmitted = true;
   }
-  return parseManagedModelStatistics(result);
+  validateStatistics(result);
+  return result;
 }
 
 export function boundManagedCommittedContext(
@@ -993,5 +997,6 @@ export function boundManagedCommittedContext(
     result.details.pop();
     result.detailsTruncated = true;
   }
-  return parseManagedCommittedContext(result);
+  validateContext(result);
+  return result;
 }
