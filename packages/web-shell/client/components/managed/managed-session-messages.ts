@@ -90,6 +90,19 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function appendRecordId(
+  ids: string[] | undefined,
+  id: string | undefined,
+): string[] | undefined {
+  if (!id) return ids;
+  if (!ids || ids.length === 0) return [id];
+  return ids.includes(id) ? ids : [...ids, id];
+}
+
 function structuredToolOutput(
   data: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
@@ -140,6 +153,7 @@ interface ManagedMessageProjectionState {
   // Indices of assistant/thinking messages with isStreaming === true.
   streamingIndices: Set<number>;
   textMessageIndex: number | undefined;
+  textMessagePartMixed: boolean;
   currentTurnId?: string;
 }
 
@@ -151,6 +165,7 @@ function createManagedMessageProjectionState(): ManagedMessageProjectionState {
     runtimeFailed: new Map(),
     streamingIndices: new Set(),
     textMessageIndex: undefined,
+    textMessagePartMixed: false,
     currentTurnId: undefined,
   };
 }
@@ -175,7 +190,8 @@ function appendManagedEvents(
 ): void {
   const { toolIndexByKey, openToolKeys, runtimeFailed, streamingIndices } =
     state;
-  let { messages, textMessageIndex, currentTurnId } = state;
+  let { messages, textMessageIndex, textMessagePartMixed, currentTurnId } =
+    state;
   // Copy-on-write per batch: previously published Message / tools / ACPToolCall
   // objects stay untouched (===) across appends, while messages created or
   // cloned within this batch are mutated in place without repeated cloning.
@@ -245,6 +261,7 @@ function appendManagedEvents(
   const settle = () => {
     stopStreaming();
     textMessageIndex = undefined;
+    textMessagePartMixed = false;
   };
   for (const event of events) {
     // Approval and deliverable updates carry no Turn transcript row, so they
@@ -336,10 +353,12 @@ function appendManagedEvents(
           return [];
         }
       });
+      const itemId = nonEmptyString(data['itemId']);
       pushMessage({
         id,
         role: 'user',
         ...(event.turnId ? { promptId: event.turnId } : {}),
+        ...(itemId ? { sourceRecordIds: [itemId] } : {}),
         content: prompt
           .map((block: unknown) => record(block)['text'])
           .filter((text): text is string => typeof text === 'string')
@@ -355,6 +374,8 @@ function appendManagedEvents(
     ) {
       const role = event.type === 'assistant_delta' ? 'assistant' : 'thinking';
       const text = typeof data['text'] === 'string' ? data['text'] : '';
+      const itemId = nonEmptyString(data['itemId']);
+      const partId = nonEmptyString(data['contentPartId']);
       const currentText =
         textMessageIndex !== undefined
           ? (messages[textMessageIndex] as Extract<
@@ -375,22 +396,51 @@ function appendManagedEvents(
         const message: Extract<Message, { role: 'assistant' | 'thinking' }> = {
           id,
           role,
+          ...(itemId ? { sourceRecordIds: [itemId] } : {}),
+          ...(partId ? { segmentId: partId } : {}),
           content: text,
           isStreaming: true,
           timestamp: event.at,
         };
         textMessageIndex = pushMessage(message);
+        textMessagePartMixed = false;
         streamingIndices.add(textMessageIndex);
-      } else if (text.length > 0 || !currentText.isStreaming) {
-        const mutableText = ensureMutableMessage(textMessageIndex!) as Extract<
-          Message,
-          { role: 'assistant' | 'thinking' }
-        >;
-        mutableText.content += text;
-        // A runtime_failed only stopped the spinner: a Turn that keeps
-        // streaming after it must show as live again.
-        mutableText.isStreaming = true;
-        streamingIndices.add(textMessageIndex!);
+      } else {
+        const nextRecords = appendRecordId(currentText.sourceRecordIds, itemId);
+        const recordsChanged = nextRecords !== currentText.sourceRecordIds;
+        let nextSegmentId = currentText.segmentId;
+        let segmentChanged = false;
+        if (partId) {
+          if (currentText.segmentId === undefined && !textMessagePartMixed) {
+            nextSegmentId = partId;
+            segmentChanged = true;
+          } else if (currentText.segmentId !== partId) {
+            nextSegmentId = undefined;
+            segmentChanged = currentText.segmentId !== undefined;
+            textMessagePartMixed = true;
+          }
+        }
+        if (
+          text.length > 0 ||
+          !currentText.isStreaming ||
+          recordsChanged ||
+          segmentChanged
+        ) {
+          const mutableText = ensureMutableMessage(
+            textMessageIndex!,
+          ) as Extract<Message, { role: 'assistant' | 'thinking' }>;
+          if (recordsChanged && nextRecords) {
+            mutableText.sourceRecordIds = nextRecords;
+          }
+          if (segmentChanged) {
+            mutableText.segmentId = nextSegmentId;
+          }
+          mutableText.content += text;
+          // A runtime_failed only stopped the spinner: a Turn that keeps
+          // streaming after it must show as live again.
+          mutableText.isStreaming = true;
+          streamingIndices.add(textMessageIndex!);
+        }
       }
     } else if (event.type === 'agent_started') {
       settle();
@@ -419,10 +469,12 @@ function appendManagedEvents(
           callId: key,
           toolName: toolName ?? (result ? 'run_shell_command' : itemId),
           status: 'pending',
+          sourceRecordIds: [itemId],
         };
         const message: Message = {
           id,
           role: 'tool_group',
+          sourceRecordIds: [itemId],
           tools: [tool],
           timestamp: event.at,
         };
@@ -459,8 +511,11 @@ function appendManagedEvents(
             { role: 'tool_group' }
           >
         ).tools[0]!;
-      if (typeof callId === 'string' && readTool().toolCallId !== callId) {
-        writeTool().toolCallId = callId;
+      if (typeof callId === 'string') {
+        const trimmedCallId = callId.trim();
+        if (readTool().toolCallId !== trimmedCallId) {
+          writeTool().toolCallId = trimmedCallId;
+        }
       }
       if (Number.isSafeInteger(data['sourceSequence'])) {
         const revision = Number(data['sourceSequence']);
@@ -690,6 +745,7 @@ function appendManagedEvents(
   }
   state.messages = messages;
   state.textMessageIndex = textMessageIndex;
+  state.textMessagePartMixed = textMessagePartMixed;
   state.currentTurnId = currentTurnId;
 }
 

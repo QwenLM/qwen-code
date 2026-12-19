@@ -21,6 +21,11 @@ import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
+import type { MessageListHandle } from '../MessageList';
+import {
+  managedTrajectoryOwnerKey,
+  useManagedTrajectoryNavigation,
+} from '../../trajectory/use-managed-trajectory-navigation';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
@@ -946,15 +951,14 @@ function ManagedSessionsContent({
     kind?: string;
     requestId: number;
   }>();
-  const openRightPanel = (target: {
-    sessionId: string;
-    itemId?: string;
-    kind?: string;
-  }) => {
-    captureOutputTrigger();
-    setDeliverablePanelState(undefined);
-    setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
-  };
+  const openRightPanel = useCallback(
+    (target: { sessionId: string; itemId?: string; kind?: string }) => {
+      captureOutputTrigger();
+      setDeliverablePanelState(undefined);
+      setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
+    },
+    [captureOutputTrigger],
+  );
   const hasAnyRightPanelSurface = hasAnyManagedRightPanelSurface(provider);
   const restoredPanelRef = useRef<{
     provider: ManagedAgentProvider;
@@ -1552,6 +1556,55 @@ function ManagedSessionsContent({
       ),
     [baseMessages, retryableTurnTarget?.errorMessageId],
   );
+  const messageListRef = useRef<MessageListHandle | null>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const trajectoryOwnerRef = useRef<string | undefined>(undefined);
+  trajectoryOwnerRef.current = managedTrajectoryOwnerKey(
+    provider.storageKey,
+    sessionId,
+  );
+  const setRightPanelFullscreen = rightPanelLayout.setFullscreen;
+  const closeRightPanelForLocate = useCallback(() => {
+    if (sessionId) {
+      markManagedPanelClosed(`${provider.storageKey}:${sessionId}`);
+    }
+    setRightPanelFullscreen(false);
+    setOutputTarget(undefined);
+  }, [provider.storageKey, sessionId, setRightPanelFullscreen]);
+  const restoreRightPanelForLocate = useCallback(
+    () => setRightPanelFullscreen(false),
+    [setRightPanelFullscreen],
+  );
+  const openTrajectoryFromChat = useCallback(
+    (targetSessionId: string) =>
+      openRightPanel({ sessionId: targetSessionId, kind: 'trajectory' }),
+    [openRightPanel],
+  );
+  const currentTrajectoryOwner = useCallback(
+    () => trajectoryOwnerRef.current,
+    [],
+  );
+  const currentTrajectoryMessages = useCallback(() => messagesRef.current, []);
+  const currentTrajectoryTranscript = useCallback(
+    () => messageListRef.current,
+    [],
+  );
+  const { trajectorySessionId, openFromChat, trajectoryNavigation } =
+    useManagedTrajectoryNavigation({
+      providerKey: provider.storageKey,
+      sessionId,
+      canOpenTrajectory: typeof provider.getTranscript === 'function',
+      interactive,
+      open: outputPanelVisible,
+      currentOwner: currentTrajectoryOwner,
+      messages: currentTrajectoryMessages,
+      transcript: currentTrajectoryTranscript,
+      floating: !canDockRightPanel || rightPanelFloating,
+      onClosePanel: closeRightPanelForLocate,
+      onRestoreLayout: restoreRightPanelForLocate,
+      onOpenTrajectory: openTrajectoryFromChat,
+    });
   const chatController = useManagedChatControllerFromState({
     provider,
     clientId,
@@ -3604,8 +3657,11 @@ function ManagedSessionsContent({
               <ChatSurface
                 controller={chatController}
                 className={pageStyles.chatSurface}
+                transcriptRef={messageListRef}
                 transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
+                  trajectorySessionId,
+                  trajectoryOpenFromChat: openFromChat,
                   userShellActions,
                   showRetryHint:
                     (Boolean(pendingHere) ||
@@ -4501,6 +4557,7 @@ function ManagedSessionsContent({
               currentModel={selectedModel ?? modelContext?.modelId ?? undefined}
               compression={compression.controls}
               contextRevision={contextUsageRevision}
+              trajectoryNavigation={trajectoryNavigation}
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
               initialKind={outputTarget.kind}
