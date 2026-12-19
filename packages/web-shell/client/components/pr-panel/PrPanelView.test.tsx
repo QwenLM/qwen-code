@@ -322,6 +322,7 @@ describe('PrPanelView', () => {
       108,
       undefined,
       undefined,
+      'org/repo',
     );
     expect(
       container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
@@ -636,7 +637,7 @@ describe('PrPanelView', () => {
 
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Frepo',
-      '/github/prs/108/state',
+      '/github/prs/108/state?repo=org%2Frepo',
       'POST /workspaces/:workspace/github/prs/:number/state',
       expect.objectContaining({
         method: 'POST',
@@ -712,7 +713,7 @@ describe('PrPanelView', () => {
 
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Frepo',
-      '/github/prs/108/rerun-failed-checks',
+      '/github/prs/108/rerun-failed-checks?repo=org%2Frepo',
       'POST /workspaces/:workspace/github/prs/:number/rerun-failed-checks',
       expect.objectContaining({
         method: 'POST',
@@ -827,7 +828,7 @@ describe('PrPanelView', () => {
 
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Frepo',
-      '/github/prs/108/labels',
+      '/github/prs/108/labels?repo=org%2Frepo',
       'POST /workspaces/:workspace/github/prs/:number/labels',
       expect.objectContaining({
         method: 'POST',
@@ -860,5 +861,40 @@ describe('PrPanelView', () => {
     expect(
       container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
     ).toHaveLength(3);
+  });
+
+  it('forwards explicit repo selector to both decision and lazy-loaded files requests', async () => {
+    workspaceJsonRequest.mockResolvedValueOnce(sampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValueOnce(sampleFilesPayload());
+
+    mount({
+      repo: 'OtherOrg/other-repo',
+      gitCwd: '/repo/wt',
+      gitSessionId: 'sess-x',
+    });
+    await flush();
+
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      '%2Frepo',
+      expect.stringContaining('repo=OtherOrg%2Fother-repo'),
+      'GET /workspaces/:workspace/github/prs/:number/decision',
+      expect.anything(),
+    );
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-panel-tab-changes"]',
+        )!
+        .click();
+    });
+    await flush();
+
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+      108,
+      '/repo/wt',
+      'sess-x',
+      'OtherOrg/other-repo',
+    );
   });
 });

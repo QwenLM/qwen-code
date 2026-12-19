@@ -15,6 +15,9 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.actions.copyLink': 'Copy PR link',
   'prPanel.actions.linkCopied': 'PR link copied',
   'prPanel.actions.copyFailed': 'Unable to copy PR link',
+  'prPanel.actions.openInPanel': 'Open in panel',
+  'prPanel.actions.openInPanelFor': (v) =>
+    `Open PR #${v?.['number'] ?? ''} in right panel`,
   'prPanel.actions.moreActions': 'More PR actions',
   'prPanel.actions.editLabels': 'Edit labels',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
@@ -86,6 +89,9 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.actions.copyLink': '复制 PR 链接',
   'prPanel.actions.linkCopied': '已复制 PR 链接',
   'prPanel.actions.copyFailed': '无法复制 PR 链接',
+  'prPanel.actions.openInPanel': '在右侧栏打开',
+  'prPanel.actions.openInPanelFor': (v) =>
+    `在右侧栏打开 PR #${v?.['number'] ?? ''}`,
   'prPanel.actions.moreActions': '更多 PR 操作',
   'prPanel.actions.editLabels': '编辑标签',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
@@ -155,6 +161,9 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.actions.copyLink': '複製 PR 連結',
   'prPanel.actions.linkCopied': '已複製 PR 連結',
   'prPanel.actions.copyFailed': '無法複製 PR 連結',
+  'prPanel.actions.openInPanel': '在右側欄開啟',
+  'prPanel.actions.openInPanelFor': (v) =>
+    `在右側欄開啟 PR #${v?.['number'] ?? ''}`,
   'prPanel.actions.moreActions': '更多 PR 操作',
   'prPanel.actions.editLabels': '編輯標籤',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
@@ -224,6 +233,9 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.actions.copyLink': 'Копировать ссылку на PR',
   'prPanel.actions.linkCopied': 'Ссылка на PR скопирована',
   'prPanel.actions.copyFailed': 'Не удалось скопировать ссылку на PR',
+  'prPanel.actions.openInPanel': 'Открыть в панели',
+  'prPanel.actions.openInPanelFor': (v) =>
+    `Открыть PR #${v?.['number'] ?? ''} в правой панели`,
   'prPanel.actions.moreActions': 'Другие действия с PR',
   'prPanel.actions.editLabels': 'Изменить метки',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
@@ -297,6 +309,9 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.actions.copyLink': 'نسخ رابط طلب السحب',
   'prPanel.actions.linkCopied': 'تم نسخ رابط طلب السحب',
   'prPanel.actions.copyFailed': 'تعذّر نسخ رابط طلب السحب',
+  'prPanel.actions.openInPanel': 'فتح في اللوحة',
+  'prPanel.actions.openInPanelFor': (v) =>
+    `فتح طلب السحب #${v?.['number'] ?? ''} في اللوحة اليمنى`,
   'prPanel.actions.moreActions': 'المزيد من إجراءات طلب السحب',
   'prPanel.actions.editLabels': 'تعديل التصنيفات',
   'prPanel.actions.closePrConfirmPrompt': (v) =>

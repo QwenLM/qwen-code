@@ -20,6 +20,7 @@ export interface PrPanelTabData {
   prState?: PrTabState;
   initialSection?: PrPanelSection;
   initialFragment?: string;
+  navigationSeq?: number;
   gitCwd?: string;
   gitSessionId?: string;
 }

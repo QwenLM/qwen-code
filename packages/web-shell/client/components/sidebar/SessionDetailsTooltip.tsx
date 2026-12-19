@@ -28,10 +28,12 @@ import {
   FolderClosedIcon,
   GitBranchIcon,
   ListTreeIcon,
+  PanelRightIcon,
   RadioTowerIcon,
   RefreshCwIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
 import type { SessionStackDetails } from './SessionTreeControls';
 import { formatRetryStatusLabel } from './retry-status-label';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -226,6 +228,7 @@ function SessionPrDetailGroup({
 }) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
+  const openPrLink = usePrLinkOpener();
   const attention = derivePrAttention(session.sessionId, pr);
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
   const described = describePrAttention(attention, t);
@@ -306,6 +309,43 @@ function SessionPrDetailGroup({
             <span className="sr-only">{` · ${srSuffix}`}</span>
           ) : null}
         </a>
+        {!readOnly && openPrLink && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            tabIndex={actionTabIndex}
+            aria-label={t('prPanel.actions.openInPanelFor', {
+              number: pr.number,
+            })}
+            title={t('prPanel.actions.openInPanelFor', {
+              number: pr.number,
+            })}
+            className="shrink-0 gap-1 px-2 text-xs max-md:min-h-11 max-sm:min-w-10"
+            data-web-shell-session-pr-open-panel={pr.number}
+            onClick={(event) => {
+              event.stopPropagation();
+              const parsed = parseGitHubPrUrl(pr.url);
+              const opened = openPrLink({
+                prNumber: pr.number,
+                prUrl: parsed?.url ?? pr.url,
+                ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
+                prState: attention.isDraft ? 'draft' : pr.state,
+                workspaceCwd: session.workspaceCwd,
+                gitSessionId: session.sessionId,
+              });
+              if (opened) {
+                acknowledgePrAttention(session.sessionId, pr);
+                onActionTriggered?.();
+              }
+            }}
+          >
+            <PanelRightIcon aria-hidden="true" />
+            <span className="max-sm:sr-only">
+              {t('prPanel.actions.openInPanel')}
+            </span>
+          </Button>
+        )}
         {refreshable && (
           <Button
             type="button"

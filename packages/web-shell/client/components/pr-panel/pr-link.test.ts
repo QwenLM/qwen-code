@@ -5,9 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as realPrLink from './pr-link';
+import * as stubPrLink from './pr-link.transcript-stub';
 import {
   OPEN_PR_PANEL_EVENT,
   PrChatInsertContext,
@@ -254,5 +259,24 @@ describe('PR panel contexts', () => {
     );
     expect(opener).toBe(openerFn);
     expect(inserter).toBe(inserterFn);
+  });
+
+  it('keeps pr-link.transcript-stub exports in parity and wired in vite.lib.config.ts', () => {
+    expect(Object.keys(stubPrLink).sort()).toEqual(
+      Object.keys(realPrLink).sort(),
+    );
+    expect(stubPrLink.parseGitHubPrUrl()).toBeNull();
+    expect(stubPrLink.usePrLinkOpener()).toBeNull();
+    expect(stubPrLink.shouldInterceptPrLinkClick()).toBe(false);
+
+    const configPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../vite.lib.config.ts',
+    );
+    const configText = readFileSync(configPath, 'utf8');
+    expect(configText).toContain('./client/components/pr-panel/pr-link.ts');
+    expect(configText).toContain(
+      './client/components/pr-panel/pr-link.transcript-stub.ts',
+    );
   });
 });

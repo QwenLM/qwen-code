@@ -562,6 +562,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/pr-panel/pr-panel-messages.transcript-stub.ts',
     ],
     [
+      './client/components/pr-panel/pr-link.ts',
+      './client/components/pr-panel/pr-link.transcript-stub.ts',
+    ],
+    [
       './client/components/autofixPr/watch-fleet-messages.ts',
       './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
     ],

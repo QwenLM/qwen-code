@@ -80,6 +80,8 @@ import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
 import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
+import type { PrPanelTabData } from '../pr-panel/pr-tab-persistence';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import { BtwMessage } from '../messages/BtwMessage';
 import { explainDisplayLabel } from '../../utils/composerTasks';
@@ -445,6 +447,7 @@ export type ArtifactPanelTab =
       workspaceId?: string;
       sessionId?: string;
     }
+  | PrPanelTabData
   | {
       id: string;
       kind: 'workflow';
@@ -466,7 +469,13 @@ export type ArtifactPanelTab =
 type WorkspaceScopedArtifactPanelTab = Extract<
   ArtifactPanelTab,
   {
-    kind: 'review' | 'file' | 'artifact' | 'scheduled_task' | 'change_overview';
+    kind:
+      | 'review'
+      | 'file'
+      | 'artifact'
+      | 'scheduled_task'
+      | 'change_overview'
+      | 'pr';
   }
 >;
 
@@ -478,7 +487,8 @@ function isWorkspaceScopedTab(
     tab.kind === 'file' ||
     tab.kind === 'artifact' ||
     tab.kind === 'scheduled_task' ||
-    tab.kind === 'change_overview'
+    tab.kind === 'change_overview' ||
+    tab.kind === 'pr'
   );
 }
 
@@ -1035,6 +1045,8 @@ export function ArtifactPanel({
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'change_overview' ? (
       <FileDiffIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'pr' ? (
+      <PrPanelTabIcon state={tab.prState} className={styles.tabIconSvg} />
     ) : (
       <TabScheduledTaskIcon />
     );
@@ -1810,6 +1822,8 @@ export function ArtifactPanel({
             workspaceCwd={activeTab.workspaceCwd}
             sessionId={activeTab.sessionId}
           />
+        ) : activeTab.kind === 'pr' ? (
+          <PrPanelTabHost key={activeTab.id} tab={activeTab} />
         ) : activeTab.kind === 'turn_calls' ? (
           <TurnCallsPanel
             key={`${activeTab.sessionId}:${workspaceCwd}`}
