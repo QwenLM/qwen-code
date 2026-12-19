@@ -207,6 +207,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /autofix-pr/watches`: read-only batch watch listing across multiple
   // registered workspaces, deduplicating shared git clones per request.
   autofix_pr_watches_batch: { since: 'v1' },
+  // Branch CI guard (`GET /autofix-ci/status`, `POST /autofix-ci/probe`,
+  // `PUT /autofix-ci/config`, and their `/workspaces/:workspace/...` forms).
+  autofix_ci_guard: { since: 'v1' },
   session_monitor_tool_correlation: { since: 'v1' },
   session_stats: { since: 'v1' },
   session_lsp: { since: 'v1' },

@@ -306,6 +306,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   autofix_pr_watches_batch: NO_MANAGED_EQUIVALENT(
     'no /autofix-pr watch in a Managed workspace',
   ),
+  autofix_ci_guard: NO_MANAGED_EQUIVALENT(
+    'no local branch CI guard in a Managed workspace',
+  ),
   session_monitor_tool_correlation: {
     standing: 'managed',
     evidence: 'tool:monitor',

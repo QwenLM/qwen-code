@@ -401,6 +401,10 @@ import {
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
 } from './routes/autofix-pr-watches.js';
 import {
+  registerAutofixCiRoutes,
+  registerWorkspaceQualifiedAutofixCiRoutes,
+} from './routes/autofix-ci.js';
+import {
   registerAutofixPrFleetRoutes,
   type AutofixPrFleetAuditRouteHooks,
 } from './routes/autofix-pr-fleet.js';
@@ -3416,6 +3420,10 @@ export function createServeApp(
   // The /autofix-pr watches of a registered workspace's clone (the Web
   // Shell's "PR watches" page and scheduled-task cards). Read-only.
   registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, { workspaceRegistry });
+  registerWorkspaceQualifiedAutofixCiRoutes(app, {
+    workspaceRegistry,
+    mutate,
+  });
   registerWorkspaceQualifiedGitWorktreeRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
@@ -4388,6 +4396,12 @@ export function createServeApp(
   // (as `qwen autofix-pr status` lists them). Read-only.
   registerAutofixPrWatchesRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
+    isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+    captureGenerationAssertion: capturePrimaryGenerationAssertion,
+  });
+  registerAutofixCiRoutes(app, {
+    boundWorkspace: primaryBoundWorkspace,
+    mutate,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });

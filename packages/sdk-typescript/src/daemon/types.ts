@@ -6544,3 +6544,17 @@ export type {
   AutofixFleetCollisionGroupSummary,
   PrWatchAuditPhase,
 } from './autofix-fleet-types.js';
+export type {
+  DaemonAutofixCiAttempt,
+  DaemonAutofixCiConfig,
+  DaemonAutofixCiConfigPatch,
+  DaemonAutofixCiFixStrategy,
+  DaemonAutofixCiHealth,
+  DaemonAutofixCiMode,
+  DaemonAutofixCiOpenFixPr,
+  DaemonAutofixCiProbeAction,
+  DaemonAutofixCiProbeRequest,
+  DaemonAutofixCiProbeResponse,
+  DaemonAutofixCiProbeSummary,
+  DaemonAutofixCiStatus,
+} from './autofix-ci-types.js';
