@@ -10,7 +10,6 @@ export type TodoStopGuardContinuation = {
   attempt: number;
   maxAttempts: number;
   unfinishedCount: number;
-  toolClosure?: true;
 };
 
 export type TodoStopGuardDecision =
@@ -192,35 +191,6 @@ export class DaemonTodoStopGuard {
       attempt: this.#attempts + 1,
       maxAttempts: TODO_STOP_GUARD_MAX_ATTEMPTS,
       unfinishedCount: this.#unfinishedCount,
-    };
-  }
-
-  decideToolClosure(
-    currentAttempt: number,
-    hasRelevantBackgroundInput: boolean,
-  ): TodoStopGuardDecision {
-    if (this.#unfinishedCount > 0) {
-      return this.decide(hasRelevantBackgroundInput);
-    }
-    if (
-      !this.enabled ||
-      this.#suspended ||
-      this.#retryPaused ||
-      this.#awaitingQueuedPrompt ||
-      this.#attempts !== currentAttempt
-    ) {
-      return { kind: 'inactive' };
-    }
-    if (hasRelevantBackgroundInput) return { kind: 'deferred' };
-    if (currentAttempt >= TODO_STOP_GUARD_MAX_ATTEMPTS) {
-      return { kind: 'inactive' };
-    }
-    return {
-      kind: 'continue',
-      attempt: currentAttempt + 1,
-      maxAttempts: TODO_STOP_GUARD_MAX_ATTEMPTS,
-      unfinishedCount: 0,
-      toolClosure: true,
     };
   }
 
