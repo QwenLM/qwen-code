@@ -1823,6 +1823,15 @@ describe('git extension helpers', () => {
         tag_name: 'v1.0.0',
       });
 
+    it('skips release requests for an SCP remote containing ".."', async () => {
+      const source = 'git@gitlab.com:group/../owner/repo.git';
+      replyOnce(createResponse('missing', 404));
+      await expect(fromRelease({ source })).rejects.toThrow(
+        'Invalid GitHub repository source',
+      );
+      expect(mockHttpsGet).not.toHaveBeenCalled();
+    });
+
     it('preserves the abort reason for release metadata response errors', async () => {
       const responseError = new Error('response interrupted');
       const controller = new AbortController();
@@ -2512,14 +2521,20 @@ describe('git extension helpers', () => {
       expect(repo).toBe('my.gitignore-tools');
     });
 
-    it('should fail on a GitHub SSH URL', () =>
+    it.each([
+      'git@github.com:owner/repo.git',
+      'git@github.com:group/../owner/repo.git',
+    ])('should fail on a GitHub SSH URL (%s)', (source) =>
       expectInvalid(
-        'git@github.com:owner/repo.git',
+        source,
         'GitHub release-based extensions are not supported for SSH. You must use an HTTPS URI with a personal access token to download releases from private repositories. You can set your personal access token in the GITHUB_TOKEN environment variable and install the extension via SSH.',
-      ));
+      ),
+    );
 
     it.each([
       'git@gitlab.com:owner/repo.git',
+      'git@gitlab.com:group/../owner/repo.git',
+      'corp_alias:group/../owner/repo.git',
       'git@owned.invalid:owner/repo.git',
       'git@github.com.evil.com:owner/repo.git',
       'ssh-user@corp.example:owner/repo.git',
