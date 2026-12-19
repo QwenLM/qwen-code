@@ -8685,7 +8685,7 @@ describe('runNonInteractive', () => {
     },
   );
 
-  describe('event-bus agent loop opt-in', () => {
+  describe('event-bus agent loop', () => {
     const answerStream = () =>
       createStreamFromEvents([
         { type: LlmEventType.Content, value: 'Answer' },
