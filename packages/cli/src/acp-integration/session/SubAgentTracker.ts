@@ -22,6 +22,8 @@ import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/too
 import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { DAEMON_PERMISSION_CANCEL_REASON_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 
 import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
 import { ROOT_AGENT_IDENTITY, deriveSubagentIdentity } from './types.js';
@@ -37,6 +39,7 @@ import {
   interactionMetaFields,
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
+  unattendedPermissionNotice,
   resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
@@ -83,7 +86,10 @@ export class SubAgentTracker {
     private readonly client: AgentSideConnection,
     parentToolCallId: string,
     subagentType: string,
-    private readonly onPermissionCancel?: () => void,
+    private readonly onPermissionCancel?: (
+      rejectionReason?: string,
+      notice?: string,
+    ) => void,
     private readonly permissionRequester: PermissionRequester = (
       params,
       signal,
@@ -412,25 +418,42 @@ export class SubAgentTracker {
 
         let outcome: ToolConfirmationOutcome;
         let answers: Record<string, string> | undefined;
+        let rejectionReason: string | undefined;
+        let cancelReason: unknown;
         if (elicitationResult) {
+          cancelReason =
+            elicitationResult._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
           outcome = elicitationResult.outcome;
           answers = elicitationResult.answers;
         } else {
           // Request permission from client
           const output = await this.permissionRequester(params, abortSignal);
           outcome = resolvePermissionOutcome(output, offeredPermissionOptions);
+          rejectionReason = readPermissionRejectionReason(output, outcome);
+          cancelReason =
+            output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
           answers =
             'answers' in output
               ? (output.answers as Record<string, string> | undefined)
               : undefined;
         }
-        // Respond to subagent with the outcome
-        await event.respond(outcome, { answers });
+        const notice =
+          outcome === ToolConfirmationOutcome.Cancel
+            ? unattendedPermissionNotice(cancelReason)
+            : undefined;
+        const cancelMessage = notice ?? rejectionReason;
+        await event.respond(outcome, {
+          answers,
+          ...(cancelMessage !== undefined ? { cancelMessage } : {}),
+        });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
           !abortSignal.aborted
         ) {
-          this.onPermissionCancel?.();
+          this.onPermissionCancel?.(
+            notice ? undefined : rejectionReason,
+            notice,
+          );
         }
       } catch (error) {
         // If permission request fails, cancel the tool call

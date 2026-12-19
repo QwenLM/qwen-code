@@ -2834,6 +2834,22 @@ describe('Session', () => {
         }),
       );
       expect(executeSpy).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            functionResponse: {
+              id: 'call-plan-cwd-stale',
+              name: core.ToolNames.SHELL,
+              response: {
+                error: expect.stringMatching(
+                  /^\[Operation Cancelled\] Reason: Plan-mode shell approval is no longer valid/,
+                ),
+              },
+            },
+          }),
+        ],
+        expect.objectContaining({ status: 'cancelled' }),
+      );
     });
 
     it('revalidates Plan shell context after a pending permission hook', async () => {

@@ -35,6 +35,7 @@ import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   USER_CANCEL_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 import {
   createSchedulerExecutor,
   type AgentLoopDuplicateState,
@@ -48,6 +49,10 @@ import {
   type ToolCall,
   type WaitingToolCall,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import {
+  cancelledAfterCompletionMessage,
+  cancelledBeforeCompletionMessage,
+} from '@qwen-code/qwen-code-core/core/tool-interruption.js';
 import type { ToolExecutionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import {
   RequestError,
@@ -64,6 +69,9 @@ import {
 import type { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
+  unattendedPermissionNotice,
+  appendRejectionReason,
+  buildPermissionCancellation,
   buildPermissionRequestContent,
   interactionMetaFields,
   resolvePermissionOutcome,
@@ -179,6 +187,7 @@ interface CallState {
   modeUpdateBeforeStart?: boolean;
   /** Why the session cancelled the call, shown on its card. */
   cancelMessage?: string;
+  nestedPermissionCancellation?: { reason?: string; notice?: string };
 }
 
 const retryCountsBySession = new WeakMap<
@@ -258,8 +267,10 @@ export async function runAcpToolBatch(
   let stopAfterPermissionCancel = false;
   let closed = false;
   let drainCompletedUpdates = false;
-  const stopBatch = () => {
+  let unattendedStop: string | undefined;
+  const stopBatch = (notice?: string) => {
     if (closed) return;
+    if (!tools.signal.aborted) unattendedStop = notice;
     stopAfterPermissionCancel = true;
     tools.abort(USER_CANCEL_ABORT_REASON);
   };
@@ -332,7 +343,10 @@ export async function runAcpToolBatch(
       host.client,
       call.request.callId,
       (call.request.args['subagent_type'] as string) ?? '',
-      stopBatch,
+      (reason, notice) => {
+        state.nestedPermissionCancellation = { reason, notice };
+        stopBatch(notice);
+      },
       (params, requestSignal) => host.requestPermission(params, requestSignal),
       host.permissionPersistencePolicy,
       undefined,
@@ -406,6 +420,7 @@ export async function runAcpToolBatch(
     let outcome: ToolConfirmationOutcome;
     let resolvedAnswers: Record<string, string> | undefined;
     let expectedPlanExecutionMode: string | undefined;
+    let rejectionReason: string | undefined;
     let responseMeta: Record<string, unknown> | null | undefined;
     try {
       const elicitationResult =
@@ -440,6 +455,7 @@ export async function runAcpToolBatch(
         resolvedAnswers = output.answers;
         expectedPlanExecutionMode = output.expectedPlanExecutionMode;
         responseMeta = output._meta;
+        rejectionReason = readPermissionRejectionReason(output, outcome);
       }
     } catch (error) {
       // An aborted batch cancels the call itself.
@@ -485,11 +501,18 @@ export async function runAcpToolBatch(
       ) {
         questionDeclined = true;
       }
-      stopBatch();
+      const unattended = unattendedPermissionNotice(cancelReason);
+      stopBatch(unattended);
+      const { error } = buildPermissionCancellation(
+        request.name,
+        false,
+        unattended ?? rejectionReason,
+        { isRejectionReason: !unattended },
+      );
       await cancel(
         state,
         details,
-        `Tool "${request.name}" was canceled by the user.`,
+        error.message,
         cancelReason === 'timeout'
           ? 'expired'
           : cancelReason === 'session_closed'
@@ -565,6 +588,55 @@ export async function runAcpToolBatch(
     resolveRuntimeSettlement?.();
     runtimeSettlement = undefined;
     resolveRuntimeSettlement = undefined;
+  };
+
+  const responseForSettlement = (
+    request: ToolCallRequestInfo,
+    status: AgentLoopToolResult['status'],
+    response: ToolCallResponseLike,
+  ): ToolCallResponseLike => {
+    const nested = states.get(request.callId)?.nestedPermissionCancellation;
+    const causeNotice = nested?.notice ?? unattendedStop;
+    if (status !== 'cancelled' || (!nested && !causeNotice)) return response;
+
+    const completedNotice = cancelledAfterCompletionMessage(tools.signal);
+    const interruptedNotice = cancelledBeforeCompletionMessage(tools.signal);
+    let updated = false;
+    const responseParts = response.responseParts.map((part) => {
+      const functionResponse = part.functionResponse;
+      const error = functionResponse?.response?.['error'];
+      if (
+        functionResponse?.id !== request.callId ||
+        typeof error !== 'string'
+      ) {
+        return part;
+      }
+      // Preserve the scheduler envelope and any failure hook context.
+      const lineEnd = error.indexOf('\n');
+      const firstLine = lineEnd < 0 ? error : error.slice(0, lineEnd);
+      let notice = error;
+      if (firstLine.endsWith(completedNotice)) {
+        notice = error.replace(
+          completedNotice,
+          causeNotice ?? interruptedNotice,
+        );
+      } else if (causeNotice && firstLine.endsWith(interruptedNotice)) {
+        notice = error.replace(interruptedNotice, causeNotice);
+      }
+      notice = appendRejectionReason(notice, nested?.reason);
+      if (notice === error) return part;
+      updated = true;
+      return {
+        ...part,
+        functionResponse: {
+          ...functionResponse,
+          response: { ...functionResponse.response, error: notice },
+        },
+      };
+    });
+    return updated
+      ? { ...response, error: undefined, responseParts }
+      : response;
   };
 
   const settle = ({
@@ -704,8 +776,17 @@ export async function runAcpToolBatch(
           break;
         case 'success':
         case 'error':
-        case 'cancelled':
           settle(call);
+          break;
+        case 'cancelled':
+          settle({
+            ...call,
+            response: responseForSettlement(
+              call.request,
+              call.status,
+              call.response,
+            ),
+          });
           break;
         default:
           break;
@@ -812,6 +893,12 @@ export async function runAcpToolBatch(
         return true;
       },
       onToolResult: (result) => {
+        // The loop finalizes and records this result after the host callback.
+        result.response = responseForSettlement(
+          result.executionRequest,
+          result.status,
+          result.response,
+        );
         results.set(result.request, result);
         if (result.origin === 'replayed' || result.origin === 'duplicate') {
           options.onCallSettled?.(result.request.callId, result.status);
@@ -857,6 +944,13 @@ export async function runAcpToolBatch(
               status: 'cancelled',
               origin: 'executed',
             };
+          }
+          if (result) {
+            result.response = responseForSettlement(
+              result.executionRequest,
+              result.status,
+              result.response,
+            );
           }
           if (result && result.response.executionStatus !== 'not_started') {
             const { name, args } = result.executionRequest;
