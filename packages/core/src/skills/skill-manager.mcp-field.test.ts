@@ -116,6 +116,31 @@ describe('SkillManager.parseSkillContent: the mcp field through the real YAML pa
       "'brien",
     ]);
   });
+  it('reads a flow list the fallback hands over with an anchor in it', () => {
+    // #17323 R18-1: the list arrives as written, anchor and comment
+    // included, and the YAML parser reads it whole.
+    const tabIndented = 'x:\n\ty: 1';
+    expect(
+      mcpServers('mcp: [&a "jira #1", confluence] # note\n' + tabIndented),
+    ).toEqual(['jira #1', 'confluence']);
+    expect(mcpServers('mcp: ["a \\" # b", c] # note\n' + tabIndented)).toEqual([
+      'a " # b',
+      'c',
+    ]);
+  });
+  it('ignores a value the fallback hands over that names no servers', () => {
+    // #17323 R21-7, R21-8: a flow mapping, a block scalar header, an
+    // anchored node and an unclosed list all arrive as text.
+    const tabIndented = 'x:\n\ty: 1';
+    expect(
+      mcpServers('mcp: {jira: {command: npx}}\n' + tabIndented),
+    ).toBeUndefined();
+    expect(mcpServers('mcp: |\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: &a [jira]\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: [unclosed\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: []')).toBeUndefined();
+    expect(mcpServers('mcp: [jira, 42]')).toEqual(['jira']);
+  });
   it('keeps a name the full parser decoded as it is', () => {
     // #17323 R16-1: a `#` or a quote inside a decoded name is data, so the
     // repair for the fallback must not touch it.

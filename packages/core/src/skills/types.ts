@@ -350,7 +350,11 @@ export function parseMcpServersField(
  * other string is the comma-separated shorthand.
  */
 function parseMcpList(value: string): unknown[] {
-  if (!value.trim().startsWith('[')) {
+  const text = value.trim();
+  // From the simple parser's fallback a flow mapping, a block scalar header
+  // or an anchored node arrives as text too; none of them names a server.
+  if (/^[{|<>!&]/.test(text)) return [];
+  if (!text.startsWith('[')) {
     return value.split(',');
   }
   try {
