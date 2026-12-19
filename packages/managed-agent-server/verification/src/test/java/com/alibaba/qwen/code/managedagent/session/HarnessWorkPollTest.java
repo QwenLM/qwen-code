@@ -26,6 +26,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -43,6 +44,7 @@ import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -69,12 +71,12 @@ class HarnessWorkPollTest {
     private final HarnessRequestStore requests = mock(HarnessRequestStore.class);
     private final HarnessBootLeaseStore boots = mock(HarnessBootLeaseStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
+    private final ManagedAgentProperties properties = new ManagedAgentProperties();
     private HarnessWorkPoll work;
     private Runnable demand;
 
     @BeforeEach
     void setup() {
-        var properties = new ManagedAgentProperties();
         properties.getHarness().setToken("test-token");
         properties.getHarness().setCapabilityDigest(DIGEST);
         work = new HarnessWorkPoll(placements, requests, boots, harness, properties);
@@ -667,6 +669,9 @@ class HarnessWorkPollTest {
 
     @Test
     void anotherPollClaimsOnlyAfterTheClaimingOneEndsAndIsWokenThen() throws Exception {
+        // Keep the second poll fresh regardless of scheduling; stale-poll hand-back is tested separately.
+        work.shutdown();
+        work = new HarnessWorkPoll(placements, requests, boots, harness, properties, () -> 0L);
         when(harness.acceptsWorkPullClaims("pod-c", "boot-c")).thenReturn(true);
         when(harness.acceptsWorkPullReoffers("pod-c", "boot-c")).thenReturn(true);
         var one = placement("one", 2);
@@ -691,12 +696,17 @@ class HarnessWorkPollTest {
                 new Claim(new Placement("t", "two", "ws", "pod-c", "boot-c", 6, "ACTIVE"), 99, true));
 
         var first = work.poll("test-token", poll(1, 20_000));
-        assertThat(claiming.await(5, TimeUnit.SECONDS)).isTrue();
-        var second = work.poll("test-token",
-                new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
-        Thread.sleep(300);
-        assertThat(second).isNotDone();
-        release.countDown();
+        CompletableFuture<HarnessWorkPoll.Reply> second;
+        try {
+            assertThat(claiming.await(5, TimeUnit.SECONDS)).isTrue();
+            second = work.poll("test-token",
+                    new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
+            // Delivery follows the claim attempt; the second poll has now skipped the busy claimer.
+            verify(requests, timeout(2_000)).deliver("boot-c", 32, 16L << 20, null);
+            assertThat(second).isNotDone();
+        } finally {
+            release.countDown();
+        }
 
         assertThat(first.get(2, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("one");
@@ -751,20 +761,26 @@ class HarnessWorkPollTest {
         when(harness.claimLoad(any(), any(), any())).thenReturn(Map.of());
         // Demand that no claim can satisfy keeps the mark, so it costs the waiting poll nothing after one look.
         var mark = new AtomicReference<>(new DemandMark(1, 10));
-        when(placements.unreservedDemand()).thenAnswer(call -> mark.get());
+        var reads = new AtomicInteger();
+        when(placements.unreservedDemand()).thenAnswer(call -> {
+            reads.incrementAndGet();
+            return mark.get();
+        });
 
         var pending = work.poll("test-token", poll(1, 20_000));
         // Demand is read every 250 ms; its first read wakes the poll once.
-        Thread.sleep(600);
-        int settled = attempts.get();
-        Thread.sleep(500);
-        assertThat(attempts).hasValue(settled);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(attempts).hasValue(2));
+        int settledReads = reads.get();
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(reads.get()).isGreaterThanOrEqualTo(settledReads + 2);
+            assertThat(attempts).hasValue(2);
+        });
         assertThat(pending).isNotDone();
 
         // Demand recorded on another instance changes the mark.
         claimable.set(true);
         mark.set(new DemandMark(2, 20));
-        assertThat(pending.get(1, TimeUnit.SECONDS).claims())
+        assertThat(pending.get(5, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("woken");
     }
 

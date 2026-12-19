@@ -13,7 +13,7 @@ import {
   SessionTranscriptReader,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core';
-import * as historyReplay from '../acp-integration/session/history-replay-page.js';
+import * as historyReplay from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 import {
   readSessionToolCalls,
   SessionToolCallsLimitError,

@@ -23,7 +23,6 @@ import {
   mockToolRegistry,
   mockWorkflowRunRegistry,
   setTestSession,
-  pinLegacyLoop,
   hookBus,
   allowOutput,
 } from './__tests__/session-test-fixture.js';
@@ -426,73 +425,6 @@ describe('Session', () => {
         },
       );
 
-      it('preserves a same-turn result when cancelled while displaying its consumption', async () => {
-        pinLegacyLoop();
-        mockChat.sendMessageStream = vi.fn().mockImplementation(async () => {
-          notification()('worker complete', 'RESULT_DURING_CANCEL', {
-            agentId: 'same-worker',
-            status: 'completed',
-            sourceTurnId: core.promptIdContext.getStore(),
-          });
-          return completedText('Initial answer');
-        });
-        vi.mocked(mockClient.sessionUpdate).mockImplementation(
-          async ({ update }) => {
-            if (update._meta?.['source'] === 'background_notification')
-              await session.cancelPendingPrompt();
-          },
-        );
-        const result = await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(result.stopReason).toBe('cancelled');
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        expect(mockChat.addHistory).toHaveBeenCalledWith({
-          role: 'user',
-          parts: [{ text: 'RESULT_DURING_CANCEL' }],
-        });
-      });
-
-      it('preserves steering cancelled after the automatic final-boundary drain', async () => {
-        pinLegacyLoop();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementation(async () => completedText('answer'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
-          if (method === '_qwencode/start_turn') return { accepted: true };
-          if (method === 'craft/drainMidTurnQueue') {
-            await session.cancelPendingPrompt();
-            return {
-              messages: ['STEERING_DURING_CANCEL'],
-              hasQueuedPrompt: false,
-            };
-          }
-          return {};
-        });
-        notification()('worker complete', 'RESULT', {
-          agentId: 'worker',
-          status: 'completed',
-        });
-        await vi.waitFor(() =>
-          expect(mockClient.extNotification).toHaveBeenCalledWith(
-            '_qwencode/end_turn',
-            expect.objectContaining({
-              source: 'background_notification',
-              reason: 'cancelled',
-            }),
-          ),
-        );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          JSON.stringify(vi.mocked(mockChat.addHistory).mock.calls),
-        ).toContain('STEERING_DURING_CANCEL');
-      });
-
       it('falls back for legacy hosts returning a raw ACP method-not-found error', async () => {
         mockChat.sendMessageStream = vi
           .fn()
@@ -520,206 +452,6 @@ describe('Session', () => {
         expect(
           vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
         ).toEqual(expect.arrayContaining([{ text: 'LEGACY_RESULT' }]));
-      });
-
-      it.each(['delivered', 'cancelled', 'display failed'])(
-        'preserves the same-turn overflow summary when %s',
-        async (mode) => {
-          pinLegacyLoop();
-          mockChat.sendMessageStream = vi
-            .fn()
-            .mockImplementationOnce(async () => {
-              for (let index = 0; index < 21; index++) {
-                notification()('worker complete', `<result-${index} />`, {
-                  agentId: `worker-${index}`,
-                  status: 'completed',
-                  sourceTurnId: core.promptIdContext.getStore(),
-                });
-              }
-              return completedText('Initial response');
-            })
-            .mockResolvedValue(completedText('Results incorporated'));
-          vi.mocked(mockClient.sessionUpdate).mockImplementation(
-            async ({ update }) => {
-              if (update._meta?.backgroundTask?.kind !== 'queue') return;
-              if (mode === 'cancelled') await session.cancelPendingPrompt();
-              if (mode === 'display failed') throw new Error('display failed');
-            },
-          );
-
-          const result = await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'start' }],
-          });
-          const calls = vi.mocked(mockChat.sendMessageStream).mock.calls;
-          expect(calls).toHaveLength(mode === 'cancelled' ? 1 : 2);
-          expect(result.stopReason).toBe(
-            mode === 'cancelled' ? 'cancelled' : 'end_turn',
-          );
-          const parts = (
-            mode === 'cancelled'
-              ? vi.mocked(mockChat.addHistory).mock.calls.at(-1)?.[0].parts
-              : calls[1][1].message
-          ) as Array<{ text: string }>;
-          expect(parts).toHaveLength(21);
-          expect(parts[0].text).toContain('<kind>queue</kind>');
-          expect(parts[0].text).toContain('worker-0');
-          expect(parts.slice(1)).toEqual(
-            Array.from({ length: 20 }, (_, index) => ({
-              text: `<result-${index + 1} />`,
-            })),
-          );
-          expect(
-            mockChatRecordingService.recordNotification.mock.calls[0][0],
-          ).toEqual([parts[0]]);
-          expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-            expect.objectContaining({
-              update: expect.objectContaining({
-                _meta: expect.objectContaining({
-                  source: 'background_notification',
-                  backgroundTask: expect.objectContaining({
-                    taskId: 'worker-1',
-                  }),
-                }),
-              }),
-            }),
-          );
-          const internals = session as unknown as {
-            notificationQueue: unknown[];
-            droppedNotifications: { count: number };
-          };
-          expect(internals.notificationQueue).toHaveLength(0);
-          expect(internals.droppedNotifications.count).toBe(0);
-          expect(mockClient.extMethod).not.toHaveBeenCalledWith(
-            '_qwencode/start_turn',
-            expect.anything(),
-          );
-        },
-      );
-
-      it('consumes a same-turn result before final completion without automatic rerun', async () => {
-        pinLegacyLoop();
-        const notify = notification();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            notify('worker complete', 'SAME_TURN_RESULT', {
-              agentId: 'same-worker',
-              status: 'completed',
-              sourceTurnId: core.promptIdContext.getStore(),
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Result incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(expect.arrayContaining([{ text: 'SAME_TURN_RESULT' }]));
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
-        expect(
-          session
-            .collectActiveWorkHolds()
-            .some((hold) => hold.id === 'same-worker'),
-        ).toBe(false);
-      });
-
-      it('consumes same-turn monitor and workflow results before final completion', async () => {
-        pinLegacyLoop();
-        const notifyMonitor = monitorNotification();
-        const notifyWorkflow = workflowNotification();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            const sourceTurnId = core.promptIdContext.getStore();
-            notifyMonitor('monitor complete', 'SAME_TURN_MONITOR', {
-              monitorId: 'same-monitor',
-              status: 'completed',
-              eventCount: 1,
-              sourceTurnId,
-            });
-            notifyWorkflow('workflow complete', 'SAME_TURN_WORKFLOW', {
-              runId: 'same-workflow',
-              status: 'completed',
-              sourceTurnId,
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Results incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(
-          expect.arrayContaining([
-            { text: 'SAME_TURN_MONITOR' },
-            { text: 'SAME_TURN_WORKFLOW' },
-          ]),
-        );
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
-      });
-
-      it('consumes same-turn monitor and workflow results under a bridge invocation context', async () => {
-        pinLegacyLoop();
-        const notifyMonitor = monitorNotification();
-        const notifyWorkflow = workflowNotification();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            const sourceTurnId = 'bridge-turn';
-            notifyMonitor('monitor complete', 'BRIDGE_TURN_MONITOR', {
-              monitorId: 'bridge-monitor',
-              status: 'completed',
-              eventCount: 1,
-              sourceTurnId,
-            });
-            notifyWorkflow('workflow complete', 'BRIDGE_TURN_WORKFLOW', {
-              runId: 'bridge-workflow',
-              status: 'completed',
-              sourceTurnId,
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Results incorporated'));
-        await session.prompt(
-          {
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'start' }],
-          },
-          {
-            version: 1,
-            sessionId: 'test-session-id',
-            promptId: 'bridge-turn',
-          },
-        );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(
-          expect.arrayContaining([
-            { text: 'BRIDGE_TURN_MONITOR' },
-            { text: 'BRIDGE_TURN_WORKFLOW' },
-          ]),
-        );
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
       });
 
       it.each([
@@ -864,49 +596,6 @@ describe('Session', () => {
         },
       );
 
-      it('consumes a same-turn shell result without an automatic rerun', async () => {
-        pinLegacyLoop();
-        const notifyShell = mockBackgroundShellRegistry.setNotificationCallback
-          .mock.calls[0][0] as (
-          display: string,
-          model: string,
-          meta: {
-            shellId: string;
-            status: string;
-            sourceTurnId?: string;
-          },
-        ) => void;
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            notifyShell('shell complete', 'SAME_TURN_SHELL_RESULT', {
-              shellId: 'same-shell',
-              status: 'completed',
-              sourceTurnId: core.promptIdContext.getStore(),
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Shell result incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(
-          session
-            .collectActiveWorkHolds()
-            .some((hold) => hold.category === 'shell'),
-        ).toBe(false);
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(expect.arrayContaining([{ text: 'SAME_TURN_SHELL_RESULT' }]));
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
-      });
-
       it.each([
         {
           kind: 'monitor',
@@ -1050,65 +739,6 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(session.getBackgroundTurn()).toBeUndefined(),
         );
-      });
-
-      it('consumes steering at a tool-free final boundary before emitting the terminal', async () => {
-        pinLegacyLoop();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(completedText('First automatic answer'))
-          .mockResolvedValue(completedText('Steering incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        let steered = false;
-        vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
-          if (method === '_qwencode/start_turn') return { accepted: true };
-          if (method === 'craft/drainMidTurnQueue' && !steered) {
-            steered = true;
-            return { messages: ['USER_STEERING'], hasQueuedPrompt: false };
-          }
-          return { messages: [], hasQueuedPrompt: false };
-        });
-        notification()('worker complete', 'RESULT', {
-          agentId: 'worker',
-          status: 'completed',
-        });
-        await vi.waitFor(() =>
-          expect(mockClient.extNotification).toHaveBeenCalledWith(
-            '_qwencode/end_turn',
-            expect.objectContaining({ source: 'background_notification' }),
-          ),
-        );
-        const start = vi
-          .mocked(mockClient.extMethod)
-          .mock.calls.find(([method]) => method === '_qwencode/start_turn')!;
-        expect(mockClient.extMethod).toHaveBeenCalledWith(
-          'craft/drainMidTurnQueue',
-          expect.objectContaining({ promptId: start[1]['turnId'] }),
-        );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
-        expect(
-          JSON.stringify(
-            vi.mocked(mockChat.sendMessageStream).mock.calls[2][1].message,
-          ),
-        ).toContain('USER_STEERING');
-        const responses = vi
-          .mocked(mockClient.sessionUpdate)
-          .mock.calls.map(([call]) => call.update)
-          .filter(
-            (update) =>
-              update._meta?.['source'] === 'background_notification_response',
-          );
-        expect(
-          responses.map(
-            (update) =>
-              (update._meta?.['backgroundTask'] as { turnComplete: boolean })
-                .turnComplete,
-          ),
-        ).toEqual([false, false, true]);
       });
 
       it('retains waiting results on explicit stop and resumes only after user input', async () => {
@@ -3038,57 +2668,51 @@ describe('Session', () => {
       ).not.toHaveBeenCalled();
     });
 
-    it.each([false, true])(
-      'records a daemon completion kept in history after cancellation (shared=%s)',
-      async (shared) => {
-        if (!shared) pinLegacyLoop();
-        let markDisplayStarted!: () => void;
-        const displayStarted = new Promise<void>((resolve) => {
-          markDisplayStarted = resolve;
-        });
-        let finishDisplay!: () => void;
-        const displayDone = new Promise<void>((resolve) => {
-          finishDisplay = resolve;
-        });
-        const modelText = 'The background picnic plan is ready.';
-        vi.mocked(mockClient.sessionUpdate).mockImplementation(
-          async (params) => {
-            if (params.update._meta?.['source'] === 'background_notification') {
-              markDisplayStarted();
-              await displayDone;
-            }
-          },
-        );
-
-        await expect(
-          session.enqueueBackgroundNotification({
-            displayText: 'Worker completed.',
-            modelText,
-            taskId: 'worker-kept',
-            status: 'completed',
-            kind: 'agent',
-          }),
-        ).resolves.toEqual({ accepted: true });
-        try {
-          await displayStarted;
-          await session.cancelPendingPrompt();
-        } finally {
-          finishDisplay();
+    it('records a daemon completion kept in history after cancellation', async () => {
+      let markDisplayStarted!: () => void;
+      const displayStarted = new Promise<void>((resolve) => {
+        markDisplayStarted = resolve;
+      });
+      let finishDisplay!: () => void;
+      const displayDone = new Promise<void>((resolve) => {
+        finishDisplay = resolve;
+      });
+      const modelText = 'The background picnic plan is ready.';
+      vi.mocked(mockClient.sessionUpdate).mockImplementation(async (params) => {
+        if (params.update._meta?.['source'] === 'background_notification') {
+          markDisplayStarted();
+          await displayDone;
         }
-        await session.waitForActiveTurnsToSettle();
+      });
 
-        expect(mockChat.addHistory).toHaveBeenCalledWith(
-          expect.objectContaining({
-            role: 'user',
-            parts: expect.arrayContaining([{ text: modelText }]),
-          }),
-        );
-        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-        expect(
-          mockChatRecordingService.recordBackgroundNotificationDelivery,
-        ).toHaveBeenCalledExactlyOnceWith('worker-kept');
-      },
-    );
+      await expect(
+        session.enqueueBackgroundNotification({
+          displayText: 'Worker completed.',
+          modelText,
+          taskId: 'worker-kept',
+          status: 'completed',
+          kind: 'agent',
+        }),
+      ).resolves.toEqual({ accepted: true });
+      try {
+        await displayStarted;
+        await session.cancelPendingPrompt();
+      } finally {
+        finishDisplay();
+      }
+      await session.waitForActiveTurnsToSettle();
+
+      expect(mockChat.addHistory).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: 'user',
+          parts: expect.arrayContaining([{ text: modelText }]),
+        }),
+      );
+      expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+      expect(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).toHaveBeenCalledExactlyOnceWith('worker-kept');
+    });
 
     it('preserves Todo Stop Guard lineage for a sent sub-session completion', async () => {
       (

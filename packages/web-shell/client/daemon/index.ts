@@ -113,6 +113,8 @@ export {
   useDaemonTools,
   useDaemonSettings,
   useDaemonProviders,
+  useDaemonModelHealth,
+  mapDaemonModelHealthById,
 } from './workspace/index.js';
 export type {
   DaemonDirectoryEntry,
@@ -225,6 +227,10 @@ export type {
   DaemonHostMemoryScope,
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
+  DaemonAvailableMemorySource,
+  DaemonMemoryPressureLevel,
+  DaemonMemoryPressureSource,
+  DaemonTreeMemoryPressure,
   DaemonWorkspaceAgentDetail,
   DaemonWorkspaceAgentSummary,
   DaemonWorkspaceGenerationEvent,
@@ -237,6 +243,8 @@ export type {
   DaemonWorkspaceSkillStatus,
   DaemonWorkspaceToolStatus,
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonWorkspaceSettingsStatus,
   DaemonSettingUpdateResult,
   DaemonWorkspaceProvidersStatus,
