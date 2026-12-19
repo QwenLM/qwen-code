@@ -3752,6 +3752,7 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      workspaceRegistry,
       policyEnvAvailable: () => {
         const runtime = workspaceRegistry.primary;
         return (
