@@ -23,7 +23,6 @@
 
 .state,
 .separator,
-.command,
 .metric {
   flex-shrink: 0;
 }
@@ -47,6 +46,10 @@
 }
 
 .command {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 0.95em;
   white-space: nowrap;
   color: var(--muted-foreground);
@@ -55,16 +58,6 @@
 .metric {
   white-space: nowrap;
   color: var(--muted-foreground);
-}
-
-.tail {
-  min-width: 0;
-  flex: 0 1 auto;
-  max-width: 42ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--agent-blue-400, var(--muted-foreground));
 }
 
 .more {

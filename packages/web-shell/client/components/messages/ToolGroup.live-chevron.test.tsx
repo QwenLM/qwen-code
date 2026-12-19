@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ACPToolCall } from '../../adapters/types';
+import { I18nProvider } from '../../i18n';
+import { WebShellCustomizationProvider } from '../../customization';
+
+vi.mock('../../WebShellContexts', async () => {
+  const { createContext } = await import('react');
+  return {
+    TodoTimelineContext: createContext(new Map()),
+    TodoDetailContext: createContext(new Map()),
+  };
+});
+
+const { ToolGroup } = await import('./ToolGroup');
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+function shellTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
+  return {
+    callId: 'call-1',
+    toolName: 'run_shell_command',
+    status: 'completed',
+    args: { command: 'npm run build', description: 'Build project' },
+    ...overrides,
+  };
+}
+
+describe('live command group chevron', () => {
+  let root: Root | undefined;
+  let container: HTMLDivElement | undefined;
+
+  afterEach(() => {
+    if (root) act(() => root!.unmount());
+    container?.remove();
+    root = undefined;
+    container = undefined;
+  });
+
+  function renderGroup(tool: ACPToolCall): HTMLElement {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellCustomizationProvider value={{}}>
+            <ToolGroup tools={[tool]} />
+          </WebShellCustomizationProvider>
+        </I18nProvider>,
+      );
+    });
+    return container;
+  }
+
+  it('marks only the collapsed running-shell chevron as live', () => {
+    const running = renderGroup(
+      shellTool({ status: 'in_progress', startTime: Date.now() }),
+    );
+    expect(
+      running.querySelector('[class*="chatChevronRight"]')?.className,
+    ).toContain('chatChevronRightLive');
+
+    const completed = renderGroup(shellTool());
+    expect(
+      completed.querySelector('[class*="chatChevronRight"]')?.className,
+    ).not.toContain('chatChevronRightLive');
+
+    act(() => (running.querySelector('button') as HTMLButtonElement).click());
+    expect(running.querySelector('[class*="chatChevronDown"]')).not.toBeNull();
+    expect(running.querySelector('[class*="chatChevronRightLive"]')).toBeNull();
+  });
+});

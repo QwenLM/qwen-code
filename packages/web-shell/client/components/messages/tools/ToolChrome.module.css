@@ -893,6 +893,10 @@
 .shellBody {
   display: flex;
   flex-direction: column;
+  gap: 16px;
+}
+
+.shellBodyWaiting {
   gap: 8px;
 }
 

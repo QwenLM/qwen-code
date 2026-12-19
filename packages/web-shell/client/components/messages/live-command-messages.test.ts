@@ -24,7 +24,6 @@ describe('live-command i18n catalog parity & transcript stub', () => {
   it('defines the exact same keys across all five locale packs directly', () => {
     const enKeys = Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en).sort();
     expect(enKeys).toEqual([
-      'runningCommands.live.lines',
       'runningCommands.live.more',
       'runningCommands.live.remaining',
       'runningCommands.live.running',
@@ -57,6 +56,28 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       expect(value).toEqual({});
     }
     expect(TRANSCRIPT_STUBS.get(MODULE_PATH)).toBe(STUB_PATH);
+  });
+
+  it('formats the folded-command count in every locale with a real count', () => {
+    const expected = {
+      en: { 1: '+1 more', 3: '+3 more' },
+      'zh-CN': { 1: '还有 1 条', 3: '还有 3 条' },
+      'zh-TW': { 1: '還有 1 條', 3: '還有 3 條' },
+      ru: { 1: 'Ещё 1', 3: 'Ещё 3' },
+      ar: { 1: '+1 أخرى', 3: '+3 أخرى' },
+    } as const;
+    for (const [language, counts] of Object.entries(expected)) {
+      for (const [count, text] of Object.entries(counts)) {
+        expect(
+          getTranslator(language as 'en')('runningCommands.live.more', {
+            count: Number(count),
+          }),
+        ).toBe(text);
+      }
+    }
+    expect(getTranslator('en')('runningCommands.live.more', {})).toBe(
+      '+0 more',
+    );
   });
 
   it('translates every key away from English', () => {

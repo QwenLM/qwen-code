@@ -193,7 +193,11 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           </span>
         </div>
       </div>
-      <div className={`${styles.expandedCardBody} ${styles.shellBody}`}>
+      <div
+        className={`${styles.expandedCardBody} ${styles.shellBody}${
+          active && !output ? ` ${styles.shellBodyWaiting}` : ''
+        }`}
+      >
         {!command && getToolDescription(tool) && (
           <div className={styles.expandedCardDetail}>
             {getToolDescription(tool)}

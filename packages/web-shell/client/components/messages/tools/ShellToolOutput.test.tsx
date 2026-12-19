@@ -178,7 +178,22 @@ describe('shell result presentation', () => {
     const pre = container.querySelector('[class*="shellDetails"] > pre');
     expect(pre?.className).toContain('shellWaiting');
     expect(pre?.className).not.toContain('shellOutput');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).toContain('shellBodyWaiting');
   });
+  it.each(['completed', 'cancelled', 'failed'] as const)(
+    'keeps output styling and spacing for %s cards with empty output',
+    (status) => {
+      render(tool('', { content: undefined, status }));
+      const pre = container.querySelector('[class*="shellDetails"] > pre');
+      expect(pre?.className).toContain('shellOutput');
+      expect(pre?.className).not.toContain('shellWaiting');
+      expect(
+        container.querySelector('[class*="shellBody"]')?.className,
+      ).not.toContain('shellBodyWaiting');
+    },
+  );
   it.each([
     ['cancelled', null],
     ['timed_out', null],
