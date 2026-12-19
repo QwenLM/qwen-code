@@ -1060,6 +1060,8 @@ printf '%s\\n' '1'
         runAt = '2026-10-24T01:02:03Z',
         markerIssues = [],
         closedIssues = [],
+        workflowName = 'SDK Java',
+        successorJob = 'success',
         provisional = false,
         botPat = 'ghp_stub',
       } = opts;
@@ -1104,6 +1106,14 @@ if [[ "$1 $2" == 'issue list' ]]; then
   else
     exit 2
   fi
+elif [[ "$1" == api && "$2" == */actions/* ]]; then
+  [[ "$GH_TOKEN" == ghs_workflow_stub ]] || exit 2
+  case "$2" in
+    */workflows/1234/runs*status=success*) echo '{"workflow_runs":[{"id":456,"created_at":"2026-10-24T02:00:00Z","conclusion":"success"}]}' ;;
+    */runs/123/attempts/2/jobs*) echo '{"total_count":1,"jobs":[{"name":"Linux shard","conclusion":"failure"}]}' ;;
+    */runs/456/jobs*) echo '{"total_count":1,"jobs":[{"name":"Linux shard","conclusion":"${successorJob}"}]}' ;;
+    *) exit 2 ;;
+  esac
 elif [[ "$1" == api ]]; then
   [[ "$*" == *'state=open&per_page=100'* && "$*" == *'--paginate'* ]] || exit 2
   ${failMarkerLookup ? 'exit 1' : `cat '${tmp}/marker-issues.json'`}
@@ -1153,7 +1163,8 @@ fi
               RUNNER_TEMP: tmp,
               GITHUB_OUTPUT: join(tmp, 'output'),
               REPO: 'QwenLM/qwen-code',
-              WORKFLOW_NAME: 'SDK Java',
+              WORKFLOW_NAME: workflowName,
+              RUN_ID: '123',
               WORKFLOW_ID: '1234',
               BOT_PAT: botPat,
               WORKFLOW_TOKEN: 'ghs_workflow_stub',
@@ -1657,6 +1668,29 @@ fi
         );
         expect(result.calls).not.toContain('issue create');
         expect(result.calls.includes('--remove-label')).toBe(Boolean(suffix));
+      },
+    );
+
+    it.each(['success', 'skipped'])(
+      'checks later coverage before reopening a delayed aggregate (%s)',
+      (successorJob) => {
+        const result = run([], {
+          workflowName: 'Qwen Code CI',
+          provisional: true,
+          successorJob,
+          closedIssues: [
+            {
+              ...botIssue(42),
+              title: 'Main CI failed: Qwen Code CI',
+              closedAt: '2026-10-24T03:00:00Z',
+            },
+          ],
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.calls).toContain('issue comment 42');
+        expect(result.calls.includes('issue reopen 42')).toBe(
+          successorJob !== 'success',
+        );
       },
     );
 
@@ -3351,7 +3385,10 @@ fi
       const rendered = JSON.stringify(job);
       expect(rendered, name).not.toContain('actions/checkout');
       expect(rendered, name).not.toContain('main-failure-signature.mjs');
-      expect(job.permissions, name).toEqual({ issues: 'write' });
+      expect(job.permissions, name).toEqual({
+        issues: 'write',
+        actions: 'read',
+      });
     }
   });
 

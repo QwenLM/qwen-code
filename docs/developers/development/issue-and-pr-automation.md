@@ -66,6 +66,8 @@ Both tracking issues and PR comments use the same failure summary. Its **Job log
 
 When GitHub confirms that an attempt had zero jobs, the summary points to the run annotations. A PR run with zero jobs stays on the PR even if it has merged. A main run still gets a tracking issue. An incomplete job list never qualifies for this exception.
 
+When a provisional Qwen Code CI report reaches a workflow aggregate closed after the failure, the writer checks the latest successful main push. If that push started after the failure and every failed job passed there, the report is added as a comment without reopening the issue. Missing coverage or an unsuccessful lookup preserves the normal reopen behavior.
+
 A missing test identifier can also mean a log download failed or the output contained no recognized failure identifier. Use the run link and any failed-job and step names to investigate.
 
 We hope this detailed overview is helpful. If you have any questions about our automation or processes, please don't hesitate to ask!

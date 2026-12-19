@@ -606,6 +606,7 @@ jobs:
       queue: 'max'
     permissions:
       issues: 'write'
+      actions: 'read'
     outputs:
       issue_url: '${{ steps.issue.outputs.issue_url }}'
     steps:
@@ -628,6 +629,7 @@ jobs:
           TEST_MARKERS: '${{ needs.analyze.outputs.test_markers }}'
           PROVISIONAL: '${{ needs.analyze.outputs.provisional }}'
           RUN_AT: '${{ github.event.workflow_run.updated_at }}'
+          RUN_ID: '${{ github.event.workflow_run.id }}'
         run: |-
           set -euo pipefail
           # Every lookup below filters issues by the identity that writes
@@ -1028,7 +1030,7 @@ jobs:
             # body has the workflow marker, and a closed per-signature issue
             # (test markers, no workflow marker) is never reopened as one.
             issue_match="$(gh issue list --repo "${REPO}" --state closed \
-              --json number,title,author,body --limit 1000 \
+              --json number,title,author,body,closedAt --limit 1000 \
               | jq -r --arg bot "${LIST_BOT_LOGIN}" --arg title "${title}" --arg marker "${marker}" '
                 map(select(.author.login == $bot) | select(
                   .title == $title or
@@ -1039,11 +1041,30 @@ jobs:
                   (($b | contains("qwen-main-ci-failure-test:") | not))
                   or ($b | contains($marker))
                 )) | sort_by(.number) | .[] |
-                [.number, (if .title == $title then "exact" else "legacy" end)] | @tsv')" || issue_match=''
+                [.number, (if .title == $title then "exact" else "legacy" end), .closedAt] | @tsv')" || issue_match=''
             if [[ -n "${issue_match}" ]]; then
               # The jq emits one TSV candidate per line, oldest first; read
               # stops at the first line, which is the only one wanted.
-              IFS=$'\t' read -r existing_issue match_kind <<< "${issue_match}"
+              IFS=$'\t' read -r existing_issue match_kind closed_at <<< "${issue_match}"
+              # A provisional report can queue behind a later green push and
+              # arrive after closure (#20732). Keep the record on the closed
+              # issue only when every failed job actually passed again.
+              covered_by_push() {
+                local GH_TOKEN="${WORKFLOW_TOKEN}" green failed
+                green="$(gh api "repos/${REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&event=push&status=success&per_page=1" |
+                  jq -er --arg at "${RUN_AT}" '.workflow_runs[0] | select(.created_at > $at and .conclusion == "success") | .id')" || return 1
+                failed="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" |
+                  jq -ce 'select(.total_count == (.jobs | length)) | [.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name] | select(length > 0)')" || return 1
+                gh api "repos/${REPO}/actions/runs/${green}/jobs?per_page=100" |
+                  jq -e --argjson failed "${failed}" '(.total_count == (.jobs | length)) and (($failed - [.jobs[] | select(.conclusion == "success") | .name]) == [])' >/dev/null
+              }
+              if [[ "${PROVISIONAL}" == true && "${WORKFLOW_NAME}" == 'Qwen Code CI' &&
+                -n "${RUN_AT}" && "${closed_at}" > "${RUN_AT}" ]] && covered_by_push; then
+                printf '%s\n\nRun attempt: %s\n' "${ISSUE_BODY}" "${RUN_ATTEMPT}" > "${RUNNER_TEMP}/issue-body.md"
+                gh_write issue comment "${existing_issue}" --repo "${REPO}" --body-file "${RUNNER_TEMP}/issue-body.md"
+                echo "issue_url=https://github.com/${REPO}/issues/${existing_issue}" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
               via_title_lookup=true
               gh_write issue reopen "${existing_issue}" --repo "${REPO}"
             fi
