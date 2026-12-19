@@ -11,21 +11,30 @@ import org.apache.rocketmq.client.apis.producer.Producer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.Closeable;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
  * Publishes {@code authoritative_journal} envelopes to per-Session LiteTopics
  * (design 2026-10-04-managed-agent-event-transport, phase MQ2b). The committed
- * journal facts arrive as the raw record bytes; this adapter derives one
- * envelope per committed event through the frozen-contract mirror and forwards
- * it over RocketMQ. Delivery is best-effort — it never blocks the committing
- * thread and never propagates a failure, because consumers reconcile against
- * SQL and a dropped notice only delays a wake or a materialization.
+ * journal facts arrive as the raw record bytes on the committing thread; this
+ * adapter copies the bytes onto a bounded single-thread queue so JSON
+ * parsing, envelope derivation and RocketMQ client request preparation never
+ * block or contend on the committing thread. Delivery is best-effort — a full
+ * queue drops the record and failures never propagate, because consumers
+ * reconcile against SQL and a dropped notice only delays a wake or a
+ * materialization.
  *
  * <p>A {@code wake.requested} envelope is also sent to the shared wake
  * bootstrap LiteTopic (phase MQ2c, the §11 routing decision): a Session whose
@@ -33,17 +42,20 @@ import java.util.function.Supplier;
  * bootstrap lane is how any node learns of it and attempts activation
  * through the fence.
  */
-public class LiteTopicEventTransport implements JournalEventTransport {
+public class LiteTopicEventTransport implements JournalEventTransport, Closeable {
     private static final Logger LOG = LoggerFactory.getLogger(
             LiteTopicEventTransport.class);
     private static final ObjectMapper JSON = new ObjectMapper();
     // The managed_session_commit_v1 marker and any non-event record carry a
     // different subtype and are not events.
     private static final String EVENT_SUBTYPE = "managed_session_event_v1";
+    private static final int QUEUE_CAPACITY = 1024;
 
     private final ProducerRetryBuffer buffer;
     private final String wakeBootstrapLiteTopic;
     private final int wakeBootstrapShards;
+    private final Executor executor;
+    private final ExecutorService ownedExecutor;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public LiteTopicEventTransport(Producer producer,
@@ -78,15 +90,80 @@ public class LiteTopicEventTransport implements JournalEventTransport {
         this.buffer = Objects.requireNonNull(buffer, "buffer");
         this.wakeBootstrapLiteTopic = wakeBootstrapLiteTopic.trim();
         this.wakeBootstrapShards = wakeBootstrapShards;
+        ExecutorService owned = defaultExecutor();
+        this.executor = owned;
+        this.ownedExecutor = owned;
+    }
+
+    LiteTopicEventTransport(Producer producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards,
+            Executor executor) {
+        this(() -> producer, provider, topic, wakeBootstrapLiteTopic,
+                wakeBootstrapShards, executor);
+    }
+
+    LiteTopicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards,
+            Executor executor) {
+        this(new ProducerRetryBuffer(producer, provider, topic, 0,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15)),
+                wakeBootstrapLiteTopic, wakeBootstrapShards, executor);
+    }
+
+    LiteTopicEventTransport(ProducerRetryBuffer buffer,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards,
+            Executor executor) {
+        WakeBootstrapLanes.validate(wakeBootstrapLiteTopic, wakeBootstrapShards);
+        this.buffer = Objects.requireNonNull(buffer, "buffer");
+        this.wakeBootstrapLiteTopic = wakeBootstrapLiteTopic.trim();
+        this.wakeBootstrapShards = wakeBootstrapShards;
+        this.executor = Objects.requireNonNull(executor, "executor");
+        this.ownedExecutor = null;
+    }
+
+    private static ExecutorService defaultExecutor() {
+        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(QUEUE_CAPACITY),
+                Thread.ofPlatform().daemon().name("event-transport-journal").factory(),
+                new ThreadPoolExecutor.AbortPolicy());
     }
 
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
+    /** Stops the distribution thread; the shared producer is the config's. */
+    @Override
+    public void close() {
+        if (ownedExecutor != null) {
+            ownedExecutor.shutdown();
+            try {
+                ownedExecutor.awaitTermination(2, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     /** Publish one envelope per event in a committed journal record. */
     @Override
     public void publishCommitted(byte[] recordBytes) {
+        if (recordBytes == null || recordBytes.length == 0) {
+            return;
+        }
+        byte[] copy = recordBytes.clone();
+        try {
+            executor.execute(tracer.wrap(() -> distribute(copy)));
+        } catch (RejectedExecutionException full) {
+            LOG.warn("authoritative_journal distribution refused the record"
+                    + " (queue full or shutting down); dropped committed"
+                    + " journal record ({} bytes)", copy.length);
+        }
+    }
+
+    private void distribute(byte[] recordBytes) {
         List<ManagedEventEnvelope> envelopes;
         try {
             envelopes = envelopesOf(recordBytes);
