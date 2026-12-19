@@ -22,16 +22,26 @@
 
 .label {
   display: flex;
+  align-items: baseline;
   gap: 0.5em;
 }
 
-.description {
+.description,
+.inlineCommand {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.description {
   color: var(--foreground);
+}
+
+.command,
+.inlineCommand {
+  font-size: 0.95em;
 }
 
 .command {
   grid-column: 1;
-  font-size: 0.95em;
 }

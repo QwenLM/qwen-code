@@ -201,12 +201,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
-  it('uses the background color for both the slow dot and the concurrent ring', () => {
+  it('styles the background-running icon with the background token and breathes its svg without a 1px ring', () => {
     expect(sidebarCss).toMatch(
-      /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);\s*animation-duration: 3s;/,
+      /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);/,
     );
     expect(sidebarCss).toMatch(
-      /\.sessionConcurrentBackground\s*\{[^}]*outline: 1px solid var\(--session-background-color\)/,
+      /\.sessionBackgroundRunning\s+svg\s*\{[^}]*animation:\s*sidebarStatusBreathe/,
+    );
+    expect(sidebarCss).not.toMatch(/\.sessionConcurrentBackground\b/);
+    expect(sidebarCss).toMatch(
+      /\.sessionStatusShape\.sessionStatusShape\s+svg\s*\{[^}]*color:\s*inherit;/,
     );
   });
 
@@ -243,7 +247,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
-  it('keeps the running and active-work status dot on the success token', () => {
+  it('aligns the running status icon with the global running blue token', () => {
     let baseColor: string | undefined;
     let runningColor: string | undefined;
     let baseOrder = -1;
@@ -266,7 +270,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     });
 
     expect(baseColor).toMatch(/^var\(\s*--agent-blue-500(?:\s*,|\s*\))/);
-    expect(runningColor).toMatch(/^var\(\s*--success-color(?:\s*,|\s*\))/);
+    expect(runningColor).toMatch(/^var\(\s*--status-running-fg(?:\s*,|\s*\))/);
     expect(runningOrder).toBeGreaterThan(baseOrder);
   });
 
@@ -275,6 +279,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       'sessionGitIcon',
       'sessionLoading',
       'sessionAttention',
+      'sessionRetryingBadge',
       'sessionSourceIcon',
     ]) {
       expect(sidebarCss).toMatch(
@@ -412,8 +417,12 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
     const toggle = declsOf(`${WIDE} ${ROW} .sessionTreeToggle`);
-    expect(toggle.get('min-height')).toBe('28px');
-    expect(toggle.get('min-width')).toBe('38px');
+    expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
+    expect(toggle.get('min-width')).toBe('var(--sidebar-touch-target)');
+    const more = declsOf('.sidebar.mobileOpen .showAllSessions');
+    expect(more.get('width')).toBe('calc(100% - 30px)');
+    expect(more.get('padding')).toBe('8px 0');
+    expect(more.has('margin')).toBe(false);
     expect(
       declsOf(`${ACTION_SHEET} ${ROW} .sessionMetaSlot`).get(
         'padding-inline-end',
@@ -533,6 +542,17 @@ describe('WebShellSidebar more-menu stylesheet', () => {
       /\.moreMenu \.footerButtonLabel,\s*\.moreMenu \.collapseButton > span\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;[^}]*text-align:\s*start;/,
     );
   });
+
+  it('highlights active built-in view rows, hides empty portal slots, and keeps desktop meta as a compact row', () => {
+    expect(sidebarCss).toContain(
+      ".moreMenu .collapseButton[aria-current='page']",
+    );
+    expect(sidebarCss).toContain('.moreMenu .footerVersion > div:empty');
+    expect(sidebarCss).toContain('.moreMenu .moreBridgeSection > div:empty');
+    expect(sidebarCss).toMatch(
+      /\.moreMenu:not\(\.navigationSheet\)\s*\.footerVersion\s*\{[^}]*flex-direction:\s*row;[^}]*justify-content:\s*space-between;/,
+    );
+  });
 });
 
 it('scopes custom active styles and excludes disabled rail buttons from hover', () => {
@@ -639,7 +659,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 430px drawer',
@@ -650,7 +670,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 390px drawer (narrow, not ultra-narrow)',
@@ -661,7 +681,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 320px drawer (narrow, not ultra-narrow)',
@@ -672,7 +692,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'fine-pointer 1280px docked',
@@ -694,7 +714,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 260px ultra-narrow drawer',
@@ -739,7 +759,7 @@ describe('session tree toggle cascade', () => {
     );
     // Both bands must actually be exercised, or the table proves nothing.
     expect(Object.values(resolved)).toContain('24px');
-    expect(Object.values(resolved)).toContain('28px');
+    expect(Object.values(resolved)).toContain('var(--sidebar-touch-target)');
   });
 });
 
@@ -836,5 +856,30 @@ describe('detailed row branch badge truncation', () => {
         ' ',
       ),
     ).not.toContain(prHoverSelector);
+  });
+  it('R12-2: the detailed action-sheet row track grows with the touch toggle', () => {
+    // The toggle is grown to the touch target under this exact scope; a fixed
+    // 28px first track would let the 40px pill overflow onto the row divider
+    // and the secondary line. Pin the track to the same token, not a literal.
+    const scope = `${ACTION_SHEET}:not([data-ultra-narrow])`;
+    const toggle = declsOf(
+      `${scope} .sessionRow:not(.archivedRow) .sessionTreeToggle`,
+    );
+    expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
+    const row = declsOf(`${scope} .detailedRow:has(.sessionTreeToggle)`);
+    expect(row.get('grid-template-rows')).toBe(
+      'var(--sidebar-touch-target) 28px',
+    );
+    const badgeRow = declsOf(
+      `${scope} .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge])`,
+    );
+    expect(badgeRow.get('grid-template-rows')).toBe(
+      'var(--sidebar-touch-target) 36px',
+    );
+    expect(
+      declsOf(
+        `${scope} .detailedRow:has(.sessionTreeToggle) .sessionStatusSlot`,
+      ).get('top'),
+    ).toBe('calc(var(--sidebar-touch-target) / 2)');
   });
 });

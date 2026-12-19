@@ -148,10 +148,33 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': 'Group sub-sessions',
   'sessionsOverview.groupByParentHint':
     'Fold sub-sessions under their parent session within each workspace',
+  'sessionsOverview.groupByStack': 'Group by stack',
+  'sessionsOverview.groupByStackHint':
+    'Fold the sessions of each stack under its bottom session within each workspace',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} merged`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} ready`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} blocked`,
+  'sessionsOverview.waitingUpstream': 'Waiting upstream',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `${v?.['count'] ?? 0} downstream`,
+  'sessionsOverview.stackOnly': 'Stack only',
+  'sessionsOverview.stackOnlyHint': 'Show only sessions in a stack',
+  'sessionsOverview.stackPosition': (v) =>
+    `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `Open stacked session: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': 'current',
   'sessionsOverview.expandGroup': (v) =>
     `Expand sub-sessions for ${v?.['name'] ?? ''}`,
   'sessionsOverview.collapseGroup': (v) =>
     `Collapse sub-sessions for ${v?.['name'] ?? ''}`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `Expand stacked sessions for ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `Collapse stacked sessions for ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackGroupCount': (v) =>
+    plural(v?.['count'], 'stacked session'),
   'sessionsOverview.childCount': (v) => plural(v?.['count'], 'sub-session'),
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} waiting`,
   'sessionsOverview.childErrorCount': (v) => plural(v?.['count'], 'error'),
@@ -218,6 +241,11 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Side panel',
   'sessionsOverview.sidePanelToggleHint':
     'Open clicked sessions in a side panel without leaving the overview',
+  'sessionsOverview.viewMode': 'Session view mode',
+  'sessionsOverview.viewList': 'List',
+  'sessionsOverview.viewCards': 'Monitor cards',
+  'sessionsOverview.viewCardsManagedHint':
+    'Monitor cards show local sessions only and are unavailable in Managed-only view.',
   'sessionsOverview.sidePaneRegion': 'Session side panel',
   'sessionsOverview.sidePaneBack': 'Back to overview',
   'sessionsOverview.sidePaneClose': 'Close side panel',
@@ -475,9 +503,30 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': '父子归组',
   'sessionsOverview.groupByParentHint':
     '在同一工作区内将子会话折叠归组到父会话下',
+  'sessionsOverview.groupByStack': 'Stack 归组',
+  'sessionsOverview.groupByStackHint':
+    '在同一工作区内将每个 Stack 的会话折叠到最底层会话下',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合并`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合并`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.waitingUpstream': '等待上游',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `影响 ${v?.['count'] ?? 0} 下游`,
+  'sessionsOverview.stackOnly': '仅堆叠',
+  'sessionsOverview.stackOnlyHint': '仅显示属于堆叠的会话',
+  'sessionsOverview.stackPosition': (v) =>
+    `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': '当前',
   'sessionsOverview.expandGroup': (v) => `展开「${v?.['name'] ?? ''}」的子会话`,
   'sessionsOverview.collapseGroup': (v) =>
     `折叠「${v?.['name'] ?? ''}」的子会话`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `展开「${v?.['name'] ?? ''}」的堆叠会话`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `折叠「${v?.['name'] ?? ''}」的堆叠会话`,
+  'sessionsOverview.stackGroupCount': (v) => `${v?.['count'] ?? 0} 个堆叠会话`,
   'sessionsOverview.childCount': (v) => `${v?.['count'] ?? 0} 个子会话`,
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} 待处理`,
   'sessionsOverview.childErrorCount': (v) => `${v?.['count'] ?? 0} 报错`,
@@ -541,6 +590,11 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右侧打开',
   'sessionsOverview.sidePanelToggleHint':
     '点击会话时在右侧分栏直接打开，不离开总览',
+  'sessionsOverview.viewMode': '视图模式',
+  'sessionsOverview.viewList': '列表',
+  'sessionsOverview.viewCards': '监控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '监控卡片仅显示本地会话，在仅托管视图下不可用。',
   'sessionsOverview.sidePaneRegion': '右侧会话面板',
   'sessionsOverview.sidePaneBack': '返回总览',
   'sessionsOverview.sidePaneClose': '关闭右侧会话',
@@ -793,10 +847,33 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': '父子分組',
   'sessionsOverview.groupByParentHint':
     '在同一工作區內將子工作階段摺疊分組到父工作階段下',
+  'sessionsOverview.groupByStack': 'Stack 分組',
+  'sessionsOverview.groupByStackHint':
+    '在同一工作區內將每個 Stack 的工作階段摺疊到最底層工作階段下',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合併`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合併`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.waitingUpstream': '等待上游',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `影響 ${v?.['count'] ?? 0} 下游`,
+  'sessionsOverview.stackOnly': '僅堆疊',
+  'sessionsOverview.stackOnlyHint': '僅顯示屬於堆疊的工作階段',
+  'sessionsOverview.stackPosition': (v) =>
+    `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `開啟堆疊工作階段：${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': '目前',
   'sessionsOverview.expandGroup': (v) =>
     `展開「${v?.['name'] ?? ''}」的子工作階段`,
   'sessionsOverview.collapseGroup': (v) =>
     `摺疊「${v?.['name'] ?? ''}」的子工作階段`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `展開「${v?.['name'] ?? ''}」的堆疊工作階段`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `摺疊「${v?.['name'] ?? ''}」的堆疊工作階段`,
+  'sessionsOverview.stackGroupCount': (v) =>
+    `${v?.['count'] ?? 0} 個堆疊工作階段`,
   'sessionsOverview.childCount': (v) => `${v?.['count'] ?? 0} 個子工作階段`,
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} 待處理`,
   'sessionsOverview.childErrorCount': (v) => `${v?.['count'] ?? 0} 錯誤`,
@@ -860,6 +937,11 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右側開啟',
   'sessionsOverview.sidePanelToggleHint':
     '點擊工作階段時於右側分欄直接開啟，無需離開總覽',
+  'sessionsOverview.viewMode': '檢視模式',
+  'sessionsOverview.viewList': '清單',
+  'sessionsOverview.viewCards': '監控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '監控卡片僅顯示本機工作階段，在僅託管檢視下無法使用。',
   'sessionsOverview.sidePaneRegion': '右側工作階段面板',
   'sessionsOverview.sidePaneBack': '返回總覽',
   'sessionsOverview.sidePaneClose': '關閉右側工作階段',
@@ -1124,10 +1206,33 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': 'Группировать подсессии',
   'sessionsOverview.groupByParentHint':
     'Сворачивать дочерние сессии под родительской в пределах рабочей области',
+  'sessionsOverview.groupByStack': 'Группировать по стеку',
+  'sessionsOverview.groupByStackHint':
+    'Сворачивать сессии каждого стека под его нижней сессией в пределах рабочей области',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} влито`,
+  'sessionsOverview.groupMergeReadyCount': (v) =>
+    `${v?.['count'] ?? 0} готово к слиянию`,
+  'sessionsOverview.groupBlockedCount': (v) =>
+    `${v?.['count'] ?? 0} заблокировано`,
+  'sessionsOverview.waitingUpstream': 'Ждёт вышестоящую',
+  'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} ниже`,
+  'sessionsOverview.stackOnly': 'Только стек',
+  'sessionsOverview.stackOnlyHint': 'Показывать только сессии в стеке',
+  'sessionsOverview.stackPosition': (v) =>
+    `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `Открыть сессию стека: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': 'текущая',
   'sessionsOverview.expandGroup': (v) =>
     `Развернуть подсессии для ${v?.['name'] ?? ''}`,
   'sessionsOverview.collapseGroup': (v) =>
     `Свернуть подсессии для ${v?.['name'] ?? ''}`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `Развернуть сессии стека для ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `Свернуть сессии стека для ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackGroupCount': (v) => `${v?.['count'] ?? 0} в стеке`,
   'sessionsOverview.childCount': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'подсессия', 'подсессии', 'подсессий')}`,
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} ожидают`,
@@ -1193,6 +1298,11 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Боковая панель',
   'sessionsOverview.sidePanelToggleHint':
     'Открывать выбранные сессии в боковой панели, не покидая обзор',
+  'sessionsOverview.viewMode': 'Режим отображения сессий',
+  'sessionsOverview.viewList': 'Список',
+  'sessionsOverview.viewCards': 'Карточки монитора',
+  'sessionsOverview.viewCardsManagedHint':
+    'Карточки монитора показывают только локальные сессии и недоступны в режиме только управляемых.',
   'sessionsOverview.sidePaneRegion': 'Боковая панель сессии',
   'sessionsOverview.sidePaneBack': 'Назад к обзору',
   'sessionsOverview.sidePaneClose': 'Закрыть боковую панель',
@@ -1466,10 +1576,32 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': 'تجميع الجلسات الفرعية',
   'sessionsOverview.groupByParentHint':
     'طيّ الجلسات الفرعية تحت الجلسة الأصلية داخل كل مساحة عمل',
+  'sessionsOverview.groupByStack': 'تجميع حسب المكدس',
+  'sessionsOverview.groupByStackHint':
+    'طيّ جلسات كل مكدس تحت جلسته السفلية داخل كل مساحة عمل',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} مدمج`,
+  'sessionsOverview.groupMergeReadyCount': (v) =>
+    `${v?.['count'] ?? 0} جاهز للدمج`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} محظور`,
+  'sessionsOverview.waitingUpstream': 'بانتظار الأعلى',
+  'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} لاحق`,
+  'sessionsOverview.stackOnly': 'المكدس فقط',
+  'sessionsOverview.stackOnlyHint': 'إظهار جلسات المكدس فقط',
+  'sessionsOverview.stackPosition': (v) =>
+    `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': 'الحالية',
   'sessionsOverview.expandGroup': (v) =>
     `توسيع الجلسات الفرعية لـ ${v?.['name'] ?? ''}`,
   'sessionsOverview.collapseGroup': (v) =>
     `طيّ الجلسات الفرعية لـ ${v?.['name'] ?? ''}`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `توسيع جلسات المكدس لـ ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `طيّ جلسات المكدس لـ ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackGroupCount': (v) => `${v?.['count'] ?? 0} في المكدس`,
   'sessionsOverview.childCount': (v) =>
     arPlural(
       v?.['count'],
@@ -1555,6 +1687,11 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'لوحة جانبية',
   'sessionsOverview.sidePanelToggleHint':
     'فتح الجلسات المحددة في لوحة جانبية دون مغادرة النظرة العامة',
+  'sessionsOverview.viewMode': 'وضع عرض الجلسات',
+  'sessionsOverview.viewList': 'قائمة',
+  'sessionsOverview.viewCards': 'بطاقات المراقبة',
+  'sessionsOverview.viewCardsManagedHint':
+    'تعرض بطاقات المراقبة الجلسات المحلية فقط وهي غير متاحة في عرض الجلسات المُدارة فقط.',
   'sessionsOverview.sidePaneRegion': 'لوحة الجلسة الجانبية',
   'sessionsOverview.sidePaneBack': 'العودة إلى النظرة العامة',
   'sessionsOverview.sidePaneClose': 'إغلاق اللوحة الجانبية',

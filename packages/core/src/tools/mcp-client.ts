@@ -596,14 +596,21 @@ export class McpClient {
    * consumer post-disconnect.
    */
   private lastTransportError?: Error;
+  private modernConnection = false;
   private instructions: string | undefined;
   private unlistenDirectories?: Unsubscribe;
 
   constructor(
     private readonly serverName: string,
     private readonly serverConfig: MCPServerConfig,
-    private readonly toolRegistry: ToolRegistry,
-    private readonly promptRegistry: PromptRegistry,
+    // Structural subset: McpClient only registers discovered tools/prompts and
+    // reads the isolation flag. Accepting a `Pick` lets the pool's unpooled
+    // path pass its session-registry views without a full ToolRegistry.
+    private readonly toolRegistry: Pick<
+      ToolRegistry,
+      'registerTool' | 'mcpStatusIsolated'
+    >,
+    private readonly promptRegistry: Pick<PromptRegistry, 'registerPrompt'>,
     private readonly workspaceContext: WorkspaceContext,
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
@@ -629,6 +636,7 @@ export class McpClient {
     // synthetic marker — but a stale error from a previous incarnation
     // would mis-attribute a fresh transport drop to an old cause.
     this.lastTransportError = undefined;
+    this.modernConnection = false;
     this.updateStatus(MCPServerStatus.CONNECTING);
     // This attempt's transport, held locally: `this.transport` still points at
     // the previous incarnation when the factory itself throws, which would
@@ -668,6 +676,35 @@ export class McpClient {
         debugLogger.error(
           `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, enriched.message)}`,
         );
+        // On a 2026-07-28 connection the SDK also reports errors it recovers
+        // from (a stdout line it skips, a stream it reopens); that connection
+        // ends when its transport closes, which `onclose` handles.
+        if (!this.modernConnection) {
+          this.updateStatus(MCPServerStatus.DISCONNECTED);
+        }
+      };
+
+      // Set before `bindWorkspaceRoots`, which chains onto it. Legacy
+      // connections keep their status on a close, as before: the next failed
+      // request reconnects them.
+      this.client.onclose = () => {
+        if (this.isDisconnecting || !this.modernConnection) {
+          return;
+        }
+        // Recorded in place of any earlier error on this connection, which the
+        // SDK had recovered from; the stderr tail explains a crash better.
+        const closed = enrichErrorWithStderr(
+          undefined,
+          attemptTransport,
+          'Connection closed',
+        );
+        this.lastTransportError = closed.error;
+        if (this.publishesMcpStatus) {
+          recordMCPServerLastError(this.serverName, closed.message);
+        }
+        debugLogger.error(
+          `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, closed.message)}`,
+        );
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
 
@@ -679,6 +716,7 @@ export class McpClient {
       await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,
       });
+      this.modernConnection = this.client.getProtocolEra?.() === 'modern';
       this.instructions = this.client.getInstructions();
       bindInvocationContextPolicy(this.client, this.transport);
 
@@ -931,12 +969,12 @@ export class McpClient {
    * shut down propagation from any in-flight `connect()` / `discover()`
    * whose catch will fire after the transport has been torn down.
    */
-  async disconnect(): Promise<void> {
+  async disconnect(opts?: { suppressStatusUpdate?: boolean }): Promise<void> {
     // Set the local status BEFORE flipping `isDisconnecting`. A concurrent
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    if (this.publishesMcpStatus) {
+    if (this.publishesMcpStatus && !opts?.suppressStatusUpdate) {
       updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     }
     this.isDisconnecting = true;
@@ -990,6 +1028,10 @@ export class McpClient {
    */
   getStatus(): MCPServerStatus {
     return this.status;
+  }
+
+  getDirectClient(): Client {
+    return this.client;
   }
 
   /**

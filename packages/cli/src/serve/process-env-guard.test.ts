@@ -48,6 +48,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/inbox/conversation-model.ts',
+    {
+      reason:
+        'Anthropic proxy compatibility sends the build-injected CLI version in the claude-cli User-Agent, mirroring the Anthropic content generator client identity; the value is a read-only process-scoped version string.',
+      accesses: {
+        'key:CLI_VERSION': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
@@ -380,6 +390,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:JAVA_HOME': 1,
         'key:PATH': 1,
         'key:QWEN_MANAGED_LOCAL_RUNTIME_DIR': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/managed-local-state.ts',
+    {
+      reason:
+        'Opening the launcher-owned Managed local state directory locates git via host PATH with an otherwise scrubbed environment to verify that an ambient $HOME/.git or ~/.qwen/.git repository does not track the private data directory.',
+      accesses: {
+        'key:PATH': 1,
       },
     },
   ],

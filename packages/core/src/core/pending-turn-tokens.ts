@@ -11,6 +11,7 @@ import {
   getAutoMemorySnapshot,
   withoutAutoMemorySnapshots,
 } from '../memory/request-context.js';
+import { getLiveContextSnapshot } from './live-conversation-context.js';
 import {
   appendPermissionContext,
   getPermissionContextSnapshot,
@@ -38,31 +39,34 @@ export function withPendingMessageCounted(
  * The pending turn as a request sent on top of `history` carries it: with
  * the memory snapshot `LlmChat.getRequestHistoryForRoute` attaches when
  * `history` does not hold the current catalog, with the permission snapshot
- * it attaches when `history` does not hold the current approval mode, and
- * without replayed memory snapshots when there is no catalog, since the
- * request strips them. Estimates of what a send adds read this so they
- * match the request (#15486).
+ * it attaches when `history` does not hold the current approval mode, with
+ * the live conversation context it attaches when `history` does not hold
+ * `livePrompt`, and without replayed memory snapshots when there is no
+ * catalog, since the request strips them. Estimates of what a send adds read
+ * this so they match the request (#15486). Compression records pass no
+ * `livePrompt`: the transcript does not store what a send attaches for it, so
+ * a resumed session does not hold it and its next send adds it again.
  */
 export function pendingContentAsSent(
   pending: Content,
   history: Content[],
   config: Pick<Config, 'getAutoMemoryContext' | 'getApprovalMode'>,
   permissionContextEnabled: boolean,
+  livePrompt?: string,
 ): Content {
   const catalog = config.getAutoMemoryContext?.() ?? '';
-  const snapshot = getAutoMemorySnapshot([...history, pending], catalog);
+  const pendingHistory = [...history, pending];
+  const snapshot = getAutoMemorySnapshot(pendingHistory, catalog);
   const withSnapshot = snapshot
     ? { ...pending, parts: [...(pending.parts ?? []), snapshot] }
     : pending;
   const permissionSnapshot = permissionContextEnabled
-    ? getPermissionContextSnapshot(
-        [...history, pending],
-        config.getApprovalMode(),
-      )
+    ? getPermissionContextSnapshot(pendingHistory, config.getApprovalMode())
     : undefined;
+  const liveSnapshot = getLiveContextSnapshot(pendingHistory, livePrompt);
   const preview = [withSnapshot];
-  if (permissionSnapshot) {
-    appendPermissionContext(preview, permissionSnapshot);
+  for (const part of [permissionSnapshot, liveSnapshot]) {
+    if (part) appendPermissionContext(preview, part);
   }
   const withContext = preview[0];
   if (catalog) return withContext;

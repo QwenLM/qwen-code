@@ -29,6 +29,8 @@ import {
   getPermissionContextSnapshot,
   PERMISSION_CONTEXT_METADATA,
 } from './permission-context.js';
+import { isLiveContext } from './live-conversation-context.js';
+import { REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER } from './llm-chat-repetitive-recovery.js';
 
 import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
@@ -915,7 +917,10 @@ describe('LlmChat post-compaction prompt count (#15486)', async () => {
         expect(payload.compressedHistory).toHaveLength(3);
         expect(payload.compressedHistory.at(-1)).toMatchObject({
           role: 'user',
-          parts: [{ text: 'continue' }],
+          parts: [
+            { text: 'continue' },
+            { text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER },
+          ],
         });
         expect(payload.info.newTokenCount).toBe(30_000);
       });
@@ -1177,7 +1182,10 @@ describe('LlmChat post-compaction prompt count (#15486)', async () => {
         async function compactAndSend(
           history: Content[],
           pending: Part[],
-          { permissionContext = false } = {},
+          {
+            permissionContext = false,
+            sessionTurn = false,
+          }: { permissionContext?: boolean; sessionTurn?: boolean } = {},
         ) {
           const recordChatCompression = vi.fn();
           const target = newChat({
@@ -1191,16 +1199,25 @@ describe('LlmChat post-compaction prompt count (#15486)', async () => {
           if (permissionContext) target.enablePermissionContext();
           target.setHistory(history);
           target.setLastPromptTokenCount(seed);
-          mockCompressOnce(compressed(seed, 20_000));
+          const compressSpy = mockCompressOnce(compressed(seed, 20_000));
           mockStream(textStream('sent'));
 
-          await sendCollect(pending, 'prompt-15486-record-as-sent', target);
+          await drain(
+            await target.sendMessageStream(
+              'test-model',
+              { message: pending },
+              'prompt-15486-record-as-sent',
+              undefined,
+              { isSessionTurn: sessionTurn },
+            ),
+          );
 
           expect(recordChatCompression).toHaveBeenCalledTimes(1);
           const payload = recordChatCompression.mock.calls[0][0];
           const sentTurn = (requestAt(0).contents as Content[]).at(-1)!;
           const sentTokens = estimateContentTokens([sentTurn]);
-          return { payload, sentTurn, sentTokens, target };
+          const compressOptions = compressSpy.mock.calls[0][1];
+          return { payload, sentTurn, sentTokens, target, compressOptions };
         }
 
         it('adds a fresh memory snapshot sent with the pending message', async () => {
@@ -1263,6 +1280,36 @@ describe('LlmChat post-compaction prompt count (#15486)', async () => {
           expect(sentTurn.parts?.some(isPermissionSnapshot)).toBe(true);
           expect(payload.info.newTokenCount).toBe(20_000 + sentTokens);
           expect(payload.info.originalTokenCount).toBe(seed + sentTokens);
+        });
+
+        it('counts live conversation context in the estimates but not in the record', async () => {
+          // The send attaches this context (#21058), so its estimates count
+          // it. The transcript does not store it: a resumed session adds it
+          // again, and a record that counted it would count it twice.
+          mockConfig.getLiveConversationReminder = () => 'v'.repeat(4_000);
+
+          const { payload, sentTurn, sentTokens, target, compressOptions } =
+            await compactAndSend(
+              [userText('history'), modelText('ok')],
+              [{ text: message }],
+              { sessionTurn: true },
+            );
+
+          const storedTokens = estimateContentTokens([
+            {
+              ...sentTurn,
+              parts: sentTurn.parts?.filter((part) => !isLiveContext(part)),
+            },
+          ]);
+          expect(sentTokens - storedTokens).toBeGreaterThanOrEqual(1_000);
+          expect(compressOptions.precomputedEffectiveTokens).toBe(
+            seed + sentTokens,
+          );
+          expect(compressOptions.originalTokenCount).toBe(seed);
+          expect(payload.info.newTokenCount).toBe(20_000 + storedTokens);
+          expect(payload.info.originalTokenCount).toBe(seed + storedTokens);
+          // The reply reports no usage, so the whole turn joins the count.
+          expect(target.getLastPromptTokenCount()).toBe(20_000 + sentTokens);
         });
       },
     );

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { AuthType } from '../utils/auth-type.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { ConfigSources } from '../utils/configResolver.js';
@@ -11,6 +12,7 @@ import {
   fetchWithPolicy,
   isConnectionLevelError,
   isPrivateHost,
+  type FetchPolicyResult,
 } from '../utils/fetch.js';
 import { isQwenCommercialBaseUrl, normalize } from '../core/tokenLimits.js';
 import type { ModelSpec } from './types.js';
@@ -328,14 +330,34 @@ function matchDiscoveredModel(
  *
  * Returns `undefined` on non-local endpoints, errors, or missing metadata.
  */
-export async function probeServerContextWindow({
+export async function probeServerContextWindow(
+  options: ProbeServerContextWindowOptions,
+): Promise<number | undefined> {
+  return (await probeContextWindow(options)).contextWindow;
+}
+
+/** A rate limit, a server error or an unfollowed redirect may clear up soon. */
+function isTransientProbeResult(result: FetchPolicyResult): boolean {
+  return (
+    result.kind !== 'response' || result.status === 429 || result.status >= 500
+  );
+}
+
+/**
+ * `reusable`: no request failed or got a transient answer, and every body
+ * read parsed.
+ */
+async function probeContextWindow({
   baseUrl,
   apiKey,
   modelId,
   protocol = 'openai',
-}: ProbeServerContextWindowOptions): Promise<number | undefined> {
+}: ProbeServerContextWindowOptions): Promise<{
+  contextWindow: number | undefined;
+  reusable: boolean;
+}> {
   if (!isProbeableLocalBaseUrl(baseUrl)) {
-    return undefined;
+    return { contextWindow: undefined, reusable: false };
   }
 
   const parsed = new URL(baseUrl.trim());
@@ -354,6 +376,7 @@ export async function probeServerContextWindow({
   };
 
   let trainingFallback: number | undefined;
+  let reusable = true;
   try {
     const modelsResult = await fetchWithPolicy(modelsUrl, {
       timeoutMs: PROBE_TIMEOUT_MS,
@@ -362,6 +385,7 @@ export async function probeServerContextWindow({
       retryTransient: false,
       headers,
     });
+    if (isTransientProbeResult(modelsResult)) reusable = false;
     if (
       modelsResult.kind === 'response' &&
       modelsResult.status >= 200 &&
@@ -372,11 +396,12 @@ export async function probeServerContextWindow({
         ? matchDiscoveredModel(models, modelId)
         : undefined;
       if (matched?.contextWindowSize !== undefined) {
-        return matched.contextWindowSize;
+        return { contextWindow: matched.contextWindowSize, reusable };
       }
       trainingFallback = matched?.trainingContextWindowSize;
     }
   } catch (error) {
+    reusable = false;
     // If the host is unreachable or timed out, skip the follow-up /props
     // request instead of doubling the wait on a dead local port.
     if (
@@ -386,7 +411,7 @@ export async function probeServerContextWindow({
         typeof (error as { code?: unknown }).code === 'string' &&
         SHORT_CIRCUIT_PROBE_ERROR_CODES.has((error as { code: string }).code))
     ) {
-      return undefined;
+      return { contextWindow: undefined, reusable };
     }
   }
 
@@ -398,6 +423,7 @@ export async function probeServerContextWindow({
       retryTransient: false,
       headers,
     });
+    if (isTransientProbeResult(propsResult)) reusable = false;
     if (
       propsResult.kind === 'response' &&
       propsResult.status >= 200 &&
@@ -407,14 +433,68 @@ export async function probeServerContextWindow({
         JSON.parse(propsResult.body.toString('utf8')),
       );
       if (fromProps !== undefined) {
-        return fromProps;
+        return { contextWindow: fromProps, reusable };
       }
     }
   } catch {
     // Best-effort probe; fall back to training metadata or static table.
+    reusable = false;
   }
 
-  return trainingFallback;
+  return { contextWindow: trainingFallback, reusable };
+}
+
+// Every auth refresh probes, and a Hosted Harness refreshes once per Turn,
+// while a local server's window changes only when it restarts. An answer is
+// reused for a minute; a probe that hit an error is not kept.
+const PROBE_CACHE_TTL_MS = 60_000;
+const PROBE_CACHE_MAX_ENTRIES = 64;
+const probeCache = new Map<
+  string,
+  { expires: number; contextWindow: Promise<number | undefined> }
+>();
+
+function probeServerContextWindowCached(
+  options: ProbeServerContextWindowOptions,
+): Promise<number | undefined> {
+  const key = JSON.stringify([
+    options.protocol ?? 'openai',
+    options.baseUrl.trim(),
+    options.modelId,
+    createHash('sha256')
+      .update(options.apiKey?.trim() ?? '')
+      .digest('hex'),
+  ]);
+  const now = Date.now();
+  const cached = probeCache.get(key);
+  if (cached && cached.expires > now) {
+    return cached.contextWindow;
+  }
+  if (probeCache.size >= PROBE_CACHE_MAX_ENTRIES) {
+    for (const [entryKey, entry] of probeCache) {
+      if (entry.expires <= now) probeCache.delete(entryKey);
+    }
+    if (probeCache.size >= PROBE_CACHE_MAX_ENTRIES) {
+      probeCache.delete(probeCache.keys().next().value!);
+    }
+  }
+  const probe = probeContextWindow(options);
+  const entry = {
+    expires: now + PROBE_CACHE_TTL_MS,
+    contextWindow: probe.then((outcome) => outcome.contextWindow),
+  };
+  probeCache.set(key, entry);
+  const forget = () => {
+    if (probeCache.get(key) === entry) probeCache.delete(key);
+  };
+  probe.then((outcome) => {
+    if (!outcome.reusable) forget();
+  }, forget);
+  return entry.contextWindow;
+}
+
+export function resetServerContextWindowProbeCacheForTesting(): void {
+  probeCache.clear();
 }
 
 /**
@@ -442,10 +522,10 @@ export async function applyLocalServerContextWindowProbe(
     config.contextWindowSize === undefined ||
     source?.kind === 'computed' ||
     source?.kind === 'default';
-  if (!canProbe) {
+  if (!canProbe || !isProbeableLocalBaseUrl(config.baseUrl)) {
     return;
   }
-  const probedContextWindow = await probeServerContextWindow({
+  const probedContextWindow = await probeServerContextWindowCached({
     baseUrl: config.baseUrl,
     apiKey: config.apiKey,
     modelId: requestModel,

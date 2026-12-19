@@ -27,6 +27,18 @@ export const RU_PART4: Record<
     'Недостаточно сообщений для генерации названия',
   'sidebar.renameAiSuggestTooLarge':
     'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestNoModel':
+    'Нет доступной быстрой модели. Настройте её в настройках модели и повторите попытку.',
+  'sidebar.renameAiSuggestRateLimited':
+    'Быстрая модель ограничена по частоте запросов или исчерпала квоту. Повторите позже или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestAuthError':
+    'Быстрая модель отклонила аутентификацию. Проверьте API-ключ или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Не удалось подключиться к конечной точке быстрой модели. Проверьте сеть или адрес и повторите попытку.',
+  'sidebar.renameAiSuggestTimeout':
+    'Превышено время ожидания ответа быстрой модели. Повторите попытку или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'Быстрая модель вернула непригодный ответ. Повторите попытку или выберите другую быструю модель в настройках.',
   'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
@@ -218,6 +230,7 @@ export const RU_PART4: Record<
   'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
+  'background.pendingCompact': 'Ожидает',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фоновой команды shell', 'цикла фоновых команд shell', 'циклов фоновых команд shell')}`,
   'background.rounds.monitor': (v) =>
