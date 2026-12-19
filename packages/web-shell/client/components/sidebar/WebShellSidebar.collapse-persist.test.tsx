@@ -585,10 +585,6 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       container.querySelector(`.${sidebarStyles.sessionStatusDot}`);
     const fallback = () =>
       container.querySelector(`.${sidebarStyles.sessionLoading}`);
-    const isBackgroundBusy = () =>
-      busyMarker()?.classList.contains(
-        sidebarStyles.sessionConcurrentBackground,
-      ) === true;
     await update(true, true);
     expect(
       container.querySelector('[data-web-shell-session-running]'),
@@ -602,7 +598,10 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(busyMarker()?.getAttribute('title')).toBe(
       'Running · Background tasks running',
     );
-    expect(isBackgroundBusy()).toBe(true);
+    expect(
+      busyMarker()?.getAttribute('data-web-shell-session-status-icon'),
+    ).toBe('running');
+    expect(busyMarker()?.querySelector('svg')).not.toBeNull();
     expect(fallback()).toBeNull();
     await update(false, true);
     expect(fallback()).toBeNull();
@@ -613,7 +612,10 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       '[data-web-shell-session-background-running]',
     );
     expect(icon?.getAttribute('aria-label')).toBe('Background tasks running');
-    expect(icon?.querySelector('svg')).toBeNull();
+    expect(icon?.getAttribute('data-web-shell-session-status-icon')).toBe(
+      'background',
+    );
+    expect(icon?.querySelector('svg')).not.toBeNull();
     expect(container.querySelector('[aria-label="Active work"]')).toBeNull();
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
@@ -624,7 +626,6 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       container.querySelectorAll('[aria-label="Background tasks running"]')
         .length,
     ).toBe(1);
-    expect(isBackgroundBusy()).toBe(false);
     expect(
       icon?.classList.contains(sidebarStyles.sessionBackgroundRunning),
     ).toBe(true);
@@ -632,16 +633,15 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    expect(isBackgroundBusy()).toBe(false);
     expect(
       busyMarker()?.hasAttribute('data-web-shell-session-completed-unread'),
     ).toBe(true);
+    expect(busyMarker()?.querySelector('svg')).toBeNull();
     expect(fallback()?.getAttribute('aria-label')).toBe('Active work');
     await update(false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    expect(isBackgroundBusy()).toBe(false);
   });
 
   it('keeps the busy marker when background work is the only activity', async () => {

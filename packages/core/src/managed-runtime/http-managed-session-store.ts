@@ -4378,7 +4378,9 @@ class ManagedSessionStoreHttpClient {
     signal?: AbortSignal,
   ): Promise<unknown> {
     return this.withRetry(
-      method === 'GET' || path === '/writers:renew',
+      method === 'GET' ||
+        path === '/writers:renew' ||
+        path === '/user-messages:claim',
       method,
       path,
       async (timeoutMs) => {
@@ -4428,6 +4430,10 @@ class ManagedSessionStoreHttpClient {
    * commits included, until the call's budget (or the caller's shared
    * contention deadline) is spent. A terminal failure names the endpoint
    * and, once a retry actually ran, the attempt count.
+   *
+   * A user-message claim retries too: the store answers every message the
+   * prompt claimed and has not consumed, so asking again after a lost reply
+   * neither drops nor repeats one (#21255).
    */
   private async withRetry<T>(
     retryable: boolean,
@@ -4593,8 +4599,10 @@ class ManagedSessionStoreHttpClient {
           : AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
+      const code = (error as { cause?: { code?: unknown } } | undefined)?.cause
+        ?.code;
       throw new ManagedSessionStoreTransportError(
-        `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}.`,
+        `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}${typeof code === 'string' ? ` (${code})` : ''}.`,
       );
     }
     if (!response.ok) {

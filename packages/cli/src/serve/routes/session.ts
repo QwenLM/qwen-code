@@ -173,6 +173,7 @@ import {
 import { applyInitialSessionDisplayName } from './session-initial-display-name.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
+import type { WorktreeStandbyPoolManager } from '../worktree-standby-pool.js';
 import {
   BtwStreamError,
   BtwStreamRequests,
@@ -452,6 +453,7 @@ interface RegisterSessionRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
@@ -614,6 +616,7 @@ export function registerSessionRoutes(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot,
+    worktreeStandbyPools,
     daemonLog,
     promptDeadlineMs,
     sessionShellCommandEnabled,
@@ -2988,10 +2991,26 @@ export function registerSessionRoutes(
           );
         }
         coldPreheatHandle = wtInit.startColdWorktreePreheat(runtime.bridge);
-        const wtResult = await wtService.createUserWorktree(slug, baseBranch, {
-          carryDirtyState: true,
-          detached: true,
-        });
+        const canUseStandby =
+          worktreeStandbyPools !== undefined &&
+          worktreeStandbyPools.size > 0 &&
+          runtime.trusted;
+        const claimed = canUseStandby
+          ? await worktreeStandbyPools.claimForWorkspace(workspaceCwd, {
+              worktreeRoot: worktreeRootParsed.normalized,
+              slug,
+              baseBranch,
+              baseCommit: worktreeBaseCommit,
+              detached: true,
+              carryDirtyState: true,
+            })
+          : null;
+        const wtResult = claimed
+          ? { success: true as const, ...claimed }
+          : await wtService.createUserWorktree(slug, baseBranch, {
+              carryDirtyState: true,
+              detached: true,
+            });
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
           if (
@@ -3013,6 +3032,12 @@ export function registerSessionRoutes(
           });
           res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
+        }
+        if (canUseStandby && !claimed) {
+          void worktreeStandbyPools.warmForWorkspace(workspaceCwd, {
+            worktreeRoot: worktreeRootParsed.normalized,
+            env: runtime.env?.effectiveEnv,
+          });
         }
         worktreeMeta = {
           slug,
