@@ -566,6 +566,13 @@ export interface AutofixPrConfig {
    */
   audit?: AutofixPrAuditConfig;
   /**
+   * Optional PR repair model pool configuration (user/system scope only;
+   * repository workspace overrides are stripped for trust safety). Always
+   * populated by `resolveAutofixPrConfig`; direct programmatic configs may
+   * omit it (treated as unconfigured no-op defaults).
+   */
+  repair?: AutofixPrRepairConfig;
+  /**
    * True only when the operator explicitly supplied a `serve.autofixPr` object.
    * Default-resolved configs (no setting) leave `configured: false` so the
    * driver stays inert and existing daemon installations see zero new closeout
@@ -641,8 +648,41 @@ export const DEFAULT_AUTOFIX_PR_AUDIT_CONFIG: AutofixPrAuditConfig =
     auditTimeoutMs: AUTOFIX_PR_AUDIT_DEFAULT_TIMEOUT_MS,
   });
 
+export const AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH = 256;
+export const AUTOFIX_PR_REPAIR_MAX_FALLBACK_MODELS = 8;
+export const AUTOFIX_PR_REPAIR_MIN_ESCALATE_FAILURES = 1;
+export const AUTOFIX_PR_REPAIR_MAX_ESCALATE_FAILURES = 10;
+export const AUTOFIX_PR_REPAIR_DEFAULT_ESCALATE_FAILURES = 2;
+export const AUTOFIX_PR_REPAIR_MIN_COOLDOWN_MS = 5_000;
+export const AUTOFIX_PR_REPAIR_MAX_COOLDOWN_MS = 3_600_000;
+export const AUTOFIX_PR_REPAIR_DEFAULT_COOLDOWN_MS = 120_000;
+
+export interface AutofixPrRepairConfig {
+  /** Preferred ACP modelServiceId for repair rounds; empty keeps current model. */
+  readonly modelServiceId: string;
+  /** Ordered fallback ACP modelServiceIds (up to 8) for multi-channel failover. */
+  readonly fallbackModelServiceIds: readonly string[];
+  /** Optional stronger ACP modelServiceId used after consecutive PR failures. */
+  readonly escalationModelServiceId: string;
+  /** Consecutive failed repair rounds on a PR before escalating (1..10). */
+  readonly escalateAfterConsecutiveFailures: number;
+  /** Cooldown duration in milliseconds after failover-eligible channel failure. */
+  readonly cooldownMs: number;
+}
+
+export const DEFAULT_AUTOFIX_PR_REPAIR_CONFIG: AutofixPrRepairConfig =
+  Object.freeze({
+    modelServiceId: '',
+    fallbackModelServiceIds: Object.freeze([]),
+    escalationModelServiceId: '',
+    escalateAfterConsecutiveFailures:
+      AUTOFIX_PR_REPAIR_DEFAULT_ESCALATE_FAILURES,
+    cooldownMs: AUTOFIX_PR_REPAIR_DEFAULT_COOLDOWN_MS,
+  });
+
 export type ResolvedAutofixPrConfig = AutofixPrConfig & {
   readonly audit: AutofixPrAuditConfig;
+  readonly repair: AutofixPrRepairConfig;
 };
 
 const KNOWN_AUTOFIX_PR_KEYS = new Set<string>([
@@ -651,6 +691,7 @@ const KNOWN_AUTOFIX_PR_KEYS = new Set<string>([
   'onMerged',
   'deleteMergedBranch',
   'audit',
+  'repair',
 ]);
 
 const KNOWN_AUTOFIX_PR_AUDIT_KEYS = new Set<string>([
@@ -665,12 +706,96 @@ const KNOWN_AUTOFIX_PR_AUDIT_KEYS = new Set<string>([
   'auditTimeoutMs',
 ]);
 
+const KNOWN_AUTOFIX_PR_REPAIR_KEYS = new Set<string>([
+  'modelServiceId',
+  'fallbackModelServiceIds',
+  'escalationModelServiceId',
+  'escalateAfterConsecutiveFailures',
+  'cooldownMs',
+]);
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function hasControlChars(value: string): boolean {
   return /\p{Cc}/u.test(value);
+}
+
+function parseModelServiceIdOption(
+  rawSetting: Record<string, unknown>,
+  key: string,
+  pathLabel: string,
+  maxLength: number,
+  onWarning: (message: string) => void,
+): string {
+  if (!(key in rawSetting) || rawSetting[key] === undefined) {
+    return '';
+  }
+  const raw = rawSetting[key];
+  if (typeof raw !== 'string') {
+    onWarning(`${pathLabel} must be a string; falling back to "".`);
+    return '';
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length <= maxLength && !hasControlChars(raw)) {
+    return trimmed;
+  }
+  onWarning(
+    `${pathLabel} must be at most ${maxLength} characters without control characters; falling back to "".`,
+  );
+  return '';
+}
+
+function parseFallbackModelServiceIdsOption(
+  rawSetting: Record<string, unknown>,
+  key: string,
+  pathLabel: string,
+  maxLength: number,
+  maxItems: number,
+  onWarning: (message: string) => void,
+): readonly string[] {
+  const result: string[] = [];
+  if (!(key in rawSetting) || rawSetting[key] === undefined) {
+    return Object.freeze(result);
+  }
+  const raw = rawSetting[key];
+  if (!Array.isArray(raw)) {
+    onWarning(`${pathLabel} must be an array of strings; falling back to [].`);
+    return Object.freeze(result);
+  }
+  const seen = new Set<string>();
+  let truncated = false;
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      onWarning(`${pathLabel}: ignoring non-string entry.`);
+      continue;
+    }
+    const trimmed = item.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > maxLength ||
+      hasControlChars(item)
+    ) {
+      onWarning(
+        `${pathLabel}: ignoring invalid modelServiceId entry (expected 1-${maxLength} characters without control characters).`,
+      );
+      continue;
+    }
+    if (seen.has(trimmed)) continue;
+    if (result.length >= maxItems) {
+      truncated = true;
+      continue;
+    }
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  if (truncated) {
+    onWarning(
+      `${pathLabel} exceeds ${maxItems} entries; truncating to the first ${maxItems}.`,
+    );
+  }
+  return Object.freeze(result);
 }
 
 function parseBoundedIntOption(
@@ -738,79 +863,22 @@ export function resolveAutofixPrAuditConfig(
     }
   }
 
-  let modelServiceId = DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.modelServiceId;
-  if (
-    'modelServiceId' in rawSetting &&
-    rawSetting['modelServiceId'] !== undefined
-  ) {
-    const raw = rawSetting['modelServiceId'];
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim();
-      if (
-        trimmed.length <= AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH &&
-        !hasControlChars(trimmed)
-      ) {
-        modelServiceId = trimmed;
-      } else {
-        onWarning(
-          `serve.autofixPr.audit.modelServiceId must be at most ${AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH} characters without control characters; falling back to "".`,
-        );
-      }
-    } else {
-      onWarning(
-        'serve.autofixPr.audit.modelServiceId must be a string; falling back to "".',
-      );
-    }
-  }
+  const modelServiceId = parseModelServiceIdOption(
+    rawSetting,
+    'modelServiceId',
+    'serve.autofixPr.audit.modelServiceId',
+    AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH,
+    onWarning,
+  );
 
-  const fallbackModelServiceIds: string[] = [];
-  if (
-    'fallbackModelServiceIds' in rawSetting &&
-    rawSetting['fallbackModelServiceIds'] !== undefined
-  ) {
-    const raw = rawSetting['fallbackModelServiceIds'];
-    if (!Array.isArray(raw)) {
-      onWarning(
-        'serve.autofixPr.audit.fallbackModelServiceIds must be an array of strings; falling back to [].',
-      );
-    } else {
-      const seen = new Set<string>();
-      let truncated = false;
-      for (const item of raw) {
-        if (typeof item !== 'string') {
-          onWarning(
-            'serve.autofixPr.audit.fallbackModelServiceIds: ignoring non-string entry.',
-          );
-          continue;
-        }
-        const trimmed = item.trim();
-        if (
-          trimmed.length === 0 ||
-          trimmed.length > AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH ||
-          hasControlChars(trimmed)
-        ) {
-          onWarning(
-            `serve.autofixPr.audit.fallbackModelServiceIds: ignoring invalid modelServiceId entry (expected 1-${AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH} characters without control characters).`,
-          );
-          continue;
-        }
-        if (seen.has(trimmed)) continue;
-        if (
-          fallbackModelServiceIds.length >= AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS
-        ) {
-          truncated = true;
-          continue;
-        }
-        seen.add(trimmed);
-        fallbackModelServiceIds.push(trimmed);
-      }
-      if (truncated) {
-        onWarning(
-          `serve.autofixPr.audit.fallbackModelServiceIds exceeds ${AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS} entries; truncating to the first ${AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS}.`,
-        );
-      }
-    }
-  }
+  const fallbackModelServiceIds = parseFallbackModelServiceIdsOption(
+    rawSetting,
+    'fallbackModelServiceIds',
+    'serve.autofixPr.audit.fallbackModelServiceIds',
+    AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH,
+    AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS,
+    onWarning,
+  );
 
   let reasoningEffort: AutofixAuditReasoningEffort =
     DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.reasoningEffort;
@@ -890,13 +958,91 @@ export function resolveAutofixPrAuditConfig(
   return {
     enabled,
     modelServiceId,
-    fallbackModelServiceIds: Object.freeze(fallbackModelServiceIds),
+    fallbackModelServiceIds,
     reasoningEffort,
     openEndedCleanRounds,
     maxAuditRounds,
     adversarial,
     maxConcurrentAudits,
     auditTimeoutMs,
+  };
+}
+
+/**
+ * Resolves the user/system-scoped `serve.autofixPr.repair` sub-configuration.
+ * Invalid values warn and fall back to conservative unconfigured defaults.
+ */
+export function resolveAutofixPrRepairConfig(
+  rawSetting: unknown,
+  onWarning: (message: string) => void = () => {},
+): AutofixPrRepairConfig {
+  if (rawSetting === undefined || rawSetting === null) {
+    return DEFAULT_AUTOFIX_PR_REPAIR_CONFIG;
+  }
+  if (!isPlainRecord(rawSetting)) {
+    onWarning(
+      'serve.autofixPr.repair must be an object; using conservative defaults.',
+    );
+    return DEFAULT_AUTOFIX_PR_REPAIR_CONFIG;
+  }
+
+  for (const key of Object.keys(rawSetting)) {
+    if (!KNOWN_AUTOFIX_PR_REPAIR_KEYS.has(key)) {
+      onWarning(`serve.autofixPr.repair: ignoring unknown key "${key}".`);
+    }
+  }
+
+  const modelServiceId = parseModelServiceIdOption(
+    rawSetting,
+    'modelServiceId',
+    'serve.autofixPr.repair.modelServiceId',
+    AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH,
+    onWarning,
+  );
+
+  const fallbackModelServiceIds = parseFallbackModelServiceIdsOption(
+    rawSetting,
+    'fallbackModelServiceIds',
+    'serve.autofixPr.repair.fallbackModelServiceIds',
+    AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH,
+    AUTOFIX_PR_REPAIR_MAX_FALLBACK_MODELS,
+    onWarning,
+  );
+
+  const escalationModelServiceId = parseModelServiceIdOption(
+    rawSetting,
+    'escalationModelServiceId',
+    'serve.autofixPr.repair.escalationModelServiceId',
+    AUTOFIX_PR_REPAIR_MAX_MODEL_ID_LENGTH,
+    onWarning,
+  );
+
+  const escalateAfterConsecutiveFailures = parseBoundedIntOption(
+    rawSetting,
+    'escalateAfterConsecutiveFailures',
+    'serve.autofixPr.repair.escalateAfterConsecutiveFailures',
+    AUTOFIX_PR_REPAIR_MIN_ESCALATE_FAILURES,
+    AUTOFIX_PR_REPAIR_MAX_ESCALATE_FAILURES,
+    AUTOFIX_PR_REPAIR_DEFAULT_ESCALATE_FAILURES,
+    onWarning,
+  );
+
+  const cooldownMs = parseBoundedIntOption(
+    rawSetting,
+    'cooldownMs',
+    'serve.autofixPr.repair.cooldownMs',
+    AUTOFIX_PR_REPAIR_MIN_COOLDOWN_MS,
+    AUTOFIX_PR_REPAIR_MAX_COOLDOWN_MS,
+    AUTOFIX_PR_REPAIR_DEFAULT_COOLDOWN_MS,
+    onWarning,
+  );
+
+  return {
+    modelServiceId,
+    fallbackModelServiceIds,
+    escalationModelServiceId,
+    escalateAfterConsecutiveFailures,
+    cooldownMs,
   };
 }
 
@@ -915,6 +1061,7 @@ export function resolveAutofixPrConfig(
     onMerged: 'notify_only',
     deleteMergedBranch: false,
     audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+    repair: DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
     configured: false,
   };
   if (rawSetting === undefined || rawSetting === null) {
@@ -997,6 +1144,7 @@ export function resolveAutofixPrConfig(
   }
 
   const audit = resolveAutofixPrAuditConfig(rawSetting['audit'], onWarning);
+  const repair = resolveAutofixPrRepairConfig(rawSetting['repair'], onWarning);
 
   return {
     maxConcurrentRounds,
@@ -1004,6 +1152,7 @@ export function resolveAutofixPrConfig(
     onMerged,
     deleteMergedBranch,
     audit,
+    repair,
     configured: true,
   };
 }

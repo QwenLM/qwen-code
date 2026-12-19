@@ -1746,7 +1746,7 @@ export class DaemonClient {
   }
 
   executeInboxActions(
-    request: { actionIds: string[]; confirmed: true },
+    request: { actionIds: string[]; confirmed: true; modelServiceId?: string },
     signal?: AbortSignal,
   ): Promise<InboxAgent.DaemonInboxExecuteResult> {
     return this.jsonRequest(

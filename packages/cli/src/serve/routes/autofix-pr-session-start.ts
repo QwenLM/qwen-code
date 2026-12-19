@@ -25,6 +25,13 @@ import type { DaemonLogger } from '../daemon-logger.js';
 import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
 import { canonicalPrKey } from '../server/autofix-central-driver.js';
 import {
+  applySessionModelTransient,
+  listRuntimeRepairModels,
+  PrRepairModelRouter,
+  type RepairModelApplyResult,
+} from '../server/pr-repair-model-router.js';
+import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
+import {
   readAutofixWatch,
   withAutofixWatchIdentityLock,
 } from '../server/autofix-watch-ownership.js';
@@ -69,6 +76,7 @@ const MAX_HEADER_IDEMPOTENCY_KEY_LENGTH =
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const UNICODE_CONTROL_CHAR_RE = /\p{Cc}/u;
 const PR_PATH_RE =
   /^\/((?!-)[A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d{0,14})(?:\/(?:files|commits|checks)?)?\/?$/;
 
@@ -86,6 +94,15 @@ export const StartAutofixPrBodySchema = z
     auditOnStart: z.boolean().optional(),
     strict: z.boolean().optional(),
     instructions: z.string().max(MAX_INSTRUCTIONS_CHARS).optional(),
+    modelServiceId: z
+      .string()
+      .max(512)
+      .refine((value) => !UNICODE_CONTROL_CHAR_RE.test(value), {
+        message: 'must not contain control characters',
+      })
+      .transform((value) => value.trim())
+      .pipe(z.string().min(1).max(256))
+      .optional(),
   })
   .strict();
 
@@ -246,6 +263,20 @@ export class SlidingStartDedupeStore implements StartDedupeStore {
   }
 }
 
+export interface AutofixPrStartApplySessionModelInput {
+  runtime: WorkspaceRuntime;
+  sessionId: string;
+  prKey: string;
+  modelServiceId?: string;
+  clientId?: string;
+}
+
+export type AutofixPrStartApplySessionModelResult =
+  | RepairModelApplyResult
+  | { applied: true; modelServiceId: string }
+  | { applied: false; reason: 'unconfigured' }
+  | { applied: false; reason: string; message?: string };
+
 export interface RegisterAutofixPrSessionStartRoutesDeps {
   strictSupported?: () => boolean;
   workspaceRegistry: WorkspaceRegistry;
@@ -258,6 +289,10 @@ export interface RegisterAutofixPrSessionStartRoutesDeps {
   now?: () => number;
   dedupeStore?: StartDedupeStore;
   gate?: AutofixConcurrencyGate;
+  repairModelRouter?: PrRepairModelRouter;
+  applySessionModel?: (
+    input: AutofixPrStartApplySessionModelInput,
+  ) => Promise<AutofixPrStartApplySessionModelResult>;
 }
 
 function parseSessionIdParam(req: Request, res: Response): string | null {
@@ -359,10 +394,32 @@ export function registerAutofixPrSessionStartRoutes(
     promptDeadlineMs,
   } = deps;
   const gate = deps.gate ?? new AutofixConcurrencyGate();
+  const defaultRouter =
+    deps.repairModelRouter ??
+    new PrRepairModelRouter(DEFAULT_AUTOFIX_PR_REPAIR_CONFIG);
+  const applySessionModel =
+    deps.applySessionModel ??
+    ((input: AutofixPrStartApplySessionModelInput) =>
+      defaultRouter.selectAndApplySessionModel({
+        runtime: input.runtime,
+        sessionId: input.sessionId,
+        prKey: input.prKey,
+        ...(input.modelServiceId !== undefined
+          ? { explicitModelServiceId: input.modelServiceId }
+          : {}),
+        listAvailableModels: listRuntimeRepairModels,
+        setSessionModel: (targetRuntime, targetSessionId, modelId) =>
+          applySessionModelTransient(targetRuntime, targetSessionId, modelId, {
+            ...(input.clientId !== undefined
+              ? { clientId: input.clientId }
+              : {}),
+          }),
+      }));
   const starts = new Map<
     string,
     { fingerprint: string; promptId: string; runtime: WorkspaceRuntime }
   >();
+  const switchingPrKeys = new Set<string>();
   const dedupeStore =
     deps.dedupeStore ??
     new SlidingStartDedupeStore(
@@ -406,7 +463,10 @@ export function registerAutofixPrSessionStartRoutes(
       workspaceRegistry,
       runtime,
     );
-    const fingerprint = `${runtime.workspaceId}\0${sessionId}\0${command}`;
+    const fingerprint =
+      body.modelServiceId !== undefined
+        ? `${runtime.workspaceId}\0${sessionId}\0${command}\0${body.modelServiceId}`
+        : `${runtime.workspaceId}\0${sessionId}\0${command}`;
     // Bind the client key to this payload: the same header value reused for
     // another PR must not hit the first admission's receipt and echo a
     // command that was never enqueued.
@@ -419,7 +479,23 @@ export function registerAutofixPrSessionStartRoutes(
             .digest('hex')}`;
 
     try {
-      const admission = await archiveCoordinator.runSharedMany(
+      type AdmitOutcome =
+        | { kind: 'busy' }
+        | {
+            kind: 'model_failed';
+            status: number;
+            code: string;
+            reason: string;
+            error: string;
+          }
+        | {
+            kind: 'admitted';
+            promptId: string;
+            deduplicated: boolean;
+            appliedModelServiceId?: string;
+          };
+
+      const outcome: AdmitOutcome = await archiveCoordinator.runSharedMany(
         [sessionId],
         async () => {
           const fallbackPr = {
@@ -432,11 +508,9 @@ export function registerAutofixPrSessionStartRoutes(
             parsedPr !== undefined &&
             lifecyclePrKey(urlInfo.prUrl) === prWatchFileKey(parsedPr);
           const prKey = canonicalPrKey(nativeSupported ? parsedPr : fallbackPr);
-          const admitBody = async () => {
-            const native = nativeSupported
-              ? await readAutofixWatch(parsedPr)
-              : undefined;
-            assertCurrent?.();
+          const checkOwnershipAndActive = (
+            native: Awaited<ReturnType<typeof readAutofixWatch>>,
+          ): AdmitOutcome | undefined => {
             const owner =
               native && !native.disabled
                 ? native
@@ -445,26 +519,124 @@ export function registerAutofixPrSessionStartRoutes(
               owner &&
               (owner.workspaceId !== runtime.workspaceId ||
                 owner.sessionId !== sessionId)
-            )
-              return null;
+            ) {
+              return { kind: 'busy' };
+            }
             const active = starts.get(prKey);
             if (active) {
               return active.runtime === runtime &&
                 active.fingerprint === fingerprint
-                ? { deduplicated: true, promptId: active.promptId }
-                : null;
+                ? {
+                    kind: 'admitted',
+                    deduplicated: true,
+                    promptId: active.promptId,
+                  }
+                : { kind: 'busy' };
             }
-            if (owner?.task || !gate.canStartImmediately(prKey)) return null;
-            const windowKey =
-              headerIdempotencyKey === undefined
-                ? dedupeStore.acquire(fingerprint)
-                : undefined;
-            const idempotencyKey = headerIdempotencyKey ?? windowKey!.key;
-            const rollback = () => {
-              if (windowKey?.created)
-                dedupeStore.releaseIfMatches(fingerprint, windowKey.key);
-            };
+            if (owner?.task || !gate.canStartImmediately(prKey)) {
+              return { kind: 'busy' };
+            }
+            return undefined;
+          };
+
+          if (switchingPrKeys.has(prKey)) {
+            return { kind: 'busy' };
+          }
+          const preflightNative = nativeSupported
+            ? await readAutofixWatch(parsedPr)
+            : undefined;
+          assertCurrent?.();
+          const preflightOutcome = checkOwnershipAndActive(preflightNative);
+          if (preflightOutcome) {
+            return preflightOutcome;
+          }
+
+          const windowKey =
+            headerIdempotencyKey === undefined
+              ? dedupeStore.acquire(fingerprint)
+              : undefined;
+          const idempotencyKey = headerIdempotencyKey ?? windowKey!.key;
+          let rolledBack = false;
+          const rollback = () => {
+            if (rolledBack) return;
+            rolledBack = true;
+            if (windowKey?.created) {
+              dedupeStore.releaseIfMatches(fingerprint, windowKey.key);
+            }
+          };
+
+          let appliedModelServiceId: string | undefined;
+          if (headerIdempotencyKey !== undefined || windowKey?.created) {
+            if (switchingPrKeys.has(prKey)) {
+              rollback();
+              return { kind: 'busy' };
+            }
+            switchingPrKeys.add(prKey);
+            let modelResult: AutofixPrStartApplySessionModelResult;
             try {
+              modelResult = await applySessionModel({
+                runtime,
+                sessionId,
+                prKey,
+                ...(body.modelServiceId !== undefined
+                  ? { modelServiceId: body.modelServiceId }
+                  : {}),
+                ...(clientId !== undefined ? { clientId } : {}),
+              });
+            } catch (err) {
+              rollback();
+              throw err;
+            } finally {
+              switchingPrKeys.delete(prKey);
+            }
+            try {
+              assertCurrent?.();
+            } catch (err) {
+              rollback();
+              throw err;
+            }
+            if (modelResult.applied) {
+              appliedModelServiceId = modelResult.modelServiceId;
+            } else if (modelResult.reason !== 'unconfigured') {
+              rollback();
+              const reason = modelResult.reason;
+              const status =
+                reason === 'model_not_registered' ||
+                reason === 'invalid_model_service_id'
+                  ? 400
+                  : reason === 'rate_limited'
+                    ? 429
+                    : reason === 'aborted'
+                      ? 409
+                      : 502;
+              const code =
+                reason === 'model_not_registered' ||
+                reason === 'invalid_model_service_id'
+                  ? 'invalid_model_service_id'
+                  : 'model_switch_failed';
+              return {
+                kind: 'model_failed',
+                status,
+                code,
+                reason,
+                error:
+                  ('message' in modelResult && modelResult.message) ||
+                  `Failed to switch session model (${reason})`,
+              };
+            }
+          }
+
+          const admitBody = async (): Promise<AdmitOutcome> => {
+            try {
+              const native = nativeSupported
+                ? await readAutofixWatch(parsedPr)
+                : undefined;
+              assertCurrent?.();
+              const lockedOutcome = checkOwnershipAndActive(native);
+              if (lockedOutcome) {
+                rollback();
+                return lockedOutcome;
+              }
               const receipt = admitSessionPrompt(
                 {
                   archiveCoordinator,
@@ -506,22 +678,42 @@ export function registerAutofixPrSessionStartRoutes(
                   () => settledCleanup,
                 );
               }
-              return receipt;
+              return {
+                kind: 'admitted',
+                promptId: receipt.promptId,
+                deduplicated: receipt.deduplicated,
+                ...(appliedModelServiceId !== undefined
+                  ? { appliedModelServiceId }
+                  : {}),
+              };
             } catch (err) {
               rollback();
               throw err;
             }
           };
-          return nativeSupported
-            ? withAutofixWatchIdentityLock(parsedPr, admitBody)
-            : admitBody();
+          try {
+            return await (nativeSupported
+              ? withAutofixWatchIdentityLock(parsedPr, admitBody)
+              : admitBody());
+          } catch (err) {
+            rollback();
+            throw err;
+          }
         },
       );
 
-      if (!admission) {
+      if (outcome.kind === 'busy') {
         res.status(409).json({
           code: 'autofix_pr_busy',
           error: 'Watch already active or repair gate unavailable.',
+        });
+        return;
+      }
+      if (outcome.kind === 'model_failed') {
+        res.status(outcome.status).json({
+          code: outcome.code,
+          reason: outcome.reason,
+          error: outcome.error,
         });
         return;
       }
@@ -532,8 +724,11 @@ export function registerAutofixPrSessionStartRoutes(
         prNumber: urlInfo.prNumber,
         command,
         admitted: true,
-        promptId: admission.promptId,
-        ...(admission.deduplicated ? { deduplicated: true } : {}),
+        promptId: outcome.promptId,
+        ...(outcome.deduplicated ? { deduplicated: true } : {}),
+        ...(outcome.appliedModelServiceId !== undefined
+          ? { modelServiceId: outcome.appliedModelServiceId }
+          : {}),
       });
     } catch (err) {
       if (sendGenerationClosedError(res, err)) {

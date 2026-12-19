@@ -45,11 +45,16 @@ import type {
   PrWatchRecipient,
   PrWatchWakeOutcome,
 } from './pr-watch-drain.js';
-import type {
-  AutofixPrConfig,
-  HostedGithubChannel,
-  PrWatchSubscription,
+import {
+  DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+  type AutofixPrConfig,
+  type HostedGithubChannel,
+  type PrWatchSubscription,
 } from './pr-watch-config.js';
+import {
+  applySessionModelTransient,
+  PrRepairModelRouter,
+} from './pr-repair-model-router.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
 import {
   AutofixCentralDriver,
@@ -171,6 +176,8 @@ export interface PrWatchDepsSources {
   autofixGate?: AutofixConcurrencyGate;
   /** Optional prebuilt central driver instance preserved across channel rebuilds. */
   autofixCentralDriver?: AutofixCentralDriver;
+  /** Optional prebuilt PR repair model router preserved across channel rebuilds. */
+  repairModelRouter?: PrRepairModelRouter;
   /** Optional custom read-only audit session runner (defaults to bridge Plan-mode session). */
   strictVerifier?: string;
   strictVerifierEnv?: Readonly<NodeJS.ProcessEnv>;
@@ -193,6 +200,8 @@ export interface PrWatchDeps {
   drainEnabled: boolean;
   /** Daemon central PR watch driver (when `autofixPr` config was supplied). */
   autofixCentralDriver?: AutofixCentralDriver;
+  /** Stateful PR repair model router (when `autofixPr` config was supplied). */
+  repairModelRouter?: PrRepairModelRouter;
 }
 
 /**
@@ -605,6 +614,15 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     );
   };
 
+  const repairModelRouter =
+    sources.repairModelRouter ??
+    (autofixPr
+      ? new PrRepairModelRouter(
+          autofixPr.repair ?? DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+          { log },
+        )
+      : undefined);
+
   const centralDriver =
     sources.autofixCentralDriver ??
     (autofixPr
@@ -670,6 +688,65 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 : runBridgeReadOnlyAuditSession(request)),
           listAuditAvailableModels: (runtime) =>
             listRuntimeAuditModels(runtime),
+          ...(repairModelRouter
+            ? {
+                applyRepairModel: async ({
+                  runtime,
+                  sessionId,
+                  prKey,
+                  prUrl,
+                }) => {
+                  if (!repairModelRouter.hasCandidatesFor(prKey)) {
+                    return {
+                      applied: false as const,
+                      reason: 'unconfigured' as const,
+                      attempts: [],
+                    };
+                  }
+                  const run = async () => {
+                    if (prUrl) {
+                      const pr = prWatchIdentityFromUrl(prUrl);
+                      const native = pr
+                        ? await readAutofixWatch(pr)
+                        : undefined;
+                      if (native && !native.disabled) {
+                        throw new Error(
+                          'Autofix deferred: PR is owned by a native watch',
+                        );
+                      }
+                    }
+                    runtime.generationGuard?.assertOpen();
+                    const summary =
+                      typeof runtime.bridge.getSessionSummary === 'function'
+                        ? runtime.bridge.getSessionSummary(sessionId)
+                        : undefined;
+                    if (
+                      summary &&
+                      (summary.hasActivePrompt ||
+                        (summary.pendingPromptCount ?? 0) > 0)
+                    ) {
+                      throw new Error('Autofix deferred: session busy');
+                    }
+                    return repairModelRouter.selectAndApplySessionModel({
+                      runtime,
+                      sessionId,
+                      prKey,
+                      listAvailableModels: listRuntimeAuditModels,
+                      setSessionModel: applySessionModelTransient,
+                    });
+                  };
+                  const coordinator = sources.archiveCoordinator();
+                  return runRuntimeActivity(runtime, () =>
+                    coordinator
+                      ? coordinator.runSharedMany([sessionId], run)
+                      : run(),
+                  );
+                },
+                recordRepairOutcome: (prKey, outcome) => {
+                  repairModelRouter.recordPrOutcome(prKey, outcome);
+                },
+              }
+            : {}),
           persistAuditState: (identity, audit) =>
             locks.runExclusive(
               prWatchFilePath(watchDir, identity),
@@ -874,5 +951,6 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     drain,
     drainEnabled: effectiveDrainEnabled,
     ...(centralDriver ? { autofixCentralDriver: centralDriver } : {}),
+    ...(repairModelRouter ? { repairModelRouter } : {}),
   };
 }

@@ -35,6 +35,7 @@ import {
   DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
   type AutofixPrConfig,
 } from './pr-watch-config.js';
+import type { RepairModelApplyResult } from './pr-repair-model-router.js';
 import type {
   PrWatchAuditState,
   PrWatchIdentity,
@@ -139,6 +140,16 @@ export interface AutofixCentralDriverDeps {
     audit: PrWatchAuditState | undefined,
   ) => Promise<void>;
   onAuditEvent?: (event: AutofixAuditEvent) => void;
+  applyRepairModel?: (input: {
+    runtime: WorkspaceRuntime;
+    sessionId: string;
+    prKey: string;
+    prUrl?: string;
+  }) => Promise<RepairModelApplyResult>;
+  recordRepairOutcome?: (
+    prKey: string,
+    outcome: 'succeeded' | 'failed',
+  ) => void;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -1345,6 +1356,22 @@ export class AutofixCentralDriver {
 
       runtime.generationGuard?.assertOpen();
       assertCurrent();
+      if (this.deps.applyRepairModel) {
+        const modelResult = await this.deps.applyRepairModel({
+          runtime,
+          sessionId: event.sessionId,
+          prKey: event.prKey,
+          prUrl: event.prUrl,
+        });
+        runtime.generationGuard?.assertOpen();
+        assertCurrent();
+        if (!modelResult.applied && modelResult.reason !== 'unconfigured') {
+          this.log(
+            `Autofix central driver: repair model switch failed for ${event.prKey} (${modelResult.reason}): ${modelResult.message}; deferring round`,
+          );
+          return;
+        }
+      }
       const delivery = await this.deps.deliverPrompt({
         runtime,
         assertCurrent,
@@ -1378,10 +1405,22 @@ export class AutofixCentralDriver {
         await releaseFn().catch(() => {});
       }
 
-      await delivery.settled;
+      try {
+        await delivery.settled;
+      } catch (error) {
+        this.deliveredFingerprints.delete(dedupeKey);
+        this.deps.recordRepairOutcome?.(event.prKey, 'failed');
+        throw error;
+      }
       if (delivery.failed?.()) {
         this.deliveredFingerprints.delete(dedupeKey);
+        if (!delivery.cancelled?.()) {
+          this.deps.recordRepairOutcome?.(event.prKey, 'failed');
+        }
         return;
+      }
+      if (!delivery.deduplicated) {
+        this.deps.recordRepairOutcome?.(event.prKey, 'succeeded');
       }
       rememberBounded(
         this.deliveredFingerprints,

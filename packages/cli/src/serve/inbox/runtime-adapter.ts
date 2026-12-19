@@ -32,6 +32,12 @@ import {
 } from '../routes/session-pr-watches.js';
 import { admitSessionPrompt } from '../routes/session-prompt-admission.js';
 import {
+  applySessionModelTransient,
+  listRuntimeRepairModels,
+  PrRepairModelRouter,
+} from '../server/pr-repair-model-router.js';
+import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
+import {
   archiveDaemonSessions,
   logSessionArchiveWarning,
   unarchiveDaemonSessions,
@@ -108,6 +114,8 @@ export interface InboxRuntimeExecutorFactoryDeps {
     runtime: WorkspaceRuntime,
     sessionId: string,
   ) => Promise<void>;
+  repairModelRouter?: PrRepairModelRouter;
+  getRepairModelRouter?: () => PrRepairModelRouter | undefined;
 }
 
 export function resolveInboxAuditFilePath(
@@ -717,6 +725,210 @@ export function createInboxRuntimeExecutorDeps(
   const collectPrWatches = deps.collectPrWatches ?? collectActivePrWatches;
   const checkColdActive =
     deps.isColdSessionActive ?? isActiveRegularDiskSession;
+  const fallbackRepairRouter = new PrRepairModelRouter(
+    DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+  );
+  const getRepairRouter = (): PrRepairModelRouter =>
+    deps.getRepairModelRouter?.() ??
+    deps.repairModelRouter ??
+    fallbackRepairRouter;
+  const coldRestoredAt = new Map<string, number>();
+  const COLD_RESTORE_HANDOFF_TTL_MS = 30_000;
+
+  const consumeColdRestoredHandoff = (
+    workspaceId: string,
+    sessionId: string,
+  ): boolean => {
+    const key = `${workspaceId}\0${sessionId}`;
+    const restoredAt = coldRestoredAt.get(key);
+    coldRestoredAt.delete(key);
+    return (
+      restoredAt !== undefined &&
+      Date.now() - restoredAt < COLD_RESTORE_HANDOFF_TTL_MS
+    );
+  };
+
+  const recordColdRestoredHandoff = (
+    workspaceId: string,
+    sessionId: string,
+  ): void => {
+    const nowMs = Date.now();
+    for (const [entryKey, ts] of coldRestoredAt) {
+      if (nowMs - ts >= COLD_RESTORE_HANDOFF_TTL_MS) {
+        coldRestoredAt.delete(entryKey);
+      }
+    }
+    coldRestoredAt.set(`${workspaceId}\0${sessionId}`, nowMs);
+  };
+
+  type PreparedLiveSession =
+    | {
+        ok: true;
+        assertCurrent: (() => void) | undefined;
+        checkLiveOwner: () => string | undefined;
+        restoredCold: boolean;
+      }
+    | { ok: false; reason: string };
+
+  const prepareLiveSession = async (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+  ): Promise<PreparedLiveSession> => {
+    if (isInternalWorkspaceRuntime(runtime)) {
+      return {
+        ok: false,
+        reason: 'This action is not supported in a standalone session',
+      };
+    }
+    const assertCurrent = captureRuntimeGenerationAssertion(
+      workspaceRegistry,
+      runtime,
+    );
+    const checkLiveOwner = (): string | undefined => {
+      const owner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
+      if (owner.kind === 'unavailable') {
+        return 'Workspace runtime unavailable';
+      }
+      if (owner.kind === 'ambiguous') {
+        return 'Ambiguous session workspace owner';
+      }
+      if (owner.kind === 'not_found') {
+        return 'Session is not currently live';
+      }
+      if (
+        owner.runtime.workspaceId !== runtime.workspaceId ||
+        owner.runtime !== runtime
+      ) {
+        return 'Session belongs to a different workspace runtime';
+      }
+      return undefined;
+    };
+    let restoredCold = false;
+    const preflightOwner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
+    if (preflightOwner.kind === 'not_found') {
+      const restorer =
+        deps.restoreSession ??
+        (requestedSessionIdAdmission
+          ? async (targetRuntime: WorkspaceRuntime, targetId: string) => {
+              const result = await restoreSessionCore({
+                action: 'resume',
+                runtime: targetRuntime,
+                workspaceCwd: targetRuntime.workspaceCwd,
+                sessionId: targetId,
+                archiveCoordinator,
+                requestedSessionIdAdmission,
+                assertRuntimeGenerationOpen: () => {
+                  assertCurrent?.();
+                  targetRuntime.generationGuard?.assertOpen();
+                },
+                daemonLog,
+                materializeLiveConversationDirectory: undefined,
+                historyPageSize: undefined,
+                liveReplayMode: undefined,
+                compactedReplayMode: undefined,
+                clientId: undefined,
+                approvalMode: undefined,
+                restoreSource: {
+                  sourceType: 'inbox_agent',
+                  sourceId: targetId,
+                },
+                isCancelled: () => isClosing?.() === true,
+              });
+              if (result.kind !== 'restored') {
+                throw new Error('Session restore was cancelled');
+              }
+            }
+          : undefined);
+      if (!restorer) {
+        return { ok: false, reason: 'Session is not currently live' };
+      }
+      if (
+        typeof runtime.bridge.hasSessionOrPendingRegistration === 'function' &&
+        runtime.bridge.hasSessionOrPendingRegistration(sessionId)
+      ) {
+        return { ok: false, reason: 'Session is no longer idle' };
+      }
+      const coldActive = await checkColdActive(runtime, sessionId);
+      if (!coldActive) {
+        return { ok: false, reason: 'Session not found' };
+      }
+      try {
+        assertCurrent?.();
+        runtime.generationGuard?.assertOpen();
+        await restorer(runtime, sessionId);
+        assertCurrent?.();
+        runtime.generationGuard?.assertOpen();
+        restoredCold = true;
+      } catch (error) {
+        return {
+          ok: false,
+          reason: errorReason(error, 'Failed to restore session'),
+        };
+      }
+    }
+    const preflightOwnerError = checkLiveOwner();
+    if (preflightOwnerError) {
+      return { ok: false, reason: preflightOwnerError };
+    }
+    return { ok: true, assertCurrent, checkLiveOwner, restoredCold };
+  };
+
+  const applySessionModelForDispatch = async (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    explicitModelServiceId?: string,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    const router = getRepairRouter();
+    if (explicitModelServiceId === undefined && !router.hasCandidatesFor()) {
+      return { ok: true };
+    }
+    const prep = await prepareLiveSession(runtime, sessionId);
+    if (!prep.ok) return prep;
+    try {
+      return await archiveCoordinator.runSharedMany([sessionId], async () => {
+        prep.assertCurrent?.();
+        runtime.generationGuard?.assertOpen();
+        const lockedOwnerError = prep.checkLiveOwner();
+        if (lockedOwnerError) {
+          return { ok: false, reason: lockedOwnerError };
+        }
+        const liveRow = findLiveWorkspaceSession(runtime, sessionId);
+        if (!liveRow || !isSessionSummaryIdle(liveRow, prep.restoredCold)) {
+          return { ok: false, reason: 'Session is no longer idle' };
+        }
+        const result = await router.selectAndApplySessionModel({
+          runtime,
+          sessionId,
+          ...(explicitModelServiceId !== undefined
+            ? { explicitModelServiceId }
+            : {}),
+          listAvailableModels: listRuntimeRepairModels,
+          setSessionModel: applySessionModelTransient,
+        });
+        prep.assertCurrent?.();
+        runtime.generationGuard?.assertOpen();
+        if (result.applied || result.reason === 'unconfigured') {
+          if (prep.restoredCold) {
+            recordColdRestoredHandoff(runtime.workspaceId, sessionId);
+          }
+          return { ok: true };
+        }
+        coldRestoredAt.delete(`${runtime.workspaceId}\0${sessionId}`);
+        return {
+          ok: false,
+          reason:
+            result.message ||
+            `Failed to switch session model (${result.reason})`,
+        };
+      });
+    } catch (error) {
+      coldRestoredAt.delete(`${runtime.workspaceId}\0${sessionId}`);
+      return {
+        ok: false,
+        reason: errorReason(error, 'Failed to switch session model'),
+      };
+    }
+  };
 
   return {
     ...(auditFilePath !== undefined ? { auditFilePath } : {}),
@@ -871,124 +1083,47 @@ export function createInboxRuntimeExecutorDeps(
         };
       }
     },
+    setSessionModel(
+      runtime: WorkspaceRuntime,
+      sessionId: string,
+      modelServiceId: string,
+    ): Promise<{ ok: true } | { ok: false; reason: string }> {
+      return applySessionModelForDispatch(runtime, sessionId, modelServiceId);
+    },
+    applyDefaultRepairModel(
+      runtime: WorkspaceRuntime,
+      sessionId: string,
+    ): Promise<{ ok: true } | { ok: false; reason: string }> {
+      return applySessionModelForDispatch(runtime, sessionId);
+    },
     async dispatchPrompt(
       runtime: WorkspaceRuntime,
       sessionId: string,
       promptText: string,
       idempotencyKey: string,
     ): Promise<{ ok: true } | { ok: false; reason: string }> {
-      if (isInternalWorkspaceRuntime(runtime)) {
-        return {
-          ok: false,
-          reason: 'This action is not supported in a standalone session',
-        };
-      }
-      const assertCurrent = captureRuntimeGenerationAssertion(
-        workspaceRegistry,
-        runtime,
-      );
-      const checkLiveOwner = (): string | undefined => {
-        const owner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
-        if (owner.kind === 'unavailable') {
-          return 'Workspace runtime unavailable';
-        }
-        if (owner.kind === 'ambiguous') {
-          return 'Ambiguous session workspace owner';
-        }
-        if (owner.kind === 'not_found') {
-          return 'Session is not currently live';
-        }
-        if (
-          owner.runtime.workspaceId !== runtime.workspaceId ||
-          owner.runtime !== runtime
-        ) {
-          return 'Session belongs to a different workspace runtime';
-        }
-        return undefined;
-      };
-      let restoredCold = false;
-      const preflightOwner =
-        workspaceRegistry.resolveLiveSessionOwner(sessionId);
-      if (preflightOwner.kind === 'not_found') {
-        const restorer =
-          deps.restoreSession ??
-          (requestedSessionIdAdmission
-            ? async (targetRuntime: WorkspaceRuntime, targetId: string) => {
-                const result = await restoreSessionCore({
-                  action: 'resume',
-                  runtime: targetRuntime,
-                  workspaceCwd: targetRuntime.workspaceCwd,
-                  sessionId: targetId,
-                  archiveCoordinator,
-                  requestedSessionIdAdmission,
-                  assertRuntimeGenerationOpen: () => {
-                    assertCurrent?.();
-                    targetRuntime.generationGuard?.assertOpen();
-                  },
-                  daemonLog,
-                  materializeLiveConversationDirectory: undefined,
-                  historyPageSize: undefined,
-                  liveReplayMode: undefined,
-                  compactedReplayMode: undefined,
-                  clientId: undefined,
-                  approvalMode: undefined,
-                  restoreSource: {
-                    sourceType: 'inbox_agent',
-                    sourceId: targetId,
-                  },
-                  isCancelled: () => isClosing?.() === true,
-                });
-                if (result.kind !== 'restored') {
-                  throw new Error('Session restore was cancelled');
-                }
-              }
-            : undefined);
-        if (!restorer) {
-          return { ok: false, reason: 'Session is not currently live' };
-        }
-        if (
-          typeof runtime.bridge.hasSessionOrPendingRegistration ===
-            'function' &&
-          runtime.bridge.hasSessionOrPendingRegistration(sessionId)
-        ) {
-          return { ok: false, reason: 'Session is no longer idle' };
-        }
-        const coldActive = await checkColdActive(runtime, sessionId);
-        if (!coldActive) {
-          return { ok: false, reason: 'Session not found' };
-        }
-        try {
-          assertCurrent?.();
-          runtime.generationGuard?.assertOpen();
-          await restorer(runtime, sessionId);
-          assertCurrent?.();
-          runtime.generationGuard?.assertOpen();
-          restoredCold = true;
-        } catch (error) {
-          return {
-            ok: false,
-            reason: errorReason(error, 'Failed to restore session'),
-          };
-        }
-      }
-      const preflightOwnerError = checkLiveOwner();
-      if (preflightOwnerError) {
-        return { ok: false, reason: preflightOwnerError };
-      }
+      const prep = await prepareLiveSession(runtime, sessionId);
+      if (!prep.ok) return prep;
+      const allowUnknownActiveWork =
+        prep.restoredCold ||
+        consumeColdRestoredHandoff(runtime.workspaceId, sessionId);
       try {
         return await archiveCoordinator.runSharedMany([sessionId], async () => {
           const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
             runtime.bridge,
             sessionId,
           );
-          assertCurrent?.();
+          prep.assertCurrent?.();
           runtime.generationGuard?.assertOpen();
-          const lockedOwnerError = checkLiveOwner();
+          const lockedOwnerError = prep.checkLiveOwner();
           if (lockedOwnerError) {
             return { ok: false, reason: lockedOwnerError };
           }
           const liveRow = findLiveWorkspaceSession(runtime, sessionId);
-          if (!liveRow || !isSessionSummaryIdle(liveRow, restoredCold)) {
+          if (
+            !liveRow ||
+            !isSessionSummaryIdle(liveRow, allowUnknownActiveWork)
+          ) {
             return { ok: false, reason: 'Session is no longer idle' };
           }
           withPrimedTranscriptTailUuid(
