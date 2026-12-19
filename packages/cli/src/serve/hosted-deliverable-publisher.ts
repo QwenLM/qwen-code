@@ -692,6 +692,7 @@ export class HostedDeliverablePublisher {
     // RPC or file-I/O overhead, and tracked rows never get sizeBytes, mimeType,
     // description, metadata, or revision mutated before new bytes are uploaded.
     let probed: ManagedDeliverableRecord | undefined;
+    let turnId: string | undefined;
     if (baseItem.updateOnly === true) {
       if (this.shouldSkipUpdateOnly(baseItem.workspacePath)) {
         return;
@@ -714,6 +715,7 @@ export class HostedDeliverablePublisher {
         signal,
       });
       probed = recorded.deliverables[0];
+      turnId = recorded.turnId;
       if (!probed) {
         this.markUntracked(baseItem.workspacePath);
         return;
@@ -796,6 +798,7 @@ export class HostedDeliverablePublisher {
         signal,
       });
       saved = recorded.deliverables[0];
+      turnId = recorded.turnId;
       if (!saved) {
         return;
       }
@@ -806,6 +809,15 @@ export class HostedDeliverablePublisher {
       );
     }
 
+    const provenance = turnId
+      ? {
+          turnId,
+          source: context.source,
+          toolName: trimOptionalString(context.toolName),
+          toolCallId: trimOptionalString(context.toolCallId),
+          hookEventName: context.hookEventName,
+        }
+      : undefined;
     try {
       if (first.eof) {
         const bytes = Buffer.from(first.bytesBase64, 'base64');
@@ -819,6 +831,7 @@ export class HostedDeliverablePublisher {
           expectedRevision: saved.revision,
           sha256: digest,
           mimeType: effectiveMimeType,
+          provenance,
           signal,
         });
         return;
@@ -833,6 +846,7 @@ export class HostedDeliverablePublisher {
             body: stream,
             expectedRevision: saved.revision,
             mimeType: effectiveMimeType,
+            provenance,
             signal,
           });
           break;

@@ -95,7 +95,6 @@ import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import {
@@ -287,7 +286,7 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
   isHiddenCatalogSource,
 } from '@qwen-code/serve/support/runtime/agent-session-source.js';
-import { omitSkillDetailsFromReplayArrays } from '../skill-details-redaction.js';
+import { redactSdkSurfaceReplay } from '../server/session-replay-redaction.js';
 import {
   appendWorkspaceInputHistory,
   extractPromptHistoryText,
@@ -351,7 +350,6 @@ import {
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
-  redactWorkflowsFromReplayArrays,
   redactWorkflowsFromSupportedCommands,
 } from '../workflow-session-gate.js';
 import {
@@ -414,16 +412,6 @@ import {
   registerSessionTranscriptRoutes,
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
-
-function redactSdkSurfaceReplay<
-  T extends {
-    compactedReplay?: BridgeEvent[];
-    liveJournal?: BridgeEvent[];
-  },
->(session: T, workspaceTrusted: boolean): T {
-  const shaped = omitSkillDetailsFromReplayArrays(session);
-  return workspaceTrusted ? shaped : redactWorkflowsFromReplayArrays(shaped);
-}
 
 interface RegisterSessionRoutesDeps {
   boundWorkspace: string;
@@ -4626,9 +4614,7 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
-                res
-                  .status(201)
-                  .json(omitSkillDetailsFromReplayArrays(restored));
+                res.status(201).json(redactSdkSurfaceReplay(restored, true));
                 return;
               } catch (error) {
                 if (published) {

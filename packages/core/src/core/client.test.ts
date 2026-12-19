@@ -8039,6 +8039,8 @@ Other open files:
     });
 
     it('records fast-delivery dedup state only after delivery is committed', async () => {
+      const usage = { record: vi.fn(), beginTurn: vi.fn() };
+      Object.assign(mockMemoryManager, { usage });
       const fast = {
         treeSnapshot: fastTreeSnapshot('pending-revision'),
         focusedPrompt: '## Memory focus for this turn\n\nPending focus',
@@ -8070,9 +8072,35 @@ Other open files:
 
       const retryDelivery =
         await client.consumeManagedAutoMemoryRecall('initial');
+      expect(usage.record).not.toHaveBeenCalled();
       client.commitManagedAutoMemoryRecallDelivery(retryDelivery);
+      expect(usage.record).toHaveBeenCalledExactlyOnceWith(
+        mockConfig,
+        '/m/pending.md',
+        'surfaced',
+      );
       expect(handle.fastDelivered).toBe(true);
       expect(handle.fastDeliveredRefs).toEqual(new Set(['user:pending.md']));
+    });
+
+    it('resets usage dedup per user turn only, even with recall disabled', async () => {
+      const usage = { record: vi.fn(), beginTurn: vi.fn() };
+      Object.assign(mockMemoryManager, { usage });
+      vi.mocked(mockConfig.getManagedAutoMemoryEnabled).mockReturnValue(false);
+      mockTurnRunFn.mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'ok' };
+      });
+      client['chat'] = { addHistory: vi.fn(), getHistory: () => [] } as never;
+      const sig = new AbortController().signal;
+      for (const id of ['t1', 't2'])
+        await collect(client.sendMessageStream([{ text: id }], sig, id));
+      // A tool-result continuation stays in the same logical turn.
+      await collect(
+        client.sendMessageStream([{ text: 'r' }], sig, 't2', {
+          type: SendMessageType.ToolResult,
+        }),
+      );
+      expect(usage.beginTurn).toHaveBeenCalledTimes(2);
     });
 
     it('keeps router_delivered true when a prepared delivery is discarded', async () => {
