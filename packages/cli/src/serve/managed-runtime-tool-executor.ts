@@ -11,35 +11,17 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import type { ShellRawCaptureSink } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  checkHostedGlobPattern,
-  HOSTED_GLOB_TOO_COMPLEX,
-} from './hosted-glob-pattern.js';
-import { ManagedRuntimeFileHistory } from './managed-runtime-file-history.js';
+import type { ManagedRuntimeFileHistory } from './managed-runtime-file-history.js';
 import type { RawFileHistoryOperation } from './hosted-file-history-protocol.js';
-import {
-  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
-  type DeliverableFileChunkOperation,
-  type DeliverableFileChunkResult,
+import type {
+  DeliverableFileChunkOperation,
+  DeliverableFileChunkResult,
 } from './managed-runtime-provider-protocol.js';
-import { getSpecificMimeType } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
-import { isToolArtifactLike } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { RecordArtifactTool } from '@qwen-code/qwen-code-core/tools/record-artifact.js';
-import { buildWorkspaceArtifactCandidateForDir } from '@qwen-code/qwen-code-core/tools/artifact/workspace-auto-record.js';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { MANAGED_DELIVERABLE_MAX_CHUNK_BYTES } from './managed-runtime-route-definitions.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
-import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
-import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
-import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
-import { WebFetchTool } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
-import { ShellTool } from '@qwen-code/qwen-code-core/tools/shell.js';
-import { TodoWriteTool } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
-import {
-  ManagedAutomationGateTool,
-  type ManagedAutomationGateExecution,
-} from './managed-automation-gate-tool.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
+import type { ManagedAutomationGateExecution } from './managed-automation-gate-tool.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
@@ -47,7 +29,6 @@ import type {
   ManagedToolMeasurements,
   ManagedFileMeasurement,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-measurements.js';
-import { getDiffStat } from '@qwen-code/qwen-code-core/tools/diffOptions.js';
 import type { LocalShellCaptureRequest } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-result-session.js';
 import type { LocalShellResultCapture } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-capture.js';
 import type { ToolResultExpectedIdentity } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result-store.js';
@@ -57,10 +38,7 @@ import {
   promptIdContext,
   toolCallIdContext,
 } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
-import {
-  registerSessionProjectDir,
-  sessionIdContext,
-} from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
   CLOSE_SWEEP_TIMEOUT_MS,
   GROUP_EXIT_EVIDENCE_TIMEOUT_MS,
@@ -69,9 +47,7 @@ import {
   signalProcessGroup,
 } from './managed-runtime-ledger.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import { isShellResultDisplay } from '@qwen-code/qwen-code-core/utils/shell-result.js';
-import { getShellContextEnvVars } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
 import type {
   AnyDeclarativeTool,
   AnyToolInvocation,
@@ -79,14 +55,14 @@ import type {
   ToolResult,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { MANAGED_RUNTIME_TOOL_RESULT_BODY_LIMIT_BYTES } from './managed-runtime-attestation-contract.js';
-import type { ManagedHookRuntime } from './managed-hook-runtime.js';
+import type { ManagedHookExecutorHandle } from './managed-hook-lazy.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import type { ManagedMcpOperationView } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import {
-  type ManagedMcpRuntime,
   ManagedMcpError,
   parseManagedMcpControl,
-} from './managed-mcp-runtime.js';
+} from './managed-mcp-control.js';
+import type { ManagedMcpExecutorHandle } from './managed-mcp-lazy.js';
 import {
   MANAGED_CSI_ACK_LIMIT_BYTES,
   ManagedCsiAckRequestError,
@@ -107,11 +83,29 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedMonitorRegistry } from './managed-monitor-registry.js';
-import { ManagedMonitorWatcher } from './managed-monitor-watcher.js';
+import type { ManagedMonitorWatcher } from './managed-monitor-watcher.js';
 import {
   WorkerBackgroundCaptureSink,
   WorkerMonitorPolicy,
 } from './managed-background-delivery.js';
+export { createManagedToolSet } from './managed-runtime-toolset.js';
+
+// Tool name constants keep the worker's initial static closure free of core
+// tool implementations and Config; concrete classes load lazily via
+// `./managed-runtime-toolset.js` on the first tool invocation.
+const ReadFileTool: { readonly Name: string } = { Name: ToolNames.READ_FILE };
+const WriteFileTool: { readonly Name: string } = { Name: ToolNames.WRITE_FILE };
+const EditTool: { readonly Name: string } = { Name: ToolNames.EDIT };
+const GlobTool: { readonly Name: string } = { Name: ToolNames.GLOB };
+const WebFetchTool: { readonly Name: string } = { Name: ToolNames.WEB_FETCH };
+const ShellTool: { readonly Name: string } = { Name: ToolNames.SHELL };
+const TodoWriteTool: { readonly Name: string } = { Name: ToolNames.TODO_WRITE };
+const RecordArtifactTool: { readonly Name: string } = {
+  Name: ToolNames.RECORD_ARTIFACT,
+};
+const ManagedAutomationGateTool: { readonly Name: string } = {
+  Name: 'managed_automation_gate',
+};
 
 const debugLogger = createDebugLogger('MANAGED_TOOL_EXECUTOR');
 
@@ -378,7 +372,7 @@ export class ManagedToolExecutor {
   private readonly entries = new Map<string, JournalEntry>();
   private readonly backgroundRegistry: ManagedBackgroundShellRegistry;
   private readonly monitorRegistry: ManagedMonitorRegistry;
-  private readonly monitorWatcher: ManagedMonitorWatcher | undefined;
+  private monitorWatcher: ManagedMonitorWatcher | undefined;
   private readonly mcpCalls = new Map<
     string,
     {
@@ -729,6 +723,9 @@ export class ManagedToolExecutor {
         throw new ManagedToolConflictError('File history binding conflicts.');
       if (operation.action === 'bind') {
         if (!history) {
+          const { ManagedRuntimeFileHistory } = await import(
+            './managed-runtime-file-history.js'
+          );
           history = new ManagedRuntimeFileHistory(
             ownerSessionId,
             tools.directory,
@@ -991,6 +988,9 @@ export class ManagedToolExecutor {
       if (afterFingerprint !== fingerprint || bytesRead !== toRead) {
         return { status: 'changed' };
       }
+      const { getSpecificMimeType } = await import(
+        '@qwen-code/qwen-code-core/utils/fileUtils.js'
+      );
       const mimeType =
         getSpecificMimeType(target) ??
         (target.toLowerCase().endsWith('.ipynb')
@@ -1014,8 +1014,8 @@ export class ManagedToolExecutor {
   constructor(
     private readonly toolsFor: ManagedToolSetResolver,
     private readonly capturePublisher?: ManagedShellCapturePublisher,
-    private readonly mcp?: ManagedMcpRuntime,
-    private readonly hooks?: ManagedHookRuntime,
+    private readonly mcp?: ManagedMcpExecutorHandle,
+    private readonly hooks?: ManagedHookExecutorHandle,
     /**
      * True when a realpath lands inside ANOTHER installed Session's
      * directory. The file-tool boundary is the Session directory for that
@@ -1057,9 +1057,6 @@ export class ManagedToolExecutor {
     this.backgroundRegistry =
       backgroundRegistry ?? new ManagedBackgroundShellRegistry();
     this.monitorRegistry = monitorRegistry ?? new ManagedMonitorRegistry();
-    this.monitorWatcher = backgroundSupervisor
-      ? new ManagedMonitorWatcher(backgroundSupervisor)
-      : undefined;
   }
 
   static forWorkspace(
@@ -1070,10 +1067,31 @@ export class ManagedToolExecutor {
       readonly groupEvidenceTimeoutMs?: number;
     },
   ) {
-    // Boot v1 configures its one directory at startup, as it always has.
-    const tools = createManagedToolSet(workspaceCwd, runtimeInstanceId);
+    // Boot v1 snapshots its workspace containment at startup while deferring
+    // core tool module loading until the first tool invocation.
+    const workspaceContext = new WorkspaceContext(path.resolve(workspaceCwd), [
+      workspaceCwd,
+    ]);
+    let toolsPromise: Promise<ManagedToolSet> | undefined;
     return new ManagedToolExecutor(
-      async () => tools,
+      () => {
+        if (!toolsPromise) {
+          toolsPromise = import('./managed-runtime-toolset.js').then(
+            (mod) =>
+              mod.createManagedToolSet(
+                workspaceCwd,
+                runtimeInstanceId,
+                workspaceCwd,
+                workspaceContext,
+              ),
+            (error) => {
+              toolsPromise = undefined;
+              throw error;
+            },
+          );
+        }
+        return toolsPromise;
+      },
       undefined,
       undefined,
       undefined,
@@ -1571,11 +1589,6 @@ export class ManagedToolExecutor {
     // The dispatch journal leads every effect: a repeat of this callId joins
     // it exactly like the foreground path, before any process exists.
     if (this.entries.has(reference.callId)) return this.executeV3(request);
-    const resolvedEnv = backgroundEnv(
-      tools.sessionId,
-      reference.promptId,
-      reference.callId,
-    );
     const entry: JournalEntry = {
       version: 3,
       measure: request.measure,
@@ -1699,6 +1712,10 @@ export class ManagedToolExecutor {
     const sink = prepared.sink;
     const publisher = prepared.publisher ?? this.capturePublisher!;
     const unitName = `qwen-bg-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
+    const [{ getShellConfiguration }, resolvedEnv] = await Promise.all([
+      import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
+      backgroundEnv(tools.sessionId, reference.promptId, reference.callId),
+    ]);
     const shellConfig = getShellConfiguration();
     let process: ManagedChildRunProcess | undefined;
     let bufferedBytes = 0;
@@ -1856,7 +1873,7 @@ export class ManagedToolExecutor {
       this.entries.set(reference.callId, entry);
       return v3View(entry);
     };
-    if (this.monitorWatcher === undefined) {
+    if (this.backgroundSupervisor === undefined) {
       return settle({
         executionStatus: 'not_started',
         responseParts: [],
@@ -2023,6 +2040,14 @@ export class ManagedToolExecutor {
       if (!paused && bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES)
         applyPause(true);
     };
+    if (!this.monitorWatcher) {
+      const { ManagedMonitorWatcher } = await import(
+        './managed-monitor-watcher.js'
+      );
+      this.monitorWatcher ??= new ManagedMonitorWatcher(
+        this.backgroundSupervisor,
+      );
+    }
     const monitorWatcher = this.monitorWatcher;
     const launchStarted = entry.measure ? performance.now() : undefined;
     try {
@@ -2744,6 +2769,8 @@ export class ManagedToolExecutor {
         // them. The walk is contained regardless (`containmentRoot`).
         const pattern =
           typeof params['pattern'] === 'string' ? params['pattern'] : '';
+        const { checkHostedGlobPattern, HOSTED_GLOB_TOO_COMPLEX } =
+          await import('./hosted-glob-pattern.js');
         const check = checkHostedGlobPattern(pattern);
         if (check === 'too-complex') throw new Error(HOSTED_GLOB_TOO_COMPLEX);
         if (check === 'escapes') {
@@ -2982,7 +3009,9 @@ export class ManagedToolExecutor {
             typeof diff.newContent === 'string' &&
             (typeof diff.originalContent === 'string' ||
               diff.originalContent === null)
-              ? getDiffStat(
+              ? (
+                  await import('@qwen-code/qwen-code-core/tools/diffOptions.js')
+                ).getDiffStat(
                   '',
                   diff.originalContent ?? '',
                   diff.newContent,
@@ -3095,6 +3124,9 @@ export class ManagedToolExecutor {
         typeof params['file_path'] === 'string' &&
         (!result.artifacts || result.artifacts.length === 0)
       ) {
+        const { buildWorkspaceArtifactCandidateForDir } = await import(
+          '@qwen-code/qwen-code-core/tools/artifact/workspace-auto-record.js'
+        );
         const candidate = buildWorkspaceArtifactCandidateForDir(
           resolvedFileRoot ?? directory,
           resolvedFileTarget ?? params['file_path'],
@@ -3290,11 +3322,14 @@ function runWithManagedToolContext<T>(
   );
 }
 
-function backgroundEnv(
+async function backgroundEnv(
   sessionId: string,
   promptId: string,
   toolCallId: string,
-): NodeJS.ProcessEnv {
+): Promise<NodeJS.ProcessEnv> {
+  const { getShellContextEnvVars } = await import(
+    '@qwen-code/qwen-code-core/services/shellContextEnv.js'
+  );
   const env: NodeJS.ProcessEnv = {
     // The session/turn/call context every managed command in this Runtime
     // receives, resolved for this call: the worker serves many concurrent
@@ -3359,66 +3394,6 @@ function v3View(entry: JournalEntry): ManagedToolV3View {
     state: entry.state,
     lastSequence: entry.lastSequence,
     ...(entry.state === 'settled' ? { result: entry.v3Result } : {}),
-  };
-}
-
-/**
- * The admitted tools over a configuration whose working directory and
- * workspace are `directory`, as they are when it is built. They run as
- * `sessionId`, whose project directory is registered for their shells.
- */
-export function createManagedToolSet(
-  directory: string,
-  sessionId: string,
-  workspaceRoot: string = directory,
-): ManagedToolSet {
-  const config = new Config({
-    sessionId,
-    targetDir: directory,
-    cwd: directory,
-    includeDirectories: [workspaceRoot],
-    model: 'managed-runtime-worker',
-    debugMode: false,
-    usageStatisticsEnabled: false,
-    approvalMode: ApprovalMode.YOLO,
-    fileCheckpointingEnabled: false,
-    // The worker has no conversation history to justify cached read elision.
-    fileReadCacheDisabled: true,
-    // The Worker opts in to its registered `todo_write` tool explicitly.
-    // Core defaults this off and the operator-facing path gates
-    // registration on it; leaving it at the default while registering the
-    // tool would give a managed Session a tool the same setting hides
-    // elsewhere.
-    todoWriteEnabled: true,
-    // These tools have no record_artifact and their results carry no artifact
-    // metadata to the host. Off, a Shell call also no longer parses its
-    // command only to decide on the record_artifact reminder.
-    artifactRecordingSupported: false,
-  });
-  registerSessionProjectDir(sessionId, config.storage.getProjectDir());
-  return {
-    sessionId,
-    directory,
-    workspaceRoot,
-    admitsDirectory: (candidate) =>
-      config.getWorkspaceContext().isPathWithinWorkspace(candidate),
-    tools: new Map(
-      [
-        new ReadFileTool(config),
-        new WriteFileTool(config),
-        new EditTool(config),
-        new WebFetchTool(config, 'managed'),
-        // The walk never leaves the Session, whatever the pattern spells.
-        new GlobTool(config, {
-          containmentRoot: directory,
-          executionTimeoutMs: 5_000,
-        }),
-        new ShellTool(config),
-        new TodoWriteTool(config),
-        new RecordArtifactTool(config),
-        new ManagedAutomationGateTool(config),
-      ].map((tool): [string, AnyDeclarativeTool] => [tool.name, tool]),
-    ),
   };
 }
 
@@ -3645,6 +3620,60 @@ function sanitizeManagedToolArtifactMetadata(
     count++;
   }
   return count > 0 ? bounded : undefined;
+}
+
+function isOptionalArtifactString(
+  record: Record<string, unknown>,
+  key: string,
+): boolean {
+  return record[key] === undefined || typeof record[key] === 'string';
+}
+
+function isToolArtifactLike(value: unknown): value is ToolArtifact {
+  if (typeof value !== 'object' || value === null) return false;
+  const artifact = value as Record<string, unknown>;
+  if (
+    typeof artifact['title'] !== 'string' ||
+    !isOptionalArtifactString(artifact, 'kind') ||
+    !isOptionalArtifactString(artifact, 'storage') ||
+    !isOptionalArtifactString(artifact, 'description') ||
+    !isOptionalArtifactString(artifact, 'workspacePath') ||
+    !isOptionalArtifactString(artifact, 'managedId') ||
+    !isOptionalArtifactString(artifact, 'url') ||
+    !isOptionalArtifactString(artifact, 'mimeType')
+  ) {
+    return false;
+  }
+  if (
+    artifact['sizeBytes'] !== undefined &&
+    (typeof artifact['sizeBytes'] !== 'number' ||
+      !Number.isSafeInteger(artifact['sizeBytes']) ||
+      artifact['sizeBytes'] < 0)
+  ) {
+    return false;
+  }
+  const metadata = artifact['metadata'];
+  if (metadata !== undefined) {
+    if (
+      typeof metadata !== 'object' ||
+      metadata === null ||
+      Array.isArray(metadata)
+    ) {
+      return false;
+    }
+    if (
+      !Object.values(metadata).every(
+        (item) =>
+          item === null ||
+          typeof item === 'string' ||
+          typeof item === 'boolean' ||
+          (typeof item === 'number' && Number.isFinite(item)),
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sanitizeManagedToolArtifacts(

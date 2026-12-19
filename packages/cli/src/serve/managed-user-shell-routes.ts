@@ -13,16 +13,8 @@ import {
   type ManagedRuntimeRequestIdentity,
 } from './managed-runtime-attestation-contract.js';
 import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
-
-export const MANAGED_USER_SHELL_WORKER_ROUTE = Object.freeze({
-  key: 'user-shell',
-  method: 'POST',
-  path: '/internal/managed-runtime/v3/user-shell',
-  protocolVersion: 1,
-  requestBodyLimitBytes: 64 * 1024,
-  responseBodyLimitBytes: 128 * 1024,
-  cacheControl: 'no-store',
-} as const);
+import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
+export { MANAGED_USER_SHELL_WORKER_ROUTE };
 
 export function registerManagedUserShellRoutes(
   app: Application,

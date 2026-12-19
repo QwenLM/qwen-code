@@ -8,7 +8,7 @@ import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import {
   captureRuntimeFileVersion,
   writeRuntimeFile,

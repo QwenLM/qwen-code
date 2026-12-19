@@ -177,6 +177,43 @@ const syncFileEncodingTreeShakePlugin = {
   },
 };
 
+// `managed-runtime-tool-executor.ts` re-exports `createManagedToolSet` from
+// `./managed-runtime-toolset.js` solely for unit tests and external interop
+// scripts running against unbundled `packages/cli/dist/`. Production bundled
+// code always loads `./managed-runtime-toolset.js` via dynamic `import()`.
+// Because `managed-runtime-toolset.ts` pulls core tool modules with top-level
+// side effects, esbuild cannot drop that unused static re-export via
+// `sideEffects: false` alone; isolate the static re-export edge in the bundle
+// while keeping dynamic `import('./managed-runtime-toolset.js')` untouched.
+const managedToolsetTreeShakePlugin = {
+  name: 'managed-toolset-tree-shake',
+  setup(build) {
+    build.onResolve({ filter: /^\.\/managed-runtime-toolset\.js$/ }, (args) => {
+      if (
+        args.kind !== 'import-statement' ||
+        !/[\\/]packages[\\/]cli[\\/](?:src|dist[\\/]src)[\\/]serve[\\/]managed-runtime-tool-executor\.(?:ts|js)$/.test(
+          args.importer,
+        )
+      ) {
+        return null;
+      }
+      return {
+        path: 'managed-runtime-toolset-reexport-stub',
+        namespace: 'managed-toolset-reexport-stub',
+        sideEffects: false,
+      };
+    });
+    build.onLoad(
+      { filter: /.*/, namespace: 'managed-toolset-reexport-stub' },
+      () => ({
+        contents:
+          'export function createManagedToolSet() { throw new Error("createManagedToolSet must be loaded lazily via managed-runtime-toolset.js in the bundled CLI"); }',
+        loader: 'js',
+      }),
+    );
+  },
+};
+
 const external = [
   '@lydell/node-pty',
   'node-pty',
@@ -275,6 +312,7 @@ const mainBuild = esbuild.build({
   plugins: [
     sdkNodeExporterStubPlugin,
     syncFileEncodingTreeShakePlugin,
+    managedToolsetTreeShakePlugin,
     wasmBinaryPlugin,
     openccLicensePlugin,
     wasmLoader({ mode: 'embedded' }),

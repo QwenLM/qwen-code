@@ -37,26 +37,18 @@ import {
   type ManagedRuntimeSkillControl,
 } from './managed-runtime-skill-source.js';
 
-export const MANAGED_EXTENSION_RUNTIME_ROUTE = Object.freeze({
-  key: 'extensions',
-  method: 'POST',
-  path: '/internal/managed-runtime/v3/extensions',
-});
-export const MANAGED_EXTENSION_RETIRE_ROUTE = Object.freeze({
-  key: 'extension-retire',
-  method: 'POST',
-  path: '/internal/managed-runtime/v3/extensions/retire',
-});
-export const MANAGED_EXTENSION_UPLOAD_ROUTE = Object.freeze({
-  key: 'extension-package-upload',
-  method: 'PUT',
-  path: '/internal/managed-runtime/v3/extensions/packages/:digest',
-});
-export const MANAGED_EXTENSION_PROBE_ROUTE = Object.freeze({
-  key: 'extension-package-probe',
-  method: 'POST',
-  path: '/internal/managed-runtime/v3/extensions/packages/probe',
-});
+import {
+  MANAGED_EXTENSION_PROBE_ROUTE,
+  MANAGED_EXTENSION_RETIRE_ROUTE,
+  MANAGED_EXTENSION_RUNTIME_ROUTE,
+  MANAGED_EXTENSION_UPLOAD_ROUTE,
+} from './managed-runtime-route-definitions.js';
+export {
+  MANAGED_EXTENSION_PROBE_ROUTE,
+  MANAGED_EXTENSION_RETIRE_ROUTE,
+  MANAGED_EXTENSION_RUNTIME_ROUTE,
+  MANAGED_EXTENSION_UPLOAD_ROUTE,
+};
 const PACKAGE_DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const MAX_PROBE_DIGESTS = 256;
 const PREPARE_CONCURRENCY = 6;

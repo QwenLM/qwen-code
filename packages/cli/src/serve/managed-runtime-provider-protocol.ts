@@ -33,21 +33,22 @@ import type { ToolConfirmationPayload } from '@qwen-code/qwen-code-core/tools/to
 import type { ManagedToolConfirmationPhase } from '@qwen-code/qwen-code-core/tools/managed-tool-runtime.js';
 import { managedToolResponseMediaBytes } from '@qwen-code/serve/support/acp-integration/managed-tool-media.js';
 
+import {
+  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
+  MANAGED_DELIVERABLE_MAX_TOTAL_BYTES,
+  MANAGED_RUNTIME_PROVIDER_ROUTE,
+  ManagedRuntimeProviderProtocolError,
+} from './managed-runtime-route-definitions.js';
+export {
+  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
+  MANAGED_DELIVERABLE_MAX_TOTAL_BYTES,
+  MANAGED_RUNTIME_PROVIDER_ROUTE,
+  ManagedRuntimeProviderProtocolError,
+};
+
 export const MANAGED_RUNTIME_PROVIDER_PROTOCOL = 'managed-runtime-provider/1';
 export const MAX_PROVIDER_INLINE_MEDIA_BASE64_BYTES = 768 * 1024;
 export const MAX_PROVIDER_MEDIA_RESULT_BYTES = 896 * 1024;
-export const MANAGED_RUNTIME_PROVIDER_ROUTE = Object.freeze({
-  key: 'provider-control',
-  method: 'POST',
-  path: '/internal/managed-runtime/provider/v1/control',
-  protocolVersion: 1,
-  requestBodyLimitBytes: 8 * 1024 * 1024,
-  responseBodyLimitBytes: 8 * 1024 * 1024,
-  cacheControl: 'no-store',
-} as const);
-
-export const MANAGED_DELIVERABLE_MAX_CHUNK_BYTES = 512 * 1024;
-export const MANAGED_DELIVERABLE_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
 export type DeliverableFileChunkOperation = {
   readonly kind: 'deliverable-file-chunk';
@@ -134,17 +135,6 @@ export interface ManagedRuntimeProviderRequest {
   providerProtocol: typeof MANAGED_RUNTIME_PROVIDER_PROTOCOL;
   session: ManagedRuntimeProviderSession;
   operation: ManagedRuntimeProviderOperation;
-}
-
-export class ManagedRuntimeProviderProtocolError extends Error {
-  constructor(
-    message = 'Managed Runtime provider request is invalid.',
-    readonly status = 400,
-    readonly code = 'managed_runtime_provider_invalid',
-  ) {
-    super(message);
-    this.name = 'ManagedRuntimeProviderProtocolError';
-  }
 }
 
 function object(value: unknown): Record<string, unknown> {

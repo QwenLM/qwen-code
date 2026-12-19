@@ -31,18 +31,8 @@ import {
   ManagedToolInvalidError,
   ManagedToolUnavailableError,
 } from './managed-runtime-tool-executor.js';
-
-export const MANAGED_RUNTIME_TOOL_V4_ROUTES = (
-  ['execute', 'status', 'cancel', 'acknowledge'] as const
-).map((key) => ({
-  key: 'measured-' + key,
-  method: 'POST' as const,
-  path: '/internal/managed-runtime/v4/' + key,
-  protocolVersion: 4,
-  requestBodyLimitBytes: key === 'execute' ? 256 * 1024 : 16 * 1024,
-  responseBodyLimitBytes: 1024 * 1024 + 4096,
-  cacheControl: 'no-store' as const,
-}));
+import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-route-definitions.js';
+export { MANAGED_RUNTIME_TOOL_V4_ROUTES };
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)

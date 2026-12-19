@@ -17,16 +17,8 @@ import {
   ManagedShellError,
   type ManagedShellRuntime,
 } from './managed-shell-runtime.js';
-
-export const MANAGED_SHELL_WORKER_ROUTE = Object.freeze({
-  key: 'shell',
-  method: 'POST',
-  path: MANAGED_SHELL_ROUTE,
-  protocolVersion: 1,
-  requestBodyLimitBytes: 16 * 1024,
-  responseBodyLimitBytes: 64 * 1024,
-  cacheControl: 'no-store',
-} as const);
+import { MANAGED_SHELL_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
+export { MANAGED_SHELL_WORKER_ROUTE };
 
 export function registerManagedShellRoutes(
   app: Application,

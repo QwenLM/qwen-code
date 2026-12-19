@@ -27,11 +27,8 @@ import {
   type ManagedToolResultPayload,
 } from './managed-runtime-tool-executor.js';
 
-export const MANAGED_EXTENSION_COMMAND_ROUTE = Object.freeze({
-  key: 'extension-command',
-  method: 'POST',
-  path: '/internal/managed-runtime/v3/extensions/commands',
-});
+import { MANAGED_EXTENSION_COMMAND_ROUTE } from './managed-runtime-route-definitions.js';
+export { MANAGED_EXTENSION_COMMAND_ROUTE };
 
 export interface ManagedExtensionCommand {
   readonly kind: 'extension-command';

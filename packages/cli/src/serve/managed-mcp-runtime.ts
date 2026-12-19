@@ -43,6 +43,11 @@ import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtim
 import { launchManagedStdio } from './managed-stdio-supervisor.js';
 import type { ManagedExtensionProcessOwners } from './managed-extension-process.js';
 import { ManagedExtensionStdioTransport } from './managed-extension-stdio.js';
+import {
+  ManagedMcpError,
+  parseManagedMcpControl,
+} from './managed-mcp-control.js';
+export { ManagedMcpError, parseManagedMcpControl };
 
 export interface ManagedMcpDefinition {
   readonly tenantId: string;
@@ -100,12 +105,6 @@ interface Operation {
   timer?: ReturnType<typeof setTimeout>;
 }
 
-export class ManagedMcpError extends Error {
-  constructor(readonly code: string) {
-    super(code);
-  }
-}
-
 const MAX_INFLIGHT = 32;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESULT_BYTES = 60 * 1024;
@@ -160,93 +159,6 @@ function bindingKey(
 
 function fingerprint(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-export function parseManagedMcpControl(value: unknown): ManagedMcpControl {
-  const control = object(value);
-  const key = object(control['sessionKey']);
-  closed(key, ['tenantId', 'workspaceId', 'sessionId']);
-  if (
-    ['tenantId', 'workspaceId', 'sessionId'].some(
-      (name) =>
-        typeof key[name] !== 'string' || !identifier.test(key[name] as string),
-    ) ||
-    typeof control['operationId'] !== 'string' ||
-    !identifier.test(control['operationId'])
-  )
-    throw new ManagedMcpError('managed_mcp_invalid');
-  const base = ['kind', 'sessionKey', 'operationId'];
-  if (control['kind'] === 'mcp-status' || control['kind'] === 'mcp-cancel') {
-    closed(control, [...base, 'targetOperationId']);
-    if (
-      typeof control['targetOperationId'] !== 'string' ||
-      !identifier.test(control['targetOperationId'])
-    )
-      throw new ManagedMcpError('managed_mcp_invalid');
-    return structuredClone(control) as unknown as ManagedMcpControl;
-  }
-  if (
-    !['mcp-configure', 'mcp-discover', 'mcp-invoke', 'mcp-release'].includes(
-      String(control['kind']),
-    ) ||
-    typeof control['serverId'] !== 'string' ||
-    !identifier.test(control['serverId']) ||
-    !positive(control['serverRevision'])
-  )
-    throw new ManagedMcpError('managed_mcp_invalid');
-  const server = [...base, 'serverId', 'serverRevision', 'grant'];
-  if (control['kind'] === 'mcp-configure') {
-    closed(control, [...server, 'configRevision', 'definitionDigest']);
-    if (
-      !positive(control['configRevision']) ||
-      typeof control['definitionDigest'] !== 'string' ||
-      !/^[a-f0-9]{64}$/u.test(control['definitionDigest'])
-    )
-      throw new ManagedMcpError('managed_mcp_invalid');
-  } else {
-    if (!positive(control['connectionGeneration']))
-      throw new ManagedMcpError('managed_mcp_invalid');
-    if (control['kind'] === 'mcp-invoke') {
-      closed(control, [
-        ...server,
-        'configRevision',
-        'connectionGeneration',
-        'catalogRevision',
-        'request',
-      ]);
-      if (
-        !positive(control['configRevision']) ||
-        !positive(control['catalogRevision'])
-      )
-        throw new ManagedMcpError('managed_mcp_invalid');
-      const request = object(control['request']);
-      if (request['kind'] === 'resource_read') {
-        closed(request, ['kind', 'uri']);
-        if (typeof request['uri'] !== 'string' || request['uri'].length === 0)
-          throw new ManagedMcpError('managed_mcp_invalid');
-      } else if (
-        request['kind'] === 'tool_call' ||
-        request['kind'] === 'prompt_get'
-      ) {
-        closed(request, ['kind', 'name', 'arguments']);
-        if (typeof request['name'] !== 'string' || request['name'].length === 0)
-          throw new ManagedMcpError('managed_mcp_invalid');
-        object(request['arguments']);
-        if (request['kind'] === 'prompt_get' && !strings(request['arguments']))
-          throw new ManagedMcpError('managed_mcp_invalid');
-      } else throw new ManagedMcpError('managed_mcp_invalid');
-    } else if (control['kind'] === 'mcp-discover') {
-      closed(control, [...server, 'connectionGeneration', 'revalidate']);
-      if (control['revalidate'] !== undefined && control['revalidate'] !== true)
-        throw new ManagedMcpError('managed_mcp_invalid');
-    } else closed(control, [...server, 'connectionGeneration']);
-  }
-  try {
-    parseOperationGrant(control['grant']);
-  } catch {
-    throw new ManagedMcpError('managed_mcp_grant_invalid');
-  }
-  return structuredClone(control) as unknown as ManagedMcpControl;
 }
 
 export function loadManagedMcpManifest(

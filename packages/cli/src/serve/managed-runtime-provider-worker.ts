@@ -697,6 +697,107 @@ export class ManagedRuntimeProviderWorker {
   }
 }
 
+export async function handleManagedRuntimeProviderRequest(
+  provider: ManagedRuntimeProviderWorker,
+  req: Request,
+  res: Response,
+  sshForegroundOnly = false,
+): Promise<void> {
+  try {
+    const request = parseManagedRuntimeProviderRequest(req.body);
+    if (
+      sshForegroundOnly &&
+      ![
+        'raw-file-history',
+        'history',
+        'deliverable-file-chunk',
+        'release',
+      ].includes(request.operation.kind)
+    ) {
+      throw new ManagedRuntimeProviderProtocolError(
+        'SSH Runtime provider operation is unsupported.',
+        501,
+        'managed_runtime_provider_unsupported',
+      );
+    }
+    const controlResult = await provider.control(
+      request.session,
+      request.operation,
+    );
+    const raw: unknown =
+      request.operation.kind === 'deliverable-file-chunk'
+        ? controlResult
+        : JSON.parse(JSON.stringify(controlResult));
+    const limit = Math.min(
+      MANAGED_RUNTIME_PROVIDER_ROUTE.responseBodyLimitBytes,
+      managedRuntimeProviderLimit(request.operation.kind),
+    );
+    // The result must leave room for the envelope carrying it; measuring
+    // a one-byte placeholder makes the budget exact, and fitting a large
+    // tool result keeps its terminal observation answerable instead of
+    // stranding the execution UNKNOWN behind a 400.
+    const envelopeOverhead =
+      Buffer.byteLength(
+        JSON.stringify({
+          protocolVersion: request.protocolVersion,
+          providerProtocol: request.providerProtocol,
+          session: request.session,
+          result: 0,
+        }),
+      ) - 1;
+    const result = fitManagedRuntimeProviderResult(
+      request.operation,
+      raw,
+      limit - envelopeOverhead,
+    );
+    parseManagedRuntimeProviderResult(
+      request.operation,
+      result,
+      request.session,
+    );
+    const json = JSON.stringify({
+      protocolVersion: request.protocolVersion,
+      providerProtocol: request.providerProtocol,
+      session: request.session,
+      result,
+    });
+    if (Buffer.byteLength(json) > limit) {
+      res.status(413).json({
+        code: 'managed_runtime_provider_too_large',
+        error: 'Managed Runtime provider response exceeds its body size limit.',
+      });
+      return;
+    }
+    res.status(200).type('application/json').send(json);
+  } catch (error) {
+    if (error instanceof ManagedRuntimeProviderProtocolError) {
+      res.status(error.status).json({ code: error.code, error: error.message });
+    } else if (error instanceof ManagedToolPreparationError) {
+      res.status(400).json({
+        code: 'managed_runtime_tool_invalid',
+        error: error.message,
+      });
+    } else if (error instanceof ManagedToolProtocolError) {
+      res.status(400).json({
+        code: 'managed_runtime_provider_invalid',
+        error: error.message,
+      });
+    } else {
+      res.status(409).json({
+        code:
+          error instanceof ManagedToolUnavailableError ||
+          error instanceof ManagedToolConflictError
+            ? error.code
+            : 'managed_runtime_provider_operation_failed',
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Managed Runtime provider operation failed.',
+      });
+    }
+  }
+}
+
 export function registerManagedRuntimeProviderRoute(
   app: Application,
   identity: ManagedRuntimeRequestIdentity,
@@ -713,104 +814,13 @@ export function registerManagedRuntimeProviderRoute(
     managedRuntimeJsonBody(
       MANAGED_RUNTIME_PROVIDER_ROUTE.requestBodyLimitBytes,
     ),
-    async (req: Request, res: Response) => {
-      try {
-        const request = parseManagedRuntimeProviderRequest(req.body);
-        if (
-          sshForegroundOnly &&
-          ![
-            'raw-file-history',
-            'history',
-            'deliverable-file-chunk',
-            'release',
-          ].includes(request.operation.kind)
-        ) {
-          throw new ManagedRuntimeProviderProtocolError(
-            'SSH Runtime provider operation is unsupported.',
-            501,
-            'managed_runtime_provider_unsupported',
-          );
-        }
-        const controlResult = await provider.control(
-          request.session,
-          request.operation,
-        );
-        const raw: unknown =
-          request.operation.kind === 'deliverable-file-chunk'
-            ? controlResult
-            : JSON.parse(JSON.stringify(controlResult));
-        const limit = Math.min(
-          MANAGED_RUNTIME_PROVIDER_ROUTE.responseBodyLimitBytes,
-          managedRuntimeProviderLimit(request.operation.kind),
-        );
-        // The result must leave room for the envelope carrying it; measuring
-        // a one-byte placeholder makes the budget exact, and fitting a large
-        // tool result keeps its terminal observation answerable instead of
-        // stranding the execution UNKNOWN behind a 400.
-        const envelopeOverhead =
-          Buffer.byteLength(
-            JSON.stringify({
-              protocolVersion: request.protocolVersion,
-              providerProtocol: request.providerProtocol,
-              session: request.session,
-              result: 0,
-            }),
-          ) - 1;
-        const result = fitManagedRuntimeProviderResult(
-          request.operation,
-          raw,
-          limit - envelopeOverhead,
-        );
-        parseManagedRuntimeProviderResult(
-          request.operation,
-          result,
-          request.session,
-        );
-        const json = JSON.stringify({
-          protocolVersion: request.protocolVersion,
-          providerProtocol: request.providerProtocol,
-          session: request.session,
-          result,
-        });
-        if (Buffer.byteLength(json) > limit) {
-          res.status(413).json({
-            code: 'managed_runtime_provider_too_large',
-            error:
-              'Managed Runtime provider response exceeds its body size limit.',
-          });
-          return;
-        }
-        res.status(200).type('application/json').send(json);
-      } catch (error) {
-        if (error instanceof ManagedRuntimeProviderProtocolError) {
-          res
-            .status(error.status)
-            .json({ code: error.code, error: error.message });
-        } else if (error instanceof ManagedToolPreparationError) {
-          res.status(400).json({
-            code: 'managed_runtime_tool_invalid',
-            error: error.message,
-          });
-        } else if (error instanceof ManagedToolProtocolError) {
-          res.status(400).json({
-            code: 'managed_runtime_provider_invalid',
-            error: error.message,
-          });
-        } else {
-          res.status(409).json({
-            code:
-              error instanceof ManagedToolUnavailableError ||
-              error instanceof ManagedToolConflictError
-                ? error.code
-                : 'managed_runtime_provider_operation_failed',
-            error:
-              error instanceof Error
-                ? error.message
-                : 'Managed Runtime provider operation failed.',
-          });
-        }
-      }
-    },
+    async (req: Request, res: Response) =>
+      handleManagedRuntimeProviderRequest(
+        provider,
+        req,
+        res,
+        sshForegroundOnly,
+      ),
     handleManagedRuntimeJsonError,
   );
 }

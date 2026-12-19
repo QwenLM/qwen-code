@@ -24,6 +24,7 @@ import {
 } from './managed-context-envelope.js';
 import {
   ManagedContextMount,
+  prepareManagedContextDependencies,
   registerManagedContextRoutes,
 } from './managed-context-worker.js';
 import {
@@ -40,48 +41,24 @@ import {
   isWorkspaceToolCapability,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
-import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
-import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
 import {
+  EXTERNAL_PUBLICATION_ROUTES,
   MANAGED_USER_SHELL_WORKER_ROUTE,
-  registerManagedUserShellRoutes,
-} from './managed-user-shell-routes.js';
+} from './managed-runtime-route-definitions.js';
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
 import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
 import { scrubAndReportInheritedLoaderEnv } from '@qwen-code/settings/config/shared-env-keys.js';
-import { registerManagedRuntimeProviderRoute } from './managed-runtime-provider-worker.js';
-import {
-  parseManagedCsiBoot,
-  type ManagedCsiBoot,
-} from './managed-csi-envelope.js';
-import { ManagedCsiMount } from './managed-csi-mount.js';
+import { registerLazyManagedRuntimeProviderRoute } from './managed-runtime-provider-lazy.js';
+import type { ManagedCsiBoot } from './managed-csi-envelope.js';
+import type { ManagedCsiMount } from './managed-csi-mount.js';
 import { isCsiFilesCapability } from './managed-csi-file-profile.js';
-import {
-  parseManagedCsiFileBoot,
-  parseManagedCsiFileJson,
-  type ManagedCsiFileBoot,
-} from './managed-csi-file-envelope.js';
-import {
-  startManagedCsiFileWorker,
-  type ManagedCsiFileWorkerHandle,
-} from './managed-csi-file-worker.js';
-import {
-  registerManagedCsiAttestationRoute,
-  registerManagedCsiDrainRoute,
-  registerManagedCsiAckRoute,
-} from './managed-csi-worker.js';
-
-import {
-  readManagedExternalBoot,
-  activateManagedExternalStorage,
-  type ManagedExternalContextBoot,
-} from './managed-external-storage.js';
-import {
-  ManagedExternalPublication,
-  EXTERNAL_PUBLICATION_ROUTES,
-} from './managed-external-publication.js';
+import type { ManagedCsiFileBoot } from './managed-csi-file-envelope.js';
+import type { ManagedCsiFileWorkerHandle } from './managed-csi-file-worker.js';
+import type { ManagedExternalContextBoot } from './managed-external-storage.js';
+import type { ManagedExternalPublication } from './managed-external-publication.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 
 const MANAGED_RUNTIME_WORKER_BOOT_LIMIT_BYTES = 32 * 1024;
@@ -258,6 +235,9 @@ export async function startManagedRuntimeAttestationWorker(
       throw new Error(INVALID_BOOT_MESSAGE);
     const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
     try {
+      const { startManagedCsiFileWorker } = await import(
+        './managed-csi-file-worker.js'
+      );
       const handle = await startManagedCsiFileWorker(
         bootDocument,
         containerPort,
@@ -270,7 +250,9 @@ export async function startManagedRuntimeAttestationWorker(
   }
   const resolved =
     bootDocument.version === 3
-      ? parseManagedCsiBoot(bootDocument)
+      ? (await import('./managed-csi-envelope.js')).parseManagedCsiBoot(
+          bootDocument,
+        )
       : bootDocument;
   const csiBoot = resolved.version === 3 ? resolved : undefined;
   const externalBoot =
@@ -312,15 +294,20 @@ export async function startManagedRuntimeAttestationWorker(
     throw new Error(INVALID_BOOT_MESSAGE);
   }
   const externalStorage = externalBoot
-    ? await activateManagedExternalStorage(externalBoot)
+    ? await (
+        await import('./managed-external-storage.js')
+      ).activateManagedExternalStorage(externalBoot)
     : undefined;
-  const publication =
-    externalStorage && externalBoot
-      ? new ManagedExternalPublication(
-          await mkdtemp(path.join(externalStorage.directory, 'publication-')),
-          externalBoot,
-        )
-      : undefined;
+  let publication: ManagedExternalPublication | undefined;
+  if (externalStorage && externalBoot) {
+    const { ManagedExternalPublication } = await import(
+      './managed-external-publication.js'
+    );
+    publication = new ManagedExternalPublication(
+      await mkdtemp(path.join(externalStorage.directory, 'publication-')),
+      externalBoot,
+    );
+  }
   const externalMount = externalStorage
     ? new ManagedContextMount(externalBoot!.mountRoot, externalStorage.verify)
     : undefined;
@@ -328,9 +315,19 @@ export async function startManagedRuntimeAttestationWorker(
     throw new Error(INVALID_BOOT_MESSAGE);
   const app = express();
   app.disable('x-powered-by');
-  const csiMount = csiBoot
-    ? new ManagedCsiMount(csiBoot.context.mountRoot, csiBoot.storage.diskSerial)
-    : undefined;
+  let csiMount: ManagedCsiMount | undefined;
+  let csiWorkerModule: typeof import('./managed-csi-worker.js') | undefined;
+  if (csiBoot) {
+    const [{ ManagedCsiMount }, workerMod] = await Promise.all([
+      import('./managed-csi-mount.js'),
+      import('./managed-csi-worker.js'),
+    ]);
+    csiMount = new ManagedCsiMount(
+      csiBoot.context.mountRoot,
+      csiBoot.storage.diskSerial,
+    );
+    csiWorkerModule = workerMod;
+  }
   const privateRoot = boot.version === 2 ? boot.privateRoot : undefined;
   if (
     privateRoot &&
@@ -357,11 +354,31 @@ export async function startManagedRuntimeAttestationWorker(
     )?.executionStatus === 'success';
   let executor: ManagedToolExecutor;
   try {
-    if (csiBoot && csiMount) {
+    if (csiBoot && csiMount && csiWorkerModule) {
       await csiMount.observe();
-      registerManagedCsiAttestationRoute(app, csiBoot, csiMount);
+      csiWorkerModule.registerManagedCsiAttestationRoute(
+        app,
+        csiBoot,
+        csiMount,
+      );
     }
     if (boot.version === 2) {
+      const contextCapturePublisher = boot.managedExtensions
+        ? capturePublisher
+        : (publication ?? capturePublisher);
+      const transport = sshRuntime
+        ? 'ssh'
+        : externalBoot
+          ? 'external'
+          : undefined;
+      const preloadedContextDeps = await prepareManagedContextDependencies(
+        boot,
+        {
+          capturePublisher: contextCapturePublisher !== undefined,
+          remotePublishers: remotePublishers !== undefined,
+          transport,
+        },
+      );
       const ledger =
         publication && !boot.managedExtensions
           ? ManagedRuntimeLedger.create({
@@ -380,9 +397,7 @@ export async function startManagedRuntimeAttestationWorker(
       executor = registerManagedContextRoutes(
         app,
         boot,
-        boot.managedExtensions
-          ? capturePublisher
-          : (publication ?? capturePublisher),
+        contextCapturePublisher,
         remotePublishers,
         sshRuntime
           ? new ManagedContextMount(boot.mountRoot, () =>
@@ -390,9 +405,10 @@ export async function startManagedRuntimeAttestationWorker(
             )
           : (confinedMount ?? externalMount ?? csiMount),
         ledger,
-        sshRuntime ? 'ssh' : externalBoot ? 'external' : undefined,
+        transport,
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
+        preloadedContextDeps,
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
@@ -415,16 +431,16 @@ export async function startManagedRuntimeAttestationWorker(
       );
       registerManagedRuntimeToolRoutes(app, boot, executor);
       const mount = new ManagedContextMount(boot.workspaceCwd);
-      registerManagedRuntimeProviderRoute(app, boot, executor, async () => {
+      registerLazyManagedRuntimeProviderRoute(app, boot, executor, async () => {
         const directory = await mount.resolve('');
         return directory === undefined
           ? undefined
           : { directory, workspaceRoot: directory, preapproved: false };
       });
     }
-    if (csiBoot) {
-      registerManagedCsiDrainRoute(app, csiBoot, executor);
-      registerManagedCsiAckRoute(app, csiBoot, executor);
+    if (csiBoot && csiWorkerModule) {
+      csiWorkerModule.registerManagedCsiDrainRoute(app, csiBoot, executor);
+      csiWorkerModule.registerManagedCsiAckRoute(app, csiBoot, executor);
     }
   } catch (error) {
     return closeCsiMountAfterError(csiMount, error);
@@ -450,14 +466,22 @@ export async function startManagedRuntimeAttestationWorker(
   server.keepAliveTimeout = 1_000;
   const interactiveTerminal =
     boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST;
-  const terminals = routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
-    ? new ManagedRuntimeTerminals(
-        boot,
-        boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
-        process.env,
-      )
-    : undefined;
-  if (terminals) {
+  let terminals: ManagedRuntimeTerminals | undefined;
+  if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
+    const [
+      { ManagedRuntimeTerminals },
+      { registerManagedTerminalRoutes },
+      { registerManagedUserShellRoutes },
+    ] = await Promise.all([
+      import('./managed-runtime-terminal.js'),
+      import('./managed-terminal-routes.js'),
+      import('./managed-user-shell-routes.js'),
+    ]);
+    terminals = new ManagedRuntimeTerminals(
+      boot,
+      boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+      process.env,
+    );
     if (interactiveTerminal) {
       terminals.register(server);
     }
@@ -682,6 +706,9 @@ export async function readManagedRuntimeContainerBoot(
       'version' in parsed &&
       (parsed.version === 4 || parsed.version === 5 || parsed.version === 6)
     ) {
+      const { parseManagedCsiFileBoot, parseManagedCsiFileJson } = await import(
+        './managed-csi-file-envelope.js'
+      );
       return parseManagedCsiFileBoot(
         parseManagedCsiFileJson(
           document,
@@ -695,6 +722,7 @@ export async function readManagedRuntimeContainerBoot(
       'version' in parsed &&
       parsed.version === 3
     ) {
+      const { parseManagedCsiBoot } = await import('./managed-csi-envelope.js');
       const boot = parseManagedCsiBoot(parsed);
       if (isCsiFilesCapability(boot.context.capabilityDigest))
         throw new Error(INVALID_BOOT_MESSAGE);
@@ -706,6 +734,9 @@ export async function readManagedRuntimeContainerBoot(
       'version' in parsed &&
       parsed.version === 2
     ) {
+      const { readManagedExternalBoot } = await import(
+        './managed-external-storage.js'
+      );
       return await readManagedExternalBoot(parsed, bootPath);
     }
     const boot = parseWorkerBoot(document);

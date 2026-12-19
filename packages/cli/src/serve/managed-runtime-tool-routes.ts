@@ -25,7 +25,7 @@ import {
   type ManagedToolReference,
 } from './managed-runtime-tool-executor.js';
 import { CONFINEMENT_DENIED } from './managed-private-root.js';
-import { ManagedMcpError } from './managed-mcp-runtime.js';
+import { ManagedMcpError } from './managed-mcp-control.js';
 
 const REFERENCE_KEYS = Object.freeze([
   'argsDigest',

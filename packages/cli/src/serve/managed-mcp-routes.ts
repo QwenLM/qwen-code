@@ -13,35 +13,18 @@ import {
   managedRuntimeNoStore,
   type ManagedRuntimeRequestIdentity,
 } from './managed-runtime-attestation-contract.js';
+import { ManagedMcpError } from './managed-mcp-control.js';
+import type { ManagedMcpRuntime } from './managed-mcp-runtime.js';
 import {
-  ManagedMcpError,
-  type ManagedMcpRuntime,
-} from './managed-mcp-runtime.js';
-
-export const MANAGED_MCP_WORKER_ROUTE = Object.freeze({
-  key: 'mcp',
-  method: 'POST',
-  path: MANAGED_MCP_ROUTE,
-  protocolVersion: 1,
-  requestBodyLimitBytes: 256 * 1024,
-  responseBodyLimitBytes: 1024 * 1024,
-  cacheControl: 'no-store',
-} as const);
-
-export const MANAGED_MCP_DEFINITIONS_WORKER_ROUTE = Object.freeze({
-  ...MANAGED_MCP_WORKER_ROUTE,
-  key: 'mcp-definitions',
-  path: `${MANAGED_MCP_ROUTE}/definitions`,
-  requestBodyLimitBytes: 4096,
-} as const);
-
-/** Broker-only: closes an idle parked owner's connections. */
-export const MANAGED_MCP_RECLAIM_WORKER_ROUTE = Object.freeze({
-  ...MANAGED_MCP_WORKER_ROUTE,
-  key: 'mcp-reclaim',
-  path: `${MANAGED_MCP_ROUTE}/reclaim`,
-  requestBodyLimitBytes: 4096,
-} as const);
+  MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
+  MANAGED_MCP_WORKER_ROUTE,
+} from './managed-runtime-route-definitions.js';
+export {
+  MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
+  MANAGED_MCP_WORKER_ROUTE,
+};
 
 export function registerManagedMcpRoutes(
   app: Application,

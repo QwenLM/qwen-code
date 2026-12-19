@@ -36,24 +36,12 @@ import type {
   ManagedShellCaptureSink,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
+import { EXTERNAL_PUBLICATION_ROUTES } from './managed-runtime-route-definitions.js';
+export { EXTERNAL_PUBLICATION_ROUTES };
 
-const PREFIX = '/internal/managed-runtime/v2/publication:';
 const READ_BYTES = 256 * 1024;
 const MAX_ACTIVE_CHANNELS = 64;
 const CLOSED = 'Managed Runtime publication is closed.';
-export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
-  ['begin', 'read', 'renew', 'ack', 'stop-drained'].map((key) =>
-    Object.freeze({
-      key,
-      method: 'POST',
-      path: PREFIX + key,
-      protocolVersion: 2,
-      requestBodyLimitBytes: 64 * 1024,
-      responseBodyLimitBytes: key === 'read' ? 512 * 1024 : 64 * 1024,
-      cacheControl: 'no-store',
-    }),
-  ),
-);
 
 function lastSequenceOf(byteLength: number): number {
   return Math.max(0, Math.ceil(byteLength / READ_BYTES) - 1);

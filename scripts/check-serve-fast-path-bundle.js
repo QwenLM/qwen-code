@@ -274,6 +274,169 @@ const FORBIDDEN_ENTRY_BOOTSTRAP_PACKAGES = [
   REACT_UI_PACKAGE,
 ];
 
+const MANAGED_RUNTIME_WORKER_ROOT = {
+  label: 'Managed Runtime attestation worker',
+  suffixes: [
+    'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
+    'packages/cli/dist/src/serve/managed-runtime-attestation-worker.js',
+  ],
+};
+
+const MANAGED_WORKER_TOOLSET_ROOT = {
+  label: 'Managed Runtime lazy toolset',
+  suffixes: [
+    'packages/cli/src/serve/managed-runtime-toolset.ts',
+    'packages/cli/dist/src/serve/managed-runtime-toolset.js',
+  ],
+};
+
+const CORE_BARREL_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[0];
+const CORE_CONFIG_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[1];
+
+const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+  MANAGED_WORKER_TOOLSET_ROOT,
+  {
+    label: 'Core shell tool runtime',
+    suffixes: [
+      'packages/core/src/tools/shell.ts',
+      'packages/core/dist/src/tools/shell.js',
+    ],
+  },
+  {
+    label: 'Core read-file tool runtime',
+    suffixes: [
+      'packages/core/src/tools/read-file.ts',
+      'packages/core/dist/src/tools/read-file.js',
+    ],
+  },
+  {
+    label: 'Core write-file tool runtime',
+    suffixes: [
+      'packages/core/src/tools/write-file.ts',
+      'packages/core/dist/src/tools/write-file.js',
+    ],
+  },
+  {
+    label: 'Core edit tool runtime',
+    suffixes: [
+      'packages/core/src/tools/edit.ts',
+      'packages/core/dist/src/tools/edit.js',
+    ],
+  },
+  {
+    label: 'Core glob tool runtime',
+    suffixes: [
+      'packages/core/src/tools/glob.ts',
+      'packages/core/dist/src/tools/glob.js',
+    ],
+  },
+  {
+    label: 'Core web-fetch tool runtime',
+    suffixes: [
+      'packages/core/src/tools/web-fetch.ts',
+      'packages/core/dist/src/tools/web-fetch.js',
+    ],
+  },
+  {
+    label: 'Managed CSI worker runtime',
+    suffixes: [
+      'packages/cli/src/serve/managed-csi-file-worker.ts',
+      'packages/cli/dist/src/serve/managed-csi-file-worker.js',
+      'packages/cli/src/serve/managed-csi-mount.ts',
+      'packages/cli/dist/src/serve/managed-csi-mount.js',
+      'packages/cli/src/serve/managed-csi-worker.ts',
+      'packages/cli/dist/src/serve/managed-csi-worker.js',
+    ],
+  },
+  {
+    label: 'Managed external storage/publication runtime',
+    suffixes: [
+      'packages/cli/src/serve/managed-external-storage.ts',
+      'packages/cli/dist/src/serve/managed-external-storage.js',
+      'packages/cli/src/serve/managed-external-publication.ts',
+      'packages/cli/dist/src/serve/managed-external-publication.js',
+    ],
+  },
+  {
+    label: 'Managed interactive terminal runtime',
+    suffixes: [
+      'packages/cli/src/serve/managed-runtime-terminal.ts',
+      'packages/cli/dist/src/serve/managed-runtime-terminal.js',
+      'packages/cli/src/serve/managed-terminal-routes.ts',
+      'packages/cli/dist/src/serve/managed-terminal-routes.js',
+      'packages/cli/src/serve/managed-user-shell-routes.ts',
+      'packages/cli/dist/src/serve/managed-user-shell-routes.js',
+    ],
+  },
+  {
+    label: 'Managed extension runtime',
+    suffixes: [
+      'packages/cli/src/serve/managed-extension-runtime.ts',
+      'packages/cli/dist/src/serve/managed-extension-runtime.js',
+      'packages/cli/src/serve/managed-extension-command-runtime.ts',
+      'packages/cli/dist/src/serve/managed-extension-command-runtime.js',
+      'packages/cli/src/serve/managed-extension-context-setup.ts',
+      'packages/cli/dist/src/serve/managed-extension-context-setup.js',
+      'packages/core/src/extension/managed-package.ts',
+      'packages/core/dist/src/extension/managed-package.js',
+    ],
+  },
+  {
+    label: 'Managed MCP runtime',
+    suffixes: [
+      'packages/cli/src/serve/managed-mcp-runtime.ts',
+      'packages/cli/dist/src/serve/managed-mcp-runtime.js',
+    ],
+  },
+  {
+    label: 'Managed Hook runtime',
+    suffixes: [
+      'packages/cli/src/serve/managed-hook-runtime.ts',
+      'packages/cli/dist/src/serve/managed-hook-runtime.js',
+    ],
+  },
+  {
+    label: 'Managed provider worker runtime',
+    suffixes: [
+      'packages/cli/src/serve/managed-runtime-provider-worker.ts',
+      'packages/cli/dist/src/serve/managed-runtime-provider-worker.js',
+    ],
+  },
+];
+
+const FORBIDDEN_MANAGED_WORKER_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'OpenAI SDK', packageName: 'openai' },
+  { label: 'Google GenAI SDK', packageName: '@google/genai' },
+  { label: 'Google auth library', packageName: 'google-auth-library' },
+  { label: 'MCP SDK', packageName: '@modelcontextprotocol/sdk' },
+  { label: 'zod schema runtime', packageName: 'zod' },
+  { label: 'ajv schema validator', packageName: 'ajv' },
+  { label: 'glob vendor package', packageName: 'glob' },
+  { label: 'chokidar vendor package', packageName: 'chokidar' },
+  { label: 'OTel NodeSDK', packageName: '@opentelemetry/sdk-node' },
+];
+
+const FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+];
+
+const FORBIDDEN_MANAGED_TOOLSET_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'OpenAI SDK', packageName: 'openai' },
+  { label: 'Google GenAI SDK', packageName: '@google/genai' },
+  { label: 'Google auth library', packageName: 'google-auth-library' },
+  { label: 'MCP SDK', packageName: '@modelcontextprotocol/sdk' },
+  { label: 'zod schema runtime', packageName: 'zod' },
+];
+
 export function normalizeMetafilePath(filePath) {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
 }
@@ -459,6 +622,48 @@ export function findEntryBootstrapOffenders(metafile) {
   );
 }
 
+function findSingleRootOutput(outputs, root) {
+  for (const [outputPath, output] of outputs) {
+    const inputs = Object.keys(output.inputs ?? {});
+    if (inputs.some((input) => inputMatchesAnySuffix(input, root.suffixes))) {
+      return outputPath;
+    }
+  }
+  throw new Error(
+    `Could not find bundled output for ${root.label} ` +
+      `(${root.suffixes.join(' or ')}).\n` +
+      `Run \`${METAFILE_BUILD_COMMAND}\` to produce the metafile.`,
+  );
+}
+
+export function findManagedRuntimeWorkerOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  const entryOutput = findSingleRootOutput(
+    outputs,
+    MANAGED_RUNTIME_WORKER_ROOT,
+  );
+  return collectClosureOffenders(
+    outputs,
+    [entryOutput],
+    FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS,
+    FORBIDDEN_MANAGED_WORKER_PACKAGES,
+  );
+}
+
+export function findManagedWorkerToolsetOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  const entryOutput = findSingleRootOutput(
+    outputs,
+    MANAGED_WORKER_TOOLSET_ROOT,
+  );
+  return collectClosureOffenders(
+    outputs,
+    [entryOutput],
+    FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS,
+    FORBIDDEN_MANAGED_TOOLSET_PACKAGES,
+  );
+}
+
 export function findServeFastPathBundleOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
   const entryOutputs = findServePreListenRootOutputs(outputs);
@@ -588,6 +793,24 @@ export function checkEntryBootstrapBoundary({
   return { ok: offenders.length === 0, offenders };
 }
 
+export function checkManagedRuntimeWorkerBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedRuntimeWorkerOffenders(
+    readMetafile(metafilePath),
+  );
+  return { ok: offenders.length === 0, offenders };
+}
+
+export function checkManagedWorkerToolsetBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedWorkerToolsetOffenders(
+    readMetafile(metafilePath),
+  );
+  return { ok: offenders.length === 0, offenders };
+}
+
 /**
  * `cli.ts` bootstraps only when it is the main module, comparing
  * `import.meta.url` against `process.argv[1]`. The bundle is built with
@@ -667,12 +890,32 @@ function main() {
       process.exitCode = 1;
     }
 
+    const managedWorkerResult = checkManagedRuntimeWorkerBoundary();
+    if (!managedWorkerResult.ok) {
+      console.error(
+        'Managed Runtime worker static closure includes forbidden or lazy-only modules:\n' +
+          formatServeFastPathBundleOffenders(managedWorkerResult.offenders),
+      );
+      process.exitCode = 1;
+    }
+
+    const managedToolsetResult = checkManagedWorkerToolsetBoundary();
+    if (!managedToolsetResult.ok) {
+      console.error(
+        'Managed Runtime lazy toolset static closure includes forbidden heavy modules:\n' +
+          formatServeFastPathBundleOffenders(managedToolsetResult.offenders),
+      );
+      process.exitCode = 1;
+    }
+
     if (
       serveResult.ok &&
       acpResult.ok &&
       sdkImplResult.ok &&
       entryResult.ok &&
-      entryBoundaryResult.ok
+      entryBoundaryResult.ok &&
+      managedWorkerResult.ok &&
+      managedToolsetResult.ok
     ) {
       console.log('Startup bundle closure checks passed.');
     }

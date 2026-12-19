@@ -37,21 +37,11 @@ import {
   ManagedToolConflictError,
   type ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
-
-export const MANAGED_CSI_ATTEST_ROUTE = Object.freeze({
-  method: 'POST',
-  path: MANAGED_CSI_ATTEST_PATH,
-});
-
-export const MANAGED_CSI_DRAIN_ROUTE = Object.freeze({
-  method: 'POST',
-  path: MANAGED_CSI_DRAIN_PATH,
-});
-
-export const MANAGED_CSI_ACK_ROUTE = Object.freeze({
-  method: 'POST',
-  path: MANAGED_CSI_ACK_PATH,
-});
+export {
+  MANAGED_CSI_ACK_ROUTE,
+  MANAGED_CSI_ATTEST_ROUTE,
+  MANAGED_CSI_DRAIN_ROUTE,
+} from './managed-runtime-route-definitions.js';
 
 export function registerManagedCsiAckRoute(
   app: Application,

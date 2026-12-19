@@ -36,6 +36,8 @@ import {
 } from './managed-runtime-attestation-contract.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
+import { PUBLICATION_INSTALL_ROUTE } from './managed-runtime-route-definitions.js';
+export { PUBLICATION_INSTALL_ROUTE };
 
 // Coupled with managed-agent-server ToolPublicationDataStore.MAX_VERIFICATION_TIMEOUT (25m),
 // leaving observation headroom within the 30-minute per-operation worker budget.
@@ -44,16 +46,6 @@ const PUBLICATION_POLL_INITIAL_MS = 25;
 const PUBLICATION_POLL_MAX_MS = 250;
 const PUBLICATION_RETRY_INITIAL_MS = 200;
 const PUBLICATION_RETRY_MAX_MS = 1_000;
-
-export const PUBLICATION_INSTALL_ROUTE = Object.freeze({
-  key: 'publication-install',
-  method: 'POST',
-  path: '/internal/managed-runtime/v3/publications:install',
-  protocolVersion: 3,
-  requestBodyLimitBytes: 64 * 1024,
-  responseBodyLimitBytes: 16 * 1024,
-  cacheControl: 'no-store',
-});
 
 interface InstalledPublication {
   readonly publicationId: string;

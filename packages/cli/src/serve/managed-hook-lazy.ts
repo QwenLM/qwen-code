@@ -1,0 +1,175 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Application, Request, Response } from 'express';
+import { MANAGED_HOOK_ROUTE } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import {
+  authorizeManagedRuntime,
+  handleManagedRuntimeJsonError,
+  managedRuntimeJsonBody,
+  managedRuntimeNoStore,
+  type ManagedRuntimeRequestIdentity,
+} from './managed-runtime-attestation-contract.js';
+import type { ManagedContextBoot } from './managed-context-envelope.js';
+import { ManagedHookError } from './managed-hook-control.js';
+import type {
+  ManagedHookManifest,
+  ManagedHookRuntime,
+} from './managed-hook-runtime.js';
+import { MANAGED_HOOK_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
+
+export interface ManagedHookExecutorHandle {
+  sealAdmission(): void;
+  getDrainInspection(): {
+    hasActivity: boolean;
+    pendingStarts: number;
+    pendingInvocations: number;
+  };
+  hasHolds(runtimeSessionId: string): boolean;
+  hasUnsettledExtensionOperations(): boolean;
+  close(): Promise<void>;
+}
+
+export interface LazyManagedHookController extends ManagedHookExecutorHandle {
+  ensureLoaded(): Promise<ManagedHookRuntime>;
+}
+
+/**
+ * Lazy proxy for `ManagedHookRuntime`. Keeps `HookRegistry`, `HookRunner`,
+ * and `zod` out of the worker's initial static closure until a Hook request
+ * arrives (or `QWEN_MANAGED_HOOK_CONFIG` / `boot.managedExtensions` preloads it).
+ */
+export function createLazyManagedHookRuntime(
+  boot: ManagedContextBoot,
+  resolveDirectory: (runtimeSessionId: string) => Promise<string | undefined>,
+  manifestSource: {
+    readonly manifestPath?: string;
+    readonly manifest?: ManagedHookManifest;
+  },
+): LazyManagedHookController {
+  let loaded: ManagedHookRuntime | undefined;
+  let loading: Promise<ManagedHookRuntime> | undefined;
+  let admissionSealed = false;
+  let closed = false;
+  let pendingLoads = 0;
+
+  const ensureLoaded = async (): Promise<ManagedHookRuntime> => {
+    if (loaded) return loaded;
+    pendingLoads++;
+    try {
+      if (!loading) {
+        loading = import('./managed-hook-runtime.js').then(
+          async (mod) => {
+            const manifest =
+              manifestSource.manifest ??
+              mod.loadManagedHookManifest(manifestSource.manifestPath);
+            const runtime = new mod.ManagedHookRuntime(
+              boot,
+              resolveDirectory,
+              manifest,
+            );
+            if (admissionSealed) {
+              runtime.sealAdmission();
+            }
+            loaded = runtime;
+            if (closed) {
+              await runtime.close();
+            }
+            return runtime;
+          },
+          (error) => {
+            loading = undefined;
+            throw error;
+          },
+        );
+      }
+      return await loading;
+    } finally {
+      pendingLoads--;
+    }
+  };
+
+  return {
+    ensureLoaded,
+    sealAdmission() {
+      admissionSealed = true;
+      loaded?.sealAdmission();
+    },
+    getDrainInspection() {
+      if (loaded) return loaded.getDrainInspection();
+      return {
+        hasActivity: pendingLoads > 0,
+        pendingStarts: 0,
+        pendingInvocations: pendingLoads,
+      };
+    },
+    hasHolds(runtimeSessionId: string) {
+      return loaded ? loaded.hasHolds(runtimeSessionId) : false;
+    },
+    hasUnsettledExtensionOperations() {
+      return loaded ? loaded.hasUnsettledExtensionOperations() : false;
+    },
+    async close() {
+      closed = true;
+      if (loaded) {
+        await loaded.close();
+      } else if (loading) {
+        const runtime = await loading.catch(() => undefined);
+        await runtime?.close();
+      }
+    },
+  };
+}
+
+export function registerLazyManagedHookRoutes(
+  app: Application,
+  identity: ManagedRuntimeRequestIdentity,
+  getRuntime: () => Promise<ManagedHookRuntime>,
+): void {
+  app.post(
+    MANAGED_HOOK_ROUTE,
+    managedRuntimeNoStore,
+    authorizeManagedRuntime(identity),
+    managedRuntimeJsonBody(MANAGED_HOOK_WORKER_ROUTE.requestBodyLimitBytes),
+    async (req: Request, res: Response) => {
+      const body: unknown = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ code: 'managed_hook_invalid' });
+        return;
+      }
+      const request = body as Record<string, unknown>;
+      if (
+        Object.keys(request).sort().join(',') !==
+          'operation,protocolVersion,runtimeSessionId' ||
+        request['protocolVersion'] !== 1 ||
+        typeof request['runtimeSessionId'] !== 'string' ||
+        !request['runtimeSessionId']
+      ) {
+        res.status(400).json({ code: 'managed_hook_invalid' });
+        return;
+      }
+      try {
+        const runtime = await getRuntime();
+        const operation = await runtime.control(
+          request['runtimeSessionId'],
+          request['operation'],
+        );
+        res.json({
+          protocolVersion: 1,
+          runtimeSessionId: request['runtimeSessionId'],
+          operation,
+        });
+      } catch (error) {
+        const code =
+          error instanceof ManagedHookError
+            ? error.code
+            : 'managed_hook_unavailable';
+        res.status(code === 'managed_hook_invalid' ? 400 : 409).json({ code });
+      }
+    },
+    handleManagedRuntimeJsonError,
+  );
+}

@@ -42,6 +42,14 @@ export function makeMetafile(outputs) {
       'dist/chunks/sdk-impl.js': output({
         inputs: ['packages/core/src/telemetry/sdk-impl.ts'],
       }),
+      'dist/chunks/managed-runtime-attestation-worker.js': output({
+        inputs: [
+          'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
+        ],
+      }),
+      'dist/chunks/managed-runtime-toolset.js': output({
+        inputs: ['packages/cli/src/serve/managed-runtime-toolset.ts'],
+      }),
       ...outputs,
     },
   };
