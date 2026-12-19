@@ -140,6 +140,15 @@ describe('MiniMaxOpenAICompatibleProvider', () => {
     expect(provider).toBeInstanceOf(MiniMaxOpenAICompatibleProvider);
   });
 
+  it('is selected for DeepSeek models served on a MiniMax host', () => {
+    const provider = determineProvider(
+      { ...createConfig('https://api.minimax.io/v1'), model: 'DeepSeek-Flash' },
+      mockCliConfig,
+    );
+
+    expect(provider).toBeInstanceOf(MiniMaxOpenAICompatibleProvider);
+  });
+
   describe('buildRequest', () => {
     function buildWithTools(
       tools: OpenAI.Chat.ChatCompletionTool[],

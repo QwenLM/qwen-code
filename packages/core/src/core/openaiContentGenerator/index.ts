@@ -74,6 +74,15 @@ export function determineProvider(
     );
   }
 
+  // MiniMax hosts DeepSeek models too; match its host before the DeepSeek
+  // model-name fallback.
+  if (MiniMaxOpenAICompatibleProvider.isMiniMaxProvider(config)) {
+    return new MiniMaxOpenAICompatibleProvider(
+      contentGeneratorConfig,
+      cliConfig,
+    );
+  }
+
   if (DeepSeekOpenAICompatibleProvider.isDeepSeekProvider(config)) {
     return new DeepSeekOpenAICompatibleProvider(
       contentGeneratorConfig,
@@ -92,14 +101,6 @@ export function determineProvider(
   // Check for ModelScope provider
   if (ModelScopeOpenAICompatibleProvider.isModelScopeProvider(config)) {
     return new ModelScopeOpenAICompatibleProvider(
-      contentGeneratorConfig,
-      cliConfig,
-    );
-  }
-
-  // Check for MiniMax provider
-  if (MiniMaxOpenAICompatibleProvider.isMiniMaxProvider(config)) {
-    return new MiniMaxOpenAICompatibleProvider(
       contentGeneratorConfig,
       cliConfig,
     );
