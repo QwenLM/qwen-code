@@ -35,6 +35,7 @@ import {
   writeWorkflowSnapshot,
   type WorkflowSnapshot,
 } from '../workflow-snapshot.js';
+import { formatWorkflowErrorMessage } from '../workflow-result-format.js';
 import {
   checkpointFromTask,
   removeWorkflowCheckpoint,
@@ -869,7 +870,7 @@ export class WorkflowRunner {
         } catch (error) {
           const details =
             error instanceof WorkflowExecutionError ? error : undefined;
-          const message = extractErrorMessage(error);
+          const message = formatWorkflowErrorMessage(error);
           if (entry && details?.meta && !entry.meta) entry.meta = details.meta;
           if (details?.logs) registry?.setRecentLogs(runId, details.logs);
           // Mirror of the guard on the success path. When the entry was
@@ -966,18 +967,4 @@ export class WorkflowRunner {
     registry?.attachHandle(handle);
     return handle;
   }
-}
-
-/**
- * Duck-typed extraction so vm-realm Errors (raised inside the sandbox)
- * don't coerce to "Error: <msg>" via toString(). See workflow-orchestrator.ts
- * for the matching helper on the orchestrator side.
- */
-function extractErrorMessage(error: unknown): string {
-  if (error && typeof error === 'object' && 'message' in error) {
-    const message = (error as { message: unknown }).message;
-    if (typeof message === 'string') return message;
-    return String(message);
-  }
-  return String(error);
 }
