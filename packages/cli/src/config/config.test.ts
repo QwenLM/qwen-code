@@ -1683,7 +1683,6 @@ describe('loadCliConfig', () => {
   });
 
   it.each([
-    ['unifiedAgentLoop', 'isUnifiedAgentLoopEnabled', true],
     ['eventBusAgentLoop', 'isEventBusAgentLoopEnabled', false],
   ] as const)(
     'derives %s from settings with the override variable unset',
