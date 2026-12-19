@@ -140,6 +140,7 @@ function skillMetadata(skill: SkillConfig) {
     userInvocable: skill.userInvocable,
     paths: skill.paths,
     priority: skill.priority,
+    mcpServers: skill.mcpServers,
   };
 }
 
