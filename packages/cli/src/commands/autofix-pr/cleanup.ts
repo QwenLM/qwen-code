@@ -40,6 +40,7 @@ import {
   type AutofixPrSavedWatchOptions,
   type AutofixPrState,
 } from './state.js';
+import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
 import {
   branchHolder,
@@ -222,13 +223,28 @@ export function runCleanup(
     }
     return kept;
   };
+  const stoppedWatchInfo = (watch: AutofixPrState | null) =>
+    watch?.watch?.task
+      ? {
+          host: watch.host,
+          owner: watch.owner,
+          repo: watch.repo,
+          task: watch.watch.task,
+          sessionId: watch.sessionId,
+        }
+      : undefined;
   // Named, so a later watch of another repository's PR of this number
   // knows which file its gate refuses.
-  const reportRemoved = (history: string | null, inPlace: boolean): void => {
+  const reportRemoved = (
+    history: string | null,
+    inPlace: boolean,
+    stopped?: ReturnType<typeof stoppedWatchInfo>,
+  ): void => {
     const kept = {
       ...(existsSync(paths.gatePath) ? { gateCursor: paths.gatePath } : {}),
       ...(history ? { history } : {}),
       ...(inPlace ? { inPlace: true } : {}),
+      ...(stopped ? { stoppedWatch: stopped } : {}),
     };
     writeStdoutLine(
       JSON.stringify({
@@ -249,12 +265,14 @@ export function runCleanup(
         const current = requireState(paths.statePath, prNumber);
         assertStoppable(current);
         assertNoFixInFlight(paths, prNumber);
+        const stopped = stoppedWatchInfo(current);
         const history = removeWatchFiles(current);
         // The private ref the in-place prepare fetched the PR head into.
         gitOpt('update-ref', '-d', paths.headRef);
-        reportRemoved(history, true);
+        reportRemoved(history, true, stopped);
       });
     } else {
+      const stopped = stoppedWatchInfo(state);
       const history = removeWatchFiles(state);
       gitOpt('update-ref', '-d', paths.headRef);
       // A lock a killed helper left behind would otherwise outlive the
@@ -267,7 +285,7 @@ export function runCleanup(
       ) {
         rmSync(paths.gatePath, { force: true, recursive: true });
       }
-      reportRemoved(history, true);
+      reportRemoved(history, true, stopped);
     }
     return;
   }
@@ -286,13 +304,14 @@ export function runCleanup(
   // process of the session — is refused by its helpers, or it would discard
   // what is kept; and `resume` does not start its task again. A start does.
   const endKept = (reason: string) => {
-    if (!state) return;
-    withWatchLock(paths, prNumber, () => {
+    if (!state) return undefined;
+    return withWatchLock(paths, prNumber, () => {
       const current = readState(paths.statePath);
-      if (!current) return;
+      if (!current) return undefined;
       // Taken over meanwhile: the watch is the new owner's, and goes on.
       if (!force) assertStoppable(current);
       assertNoFixInFlight(paths, prNumber);
+      const stopped = stoppedWatchInfo(current);
       const { watch: endedWatch, ...rest } = current;
       const savedWatch: AutofixPrSavedWatchOptions | undefined = endedWatch
         ? {
@@ -310,11 +329,15 @@ export function runCleanup(
         ...rest,
         ...(savedWatch ? { lastWatch: savedWatch } : {}),
         sessionId: currentSessionId(),
+        ...(!current.ended
+          ? { activity: appendActivity(current.activity, 'stopped') }
+          : {}),
         ended: { at: new Date().toISOString(), reason },
       });
       // Its gate answers `watch_ended` from now on and checks nothing,
       // so no check of it may look recent.
       rmSync(paths.checkedPath, { force: true });
+      return stopped;
     });
   };
 
@@ -324,13 +347,14 @@ export function runCleanup(
   const holder = branchHolder(root, paths.worktreePath, paths.branch);
   if (holder) {
     const reason = `${paths.branch} is checked out in ${holder.path}`;
-    endKept(reason);
+    const stopped = endKept(reason);
     writeStdoutLine(
       JSON.stringify({
         removed: false,
         worktreePath: paths.worktreePath,
         heldBy: holder.path,
         reason: `kept because ${reason}${freeing(holder, root)}; then run \`qwen autofix-pr cleanup ${prNumber}\` again`,
+        ...(stopped ? { stoppedWatch: stopped } : {}),
       }),
     );
     return;
@@ -344,12 +368,13 @@ export function runCleanup(
       state ? trustAnchor(state) : repoRoot(),
     );
     if (reason) {
-      endKept(reason);
+      const stopped = endKept(reason);
       writeStdoutLine(
         JSON.stringify({
           removed: false,
           worktreePath: paths.worktreePath,
           reason: `kept because ${reason}; re-run with --force to discard it`,
+          ...(stopped ? { stoppedWatch: stopped } : {}),
         }),
       );
       return;
@@ -379,15 +404,16 @@ export function runCleanup(
   // helper of it can start between the check and the removal.
   // Removed without the lock: checked once more just before.
   if (!state || force) assertNoFixInFlight(paths, prNumber);
-  const history =
+  const removed =
     state && !force
       ? withWatchLock(paths, prNumber, () => {
           const current = requireState(paths.statePath, prNumber);
           assertStoppable(current);
           assertNoFixInFlight(paths, prNumber);
-          return remove(current);
+          const stopped = stoppedWatchInfo(current);
+          return { history: remove(current), stopped };
         })
-      : remove(state);
+      : { history: remove(state), stopped: stoppedWatchInfo(state) };
   if (force) {
     // A lock a killed helper left behind would otherwise outlive the watch.
     rmSync(paths.lockPath, { force: true, recursive: true });
@@ -400,7 +426,7 @@ export function runCleanup(
       rmSync(paths.gatePath, { force: true, recursive: true });
     }
   }
-  reportRemoved(history, false);
+  reportRemoved(removed.history, false, removed.stopped);
 }
 
 export const cleanupCommand: CommandModule = {

@@ -22,7 +22,7 @@ let mockState: HookState = {
 };
 // Captures the options the tab passes to the hook, so we can assert the
 // selected range flows through (which is what drives the refetch).
-let lastUsageOpts: { range?: string } | undefined;
+let lastUsageOpts: { range?: string; date?: string } | undefined;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useUsageDashboard: (opts: { range?: string } = {}) => {
@@ -145,6 +145,41 @@ describe('UsageDashboardTab', () => {
     expect(grid!.querySelectorAll('div').length).toBeGreaterThan(150);
   });
 
+  it('caps the cache rate in the summary, model, and daily history rows', () => {
+    const recentDaily = [{ date: '2026-06-30', tokens: 100, sessions: 1 }];
+    mockState = {
+      dashboard: makeDashboard({
+        summary: { ...makeDashboard().summary, cacheReadRate: 1.5 },
+        models: [
+          {
+            model: 'over-cache',
+            totalTokens: 1_000_000,
+            cacheReadRate: 1.5,
+            share: 0.01,
+          },
+        ],
+        recentDaily,
+        daily: recentDaily,
+        heatmap: { '2026-06-30': { tokens: 100, cacheReadRate: 1.5 } },
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    expect(digits()).toContain('100%');
+    expect(digits()).not.toContain('150%');
+    expect(digits()).toContain('cache100%');
+    const modelName = Array.from(container!.querySelectorAll('div')).find(
+      (el) => el.textContent === 'over-cache',
+    )!;
+    const modelRow = modelName.parentElement!.parentElement!.parentElement!;
+    const fill = modelRow.lastElementChild!.firstElementChild!;
+    expect((fill.firstElementChild as HTMLElement).style.width).toBe('100%');
+    const row = container!.querySelector('button time')!.parentElement!;
+    expect(row.textContent).toContain('100%');
+  });
+
   it('shows the output tile without billing reasoning twice', () => {
     // The server already counted reasoning once in outputTokens; thoughtsTokens
     // is the raw subset of it. Adding the two would render 5.8M under a 746.7M
@@ -193,6 +228,65 @@ describe('UsageDashboardTab', () => {
   });
 
   it.each([
+    [
+      'en',
+      'Yesterday',
+      'Date',
+      'Previous day',
+      'Next day',
+      'Daily usage',
+      'Cache',
+    ],
+    ['zh-CN', '昨日', '日期', '前一天', '后一天', '每日用量', '缓存率'],
+    ['zh-TW', '昨日', '日期', '前一天', '後一天', '每日用量', '快取率'],
+    [
+      'ru',
+      'Вчера',
+      'Дата',
+      'Предыдущий день',
+      'Следующий день',
+      'Расход по дням',
+      'Кэш',
+    ],
+    [
+      'ar',
+      'أمس',
+      'التاريخ',
+      'اليوم السابق',
+      'اليوم التالي',
+      'الاستخدام اليومي',
+      'التخزين المؤقت',
+    ],
+  ] as const)(
+    'labels day controls and daily history in %s',
+    (language, yesterday, date, previous, next, history, cache) => {
+      mockState = {
+        dashboard: makeDashboard({ recentDaily: makeDashboard().daily }),
+        loading: false,
+        error: null,
+        reload,
+      };
+      renderTab(language);
+      const input = container!.querySelector('input[type="date"]')!;
+      expect(input.getAttribute('aria-label')).toBe(date);
+      expect(input.previousElementSibling?.getAttribute('aria-label')).toBe(
+        previous,
+      );
+      expect(input.nextElementSibling?.getAttribute('aria-label')).toBe(next);
+      expect(input.parentElement?.querySelector('button')?.textContent).toBe(
+        yesterday,
+      );
+      const section = container!.querySelector(
+        `section[aria-label="${history}"]`,
+      )!;
+      expect(section.querySelector('h4')?.textContent).toBe(history);
+      expect(
+        Array.from(section.querySelectorAll('span'), (s) => s.textContent),
+      ).toEqual(expect.arrayContaining([date, cache]));
+    },
+  );
+
+  it.each([
     ['en', 'active sessions per day'],
     ['zh-CN', '每日活跃会话数'],
     ['zh-TW', '每日活躍會話數'],
@@ -232,6 +326,167 @@ describe('UsageDashboardTab', () => {
     expect(after[1]!.getAttribute('aria-pressed')).toBe('true');
     expect(after[0]!.getAttribute('aria-pressed')).toBe('false');
     expect(lastUsageOpts?.range).toBe('week');
+  });
+
+  it('distinguishes the summary window from the visible rows', () => {
+    const daily = Array.from({ length: 8 }, (_, i) => ({
+      date: `2026-06-${23 + i}`,
+      tokens: i === 0 ? 100 : 0,
+      sessions: i === 0 ? 1 : 0,
+    }));
+    mockState = {
+      dashboard: makeDashboard({ range: 'week', daily, recentDaily: daily }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    expect(container!.querySelector('header')?.textContent).toContain(
+      '06-23 – 06-30',
+    );
+    expect(
+      container!.querySelector('section[aria-label="Daily usage"]')
+        ?.textContent,
+    ).toContain('06-24 – 06-30');
+  });
+
+  it('shows newest days first, including zeros, and reuses the selected day details', () => {
+    const recentDaily = Array.from({ length: 30 }, (_, i) => ({
+      date: `2026-06-${String(i + 1).padStart(2, '0')}`,
+      tokens: i === 28 ? 0 : 321,
+      sessions: i === 28 ? 0 : 8,
+    }));
+    const dashboard = makeDashboard({
+      recentDaily,
+      heatmap: { '2026-06-30': { tokens: 321, cacheReadRate: 0 } },
+    });
+    mockState = { dashboard, loading: false, error: null, reload };
+    renderTab();
+    const rows = () => container!.querySelectorAll('button time');
+    expect(rows()).toHaveLength(7);
+    expect(rows()[0]!.getAttribute('datetime')).toBe('2026-06-30');
+    expect(rows()[0]!.parentElement!.textContent).toContain('0%');
+    expect(rows()[1]!.parentElement!.textContent).toContain('00—');
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-expanded]')!
+        .click(),
+    );
+    expect(rows()).toHaveLength(30);
+    act(() => rows()[29]!.closest('button')!.click());
+    expect(lastUsageOpts).toMatchObject({ range: 'today', date: '2026-06-01' });
+    expect(container!.querySelector('header')!.textContent).toContain('Today');
+    mockState.dashboard = {
+      ...dashboard,
+      date: '2026-06-01',
+      daily: [recentDaily[0]!],
+      summary: { ...dashboard.summary, totalTokens: 321 },
+      models: [{ ...dashboard.models[0], model: 'selected-model' }],
+      skills: [{ name: 'selected-skill', count: 2 }],
+    };
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <UsageDashboardTab />
+        </I18nProvider>,
+      );
+    });
+    expect(container!.querySelector('header')!.textContent).toContain(
+      '2026-06-01321',
+    );
+    expect(digits()).toMatch(/selected-model.*selected-skill.*Dailyusage/);
+    expect(rows()).toHaveLength(30);
+    act(() => segments()[1]!.click());
+    expect(lastUsageOpts?.date).toBeUndefined();
+    expect(lastUsageOpts?.range).toBe('week');
+    expect(container!.querySelector('input')?.value).toBe('');
+    act(() => rows()[0]!.closest('button')!.click());
+    expect(lastUsageOpts).toMatchObject({ range: 'today', date: '2026-06-30' });
+  });
+
+  it('preserves daemon-local navigation across loading and failure', () => {
+    mockState = {
+      dashboard: makeDashboard({
+        recentDaily: [{ date: '2024-03-01', tokens: 0, sessions: 0 }],
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Next day"]',
+    )!;
+    expect(next.disabled).toBe(true);
+    const input = container!.querySelector('input')!;
+    expect(input.min).toBe('2023-03-02');
+    const previous = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Previous day"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, input.min);
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(lastUsageOpts?.date).toBe('2023-03-02');
+    expect(previous.disabled).toBe(true);
+    act(() => previous.click());
+    expect(lastUsageOpts?.date).toBe('2023-03-02');
+    act(() => segments()[0]!.click());
+    expect(input.max).toBe('2024-03-01');
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Previous day"]')!
+        .click(),
+    );
+    expect(lastUsageOpts?.date).toBe('yesterday');
+    act(() => segments()[0]!.click());
+    act(() =>
+      Array.from(container!.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Yesterday')!
+        .click(),
+    );
+    expect(lastUsageOpts?.date).toBe('yesterday');
+    for (const loading of [true, false]) {
+      mockState = {
+        dashboard: undefined,
+        loading,
+        error: loading ? null : new Error('failed'),
+        reload,
+      };
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <UsageDashboardTab />
+          </I18nProvider>,
+        );
+      });
+      expect(container!.querySelector('input')?.value).toBe('2024-02-29');
+    }
+    act(() => next.click());
+    expect(lastUsageOpts?.date).toBe('2024-03-01');
+    act(() => segments()[0]!.click());
+    expect(lastUsageOpts?.date).toBeUndefined();
+    expect(lastUsageOpts?.range).toBe('today');
+  });
+
+  it('offers retry instead of showing a stale dashboard after a failed switch', () => {
+    mockState = {
+      dashboard: makeDashboard({ range: 'week' }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    act(() => segments()[1]!.click());
+    expect(container!.querySelector('header')).not.toBeNull();
+    mockState.error = new Error('query failed');
+    act(() => segments()[2]!.click());
+    expect(container!.querySelector('header')).toBeNull();
+    expect(container!.textContent).toContain('query failed');
+    expect(container!.textContent).toContain('Try again');
   });
 
   it('labels the hero with the range the server echoed', () => {
@@ -286,7 +541,8 @@ describe('UsageDashboardTab', () => {
     expect(segments()).toHaveLength(3);
   });
 
-  it('surfaces an error when the load fails', () => {
+  it('surfaces an error with a working retry button when the load fails', () => {
+    reload.mockClear();
     mockState = {
       dashboard: undefined,
       loading: false,
@@ -297,6 +553,29 @@ describe('UsageDashboardTab', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('Failed to load usage');
     expect(text).toContain('daemon offline');
+    const retryBtn = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === 'Try again');
+    expect(retryBtn).toBeDefined();
+    act(() => {
+      retryBtn!.click();
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith({ refresh: false });
+  });
+
+  it('renders localized retry label in zh-CN when the load fails', () => {
+    mockState = {
+      dashboard: undefined,
+      loading: false,
+      error: new Error('timeout'),
+      reload,
+    };
+    renderTab('zh-CN');
+    const retryBtn = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === '重试');
+    expect(retryBtn).toBeDefined();
   });
 
   it('renders localized labels in zh-CN', () => {

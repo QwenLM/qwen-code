@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 import {
   diagnosticContext,
@@ -58,6 +58,10 @@ for (const width of [1280, 390]) {
             coveredSequence: 0,
             hasMore: false,
           },
+        });
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
         });
       if (path.endsWith('/events/stream'))
         return route.fulfill({ contentType: 'text/event-stream', body: '' });
@@ -336,6 +340,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       if (path.endsWith('/session-activity-stats/query')) {
         expect(body.sessionId).toBe('s1');
         return route.fulfill({ json: statistics });

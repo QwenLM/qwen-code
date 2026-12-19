@@ -757,7 +757,9 @@ export function acquireLock(lockPath: string, standaloneDir?: string): boolean {
 
     const pid = parseInt(pidStr, 10);
     if (!Number.isNaN(pid) && isProcessAlive(pid)) {
-      return false;
+      throw Object.assign(new Error('Another update is already in progress'), {
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+      });
     }
 
     if (standaloneDir) {

@@ -48,7 +48,7 @@ import {
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
 import type { ShellPublisherDescriptor } from './managed-shell-publisher.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HostedMonitorSession } from './hosted-monitor-session.js';
 import { HostedChildRunSession } from './hosted-child-run-session.js';
 import { LocalShellStreamCapture } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-stream-capture.js';
@@ -1086,6 +1086,7 @@ describe('Hosted Harness no-tool session', () => {
     ).send({ managedSessionStore: store(), toolProfile: body.toolProfile });
     expect(unsealed.status).toBe(503);
     expect(unsealed.body.code).toBe('managed_session_open_failed');
+    expect(unsealed.body.reason).toBeUndefined();
     expect(log.mock.calls.map(([line]) => line)).toContain(verifyLine);
     damaged.mockRestore();
     const loaded = await headers(
@@ -1541,6 +1542,42 @@ describe('Hosted Harness no-tool session', () => {
     },
   );
 
+  it('reports store guard contention on a cold load and admits the next load', async () => {
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+      toolProfile: 'hosted-workspace-files/1',
+    });
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
+      'X-Qwen-Client-Id',
+      created.body.clientId as string,
+    );
+    vi.spyOn(
+      LocalJsonlManagedSessionJournalStore.prototype,
+      'open',
+    ).mockRejectedValueOnce(
+      new ManagedSessionStoreHttpError(503, 'tenant_guard_contended', 'busy'),
+    );
+    const load = () =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/load`)).send({
+        managedSessionStore: store(),
+      });
+    const refused = await load();
+    expect(refused.status).toBe(503);
+    expect(refused.body).toMatchObject({
+      code: 'managed_session_open_failed',
+      reason: 'tenant_guard_contended',
+    });
+    const loaded = await load();
+    expect(loaded.status).toBe(200);
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
+      'X-Qwen-Client-Id',
+      loaded.body.clientId as string,
+    );
+  });
+
   it('refuses attachment if writer ownership is lost during restore validation', async () => {
     const server = await app(true);
     const created = await headers(supertest(server).post('/session')).send({
@@ -1586,11 +1623,16 @@ describe('Hosted Harness no-tool session', () => {
   // must still answer that self-healing 409, whose wait the coordinator does
   // not charge to the retry budget, rather than the generic open failure.
   it.each([
-    ['the seal fails', false],
-    ['both the release and the seal fail', true],
+    ['the seal fails', false, 'managed_session_writer_conflict'],
+    [
+      'both the release and the seal fail',
+      true,
+      'managed_session_writer_conflict',
+    ],
+    ['the boot lease lapsed', false, 'managed_session_writer_boot_lapsed'],
   ])(
     'answers a writer conflict when %s while refusing a load',
-    async (_label, releaseFails) => {
+    async (_label, releaseFails, code) => {
       const server = await app(true);
       const created = await headers(supertest(server).post('/session')).send({
         sessionId: SESSION_ID,
@@ -1603,11 +1645,7 @@ describe('Hosted Harness no-tool session', () => {
         created.body.clientId as string,
       );
       const conflict = () =>
-        new ManagedSessionStoreHttpError(
-          409,
-          'managed_session_writer_conflict',
-          'Writer fenced',
-        );
+        new ManagedSessionStoreHttpError(409, code, 'Writer fenced');
       const spies: Array<{ mockRestore(): void }> = [];
       // Armed by the refusal itself, so only the refusal's close fails.
       state.assertWritable.mockImplementationOnce(async () => {
@@ -1635,7 +1673,7 @@ describe('Hosted Harness no-tool session', () => {
           supertest(server).post(`/session/${SESSION_ID}/load`),
         ).send({ managedSessionStore: store() });
         expect(refused.status).toBe(409);
-        expect(refused.body.code).toBe('managed_session_writer_conflict');
+        expect(refused.body.code).toBe(code);
         const lines = log.mock.calls.map(([line]) => String(line));
         expect(
           lines.some((line) => line.includes('close failed during open')),

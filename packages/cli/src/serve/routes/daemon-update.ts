@@ -5,10 +5,10 @@
  */
 
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
-import type { Application, Request, RequestHandler } from 'express';
-import { listenerIdentityOf } from '../local-control/listener-identity.js';
-import { singleTokenCredentials } from '../local-control/credentials.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
+import type { Application, RequestHandler } from 'express';
+import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { access, readFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -103,13 +103,14 @@ function createUpdateController(deps: UpdateRouteDeps) {
   let autoUpdateCheckedAt = 0;
   let settingsEpoch = 0;
   let loadSettingsFn:
-    | typeof import('../../config/settings.js').loadSettings
+    | typeof import('@qwen-code/settings/config/settings.js').loadSettings
     | undefined;
   let closed = false;
   let restartStarted = false;
 
   const enabled = async (force = false): Promise<boolean> => {
-    if (!deps.restartForUpdate || closed) return false;
+    if (!deps.restartForUpdate || !getServeHost().selfUpdate || closed)
+      return false;
     const age = Date.now() - autoUpdateCheckedAt;
     if (
       !force &&
@@ -122,8 +123,9 @@ function createUpdateController(deps: UpdateRouteDeps) {
     try {
       const loadSettings =
         loadSettingsFn ??
-        (loadSettingsFn = (await import('../../config/settings.js'))
-          .loadSettings);
+        (loadSettingsFn = (
+          await import('@qwen-code/settings/config/settings.js')
+        ).loadSettings);
       if (closed) return false;
       const allowed =
         loadSettings(startupDirectory, {
@@ -171,30 +173,31 @@ function createUpdateController(deps: UpdateRouteDeps) {
     prepare?: () => Promise<PreparedUpdate>;
     instructions?: string[];
   }> => {
-    const { getInstallationInfo, formatUpdateInstructions, PackageManager } =
-      await import('../../utils/installationInfo.js');
-    const installation = getInstallationInfo(startupDirectory, false);
+    const selfUpdate = getServeHost().selfUpdate;
+    if (!selfUpdate) return {};
+    const installation = await selfUpdate.getInstallationInfo(
+      startupDirectory,
+      false,
+    );
     let prepare: (() => Promise<PreparedUpdate>) | undefined;
     if (installation.isStandalone && installation.standaloneDir) {
       const standaloneDir = installation.standaloneDir;
       const launcher = await standaloneUpdateLauncher(standaloneDir);
       if (launcher) {
-        prepare = async () => {
-          const { prepareStandaloneUpdate } = await import(
-            '../../ui/standalone-update.js'
-          );
-          return {
-            ...(await prepareStandaloneUpdate(standaloneDir, latestVersion)),
-            launcher,
-          };
-        };
+        prepare = async () => ({
+          ...(await selfUpdate.prepareStandaloneUpdate(
+            standaloneDir,
+            latestVersion,
+          )),
+          launcher,
+        });
       }
     } else if (
       installation.isGlobal &&
-      (installation.packageManager === PackageManager.NPM ||
-        installation.packageManager === PackageManager.PNPM ||
-        installation.packageManager === PackageManager.YARN ||
-        installation.packageManager === PackageManager.BUN)
+      (installation.packageManager === 'npm' ||
+        installation.packageManager === 'pnpm' ||
+        installation.packageManager === 'yarn' ||
+        installation.packageManager === 'bun')
     ) {
       // Staging installs into a user-scoped isolated prefix and the
       // shared cli-entry.js launcher resolves the pointer, so neither
@@ -202,26 +205,19 @@ function createUpdateController(deps: UpdateRouteDeps) {
       // bars one-click; the launcher identity check below is the gate.
       const launcher = await managedNpmLauncher(bootstrap, launcherStamp);
       if (launcher) {
-        prepare = async () => {
-          const {
-            stageManagedNpmUpdate,
-            activateManagedNpmUpdate,
-            cleanupManagedNpmUpdate,
-          } = await import('../../utils/managed-npm-update.js');
-          const staged = await stageManagedNpmUpdate(latestVersion, launcher);
-          return {
-            launcher,
-            activate: () =>
-              activateManagedNpmUpdate(staged, latestVersion, launcher),
-            cleanup: () => cleanupManagedNpmUpdate(staged),
-          };
-        };
+        prepare = async () => ({
+          ...(await selfUpdate.stageManagedNpmUpdate(latestVersion, launcher)),
+          launcher,
+        });
       }
     }
     return prepare
       ? { prepare }
       : {
-          instructions: formatUpdateInstructions(installation, latestVersion),
+          instructions: await selfUpdate.formatUpdateInstructions(
+            installation,
+            latestVersion,
+          ),
         };
   };
   // Shutdown can land while a check awaits the registry. A second prepare can
@@ -268,9 +264,14 @@ function createUpdateController(deps: UpdateRouteDeps) {
           status = unavailable();
           return status;
         }
-        const { checkForUpdatesDetailed, describeUpdateCheckFailure } =
-          await import('../../ui/utils/updateCheck.js');
-        const result = await checkForUpdatesDetailed();
+        const selfUpdate = getServeHost().selfUpdate;
+        if (!selfUpdate) {
+          prepare = undefined;
+          checkedAt = Date.now();
+          status = unavailable();
+          return status;
+        }
+        const result = await selfUpdate.checkForUpdatesDetailed();
         const afterCheck = abortedStatus(epoch);
         if (afterCheck) return afterCheck;
         currentVersion ??=
@@ -278,17 +279,21 @@ function createUpdateController(deps: UpdateRouteDeps) {
             ? result.info.update.current
             : result.currentVersion;
         if (result.status !== 'update') {
+          const message =
+            result.status === 'skipped'
+              ? result.reason
+              : result.status === 'error'
+                ? await selfUpdate.describeUpdateCheckFailure(result.error)
+                : undefined;
+          const afterDescribe = abortedStatus(epoch);
+          if (afterDescribe) return afterDescribe;
           prepare = undefined;
           checkedAt = Date.now();
           status = {
             state: result.status === 'skipped' ? 'unavailable' : result.status,
             currentVersion,
             canInstall: false,
-            ...(result.status === 'skipped'
-              ? { message: result.reason }
-              : result.status === 'error'
-                ? { message: describeUpdateCheckFailure(result.error) }
-                : {}),
+            ...(message !== undefined ? { message } : {}),
           };
           return status;
         }
@@ -361,11 +366,10 @@ function createUpdateController(deps: UpdateRouteDeps) {
     candidate: PreparedUpdate,
     preparedVersion: string | undefined,
   ): Promise<PreparedUpdate> => {
-    if (!preparedVersion) return candidate;
+    const selfUpdate = getServeHost().selfUpdate;
+    if (!preparedVersion || !selfUpdate) return candidate;
     try {
-      const { checkForUpdatesDetailed, describeUpdateCheckFailure } =
-        await import('../../ui/utils/updateCheck.js');
-      const result = await checkForUpdatesDetailed();
+      const result = await selfUpdate.checkForUpdatesDetailed();
       // A registry failure resolves as `error`; it does not throw. Without
       // this branch an unreachable registry and a routine "nothing newer"
       // would be indistinguishable afterwards, even though both apply the
@@ -373,7 +377,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
       if (result.status === 'error') {
         writeStderrLine(
           'qwen serve: update re-resolve failed, applying the prepared release: ' +
-            describeUpdateCheckFailure(result.error),
+            (await selfUpdate.describeUpdateCheckFailure(result.error)),
         );
         return candidate;
       }
@@ -515,22 +519,7 @@ export function registerDaemonUpdateRoutes(
 ): void {
   const update = (processUpdate ??= createUpdateController(deps));
   app.locals['cleanupDaemonUpdate'] = update.cleanup;
-  const credentials = singleTokenCredentials(deps.runtimeToken);
-  const canReconnect = (req: Request): boolean => {
-    const listener = listenerIdentityOf(req);
-    if (listener.kind !== 'primary') return false;
-    if (credentials.isOpen(listener)) return true;
-    const header = req.headers.authorization ?? '';
-    const separator = header.indexOf(' ');
-    return (
-      separator > 0 &&
-      header.slice(0, separator).toLowerCase() === 'bearer' &&
-      credentials.verify(
-        header.slice(separator + 1).replace(/^[ \t]+/, ''),
-        listener,
-      )
-    );
-  };
+  const canReconnect = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const reconnectableOnly: RequestHandler = (req, res, next) => {
     if (canReconnect(req)) {
       next();

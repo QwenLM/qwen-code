@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,

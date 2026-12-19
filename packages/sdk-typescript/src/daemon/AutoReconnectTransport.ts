@@ -46,6 +46,7 @@ export class AutoReconnectTransport implements DaemonTransport {
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly preferredType: DaemonTransportType;
   private readonly factory?: TransportFactory;
+  private multiplexEnabled: boolean | undefined;
   private _disposed = false;
 
   /** Mutex: only one reconnect attempt at a time. */
@@ -70,9 +71,11 @@ export class AutoReconnectTransport implements DaemonTransport {
     this.restFetch = this.fetchFn;
     this.preferredType = opts.preferredType ?? 'rest';
     this.factory = opts.factory;
-    this.inner =
-      opts.initial ??
-      new RestSseTransport(this.baseUrl, this.token, this.fetchFn);
+    this.inner = opts.initial ?? this.createRestTransport();
+  }
+
+  private createRestTransport(): RestSseTransport {
+    return new RestSseTransport(this.baseUrl, this.token, this.fetchFn);
   }
 
   get type(): DaemonTransportType {
@@ -125,6 +128,11 @@ export class AutoReconnectTransport implements DaemonTransport {
     }
   }
 
+  setMultiplexEnabled(enabled: boolean): void {
+    this.multiplexEnabled = enabled;
+    this.inner.setMultiplexEnabled?.(enabled);
+  }
+
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
@@ -171,8 +179,9 @@ export class AutoReconnectTransport implements DaemonTransport {
     }
 
     // Use the preferred transport, or fall back to REST.
-    this.inner =
-      replacement ??
-      new RestSseTransport(this.baseUrl, this.token, this.fetchFn);
+    this.inner = replacement ?? this.createRestTransport();
+    if (this.multiplexEnabled !== undefined) {
+      this.inner.setMultiplexEnabled?.(this.multiplexEnabled);
+    }
   }
 }

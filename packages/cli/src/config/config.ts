@@ -4,63 +4,76 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { isInteractiveInvocation } from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import type { SessionAutomaticMemoryPolicy } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+import type {
+  ModelProposedGoalsMode,
+  AuthType,
+  LoadServerHierarchicalMemoryOptions,
+  LoadServerHierarchicalMemoryResponse,
+  ResumedSessionData,
+  SessionRestoreProjection,
+  LspClient,
+  ToolName,
+  ToolInvocationGuard,
+  ConfigParameters,
+  MCPServerConfig,
+  OmniPolicyToolsSettings,
+  SkillLevel,
+  WebSearchSettings,
+  OutputStyleDefinition,
+} from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { MAX_SUBAGENT_DEPTH_LIMIT } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
 import {
-  type ModelProposedGoalsMode,
-  ApprovalMode,
-  type AuthType,
-  Config,
-  DEFAULT_QWEN_EMBEDDING_MODEL,
-  FileDiscoveryService,
-  getAllMemoryFilenames,
-  loadServerHierarchicalMemory,
-  type LoadServerHierarchicalMemoryOptions,
-  type LoadServerHierarchicalMemoryResponse,
-  setMemoryFilename as setServerMemoryFilename,
-  resolveTelemetrySettings,
-  FatalConfigError,
-  Storage,
-  InputFormat,
-  OutputFormat,
-  SessionService,
-  ideContextStore,
-  type ResumedSessionData,
-  type SessionRestoreProjection,
-  type LspClient,
-  type ToolName,
-  type ToolInvocationGuard,
-  AGENT_HOST_TOOL_NAMES,
-  ToolNames,
-  NativeLspClient,
-  createDebugLogger,
-  NativeLspService,
-  isBareMode,
-  isGatedMcpScope,
-  isTruthy,
-  parsePositiveIntegerEnv,
-  isSafeModeEnv,
-  isToolEnabled,
-  isTlsVerificationDisabled,
-  resolveUsageStatisticsEnabled,
-  SchemaValidator,
-  type ConfigParameters,
-  type MCPServerConfig,
-  type OmniPolicyToolsSettings,
-  type SkillLevel,
-  type WebSearchSettings,
-  MAX_SUBAGENT_DEPTH_LIMIT,
-  addDaemonRequestAttribute,
-  BUILT_IN_OUTPUT_STYLES,
   findOutputStyle,
   loadOutputStyleCatalog,
-  stripAnsiAndControl,
-  type OutputStyleDefinition,
-  validateModelProvidersConfig,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/output-style-files.js';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { NativeLspService } from '@qwen-code/qwen-code-core/lsp/native-lsp-service.js';
+import { NativeLspClient } from '@qwen-code/qwen-code-core/lsp/NativeLspClient.js';
+import { loadServerHierarchicalMemory } from '@qwen-code/qwen-code-core/memory/memoryDiscovery.js';
+import { validateModelProvidersConfig } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import {
+  InputFormat,
+  OutputFormat,
+} from '@qwen-code/qwen-code-core/output/types.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  resolveTelemetrySettings,
+  resolveUsageStatisticsEnabled,
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
+import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import {
+  AGENT_HOST_TOOL_NAMES,
+  ToolNames,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { isToolEnabled } from '@qwen-code/qwen-code-core/tools/tool-utils.js';
+import {
+  isBareMode,
+  isTruthy,
+} from '@qwen-code/qwen-code-core/utils/bareMode.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { parsePositiveIntegerEnv } from '@qwen-code/qwen-code-core/utils/env.js';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getAllMemoryFilenames,
+  setMemoryFilename as setServerMemoryFilename,
+} from '@qwen-code/qwen-code-core/utils/memory-constants.js';
+import { isTlsVerificationDisabled } from '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js';
+import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
+import { SchemaValidator } from '@qwen-code/qwen-code-core/utils/schemaValidator.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
@@ -74,6 +87,7 @@ import { normalizeDisabledToolList } from './normalizeDisabledTools.js';
 import type { LoadedSettings, Settings } from './settings.js';
 import { loadSettings, resolveToolMode, SettingScope } from './settings.js';
 import { getSettingsSchema } from './settingsSchema.js';
+import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { resolveHookSettingsForConfig } from './hook-settings.js';
 import { createBundledMem0Server } from './mem0-settings.js';
 import { prepareBundledGeneratedUi } from './generated-ui-settings.js';
@@ -968,6 +982,22 @@ function parseMcpConfig(
 }
 
 /**
+ * Strips any caller-supplied `scope` from top-tier (session / `--mcp-config`)
+ * server configs: scope is loader-assigned so only loader-loaded entries can
+ * be gated and expanded, never client-provided additions.
+ */
+function stripTopTierMcpScope(
+  servers: Record<string, MCPServerConfig>,
+): Record<string, MCPServerConfig> {
+  const stripped: Record<string, MCPServerConfig> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    const { scope: _scope, ...rest } = server;
+    stripped[name] = rest;
+  }
+  return stripped;
+}
+
+/**
  * Builds the live-read closure for `Config.getDisabledSkillNames()`.
  *
  * The returned function reads through `loadedSettings.merged` on every
@@ -1311,24 +1341,18 @@ export async function loadCliConfig(
     };
     /** Engine a paired host selected; the Config persists or verifies it. */
     executionEngine?: SessionExecutionEngine;
+    /** Per-session automatic memory policy ('default' or 'off'). */
+    automaticMemory?: SessionAutomaticMemoryPolicy;
     /** Where a Managed session's tools execute; see `ConfigParameters`. */
     managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'];
     /** How the host learns an unproven worker stop; see `ConfigParameters`. */
     onManagedEngineQuarantine?: ConfigParameters['onManagedEngineQuarantine'];
   },
   enabledSkillNamesProvider?: () => ReadonlySet<string>,
-  /**
-   * Live-read provider for the project hooks block the approval gate covers.
-   * The YOLO-exit transition re-gates against what the settings hold NOW, not
-   * the startup snapshot: a `/hooks` reload while YOLO-exempt can replace the
-   * block without re-gating. Like `disabledSkillNamesProvider`, callers MUST
-   * close over the live `LoadedSettings` instance, not the merged snapshot.
-   * Callers without one never reload settings mid-session, so the startup
-   * approval stays accurate for them.
-   */
-  projectHooksApprovalProvider?: () => ProjectHooksApproval | undefined,
   /** The path already loaded by the caller, before startup may change cwd. */
   userSettingsPath?: string,
+  /** Supplied by the terminal UI, which this module does not import. */
+  terminalImageRenderSupportProvider?: ConfigParameters['terminalImageRenderSupportProvider'],
 ): Promise<Config> {
   const modelConfiguration = hostPolicy?.modelConfiguration;
   if (modelConfiguration) {
@@ -1398,8 +1422,6 @@ export async function loadCliConfig(
     sandboxEnabled &&
     (argv.promptInteractive !== undefined ||
       argv.inputFormat === 'stream-json' ||
-      argv.acp ||
-      argv.experimentalAcp ||
       argv.worktree !== undefined ||
       lspEnabled ||
       argv.mcpConfig ||
@@ -1414,7 +1436,7 @@ export async function loadCliConfig(
         ? 'LSP enabled through tools.lspEnabled or QWEN_CODE_ENABLE_LSP'
         : 'LSP';
     throw new Error(
-      `tools.executionSandbox does not yet support ${lspEntrance}, ACP, worktree management, MCP, extensions or provisional workspaces.`,
+      `tools.executionSandbox does not yet support ${lspEntrance}, worktree management, MCP, extensions or provisional workspaces.`,
     );
   }
   // Surface `--insecure` as an env var so it reaches the undici dispatcher
@@ -1458,8 +1480,6 @@ export async function loadCliConfig(
       ? createExecutionSandboxPolicy(executionSandboxSettings, cwd)
       : undefined);
   const shellExecutionSandbox = requestedShellExecutionSandbox;
-
-  const ideMode = !sandboxEnabled && (settings.ide?.enabled ?? false);
 
   const isAcpMode = argv.acp || argv.experimentalAcp;
   const folderTrust = settings.security?.folderTrust?.enabled ?? false;
@@ -1601,6 +1621,9 @@ export async function loadCliConfig(
   }
 
   const interactive = isInteractiveInvocation(argv);
+  const ideMode =
+    (!sandboxEnabled || (interactive && !isAcpMode)) &&
+    (settings.ide?.enabled ?? false);
   // ── Unified permissions construction ─────────────────────────────────────
   // All permission sources are merged here, before constructing Config.
   // The resulting three arrays are the single source of truth that Config /
@@ -2130,11 +2153,11 @@ export async function loadCliConfig(
         );
   const topTierMcpServers =
     !agentHostReadOnly && (sessionMcpServers || cliMcpServers || mem0Server)
-      ? {
+      ? stripTopTierMcpScope({
           ...(mem0Server ? { 'external-context': mem0Server } : {}),
           ...sessionMcpServers,
           ...(cliMcpServers ?? {}),
-        }
+        })
       : undefined;
   // Only operator-owned configuration conflicts with `memory.mem0`. An entry a
   // checked-in `.qwen/settings.json` ('workspace') or `.mcp.json` ('project')
@@ -2205,9 +2228,11 @@ export async function loadCliConfig(
   // said no to this exact block, and trust does not override that decision.
   // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
   // counts even with the feature off, as the docs promise.
-  const ideTrust = isAcpMode
-    ? ideContextStore.getWorkspaceTrust(cwd)
-    : ideContextStore.get()?.workspaceState?.isTrusted;
+  const ideTrust = sandboxEnabled
+    ? undefined
+    : isAcpMode
+      ? ideContextStore.getWorkspaceTrust(cwd)
+      : ideContextStore.get()?.workspaceState?.isTrusted;
   const explicitlyTrusted =
     (folderTrust || ideTrust !== undefined) && trustedFolder;
   const projectHooksPendingApproval = gateHooks
@@ -2317,12 +2342,7 @@ export async function loadCliConfig(
         ? undefined
         : buildSkillSettingsListsProvider(settings),
     terminalImageRenderSupportProvider: interactive
-      ? async () => {
-          const { getTerminalImageRenderSupport } = await import(
-            '../ui/utils/terminal-image-renderer.js'
-          );
-          return getTerminalImageRenderSupport();
-        }
+      ? terminalImageRenderSupportProvider
       : undefined,
     disabledSkillLevels:
       bareMode || safeMode || !Array.isArray(settings.skills?.disabledLevels)
@@ -2339,6 +2359,14 @@ export async function loadCliConfig(
               (d): d is string => typeof d === 'string' && d.trim().length > 0,
             )
             .map((d) => d.trim()),
+    skillListingMode:
+      bareMode || safeMode
+        ? 'full'
+        : settings.skills?.listing === 'full'
+          ? 'full'
+          : settings.skills?.listing === 'names'
+            ? 'names'
+            : SKILL_SETTINGS_PROPERTIES.listing.default,
     disabledTools: disabledTools.length > 0 ? disabledTools : undefined,
     visibleTools: visibleTools.length > 0 ? visibleTools : undefined,
     eagerTools,
@@ -2405,12 +2433,7 @@ export async function loadCliConfig(
     // The exact block the gate covers: mid-session decisions hash this
     // startup subject, so a decision persisted for a block that changed
     // since does not apply here.
-    projectHooksApprovalSubject: hooksConfig?.projectHooksApproval
-      ? {
-          hooks: hooksConfig.projectHooksApproval.hooks,
-          env: hooksConfig.projectHooksApproval.env,
-        }
-      : undefined,
+    projectHooksApprovalSubject: hooksConfig?.projectHooksApproval,
     projectHooksYoloExempt: commandLineYolo,
     allowedMcpServers: allowedMcpServers
       ? Array.from(allowedMcpServers)
@@ -2553,6 +2576,7 @@ export async function loadCliConfig(
     providerProtocolConfig,
     generationConfigSources: resolvedCliConfig.sources,
     generationConfig: resolvedCliConfig.generationConfig,
+    baseUrlOverrideLayers: resolvedCliConfig.baseUrlOverrideLayers,
     initialModelRegistryBaseUrl: resolvedCliConfig.registryBaseUrl,
     warnings: resolvedCliConfig.warnings,
     bareMode,
@@ -2569,6 +2593,7 @@ export async function loadCliConfig(
     ideMode,
     chatCompression: settings.model?.chatCompression,
     autoCompactThreshold: settings.context?.autoCompactThreshold,
+    autoCompactTokenLimit: settings.context?.autoCompactTokenLimit,
     folderTrust,
     interactive,
     trustedFolder,
@@ -2608,6 +2633,9 @@ export async function loadCliConfig(
       bareMode || safeMode
         ? false
         : (settings.memory?.enableManagedAutoMemory ?? true),
+    ...(hostPolicy?.automaticMemory !== undefined
+      ? { automaticMemory: hostPolicy.automaticMemory }
+      : {}),
     enableManagedAutoDream:
       bareMode || safeMode
         ? false
@@ -2720,6 +2748,7 @@ export async function loadCliConfig(
   if (agentHostReadOnly) {
     configParams.coreTools = [...AGENT_HOST_TOOL_NAMES];
     configParams.disableAllHooks = true;
+    configParams.disableAllHooksLocked = true;
     configParams.mcpServers = {};
     configParams.topTierMcpServers = undefined;
     configParams.pendingMcpServers = undefined;
@@ -2744,6 +2773,7 @@ export async function loadCliConfig(
     );
     configParams.toolMode = 'direct';
     configParams.disableAllHooks = true;
+    configParams.disableAllHooksLocked = true;
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
@@ -2769,14 +2799,11 @@ export async function loadCliConfig(
     // `/hooks` reload. Re-gate against the live block: a `/hooks` reload while
     // YOLO-exempt skips the gate, so the startup snapshot may be stale. Keep
     // listening — re-entering and leaving YOLO again must re-gate too.
-    const approval = hooksConfig?.projectHooksApproval;
     config.onApprovalModeChange((mode) => {
       if (mode === ApprovalMode.YOLO) return;
       const state = applyProjectHooksApproval(
         config,
-        projectHooksApprovalProvider
-          ? projectHooksApprovalProvider()
-          : approval,
+        config.getProjectHooksApprovalSubject(),
       );
       void config.getHookSystem()?.reload();
       if (state === 'pending') {
@@ -2796,12 +2823,12 @@ export async function loadCliConfig(
   config.setExternalAgentExecutor({
     create: (params) =>
       params.spec.kind === 'codex'
-        ? import('../external-agents/codex-subagent-executor.js').then(
-            (module) => module.codexExternalAgentExecutor.create(params),
-          )
-        : import('../external-agents/acp-subagent-executor.js').then((module) =>
-            module.acpExternalAgentExecutor.create(params),
-          ),
+        ? import(
+            '@qwen-code/serve/support/external-agents/codex-subagent-executor.js'
+          ).then((module) => module.codexExternalAgentExecutor.create(params))
+        : import(
+            '@qwen-code/serve/support/external-agents/acp-subagent-executor.js'
+          ).then((module) => module.acpExternalAgentExecutor.create(params)),
   });
 
   if (lspEnabled) {

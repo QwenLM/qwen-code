@@ -37,12 +37,29 @@ import {
   getMemoryRootTrustedAnchor,
   type ProjectMemoryOwner,
 } from './paths.js';
+import { resolveTrustedMemoryFile } from './trusted-memory-filesystem.js';
 import {
-  listTrustedMemoryMarkdownFiles,
-  resolveTrustedMemoryFile,
-} from './trusted-memory-filesystem.js';
+  createCooperativeYielder,
+  invalidateMemoryMetadataCorpusStatusCache,
+  listTrustedMemoryMarkdownFilesCached,
+  lookupCachedCorpusStatus,
+  MAX_WITNESS_LEGACY_FILES,
+  runWithConcurrency,
+  storeCachedCorpusStatus,
+  type CorpusRootWatchEntry,
+  type CorpusWitnessFileEntry,
+  type DirectoryStatFingerprint,
+} from './recall-scan-cache.js';
+import {
+  getCachedStructuredMemoryFile,
+  setCachedStructuredMemoryFile,
+  statPathFingerprint,
+} from './memory-bootstrap-cache.js';
 import {
   parseAutoMemoryTopicDocument,
+  SCAN_FILE_CONCURRENCY,
+  SCAN_PARSE_YIELD_BATCH,
+  SCAN_STAT_YIELD_BATCH,
   scanAutoMemorySnapshot,
   validateStructuredAutoMemoryDocument,
   type ScannedAutoMemoryDocument,
@@ -167,22 +184,26 @@ function splitFrontmatter(filePath: string, content: string): FrontmatterParts {
   };
 }
 
+function isPinnedMemoryPath(relativePath: string): boolean {
+  return (
+    relativePath.split('/')[0]?.toLowerCase() ===
+    AUTO_MEMORY_PINNED_DIRNAME.toLowerCase()
+  );
+}
+
 async function listMemoryFiles(
   root: string,
   onUnreadableDir?: (relativeDir: string) => void,
   owner?: ProjectMemoryOwner,
 ) {
-  return (
-    await listTrustedMemoryMarkdownFiles(
-      root,
-      getMemoryRootTrustedAnchor(root, owner),
-      AUTO_MEMORY_INDEX_FILENAME,
-      { onUnreadableDir },
-    )
-  ).filter(
-    ({ relativePath }) =>
-      relativePath.split('/')[0]?.toLowerCase() !==
-      AUTO_MEMORY_PINNED_DIRNAME.toLowerCase(),
+  const listed = await listTrustedMemoryMarkdownFilesCached(
+    root,
+    getMemoryRootTrustedAnchor(root, owner),
+    AUTO_MEMORY_INDEX_FILENAME,
+    { onUnreadableDir },
+  );
+  return listed.files.filter(
+    ({ relativePath }) => !isPinnedMemoryPath(relativePath),
   );
 }
 
@@ -243,61 +264,174 @@ export async function scanMemoryMetadataCorpusStatus(params: {
   teamMemoryEnabled: boolean;
   trustedProject: boolean;
 }): Promise<MemoryMetadataCorpusStatus> {
-  const roots: Array<{ root: string; scope: AutoMemoryScope }> = [
+  const roots: Array<{
+    root: string;
+    scope: AutoMemoryScope;
+    trustedAnchor: string;
+  }> = [
     ...getProjectMetadataMigrationRoots(
       params.projectRoot,
       params.trustedProject,
       params.projectMemoryOwner,
-    ).map((root) => ({ root, scope: 'project' as const })),
-    { root: getUserAutoMemoryRoot(), scope: 'user' },
+    ).map((root) => ({
+      root,
+      scope: 'project' as const,
+      trustedAnchor: getMemoryRootTrustedAnchor(
+        root,
+        params.projectMemoryOwner,
+      ),
+    })),
+    {
+      root: getUserAutoMemoryRoot(),
+      scope: 'user' as const,
+      trustedAnchor: getMemoryRootTrustedAnchor(
+        getUserAutoMemoryRoot(),
+        params.projectMemoryOwner,
+      ),
+    },
   ];
   if (params.teamMemoryEnabled && params.trustedProject) {
+    const teamRoot = getTeamAutoMemoryRoot(params.projectRoot);
     roots.push({
-      root: getTeamAutoMemoryRoot(params.projectRoot),
+      root: teamRoot,
       scope: 'team',
+      trustedAnchor: getMemoryRootTrustedAnchor(
+        teamRoot,
+        params.projectMemoryOwner,
+      ),
     });
   }
+
+  const corpusCacheKey = roots
+    .map((entry) => `${entry.scope}\0${entry.root}\0${entry.trustedAnchor}`)
+    .join('\n');
+  const cachedStatus = await lookupCachedCorpusStatus(corpusCacheKey);
+  if (cachedStatus) {
+    return cachedStatus;
+  }
+
+  const scanStartedAtMs = Date.now();
   // An unreadable (EACCES) subdirectory is skipped by the walk, so its
   // legacy files are invisible here — the corpus must not report ready
   // (which would trigger the one-way legacy -> structured switch) while
   // part of it could not be scanned.
   let unreadableDirs = 0;
+  const maybeYield = createCooperativeYielder(
+    SCAN_PARSE_YIELD_BATCH,
+    SCAN_STAT_YIELD_BATCH,
+  );
   const scannedRoots = await Promise.all(
-    roots.map(async ({ root, scope }) => {
-      const files = [];
-      for (const { relativePath, resolvedPath } of await listMemoryFiles(
+    roots.map(async ({ root, scope, trustedAnchor }) => {
+      const listed = await listTrustedMemoryMarkdownFilesCached(
         root,
-        () => {
-          unreadableDirs += 1;
+        trustedAnchor,
+        AUTO_MEMORY_INDEX_FILENAME,
+        {
+          onUnreadableDir: () => {
+            unreadableDirs += 1;
+          },
         },
-        params.projectMemoryOwner,
-      )) {
-        let content: string;
-        try {
-          content = await fs.readFile(resolvedPath, 'utf-8');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          throw error;
-        }
-        const validation = validateStructuredAutoMemoryDocument(content);
-        files.push({
-          scope,
-          root,
-          sourceHash: hash(`${relativePath}\0${content}`),
+      );
+      const rootWatch: CorpusRootWatchEntry = {
+        scope,
+        root,
+        trustedAnchor,
+        exists: listed.exists,
+        resolvedRoot: listed.resolvedRoot,
+      };
+      const entries = listed.files.filter(
+        ({ relativePath }) => !isPinnedMemoryPath(relativePath),
+      );
+      const files: Array<{
+        scope: AutoMemoryScope;
+        root: string;
+        sourceHash: string;
+        legacy: boolean;
+        witness?: CorpusWitnessFileEntry;
+      }> = [];
+      await runWithConcurrency(
+        entries,
+        SCAN_FILE_CONCURRENCY,
+        async ({ relativePath, resolvedPath }) => {
+          let statFp;
+          try {
+            statFp = await statPathFingerprint(resolvedPath);
+          } catch {
+            statFp = undefined;
+          }
+          if (statFp && !statFp.exists) {
+            return;
+          }
+          if (statFp && statFp.exists && !statFp.isDirectory) {
+            const cached = getCachedStructuredMemoryFile(
+              resolvedPath,
+              relativePath,
+              statFp,
+            );
+            if (cached) {
+              files.push({
+                scope,
+                root,
+                sourceHash: cached.sourceHash,
+                legacy: cached.legacy,
+                ...(cached.legacy
+                  ? { witness: { resolvedPath, stat: statFp } }
+                  : {}),
+              });
+              await maybeYield(false);
+              return;
+            }
+          }
+          let content: string;
+          try {
+            content = await fs.readFile(resolvedPath, 'utf-8');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+            throw error;
+          }
+          const validation = validateStructuredAutoMemoryDocument(content);
+          const sourceHash = hash(`${relativePath}\0${content}`);
           // A frontmatter-malformed file is unmigratable (the candidate scan
           // excludes it) and invisible to recall either way; counting it as
           // legacy would pin the corpus to legacy mode forever.
-          legacy:
+          const legacy =
             !validation.valid &&
             !validation.missingOrInvalidFields.includes(
               'frontmatter-malformed',
-            ),
-        });
-      }
-      return files;
+            );
+          if (statFp && statFp.exists && !statFp.isDirectory) {
+            setCachedStructuredMemoryFile(resolvedPath, relativePath, statFp, {
+              sourceHash,
+              legacy,
+            });
+          }
+          files.push({
+            scope,
+            root,
+            sourceHash,
+            legacy,
+            ...(legacy && statFp && statFp.exists && !statFp.isDirectory
+              ? { witness: { resolvedPath, stat: statFp } }
+              : {}),
+          });
+          await maybeYield(true);
+        },
+      );
+      return {
+        files,
+        rootWatch,
+        directories: listed.exists ? listed.directories : [],
+      };
     }),
   );
-  const allFiles = scannedRoots.flat();
+  const allRootsCacheable = scannedRoots.every(
+    (scanned) => scanned.directories !== undefined,
+  );
+  const rootWatches = scannedRoots.map((scanned) => scanned.rootWatch);
+  const watchedDirectories: DirectoryStatFingerprint[] = scannedRoots.flatMap(
+    (scanned) => scanned.directories ?? [],
+  );
+  const allFiles = scannedRoots.flatMap((scanned) => scanned.files);
   const allCandidates = allFiles.filter((file) => file.legacy);
   const legacyByScope: Record<AutoMemoryScope, number> = {
     project: 0,
@@ -313,13 +447,54 @@ export async function scanMemoryMetadataCorpusStatus(params: {
       .sort()
       .join('\0'),
   );
-  return {
+  const status: MemoryMetadataCorpusStatus = {
     ready: allCandidates.length === 0 && unreadableDirs === 0,
     revision,
     files: allFiles.length,
     legacyFiles: allCandidates.length,
     legacyByScope,
   };
+
+  if (!status.ready && unreadableDirs === 0 && allRootsCacheable) {
+    const witnesses: CorpusWitnessFileEntry[] = [];
+    const seenPaths = new Set<string>();
+    const seenScopes = new Set<AutoMemoryScope>();
+    for (const candidate of allCandidates) {
+      if (witnesses.length >= MAX_WITNESS_LEGACY_FILES) break;
+      if (
+        !candidate.witness ||
+        seenScopes.has(candidate.scope) ||
+        seenPaths.has(candidate.witness.resolvedPath)
+      ) {
+        continue;
+      }
+      seenScopes.add(candidate.scope);
+      seenPaths.add(candidate.witness.resolvedPath);
+      witnesses.push(candidate.witness);
+    }
+    for (const candidate of allCandidates) {
+      if (witnesses.length >= MAX_WITNESS_LEGACY_FILES) break;
+      if (!candidate.witness || seenPaths.has(candidate.witness.resolvedPath)) {
+        continue;
+      }
+      seenPaths.add(candidate.witness.resolvedPath);
+      witnesses.push(candidate.witness);
+    }
+    if (witnesses.length > 0) {
+      storeCachedCorpusStatus(
+        corpusCacheKey,
+        {
+          roots: rootWatches,
+          directories: watchedDirectories,
+          witnesses,
+          status,
+        },
+        scanStartedAtMs,
+      );
+    }
+  }
+
+  return status;
 }
 
 const OWNED_FRONTMATTER_KEYS = [
@@ -478,6 +653,7 @@ export async function commitMigratedMemoryMetadata(
         );
       }
     }
+    invalidateMemoryMetadataCorpusStatusCache();
     return 'committed';
   };
   return candidate.scope === 'project'

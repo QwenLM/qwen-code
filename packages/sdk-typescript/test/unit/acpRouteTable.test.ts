@@ -465,6 +465,16 @@ describe('acpRouteTable – matchRoute', () => {
     const result = matchRoute('/session/s9/recap', 'POST');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/session/recap');
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        { trigger: 'automatic', sessionId: 'wrong' },
+        'POST',
+      ),
+    ).toEqual({ sessionId: 's9', trigger: 'automatic' });
+    expect(result!.mapping.extractParams(result!.segments, {}, 'POST')).toEqual(
+      { sessionId: 's9' },
+    );
   });
 
   it('POST /session/:id/btw maps to _qwen/session/btw', () => {
@@ -720,6 +730,22 @@ describe('acpRouteTable – matchRoute', () => {
     const result = matchRoute('/workspace/voice', 'GET');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/workspace/voice');
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams(),
+      ),
+    ).toEqual({});
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams('includeModels=false'),
+      ),
+    ).toEqual({ includeModels: false });
   });
 
   it('POST /workspace/voice maps to _qwen/workspace/voice/set', () => {

@@ -145,6 +145,23 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void externalPackageChildrenRequireTheirOwnNegotiatedToken(boolean supported) {
+        var features = new ArrayList<>(List.of("event-ingest/1", "approval-selection/1", "public-child-agents/1"));
+        if (supported) {
+            features.add("external-workspace-package-children/1");
+        }
+        String boot = UUID.randomUUID().toString();
+        try (var pool = pool(placementStore())) {
+            var boundary = new SdkHarnessBoundary(pool);
+            assertThat(boundary.supportsExternalPackageChildAgents()).isFalse();
+            pool.recordHolderPoller("a", boot,
+                    capabilities("a", boot, features, List.of("hosted-workspace-shell/1")));
+            assertThat(boundary.supportsExternalPackageChildAgents()).isEqualTo(supported);
+        }
+    }
+
     @Test
     void publicChildAgentsRequireApprovalSelectionAndShellLifecycleV2() {
         String boot = UUID.randomUUID().toString();
@@ -565,11 +582,17 @@ class HarnessPoolConnectorTest {
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
                 var pool = pool(placements, store, () -> channelLeaf)) {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            List<String> queued = new ArrayList<>();
+            pool.onRequestQueued(queued::add);
 
             pool.recoverForWake("tenant", "session");
 
             verify(store).enqueue(eq(held), anyString(), argThat(exchange -> "/session".equals(exchange.path())),
                     anyLong());
+            assertThat(queued).containsExactly(boot);
+            // By default a channel client schedules no heartbeat exchanges.
+            verify(builder, atLeastOnce()).heartbeatInterval(Duration.ZERO);
+            verify(builder, never()).heartbeatInterval(argThat(interval -> !interval.isZero()));
             assertThat(outcome.get()).isInstanceOf(HttpTimeoutException.class);
         }
     }

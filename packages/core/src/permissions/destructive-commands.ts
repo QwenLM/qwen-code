@@ -19,9 +19,9 @@
  */
 
 import type { Content, Part } from '@google/genai';
-import { execSync } from 'node:child_process';
 
 import { shellWords } from './shell-semantics.js';
+import { redactAsyncUserReplies } from './trusted-user-answers.js';
 
 /**
  * Destructive git commands that discard local work.
@@ -99,7 +99,7 @@ export function extractLastUserPrompt(
     if (msg.role !== 'user') continue;
     const texts = (msg.parts ?? [])
       .filter((p): p is Part => typeof (p as Part).text === 'string')
-      .map((p) => (p as Part).text!);
+      .map((p) => redactAsyncUserReplies(p.text!));
     if (texts.length > 0) return texts.join(' ');
   }
   return undefined;
@@ -109,47 +109,6 @@ export function extractLastUserPrompt(
 export interface DestructiveCommandResult {
   blocked: boolean;
   reason: string;
-}
-
-// ─── Session commit tracking (for git commit --amend) ─────────────────────
-
-const sessionCommitShas = new Set<string>();
-
-/**
- * Bumped by every `clearSessionCommits()` so a writer that decided to
- * register *before* a clear can tell that the registry it is about to
- * write into is not the one it decided against.
- *
- * The deferred writer this exists for is the Ctrl+B promote path in
- * `shell.ts`: it registers when the backgrounded child exits,
- * arbitrarily later than the promote, and an approval-mode transition
- * in between clears the registry on purpose (`Config.setApprovalMode`,
- * whose stated contract is that exemptions must not carry across that
- * boundary). Without a generation check the settle writes the exemption
- * straight back.
- *
- * Deliberately not `Config.getApprovalModeRevision()`: that counter
- * moves on every mode change, including the AUTO → PLAN → AUTO
- * excursion `clearSessionCommits()` is explicitly gated off, so it
- * would drop registrations the clear never touched.
- */
-let sessionCommitGeneration = 0;
-
-/** The registry generation counter; see `sessionCommitGeneration`. */
-export function getSessionCommitGeneration(): number {
-  return sessionCommitGeneration;
-}
-
-/**
- * Register a commit SHA made by the agent during this session.
- *
- * @deprecated No longer read: every amend asks for approval (#13570), because
- * the target repository is not knowable from the command text. Kept as a
- * published export together with its shell/config wiring; removal is a
- * separate follow-up.
- */
-export function registerSessionCommit(sha: string): void {
-  sessionCommitShas.add(sha.trim());
 }
 
 /**
@@ -173,38 +132,6 @@ export function amendNeedsApproval(command: string): boolean {
     GIT_AMEND_MENTION.test(command) ||
     GIT_AMEND_MENTION.test(shellWords(command).join(' '))
   );
-}
-
-/**
- * Check whether a `git commit --amend` targets a commit made this session.
- *
- * @deprecated No longer read; see {@link registerSessionCommit}.
- */
-export function isAmendOfSessionCommit(cwd: string): boolean {
-  if (sessionCommitShas.size === 0) return false;
-  try {
-    const headSha = execSync('git rev-parse HEAD', {
-      cwd,
-      encoding: 'utf-8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return sessionCommitShas.has(headSha);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Clear all session commit tracking. Called on session end or mode switch.
- * Also bumps the generation counter, which is how a deferred writer
- * learns that the registry it decided against no longer exists.
- *
- * @deprecated No longer read; see {@link registerSessionCommit}.
- */
-export function clearSessionCommits(): void {
-  sessionCommitShas.clear();
-  sessionCommitGeneration++;
 }
 
 // ─── Main guard function ──────────────────────────────────────────────────

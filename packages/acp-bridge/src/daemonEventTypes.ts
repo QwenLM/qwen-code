@@ -24,6 +24,9 @@
  */
 export const MID_TURN_MESSAGE_INJECTED_EVENT = 'mid_turn_message_injected';
 
+/** Clients refresh the mid-turn snapshot for this session after a move. */
+export const MID_TURN_MESSAGES_REORDERED_EVENT = 'mid_turn_messages_reordered';
+
 /**
  * Published when a prompt is accepted into the per-session FIFO queue
  * (i.e. a previous prompt is still running, so this one must wait).

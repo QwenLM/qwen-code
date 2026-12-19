@@ -16,10 +16,15 @@ const { mockObserveBoundary } = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  observeToolResultBoundary: mockObserveBoundary,
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js')
+    >()),
+    observeToolResultBoundary: mockObserveBoundary,
+  }),
+);
 
 import {
   associateAcpToolResultArtifact,
