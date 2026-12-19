@@ -12,18 +12,62 @@ export interface ShellLiveOutput {
   totalBytes?: number;
 }
 
+export interface ShellLiveOutputSummary {
+  totalLines?: number;
+  tailLine?: string;
+}
+
+const LIVE_OUTPUT_KEYS = [
+  'ansiOutput',
+  'timeoutMs',
+  'totalLines',
+  'totalBytes',
+];
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export function summarizeShellLiveOutput(
+  value: unknown,
+): ShellLiveOutputSummary | undefined {
+  if (!record(value)) return undefined;
+  if (Object.keys(value).some((key) => !LIVE_OUTPUT_KEYS.includes(key))) {
+    return undefined;
+  }
+  const totalLines =
+    typeof value.totalLines === 'number' &&
+    Number.isFinite(value.totalLines) &&
+    value.totalLines >= 1
+      ? Math.floor(value.totalLines)
+      : undefined;
+  let tailLine: string | undefined;
+  if (value.ansiOutput !== undefined) {
+    if (!Array.isArray(value.ansiOutput)) return undefined;
+    for (
+      let lineIndex = value.ansiOutput.length - 1;
+      lineIndex >= 0 && tailLine === undefined;
+      lineIndex--
+    ) {
+      const line = value.ansiOutput[lineIndex];
+      if (!Array.isArray(line)) return undefined;
+      let text = '';
+      for (const token of line) {
+        if (!record(token) || typeof token.text !== 'string') return undefined;
+        text += token.text;
+      }
+      const compact = text.replace(/\s+/g, ' ').trim();
+      if (compact) tailLine = compact;
+    }
+  }
+  return totalLines === undefined && tailLine === undefined
+    ? undefined
+    : { totalLines, tailLine };
+}
+
 export function parseShellLiveOutput(value: unknown): ShellLiveOutput | null {
   if (!record(value)) return null;
-  if (
-    Object.keys(value).some(
-      (key) =>
-        !['ansiOutput', 'timeoutMs', 'totalLines', 'totalBytes'].includes(key),
-    )
-  )
+  if (Object.keys(value).some((key) => !LIVE_OUTPUT_KEYS.includes(key)))
     return null;
   const number = (key: string) =>
     typeof value[key] === 'number' &&

@@ -444,6 +444,10 @@
   transform: none;
 }
 
+.chatChevronRightLive {
+  opacity: 0.45;
+}
+
 .chatChevronRight::before {
   top: calc(50% - 2px);
   left: calc(50% - 3px);
@@ -889,12 +893,16 @@
 .shellBody {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
 }
 
 .shellOutput {
   color: var(--foreground);
   max-height: 200px;
+}
+
+.shellWaiting {
+  padding: 4px 0;
 }
 
 .shellOutput,

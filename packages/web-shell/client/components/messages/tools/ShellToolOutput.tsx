@@ -243,7 +243,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                 following.current =
                   el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }}
-              className={`${styles.expandedOutput} ${styles.shellOutput}`}
+              className={`${styles.expandedOutput} ${output || !active ? styles.shellOutput : styles.shellWaiting}`}
               dir={output ? 'ltr' : undefined}
             >
               {output

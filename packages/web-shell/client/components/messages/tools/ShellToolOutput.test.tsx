@@ -175,6 +175,9 @@ describe('shell result presentation', () => {
     render(tool('', { content: undefined, status: 'in_progress' }));
     expect(container.textContent).toContain('Waiting for output…');
     expect(container.textContent).not.toContain('Output is unavailable');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellWaiting');
+    expect(pre?.className).not.toContain('shellOutput');
   });
   it.each([
     ['cancelled', null],
