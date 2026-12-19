@@ -107,6 +107,45 @@ function mountedIframe() {
   return container!.querySelector('iframe')!;
 }
 
+function fakeBridgeWindow() {
+  const contentWindow = { postMessage: vi.fn() };
+  Object.defineProperty(mountedIframe(), 'contentWindow', {
+    value: contentWindow,
+    configurable: true,
+  });
+  return contentWindow;
+}
+
+function bridgeMessage(contentWindow: unknown, type: string, payload: unknown) {
+  return new MessageEvent('message', {
+    origin: 'http://localhost:55101',
+    source: contentWindow as MessageEventSource,
+    data: {
+      channel: PREVIEW_BRIDGE_CHANNEL,
+      nonce: 'nonce-1',
+      type,
+      payload,
+    },
+  });
+}
+
+const PICKED_ELEMENT = {
+  url: 'http://localhost:55101/home',
+  selector: '#cta-btn',
+  tagName: 'button',
+  textPreview: 'Submit',
+  outerHtmlSnippet: '<button id="cta-btn">Submit</button>',
+  bounds: { x: 1, y: 2, width: 80, height: 32 },
+  viewport: { width: 1280, height: 800 },
+  keepInspecting: true,
+};
+
+function externalLinkHref() {
+  return container!
+    .querySelector<HTMLAnchorElement>('a[target="_blank"]')!
+    .getAttribute('href');
+}
+
 describe('WebPreviewPanel', () => {
   it('mounts the preview iframe immediately outside the desktop shell', async () => {
     container = document.createElement('div');
@@ -458,6 +497,127 @@ describe('WebPreviewPanel', () => {
       expect.objectContaining({ method: 'DELETE' }),
     );
     expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55102/');
+    vi.unstubAllGlobals();
+  });
+
+  it('forwards a picked element only while inspection is active', async () => {
+    mockBridgeFetch();
+    const onInsertContext = vi.fn();
+    await mountPanel('http://localhost:4000', onInsertContext);
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    const contentWindow = fakeBridgeWindow();
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'element-picked', PICKED_ELEMENT),
+      );
+    });
+    expect(onInsertContext).toHaveBeenCalledTimes(1);
+
+    // The page turns inspection off (Escape); a later pick from the same frame
+    // must not reach the composer.
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'inspect-mode-changed', {
+          enabled: false,
+        }),
+      );
+    });
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'element-picked', PICKED_ELEMENT),
+      );
+    });
+    expect(onInsertContext).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it('drops bridge messages whose payload does not match the declared shape', async () => {
+    mockBridgeFetch();
+    const onInsertContext = vi.fn();
+    await mountPanel('http://localhost:4000', onInsertContext);
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    const contentWindow = fakeBridgeWindow();
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'element-picked', {
+          ...PICKED_ELEMENT,
+          bounds: { x: 1, y: 2 },
+        }),
+      );
+    });
+    expect(onInsertContext).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it('points Open externally back at the direct target after Stop capture', async () => {
+    mockBridgeFetch();
+    await mountPanel('http://localhost:4000', vi.fn());
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    const contentWindow = fakeBridgeWindow();
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'navigation-changed', {
+          href: 'http://localhost:55101/settings',
+          title: 'Settings',
+        }),
+      );
+    });
+    expect(externalLinkHref()).toBe('http://localhost:4000/settings');
+
+    await act(async () => {
+      findButton('Stop capture')!.click();
+    });
+    // The direct iframe shows the original target again, so must the link.
+    expect(externalLinkHref()).toBe('http://localhost:4000/');
+    vi.unstubAllGlobals();
+  });
+
+  it('closes the diagnostics drawer when the preview target changes', async () => {
+    mockBridgeFetch();
+    await mountPanel('http://localhost:4000', vi.fn());
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    const contentWindow = fakeBridgeWindow();
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'diagnostic-event', {
+          id: 'd-1',
+          kind: 'console-error',
+          timestamp: 123,
+          message: 'boom',
+        }),
+      );
+    });
+    await act(async () => {
+      findButton('Console')!.click();
+    });
+    expect(
+      container!.querySelector('[data-web-shell-preview-diagnostics]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      root!.render(renderPanel('http://localhost:5173/app', vi.fn()));
+    });
+    expect(
+      container!.querySelector('[data-web-shell-preview-diagnostics]'),
+    ).toBeNull();
     vi.unstubAllGlobals();
   });
 });

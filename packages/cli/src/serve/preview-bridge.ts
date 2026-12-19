@@ -9,6 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   createServer,
   request as httpRequest,
+  type ClientRequest,
   type IncomingHttpHeaders,
   type IncomingMessage,
   type Server,
@@ -298,6 +299,9 @@ export function buildPreviewBridgeScript(
     const type = (node.getAttribute('type') || '').toLowerCase();
     if (type !== 'password' && type !== 'hidden' && !node.hasAttribute('data-sensitive')) return;
     if (node.hasAttribute('value')) node.setAttribute('value', REDACTED);
+    for (const attr of ['aria-label', 'title']) {
+      if (node.hasAttribute(attr)) node.setAttribute(attr, REDACTED);
+    }
     if (node.textContent) node.textContent = REDACTED;
   };
 
@@ -306,6 +310,9 @@ export function buildPreviewBridgeScript(
   const sanitizedClone = (el) => {
     try {
       const clone = el.cloneNode(true);
+      // A picked descendant of a marked container carries no marker itself, so
+      // inherit the nearest one before redacting.
+      if (el.closest('[data-sensitive]')) clone.setAttribute('data-sensitive', '');
       redactNode(clone);
       for (const node of clone.querySelectorAll('input,textarea,[data-sensitive]')) {
         redactNode(node);
@@ -382,7 +389,7 @@ export function buildPreviewBridgeScript(
       selector: selectorFor(el),
       tagName: el.tagName.toLowerCase(),
       role: el.getAttribute('role') || undefined,
-      accessibleName: clip(el.getAttribute('aria-label') || el.getAttribute('title') || '', 120) || undefined,
+      accessibleName: safeClone ? clip(safeClone.getAttribute('aria-label') || safeClone.getAttribute('title') || '', 120) || undefined : undefined,
       textPreview: safeClone ? clip(safeClone.textContent || '', 200) : '',
       outerHtmlSnippet: safeClone ? clip(safeClone.outerHTML || '', 1500) : '',
       bounds: {
@@ -566,6 +573,7 @@ function createBridgeProxyServer(
   nonce: string,
   onActivity: () => void,
   sockets: Set<Socket>,
+  requests: Set<ClientRequest>,
 ): Promise<{ server: Server; proxyOrigin: string }> {
   return new Promise((resolve, reject) => {
     let proxyOrigin = '';
@@ -684,6 +692,14 @@ function createBridgeProxyServer(
             clientRes.writeHead(502, { 'content-type': 'text/plain' });
           }
           clientRes.end('Could not reach local development server');
+        });
+
+        requests.add(upstreamReq);
+        upstreamReq.on('close', () => requests.delete(upstreamReq));
+        // The response's 'close' fires early only when the client goes away;
+        // the request's fires as soon as a bodyless request is consumed.
+        clientRes.on('close', () => {
+          if (!clientRes.writableEnded) upstreamReq.destroy();
         });
 
         clientReq.pipe(upstreamReq);
@@ -844,6 +860,7 @@ export function mountPreviewBridge(
       const bridgeId = randomUUID();
       const nonce = randomBytes(16).toString('hex');
       const sockets = new Set<Socket>();
+      const requests = new Set<ClientRequest>();
       const entryRef: { current?: PreviewBridgeEntry } = {};
 
       try {
@@ -855,9 +872,11 @@ export function mountPreviewBridge(
             if (entryRef.current) entryRef.current.lastActivity = Date.now();
           },
           sockets,
+          requests,
         );
         if (closed) {
           for (const s of sockets) s.destroy();
+          for (const r of requests) r.destroy();
           server.close();
           res.status(503).json({ error: 'Preview bridge is closed.' });
           return;
@@ -867,6 +886,10 @@ export function mountPreviewBridge(
             if (!s.destroyed) s.destroy();
           }
           sockets.clear();
+          for (const r of requests) {
+            if (!r.destroyed) r.destroy();
+          }
+          requests.clear();
           server.close();
           server.closeAllConnections?.();
         };

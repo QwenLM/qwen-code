@@ -38,6 +38,13 @@ const SECRETS = [
   'secret note',
 ];
 
+const NESTED_MARKUP = `
+  <div id="vault" data-sensitive aria-label="vault label" title="vault title">
+    <span id="card-field">card 4111 1111 1111 1111</span>
+  </div>
+  <input id="pw-field" type="password" aria-label="password label" value="prefilled-password" />
+`;
+
 /**
  * The bridge script runs inside the previewed page, so it is executed here
  * against a real jsdom document with a stubbed parent frame. jsdom has no
@@ -135,6 +142,34 @@ describe('preview bridge page script redaction', () => {
     for (const secret of SECRETS) {
       expect(String(payload['outerHtmlSnippet'])).not.toContain(secret);
       expect(String(payload['textPreview'])).not.toContain(secret);
+    }
+  });
+
+  it('redacts an ordinary descendant picked inside a data-sensitive container', () => {
+    const page = startInspectingPage(NESTED_MARKUP);
+    const payload = page.pick(document.getElementById('card-field')!)!.payload;
+
+    expect(String(payload['textPreview'])).toBe('[REDACTED]');
+    expect(String(payload['outerHtmlSnippet'])).toContain('[REDACTED]');
+    expect(String(payload['outerHtmlSnippet'])).not.toContain(
+      'card 4111 1111 1111 1111',
+    );
+  });
+
+  it('redacts the accessible name lifted from a sensitive element', () => {
+    const passwordPayload = startInspectingPage(NESTED_MARKUP).pick(
+      document.getElementById('pw-field')!,
+    )!.payload;
+    const containerPayload = startInspectingPage(NESTED_MARKUP).pick(
+      document.getElementById('vault')!,
+    )!.payload;
+
+    expect(passwordPayload['accessibleName']).toBe('[REDACTED]');
+    expect(containerPayload['accessibleName']).toBe('[REDACTED]');
+    for (const payload of [passwordPayload, containerPayload]) {
+      const snippet = String(payload['outerHtmlSnippet']);
+      expect(snippet).not.toContain('password label');
+      expect(snippet).not.toContain('vault title');
     }
   });
 });

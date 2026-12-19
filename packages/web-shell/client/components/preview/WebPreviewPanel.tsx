@@ -115,6 +115,7 @@ export function WebPreviewPanel({
     setAddress(state.url);
     setInvalid(false);
     setDiagnostics([]);
+    setDiagnosticsOpen(false);
     setBridgeError(undefined);
     setCurrentRouteHref(undefined);
     setInspecting(false);
@@ -289,6 +290,7 @@ export function WebPreviewPanel({
         return;
       }
       if (parsed.type === 'element-picked') {
+        if (!inspectingRef.current) return;
         if (!parsed.payload.keepInspecting) {
           setInspecting(false);
         }
@@ -439,6 +441,9 @@ export function WebPreviewPanel({
                   setInspecting(false);
                   setDiagnosticsOpen(false);
                   setBridgeEnabled(false);
+                  // The direct iframe is restored, so a route learned through
+                  // the proxy no longer describes what is on screen.
+                  setCurrentRouteHref(undefined);
                 }}
               >
                 <CircleStopIcon />

@@ -72,6 +72,64 @@ describe('preview-bridge helpers', () => {
     ).toBeUndefined();
   });
 
+  it('rejects payloads whose fields do not match the declared shape', () => {
+    const source = {} as MessageEventSource;
+    const parse = (payload: unknown, type = 'element-picked') =>
+      parsePreviewBridgeMessage(
+        {
+          origin: 'http://localhost:54321',
+          source,
+          data: {
+            channel: PREVIEW_BRIDGE_CHANNEL,
+            nonce: 'abc123',
+            type,
+            payload,
+          },
+        },
+        'http://localhost:54321',
+        'abc123',
+        source,
+      );
+    const picked = {
+      url: 'http://localhost:54321/settings',
+      selector: '#save-btn',
+      tagName: 'button',
+      textPreview: 'Save',
+      outerHtmlSnippet: '<button id="save-btn">Save</button>',
+      bounds: { x: 10, y: 20, width: 120, height: 36 },
+      viewport: { width: 1280, height: 800 },
+    };
+
+    expect(parse(picked)).toEqual({ type: 'element-picked', payload: picked });
+    expect(parse({ ...picked, bounds: undefined })).toBeUndefined();
+    expect(
+      parse({ ...picked, bounds: { x: 10, y: 20, width: 120 } }),
+    ).toBeUndefined();
+    expect(parse({ ...picked, selector: 42 })).toBeUndefined();
+    expect(parse({ ...picked, textPreview: 'x'.repeat(5000) })).toBeUndefined();
+    expect(parse(picked, 'not-a-bridge-type')).toBeUndefined();
+    expect(parse(undefined)).toBeUndefined();
+    expect(
+      parse({ href: 'http://localhost:54321/' }, 'bridge-ready'),
+    ).toBeUndefined();
+    expect(
+      parse({ href: 7, title: 'App' }, 'navigation-changed'),
+    ).toBeUndefined();
+    expect(parse({ enabled: 'yes' }, 'inspect-mode-changed')).toBeUndefined();
+    expect(
+      parse(
+        { id: 'd-1', kind: 'console-log', timestamp: 1, message: 'x' },
+        'diagnostic-event',
+      ),
+    ).toBeUndefined();
+    expect(
+      parse(
+        { id: 'd-1', kind: 'console-error', timestamp: 'now', message: 'x' },
+        'diagnostic-event',
+      ),
+    ).toBeUndefined();
+  });
+
   it('caps the diagnostics ring buffer at MAX_PREVIEW_DIAGNOSTICS', () => {
     let list: PreviewDiagnosticEvent[] = [];
     for (let i = 0; i < MAX_PREVIEW_DIAGNOSTICS + 10; i += 1) {

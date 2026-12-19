@@ -408,4 +408,58 @@ describe('mountPreviewBridge', () => {
       vi.useRealTimers();
     }
   });
+
+  it('cancels in-flight upstream requests when the client disconnects or the bridge closes', async () => {
+    let started = 0;
+    let aborted = 0;
+    const upstream = createServer((req, res) => {
+      if (req.url !== '/slow') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok');
+        return;
+      }
+      started += 1;
+      // Deliberately never answered: the bridge has to cancel it rather than
+      // let it outlive the client or the session.
+      res.on('close', () => {
+        if (!res.writableEnded) aborted += 1;
+      });
+    });
+    const upstreamPort = await listenServer(upstream);
+
+    const app = express();
+    app.use(express.json());
+    const daemonServer = createServer(app);
+    const daemonPort = await listenServer(daemonServer);
+    disposers.push(
+      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
+    );
+    const session = await createSession(daemonPort, upstreamPort);
+    const slowUrl = `${session.proxyOrigin}/slow`;
+    const waitUntil = async (settled: () => boolean) => {
+      for (let i = 0; i < 200 && !settled(); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(settled()).toBe(true);
+    };
+
+    const controller = new AbortController();
+    const clientGone = fetch(slowUrl, { signal: controller.signal }).catch(
+      () => undefined,
+    );
+    await waitUntil(() => started === 1);
+    controller.abort();
+    await clientGone;
+    await waitUntil(() => aborted === 1);
+
+    const bridgeGone = fetch(slowUrl).catch(() => undefined);
+    await waitUntil(() => started === 2);
+    const deleteRes = await fetch(
+      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions/${session.bridgeId}`,
+      { method: 'DELETE' },
+    );
+    expect(deleteRes.status).toBe(204);
+    await bridgeGone;
+    await waitUntil(() => aborted === 2);
+  });
 });

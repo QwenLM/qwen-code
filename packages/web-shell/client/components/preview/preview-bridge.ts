@@ -123,6 +123,143 @@ export async function deletePreviewBridgeSession(
   );
 }
 
+const MAX_FIELD_CHARS = 4000;
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_FIELD_CHARS;
+}
+
+function isOptionalText(value: unknown): value is string | undefined {
+  return value === undefined || isText(value);
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isDiagnosticKind(
+  value: unknown,
+): value is PreviewDiagnosticEvent['kind'] {
+  return (
+    value === 'console-error' ||
+    value === 'console-warn' ||
+    value === 'runtime-error' ||
+    value === 'unhandled-rejection'
+  );
+}
+
+function readSize(
+  record: Record<string, unknown>,
+): { width: number; height: number } | undefined {
+  const width = record['width'];
+  const height = record['height'];
+  return isNumber(width) && isNumber(height) ? { width, height } : undefined;
+}
+
+function readBounds(
+  record: Record<string, unknown>,
+): PickedElementPayload['bounds'] | undefined {
+  const size = readSize(record);
+  const x = record['x'];
+  const y = record['y'];
+  return size && isNumber(x) && isNumber(y) ? { x, y, ...size } : undefined;
+}
+
+// The proxied page authors these messages, so every field the panel reads is
+// re-checked here instead of being trusted through the declared union.
+function parseBridgePayload(
+  type: unknown,
+  payload: Record<string, unknown>,
+): PreviewBridgeMessage | undefined {
+  switch (type) {
+    case 'bridge-ready':
+    case 'navigation-changed': {
+      const href = payload['href'];
+      const title = payload['title'];
+      if (!isText(href) || !isText(title)) return undefined;
+      return { type, payload: { href, title } };
+    }
+    case 'inspect-mode-changed': {
+      const enabled = payload['enabled'];
+      if (typeof enabled !== 'boolean') return undefined;
+      return { type, payload: { enabled } };
+    }
+    case 'element-picked': {
+      const url = payload['url'];
+      const selector = payload['selector'];
+      const tagName = payload['tagName'];
+      const role = payload['role'];
+      const accessibleName = payload['accessibleName'];
+      const textPreview = payload['textPreview'];
+      const outerHtmlSnippet = payload['outerHtmlSnippet'];
+      const keepInspecting = payload['keepInspecting'];
+      const bounds = asRecord(payload['bounds']);
+      const viewport = asRecord(payload['viewport']);
+      const box = bounds ? readBounds(bounds) : undefined;
+      const view = viewport ? readSize(viewport) : undefined;
+      if (
+        !isText(url) ||
+        !isText(selector) ||
+        !isText(tagName) ||
+        !isText(textPreview) ||
+        !isText(outerHtmlSnippet) ||
+        !isOptionalText(role) ||
+        !isOptionalText(accessibleName) ||
+        !box ||
+        !view ||
+        (keepInspecting !== undefined && typeof keepInspecting !== 'boolean')
+      ) {
+        return undefined;
+      }
+      return {
+        type,
+        payload: {
+          url,
+          selector,
+          tagName,
+          role,
+          accessibleName,
+          textPreview,
+          outerHtmlSnippet,
+          bounds: box,
+          viewport: view,
+          keepInspecting,
+        },
+      };
+    }
+    case 'diagnostic-event': {
+      const id = payload['id'];
+      const kind = payload['kind'];
+      const timestamp = payload['timestamp'];
+      const message = payload['message'];
+      const stack = payload['stack'];
+      const sourceUrl = payload['sourceUrl'];
+      if (
+        !isText(id) ||
+        !isDiagnosticKind(kind) ||
+        !isNumber(timestamp) ||
+        !isText(message) ||
+        !isOptionalText(stack) ||
+        !isOptionalText(sourceUrl)
+      ) {
+        return undefined;
+      }
+      return {
+        type,
+        payload: { id, kind, timestamp, message, stack, sourceUrl },
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
 export function parsePreviewBridgeMessage(
   event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
   expectedOrigin: string,
@@ -131,28 +268,18 @@ export function parsePreviewBridgeMessage(
 ): PreviewBridgeMessage | undefined {
   if (!expectedSource || event.source !== expectedSource) return undefined;
   if (event.origin !== expectedOrigin) return undefined;
-  const data = event.data as Record<string, unknown> | null | undefined;
+  const data = asRecord(event.data);
   if (
     !data ||
-    typeof data !== 'object' ||
     data['channel'] !== PREVIEW_BRIDGE_CHANNEL ||
     data['nonce'] !== expectedNonce
   ) {
     return undefined;
   }
   const type = data['type'];
-  const payload = data['payload'];
-  if (!payload || typeof payload !== 'object') return undefined;
-  if (
-    type === 'bridge-ready' ||
-    type === 'navigation-changed' ||
-    type === 'inspect-mode-changed' ||
-    type === 'element-picked' ||
-    type === 'diagnostic-event'
-  ) {
-    return { type, payload } as PreviewBridgeMessage;
-  }
-  return undefined;
+  const payload = asRecord(data['payload']);
+  if (!payload) return undefined;
+  return parseBridgePayload(type, payload);
 }
 
 export function appendPreviewDiagnostic(
