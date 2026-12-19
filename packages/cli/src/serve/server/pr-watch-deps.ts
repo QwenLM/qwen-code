@@ -19,6 +19,11 @@ import {
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
 import {
+  createActiveAutofixWatchChecker,
+  createAutofixWatchLookupCache,
+  createSelfCommentContextResolver,
+} from './pr-watch-autofix-mutex.js';
+import {
   observeAutofixWatch,
   listAutofixWatchIntents,
   readAutofixWatch,
@@ -318,8 +323,10 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     ? defaultPrWatchDir()
     : defaultPrWatchUiDir(primaryWorkspaceKey, sources.uiWatchDirOptions);
   const locks = sources.locks ?? new PathMutexRegistry();
+  const autofixWatchLookupCache = createAutofixWatchLookupCache();
+  const daemonGhEnv = process.env;
   const allowedHosts = new Set<string>(['github.com']);
-  for (const host of readGhConfiguredHosts(process.env, log)) {
+  for (const host of readGhConfiguredHosts(daemonGhEnv, log)) {
     allowedHosts.add(host);
   }
   for (const channel of sources.hostedGithubChannels()) {
@@ -381,6 +388,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     locks,
     allowedHosts,
     drainEnabled: effectiveDrainEnabled,
+    autofixLookupCache: autofixWatchLookupCache,
     lifecycle: async (runtime, bindings, coveragePartial) => {
       const links = await linkedTasks(runtime);
       if (!links.length) return;
@@ -493,6 +501,12 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
     viewWatchFingerprintsBatch: fetchGitHubPullRequestWatchFingerprintsBatch,
     viewWorkflowRunSupplements: fetchGitHubWorkflowRunSupplements,
+    resolveSelfComments: createSelfCommentContextResolver({
+      workspaceRegistry: sources.workspaceRegistry,
+      env: daemonGhEnv,
+      log,
+      cache: autofixWatchLookupCache,
+    }),
     ...(sources.language ? { language: sources.language } : {}),
     log,
   };
@@ -605,6 +619,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     );
   };
 
+  if (sources.autofixCentralDriver) {
+    sources.autofixCentralDriver.setWakeDormant?.(sources.wakeDormant);
+  }
   const centralDriver =
     sources.autofixCentralDriver ??
     (autofixPr
@@ -726,6 +743,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     },
     watchDir,
     locks,
+    autofixLookupCache: autofixWatchLookupCache,
     // The explicit setting keeps the legacy single winner when it carries no
     // template; the alias returns a per-type map, possibly empty, to stay
     // role-aware. Both were declared-and-read seams with no setter until the
@@ -866,6 +884,11 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       }
       return undefined;
     },
+    isAutofixWatchActive: createActiveAutofixWatchChecker({
+      workspaceRegistry: sources.workspaceRegistry,
+      log,
+      cache: autofixWatchLookupCache,
+    }),
     log,
   };
 

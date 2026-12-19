@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -9,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +76,33 @@ public interface SessionQueryStore {
 
     public Optional<TurnRecord> findTurn(String tenantId, String sessionId,
             String turnId);
+
+    /**
+     * Reads sanitized phase timings and optional validated W3C {@code traceId} (never
+     * {@code tracestate} or {@code spanId}) for one Turn.
+     */
+    default Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(
+            String tenantId, String sessionId, String turnId) {
+        return Optional.empty();
+    }
+
+    /**
+     * Lists sanitized phase timings and optional validated W3C {@code traceId} for Turns
+     * belonging to a Session ordered by {@code gmt_create ASC, turn_id ASC}.
+     */
+    default List<TurnPhaseDiagnostics> listTurnPhaseDiagnostics(
+            String tenantId, String sessionId) {
+        return List.of();
+    }
+
+    /**
+     * Reads sanitized phase timings and optional validated W3C {@code traceId} for Turns
+     * in a Session matching the requested {@code promptId} values.
+     */
+    default List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
+            String tenantId, String sessionId, Collection<String> promptIds) {
+        return List.of();
+    }
 
     /** The active Turn of each given Session, in one round trip. */
     public Map<String, TurnSummary> findActiveTurns(String tenantId,

@@ -155,6 +155,9 @@ class ManagedStoreDecompositionTest {
                 recordHarnessEvents/6::REQUIRED:DEFAULT:false cancelUnadmittedTurn/4::REQUIRED:DEFAULT:false cancelBeforeAdmission/4::REQUIRED:DEFAULT:false
                 failTurn/6::REQUIRED:DEFAULT:false failWorktreeInitialTurns/3::REQUIRED:DEFAULT:false failRecoveryBlockedTurn/5::REQUIRED:DEFAULT:false
                 appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendPublicEventsIfAbsent/3::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
+                mergeTurnPhaseTimings/4::REQUIRED:DEFAULT:false
+                turnPhaseTimings/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
+                findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
                 actionParkingMetrics/0:-
                 """);
@@ -209,7 +212,8 @@ class ManagedStoreDecompositionTest {
             assertThat(field.getType()).isIn(AgentSessionCommands.class,
                     AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
                     AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class,
-                    AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class);
+                    AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class,
+                    AgentTurnPhaseTimings.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-",
@@ -235,7 +239,10 @@ class ManagedStoreDecompositionTest {
                 "contextCompressionRequest/3:-", "findContextCompressions/1:-",
                 "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
                 "findParkedOperations/1:-", "turnInputAcceptance/3:-",
-                "findOperation/3:-", "findDeliverableOperations/1:-"));
+                "findOperation/3:-", "findDeliverableOperations/1:-",
+                "turnPhaseTimings/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
+                "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
+                "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {

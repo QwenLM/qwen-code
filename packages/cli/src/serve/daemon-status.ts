@@ -58,6 +58,7 @@ import {
   dedupeManagedRuntimesByBridge,
   type DaemonMetricsBucket,
   type DaemonSlowRouteSummary,
+  type DaemonTurnTimingSummary,
 } from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
@@ -102,7 +103,11 @@ export {
 // Re-export so downstream consumers (server.ts, routes, the SDK type mirror)
 // import the bucket shape from the status module alongside the rest of the
 // response contract, matching how DaemonPerfSnapshot is sourced.
-export type { DaemonMetricsBucket, DaemonSlowRouteSummary };
+export type {
+  DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
+  DaemonTurnTimingSummary,
+};
 
 const DEFAULT_LISTENER_MAX_CONNECTIONS = 256;
 const SECTION_TIMEOUT_MS = 1_000;
@@ -233,7 +238,8 @@ export interface BuildDaemonStatusOptions {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
-  /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
+  getTurnTiming?: () => DaemonTurnTimingSummary;
+  /** When false, omit `runtime.metrics` (`series`, `slowRoutes`, `turnTiming`). Defaults to true. */
   includeMetrics?: boolean;
   /**
    * Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`.
@@ -629,6 +635,7 @@ interface DaemonStatusRuntime {
   metrics?: {
     series: DaemonMetricsBucket[];
     slowRoutes?: DaemonSlowRouteSummary[];
+    turnTiming?: DaemonTurnTimingSummary;
   };
   activity: {
     activePrompts: number;
@@ -1625,7 +1632,14 @@ export async function buildDaemonStatusResponse(
       ...(() => {
         if (input.includeMetrics === false) return {};
         const slowRoutes = input.getSlowRoutes?.();
-        if (!input.getMetricsSeries && slowRoutes === undefined) return {};
+        const turnTiming = input.getTurnTiming?.();
+        if (
+          !input.getMetricsSeries &&
+          slowRoutes === undefined &&
+          turnTiming === undefined
+        ) {
+          return {};
+        }
         const rawSeries = input.getMetricsSeries
           ? input.getMetricsSeries()
           : [];
@@ -1639,6 +1653,7 @@ export async function buildDaemonStatusResponse(
           metrics: {
             series,
             ...(slowRoutes !== undefined ? { slowRoutes } : {}),
+            ...(turnTiming !== undefined ? { turnTiming } : {}),
           },
         };
       })(),
