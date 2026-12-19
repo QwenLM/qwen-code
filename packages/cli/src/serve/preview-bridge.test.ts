@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import { createServer, type Server } from 'node:http';
 import { connect as netConnect, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 import {
   injectPreviewBridgeScript,
   mountPreviewBridge,
@@ -344,7 +345,7 @@ describe('mountPreviewBridge', () => {
   });
 
   it('keeps an actively used HMR bridge alive past the idle TTL', async () => {
-    const upgradeSockets: Socket[] = [];
+    const upgradeSockets: Duplex[] = [];
     let hmrSocket: Socket | undefined;
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
