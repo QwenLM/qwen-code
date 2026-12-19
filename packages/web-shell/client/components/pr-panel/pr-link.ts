@@ -111,8 +111,10 @@ export function parseGitHubPrUrl(href: string): ParsedGitHubPrLink | null {
   const number = Number(numberStr);
   if (!Number.isSafeInteger(number)) return null;
 
-  const repoSlug =
-    host === 'github.com' ? `${owner}/${repo}` : `${host}/${owner}/${repo}`;
+  // Always carry the host: a hostless slug resolves against the workspace
+  // remote, so a github.com link opened in a GHES checkout would otherwise
+  // show the enterprise repo's same-numbered PR.
+  const repoSlug = `${host}/${owner}/${repo}`;
   const url = `https://${host}/${owner}/${repo}/pull/${number}`;
 
   const rawFragment = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '';

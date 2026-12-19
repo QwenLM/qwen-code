@@ -35,7 +35,7 @@ describe('pr-link', () => {
       host: 'github.com',
       owner: 'QwenLM',
       repo: 'qwen-code',
-      repoSlug: 'QwenLM/qwen-code',
+      repoSlug: 'github.com/QwenLM/qwen-code',
       number: 21419,
       section: 'summary',
       url: 'https://github.com/QwenLM/qwen-code/pull/21419',
@@ -64,7 +64,7 @@ describe('pr-link', () => {
     });
     expect(
       parseGitHubPrUrl('https://github.com:443/org/repo/pull/9'),
-    ).toMatchObject({ host: 'github.com', repoSlug: 'org/repo' });
+    ).toMatchObject({ host: 'github.com', repoSlug: 'github.com/org/repo' });
 
     for (const f of [
       'issuecomment-12345',

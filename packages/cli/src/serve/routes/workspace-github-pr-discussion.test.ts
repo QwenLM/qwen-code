@@ -304,9 +304,16 @@ describe('workspace-github-pr-discussion routes', () => {
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(2);
 
     // A different gh env fingerprint must not reuse another token's entry.
+    const q = '?repo=QwenLM/qwen-code&before=CURSOR_50';
     Object.assign(secondary.env.effectiveEnv!, { GH_TOKEN: 'token-b' });
-    await getD('secondary', '?repo=QwenLM/qwen-code&before=CURSOR_50');
+    await getD('secondary', q);
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(3);
+    // gh also reads GITHUB_ENTERPRISE_TOKEN for GHES hosts.
+    Object.assign(secondary.env.effectiveEnv!, {
+      GITHUB_ENTERPRISE_TOKEN: 'ent-b',
+    });
+    await getD('secondary', q);
+    expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(4);
 
     fetchWorkspaceDiscussion.mockResolvedValueOnce({
       kind: 'error',

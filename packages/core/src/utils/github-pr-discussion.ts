@@ -113,6 +113,11 @@ export interface FetchGitHubPullRequestDiscussionOptions {
 export interface FetchWorkspaceGitHubPullRequestDiscussionOptions
   extends FetchGitHubPullRequestDiscussionOptions {
   repo?: string;
+  /**
+   * Vetoes the resolved host before any GraphQL call is spawned, so a
+   * disallowed endpoint never receives the ambient enterprise token.
+   */
+  isResolvedHostAllowed?: (host: string) => Promise<boolean>;
 }
 
 export type FetchGitHubPullRequestDiscussionResult =
@@ -388,6 +393,7 @@ function normalizeSafeHttpUrl(raw: unknown): string | undefined {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return undefined;
     }
+    if (parsed.username !== '' || parsed.password !== '') return undefined;
     return parsed.href;
   } catch {
     return undefined;
@@ -1034,6 +1040,17 @@ export async function fetchWorkspaceGitHubPullRequestDiscussion(
     ...(options?.signal !== undefined ? { signal: options.signal } : {}),
   });
   if (resolved.kind === 'error') return resolved;
+
+  if (options?.isResolvedHostAllowed !== undefined && resolved.host) {
+    const allowed = await options.isResolvedHostAllowed(resolved.host);
+    if (!allowed) {
+      return {
+        kind: 'error',
+        reason: 'invalid_input',
+        message: 'pull request host is not configured for this workspace',
+      };
+    }
+  }
 
   return fetchGitHubPullRequestDiscussion(resolved.url, cwd, {
     ...(options?.before !== undefined ? { before: options.before } : {}),

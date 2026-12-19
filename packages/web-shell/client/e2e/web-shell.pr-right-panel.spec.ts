@@ -65,18 +65,13 @@ async function setupPrPanelScenario(
       },
     ],
     capabilities: {
-      features: [
-        'session_events',
-        'session_source_metadata',
-        'workspace_session_live_state',
-        'workspace_session_metadata',
-        'workspace_qualified_rest_core',
-        'workspace_github_prs',
-        'workspace_github_pr_files',
-        'workspace_github_pr_decision',
-        'workspace_github_pr_actions',
-        'workspace_github_pr_discussion',
-      ],
+      features: `session_events session_source_metadata
+        workspace_session_live_state workspace_session_metadata
+        workspace_qualified_rest_core workspace_github_prs
+        workspace_github_pr_files workspace_github_pr_decision
+        workspace_github_pr_actions workspace_github_pr_discussion`
+        .split(/\s+/)
+        .filter(Boolean),
     },
   });
   const daemon = await installMockDaemon(page, scenario, { baseURL });
@@ -251,13 +246,15 @@ test('opens PR in docked right panel from chat link, expands comments, adds to c
   expect(hits.commentsPost[0]).toMatchObject({
     body: { body: 'Verified locally, merging shortly.' },
   });
-  expect(hits.commentsPost[0]?.url).toContain('repo=QwenLM%2Fqwen-code');
+  expect(hits.commentsPost[0]?.url).toContain(
+    'repo=github.com%2FQwenLM%2Fqwen-code',
+  );
 
   await panel.getByTestId('pr-panel-tab-changes').click();
   await expect(panel.getByTestId('pr-panel-files-list')).toContainText(
     'packages/core/src/utils/github-pr-decision.test.ts',
   );
-  expect(hits.files[0]).toContain('repo=QwenLM%2Fqwen-code');
+  expect(hits.files[0]).toContain('repo=github.com%2FQwenLM%2Fqwen-code');
 });
 
 test('opens PR right panel on mobile with 0px overflow and closes drawer on Add to chat', async ({

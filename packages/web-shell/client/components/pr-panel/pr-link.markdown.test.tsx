@@ -119,7 +119,7 @@ describe.each([
     expect(opener).toHaveBeenCalledWith({
       prNumber: 21419,
       prUrl: PR_URL,
-      repo: 'QwenLM/qwen-code',
+      repo: 'github.com/QwenLM/qwen-code',
       section: 'summary',
     });
 
@@ -132,7 +132,7 @@ describe.each([
     expect(opener).toHaveBeenLastCalledWith({
       prNumber: 21419,
       prUrl: PR_URL,
-      repo: 'QwenLM/qwen-code',
+      repo: 'github.com/QwenLM/qwen-code',
       section: 'changes',
       fragment: 'issuecomment-99',
     });

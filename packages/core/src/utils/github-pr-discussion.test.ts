@@ -90,7 +90,7 @@ function discussionPayload(
                 updatedAt: '2026-12-17T10:05:00Z',
                 body: 'Second comment\n```ts\nconst x = 1;\n```',
                 isMinimized: false,
-                url: `${PR_URL}#issuecomment-2`,
+                url: 'javascript:alert(1)',
               },
             ],
           },
@@ -247,7 +247,7 @@ describe('github-pr-discussion', () => {
               'Non-empty review comment',
               {
                 authorAssociation: 'CONTRIBUTOR',
-                url: `${PR_URL}#pullrequestreview-104`,
+                url: 'https://u:p@github.com/QwenLM/qwen-code/pull/42#r104',
                 commit: { oid: HEAD_SHA },
               },
             ),
@@ -300,6 +300,14 @@ describe('github-pr-discussion', () => {
     });
     // Without submittedAt, createdAt is the fallback.
     expect(d.comments[4]?.createdAt).toBe('2026-12-17T11:00:00Z');
+    // Non-http and credential-bearing URLs are dropped, not normalized.
+    expect(d.comments.map((c) => c.url)).toEqual([
+      undefined,
+      `${PR_URL}#pullrequestreview-101`,
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expect(d.reviewThreads).toEqual([
       {
         id: 'PRRT_1',
@@ -519,6 +527,22 @@ describe('github-pr-discussion', () => {
     );
     expect(lastExecCall().args).not.toContain('--hostname');
     expect(lastExecCall().options.env?.['GH_HOST']).toBe('ghe.internal:8443');
+
+    // A vetoed resolved host must never reach the GraphQL call.
+    vi.mocked(execFile).mockClear();
+    mockExecOnce({
+      stdout: JSON.stringify({
+        number: 42,
+        url: 'https://evil.example/o/r/pull/42',
+        state: 'OPEN',
+      }),
+    });
+    expect(
+      await fetchWorkspaceGitHubPullRequestDiscussion(gitDir, 42, {
+        isResolvedHostAllowed: async () => false,
+      }),
+    ).toMatchObject({ kind: 'error', reason: 'invalid_input' });
+    expect(execFile).toHaveBeenCalledTimes(1);
   });
 
   it('creates PR issue comments safely via -f body=, rejects invalid input, and classifies errors', async () => {

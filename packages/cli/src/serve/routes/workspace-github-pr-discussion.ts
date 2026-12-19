@@ -367,6 +367,39 @@ function assertRuntimeOpenOrRespond(
   return true;
 }
 
+/**
+ * Shared repo-selector host gate for both routes. A hostless slug resolves
+ * against the workspace remote, so it is only safe when that remote is
+ * github.com; otherwise the caller must qualify the host explicitly.
+ */
+async function repoSelectorHostProblem(
+  repoSlug: string | undefined,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  isAllowedHost: typeof isAllowedPrSelectorHost,
+): Promise<string | undefined> {
+  if (repoSlug === undefined) return undefined;
+  const repoHost = ghRepoArgHost(repoSlug);
+  if (repoHost !== undefined) {
+    return (await isAllowedHost(repoHost, cwd, env))
+      ? undefined
+      : 'pull request host is not configured for this workspace';
+  }
+  if (env?.['GH_HOST']?.trim()) return undefined;
+  const remoteUrl = await fetchRemoteWebUrl(cwd, env);
+  let remoteHost: string | undefined;
+  if (remoteUrl !== undefined) {
+    try {
+      remoteHost = canonicalGhRepoHost(new URL(remoteUrl).host);
+    } catch {
+      remoteHost = undefined;
+    }
+  }
+  return remoteHost !== undefined && remoteHost !== 'github.com'
+    ? 'repo must include the workspace host when the workspace remote is not github.com'
+    : undefined;
+}
+
 function envFingerprintForGh(
   env: Readonly<Record<string, string | undefined>>,
 ): string {
@@ -378,6 +411,7 @@ function envFingerprintForGh(
         env['GH_TOKEN'] ?? '',
         env['GITHUB_TOKEN'] ?? '',
         env['GH_ENTERPRISE_TOKEN'] ?? '',
+        env['GITHUB_ENTERPRISE_TOKEN'] ?? '',
         env['GH_CONFIG_DIR'] ?? '',
         env['XDG_CONFIG_HOME'] ?? '',
         env['HOME'] ?? '',
@@ -484,25 +518,21 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
       );
       if (cwd === undefined) return;
 
-      if (repoSlug !== undefined) {
-        const repoHost = ghRepoArgHost(repoSlug);
-        if (repoHost !== undefined) {
-          const hostAllowed = await isAllowedHost(
-            repoHost,
-            cwd,
-            runtime.env.effectiveEnv,
-          );
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
-          if (!hostAllowed) {
-            res.status(400).json({
-              errorKind: 'parse_error',
-              error: 'pull request host is not configured for this workspace',
-              code: 'invalid_pr_reference',
-              status: 400,
-            });
-            return;
-          }
-        }
+      const hostProblem = await repoSelectorHostProblem(
+        repoSlug,
+        cwd,
+        runtime.env.effectiveEnv,
+        isAllowedHost,
+      );
+      if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+      if (hostProblem !== undefined) {
+        res.status(400).json({
+          errorKind: 'parse_error',
+          error: hostProblem,
+          code: 'invalid_pr_reference',
+          status: 400,
+        });
+        return;
       }
 
       const abortScope = createRequestAbortScope(res);
@@ -516,6 +546,8 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
           before,
           (signal) =>
             fetchWorkspaceDiscussion(cwd, prNumber, {
+              isResolvedHostAllowed: (host) =>
+                isAllowedHost(host, cwd, runtime.env.effectiveEnv),
               ...(repo !== undefined ? { repo } : {}),
               ...(before !== undefined ? { before } : {}),
               env,
@@ -721,57 +753,27 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
         }
 
         const env = runtime.env.effectiveEnv;
-        let canonicalRepo: string | undefined;
-        if (repoSlug !== undefined) {
-          const repoHost = ghRepoArgHost(repoSlug);
-          if (repoHost !== undefined) {
-            const allowed = await isAllowedHost(repoHost, cwd, env);
-            if (
-              abortScope.signal.aborted ||
-              res.writableEnded ||
-              res.destroyed
-            ) {
-              return;
-            }
-            if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
-            if (!allowed) {
-              res.status(400).json({
-                error: 'pull request host is not configured for this workspace',
-                code: 'invalid_pr_reference',
-              });
-              return;
-            }
-          } else {
-            const ghHost = env?.['GH_HOST']?.trim();
-            if (!ghHost) {
-              const remoteUrl = await fetchRemoteWebUrl(cwd, env);
-              if (
-                abortScope.signal.aborted ||
-                res.writableEnded ||
-                res.destroyed
-              ) {
-                return;
-              }
-              let remoteHost: string | undefined;
-              if (remoteUrl !== undefined) {
-                try {
-                  remoteHost = canonicalGhRepoHost(new URL(remoteUrl).host);
-                } catch {
-                  remoteHost = undefined;
-                }
-              }
-              if (remoteHost !== undefined && remoteHost !== 'github.com') {
-                res.status(400).json({
-                  error:
-                    'repo must include the workspace host when the workspace remote is not github.com',
-                  code: 'invalid_pr_reference',
-                });
-                return;
-              }
-            }
-          }
-          canonicalRepo = canonicalGhRepoArg(repoSlug) ?? repoSlug;
+        const hostProblem = await repoSelectorHostProblem(
+          repoSlug,
+          cwd,
+          env,
+          isAllowedHost,
+        );
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
         }
+        if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+        if (hostProblem !== undefined) {
+          res.status(400).json({
+            error: hostProblem,
+            code: 'invalid_pr_reference',
+          });
+          return;
+        }
+        const canonicalRepo =
+          repoSlug === undefined
+            ? undefined
+            : (canonicalGhRepoArg(repoSlug) ?? repoSlug);
 
         const resolved = await resolvePullRequestUrl(cwd, prNumber, {
           ...(canonicalRepo !== undefined ? { repo: canonicalRepo } : {}),

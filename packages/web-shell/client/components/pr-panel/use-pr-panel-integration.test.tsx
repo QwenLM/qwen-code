@@ -136,20 +136,20 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
         result.current.openPrLink?.({
           prNumber: 21419,
           prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
-          repo: 'QwenLM/qwen-code',
+          repo: 'github.com/QwenLM/qwen-code',
           section: 'summary',
         }) ?? false;
     });
     expect(handled).toBe(true);
     expect(opts.setArtifactPanelOpen).toHaveBeenCalledWith(true);
     expect(getTabs().find((t) => t.kind === 'pr')).toMatchObject({
-      id: 'pr:qwenlm/qwen-code#21419',
+      id: 'pr:github.com/qwenlm/qwen-code#21419',
       workspaceId: 'ws-1',
       gitSessionId: 'sess-1',
     });
 
     act(() =>
-      result.current.updateTabMeta('pr:qwenlm/qwen-code#21419', {
+      result.current.updateTabMeta('pr:github.com/qwenlm/qwen-code#21419', {
         title: 'test(core): tolerate fallback binary',
         state: 'open',
         isDraft: true,
@@ -160,7 +160,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       openPrPanel({
         prNumber: 21419,
         prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
-        repo: 'QwenLM/qwen-code',
+        repo: 'github.com/QwenLM/qwen-code',
         section: 'changes',
         fragment: 'issuecomment-9',
       }),
@@ -423,7 +423,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     expect(openPrLink).toHaveBeenCalledWith({
       prNumber: 21419,
       prUrl,
-      repo: 'QwenLM/qwen-code',
+      repo: 'github.com/QwenLM/qwen-code',
       prState: 'open',
       workspaceCwd: '/repo/main',
       gitSessionId: 'sess-1',
@@ -468,7 +468,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     expect(openPrLink).toHaveBeenLastCalledWith({
       prNumber: 21419,
       prUrl,
-      repo: 'QwenLM/qwen-code',
+      repo: 'github.com/QwenLM/qwen-code',
       title: 'test(core): tolerate fallback binary',
       prState: 'open',
       workspaceCwd: '/repo/main',
