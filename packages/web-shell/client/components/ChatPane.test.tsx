@@ -28,7 +28,10 @@ import {
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
-import { useDaemonFollowupSuggestion as useRealFollowup } from '../daemon/useDaemonFollowupSuggestion.js';
+import {
+  SUGGESTION_DELAY_MS,
+  useDaemonFollowupSuggestion as useRealFollowup,
+} from '../daemon/useDaemonFollowupSuggestion.js';
 import type { DaemonPromptSettledEvent } from '../daemon/session/types.js';
 import {
   clearSidechannelFollowupSuggestion,
@@ -748,6 +751,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  vi.useRealTimers();
   clearSidechannelFollowupSuggestion();
   container?.remove();
   root = null;
@@ -3746,6 +3750,7 @@ describe('ChatPane', () => {
   const chipTexts = () => chips().map((chip) => chip.textContent);
 
   it('fills the pane draft once for a live suggestion without sending', async () => {
+    vi.useFakeTimers();
     renderRealFollowup = true;
     renderRealChatEditor = true;
     const sessionId: string = connectionState.sessionId;
@@ -3780,10 +3785,13 @@ describe('ChatPane', () => {
         ],
       });
     act(pushRanked);
+    expect(chipTexts()).toEqual([
+      'Show totals',
+      'Cafe\u0301   details',
+      'Compare costs',
+    ]);
+    act(() => void vi.advanceTimersByTime(SUGGESTION_DELAY_MS));
     expect(chipTexts()).toEqual(['Cafe\u0301   details', 'Compare costs']);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 320));
-    });
     expect(latestChatEditorProps.followupState).toMatchObject({
       suggestion: 'Show totals',
       isVisible: true,
@@ -3806,6 +3814,7 @@ describe('ChatPane', () => {
     suggestions = ['Show totals', 'Compare costs'],
     options?: { readOnly: boolean },
   ) {
+    vi.useFakeTimers();
     renderRealFollowup = true;
     const sessionId: string = connectionState.sessionId;
     messagesState = [
@@ -3827,6 +3836,7 @@ describe('ChatPane', () => {
         suggestions,
       }),
     );
+    act(() => void vi.advanceTimersByTime(SUGGESTION_DELAY_MS));
   }
 
   it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {

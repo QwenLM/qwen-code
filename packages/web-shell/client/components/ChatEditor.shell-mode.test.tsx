@@ -27,6 +27,13 @@ Object.defineProperty(window, 'matchMedia', {
 
 const composerCoreState = vi.hoisted(() => ({
   shellMode: false,
+  latestOptions: undefined as
+    | {
+        hasFollowupGroup?: boolean;
+        onFollowupCursorChange?: (atEnd: boolean) => void;
+        onDismissFollowup?: () => void;
+      }
+    | undefined,
 }));
 
 vi.mock('../hooks/useComposerWorkspace.js', async (importOriginal) => {
@@ -43,92 +50,99 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
     await importOriginal<typeof import('../hooks/useComposerCore')>();
   return {
     ...actual,
-    useComposerCore: () => ({
-      containerRef: createRef<HTMLDivElement>(),
-      viewRef: { current: null },
-      workspaceActionsRef: { current: undefined },
-      mobileComposer: null,
-      focus: vi.fn(),
-      submitText: vi.fn(),
-      clearText: vi.fn(),
-      getText: vi.fn(() => ''),
-      hasInput: vi.fn(() => false),
-      hasAttachments: false,
-      hasContent: false,
-      canSubmit: false,
-      submitBlocked: false,
-      submitPreparing: false,
-      pendingImageBatchCount: 0,
-      imageDragActive: false,
-      clearImageDragState: vi.fn(),
-      ingestFiles: vi.fn(),
-      imageTransferHandlers: { onDropCapture: vi.fn() },
-      handle: {
+    useComposerCore: (options: {
+      hasFollowupGroup?: boolean;
+      onFollowupCursorChange?: (atEnd: boolean) => void;
+      onDismissFollowup?: () => void;
+    }) => {
+      composerCoreState.latestOptions = options;
+      return {
+        containerRef: createRef<HTMLDivElement>(),
+        viewRef: { current: null },
+        workspaceActionsRef: { current: undefined },
+        mobileComposer: null,
         focus: vi.fn(),
-        insertText: vi.fn(),
-        setText: vi.fn(),
-        clear: vi.fn(),
-        retryLast: vi.fn(),
+        submitText: vi.fn(),
+        clearText: vi.fn(),
+        getText: vi.fn(() => ''),
+        hasInput: vi.fn(() => false),
+        hasAttachments: false,
+        hasContent: false,
+        canSubmit: false,
+        submitBlocked: false,
+        submitPreparing: false,
+        pendingImageBatchCount: 0,
+        imageDragActive: false,
+        clearImageDragState: vi.fn(),
+        ingestFiles: vi.fn(),
+        imageTransferHandlers: { onDropCapture: vi.fn() },
+        handle: {
+          focus: vi.fn(),
+          insertText: vi.fn(),
+          setText: vi.fn(),
+          clear: vi.fn(),
+          retryLast: vi.fn(),
+          addTags: vi.fn(),
+          removeInlineTags: vi.fn(),
+          submit: vi.fn(),
+          hasAttachments: () => false,
+        },
+        pastedImages: [],
+        removeImage: vi.fn(),
+        pastedFiles: [],
+        removeFile: vi.fn(),
+        expandPastedText: vi.fn(),
+        composerTags: [],
+        removeTopTag: vi.fn(),
         addTags: vi.fn(),
         removeInlineTags: vi.fn(),
+        insertText: vi.fn(),
+        pressEditingKey: vi.fn(),
+        setComposing: vi.fn(),
+        resetVerticalColumn: vi.fn(),
+        setText: vi.fn(),
         submit: vi.fn(),
-        hasAttachments: () => false,
-      },
-      pastedImages: [],
-      removeImage: vi.fn(),
-      pastedFiles: [],
-      removeFile: vi.fn(),
-      expandPastedText: vi.fn(),
-      composerTags: [],
-      removeTopTag: vi.fn(),
-      addTags: vi.fn(),
-      removeInlineTags: vi.fn(),
-      insertText: vi.fn(),
-      pressEditingKey: vi.fn(),
-      setComposing: vi.fn(),
-      resetVerticalColumn: vi.fn(),
-      setText: vi.fn(),
-      submit: vi.fn(),
-      clear: vi.fn(),
-      retryLast: vi.fn(),
-      replaceEditorText: vi.fn(),
-      shellMode: composerCoreState.shellMode,
-      setShellMode: vi.fn(),
-      toggleShellMode: vi.fn(),
-      currentMode: 'default',
-      sessionName: undefined,
-      searchState: {
-        searchMode: false,
-        searchQuery: '',
-        searchMatches: [],
-        searchActiveIndex: 0,
-        searchInputRef: createRef<HTMLInputElement>(),
-        searchUiRef: createRef<HTMLDivElement>(),
-        openHistorySearch: vi.fn(),
-        closeSearch: vi.fn(),
-        submitSearchMatch: vi.fn(),
-        handleSearchKeyDown: vi.fn(),
-        handleSearchInput: vi.fn(),
-        handleSearchCompositionEnd: vi.fn(),
-      },
-      showShortcutHints: false,
-      followupState: { isVisible: false, suggestion: '' },
-      disabled: false,
-      onAcceptFollowup: vi.fn(),
-      onDismissFollowup: vi.fn(),
-      slashMenu: null,
-      closeSlashMenu: vi.fn(),
-      selectSlashCompletion: vi.fn(),
-      acceptSlashCompletion: vi.fn(),
-      atMenu: null,
-      closeAtMenu: vi.fn(),
-      selectAtCompletion: vi.fn(),
-      acceptAtCompletion: vi.fn(),
-      enterAtCategory: vi.fn(),
-      backAtCategories: vi.fn(),
-      updateAtSearch: vi.fn(),
-      selectAtTab: vi.fn(),
-    }),
+        clear: vi.fn(),
+        retryLast: vi.fn(),
+        replaceEditorText: vi.fn(),
+        shellMode: composerCoreState.shellMode,
+        setShellMode: vi.fn(),
+        toggleShellMode: vi.fn(),
+        currentMode: 'default',
+        sessionName: undefined,
+        searchState: {
+          searchMode: false,
+          searchQuery: '',
+          searchMatches: [],
+          searchActiveIndex: 0,
+          searchInputRef: createRef<HTMLInputElement>(),
+          searchUiRef: createRef<HTMLDivElement>(),
+          openHistorySearch: vi.fn(),
+          closeSearch: vi.fn(),
+          submitSearchMatch: vi.fn(),
+          handleSearchKeyDown: vi.fn(),
+          handleSearchInput: vi.fn(),
+          handleSearchCompositionEnd: vi.fn(),
+        },
+        showShortcutHints: false,
+        followupState: { isVisible: false, suggestion: '' },
+        disabled: false,
+        onAcceptFollowup: vi.fn(),
+        onDismissFollowup: vi.fn(),
+        slashMenu: null,
+        closeSlashMenu: vi.fn(),
+        selectSlashCompletion: vi.fn(),
+        acceptSlashCompletion: vi.fn(),
+        atMenu: null,
+        closeAtMenu: vi.fn(),
+        selectAtCompletion: vi.fn(),
+        acceptAtCompletion: vi.fn(),
+        enterAtCategory: vi.fn(),
+        backAtCategories: vi.fn(),
+        updateAtSearch: vi.fn(),
+        selectAtTab: vi.fn(),
+      };
+    },
   };
 });
 
@@ -146,9 +160,17 @@ describe('ChatEditor onShellModeChange', () => {
       entry.portalRoot.remove();
     }
     composerCoreState.shellMode = false;
+    composerCoreState.latestOptions = undefined;
   });
 
-  function mount(onShellModeChange: (shellMode: boolean) => void) {
+  function mount(
+    onShellModeChange: (shellMode: boolean) => void,
+    extraProps?: {
+      hasFollowupGroup?: boolean;
+      onFollowupCursorChange?: (atEnd: boolean) => void;
+      onDismissFollowup?: () => void;
+    },
+  ) {
     const container = document.createElement('div');
     const portalRoot = document.createElement('div');
     document.body.append(container, portalRoot);
@@ -166,6 +188,7 @@ describe('ChatEditor onShellModeChange', () => {
                   currentMode="default"
                   currentModel="qwen"
                   onShellModeChange={onShellModeChange}
+                  {...extraProps}
                 />
               </I18nProvider>
             </WebShellCustomizationProvider>
@@ -211,5 +234,22 @@ describe('ChatEditor onShellModeChange', () => {
     view.unmount();
     expect(onShellModeChange).toHaveBeenCalledTimes(4);
     expect(onShellModeChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('forwards hasFollowupGroup and onFollowupCursorChange to useComposerCore', () => {
+    const onFollowupCursorChange = vi.fn();
+    const onDismissFollowup = vi.fn();
+    mount(() => undefined, {
+      hasFollowupGroup: true,
+      onFollowupCursorChange,
+      onDismissFollowup,
+    });
+    expect(composerCoreState.latestOptions?.hasFollowupGroup).toBe(true);
+    expect(composerCoreState.latestOptions?.onFollowupCursorChange).toBe(
+      onFollowupCursorChange,
+    );
+    expect(composerCoreState.latestOptions?.onDismissFollowup).toBe(
+      onDismissFollowup,
+    );
   });
 });

@@ -115,14 +115,14 @@ test('desktop multi options complete from the first ghost and keep it on mismatc
   await expect(ghost).toHaveCount(0);
   await expect(chips).toHaveText(suggestions);
 
-  await page.keyboard.press('Control+A');
+  await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.press('Backspace');
   await page.keyboard.type('Run');
   await expect(ghost).toHaveText(' tests');
   await editor.press('Tab');
   await expect(ghost).toHaveCount(0);
   await expect(editor).toHaveText(suggestions[0]);
-  await editor.press('Control+A');
+  await editor.press('ControlOrMeta+A');
   await editor.press('Backspace');
   await expect(ghost).toHaveText(suggestions[0]);
   await expect(chips).toHaveText(suggestions.slice(1));
@@ -214,27 +214,34 @@ test('Escape ignores a suggestion group after menus and same-tab restore does no
   expect(
     await page.evaluate(() => sessionStorage.getItem('qwen:followup:v1')),
   ).toBeNull();
+  expect(
+    await page.evaluate(() =>
+      sessionStorage.getItem('qwen:followup:ignored:v1'),
+    ),
+  ).not.toBeNull();
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);
 
-  scenario.events = [
-    ...history,
-    {
-      v: 1,
-      id: 4,
-      type: 'followup_suggestion',
-      data: {
-        sessionId,
-        promptId: 'history',
-        daemonPromptId: promptId,
-        suggestion: '',
-        suggestions,
-      },
+  const groupFrame = {
+    v: 1 as const,
+    id: 4,
+    type: 'followup_suggestion' as const,
+    data: {
+      sessionId,
+      promptId: 'history',
+      daemonPromptId: promptId,
+      suggestion: '',
+      suggestions,
     },
-  ];
+  };
+  scenario.events = [...history, groupFrame];
   await page.reload();
   await ready();
   await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
+  await daemon.sendEvent(turnCompleteEvent(promptId, { sessionId, id: 5 }));
+  await daemon.sendEvent({ ...groupFrame, id: 6 });
+  // Wait past the 300 ms ghost debounce so a revived group/ghost would surface.
+  await page.waitForTimeout(600);
   await expect(chips).toHaveCount(0);
   await expect(ghost).toHaveCount(0);
   expect(daemon.promptRequests()).toHaveLength(0);

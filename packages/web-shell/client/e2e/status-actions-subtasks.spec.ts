@@ -191,7 +191,7 @@ for (const mobile of [false, true]) {
       await expect(integration).toHaveCount(0);
       await expect.poll(() => editorValue(page)).toBe(inserted);
       await input.focus();
-      await input.press('Control+A');
+      await input.press('ControlOrMeta+A');
       await input.press('Space');
       await expect(summary).toHaveCount(0);
       await input.press('Backspace');

@@ -61,7 +61,7 @@ function normalizeFollowupSuggestions(items: readonly string[]): string[] {
   return result.length > 0 ? result : EMPTY_FOLLOWUP_SUGGESTIONS;
 }
 
-const SUGGESTION_DELAY_MS = 300;
+export const SUGGESTION_DELAY_MS = 300;
 const ACCEPT_DEBOUNCE_MS = 100;
 
 export interface FollowupState {

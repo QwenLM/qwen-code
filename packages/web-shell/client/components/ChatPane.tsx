@@ -967,10 +967,15 @@ export function ChatPane({
   const visibleModelSuggestions = hidePredictions
     ? []
     : (followupSuggestions ?? []);
+  const inlineFollowup =
+    !hidePredictions && !approvalActive && followupState.isVisible
+      ? followupState.suggestion
+      : null;
   const followupList = useFollowupListPresentation(
     visibleModelSuggestions,
     composerTextRef,
     isTouchComposer,
+    inlineFollowup,
   );
   const fillFollowup = useFillFollowup(editorRef);
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
@@ -3108,7 +3113,9 @@ export function ChatPane({
                         ? undefined
                         : followupState,
                       onAcceptFollowup,
-                      onDismissFollowup,
+                      onDismissFollowup: tailDisabled
+                        ? undefined
+                        : onDismissFollowup,
                       ...followupList.composerProps,
                       onInputTextChange: followupList.syncDraft,
                       onShellModeChange: setComposerShellMode,

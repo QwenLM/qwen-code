@@ -26672,6 +26672,12 @@ export function App({
     onSessionIdChange,
   });
   visibleReminderRef.current = longSession?.dismiss;
+  const composerDisabled =
+    (collaborationAvailable && agentChatEntry.pending) ||
+    composerInputDisabled ||
+    isStartingNewSessionSuggestion ||
+    interactionBlocked ||
+    approvalOverlayActive;
   const hidePredictions =
     composerShellMode ||
     approvalOverlayActive ||
@@ -26680,10 +26686,15 @@ export function App({
   const followupState = hidePredictions ? undefined : modelFollowup;
   const visibleModelSuggestions =
     hidePredictions || hasStatusActions ? [] : modelSuggestions;
+  const inlineFollowup =
+    !composerDisabled && !effectiveComposerCollapsed && followupState?.isVisible
+      ? followupState.suggestion
+      : null;
   const followup = useFollowupListPresentation(
     visibleModelSuggestions,
     composerTextRef,
     isTouchComposer,
+    inlineFollowup,
     !!subSessions.currentTasks?.length,
   );
   followupListSyncRef.current = followup.syncDraft;
@@ -27662,12 +27673,6 @@ export function App({
     sessionWorkflowEnabled,
   };
 
-  const composerDisabled =
-    (collaborationAvailable && agentChatEntry.pending) ||
-    composerInputDisabled ||
-    isStartingNewSessionSuggestion ||
-    interactionBlocked ||
-    approvalOverlayActive;
   const regenerateDisabled = isDisabled || composerDisabled;
 
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
@@ -30821,10 +30826,9 @@ export function App({
                         suggestions={tailDisabled ? [] : followup.suggestions}
                         inline={
                           !tailDisabled &&
-                          !effectiveComposerCollapsed &&
-                          composerTextRef.current === '' &&
-                          followupState?.isVisible
-                            ? followupState.suggestion
+                          (composerTextRef.current === '' ||
+                            followup.primaryHidden)
+                            ? inlineFollowup
                             : null
                         }
                         onDismiss={dismissAutoRecap}
@@ -31473,7 +31477,9 @@ export function App({
                             interactionBlocked || approvalOverlayActive,
                           followupState,
                           onAcceptFollowup,
-                          onDismissFollowup,
+                          onDismissFollowup: tailDisabled
+                            ? undefined
+                            : onDismissFollowup,
                           ...followup.composerProps,
                           onShellModeChange: setComposerShellMode,
                           composerInput,

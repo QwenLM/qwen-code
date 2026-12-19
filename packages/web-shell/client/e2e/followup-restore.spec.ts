@@ -99,6 +99,7 @@ test('restores verified follow-ups on return and reload only in the original tab
     page.getByText('Another conversation', { exact: true }).first(),
   ).toBeVisible();
   await expect(chips).toHaveCount(0);
+  await expect(ghost).toHaveCount(0);
   await open(sessionId);
   await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
   await expect.soft(chips).toHaveText([suggestions[1]], { timeout: 5000 });

@@ -1520,7 +1520,7 @@ export interface UseComposerCoreReturn {
   followupState: UseDaemonFollowupSuggestionReturn['followupState'];
   disabled: boolean;
   onAcceptFollowup: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
-  onDismissFollowup: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
   slashMenu: SlashMenuState | null;
   openSlashMenu: () => boolean;
   closeSlashMenu: () => void;
@@ -7384,8 +7384,7 @@ export function useComposerCore(
     disabled,
     onAcceptFollowup:
       onAcceptFollowup as UseDaemonFollowupSuggestionReturn['onAcceptFollowup'],
-    onDismissFollowup:
-      onDismissFollowup as UseDaemonFollowupSuggestionReturn['onDismissFollowup'],
+    onDismissFollowup,
     slashMenu,
     openSlashMenu,
     closeSlashMenu,

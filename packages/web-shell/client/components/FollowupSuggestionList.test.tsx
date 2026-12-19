@@ -24,21 +24,41 @@ const originalMatchMedia = window.matchMedia;
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-function mockPointer(coarse: boolean) {
+function mockPointer(initialCoarse: boolean) {
+  let coarse = initialCoarse;
+  const listeners = new Set<() => void>();
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     writable: true,
-    value: vi.fn((query: string) => ({
-      matches: query === '(pointer: coarse)' ? coarse : false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
+    value: vi.fn((query: string) => {
+      const isCoarse = query === '(pointer: coarse)';
+      return {
+        get matches() {
+          return isCoarse ? coarse : false;
+        },
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn((event: string, listener: () => void) => {
+          if (isCoarse && event === 'change') listeners.add(listener);
+        }),
+        removeEventListener: vi.fn((event: string, listener: () => void) => {
+          if (isCoarse && event === 'change') listeners.delete(listener);
+        }),
+        dispatchEvent: vi.fn(),
+      };
+    }),
   });
+  return {
+    listeners,
+    setCoarse(next: boolean) {
+      coarse = next;
+      act(() => {
+        for (const listener of [...listeners]) listener();
+      });
+    },
+  };
 }
 
 function entries(...texts: string[]): FollowupSuggestionListEntry[] {
@@ -56,6 +76,7 @@ interface Props {
   collapsible?: boolean;
   showSendControls?: boolean;
   disabled?: boolean;
+  onDismiss?: () => void;
   onSelect?: (label: string, edited?: string) => boolean;
   onParentClick?: () => void;
   language?: WebShellLanguage;
@@ -68,6 +89,7 @@ function mount(props: Props) {
     collapsible: props.collapsible ?? true,
     showSendControls: props.showSendControls ?? false,
     disabled: props.disabled ?? false,
+    onDismiss: props.onDismiss,
     onSelect: props.onSelect ?? vi.fn(() => true),
     onParentClick: props.onParentClick ?? vi.fn(),
     language: props.language ?? 'en',
@@ -86,6 +108,7 @@ function mount(props: Props) {
               collapsible={state.collapsible}
               showSendControls={state.showSendControls}
               disabled={state.disabled}
+              onDismiss={state.onDismiss}
               onSelect={state.onSelect}
             />
           </div>
@@ -103,6 +126,7 @@ function mount(props: Props) {
       if (next.showSendControls !== undefined)
         state.showSendControls = next.showSendControls;
       if (next.disabled !== undefined) state.disabled = next.disabled;
+      if ('onDismiss' in next) state.onDismiss = next.onDismiss;
       if (next.onSelect) state.onSelect = next.onSelect;
       if (next.language) state.language = next.language;
       draw();
@@ -153,7 +177,14 @@ describe('FollowupSuggestionList touch collapse', () => {
 
     expect(chips(el).map((chip) => chip.textContent)).toEqual(['First']);
     expect(edits(el)).toHaveLength(0);
+    const firstChip = chips(el)[0]!;
+    expect(firstChip.lastElementChild?.className).toContain('truncate');
+    expect(firstChip.lastElementChild?.className).not.toContain('line-clamp-2');
     const toggle = expandButton(el);
+    expect(
+      el.querySelectorAll('[data-web-shell-followup-expand]'),
+    ).toHaveLength(1);
+    expect(toggle.closest('li')?.contains(firstChip)).toBe(true);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('aria-label')).toBe('Show 2 more suggestions');
     expect(toggle.getAttribute('title')).toBe('Show 2 more suggestions');
@@ -166,7 +197,6 @@ describe('FollowupSuggestionList touch collapse', () => {
     toggle.dispatchEvent(mouseDown);
     expect(mouseDown.defaultPrevented).toBe(true);
 
-    const firstChip = chips(el)[0];
     act(() => toggle.click());
     expect(chips(el).map((chip) => chip.textContent)).toEqual([
       'First',
@@ -175,6 +205,12 @@ describe('FollowupSuggestionList touch collapse', () => {
     ]);
     expect(edits(el)).toHaveLength(0);
     expect(chips(el)[0]).toBe(firstChip);
+    expect(firstChip.lastElementChild?.className).toContain('line-clamp-2');
+    expect(firstChip.lastElementChild?.className).not.toContain('truncate');
+    expect(
+      el.querySelectorAll('[data-web-shell-followup-expand]'),
+    ).toHaveLength(1);
+    expect(expandButton(el).closest('li')?.contains(firstChip)).toBe(true);
     expect(expandButton(el).getAttribute('aria-expanded')).toBe('true');
     expect(expandButton(el).getAttribute('aria-label')).toBe(
       'Show fewer suggestions',
@@ -183,7 +219,70 @@ describe('FollowupSuggestionList touch collapse', () => {
     act(() => expandButton(el).click());
     expect(chips(el).map((chip) => chip.textContent)).toEqual(['First']);
     expect(chips(el)[0]).toBe(firstChip);
+    expect(firstChip.lastElementChild?.className).toContain('truncate');
     expect(expandButton(el).getAttribute('aria-expanded')).toBe('false');
+    expect(onParentClick).not.toHaveBeenCalled();
+  });
+
+  it('reacts to live matchMedia coarse-pointer changes without parent rerenders', () => {
+    const pointer = mockPointer(false);
+    const { container: el } = mount({
+      items: entries('First', 'Second', 'Third'),
+    });
+    expect(chips(el)).toHaveLength(3);
+    expect(pointer.listeners.size).toBeGreaterThan(0);
+
+    pointer.setCoarse(true);
+    expect(chips(el).map((chip) => chip.textContent)).toEqual(['First']);
+
+    pointer.setCoarse(false);
+    expect(chips(el)).toHaveLength(3);
+
+    act(() => root!.unmount());
+    root = null;
+    expect(pointer.listeners.size).toBe(0);
+  });
+
+  it('renders the first-row dismiss control only with onDismiss and respects stopPropagation and disabled', () => {
+    const pointer = mockPointer(false);
+    const onParentClick = vi.fn();
+    const onDismiss = vi.fn();
+    const view = mount({
+      items: entries('First', 'Second'),
+      onParentClick,
+    });
+    const dismissButtons = () =>
+      view.container.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-followup-dismiss]',
+      );
+    expect(dismissButtons()).toHaveLength(0);
+
+    view.rerender({ onDismiss });
+    expect(dismissButtons()).toHaveLength(1);
+    expect(
+      dismissButtons()[0]!.closest('li')?.contains(chips(view.container)[0]!),
+    ).toBe(true);
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    dismissButtons()[0]!.dispatchEvent(mouseDown);
+    expect(mouseDown.defaultPrevented).toBe(true);
+    act(() => dismissButtons()[0]!.click());
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(onParentClick).not.toHaveBeenCalled();
+
+    view.rerender({ disabled: true, onDismiss });
+    expect(dismissButtons()[0]!.disabled).toBe(true);
+    act(() => dismissButtons()[0]!.click());
+    expect(onDismiss).toHaveBeenCalledOnce();
+
+    view.rerender({ disabled: false, onDismiss });
+    pointer.setCoarse(true);
+    expect(chips(view.container)).toHaveLength(1);
+    expect(dismissButtons()).toHaveLength(1);
+    act(() => dismissButtons()[0]!.click());
+    expect(onDismiss).toHaveBeenCalledTimes(2);
     expect(onParentClick).not.toHaveBeenCalled();
   });
 

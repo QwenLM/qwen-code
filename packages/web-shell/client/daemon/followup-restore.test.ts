@@ -439,6 +439,71 @@ it('restores only scoped ignore digests on reload before the first replay frame'
   }
 });
 
+it('clears inherited ignore digests on non-reload navigation so a later reload does not restore them', async () => {
+  vi.useFakeTimers();
+  try {
+    const frame = {
+      sessionId: 's',
+      promptId: 'history-nav',
+      daemonPromptId: 'admitted-nav',
+      suggestion: 'Inherited suggestion',
+    };
+    ignoreSidechannelFollowupSuggestion(owner, [
+      frame.daemonPromptId,
+      frame.promptId,
+    ]);
+    expect(sessionStorage.getItem('qwen:followup:ignored:v1')).not.toBeNull();
+
+    vi.stubGlobal('performance', {
+      getEntriesByType: () => [{ type: 'navigate' }],
+    });
+    vi.resetModules();
+    const freshTab = await import('./followupSidechannel');
+    freshTab.publishSidechannelFollowupSuggestion(frame, true, owner);
+    expect(sessionStorage.getItem('qwen:followup:ignored:v1')).toBeNull();
+    expect(freshTab.isIgnoredFollowupTurn(owner, frame.daemonPromptId)).toBe(
+      false,
+    );
+    expect(freshTab.getSidechannelFollowupSuggestion(owner)).toEqual(frame);
+    freshTab.rememberGroup(owner, frame.daemonPromptId, 'digest', suggestions);
+    expect(freshTab.followupGroup(owner)?.suggestions).toEqual(suggestions);
+
+    vi.stubGlobal('performance', {
+      getEntriesByType: () => [{ type: 'reload' }],
+    });
+    vi.resetModules();
+    const reloadedTab = await import('./followupSidechannel');
+    expect(reloadedTab.isIgnoredFollowupTurn(owner, frame.daemonPromptId)).toBe(
+      false,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+  }
+});
+
+it('evicts oldest ignored turn digests beyond the 128-entry bound', async () => {
+  vi.useFakeTimers();
+  sessionStorage.clear();
+  try {
+    vi.resetModules();
+    const cache = await import('./followupSidechannel');
+    for (let i = 0; i < 130; i++) {
+      cache.ignoreSidechannelFollowupSuggestion('s-evict', [`turn-${i}`]);
+    }
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-0')).toBe(false);
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-1')).toBe(false);
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-2')).toBe(true);
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-129')).toBe(true);
+    const persisted = JSON.parse(
+      sessionStorage.getItem('qwen:followup:ignored:v1') ?? '[]',
+    ) as unknown[];
+    expect(persisted).toHaveLength(128);
+  } finally {
+    sessionStorage.clear();
+  }
+});
+
 it('bounds cache by count, text size and age', () => {
   vi.useFakeTimers();
   for (let i = 0; i < 65; i++)

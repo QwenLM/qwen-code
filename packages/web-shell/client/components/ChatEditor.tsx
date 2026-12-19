@@ -5471,6 +5471,7 @@ export const ChatEditor = memo(
                   type="button"
                   className={styles.toolBtn}
                   data-web-shell-mobile-followup-dismiss
+                  disabled={!core.onDismissFollowup}
                   aria-label={t('composerMobile.dismissFollowup')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
@@ -5478,7 +5479,7 @@ export const ChatEditor = memo(
                     // focus handler: that would focus the empty textarea and
                     // pop the keyboard for a user who only ignored a hint.
                     event.stopPropagation();
-                    core.onDismissFollowup();
+                    core.onDismissFollowup?.();
                   }}
                 >
                   <XIcon />

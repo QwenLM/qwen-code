@@ -30,23 +30,33 @@ function Editor({
   id,
   group = true,
   allowEmptyMenu = false,
+  disabled = false,
+  allowDismiss = true,
 }: {
   id: string;
   group?: boolean;
   allowEmptyMenu?: boolean;
+  disabled?: boolean;
+  allowDismiss?: boolean;
 }) {
-  const list = useFollowupListPresentation(suggestions, useRef(''), false);
+  const list = useFollowupListPresentation(
+    suggestions,
+    useRef(''),
+    false,
+    disabled ? null : suggestions[0],
+  );
   const composer = useComposerCore({
     sessionId: id,
     commands: [],
     skills: [],
     allowEmptySlashMenu: allowEmptyMenu,
+    disabled,
     editorTheme: {},
     onSubmit: submit,
     followupState: { isVisible: true, shownAt: 0, suggestion: suggestions[0] },
     hasFollowupGroup: group,
     onAcceptFollowup: accept,
-    onDismissFollowup: dismiss,
+    onDismissFollowup: allowDismiss ? dismiss : undefined,
     onInputTextChange: list.syncDraft,
     onFollowupCursorChange: list.onFollowupCursorChange,
   });
@@ -75,13 +85,21 @@ async function mount({
   touch = false,
   group = true,
   allowEmptyMenu = false,
+  disabled = false,
+  allowDismiss = true,
 } = {}) {
   mockComposerPointerDevice(touch);
   const { root } = createComposerMount();
   await act(async () => {
     root.render(
       <I18nProvider language="en">
-        <Editor id="first" group={group} allowEmptyMenu={allowEmptyMenu} />
+        <Editor
+          id="first"
+          group={group}
+          allowEmptyMenu={allowEmptyMenu}
+          disabled={disabled}
+          allowDismiss={allowDismiss}
+        />
         {multiple && <Editor id="second" />}
       </I18nProvider>,
     );
@@ -286,4 +304,94 @@ it('returns the primary option to the list whenever the cursor hides the suffix'
       visible ? suggestions[1] : suggestions.join('|'),
     );
   }
+});
+
+it('does not dismiss a follow-up group on Escape while the composer is disabled or dismiss is omitted', async () => {
+  const disabledView = await mount({ disabled: true });
+  press(disabledView.contentDOM, 'Escape');
+  act(() => disabledView.contentDOM.blur());
+  press(document.body, 'Escape');
+  expect(dismiss).not.toHaveBeenCalled();
+
+  unmountComposerMount();
+  const gatedView = await mount({ allowDismiss: false });
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => gatedView.contentDOM.dispatchEvent(event));
+  expect(event.defaultPrevented).toBe(false);
+  expect(dismiss).not.toHaveBeenCalled();
+});
+
+it('does not dismiss the group on blurred body Escape while shell mode is active', async () => {
+  const view = await mount();
+  act(() => latest.toggleShellMode());
+  expect(latest.shellMode).toBe(true);
+  act(() => view.contentDOM.blur());
+  press(document.body, 'Escape');
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(latest.shellMode).toBe(true);
+});
+
+it('enters shell mode from a blurred bang key without dismissing the group', async () => {
+  const view = await mount();
+  expect(view.contentDOM.querySelector('.cm-followup-ghost')).not.toBeNull();
+  act(() => view.contentDOM.blur());
+  press(document.body, '!');
+  expect(latest.shellMode).toBe(true);
+  expect(view.contentDOM.querySelector('.cm-followup-ghost')).toBeNull();
+  expect(dismiss).not.toHaveBeenCalled();
+});
+
+it('ignores desktop Escape and body Tab when the single ghost element fails checkVisibility', async () => {
+  const view = await mount({ group: false });
+  act(() => latest.setText('Run'));
+  const ghost = () =>
+    view.contentDOM.querySelector<HTMLElement>('.cm-followup-ghost')!;
+  expect(ghost()).not.toBeNull();
+  ghost().checkVisibility = () => false;
+
+  press(view.contentDOM, 'Escape');
+  expect(dismiss).not.toHaveBeenCalled();
+
+  act(() => view.contentDOM.blur());
+  press(document.body, 'Tab');
+  expect(accept).not.toHaveBeenCalled();
+  expect(latest.getText()).toBe('Run');
+
+  ghost().checkVisibility = () => true;
+  press(document.body, 'Tab');
+  expect(accept).toHaveBeenCalledOnce();
+  expect(latest.getText()).toBe(suggestions[0]);
+
+  act(() => latest.setText('Run'));
+  ghost().checkVisibility = () => true;
+  press(view.contentDOM, 'Escape');
+  expect(dismiss).toHaveBeenCalledOnce();
+});
+
+it('does not dismiss a group on blurred body Escape while a slash menu is open', async () => {
+  await mount({ touch: true, allowEmptyMenu: true });
+  const textarea = document.querySelector('textarea')!;
+  act(() => latest.setText('/rev'));
+  expect(latest.slashMenu).not.toBeNull();
+  act(() => textarea.blur());
+  expect(document.activeElement).toBe(document.body);
+
+  const blocked = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => document.body.dispatchEvent(blocked));
+  expect(blocked.defaultPrevented).toBe(false);
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(latest.slashMenu).not.toBeNull();
+
+  act(() => latest.closeSlashMenu());
+  expect(latest.slashMenu).toBeNull();
+  press(document.body, 'Escape');
+  expect(dismiss).toHaveBeenCalledOnce();
 });

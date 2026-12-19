@@ -19,33 +19,43 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 describe('followup list presentation', () => {
   const suggestions = ['First', 'Second', 'Third'];
 
-  it('keeps only alternatives while the desktop draft completes the first option', () => {
-    expect(followupListForPresentation(suggestions, '', false)).toEqual([
-      'Second',
-      'Third',
-    ]);
-    expect(followupListForPresentation(suggestions, 'Fi', false)).toEqual([
-      'Second',
-      'Third',
-    ]);
+  it('keeps only alternatives while the desktop draft completes the visible primary ghost', () => {
+    expect(
+      followupListForPresentation(suggestions, '', false, 'First'),
+    ).toEqual(['Second', 'Third']);
+    expect(
+      followupListForPresentation(suggestions, 'Fi', false, 'First'),
+    ).toEqual(['Second', 'Third']);
   });
 
-  it('shows the full desktop list when the draft does not match the first option', () => {
-    expect(followupListForPresentation(suggestions, 'zzz', false)).toEqual(
+  it('keeps the primary option when the inline ghost is pending, disabled, or different', () => {
+    expect(followupListForPresentation(suggestions, '', false, null)).toEqual(
       suggestions,
     );
-    expect(followupPrimaryHiddenFromList(suggestions, 'zzz', false)).toBe(
+    expect(
+      followupListForPresentation(suggestions, 'Fi', false, 'Other'),
+    ).toEqual(suggestions);
+    expect(followupPrimaryHiddenFromList(suggestions, '', false, null)).toBe(
       false,
     );
   });
 
+  it('shows the full desktop list when the draft does not match the first option', () => {
+    expect(
+      followupListForPresentation(suggestions, 'zzz', false, 'First'),
+    ).toEqual(suggestions);
+    expect(
+      followupPrimaryHiddenFromList(suggestions, 'zzz', false, 'First'),
+    ).toBe(false);
+  });
+
   it('keeps the complete array on touch for any draft', () => {
-    expect(followupListForPresentation(suggestions, '', true)).toEqual(
+    expect(followupListForPresentation(suggestions, '', true, 'First')).toEqual(
       suggestions,
     );
-    expect(followupListForPresentation(suggestions, 'Fi', true)).toEqual(
-      suggestions,
-    );
+    expect(
+      followupListForPresentation(suggestions, 'Fi', true, 'First'),
+    ).toEqual(suggestions);
   });
 });
 
@@ -62,18 +72,35 @@ describe('useFollowupListPresentation', () => {
     const source = ['First', 'Second', 'Third'];
     let renders = 0;
     let latest: ReturnType<typeof useFollowupListPresentation> | undefined;
-    function Host({ suggestions }: { suggestions: readonly string[] }) {
+    function Host({
+      suggestions,
+      inline = 'First',
+    }: {
+      suggestions: readonly string[];
+      inline?: string | null;
+    }) {
       renders += 1;
-      latest = useFollowupListPresentation(suggestions, draftRef, false);
+      latest = useFollowupListPresentation(
+        suggestions,
+        draftRef,
+        false,
+        inline,
+      );
       return null;
     }
     root = createRoot(document.createElement('div'));
-    const render = (suggestions: readonly string[]) =>
-      act(() => root!.render(createElement(Host, { suggestions })));
-    render(source);
+    const render = (
+      suggestions: readonly string[],
+      inline: string | null = 'First',
+    ) => act(() => root!.render(createElement(Host, { suggestions, inline })));
+    render(source, null);
+    expect(latest?.suggestions).toBe(source);
+    expect(latest?.primaryHidden).toBe(false);
+    render(source, 'First');
     const initial = latest?.suggestions;
     expect(initial).toEqual(['Second', 'Third']);
-    render(source);
+    expect(latest?.primaryHidden).toBe(true);
+    render(source, 'First');
     expect(latest?.suggestions).toBe(initial);
     const before = renders;
     const sync = (text: string) =>
@@ -83,9 +110,11 @@ describe('useFollowupListPresentation', () => {
       });
     sync('Fi');
     expect(renders).toBe(before);
+    expect(latest?.primaryHidden).toBe(true);
     sync('zzz');
     expect(renders).toBe(before + 1);
     expect(latest?.suggestions).toBe(source);
+    expect(latest?.primaryHidden).toBe(false);
     sync('zzzz');
     expect(renders).toBe(before + 1);
     sync('');
@@ -112,6 +141,7 @@ describe('useFollowupListPresentation', () => {
         suggestions,
         draftRef,
         isTouch,
+        suggestions[0] ?? null,
         watchEmpty,
       );
       return null;

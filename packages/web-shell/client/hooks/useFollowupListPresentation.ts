@@ -28,24 +28,38 @@ export function getFollowupCompletion(
 
 /**
  * Desktop multi-option groups show the first candidate as inline ghost
- * completion while the draft can still complete it, leaving only alternatives
- * in the list. A non-matching draft keeps the first candidate in the list.
- * Touch lists always keep the complete array.
+ * completion while the ghost is actually rendered for that primary suggestion
+ * and the draft can still complete it, leaving only alternatives in the list.
+ * A pending/disabled ghost or a non-matching draft keeps the first candidate
+ * in the list. Touch lists always keep the complete array.
  */
 export function followupPrimaryHiddenFromList(
   suggestions: readonly string[],
   draft: string,
   isTouch: boolean,
+  inlineSuggestion: string | null,
 ): boolean {
-  return !isTouch && !!getFollowupCompletion(draft, suggestions[0]);
+  const primary = suggestions[0];
+  return (
+    !isTouch &&
+    !!primary &&
+    inlineSuggestion === primary &&
+    !!getFollowupCompletion(draft, primary)
+  );
 }
 
 export function followupListForPresentation(
   suggestions: readonly string[],
   draft: string,
   isTouch: boolean,
+  inlineSuggestion: string | null,
 ): readonly string[] {
-  return followupPrimaryHiddenFromList(suggestions, draft, isTouch)
+  return followupPrimaryHiddenFromList(
+    suggestions,
+    draft,
+    isTouch,
+    inlineSuggestion,
+  )
     ? suggestions.slice(1)
     : suggestions;
 }
@@ -54,9 +68,11 @@ export function useFollowupListPresentation(
   suggestions: readonly string[],
   draftRef: { current: string },
   isTouch: boolean,
+  inlineSuggestion: string | null,
   watchEmpty = false,
 ): {
   suggestions: readonly string[];
+  primaryHidden: boolean;
   syncDraft: (text: string) => void;
   onFollowupCursorChange: (atEnd: boolean) => void;
   composerProps: {
@@ -67,6 +83,8 @@ export function useFollowupListPresentation(
   const [atEnd, onFollowupCursorChange] = useState(true);
   const suggestionsRef = useRef(suggestions);
   suggestionsRef.current = suggestions;
+  const inlineSuggestionRef = useRef(inlineSuggestion);
+  inlineSuggestionRef.current = inlineSuggestion;
   const watchEmptyRef = useRef(watchEmpty);
   watchEmptyRef.current = watchEmpty;
   const hiddenRef = useRef(false);
@@ -76,6 +94,7 @@ export function useFollowupListPresentation(
     suggestions,
     draftRef.current,
     isTouch,
+    inlineSuggestion,
   );
   hiddenRef.current = hidden;
   emptyRef.current = draftRef.current === '';
@@ -86,6 +105,7 @@ export function useFollowupListPresentation(
         suggestionsRef.current,
         text,
         isTouch,
+        inlineSuggestionRef.current,
       );
       const isEmpty = text === '';
       const hiddenChanged = next !== hiddenRef.current;
@@ -99,9 +119,10 @@ export function useFollowupListPresentation(
     },
     [draftRef, isTouch],
   );
+  const primaryHidden = hidden && atEnd;
   const presented = useMemo(
-    () => (hidden && atEnd ? suggestions.slice(1) : suggestions),
-    [hidden, atEnd, suggestions],
+    () => (primaryHidden ? suggestions.slice(1) : suggestions),
+    [primaryHidden, suggestions],
   );
   const hasFollowupGroup = suggestions.length > 0;
   const composerProps = useMemo(
@@ -110,6 +131,7 @@ export function useFollowupListPresentation(
   );
   return {
     suggestions: presented,
+    primaryHidden,
     syncDraft,
     onFollowupCursorChange,
     composerProps,

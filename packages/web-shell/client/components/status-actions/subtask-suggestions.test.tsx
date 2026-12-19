@@ -10,7 +10,10 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
-import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
+import {
+  WEB_SHELL_LANGUAGES,
+  type WebShellLanguage,
+} from '../../i18n-language';
 import { statusActions, statusLifetime } from './actions';
 import { statusMessages, statusPrompt } from './messages';
 import { useStatusTail } from './StatusTail';
@@ -120,7 +123,17 @@ it('offers analysis and retry only for reliable partial failures', () => {
     kinds([completed, task({ status: 'failed', lostContact: true })]),
   ).toEqual([]);
   expect(
-    kinds([{ ...completed, endTime: now - statusLifetime - 1 }, failed]).map(
+    kinds([
+      {
+        ...completed,
+        startTime: now - statusLifetime - 101,
+        endTime: now - statusLifetime - 1,
+      },
+      failed,
+    ]).map((action) => action.kind),
+  ).toEqual(['failed']);
+  expect(
+    kinds([{ ...completed, startTime: now + 1, endTime: now }, failed]).map(
       (action) => action.kind,
     ),
   ).toEqual(['failed']);
@@ -148,10 +161,38 @@ it('isolates tasks by workspace and falls back to real task ids', () => {
   ).toEqual(['real-id']);
 });
 
+const noAssumedCommitsByLanguage: Record<
+  WebShellLanguage,
+  { inspect: string; retry: string }
+> = {
+  en: {
+    inspect: 'without assuming any commits or changes exist',
+    retry: 'Do not assume earlier attempts created commits or changes',
+  },
+  'zh-CN': {
+    inspect: '在不假定已存在提交或改动的前提下',
+    retry: '不要假定之前的尝试已经产生提交或改动',
+  },
+  'zh-TW': {
+    inspect: '在不假定已存在提交或變更的前提下',
+    retry: '不要假定先前的嘗試已經產生提交或變更',
+  },
+  ru: {
+    inspect: 'не предполагая наличия коммитов или изменений',
+    retry:
+      'Не предполагай, что предыдущие попытки создали коммиты или изменения',
+  },
+  ar: {
+    inspect: 'دون افتراض وجود التزامات أو تغييرات',
+    retry: 'لا تفترض أن المحاولات السابقة أنشأت التزامات أو تغييرات',
+  },
+};
+
 it.each(WEB_SHELL_LANGUAGES)(
   'builds localized deterministic subtask prompts in %s',
   (language) => {
     const text = statusMessages[language];
+    const guard = noAssumedCommitsByLanguage[language];
     expect(
       statusPrompt(text, { kind: 'draft', completedTasks: ['Alpha'] }),
     ).toBe(text.prompt);
@@ -168,6 +209,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       completedTasks: ['Alpha', 'Beta'],
     });
     expect(integration).toContain(text.integrationPrompt);
+    expect(integration).toContain(guard.inspect);
     expect(integration).toContain(text.completedList);
     expect(integration).not.toContain(text.failedList);
     const analyze = statusPrompt(text, {
@@ -176,6 +218,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       failedTasks: ['Beta'],
     });
     expect(analyze).toContain(text.analyzePrompt);
+    expect(analyze).toContain(guard.inspect);
     expect(analyze).toContain(text.completedList);
     expect(analyze).toContain(text.failedList);
     expect(analyze).toContain('- Alpha');
@@ -186,6 +229,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       failedTasks: ['Beta'],
     });
     expect(retry).toContain(text.retryPrompt);
+    expect(retry).toContain(guard.retry);
     expect(retry).toContain(text.failedList);
     expect(retry).not.toBe(analyze);
     expect(
@@ -356,6 +400,33 @@ it('fills drafts from completed and partial subtasks without sending', () => {
     });
     expect(tail().textContent).toBe('before');
     expect(composer().childElementCount).toBe(0);
+    render({
+      tasks: [completed, failed],
+      showTasks: true,
+      onTasks: undefined,
+    });
+    expect(tail().textContent).toBe('before');
+    expect(composer().childElementCount).toBe(0);
+    render({
+      tasks: [completed, other],
+      showTasks: false,
+      onTasks: undefined,
+    });
+    expect(button(text.draft, tail())).toBeDefined();
+    expect(button(text.integration, tail())).toBeDefined();
+
+    editor.insertText.mockClear();
+    expand.mockClear();
+    vi.setSystemTime(now + statusLifetime);
+    act(() => button(text.integration, tail())!.click());
+    expect(editor.insertText).not.toHaveBeenCalled();
+    expect(expand).not.toHaveBeenCalled();
+    vi.setSystemTime(now);
+
+    render({ tasks: [completed, other], editorRef: { current: null } });
+    act(() => button(text.integration, tail())!.click());
+    expect(expand).not.toHaveBeenCalled();
+
     render({ tasks: [completed, failed] });
     act(() =>
       composer()
