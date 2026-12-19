@@ -36,7 +36,10 @@ import {
   runOpenAILogCleanup,
   type OpenAILogCleanupTarget,
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
-import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import type {
+  GlobalSettingsLayersSnapshot,
+  LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   cleanupOldRunLogDirs,
   cleanupStaleDaemonDiscoveryFiles,
@@ -65,6 +68,8 @@ export interface DaemonHousekeepingWorkspace {
 }
 
 export interface DaemonHousekeepingOptions {
+  /** Reused only for the initial delay computation, not for cleanup passes. */
+  readonly initialGlobalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   readonly getWorkspaces: () => readonly DaemonHousekeepingWorkspace[];
   readonly loadSettings: (
     workspaceCwd: string,
@@ -73,6 +78,7 @@ export interface DaemonHousekeepingOptions {
       skipLoadEnvironment: boolean;
       skipWorkspaceSettings?: boolean;
       preserveInvalidWorkspaceSettings?: boolean;
+      globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
     },
   ) => LoadedSettings;
 }
@@ -97,6 +103,7 @@ function safeLoadSettings(
   workspaceCwd: string,
   workspaceTrusted: boolean,
   skipWorkspaceSettings = false,
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot,
 ): LoadedSettings | undefined {
   try {
     return loadSettings(workspaceCwd, {
@@ -104,6 +111,7 @@ function safeLoadSettings(
       skipLoadEnvironment: true,
       skipWorkspaceSettings,
       preserveInvalidWorkspaceSettings: true,
+      ...(globalLayersSnapshot !== undefined ? { globalLayersSnapshot } : {}),
     });
   } catch (err) {
     debugLogger.error(
@@ -186,6 +194,7 @@ async function getDaemonFirstPassDelay(
       ws.workspaceCwd,
       ws.trusted,
       !ws.trusted,
+      options.initialGlobalLayersSnapshot,
     );
     if (!wsSettings) continue;
     const target = resolveOpenAILogCleanupTarget(
@@ -723,8 +732,10 @@ export function attachServeDaemonHousekeeping(
   workspaceRegistry: Pick<WorkspaceRegistry, 'listManaged'>,
   loadSettings: DaemonHousekeepingOptions['loadSettings'],
   openAILoggingDir?: string,
+  initialGlobalLayersSnapshot?: GlobalSettingsLayersSnapshot,
 ): DaemonHousekeepingController {
   const controller = startDaemonHousekeeping({
+    initialGlobalLayersSnapshot,
     getWorkspaces: () =>
       workspaceRegistry.listManaged().map((runtime) => ({
         workspaceCwd: runtime.workspaceCwd,

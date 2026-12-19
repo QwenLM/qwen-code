@@ -62,12 +62,12 @@ import {
 } from './hooks/useMobileComposerCollapse';
 import type { WebShellPage } from './utils/navigationUrl';
 import {
-  buildSettingsModelManagementProps,
   dispatchSettingsSubDialog,
   reconcileNonUrlPanelNavigation,
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -717,6 +717,8 @@ import {
 import { loadReadyWorkspaceSkills } from './daemon/workspace/load-ready-skills';
 import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
 import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
+import { useDaemonModelHealth } from './daemon/workspace/hooks/useDaemonModelHealth.js';
+import { ModelHealthEnabledContext } from './ModelHealthEnabledContext.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -4792,6 +4794,10 @@ export function App({
   const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const showModelHealth =
+    !managedMode &&
+    workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
+      .effective === true;
   const showSidebarResourceStrip =
     workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
       ?.values.effective === true;
@@ -16542,6 +16548,15 @@ export function App({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
   });
+  const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
+    enabled:
+      showModelHealth &&
+      connection.status === 'connected' &&
+      Boolean(workspace?.actions?.loadDaemonModelHealth),
+    models: connection.models,
+    providers: connection.providers ?? providersState.data,
+    loadDaemonModelHealth: workspace?.actions?.loadDaemonModelHealth,
+  });
   // Model management adds/deletes in the session workspace, so it keeps the
   // session catalog above. Only a workspace-scope pick may follow the Settings
   // selection: a user-scope write is global, so its catalog must stay the
@@ -25784,6 +25799,23 @@ export function App({
       if (modelActionTokenRef.current === token) setModelActionBusy(false);
     }
   };
+  const settingsModelProps = useSettingsModelManagementProps({
+    enabled: projectFeaturesAvailable && activePanel === 'settings',
+    secondaryWorkspaceCwd: secondarySettingsWorkspaceCwd,
+    policy: modelManagementPolicy,
+    providersState,
+    modelConfigurations,
+    connection,
+    onUpdateContextWindow: handleModelContextWindowUpdate,
+    currentModel,
+    busy: modelActionBusy,
+    onSelectModel: handleModelSelect,
+    onDeleteModel: handleDeleteModel,
+    allowAddRef: modelManagementRef,
+    settingsPresentation,
+    settingsDialogKeyRef,
+    setShowAuthDialog,
+  });
   const modelDialogModels: Partial<
     Record<ModelDialogMode, ModelDialogModel[]>
   > = {
@@ -27673,22 +27705,7 @@ export function App({
               isDesktopShell() ? <DesktopConversationsSection /> : undefined
             }
             modelPreferencesWorkspaceCwd={modelPreferencesWorkspaceCwd}
-            modelManagementSectionProps={buildSettingsModelManagementProps({
-              enabled: projectFeaturesAvailable,
-              policy: modelManagementPolicy,
-              providersState,
-              modelConfigurations,
-              connection,
-              onUpdateContextWindow: handleModelContextWindowUpdate,
-              currentModel,
-              busy: modelActionBusy,
-              onSelectModel: handleModelSelect,
-              onDeleteModel: handleDeleteModel,
-              allowAddRef: modelManagementRef,
-              settingsPresentation,
-              settingsDialogKeyRef,
-              setShowAuthDialog,
-            })}
+            modelManagementSectionProps={settingsModelProps}
             onSubDialog={(key, scope) =>
               dispatchSettingsSubDialog(key, scope, {
                 presentation: settingsPresentation,
@@ -28027,6 +28044,7 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -31197,6 +31215,8 @@ export function App({
                             ? openCurrentContextUsagePanel
                             : undefined,
                           modelRefresh,
+                          modelHealthById,
+                          onRefreshModelHealth: refreshModelHealth,
                           availableModels,
                           onConnectModel:
                             !managedMode && !connection.sessionId && !sessionIsStandalone &&
@@ -31674,6 +31694,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
+        </ModelHealthEnabledContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
