@@ -534,7 +534,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
       aria-expanded={detailsOpen}
       onClick={handleSummaryClick}
       onAuxClick={(event) => {
-        if (!resolvedOpenPrConsole || compact || event.button !== 1) return;
+        if (!resolvedOpenPrConsole || event.button !== 1) return;
         event.preventDefault();
         openPrExternally();
       }}

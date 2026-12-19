@@ -37,7 +37,7 @@
 
 - `SessionPrBadge.tsx` 导出 `PrConsoleOpenerContext`、`usePrConsoleOpener` 与 `PrConsoleOpenRequest`（`number`、`url`、`workspaceCwd`、`gitCwd`、`gitSessionId`）。回调返回 `false` 时显式回退到打开外部 GitHub URL。
 - `App.tsx` 在靠近根节点处统一提供 `PrConsoleOpenerContext.Provider`，避免层层透传 props，并将 `App.tsx` 的净增行数控制在仓库文件体积棘轮内（+29 行）。
-- **移动端行为保持：** 当传入 `onActivate`（移动端侧栏 compact 徽章及顶栏 compact 摘要）时，点击仍打开移动端 ActionSheet（保留 `aria-expanded`），用户在其 PR 详情行单击即可原地打开 `PrDecisionConsole`，并保留 44px 触摸热区的外链图标。
+- **移动端行为保持与焦点交接：** 当传入 `onActivate`（移动端侧栏 compact 徽章及顶栏 compact 摘要）时，点击仍打开移动端 ActionSheet（保留 `aria-expanded`），用户在其 PR 详情行单击即可原地打开 `PrDecisionConsole`，并保留 44px 触摸热区的外链图标。`SidebarActionSheet` 向其 `details` 渲染函数提供 `dismissForHandoff`（经 `SessionActionSheet` 传给 `SessionDetailsContent`），交接给新对话框时抑制将焦点归还给背景触发按钮。
 - **悬停弹层收起：** 在桌面端点击徽章或顶栏 PR 按钮时主动关闭当前悬停 Tooltip/Popover（`dismissSelf` / `dismissSessionDetailsHover`），避免浮层盖在 `GitDialog` 之上。
 - **侧栏零额外占宽：** 侧栏会话行维持原有紧凑徽章宽度，不新增文字；无 `workspaceCwd` 的 standalone 会话保持外链回退。
 
