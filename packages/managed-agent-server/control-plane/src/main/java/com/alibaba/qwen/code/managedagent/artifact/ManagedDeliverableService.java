@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.AttachContentCommand;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.AttachContentOutcome;
+import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.ContentProvenance;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.DeliverablePage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.DeliverableRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.InternalRecordResult;
@@ -446,7 +447,7 @@ public class ManagedDeliverableService {
             String sessionId, String deliverableId, String writerToken,
             String workspaceId, String writerId, long writerGeneration,
             Long expectedRevision, String expectedSha256, String rawMimeType,
-            InputStream body) throws IOException {
+            ContentProvenance rawProvenance, InputStream body) throws IOException {
         authorizeInternalWriter(tenantId, sessionId, writerToken,
                 workspaceId, writerId, writerGeneration);
         String id = DeliverableValidation.validateDeliverableId(deliverableId);
@@ -454,6 +455,7 @@ public class ManagedDeliverableService {
                 expectedSha256);
         String mimeType = DeliverableValidation.validateOptionalMimeType(
                 rawMimeType);
+        ContentProvenance provenance = DeliverableValidation.validateContentProvenance(rawProvenance);
         DeliverableRecord existing = store.findDeliverableMetadata(tenantId, sessionId, id)
                 .orElseThrow(ManagedDeliverableService::notFound);
         if ("removed".equals(existing.status())) {
@@ -498,7 +500,7 @@ public class ManagedDeliverableService {
             try {
                 outcome = store.attachContent(tenantId, sessionId, id,
                         new AttachContentCommand(expectedRevision, objectKey,
-                                streamed.sha256(), streamed.sizeBytes(), mimeType),
+                                streamed.sha256(), streamed.sizeBytes(), mimeType, provenance),
                         writerAuth);
             } catch (RuntimeException error) {
                 deleteQuietly(objectKey);
