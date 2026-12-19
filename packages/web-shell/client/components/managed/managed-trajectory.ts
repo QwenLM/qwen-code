@@ -507,7 +507,7 @@ async function readManagedTrajectoryPage(
         sessionId,
         request,
       );
-      if (revision !== null) {
+      if (revision !== null && attempts !== undefined) {
         pageBounds?.attemptsCache?.set(sessionId, { revision, attempts });
       }
     }
