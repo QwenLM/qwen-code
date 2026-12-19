@@ -143,6 +143,10 @@ class ManagedSessionListQueryBudgetTest {
                 .containsExactly(shared);
         assertThat(fixture.store.planModeSupportedSessions(List.of(recordB, recordA)))
                 .containsExactly(shared);
+        // Both records carry one id, so the set above cannot say which tenant was
+        // accepted. Query tenantB alone: its child row must support nothing, which
+        // also fails if the roots filter is inverted to accept children.
+        assertThat(fixture.store.planModeSupportedSessions(List.of(recordB))).isEmpty();
     }
 
     private PageAudit auditMixedPage(int repeats) throws Exception {
