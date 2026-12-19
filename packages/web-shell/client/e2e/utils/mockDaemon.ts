@@ -930,7 +930,7 @@ const DAEMON_PATH_SEGMENTS: readonly string[] = [
   '/autofix-pr/watch-diagnostics/?',
   '/workspace/[^/?#]+/sessions/?',
   '/workspace/[^?#]+/(?:sessions/search|session-groups)/?',
-  '/workspaces/[^/?#]+/(?:voice|providers|settings|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
+  '/workspaces/[^/?#]+/(?:voice|providers|settings(?:/vision-bridge)?|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
   '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:/remove)?))?/?',
   '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
   '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',

@@ -578,11 +578,20 @@ export function planModelConfigurationPatch(
         selectedAuth === undefined ||
         selectedAuth === oldAuthType ||
         (isOpenAiFamily(selectedAuth) && isOpenAiFamily(oldAuthType));
+      // A scope may pin only the endpoint and inherit the model name from the
+      // user scope. That pin still wins the merge, so leaving it behind would
+      // point the scope at an endpoint the edited route no longer serves.
+      const inheritedName =
+        scopeResolvedModel?.name ??
+        loaded.forScope(SettingScope.User).settings.model?.name;
+      const declaresSelection =
+        scopeOriginalModel?.name !== undefined ||
+        scopeOriginalModel?.baseUrl !== undefined;
       if (
         authMatches &&
-        scopeOriginalModel?.name !== undefined &&
-        scopeResolvedModel?.name === match.model.id &&
-        (scopeResolvedModel.baseUrl ?? '') === (oldBaseUrl ?? '')
+        declaresSelection &&
+        inheritedName === match.model.id &&
+        (scopeResolvedModel?.baseUrl ?? '') === (oldBaseUrl ?? '')
       ) {
         writes.push({
           scope: selectionScope,

@@ -999,4 +999,34 @@ describe('Current column semantics and disabled states', () => {
     act(() => visionRadio.click());
     expect(props.onSelectModel).not.toHaveBeenCalled();
   });
+
+  // A duplicated route makes the daemon omit `configurationKey`, and can also
+  // list the same key twice. The purpose must still reach the row, otherwise an
+  // ambiguous non-chat route becomes selectable as the chat model.
+  it.each([
+    ['omitted configurationKey', false],
+    ['duplicated configuration key', true],
+  ] as const)(
+    'keeps the purpose guard when the route is ambiguous (%s)',
+    (_label, keepKey) => {
+      const ambiguous = providers();
+      if (keepKey) ambiguous[0].models[1].configurationKey = 'dup';
+      else delete ambiguous[0].models[1].configurationKey;
+      const duplicate = {
+        key: 'dup',
+        authType: 'openai',
+        modelId: 'deepseek-v4',
+        purpose: 'vision' as const,
+      };
+      const { container, props } = renderSection({
+        providers: ambiguous,
+        configurations: [duplicate, { ...duplicate }],
+      });
+      expect(container.textContent).toContain('Vision');
+      const visionRadio = radio(container, 'DeepSeek V4');
+      expect(visionRadio.disabled).toBe(true);
+      act(() => visionRadio.click());
+      expect(props.onSelectModel).not.toHaveBeenCalled();
+    },
+  );
 });

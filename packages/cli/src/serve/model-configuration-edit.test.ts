@@ -545,6 +545,38 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     expect(savedWorkspace.model.name).toBe('gpt-4o');
   });
 
+  it('follows a workspace that pins only the endpoint and inherits the model name', () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-4o', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+    // No `model.name` here: the workspace inherits it and pins only the route.
+    writeWorkspace({ model: { baseUrl: oldUrl } });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, { baseUrl: newUrl });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.filter((w) => w.key === 'model.baseUrl')).toEqual([
+      { scope: SettingScope.User, key: 'model.baseUrl', value: newUrl },
+      { scope: SettingScope.Workspace, key: 'model.baseUrl', value: newUrl },
+    ]);
+    loaded.setValues(plan.writes);
+
+    // The stale pin would otherwise win the merge and leave this workspace
+    // selecting an endpoint the edited route no longer serves.
+    expect(load().merged.model?.baseUrl).toBe(newUrl);
+    const savedWorkspace = JSON.parse(
+      fs.readFileSync(path.join(workspace, '.qwen', 'settings.json'), 'utf8'),
+    );
+    expect(savedWorkspace.model.baseUrl).toBe(newUrl);
+    expect(savedWorkspace.model.name).toBeUndefined();
+  });
+
   it('never writes model.baseUrl into an untrusted workspace scope', () => {
     const oldUrl = 'https://old.example/v1';
     const newUrl = 'https://new.example/v1';

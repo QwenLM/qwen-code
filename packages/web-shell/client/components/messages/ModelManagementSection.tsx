@@ -172,6 +172,8 @@ export interface ModelEntry {
   provider?: DaemonWorkspaceProviderStatus;
   model?: DaemonWorkspaceProviderModel;
   configuration?: DaemonModelConfiguration;
+  /** Purpose resolved even for an ambiguous route, where `configuration` is withheld. */
+  purposeConfiguration?: DaemonModelConfiguration;
   canSelect: boolean;
   preferences?: DaemonModelPreferenceRow;
 }
@@ -294,6 +296,20 @@ function buildEntries(
       const candidates = configurations.filter(
         (config) => config.key === model.configurationKey,
       );
+      // A duplicated route makes the daemon omit `configurationKey`, and can
+      // also list the same key twice. The window editor stays withheld in that
+      // case, but the purpose must still resolve — otherwise an ambiguous
+      // non-chat route silently becomes selectable as the chat model.
+      const purposeCandidates = model.configurationKey
+        ? uniqueConfigurations.filter(
+            (config) => config.key === model.configurationKey,
+          )
+        : uniqueConfigurations.filter(
+            (config) =>
+              config.authType === provider.authType &&
+              config.modelId === model.baseModelId &&
+              (config.baseUrl ?? '') === (model.baseUrl ?? ''),
+          );
       const rowKey = rowKeyFor(provider, model);
       const canSelect = providers.some((source) =>
         source.models.includes(model),
@@ -339,6 +355,8 @@ function buildEntries(
         provider,
         model,
         configuration: candidates.length === 1 ? candidates[0] : undefined,
+        purposeConfiguration:
+          purposeCandidates.length === 1 ? purposeCandidates[0] : undefined,
         canSelect,
         preferences: preferenceRow,
       });
@@ -1256,9 +1274,10 @@ function ModelRow({
   const { model, configuration } = entry;
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
   const currentLabel = t('settings.models.current');
+  const purposeSource = entry.purposeConfiguration ?? configuration;
   const nonChatPurpose: NonChatModelPurpose | undefined =
-    configuration && configuration.purpose !== 'chat'
-      ? configuration.purpose
+    purposeSource && purposeSource.purpose !== 'chat'
+      ? purposeSource.purpose
       : undefined;
   const purposeBadgeLabel = nonChatPurpose
     ? t(PURPOSE_BADGE_KEYS[nonChatPurpose])
