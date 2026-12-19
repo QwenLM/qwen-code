@@ -567,9 +567,21 @@ describe('the request sent after a compaction', () => {
       compactedTokens: 31_500,
       sendsStartupContext: false,
     },
+    {
+      name: 'keeps the final history as a floor when local history exceeds provider usage',
+      restoreStartupContext: true,
+      compactedTokens: 31_500,
+      sendsStartupContext: false,
+      providerTokens: 25_000,
+    },
   ])(
     'fits a repetitive-tool retry in the window and $name',
-    async ({ restoreStartupContext, compactedTokens, sendsStartupContext }) => {
+    async ({
+      restoreStartupContext,
+      compactedTokens,
+      sendsStartupContext,
+      providerTokens = 26_000,
+    }) => {
       const contextWindowSize = 32_768;
       const startupContext = user(wrapSystemReminder('skills '.repeat(1_143)));
       const message = 'go';
@@ -620,7 +632,7 @@ describe('the request sent after a compaction', () => {
         {},
         [user('x'.repeat(104_000)), model('ack')],
       );
-      chat.setLastPromptTokenCount(26_000);
+      chat.setLastPromptTokenCount(providerTokens);
 
       const events: StreamEventType[] = [];
       for await (const event of await chat.sendMessageStream(

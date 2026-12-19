@@ -87,7 +87,8 @@ import {
 import { ErrorBoundary } from './ErrorBoundary';
 import {
   BindSessionPrDialog,
-  type BindSessionPrPayload,
+  SESSION_PR_UNBIND_FEATURE,
+  useSessionPrBindController,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { resolveParentNavigationWorkspaceFacts } from './sidebar/SessionTreeControls';
@@ -338,6 +339,8 @@ function SessionOverviewPanelInner({
     connection.capabilities?.features?.includes('session_archive') ?? false;
   const sessionPrCapabilityFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
+  const sessionPrUnbindEnabled =
+    sessionPrCapabilityFeatures?.includes(SESSION_PR_UNBIND_FEATURE) ?? false;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -691,8 +694,6 @@ function SessionOverviewPanelInner({
     mutation: OverviewControlMutation;
     cards: SessionCard[];
   } | null>(null);
-  const [bindPrTarget, setBindPrTarget] = useState<SessionCard | null>(null);
-  const [bindPrError, setBindPrError] = useState<string | undefined>();
   const [batchBusy, setBatchBusy] = useState(false);
   const [footerSticky, setFooterSticky] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -1629,78 +1630,50 @@ function SessionOverviewPanelInner({
     workspace.client,
   ]);
 
-  const startBindPr = useCallback((card: SessionCard) => {
-    setActionError(null);
-    setBindPrError(undefined);
-    setBindPrTarget(card);
-  }, []);
-
-  // Supplementary PR registration — mirrors saveRename's workspace routing
-  // (current session → own session actions; other sessions → the owning
-  // workspace's metadata route; cwd-less cards → the global route). Standalone
-  // cards are excluded by the button gate (openSessionContext), not by
-  // canRenameCard — which is true for them — since their metadata route only
-  // accepts displayName.
-  const bindPrTargetRef = useRef(bindPrTarget);
-  bindPrTargetRef.current = bindPrTarget;
-  const submitBindPr = useCallback(
-    (pr: BindSessionPrPayload) => {
-      const card = bindPrTarget;
-      if (!card || batchBusy) return;
-      const ownerCwd = card.workspaceCwd || primaryCwd;
-      void runBusy(card, async () => {
-        setBindPrError(undefined);
-        try {
-          if (isCurrentCard(card)) {
-            await actions.bindSessionPr(pr);
-          } else if (card.workspaceCwd) {
-            await workspace.client
-              .workspaceByCwd(card.workspaceCwd)
-              .updateSessionMetadata(card.sessionId, { pr });
-          } else {
-            await workspace.client.updateSessionMetadata(card.sessionId, {
-              pr,
-            });
-          }
-          // A late completion must not close a dialog the user has since
-          // opened for another card.
-          if (bindPrTargetRef.current === card) {
-            setBindPrTarget(null);
-          }
-          if (ownerCwd) {
-            sessionCatalogController.refreshWorkspace(ownerCwd);
-          }
-          await reloadData();
-        } catch (err) {
-          if (ownerCwd) {
-            sessionCatalogController.refreshWorkspace(ownerCwd);
-          }
-          const message =
-            err instanceof Error
-              ? `${t('sessionsOverview.bindPrFailed')}: ${err.message}`
-              : t('sessionsOverview.bindPrFailed');
-          // Surface the failure on the still-open dialog, or on the panel's
-          // error row if the user already dismissed it.
-          if (bindPrTargetRef.current === card) {
-            setBindPrError(message);
-          } else {
-            setActionError(message);
-          }
-        }
-      });
+  const getCardWorkspaceCwd = useCallback(
+    (card: SessionCard) => card.workspaceCwd,
+    [],
+  );
+  const onBindPrSuccessRefresh = useCallback(
+    async (workspaceCwd?: string) => {
+      const ownerCwd = workspaceCwd || primaryCwd;
+      if (ownerCwd) sessionCatalogController.refreshWorkspace(ownerCwd);
+      await reloadData();
     },
-    [
-      actions,
-      batchBusy,
-      bindPrTarget,
-      isCurrentCard,
-      primaryCwd,
-      reloadData,
-      runBusy,
-      sessionCatalogController,
-      t,
-      workspace.client,
-    ],
+    [primaryCwd, reloadData, sessionCatalogController],
+  );
+  const onBindPrErrorRefresh = useCallback(
+    (workspaceCwd?: string) => {
+      const ownerCwd = workspaceCwd || primaryCwd;
+      if (ownerCwd) sessionCatalogController.refreshWorkspace(ownerCwd);
+    },
+    [primaryCwd, sessionCatalogController],
+  );
+  const wrapBindPrMutation = useCallback(
+    (card: SessionCard, run: () => Promise<void>) => {
+      void runBusy(card, run);
+    },
+    [runBusy],
+  );
+  const bindPrController = useSessionPrBindController<SessionCard>({
+    isCurrentSession: isCurrentCard,
+    getWorkspaceCwd: getCardWorkspaceCwd,
+    client: workspace.client,
+    actions,
+    canMutate: !batchBusy,
+    wrapMutation: wrapBindPrMutation,
+    onSuccessRefresh: onBindPrSuccessRefresh,
+    onErrorRefresh: onBindPrErrorRefresh,
+    onSupersededError: setActionError,
+    t,
+  });
+  const openBindPr = bindPrController.open;
+  const startBindPr = useCallback(
+    (card: SessionCard) => {
+      setActionError(null);
+      openBindPr(card);
+    },
+    [openBindPr],
   );
 
   const editingNameRef = useRef(editingName);
@@ -3762,13 +3735,21 @@ function SessionOverviewPanelInner({
         </AlertDialogContent>
       </AlertDialog>
 
-      {bindPrTarget && (
+      {bindPrController.candidate && (
         <BindSessionPrDialog
-          workspaceCwd={bindPrTarget.workspaceCwd ?? ''}
-          busy={busyIds.has(getSessionIdentity(bindPrTarget))}
-          error={bindPrError}
-          onSubmit={submitBindPr}
-          onClose={() => setBindPrTarget(null)}
+          workspaceCwd={bindPrController.candidate.workspaceCwd ?? ''}
+          busy={
+            bindPrController.submitting ||
+            busyIds.has(getSessionIdentity(bindPrController.candidate))
+          }
+          error={bindPrController.error}
+          boundPrs={bindPrController.candidate.prs}
+          unbindingPrNumber={bindPrController.unbindingPrNumber}
+          onSubmit={bindPrController.submitBind}
+          onUnbind={
+            sessionPrUnbindEnabled ? bindPrController.submitUnbind : undefined
+          }
+          onClose={bindPrController.close}
         />
       )}
     </div>
