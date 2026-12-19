@@ -520,7 +520,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,220
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_220;
+// Merging main cb63fb1e2c70 on top of the Web Shell model-scope slice (four
+// model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
+// slice's component modules staying out of the document entry) measures
+// 2,176,214 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,159),
+// +1,994 over the 2,174,220 row above. Third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_176_214;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
