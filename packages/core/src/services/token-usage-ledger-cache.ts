@@ -499,6 +499,38 @@ function isValidDayModelTotals(v: unknown): v is TokenUsageDayModelTotals {
   );
 }
 
+function isValidMonthDay(v: unknown, month: string): v is string {
+  if (
+    typeof v !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(v) ||
+    v.slice(0, 7) !== month
+  ) {
+    return false;
+  }
+  const year = Number(v.slice(0, 4));
+  const monthNum = Number(v.slice(5, 7));
+  const day = Number(v.slice(8, 10));
+  if (monthNum < 1 || monthNum > 12 || day < 1) {
+    return false;
+  }
+  const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [
+    31,
+    isLeap ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ];
+  return day <= daysInMonth[monthNum - 1]!;
+}
+
 function isValidDiskSummary(
   value: unknown,
   expected: {
@@ -544,8 +576,7 @@ function isValidDiskSummary(
   for (const dayEntry of value['days']) {
     if (
       !isObj(dayEntry) ||
-      typeof dayEntry['day'] !== 'string' ||
-      !dayEntry['day'].startsWith(`${expected.month}-`) ||
+      !isValidMonthDay(dayEntry['day'], expected.month) ||
       seenDays.has(dayEntry['day']) ||
       !Array.isArray(dayEntry['models'])
     ) {
@@ -578,7 +609,7 @@ function isValidDiskSummary(
           expected.isValidRecord(rec) &&
           typeof rec.executionId === 'string' &&
           rec.executionId.length > 0 &&
-          rec.localDate.slice(0, 7) === expected.month,
+          isValidMonthDay(rec.localDate, expected.month),
       )
     ) {
       return false;
@@ -586,13 +617,13 @@ function isValidDiskSummary(
   }
   if (
     value['latestDay'] !== undefined &&
-    (typeof value['latestDay'] !== 'string' ||
-      value['latestDay'].slice(0, 7) !== expected.month)
+    !isValidMonthDay(value['latestDay'], expected.month)
   ) {
     return false;
   }
   if (value['latestDayRecords'] !== undefined) {
     if (
+      value['latestDay'] === undefined ||
       !Array.isArray(value['latestDayRecords']) ||
       value['latestDayRecords'].length > expected.maxEvidenceRecords ||
       !value['latestDayRecords'].every(

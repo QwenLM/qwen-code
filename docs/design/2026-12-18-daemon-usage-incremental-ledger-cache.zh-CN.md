@@ -52,7 +52,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/core`）：24 个用量套件全部通过（第十一轮收口头实测 589/589），含 `token-usage-ledger-cache.test.ts`、`token-usage-ledger-cache.invalidation.test.ts` 与 `usage-record-incremental-cache.test.ts`，覆盖增量精确一致、尾部半行等待、截断/换 inode 回退、超 10,000 条月中窗口、完结月磁盘摘要命中与失效（含越月 day/latestDay 伪造拒收）、有界重试回收与身份门控 mtime 续期的加锁追加、按目录僵尸清理与符号链接 `chats/` 目录语义。
+- 单元测试（`packages/core`）：24 个用量套件全部通过（第十二轮收口头实测 591/591），含 `token-usage-ledger-cache.test.ts`、`token-usage-ledger-cache.invalidation.test.ts` 与 `usage-record-incremental-cache.test.ts`，覆盖增量精确一致、尾部半行等待、截断/换 inode 回退、超 10,000 条月中窗口、完结月磁盘摘要命中与失效（含严格日历日校验：拒收越月、同月畸形日期、非闰年 2 月 29 日与孤立 `latestDayRecords` 伪造，同时放行合法闰日）、有界重试回收与身份门控 mtime 续期的加锁追加、按目录僵尸清理与符号链接 `chats/` 目录语义。
 - 真实体量打包产物 A/B（复制 186.4 MiB `2026-11` + 170.6 MiB `2026-12` + 58.1 MiB `usage_record.jsonl`，总计 250,059,598,082 tokens / 894,243 次请求，**100% 精确一致**）：当月追加 50 行后刷新 `137.9ms → 10.3ms`（**13.4×**），稳态命中 `156.9ms → 5.7ms`（**27.5×**），冷进程重启 `307.1ms → 215.9ms`，`usage_record.jsonl` 追加 1 行后刷新 `487.7ms → 1.3ms`（**375×**）。
 
 ## 后续工作

@@ -154,4 +154,167 @@ describe('token-usage-ledger-cache active-state invalidation', () => {
       ),
     ).toBe(true);
   });
+
+  it('rejects malformed same-month calendar dates in days, executionRecords, latestDay, and orphan latestDayRecords', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 18, 10, 0, 0));
+    const completedMonth = '2026-11';
+    const file = getTokenUsageFilePath(completedMonth);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const rowA = makeRecord({
+      id: 'cal-a',
+      executionId: 'e-cal-a',
+      sessionId: 's-cal-a',
+      localDate: '2026-11-10',
+      localMonth: completedMonth,
+      model: 'model-a',
+      inputTokens: 100,
+      outputTokens: 20,
+    });
+    const rowB = makeRecord({
+      id: 'cal-b',
+      executionId: 'e-cal-b',
+      sessionId: 's-cal-b',
+      localDate: '2026-11-11',
+      localMonth: completedMonth,
+      model: 'model-b',
+      inputTokens: 200,
+      outputTokens: 40,
+    });
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify(rowA)}\n${JSON.stringify(rowB)}\n`,
+      'utf8',
+    );
+
+    const diskCachePath = ledgerCache._getTokenUsageDiskCachePathForTest(
+      root,
+      completedMonth,
+    );
+    await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    const validDisk = JSON.parse(fs.readFileSync(diskCachePath, 'utf8'));
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const expectRejected = async (crafted: unknown, forgedDayKey?: string) => {
+      fs.writeFileSync(diskCachePath, JSON.stringify(crafted), 'utf8');
+      streamSpy.mockClear();
+      const table = await loadTokenUsageDailyByModel('2026-11-01', new Map());
+      expect(streamSpy).toHaveBeenCalledTimes(1);
+      expect(table.get('2026-11-10')?.get('model-a')?.inputTokens).toBe(100);
+      expect(table.get('2026-11-11')?.get('model-b')?.inputTokens).toBe(200);
+      if (forgedDayKey !== undefined) {
+        expect(table.has(forgedDayKey)).toBe(false);
+      }
+    };
+
+    // Malformed same-month days[].day strings must all be rejected.
+    for (const badDay of [
+      '2026-11-99',
+      '2026-11-',
+      '2026-11-00',
+      '2026-11-31',
+    ]) {
+      const crafted = structuredClone(validDisk);
+      crafted.days[0].day = badDay;
+      crafted.days[0].models[0].totals.inputTokens = 996;
+      await expectRejected(crafted, badDay);
+    }
+
+    // Malformed same-month latestDay with matching latestDayRecords.
+    const badLatest = structuredClone(validDisk);
+    badLatest.latestDay = '2026-11-99';
+    badLatest.latestDayRecords = [
+      {
+        ...structuredClone(validDisk.latestDayRecords[0]),
+        localDate: '2026-11-99',
+      },
+    ];
+    await expectRejected(badLatest);
+
+    // Bare month string for latestDay with latestDayRecords omitted.
+    const bareMonthLatest = structuredClone(validDisk);
+    bareMonthLatest.latestDay = '2026-11';
+    delete bareMonthLatest.latestDayRecords;
+    await expectRejected(bareMonthLatest);
+
+    // Malformed same-month localDate inside executionRecords.
+    const badExecDate = structuredClone(validDisk);
+    badExecDate.executionRecords[0].localDate = '2026-11-99';
+    await expectRejected(badExecDate);
+
+    // Orphan latestDayRecords without latestDay.
+    const orphanLatestRecords = structuredClone(validDisk);
+    delete orphanLatestRecords.latestDay;
+    orphanLatestRecords.latestDayRecords = [];
+    await expectRejected(orphanLatestRecords);
+
+    // Untampered baseline still hits the disk summary with zero ledger streams.
+    fs.writeFileSync(diskCachePath, JSON.stringify(validDisk), 'utf8');
+    streamSpy.mockClear();
+    const benign = await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    expect(streamSpy).not.toHaveBeenCalled();
+    expect(benign.get('2026-11-10')?.get('model-a')?.inputTokens).toBe(100);
+    expect(benign.get('2026-11-11')?.get('model-b')?.inputTokens).toBe(200);
+  });
+
+  it('enforces leap-year calendar bounds (accepts 2024-02-29, rejects 2026-02-29)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 18, 10, 0, 0));
+
+    // Leap year: 2024-02-29 is valid and must hit the disk cache with 0 streams.
+    const leapMonth = '2024-02';
+    const leapFile = getTokenUsageFilePath(leapMonth);
+    fs.mkdirSync(path.dirname(leapFile), { recursive: true });
+    fs.writeFileSync(
+      leapFile,
+      `${JSON.stringify(
+        makeRecord({
+          id: 'leap-1',
+          executionId: 'e-leap-1',
+          localDate: '2024-02-29',
+          localMonth: leapMonth,
+          inputTokens: 123,
+        }),
+      )}\n`,
+      'utf8',
+    );
+    await loadTokenUsageDailyByModel('2024-02-01', new Map());
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const leapHit = await loadTokenUsageDailyByModel('2024-02-01', new Map());
+    expect(streamSpy).not.toHaveBeenCalled();
+    expect(leapHit.get('2024-02-29')?.get('qwen-max')?.inputTokens).toBe(123);
+
+    // Non-leap year: forged 2026-02-29 must be rejected and fall back to full scan.
+    const nonLeapMonth = '2026-02';
+    const nonLeapFile = getTokenUsageFilePath(nonLeapMonth);
+    fs.writeFileSync(
+      nonLeapFile,
+      `${JSON.stringify(
+        makeRecord({
+          id: 'nonleap-1',
+          executionId: 'e-nonleap-1',
+          localDate: '2026-02-28',
+          localMonth: nonLeapMonth,
+          inputTokens: 456,
+        }),
+      )}\n`,
+      'utf8',
+    );
+    streamSpy.mockClear();
+    await loadTokenUsageDailyByModel('2026-02-01', new Map());
+    const nonLeapCache = ledgerCache._getTokenUsageDiskCachePathForTest(
+      root,
+      nonLeapMonth,
+    );
+    const nonLeapDisk = JSON.parse(fs.readFileSync(nonLeapCache, 'utf8'));
+    nonLeapDisk.days[0].day = '2026-02-29';
+    nonLeapDisk.days[0].models[0].totals.inputTokens = 999;
+    fs.writeFileSync(nonLeapCache, JSON.stringify(nonLeapDisk), 'utf8');
+
+    streamSpy.mockClear();
+    const res = await loadTokenUsageDailyByModel('2026-02-01', new Map());
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(res.has('2026-02-29')).toBe(false);
+    expect(res.get('2026-02-28')?.get('qwen-max')?.inputTokens).toBe(456);
+  });
 });
