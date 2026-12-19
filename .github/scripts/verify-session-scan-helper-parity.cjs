@@ -2324,11 +2324,16 @@ try {
     peEnotdirR,
     'committed and rebuilt ENOTDIR project-export outputs differ',
   );
-  assert.deepEqual(
-    JSON.parse(peEnotdirC.slice(2)),
-    { status: 'fallback', reason: 'open_error' },
-    'an unopenable transcript must report open_error',
-  );
+  // The reason comes from the OS error kind: Unix reports ENOTDIR (→ Fallback →
+  // open_error) while Windows maps this path to NotFound (→ Skip), so only the
+  // Unix mapping is pinned here. The equality above still covers both platforms.
+  if (isUnix) {
+    assert.deepEqual(
+      JSON.parse(peEnotdirC.slice(2)),
+      { status: 'fallback', reason: 'open_error' },
+      'an unopenable transcript must report open_error',
+    );
+  }
   if (isUnix) {
     const peLink = path.join(tmp, 'pe-symlink.jsonl');
     fs.symlinkSync(peFile, peLink);
