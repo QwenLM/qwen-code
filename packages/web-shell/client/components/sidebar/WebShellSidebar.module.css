@@ -1347,49 +1347,85 @@ button.livePendingSession:hover {
   outline-offset: 1px;
 }
 
-.sessionTreeToggle[data-child-status='approval'],
-.sessionTreeToggle[data-child-status='input'] {
+.sessionTreeToggle[data-child-status='approval'] {
   border-color: color-mix(
     in srgb,
-    var(--warning-color, #d29922) 45%,
+    var(--session-approval-color) 40%,
     transparent
   );
   background: color-mix(
     in srgb,
-    var(--warning-color, #d29922) 14%,
+    var(--session-approval-color) 10%,
     transparent
   );
-  color: var(--warning-color, #d29922);
+  color: var(--session-approval-color);
+}
+
+.sessionTreeToggle[data-child-status='input'] {
+  border-color: color-mix(
+    in srgb,
+    var(--session-question-color) 40%,
+    transparent
+  );
+  background: color-mix(
+    in srgb,
+    var(--session-question-color) 10%,
+    transparent
+  );
+  color: var(--session-question-color);
 }
 
 .sessionTreeToggle[data-child-status='error'] {
   border-color: color-mix(
     in srgb,
-    var(--destructive, #f85149) 45%,
+    var(--session-error-color, var(--destructive, #f85149)) 40%,
     transparent
   );
-  background: color-mix(in srgb, var(--destructive, #f85149) 14%, transparent);
-  color: var(--destructive, #f85149);
+  background: color-mix(
+    in srgb,
+    var(--session-error-color, var(--destructive, #f85149)) 10%,
+    transparent
+  );
+  color: var(--session-error-color, var(--destructive, #f85149));
 }
 
 .sessionTreeToggle[data-child-status='running'] {
   border-color: color-mix(
     in srgb,
-    var(--success-color, #3fb950) 40%,
+    var(
+        --session-running-color,
+        var(--status-running-fg, var(--agent-blue-500))
+      )
+      40%,
     transparent
   );
   background: color-mix(
     in srgb,
-    var(--success-color, #3fb950) 12%,
+    var(
+        --session-running-color,
+        var(--status-running-fg, var(--agent-blue-500))
+      )
+      10%,
     transparent
   );
-  color: var(--success-color, #3fb950);
+  color: var(
+    --session-running-color,
+    var(--status-running-fg, var(--agent-blue-500))
+  );
 }
 
 .sessionTreeToggle[data-child-status='unread'] {
-  border-color: color-mix(in srgb, var(--agent-blue-500) 40%, transparent);
-  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
-  color: var(--agent-blue-500);
+  border-color: color-mix(
+    in srgb,
+    var(--session-running-color, var(--agent-blue-500)) 40%,
+    transparent
+  );
+  background: color-mix(
+    in srgb,
+    var(--session-running-color, var(--agent-blue-500)) 10%,
+    transparent
+  );
+  color: var(--session-running-color, var(--agent-blue-500));
 }
 
 .sessionTreeCountBadgeDot {
@@ -1420,11 +1456,31 @@ button.livePendingSession:hover {
 }
 
 .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
-  animation: sidebarPulse 1.6s ease-in-out infinite;
+  width: 11px;
+  height: 11px;
+  border-radius: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+  stroke-width: 2.2;
+  animation: sidebarSpin 1.15s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
+    animation: none;
+  }
+
+  .sessionTreeToggle[data-child-status='running']
+    .sessionTreeCountBadgeDot
+    svg {
     animation: none;
   }
 }
@@ -1897,13 +1953,13 @@ button.livePendingSession:hover {
 }
 
 .sessionStatusDot {
-  color: var(--agent-blue-500);
+  color: var(--session-running-color, var(--agent-blue-500));
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 14%, transparent);
-  animation: sidebarPulse 1.6s ease-in-out infinite;
+  box-shadow: none;
+  animation: none;
 }
 
 .sessionStatusDot[data-web-shell-session-completed-unread],
@@ -1926,43 +1982,32 @@ button.livePendingSession:hover {
 /* Outrank `.sessionDetailsRow svg` (specificity 0,1,1) so details popovers
    inherit the exact status color instead of falling back to muted gray. */
 .sessionStatusShape.sessionStatusShape svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex: 0 0 auto;
   color: inherit;
-  stroke-width: 2;
+  stroke-width: 1.7;
 }
 
 .sessionStatusDotRunning {
-  color: var(--status-running-fg, var(--agent-blue-500));
+  color: var(
+    --session-running-color,
+    var(--status-running-fg, var(--agent-blue-500))
+  );
 }
 
 .sessionStatusDotRunning svg {
-  animation: sidebarSpin 0.9s linear infinite;
+  animation: sidebarSpin 1.15s linear infinite;
 }
 
-/* Backoff waits use the same status slot in amber so a stuck channel is visible
-   without adding row width. */
+/* Backoff waits stay static so concurrent retrying rows do not compete with
+   the running spinner for motion attention. */
 .sessionStatusDotRetrying {
-  color: var(--warning-color, #d29922);
-}
-
-.sessionStatusDotRetrying svg {
-  animation: sidebarSpin 2.4s linear infinite;
+  color: var(--session-retrying-color, var(--warning-color, #d29922));
 }
 
 .sessionErrorDot {
-  color: var(--error-color, var(--destructive));
-}
-
-@keyframes sidebarStatusBreathe {
-  0%,
-  100% {
-    opacity: 0.65;
-  }
-  50% {
-    opacity: 1;
-  }
+  color: var(--session-error-color, var(--error-color, var(--destructive)));
 }
 
 .sessionSourceIcon {
@@ -1990,7 +2035,7 @@ button.livePendingSession:hover {
   height: 6px;
   border-radius: 999px;
   background: currentColor;
-  color: var(--agent-blue-500);
+  color: var(--session-running-color, var(--agent-blue-500));
   animation: sidebarPulse 1.6s ease-in-out infinite;
 }
 
@@ -2050,6 +2095,7 @@ button.livePendingSession:hover {
       .sessionLoading,
       .sessionAttention,
       .sessionRetryingBadge,
+      .sessionErrorBadge,
       .sessionContinuation,
       .sessionGitIcon,
       .sessionSourceIcon
@@ -2060,16 +2106,18 @@ button.livePendingSession:hover {
 }
 
 .sessionAttention {
-  min-height: 22px;
+  min-height: 18px;
   display: inline-flex;
   align-items: center;
-  padding: 1px 9px;
+  padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
   color: var(--session-approval-color);
-  font-size: var(--web-shell-text-xs, 12px);
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 1.66667;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -2078,62 +2126,117 @@ button.livePendingSession:hover {
 }
 
 .sessionContinuation {
-  min-height: 22px;
+  min-height: 18px;
   display: inline-flex;
   align-items: center;
-  padding: 1px 9px;
+  padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
-  color: color-mix(in srgb, var(--warning-color) 95%, var(--foreground));
-  font-size: var(--web-shell-text-xs, 12px);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
+  color: var(--session-continuation-color, var(--muted-foreground));
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 1.66667;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .sessionRetryingBadge {
-  min-height: 22px;
+  min-height: 18px;
   display: inline-flex;
   align-items: center;
-  padding: 1px 9px;
+  padding: 0 4px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
-  color: color-mix(in srgb, var(--warning-color) 95%, var(--foreground));
-  font-size: var(--web-shell-text-xs, 12px);
+  background: transparent;
+  color: var(--session-retrying-color, var(--warning-color));
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 1.66667;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .sessionErrorBadge,
 .sessionBackgroundBadge {
-  min-height: var(--session-secondary-meta-height);
+  min-height: 18px;
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  padding: 0 6px;
   border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
   font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 1.63637;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .sessionErrorBadge {
-  background: color-mix(
-    in srgb,
-    var(--error-color, var(--destructive)) 12%,
-    transparent
-  );
-  color: var(--error-color, var(--destructive));
+  color: var(--session-error-color, var(--error-color, var(--destructive)));
 }
 
 .sessionBackgroundBadge {
-  background: color-mix(
-    in srgb,
-    var(--session-background-color) 12%,
-    transparent
-  );
   color: var(--session-background-color);
+}
+
+/* De-emphasize repeated status pills inside Recent so primary workspace rows
+   carry the visual hierarchy while keeping badges readable (opacity: 1) when
+   a workspace is collapsed or in standalone mode. */
+.sidebar
+  [data-testid='recent-sessions']
+  :is(
+    .sessionAttention,
+    .sessionContinuation,
+    .sessionRetryingBadge,
+    .sessionErrorBadge
+  ) {
+  background: transparent;
+  box-shadow: none;
+}
+
+.sidebar
+  [data-testid='recent-sessions']
+  .sessionRow:not(.detailedRow)
+  :is(
+    .sessionAttention,
+    .sessionContinuation,
+    .sessionRetryingBadge,
+    .sessionErrorBadge
+  ) {
+  padding-inline: 2px;
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionAttention {
+  color: color-mix(
+    in srgb,
+    var(--session-approval-color) 72%,
+    var(--muted-foreground)
+  );
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionAttentionUserInput {
+  color: color-mix(
+    in srgb,
+    var(--session-question-color) 72%,
+    var(--muted-foreground)
+  );
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionRetryingBadge {
+  color: color-mix(
+    in srgb,
+    var(--session-retrying-color, var(--warning-color)) 72%,
+    var(--muted-foreground)
+  );
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionErrorBadge {
+  color: color-mix(
+    in srgb,
+    var(--session-error-color, var(--error-color, var(--destructive))) 72%,
+    var(--muted-foreground)
+  );
 }
 
 .sessionGitIcon {
@@ -2207,6 +2310,8 @@ button.livePendingSession:hover {
     .sessionMetaSlot:has([data-state='open']) .sessionAttention,
     .sessionMetaSlot:has(.sessionActions:focus-within) .sessionRetryingBadge,
     .sessionMetaSlot:has([data-state='open']) .sessionRetryingBadge,
+    .sessionMetaSlot:has(.sessionActions:focus-within) .sessionErrorBadge,
+    .sessionMetaSlot:has([data-state='open']) .sessionErrorBadge,
     .sessionMetaSlot:has(.sessionActions:focus-within) .sessionContinuation,
     .sessionMetaSlot:has([data-state='open']) .sessionContinuation,
     .sessionMetaSlot:has(.sessionActions:focus-within) .sessionSourceIcon,
@@ -2240,11 +2345,13 @@ button.livePendingSession:hover {
      cannot reach them and a row hover would erase the only status cue. */
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionAttention,
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionRetryingBadge,
+  .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionErrorBadge,
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionContinuation,
   .sessionMetaSlot:hover .sessionGitIcon,
   .sessionMetaSlot:hover .sessionLoading,
   .sessionMetaSlot:hover .sessionAttention,
   .sessionMetaSlot:hover .sessionRetryingBadge,
+  .sessionMetaSlot:hover .sessionErrorBadge,
   .sessionMetaSlot:hover .sessionContinuation {
     opacity: 0;
   }
@@ -2335,7 +2442,9 @@ button.livePendingSession:hover {
   line-height: 1.63637;
 }
 
-.sessionSecondaryMeta .sessionRetryingBadge {
+.sessionSecondaryMeta .sessionRetryingBadge,
+.sessionSecondaryMeta .sessionErrorBadge,
+.sessionSecondaryMeta .sessionBackgroundBadge {
   min-height: var(--session-secondary-meta-height);
   font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.63637;
@@ -2504,6 +2613,7 @@ button.livePendingSession:hover {
 .detailedRow :is(.sessionAttention, .sessionContinuation) {
   order: -1;
   background: none;
+  box-shadow: none;
   padding-inline: 0;
 }
 
@@ -2511,6 +2621,7 @@ button.livePendingSession:hover {
   :is(.sessionRetryingBadge, .sessionErrorBadge, .sessionBackgroundBadge) {
   order: -1;
   background: none;
+  box-shadow: none;
   padding-inline: 0;
 }
 
@@ -2885,6 +2996,7 @@ button.livePendingSession:hover {
     .sessionLoading,
     .sessionAttention,
     .sessionRetryingBadge,
+    .sessionErrorBadge,
     .sessionContinuation,
     .sessionSourceIcon
   ),
@@ -2896,6 +3008,7 @@ button.livePendingSession:hover {
     .sessionLoading,
     .sessionAttention,
     .sessionRetryingBadge,
+    .sessionErrorBadge,
     .sessionContinuation,
     .sessionSourceIcon
   ) {
@@ -3885,10 +3998,6 @@ button.livePendingSession:hover {
 
 .sessionBackgroundRunning {
   color: var(--session-background-color);
-}
-
-.sessionBackgroundRunning svg {
-  animation: sidebarStatusBreathe 2.4s ease-in-out infinite;
 }
 
 .sessionApprovalDot {
