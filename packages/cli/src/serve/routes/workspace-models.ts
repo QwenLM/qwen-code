@@ -538,9 +538,17 @@ export function registerWorkspaceModelsRoutes(
         }
       }
       let runtimeSync: ServeModelProviderRuntimeSyncResult | undefined;
-      if (shouldSyncRuntime(target, plan.settingScope)) {
+      // Preference migration and the active-selection follow can write the User
+      // scope for a workspace-owned model, so reload must fan out like DELETE's
+      // or sibling workspaces keep serving the old route.
+      const syncScope = plan.writes.some(
+        (write) => write.scope === SettingScope.User,
+      )
+        ? SettingScope.User
+        : plan.settingScope;
+      if (shouldSyncRuntime(target, syncScope)) {
         try {
-          runtimeSync = await syncRuntime(target, plan.settingScope, 'PATCH');
+          runtimeSync = await syncRuntime(target, syncScope, 'PATCH');
         } catch (error) {
           if (sendGenerationClosedError(res, error)) return;
           runtimeSync = { status: 'failed' };

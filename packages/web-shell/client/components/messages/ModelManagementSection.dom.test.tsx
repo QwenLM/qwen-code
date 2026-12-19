@@ -1056,4 +1056,74 @@ describe('Current column semantics and disabled states', () => {
       expect(props.onSelectModel).toHaveBeenCalledTimes(expectDisabled ? 0 : 1);
     },
   );
+
+  // The two sides of the route fallback reach the client through different
+  // normalizers: the configuration endpoint gains a trailing slash on a bare
+  // origin while the provider row keeps it verbatim.
+  it('matches a duplicated bare-origin route despite endpoint normalization', () => {
+    const bare = providers();
+    delete bare[0].models[0].configurationKey;
+    const duplicate = {
+      key: 'dup',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      baseUrl: 'https://api.openai.com/',
+      purpose: 'vision' as const,
+      scope: 'user' as const,
+    };
+    const { container, props } = renderSection({
+      providers: bare,
+      configurations: [duplicate, { ...duplicate }],
+    });
+    const rowRadio = radio(container, 'GPT-4o');
+    expect(rowRadio.disabled).toBe(true);
+    act(() => rowRadio.click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
+  });
+
+  // Two scopes can describe one route under different keys. The registry serves
+  // the user-scope entry first, so that entry decides the purpose.
+  it.each([
+    ['user image, workspace chat', 'image', true],
+    ['user chat, workspace image', 'chat', false],
+  ] as const)(
+    'follows registry precedence for one route described by two scopes (%s)',
+    (_label, userPurpose, expectDisabled) => {
+      const split = providers();
+      delete split[0].models[0].configurationKey;
+      split[0].models[0].baseUrl = 'https://api.openai.com/v1';
+      // A checked radio does not fire onChange, so make this row non-current to
+      // observe the selectable arm actually reaching the handler.
+      split[0].models[0].isCurrent = false;
+      split[0].current = false;
+      const route = {
+        authType: 'openai',
+        modelId: 'gpt-4o',
+        baseUrl: 'https://api.openai.com/v1',
+      };
+      const workspacePurpose = userPurpose === 'image' ? 'chat' : 'image';
+      const { container, props } = renderSection({
+        providers: split,
+        currentModelId: undefined,
+        configurations: [
+          {
+            ...route,
+            key: 'ws-key',
+            scope: 'workspace' as const,
+            purpose: workspacePurpose,
+          },
+          {
+            ...route,
+            key: 'user-key',
+            scope: 'user' as const,
+            purpose: userPurpose,
+          },
+        ],
+      });
+      const rowRadio = radio(container, 'GPT-4o');
+      expect(rowRadio.disabled).toBe(expectDisabled);
+      act(() => rowRadio.click());
+      expect(props.onSelectModel).toHaveBeenCalledTimes(expectDisabled ? 0 : 1);
+    },
+  );
 });

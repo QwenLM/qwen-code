@@ -185,6 +185,10 @@ function rowKeyFor(
   return `${provider.authType}:${model.modelId}:${model.baseUrl ?? ''}`;
 }
 
+function trimEndpointSlash(url: string | undefined): string {
+  return (url ?? '').replace(/\/+$/, '');
+}
+
 function hostOf(url: string | undefined): string | undefined {
   if (!url) return undefined;
   try {
@@ -306,16 +310,27 @@ function buildEntries(
       // also list the same key twice. The window editor stays withheld in that
       // case, but the purpose must still resolve — otherwise an ambiguous
       // non-chat route silently becomes selectable as the chat model.
-      const purposeCandidates = model.configurationKey
+      // Match the route, not the key: two scopes can describe the same route
+      // under different keys, and the registry serves the user-scope entry
+      // first. Endpoints reach the two sides through different normalizers, so
+      // compare them without a trailing slash.
+      const purposeMatches = model.configurationKey
         ? uniqueConfigurations.filter(
             (config) => config.key === model.configurationKey,
           )
-        : uniqueConfigurations.filter(
-            (config) =>
-              config.authType === provider.authType &&
-              config.modelId === model.baseModelId &&
-              (config.baseUrl ?? '') === (model.baseUrl ?? ''),
-          );
+        : uniqueConfigurations
+            .filter(
+              (config) =>
+                config.authType === provider.authType &&
+                config.modelId === model.baseModelId &&
+                trimEndpointSlash(config.baseUrl) ===
+                  trimEndpointSlash(model.baseUrl),
+            )
+            .sort(
+              (a, b) =>
+                (a.scope === 'user' ? 0 : 1) - (b.scope === 'user' ? 0 : 1),
+            );
+      const purposeCandidates = purposeMatches.slice(0, 1);
       const rowKey = rowKeyFor(provider, model);
       const canSelect = providers.some((source) =>
         source.models.includes(model),

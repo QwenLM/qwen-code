@@ -532,6 +532,13 @@ describe('PATCH /workspaces/:workspace/models', () => {
       ),
     ).toBe(true);
     expect(h.siblingBridge.publishWorkspaceEvent).toHaveBeenCalled();
+    // Broadcasting is only half of it: the live reload must fan out too, which
+    // requires upgrading the sync scope to User like the DELETE path does.
+    expect(h.syncModelProvidersRuntime).toHaveBeenCalledWith(
+      SettingScope.User,
+      'PATCH',
+      expect.anything(),
+    );
   });
 
   it('fails closed for unknown, untrusted, closed, and invalid-clientId requests without touching primary', async () => {
