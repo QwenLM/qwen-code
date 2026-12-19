@@ -32,6 +32,7 @@ vi.mock('./acp-session-bridge.js', async (importOriginal) => {
   };
 });
 import {
+  captureWorkspaceEntryCurrency,
   resolveContainedCwd,
   resolveContainedCwdOrFail,
   resolveSessionManagedGitCwd,
@@ -1508,5 +1509,28 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('captureWorkspaceEntryCurrency', () => {
+  it('treats an active internal managed entry as current and a replaced generation as stale', () => {
+    const internal = {
+      ...makeRuntime(),
+      workspaceId: 'ws-live',
+      workspaceCwd: '/work/conversations',
+      primary: false,
+      provenance: 'live-conversation' as const,
+      removable: false,
+    };
+    const registry = createWorkspaceRegistry([makeRuntime(), internal]);
+    const entry = registry.getManagedEntryByWorkspaceId('ws-live');
+    expect(entry).toBeDefined();
+    expect(captureWorkspaceEntryCurrency(registry, entry!).isCurrent()).toBe(
+      true,
+    );
+    registry.beginReplacement(entry!, 'policy-2');
+    expect(captureWorkspaceEntryCurrency(registry, entry!).isCurrent()).toBe(
+      false,
+    );
   });
 });
