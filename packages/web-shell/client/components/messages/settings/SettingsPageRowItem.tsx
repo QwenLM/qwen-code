@@ -58,6 +58,7 @@ import {
   isSettingVisibleInScope,
   isSettingWritableInScope,
 } from '../settings-search';
+import { isUserOnlySetting } from '../settings-scope-policy';
 import { SettingsRow } from './SettingsRow';
 import {
   AUTO_COMPACT_THRESHOLD_KEY,
@@ -703,6 +704,7 @@ export function SettingsPageRowItem({
     isSettingHonoredInScope(setting, scope) && scopeHasValue(setting, scope);
   const otherScope: Scope = scope === 'workspace' ? 'user' : 'workspace';
   const otherScopeHasValue =
+    !isUserOnlySetting(setting) &&
     setting.key !== 'general.displayLanguage' &&
     isSettingHonoredInScope(setting, otherScope) &&
     scopeHasValue(setting, otherScope);

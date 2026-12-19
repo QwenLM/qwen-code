@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -166,6 +172,19 @@ describe('useContextUsageControls compression feedback state', () => {
     expect(h.controls.disabledReason).toBe('goal_loading');
 
     h.update({ goalState: null });
+    expect(h.controls.disabledReason).toBe('goal_loading');
+
+    h.update({ commands: undefined, goalState: undefined });
+    expect(h.controls.disabledReason).toBe('commands_loading');
+
+    h.update({ commands: [], goalState: null });
+    expect(h.controls.disabledReason).toBe('unsupported');
+
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+      ],
+    });
     expect(h.controls.disabledReason).toBe('goal_loading');
 
     h.update({
