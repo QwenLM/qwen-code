@@ -6,6 +6,7 @@
 
 import React from 'react';
 import { render } from 'ink-testing-library';
+import stripAnsi from 'strip-ansi';
 import type { ToolMessageProps } from './ToolMessage.js';
 import { formatInlineToolArgs, ToolMessage } from './ToolMessage.js';
 import { toggleKeyHint } from './ConversationMessages.js';
@@ -2002,6 +2003,30 @@ describe('<ToolMessage />', () => {
 
     expect(lastFrame()).toContain('MockMarkdown:Selected Staging');
     expect(lastFrame()).not.toContain('ask_user_question_answers');
+  });
+
+  it('formats only question labels within the tool height limit', () => {
+    const { lastFrame } = renderWithContext(
+      <ToolMessage
+        {...baseProps}
+        name="AskUserQuestion"
+        availableTerminalHeight={11}
+        resultDisplay={{
+          type: 'ask_user_question_answers',
+          text: 'User has provided the following answers:\n\n**Color**: Blue\n**Note**: first\n**B**: embedded',
+          answers: [
+            { question: 'Which color?', answer: 'Blue' },
+            { question: 'Any notes?', answer: 'first\n**B**: embedded' },
+          ],
+        }}
+      />,
+      StreamingState.Idle,
+    );
+
+    const output = stripAnsi(lastFrame() ?? '');
+    expect(output).toContain('User has provided the following answers:');
+    expect(output).toContain('Color: Blue\n  Note: first\n  **B**: embedded');
+    expect(output).not.toContain('lines hidden');
   });
 
   it('renders MCP App fallback text instead of stringifying HTML', () => {
