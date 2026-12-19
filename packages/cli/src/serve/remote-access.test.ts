@@ -408,6 +408,35 @@ it('exposes parsed certificate metadata for TLS listeners and keeps the trimmed 
   }
 });
 
+it('compacts multi-field certificate distinguished names with ", "', async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'qwen-remote-tls-dn-'));
+  const cert = join(dir, 'cert.pem');
+  const key = join(dir, 'key.pem');
+  writeFileSync(cert, TEST_TLS_MULTI_DN_CERT);
+  writeFileSync(key, TEST_TLS_MULTI_DN_KEY);
+  const harness = await startHarness({ cert, key });
+  try {
+    const enabled = await (
+      await fetch(`${harness.local}/remote-access/enable`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: '127.0.0.1', port: 0 }),
+      })
+    ).json();
+    const parsed = new X509Certificate(TEST_TLS_MULTI_DN_CERT);
+    expect(parsed.subject).toContain('\n');
+    expect(enabled.certificate).toEqual({
+      subject: 'CN=remote.example, O=Qwen Test, OU=Serve',
+      issuer: 'CN=remote.example, O=Qwen Test, OU=Serve',
+      fingerprintSha256: parsed.fingerprint256,
+      validTo: parsed.validTo,
+    });
+  } finally {
+    await closeHarness(harness);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('omits certificate metadata when TLS is not configured', async () => {
   const enabled = await (await manage('enable', { port: 0 })).json();
   expect(enabled.active).toBe(true);
@@ -501,6 +530,61 @@ ARaOwZHpfsTw4Aq74yAWUKXumVGFXQpZMRj/QWgQEItTYF7rJVARIssv5miDbHvW
 1Qm2tDpPnmCd1BedIYWCnHA=
 -----END PRIVATE KEY-----
 `;
+
+// Multi-RDN subject/issuer to pin the ", " compaction of parsed DNs.
+const TEST_TLS_MULTI_DN_CERT = `-----BEGIN CERTIFICATE-----
+MIIDdjCCAl6gAwIBAgIUN0RfDKZxpyjy0qKqsNrehO98hoAwDQYJKoZIhvcNAQEL
+BQAwPTEXMBUGA1UEAwwOcmVtb3RlLmV4YW1wbGUxEjAQBgNVBAoMCVF3ZW4gVGVz
+dDEOMAwGA1UECwwFU2VydmUwHhcNMjYxMjE4MjM1NjAwWhcNMzYxMjE1MjM1NjAw
+WjA9MRcwFQYDVQQDDA5yZW1vdGUuZXhhbXBsZTESMBAGA1UECgwJUXdlbiBUZXN0
+MQ4wDAYDVQQLDAVTZXJ2ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEB
+AOCidDfPpOFVxAY7xahlCCU7Ghh17qb+DUIe0n3MkRjzKMeCokHdKLbKlm8tWAIE
+15btYOBpUzqx6U+GT/SrFAJP/xT8V7i2DBwit7GezE835ujuxImZbddEirRQ/DgD
+8GWqPbXoLkV0FM5MmW1Zn5DkV8zAbAZC9SVKZd88ld2+zAzHGW3i9cK7GxYRXvL/
+kkbO9tumFU4RZX8fEPUuer9u4G1f9uRVC8/pwdVHIkmaw0fM5LowiFPZszSx7wZt
+daqz2LZtKFy48bK2QWjN8Wy1NFqjfNKZWup12bKSozOKNGRYmPAaYOfLNf8D6kYe
+CQde4ZMuOSifAR2FxI/nrAkCAwEAAaNuMGwwHQYDVR0OBBYEFNjAylAcqidbs4Nw
+xtglzMOUfnbVMB8GA1UdIwQYMBaAFNjAylAcqidbs4NwxtglzMOUfnbVMA8GA1Ud
+EwEB/wQFMAMBAf8wGQYDVR0RBBIwEIIOcmVtb3RlLmV4YW1wbGUwDQYJKoZIhvcN
+AQELBQADggEBADI98UPzlMrBi0Ysz8Hp3m58UoJq7FyEfiSP8y5UUOnFasOEH3Gg
+eE8B8Ea1WpnKhxuZMvaxSU2h/QAkw6BpBVapnuF8qFVsxre8Wc6FI9S7YtYulZv9
+bJprhz5P96NyLWGIKLExSdGw4Q36TkeaZk2gxUNjuG2dx+xFEjetnZFBbzwoT0i5
+k40K04NZjXjD3aSZc0CFEBsRBo4JZtnnuGlTZ0/Au/liTahnR8Ypre/PkceH6qGS
+2GNFiqLFbv/TQe3XVYSmoeTrFj+Mgrkty6Fb5LVGnKKHZK7IsvcO1ke/R9uB0LVi
+A/kf3e/OJTnsQ7se7JNLdo18kHtRce8/ECU=
+-----END CERTIFICATE-----
+`;
+
+const TEST_TLS_MULTI_DN_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDgonQ3z6ThVcQG
+O8WoZQglOxoYde6m/g1CHtJ9zJEY8yjHgqJB3Si2ypZvLVgCBNeW7WDgaVM6selP
+hk/0qxQCT/8U/Fe4tgwcIrexnsxPN+bo7sSJmW3XRIq0UPw4A/Blqj216C5FdBTO
+TJltWZ+Q5FfMwGwGQvUlSmXfPJXdvswMxxlt4vXCuxsWEV7y/5JGzvbbphVOEWV/
+HxD1Lnq/buBtX/bkVQvP6cHVRyJJmsNHzOS6MIhT2bM0se8GbXWqs9i2bShcuPGy
+tkFozfFstTRao3zSmVrqddmykqMzijRkWJjwGmDnyzX/A+pGHgkHXuGTLjkonwEd
+hcSP56wJAgMBAAECggEAKbM+q9WqIAKR3y5dZQNMXcz47S2HXgyvXWTnYl8FWIJb
+QZ4ojN2HX1eAUaczPTy04Nm0MDSdNLouO4sNcLgJgNxk1/p4NlvlJ5vySdDW0KXq
+AbfBWGHZGCsrLIoUKDni+Jx/1DMD0/TWn+1sVfZbPsSE4AeghhEL/R4whx5yG7Wk
+lZ69kNkJa3RWFEzcFPEtFLkUb8X4OOUpN1nWaophj8XA7Hn0xgL4blEN6yi/NcTq
+Y3M8roTPKHN6TBB9u//4V+W53YfdYk92DH/FiGqCUxvGrkufZ853GrkRp5pJyETR
+8Z8h+z02y6YvlgeeK6RwRmOhBZjnqc+dWv51+p044QKBgQDyP53cE5ysqT4L/sXD
+UM8ixwv6ZI6KxAIeB0RGkesFI9bBEOty90z6BUk4XN5CUhrLU6it17ZGcsoR2qLY
+TWvn8WlogpMqyYOnqRaUP12FW4S8ba72kkjHm5nCcU4PI7EWmswcqV38EVpg31Nq
+oWotgevo+ADffMkXkhyuCyzf5QKBgQDtYt6u3PnwSnrhX7P4LnjyV4aHSLTPn7Q/
+gOFx4EefpZ/vgZjkYl5VWiVkjsjcoZpPZccJWrlDvxXil6dwWjIna06GheFAfFan
+l57gSmPzFQ8ZkhaegQBX3Bd20JEZ1jjFGyDB6xfCNHqcudyZVJpbJWoPxNejxFgO
+GmrgiySxVQKBgHm1yrtKwzngokLmkzfpftiLRxJbuV4w0puBrSUDpR/k/L3toU4W
+v/8R7tK5nhWWKM4lTydgrLzCaZIE1jJ025UiLoKKsCQcMOBozOZY28Tn0U3WkcRi
+hNx86gjOYpiqpwujZI+17Hl7wnvPWJrHVJBeqUdYax/eEy6bg3tSNA6dAoGAFLCZ
+WARKhHb5XstIlEj4oaafQwtDNxVkUGSbQaGanH+DAQz6lm08a5P/zlPjjddH68Oj
+JV2S6CSvc6BkJ5a06Fqh7XedulEb/F9qqYHSVE1xk3j4H7h+nym/octr2iShrgw/
+PqeO2o5YYXCRmYuWKHuKUvWFFfD2+8OxrQBzokECgYEA5FvDji3u/BwKKvO5ksbf
+wOOLuE++5raPkFBsuc9L8pdsq8BogfU7uYxPz9CWToQGBtaW1kM+d8xHq5hae05v
+JxxvksC/DSfbLWr+LgwhS4TxD/v85796lefImyWTZaOtz1/WVj4fgBDRnxFHjv4G
+tWxDq8t5C59zlSiblZBfSF0=
+-----END PRIVATE KEY-----
+`;
+
 it('enables TCP keepalive on accepted remote-access sockets', async () => {
   // The remote-access listener serves the same app behind NATs; it must
   // register the same keepalive policy as the primary listener (R1-3).

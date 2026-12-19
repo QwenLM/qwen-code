@@ -1440,6 +1440,65 @@ it('keeps the policy-blocked copy for a readable 403 without the CORS denial cod
   expect(diagnosisCallCount(fetch)).toBe(0);
 });
 
+it('drops a readable 403 body that settles after the probe lost ownership', async () => {
+  vi.useFakeTimers();
+  let releaseBody: (body: unknown) => void = () => {};
+  const pendingBody = new Promise((resolve) => {
+    releaseBody = resolve;
+  });
+  const fetch = vi
+    .fn()
+    .mockImplementationOnce(() =>
+      Promise.resolve({
+        ...stubResponse({ status: 403 }),
+        json: () => pendingBody,
+      }),
+    )
+    .mockResolvedValue(stubResponse({ status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(probeCallCount(fetch)).toBe(1);
+  const address = container.querySelector('#daemon-address');
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    setter?.call(address, 'http://other.test');
+    address?.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    releaseBody({ code: 'cors_origin_denied' });
+    await pendingBody;
+  });
+  expect(container.textContent).not.toContain('refused this page');
+  expect(container.querySelector('details')?.open).toBeFalsy();
+  expect(probeCallCount(fetch)).toBe(1);
+});
+
+it('caches the readable-403 origin-denied class for the next auto retry', async () => {
+  vi.useFakeTimers();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      stubResponse({
+        status: 403,
+        body: { code: 'cors_origin_denied' },
+      }),
+    )
+    .mockRejectedValue(new TypeError('Failed to fetch'));
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(diagnosisCallCount(fetch)).toBe(0);
+  await expectNextProbeAfter(fetch, 1, 15_000);
+  expect(probeCallCount(fetch)).toBe(2);
+  expect(diagnosisCallCount(fetch)).toBe(0);
+  expect(container.querySelector('[role="status"]')?.textContent).toContain(
+    'refused this page',
+  );
+});
+
 it('re-probes a cross-origin-blocked remote failure after 15 s', async () => {
   vi.useFakeTimers();
   const fetch = diagnosisFetch({
