@@ -317,7 +317,14 @@ export function createWebviewDaemonProxyFetch(
       });
     }
 
-    const body = await serializeRequestBody(input, init, headers);
+    // Dispatch bodyless requests without yielding: a keepalive teardown issued
+    // right before dispose() must not resume into the disposed check below.
+    const hasBody =
+      (init?.body !== undefined && init?.body !== null) ||
+      (input instanceof Request && input.body !== null);
+    const body = hasBody
+      ? await serializeRequestBody(input, init, headers)
+      : undefined;
     if (disposed) {
       throw new TypeError('Daemon proxy fetch has been disposed');
     }

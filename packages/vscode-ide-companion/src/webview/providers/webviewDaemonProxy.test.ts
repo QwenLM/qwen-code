@@ -609,6 +609,40 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
     await expect(detach).rejects.toThrow(TypeError);
   });
 
+  it('forwards a keepalive teardown request when the transport is disposed in the same tick', async () => {
+    const upstreamSignals: Record<string, AbortSignal | undefined> = {};
+    const upstreamFetch = vi.fn<typeof globalThis.fetch>((url, init) => {
+      upstreamSignals[new URL(String(url)).pathname] =
+        init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new Error('aborted'));
+        });
+      });
+    });
+    const proxy = new WebviewDaemonProxy(upstreamFetch);
+    const { client, webviewTarget } = createJsonRoundTripBridge(proxy);
+    cleanups.push(() => {
+      client.dispose();
+      proxy.unbindAll();
+    });
+    proxy.bind(webviewTarget, { baseUrl: 'http://127.0.0.1:4101' });
+
+    const detach = client.fetch(
+      `${DAEMON_PROXY_BASE_URL}/session/sess-1/detach`,
+      { method: 'POST', keepalive: true },
+    );
+    const health = client.fetch(`${DAEMON_PROXY_BASE_URL}/health`);
+    // The pagehide teardown races disposal: neither request has yielded yet.
+    client.dispose();
+
+    expect(upstreamFetch).toHaveBeenCalledTimes(2);
+    expect(upstreamSignals['/health']?.aborted).toBe(true);
+    expect(upstreamSignals['/session/sess-1/detach']?.aborted).toBe(false);
+    await expect(health).rejects.toThrow(TypeError);
+    await expect(detach).rejects.toThrow(TypeError);
+  });
+
   it('recovers cleanly across dispose -> attach cycles and rejects malformed headers without leaking slots', async () => {
     const upstreamFetch = vi.fn<typeof globalThis.fetch>(
       async () => new Response(null, { status: 204 }),
