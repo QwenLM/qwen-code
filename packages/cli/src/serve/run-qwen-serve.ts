@@ -97,6 +97,8 @@ import {
   deriveShardRssHighWaterBytes,
   resolveMaxSessionsPerChild,
 } from '@qwen-code/acp-bridge/channelSharding';
+import { resolveMaxDetachedRetainedSessions } from '@qwen-code/acp-bridge/sessionDetachedRetention';
+import { DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS } from '@qwen-code/acp-bridge/sessionAttachFastPath';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import {
@@ -662,7 +664,7 @@ const RUNTIME_STARTUP_TIMEOUT_ENV = 'QWEN_SERVE_RUNTIME_STARTUP_TIMEOUT_MS';
 const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
-const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 90_000;
+const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 5 * 60_000;
 const WORKSPACE_SETTING_SCOPE = 'Workspace' as SettingScope;
 
 type RunQwenServeOptions = Omit<ServeOptions, 'token' | 'workspace'> & {
@@ -5659,15 +5661,25 @@ async function runQwenServeImpl(
     // `mcp_register`). Inert unless `opts.clientMcpOverWs` is on.
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
     const resolvedMaxPerChild = resolvedServeMaxSessionsPerChild(opts);
-    const shardingBridgeOpts =
-      resolvedMaxPerChild !== undefined
+    const attachBridgeOpts = {
+      ...(resolvedMaxPerChild !== undefined
         ? {
             maxSessionsPerChild: resolvedMaxPerChild,
             shardMemoryHighWaterBytes: deriveShardRssHighWaterBytes(
               childHeapPolicy?.snapshot().perChildCeilingMb,
             ),
           }
-        : {};
+        : {}),
+      maxDetachedRetainedSessions: resolveMaxDetachedRetainedSessions(
+        opts.maxDetachedRetainedSessions,
+        {
+          maxSessions: opts.maxSessions ?? DEFAULT_MAX_SESSIONS,
+          adaptiveWhenUnset: true,
+        },
+      ),
+      generatedUiRefreshCacheTtlMs:
+        DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+    };
     const runtimeBridges: AcpSessionBridge[] = [];
     // Epoch sources are deliberately never evicted: a removed workspace
     // that is re-registered under the same cwd must continue from its
@@ -6443,7 +6455,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
-        ...shardingBridgeOpts,
+        ...attachBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7099,7 +7111,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
-        ...shardingBridgeOpts,
+        ...attachBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7879,7 +7891,7 @@ async function runQwenServeImpl(
           sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
             opts.sessionPromptSettledCloseGraceMs,
           ),
-          ...shardingBridgeOpts,
+          ...attachBridgeOpts,
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),

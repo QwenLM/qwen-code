@@ -10,6 +10,7 @@ import {
   memoryBudgetRangeError,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 import { resolveMaxSessionsPerChild } from '@qwen-code/acp-bridge/channelSharding';
+import { resolveMaxDetachedRetainedSessions } from '@qwen-code/acp-bridge/sessionDetachedRetention';
 import { normalizeMaxRingBytes } from '@qwen-code/acp-bridge/eventBus';
 import {
   normalizeCompactedReplayMaxBytes,
@@ -58,6 +59,7 @@ export interface ServeTuningOptions {
   sessionReapIntervalMs?: number;
   sessionIdleTimeoutMs?: number;
   sessionPromptSettledCloseGraceMs?: number;
+  maxDetachedRetainedSessions?: number;
   maxSessionsPerChild?: number;
   permissionResponseTimeoutMs?: number;
 }
@@ -344,6 +346,9 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
         `Invalid sessionPromptSettledCloseGraceMs: ${options.sessionPromptSettledCloseGraceMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
       );
     }
+  }
+  if (options.maxDetachedRetainedSessions !== undefined) {
+    resolveMaxDetachedRetainedSessions(options.maxDetachedRetainedSessions);
   }
   if (options.maxSessionsPerChild !== undefined) {
     resolveMaxSessionsPerChild(options.maxSessionsPerChild);
