@@ -57,6 +57,10 @@ export type JavaAgentSession = Omit<
 };
 
 export type JavaAgentWorkspace = Schemas['WebShellWorkspace'];
+export type ManagedModelHealthQueryRequest =
+  Schemas['WebShellModelHealthQueryRequest'];
+export type ManagedModelHealthSnapshotResponse =
+  Schemas['ManagedModelHealthSnapshot'];
 
 export type JavaAgentWorkspacePage = Schemas['WebShellWorkspacePage'];
 
@@ -752,6 +756,21 @@ export class JavaManagedAgentClient {
     return this.post<ManagedExtensionInspection>(
       '/workspace-extensions/inspection/query',
       { workspaceId, pin },
+      signal,
+    );
+  }
+
+  queryModelHealth(
+    request?: ManagedModelHealthQueryRequest,
+    signal?: AbortSignal,
+  ): Promise<ManagedModelHealthSnapshotResponse> {
+    const body =
+      request?.workspaceId !== undefined
+        ? { workspaceId: request.workspaceId }
+        : {};
+    return this.post<ManagedModelHealthSnapshotResponse>(
+      '/model-health/query',
+      body,
       signal,
     );
   }

@@ -9021,6 +9021,108 @@
         }
       }
     },
+    "/v1/agents/model-health": {
+      "get": {
+        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
+        "x-qwen-implementation-status": "implemented",
+        "tags": ["Public Sessions"],
+        "operationId": "getManagedModelHealth",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cross-session model health snapshot aggregated across visible sessions.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/model-health/query": {
+      "post": {
+        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
+        "x-qwen-implementation-status": "implemented",
+        "tags": ["WebShell"],
+        "operationId": "queryManagedModelHealth",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellModelHealthQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cross-session model health snapshot aggregated across visible sessions.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/resources": {
       "parameters": [
         {
@@ -26288,6 +26390,250 @@
           "expected_main_input_boundary": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "WebShellModelHealthQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 512
+          }
+        }
+      },
+      "ManagedModelHealthStatus": {
+        "type": "string",
+        "enum": ["healthy", "degraded", "unhealthy", "unknown"]
+      },
+      "ManagedModelHealthLastError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at"],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "statusCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599
+          },
+          "failureReason": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "errorType": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "ManagedModelRouteHealthBaseline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["windowMs", "updatedAt", "requests", "sampleCount"],
+        "properties": {
+          "windowMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outputTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "generationTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "ttftP50Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ttftP95Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errorRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "retryRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "cacheReadRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sampleCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedModelRouteHealth": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "routeKey",
+          "authType",
+          "modelId",
+          "source",
+          "status",
+          "errorRate",
+          "requests",
+          "errors",
+          "retries",
+          "consecutiveErrors",
+          "sampleCount",
+          "activeSessions",
+          "updatedAt"
+        ],
+        "properties": {
+          "routeKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "authType": {
+            "type": "string",
+            "enum": ["managed"]
+          },
+          "modelId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "enum": ["local"]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ManagedModelHealthStatus"
+          },
+          "outputTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "generationTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "ttftP50Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ttftP95Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errorRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "retryRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "cacheReadRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retries": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "consecutiveErrors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sampleCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeSessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastError": {
+            "$ref": "#/components/schemas/ManagedModelHealthLastError"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/ManagedModelRouteHealthBaseline"
+          }
+        }
+      },
+      "ManagedModelHealthSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "v",
+          "generatedAt",
+          "windowMs",
+          "activeSessionWindowMs",
+          "routes"
+        ],
+        "properties": {
+          "v": {
+            "type": "integer",
+            "enum": [1]
+          },
+          "generatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "windowMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "activeSessionWindowMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedModelRouteHealth"
+            }
           }
         }
       }

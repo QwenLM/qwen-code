@@ -459,6 +459,17 @@ export interface ManagedAgentQuestionResponse {
 
 export type ManagedAgentActionResponse = string | ManagedAgentQuestionResponse;
 
+export type ManagedModelHealthStatus =
+  components['schemas']['ManagedModelHealthStatus'];
+export type ManagedModelHealthLastError =
+  components['schemas']['ManagedModelHealthLastError'];
+export type ManagedModelRouteHealthBaseline =
+  components['schemas']['ManagedModelRouteHealthBaseline'];
+export type ManagedModelRouteHealth =
+  components['schemas']['ManagedModelRouteHealth'];
+export type ManagedModelHealthSnapshot =
+  components['schemas']['ManagedModelHealthSnapshot'];
+
 export interface ManagedAgentProvider {
   readonly sideQueries?: import('./managed-side-query-types').ManagedSideQueriesProvider;
   readonly diagnostics?: ManagedDiagnosticsProvider;
@@ -876,6 +887,12 @@ export interface ManagedAgentProvider {
       worktreeId: string,
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
+  };
+  readonly modelHealth?: {
+    query(
+      request?: { workspaceId?: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<ManagedModelHealthSnapshot>;
   };
   listSessions(
     options: ManagedAgentRequestOptions & {

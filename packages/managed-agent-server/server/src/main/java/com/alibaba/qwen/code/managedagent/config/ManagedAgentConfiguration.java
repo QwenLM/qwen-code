@@ -20,6 +20,10 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelDeliveryReposit
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcPrWatchInjectionRepository;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelHealthQueries;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelHealthStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.session.ManagedModelHealthService;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
@@ -207,6 +211,19 @@ public class ManagedAgentConfiguration {
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
         return new JdbcPrWatchInjectionRepository(jdbc, manager);
+    }
+
+    @Bean
+    public ManagedModelHealthStore managedModelHealthStore(
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+        return new ManagedModelHealthQueries(jdbc);
+    }
+
+    @Bean
+    public ManagedModelHealthService managedModelHealthService(
+            ManagedModelHealthStore store,
+            ManagedWorkspaceRegistry workspaces) {
+        return new ManagedModelHealthService(store, workspaces);
     }
 
     @Bean
