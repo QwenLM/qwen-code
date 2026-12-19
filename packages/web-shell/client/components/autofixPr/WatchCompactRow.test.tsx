@@ -407,4 +407,54 @@ describe('WatchCompactRow', () => {
     await click(toggleButton());
     expect(toggleButton()?.getAttribute('aria-label')).toBe('收起 o/r#12');
   });
+
+  it('renders health labels/data-phase on collapsed watch and catalog rows with terminal precedence', async () => {
+    const cases: Array<
+      [
+        NonNullable<DaemonAutofixPrWatch['health']>,
+        string,
+        string,
+        'merged' | null,
+      ]
+    > = [
+      ['initializing', 'First round', 'initializing', null],
+      ['stalled', 'Interrupted', 'stalled', null],
+      ['degraded', 'Degraded', 'degraded', null],
+      ['paused', 'Paused', 'paused', null],
+      ['needs_human', 'Needs your decision', 'needs_human', null],
+      ['completed', 'Completed', 'completed', null],
+      ['completed', 'PR merged — the watch can be stopped', 'merged', 'merged'],
+    ];
+    for (const [health, label, phase, stopped] of cases) {
+      const base = makeWatchRow();
+      await render(
+        <WatchCompactRow
+          kind="watch"
+          row={{ ...base, watch: { ...base.watch, health, stopped } }}
+        />,
+      );
+      const chip = row()?.querySelector<HTMLElement>('[data-phase]');
+      expect([chip?.dataset['phase'], chip?.textContent]).toEqual([
+        phase,
+        label,
+      ]);
+    }
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={{
+          ...makeCatalogItem(),
+          bucket: 'needs_human',
+          needsHumanCount: 0,
+          watchEntry: {
+            watch: { ...makeWatchRow().watch, health: 'stalled' },
+            phase: 'idle',
+            idleCheckedOnce: true,
+            needsHumanCount: 0,
+          },
+        }}
+      />,
+    );
+    expect(row()?.textContent).toContain('Interrupted');
+  });
 });

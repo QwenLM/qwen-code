@@ -9,7 +9,6 @@ import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
 import type { SessionCard } from '../overview/overview-model';
 import {
   applyAckToEngineState,
-  canEmbedCardInSidePane,
   clampInboxSplitRatio,
   countEventInboxFilters,
   countEventInboxTabs,
@@ -420,24 +419,7 @@ describe('event-inbox-model', () => {
     });
   });
 
-  it('rejects live voice and removed-worktree cards from side-pane embedding and clamps split ratios', () => {
-    expect(canEmbedCardInSidePane(makeCard())).toEqual({ ok: true });
-    expect(
-      canEmbedCardInSidePane(makeCard({ sourceType: 'qwen-live' })),
-    ).toEqual({ ok: false, reason: 'liveVoice' });
-    expect(
-      canEmbedCardInSidePane(
-        makeCard({
-          worktree: {
-            slug: 'wt-1',
-            path: '/tmp/wt-1',
-            branch: 'feat/x',
-            worktreeRemoved: { archiveKey: 'arch-1' },
-          },
-        }),
-      ),
-    ).toEqual({ ok: false, reason: 'removedWorktree' });
-
+  it('clamps split ratios within the inbox bounds', () => {
     expect(clampInboxSplitRatio(Number.NaN)).toBe(DEFAULT_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.1)).toBe(MIN_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.9)).toBe(MAX_INBOX_SPLIT_RATIO);

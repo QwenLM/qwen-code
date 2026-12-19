@@ -215,7 +215,7 @@ describe('linked PR watch observation', () => {
         observeWorkspacePrBindings([binding(42)], {
           ...deps,
           locks: new PathMutexRegistry(),
-          events: undefined,
+          events: new Set(),
           linked: hooks,
           viewCommentActivity: async () => ({
             kind: 'ok',

@@ -219,6 +219,10 @@ describe('TUI product evidence', () => {
       ['component', 'recovery'],
     ],
     [
+      'packages/serve/src/support/ui/utils/history-gap-notice.ts',
+      ['component', 'recovery'],
+    ],
+    [
       'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
       ['component'],
     ],

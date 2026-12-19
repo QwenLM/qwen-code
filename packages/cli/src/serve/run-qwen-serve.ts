@@ -37,6 +37,7 @@ import express, {
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import {
   writeStderrLine,
+  writeStderrLineSafe,
   writeStdoutLine,
 } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
@@ -68,7 +69,7 @@ import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
-  isSessionScannerWorkerEnabled,
+  hasActiveSessionScannerWorkerOwners,
   shutdownSessionScannerWorkers,
 } from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
 import {
@@ -3852,10 +3853,13 @@ async function runQwenServeImpl(
     bootSettings?.serve?.autofixPr,
     writeStderrLine,
   );
-  const { AutofixConcurrencyGate } = await import(
-    './server/autofix-concurrency-gate.js'
-  );
+  const [{ AutofixConcurrencyGate }, { peekRegisteredAutofixOwner }] =
+    await Promise.all([
+      import('./server/autofix-concurrency-gate.js'),
+      import('./server/autofix-watch-owner-cache.js'),
+    ]);
   const autofixConcurrencyGate = new AutofixConcurrencyGate({
+    registeredOwner: peekRegisteredAutofixOwner,
     maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
     centralDriverEnabled: autofixPrConfig.centralDriver,
     onLeaseExpired: (e) =>
@@ -4513,7 +4517,7 @@ async function runQwenServeImpl(
   });
   serveAppLifecycle.addAppDrain(async () => {
     releaseScannerWorkerMode();
-    if (!isSessionScannerWorkerEnabled()) {
+    if (!hasActiveSessionScannerWorkerOwners()) {
       await shutdownSessionScannerWorkers();
     }
   });
@@ -5466,6 +5470,9 @@ async function runQwenServeImpl(
         modelRouteHealth(event) {
           modelRouteHealthTracker.recordLocalEvent(event);
         },
+        turnTiming(summary) {
+          metricsRing.recordTurnTiming(summary);
+        },
       };
       return telemetry;
     };
@@ -6203,10 +6210,12 @@ async function runQwenServeImpl(
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
       scheduledTaskRoutes,
+      { createAutofixWatchWiring },
       { createSubSessionWorktreeRestorerFactory },
     ] = await Promise.all([
       import('./create-sub-session.js'),
       import('./routes/scheduled-tasks.js'),
+      import('./autofix-watch-wiring.js'),
       import('./server/session-restore.js'),
     ]);
     // Lets a session's sub-session run in another registered workspace.
@@ -6223,6 +6232,12 @@ async function runQwenServeImpl(
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
+    const watch = createAutofixWatchWiring({
+      hostedHarness: optsIn.profile === 'hosted-harness',
+      runtimeBaseEnv: daemonRuntimeBaseEnv,
+      getWorkspaceRegistry: () => workspaceRegistryForPersistence.current,
+      getArchive: getSubSessionArchiveCoordinator,
+    });
     const createCurrentSessionScheduledTaskHandler =
       (
         workspaceCwd: string,
@@ -6362,6 +6377,10 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        onUpdateAutofixWatch: watch.bind(
+          () => bridgeRef,
+          primaryGenerationGuard,
+        ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             boundWorkspace,
@@ -7014,6 +7033,10 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        onUpdateAutofixWatch: watch.bind(
+          () => secondaryBridgeRef,
+          secondaryGenerationGuard,
+        ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             workspaceInput.cwd,
@@ -7795,6 +7818,7 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
               cwd,
@@ -8752,11 +8776,18 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
+    const { reconciler } = await watch.startReconciler({
+      workspaceRegistry,
+      fleet: autofixConcurrencyGate,
+      getSessionPrRefreshTimer: () => sessionPrRefreshTimer,
+      runtimeReady,
+      addAppDrain: (drain) => serveAppLifecycle.addAppDrain(drain),
+    });
     let autofixFleetAuditHooks:
       | import('./routes/autofix-pr-fleet.js').AutofixPrFleetAuditRouteHooks
       | undefined;
-
     const app = runtime.createServeApp(opts, () => actualPort, {
+      readWatchEvidence: reconciler.evidence,
       ...getHostCapabilities(),
       autofixFleet: autofixConcurrencyGate,
       getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
@@ -8852,6 +8883,7 @@ async function runQwenServeImpl(
       getMetricsSeries: () => metricsRing.snapshot(),
       modelRouteHealthTracker,
       getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
+      getTurnTiming: () => metricsRing.turnTimingSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??
@@ -9000,7 +9032,7 @@ async function runQwenServeImpl(
           let prWatchSources:
             | Omit<
                 import('./server/pr-watch-deps.js').PrWatchDepsSources,
-                'hostedGithubChannels' | 'subscription'
+                'hostedGithubChannels' | 'subscription' | 'wakeDormant'
               >
             | undefined;
           let createPrWatchDeps:
@@ -9020,6 +9052,9 @@ async function runQwenServeImpl(
           let prWatchChannelsSignature:
             | typeof import('./server/pr-watch-config.js').prWatchChannelsSignature
             | undefined;
+          let prWatchConfigReloader:
+            | import('./server/pr-watch-config-reload.js').SessionPrWatchConfigReloader
+            | undefined;
           const resolvePrWatchDeps = () => {
             if (
               !createPrWatchDeps ||
@@ -9030,21 +9065,25 @@ async function runQwenServeImpl(
             ) {
               return undefined;
             }
+            const liveConfig = prWatchConfigReloader?.getCurrent();
+            const activePrWatchConfig =
+              liveConfig?.config ?? sessionPrWatchConfig;
             const channels = readHostedGithubChannels();
-            const signature = prWatchChannelsSignature(channels);
+            const signature = `${prWatchChannelsSignature(channels)}\0${liveConfig?.signature ?? ''}`;
             if (prWatchBuildResolved && signature === prWatchHostsSignature) {
               return prWatchDeps;
             }
             prWatchBuildResolved = true;
             prWatchHostsSignature = signature;
             const subscription = resolvePrWatchSubscription(
-              sessionPrWatchConfig,
+              activePrWatchConfig,
               channels,
               (message) => daemonLog.warn(message),
             );
             const previousWatchDir = prWatchDeps?.watch.watchDir;
             prWatchDeps = createPrWatchDeps({
               ...prWatchSources,
+              wakeDormant: activePrWatchConfig.wakeDormant,
               subscription,
               hostedGithubChannels: () => channels,
               autofixPr: autofixPrConfig,
@@ -9078,6 +9117,7 @@ async function runQwenServeImpl(
                 webhookRuntime,
                 settingsRuntime,
                 configMod,
+                configReloadMod,
                 auditBridgeMod,
               ] = await Promise.all([
                 import('./server/pr-watch-deps.js'),
@@ -9085,6 +9125,7 @@ async function runQwenServeImpl(
                 loadChannelWebhookConfigRuntime(),
                 loadSettingsRuntimeModules(),
                 import('./server/pr-watch-config.js'),
+                import('./server/pr-watch-config-reload.js'),
                 import('./server/autofix-fleet-audit-bridge.js'),
               ]);
               if (gen !== sessionPrRefreshGeneration) return;
@@ -9098,13 +9139,18 @@ async function runQwenServeImpl(
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
               prWatchChannelsSignature = configMod.prWatchChannelsSignature;
+              prWatchConfigReloader =
+                configReloadMod.createSessionPrWatchConfigReloader({
+                  initialConfig: sessionPrWatchConfig,
+                  env: daemonRuntimeBaseEnv,
+                  log: (message) => daemonLog.warn(message),
+                });
               const resolveChannelWatchHost =
                 depsMod.resolveGithubChannelWatchHost;
               prWatchSources = {
                 workspaceRegistry,
                 strictVerifier: opts.strictVerifier,
                 strictVerifierEnv: daemonRuntimeBaseEnv,
-                wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
                 ...(deps.managedLocalWeb
                   ? {
@@ -10830,6 +10876,17 @@ async function runQwenServeImpl(
         runtimeStartAfterHealthTimer.unref();
       };
 
+      const onHostedHarnessSigQuit =
+        opts.profile === 'hosted-harness' && process.platform !== 'win32'
+          ? () => {
+              const msg =
+                `ignoring SIGQUIT in hosted-harness (pid=${process.pid}); ` +
+                `supervised workers restart on exit — stop the managing process (e.g. qwen serve --managed) instead, ` +
+                `or target the Java server PID for jstack`;
+              daemonLog.warn(msg);
+              writeStderrLineSafe(`qwen serve: ${msg}`);
+            }
+          : undefined;
       // Forward declaration so handle.close can detach the listener after
       // drain completes. The handler is registered just before `resolve()`.
       const onSignal = async (signal: NodeJS.Signals) => {
@@ -11034,6 +11091,9 @@ async function runQwenServeImpl(
                 process.removeListener('SIGINT', onSignal);
                 process.removeListener('SIGTERM', onSignal);
                 process.removeListener('SIGHUP', onSignal);
+                if (onHostedHarnessSigQuit) {
+                  process.removeListener('SIGQUIT', onHostedHarnessSigQuit);
+                }
               }
               process.removeListener(
                 'uncaughtExceptionMonitor',
@@ -11550,6 +11610,9 @@ async function runQwenServeImpl(
         process.on('SIGINT', onSignal);
         process.on('SIGTERM', onSignal);
         process.on('SIGHUP', onSignal);
+        if (onHostedHarnessSigQuit) {
+          process.on('SIGQUIT', onHostedHarnessSigQuit);
+        }
       }
       process.on('uncaughtExceptionMonitor', onUncaughtExceptionMonitor);
 

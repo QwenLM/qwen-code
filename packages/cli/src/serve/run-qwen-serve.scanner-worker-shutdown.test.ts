@@ -20,6 +20,7 @@ import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn(),
   isEnabled: vi.fn(),
+  hasActiveOwners: vi.fn(),
   shutdown: vi.fn(),
   release: vi.fn(),
 }));
@@ -35,6 +36,7 @@ vi.mock(
       ...actual,
       acquireSessionScannerWorkerMode: mocks.acquire,
       isSessionScannerWorkerEnabled: mocks.isEnabled,
+      hasActiveSessionScannerWorkerOwners: mocks.hasActiveOwners,
       shutdownSessionScannerWorkers: mocks.shutdown,
     };
   },
@@ -105,6 +107,7 @@ describe('runQwenServe scanner-worker lifecycle wiring', () => {
   beforeEach(() => {
     mocks.acquire.mockReset().mockReturnValue(mocks.release);
     mocks.isEnabled.mockReset().mockReturnValue(false);
+    mocks.hasActiveOwners.mockReset().mockReturnValue(false);
     mocks.shutdown.mockReset().mockResolvedValue(undefined);
     mocks.release.mockReset();
     dispose = vi.fn();
@@ -181,6 +184,7 @@ describe('runQwenServe scanner-worker lifecycle wiring', () => {
 
   it('leaves workers running while another owner still holds worker mode', async () => {
     mocks.isEnabled.mockReturnValue(true);
+    mocks.hasActiveOwners.mockReturnValue(true);
     await start();
 
     await handle!.close();
@@ -188,5 +192,19 @@ describe('runQwenServe scanner-worker lifecycle wiring', () => {
 
     expect(mocks.release).toHaveBeenCalledTimes(1);
     expect(mocks.shutdown).not.toHaveBeenCalled();
+  });
+
+  it('shuts down on the last owner release even when QWEN_SESSION_SCAN_WORKER keeps the mode enabled', async () => {
+    // Forced env keeps isSessionScannerWorkerEnabled() true after the final
+    // release, so the drain must key off remaining owners instead.
+    mocks.isEnabled.mockReturnValue(true);
+    mocks.hasActiveOwners.mockReturnValue(false);
+    await start();
+
+    await handle!.close();
+    handle = undefined;
+
+    expect(mocks.release).toHaveBeenCalledTimes(1);
+    expect(mocks.shutdown).toHaveBeenCalledTimes(1);
   });
 });

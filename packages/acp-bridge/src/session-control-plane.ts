@@ -99,6 +99,11 @@ import {
   DAEMON_TRACESTATE_META_KEY,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
+  TURN_TIMING_META_KEY,
+  TURN_TIMING_REQUEST_META_KEY,
+  parseTurnTimingMeta,
+} from '@qwen-code/qwen-code-core/telemetry/turn-timing.js';
+import {
   PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
 } from '@qwen-code/qwen-code-core/utils/conversations-runtime-marker.js';
@@ -5193,6 +5198,7 @@ export function createSessionControlPlane(
       (event) => {
         telemetry?.metrics?.modelRouteHealth?.(event);
       },
+      opts.onUpdateAutofixWatch,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -12168,6 +12174,10 @@ export function createSessionControlPlane(
                   delete meta[DAEMON_RETRY_META_KEY];
                   delete meta[INVOCATION_CONTEXT_META_KEY];
                   delete meta[PRIVATE_PARENT_CAPABILITY_META_KEY];
+                  delete meta[TURN_TIMING_REQUEST_META_KEY];
+                  if (telemetry.metrics?.turnTiming) {
+                    meta[TURN_TIMING_REQUEST_META_KEY] = true;
+                  }
                   // External prompt callers cannot self-trigger a continuation;
                   // only `continueSession` (via the trusted `isContinue` flag
                   // below) re-arms it after this strip.
@@ -12595,6 +12605,19 @@ export function createSessionControlPlane(
       // close-on-prompt-complete in `result.finally`.
       result.then(
         (promptResult) => {
+          if (telemetry.metrics?.turnTiming) {
+            const rawTurnTiming = (
+              promptResult._meta as Record<string, unknown> | undefined
+            )?.[TURN_TIMING_META_KEY];
+            const parsedTurnTiming = parseTurnTimingMeta(rawTurnTiming);
+            if (parsedTurnTiming) {
+              try {
+                telemetry.metrics.turnTiming(parsedTurnTiming);
+              } catch {
+                // Telemetry must never affect prompt settlement.
+              }
+            }
+          }
           publishPromptTerminal(entry, pendingEntry, {
             kind: 'complete',
             result: promptResult,
