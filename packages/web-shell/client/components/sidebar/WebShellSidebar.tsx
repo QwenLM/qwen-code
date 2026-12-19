@@ -257,14 +257,10 @@ import {
 import {
   SessionStatusIcon,
   countSidebarSessionStatuses,
+  deriveSidebarRowStatus,
   matchesSidebarSessionStatusFilter,
-  resolveSidebarSessionStatus,
   type SessionStatusFilter,
 } from './SessionStatusIcon';
-import {
-  formatRetryShortLabel,
-  formatRetryStatusLabel,
-} from './retry-status-label';
 import {
   isNarrowSidebarColumn,
   isUltraNarrowSidebarHost,
@@ -7573,56 +7569,20 @@ export function WebShellSidebar({
             session.artifactCount,
           );
       };
-      const sessionWorkActive =
-        !session.hasActivePrompt && session.activeWorkState === 'active';
-      // Archiving closes the live session daemon-side, which would end the
-      // running work; keep the action visible but inert while it runs.
-      const running = hasLiveWork(session);
-      const backgroundRunning =
-        !session.hasActivePrompt && session.hasRunningBackgroundTasks;
-      const concurrentBackground =
-        session.hasActivePrompt && session.hasRunningBackgroundTasks;
-      const needsUserInput =
-        !session.isWaitingForPermission && session.isWaitingForUserQuestion;
-      const attention = session.isWaitingForPermission
-        ? {
-            full: t('sidebar.waitingForApproval'),
-            short: t('sidebar.waitingForApprovalShort'),
-          }
-        : needsUserInput
-          ? {
-              full: t('sidebar.userInputNeeded'),
-              short: t('sidebar.userInputNeededShort'),
-            }
-          : null;
-      const retryLabel = session.retryStatus
-        ? formatRetryStatusLabel(session.retryStatus, t)
-        : undefined;
-      const retrying =
-        Boolean(session.retryStatus) &&
-        session.hasActivePrompt &&
-        !completedUnread &&
-        !attention;
-      const busyLabel =
-        retrying && retryLabel
-          ? retryLabel
-          : backgroundRunning
-            ? t('background.running')
-            : concurrentBackground
-              ? `${t('sidebar.running')} · ${t('background.running')}`
-              : sessionWorkActive
-                ? t('sidebar.activeWork')
-                : t('sidebar.running');
-      // Persisted cut-off hint: only while nothing live owns the turn, so a
-      // running or attention session never shows it. backgroundTurn is
-      // checked alongside backgroundRunning because a notification turn can
-      // ride it without a running background task.
-      const needsContinuation =
-        session.needsContinuation === true &&
-        !running &&
-        !backgroundRunning &&
-        !session.backgroundTurn &&
-        !attention;
+      const {
+        sessionWorkActive,
+        running,
+        backgroundRunning,
+        needsUserInput,
+        attention,
+        busyLabel,
+        needsContinuation,
+        retryingBadge,
+        statusIconKind,
+        showUnread,
+        secondaryStatusBadge,
+        dotLabel,
+      } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
       const actions = buildSessionActions(session, standalone, options);
       const showRename = actions.some((item) => item.id === 'rename');
       const inlineActions = recent
@@ -7673,38 +7633,6 @@ export function WebShellSidebar({
           }
         />
       );
-      const retryingBadge =
-        retrying && session.retryStatus && retryLabel
-          ? {
-              short: formatRetryShortLabel(session.retryStatus, t),
-              full: retryLabel,
-            }
-          : null;
-      const statusIconKind = liveStarting
-        ? null
-        : resolveSidebarSessionStatus(session, completedUnread);
-      const showUnread = statusIconKind === 'unread';
-      const showError = statusIconKind === 'error';
-      const secondaryStatusBadge = showError
-        ? {
-            kind: 'error' as const,
-            short: t('sessionsOverview.status.error'),
-            full: t('sessionsOverview.status.error'),
-          }
-        : backgroundRunning || concurrentBackground
-          ? {
-              kind: 'background' as const,
-              short: t('sessionsOverview.progress.background'),
-              full: t('background.running'),
-            }
-          : null;
-      const dotLabel = showUnread
-        ? t('sidebar.completedUnread')
-        : showError
-          ? t('sessionsOverview.status.error')
-          : running
-            ? busyLabel
-            : undefined;
       const details =
         detailed && !searchSnippet && !isEditing
           ? {

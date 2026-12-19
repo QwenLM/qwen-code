@@ -13,7 +13,15 @@ import {
   ShieldAlertIcon,
   TerminalIcon,
 } from 'lucide-react';
+import type { useI18n } from '../../i18n';
+import { hasLiveWork } from '../../session-catalog/session-live-work';
+import {
+  formatRetryShortLabel,
+  formatRetryStatusLabel,
+} from './retry-status-label';
 import styles from './WebShellSidebar.module.css';
+
+type Translate = ReturnType<typeof useI18n>['t'];
 
 export type SidebarSessionStatusKind =
   | 'approval'
@@ -62,6 +70,125 @@ export function matchesSidebarSessionStatusFilter(
 ): boolean {
   if (filter === 'all') return true;
   return resolveSidebarSessionStatus(session, completedUnread) === filter;
+}
+
+export interface SidebarRowStatusPresentation {
+  sessionWorkActive: boolean;
+  running: boolean;
+  backgroundRunning: boolean;
+  needsUserInput: boolean;
+  attention: { short: string; full: string } | null;
+  busyLabel: string;
+  needsContinuation: boolean;
+  retryingBadge: { short: string; full: string } | null;
+  statusIconKind: SidebarSessionStatusKind | null;
+  showUnread: boolean;
+  secondaryStatusBadge: {
+    kind: 'error' | 'background';
+    short: string;
+    full: string;
+  } | null;
+  dotLabel: string | undefined;
+}
+
+export function deriveSidebarRowStatus(
+  session: DaemonSessionSummary,
+  completedUnread: boolean,
+  liveStarting: boolean,
+  t: Translate,
+): SidebarRowStatusPresentation {
+  const sessionWorkActive =
+    !session.hasActivePrompt && session.activeWorkState === 'active';
+  const running = hasLiveWork(session);
+  const backgroundRunning =
+    !session.hasActivePrompt && Boolean(session.hasRunningBackgroundTasks);
+  const concurrentBackground =
+    Boolean(session.hasActivePrompt) &&
+    Boolean(session.hasRunningBackgroundTasks);
+  const needsUserInput =
+    !session.isWaitingForPermission &&
+    Boolean(session.isWaitingForUserQuestion);
+  const attention = session.isWaitingForPermission
+    ? {
+        full: t('sidebar.waitingForApproval'),
+        short: t('sidebar.waitingForApprovalShort'),
+      }
+    : needsUserInput
+      ? {
+          full: t('sidebar.userInputNeeded'),
+          short: t('sidebar.userInputNeededShort'),
+        }
+      : null;
+  const retryLabel = session.retryStatus
+    ? formatRetryStatusLabel(session.retryStatus, t)
+    : undefined;
+  const retrying =
+    Boolean(session.retryStatus) &&
+    Boolean(session.hasActivePrompt) &&
+    !completedUnread &&
+    !attention;
+  const busyLabel =
+    retrying && retryLabel
+      ? retryLabel
+      : backgroundRunning
+        ? t('background.running')
+        : concurrentBackground
+          ? `${t('sidebar.running')} · ${t('background.running')}`
+          : sessionWorkActive
+            ? t('sidebar.activeWork')
+            : t('sidebar.running');
+  const needsContinuation =
+    session.needsContinuation === true &&
+    !running &&
+    !backgroundRunning &&
+    !session.backgroundTurn &&
+    !attention;
+  const retryingBadge =
+    retrying && session.retryStatus && retryLabel
+      ? {
+          short: formatRetryShortLabel(session.retryStatus, t),
+          full: retryLabel,
+        }
+      : null;
+  const statusIconKind = liveStarting
+    ? null
+    : resolveSidebarSessionStatus(session, completedUnread);
+  const showUnread = statusIconKind === 'unread';
+  const showError = statusIconKind === 'error';
+  const secondaryStatusBadge = showError
+    ? {
+        kind: 'error' as const,
+        short: t('sessionsOverview.status.error'),
+        full: t('sessionsOverview.status.error'),
+      }
+    : backgroundRunning || concurrentBackground
+      ? {
+          kind: 'background' as const,
+          short: t('sessionsOverview.progress.background'),
+          full: t('background.running'),
+        }
+      : null;
+  const dotLabel = showUnread
+    ? t('sidebar.completedUnread')
+    : showError
+      ? t('sessionsOverview.status.error')
+      : running
+        ? busyLabel
+        : undefined;
+  return {
+    sessionWorkActive,
+    running,
+    backgroundRunning,
+    needsUserInput,
+    attention,
+    busyLabel,
+    needsContinuation,
+    retryingBadge,
+    statusIconKind,
+    showUnread,
+    secondaryStatusBadge,
+    dotLabel,
+  };
 }
 
 export type SidebarSessionStatusSource = Pick<
