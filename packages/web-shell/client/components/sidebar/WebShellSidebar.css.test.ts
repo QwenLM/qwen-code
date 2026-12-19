@@ -201,12 +201,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
-  it('uses the background color for both the slow dot and the concurrent ring', () => {
+  it('styles the background-running icon with the background token and breathes its svg without a 1px ring', () => {
     expect(sidebarCss).toMatch(
-      /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);\s*animation-duration: 3s;/,
+      /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);/,
     );
     expect(sidebarCss).toMatch(
-      /\.sessionConcurrentBackground\s*\{[^}]*outline: 1px solid var\(--session-background-color\)/,
+      /\.sessionBackgroundRunning\s+svg\s*\{[^}]*animation:\s*sidebarStatusBreathe/,
+    );
+    expect(sidebarCss).not.toMatch(/\.sessionConcurrentBackground\b/);
+    expect(sidebarCss).toMatch(
+      /\.sessionStatusShape\.sessionStatusShape\s+svg\s*\{[^}]*color:\s*inherit;/,
     );
   });
 
@@ -243,7 +247,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
-  it('keeps the running and active-work status dot on the success token', () => {
+  it('aligns the running status icon with the global running blue token', () => {
     let baseColor: string | undefined;
     let runningColor: string | undefined;
     let baseOrder = -1;
@@ -266,7 +270,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     });
 
     expect(baseColor).toMatch(/^var\(\s*--agent-blue-500(?:\s*,|\s*\))/);
-    expect(runningColor).toMatch(/^var\(\s*--success-color(?:\s*,|\s*\))/);
+    expect(runningColor).toMatch(/^var\(\s*--status-running-fg(?:\s*,|\s*\))/);
     expect(runningOrder).toBeGreaterThan(baseOrder);
   });
 
@@ -275,6 +279,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       'sessionGitIcon',
       'sessionLoading',
       'sessionAttention',
+      'sessionRetryingBadge',
       'sessionSourceIcon',
     ]) {
       expect(sidebarCss).toMatch(

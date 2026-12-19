@@ -506,6 +506,9 @@ export interface DaemonModelInfo {
   };
   baseUrl?: string;
   envKey?: string;
+  preferenceKey?: string;
+  registryRouteKey?: string;
+  endpointHost?: string;
   isRuntime?: boolean;
   reasoningPreview?: DaemonReasoningControls;
 }

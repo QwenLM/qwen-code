@@ -394,6 +394,77 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     expect(preview.textContent).not.toContain('different');
   });
 
+  it('ignores a hidden model filter when switching to monitor cards view', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = [
+      makeSession('alpha-session', {
+        displayName: 'Alpha task',
+        hasActivePrompt: true,
+      }),
+      makeSession('beta-session', {
+        displayName: 'Beta task',
+        hasActivePrompt: true,
+      }),
+    ];
+    Object.assign(workspaceClient, {
+      sessionContext: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: sessionId },
+        state: {
+          models: {
+            currentModelId: 'a',
+            availableModels: [
+              {
+                modelId: 'a',
+                _meta: {
+                  authType: 'openai',
+                  baseModelId: sessionId === 'alpha-session' ? 'alpha' : 'beta',
+                },
+              },
+            ],
+          },
+        },
+      })),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    act(() => {
+      const select = container!.querySelector<HTMLSelectElement>(
+        'select[aria-label="All models"]',
+      )!;
+      select.value = 'alpha';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(rows()).toHaveLength(1);
+    expect(rowTitles()).toEqual(['Alpha task']);
+
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    await flushAsync();
+    expect(
+      container!.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id')),
+    ).toEqual(['alpha-session', 'beta-session']);
+    expect(
+      container!.querySelector('select[aria-label="All models"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('select[aria-label="All channels"]'),
+    ).toBeNull();
+  });
+
   it('refreshes model context on demand and keeps the model column populated', async () => {
     connectionState.capabilities!.features.push(
       'session_context',
