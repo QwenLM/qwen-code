@@ -25,6 +25,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -74,6 +75,8 @@ import type {
   SessionMetadataResult,
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
+import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
+import type { DaemonConnectionRetryStatus } from './retry-status.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -118,6 +121,7 @@ export type DaemonWorkflowModeStatus =
 
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
+  followupScope?: string;
   /** Typed restore-integrity failure waiting for user intervention. */
   worktreeRestoreCode?: string;
   runtimeStopped?: boolean;
@@ -167,6 +171,8 @@ export interface DaemonConnectionState {
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
+  /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
+  retryStatus?: DaemonConnectionRetryStatus;
   /** Browser-owned send, including the gap before an authoritative user echo. */
   localPrompt?: {
     sessionId: string;
@@ -177,6 +183,7 @@ export interface DaemonConnectionState {
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */
   backgroundTurnObservedAt?: number;
+  contextSummaryCount?: number;
   /** Current context-window occupancy, used with contextWindow for percentages. */
   tokenCount?: number;
   contextWindow?: number;
@@ -188,6 +195,13 @@ export interface DaemonConnectionState {
   loadingTranscript?: boolean;
   /** True while replaying buffered events after a reconnect. */
   catchingUp?: boolean;
+  /**
+   * True when the active session was freshly created by this client
+   * (`attached === false`, empty replay snapshot, no active prompt or
+   * background work). Cleared automatically on the first session activity,
+   * reload, or reconnect.
+   */
+  freshEmptySession?: boolean;
   /**
    * Restored artifact snapshot embedded in the load response. Available before
    * the replay renders so a session-level artifact entry can appear early;
@@ -234,6 +248,13 @@ export interface DaemonConnectionState {
    * `session_archived` answer for the session it tried to load.
    */
   sessionArchived?: boolean;
+  /**
+   * Structured metadata for a terminal `413 transcript_too_large` answer, so
+   * the view can render a localized recovery card instead of the raw daemon
+   * string. Survives a reload of the same session so a failed reopen keeps its
+   * card; retired by a fulfilled load, a session clear, or a different session.
+   */
+  transcriptTooLarge?: TranscriptTooLargeInfo;
 }
 
 export interface DaemonReasoningControls {
@@ -396,6 +417,7 @@ export type DaemonNoticeOperation =
   | 'continue_session'
   | 'send_shell_command'
   | 'switch_model'
+  | 'retry_now'
   | 'set_reasoning_effort'
   | 'set_workflow_mode'
   | 'set_approval_mode'
@@ -408,6 +430,7 @@ export type DaemonNoticeOperation =
   | 'close_session'
   | 'rename_session'
   | 'bind_session_pr'
+  | 'unbind_session_pr'
   | 'release_session'
   | 'list_sessions'
   | 'load_context'
@@ -472,6 +495,7 @@ export interface DaemonModelInfo {
   id: string;
   baseModelId?: string;
   label: string;
+  description?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {
@@ -482,6 +506,9 @@ export interface DaemonModelInfo {
   };
   baseUrl?: string;
   envKey?: string;
+  preferenceKey?: string;
+  registryRouteKey?: string;
+  endpointHost?: string;
   isRuntime?: boolean;
   reasoningPreview?: DaemonReasoningControls;
 }
@@ -514,6 +541,7 @@ export interface SendPromptOptions {
   bindBlockId?: string;
   images?: DaemonPromptImage[];
   files?: DaemonPromptFile[];
+  extraBlocks?: readonly PromptContentBlock[];
   inputAnnotations?: DaemonInputAnnotation[];
   /**
    * When true, the daemon strips orphaned user entries from the chat
@@ -655,6 +683,7 @@ export interface DaemonSessionActions {
       | 'suppressInputHistory'
       | 'images'
       | 'files'
+      | 'extraBlocks'
       | 'inputAnnotations'
       | 'retry'
       | 'idempotencyKey'
@@ -666,6 +695,7 @@ export interface DaemonSessionActions {
     },
   ): Promise<SubmitPromptResult>;
   cancel(): Promise<void>;
+  retryNow(): Promise<{ skipped: boolean }>;
   setModel(modelId: string): Promise<SetModelResult>;
   refreshModels(
     beforeRefresh?: (target: {
@@ -776,7 +806,9 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -818,7 +850,14 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
-  recapSession(): Promise<DaemonSessionRecapResult>;
+  /** Explicitly remove a bound GitHub PR from the current session. */
+  unbindSessionPr(target: {
+    number: number;
+    url?: string;
+  }): Promise<SessionMetadataResult>;
+  recapSession(options?: {
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult>;
   /**
    * Report a per-turn satisfied/not-satisfied mark to telemetry.
    * Best-effort: with no live session this is a no-op, and failures are
@@ -908,6 +947,12 @@ export interface DaemonSessionActions {
   sendMidTurnMessagesNow(
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonSendMidTurnMessagesNowResult>;
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    opts?: PendingPromptActionOptions,
+  ): Promise<DaemonReorderMidTurnMessagesResult>;
   /**
    * Best-effort reconciliation snapshot (queue + delivery-state rings) from the
    * daemon. Resolves `undefined` (never throws/raises a notice) when there
@@ -927,6 +972,7 @@ export interface DaemonSessionActions {
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
+  cancelShellCommand?(command?: string, executionId?: string): void;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
   getTaskRuntime(
     taskId: string,
@@ -1046,6 +1092,8 @@ export interface DaemonWorkspaceEventSignals {
 export interface ActivePrompt {
   controller: AbortController;
   promptId?: string;
+  command?: string;
+  executionId?: string;
   deferDetach?: (
     session: DaemonSessionClient,
     detach: () => Promise<void>,

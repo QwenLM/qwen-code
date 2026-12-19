@@ -17,9 +17,82 @@ import {
   type TrajectoryNavigation,
 } from './trajectory-links';
 import type { TrajectoryPageLoader } from './useTrajectoryWindow';
+import type { TrajectoryRow } from './types';
 
 export function trajectoryTabId(sessionId: string) {
   return `trajectory:${sessionId}`;
+}
+
+export interface TrajectoryChatLocatorOptions {
+  sessionId: string;
+  currentSessionId: () => string | null | undefined;
+  messages: () => readonly DaemonMessage[];
+  transcript: () => MessageListHandle | null;
+  floating: boolean;
+  onClosePanel: () => void;
+  onRestoreLayout: () => void;
+}
+
+export function locateTrajectoryRowInChat(
+  {
+    sessionId,
+    currentSessionId,
+    messages,
+    transcript,
+    floating,
+    onClosePanel,
+    onRestoreLayout,
+  }: TrajectoryChatLocatorOptions,
+  row: TrajectoryRow,
+): boolean | Promise<boolean> {
+  if (currentSessionId() !== sessionId) return false;
+  const hit = chatTarget(messages(), row);
+  if (!hit) return false;
+  // Restore the transcript's width before measuring: its folded
+  // projection might need that layout pass to reach the row.
+  if (floating) onClosePanel();
+  else onRestoreLayout();
+  return new Promise<boolean>((resolve) => {
+    requestAnimationFrame(() => {
+      if (currentSessionId() !== sessionId) {
+        resolve(false);
+        return;
+      }
+      const reached =
+        transcript()?.scrollToMessage(
+          hit.id,
+          hit.callId,
+          undefined,
+          hit.records,
+        ) === true;
+      if (reached || row.kind !== 'message' || !row.thought) {
+        resolve(reached);
+        return;
+      }
+      // Production hands chatTarget the pre-fold list, so a folded
+      // thought resolves to its raw thinking id, which compact mode
+      // removes from the display items; retry the summary carrying
+      // it before reporting a failure.
+      const folded = mergeCompactToolGroups(
+        splitStandaloneToolGroups([...messages()]),
+        null,
+      ).find(
+        (message) =>
+          message.role === 'tool_group' &&
+          message.thoughts?.some((thought) => thought.id === hit.id),
+      );
+      resolve(
+        folded
+          ? transcript()?.scrollToMessage(
+              folded.id,
+              hit.callId,
+              undefined,
+              hit.records,
+            ) === true
+          : false,
+      );
+    });
+  });
 }
 
 export function useTrajectoryNavigation({
@@ -75,56 +148,19 @@ export function useTrajectoryNavigation({
           loader,
           target: jumpActive ? jump.target : undefined,
           consume: () => setJump(undefined),
-          locate: (row) => {
-            if (currentSessionId() !== sessionId) return false;
-            const hit = chatTarget(messages(), row);
-            if (!hit) return false;
-            // Restore the transcript's width before measuring: its folded
-            // projection might need that layout pass to reach the row.
-            if (floating) onClosePanel();
-            else onRestoreLayout();
-            return new Promise<boolean>((resolve) => {
-              requestAnimationFrame(() => {
-                if (currentSessionId() !== sessionId) {
-                  resolve(false);
-                  return;
-                }
-                const reached =
-                  transcript()?.scrollToMessage(
-                    hit.id,
-                    hit.callId,
-                    undefined,
-                    hit.records,
-                  ) === true;
-                if (reached || row.kind !== 'message' || !row.thought) {
-                  resolve(reached);
-                  return;
-                }
-                // Production hands chatTarget the pre-fold list, so a folded
-                // thought resolves to its raw thinking id, which compact mode
-                // removes from the display items; retry the summary carrying
-                // it before reporting a failure.
-                const folded = mergeCompactToolGroups(
-                  splitStandaloneToolGroups([...messages()]),
-                  null,
-                ).find(
-                  (message) =>
-                    message.role === 'tool_group' &&
-                    message.thoughts?.some((thought) => thought.id === hit.id),
-                );
-                resolve(
-                  folded
-                    ? transcript()?.scrollToMessage(
-                        folded.id,
-                        hit.callId,
-                        undefined,
-                        hit.records,
-                      ) === true
-                    : false,
-                );
-              });
-            });
-          },
+          locate: (row) =>
+            locateTrajectoryRowInChat(
+              {
+                sessionId,
+                currentSessionId,
+                messages,
+                transcript,
+                floating,
+                onClosePanel,
+                onRestoreLayout,
+              },
+              row,
+            ),
         }
       : undefined;
   return { openFromChat, sessionId, trajectoryNavigation };

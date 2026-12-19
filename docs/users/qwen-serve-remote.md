@@ -27,7 +27,7 @@ Use a dedicated name such as `qwen.example.com`. Replace it throughout. Point pr
 - Proxy `/` and all paths to `http://127.0.0.1:4170`. Set the upstream `Host` to `127.0.0.1:4170`. Preserve the browser's `Origin`, cookies and query strings. Do not log cookies or OAuth callback parameters.
 - Forward WebSocket upgrades and disable response buffering for Server-Sent Events (SSE). Do not cache responses. Use the exact browser origin for `--allow-origin`, without a path or trailing slash.
 
-Register a GitHub OAuth app with callback `https://qwen.example.com/auth/oauth/callback/github`. Save the following as `$HOME/qwen-oauth.json` outside the project. Replace the client ID and **your numeric GitHub user ID**. For OIDC, see [built-in OAuth](./qwen-serve.md#built-in-third-party-oauth-login-github--oidc).
+Register a GitHub OAuth app with callback `https://qwen.example.com/auth/oauth/callback/github`. Save the following as `$HOME/qwen-oauth.json` outside the project. Replace the client ID and **your numeric GitHub user ID**. For OIDC, see [built-in OAuth](./qwen-serve-security.md#built-in-third-party-oauth-login-github--oidc).
 
 ```json
 {
@@ -47,7 +47,7 @@ Register a GitHub OAuth app with callback `https://qwen.example.com/auth/oauth/c
 }
 ```
 
-Supply `QWEN_GITHUB_CLIENT_SECRET` and a separate, random `QWEN_SERVER_TOKEN` through a secret manager. The loopback startup check requires a token for a non-loopback `--allow-origin` even though `allowBearer: false` disables bearer login on the primary listener. Stop the direct daemon before starting this one:
+Supply `QWEN_GITHUB_CLIENT_SECRET` through a secret manager. A `QWEN_SERVER_TOKEN` is only required when bearer login stays enabled (`allowBearer: true`); with `allowBearer: false` the browser signs in exclusively through OAuth. Even when `--allow-origin` does not repeat it, the daemon trusts `publicOrigin` as its browser origin for OAuth HTTP requests and WebSocket upgrades; listing the exact browser origin in `--allow-origin` keeps the configured browser surface explicit. If the host reaches GitHub or your OIDC provider through an HTTP proxy, set `HTTPS_PROXY` or `HTTP_PROXY` (and `NO_PROXY` for exclusions) in the daemon's environment; OAuth discovery, token, JWKS, and userinfo requests honor them. Stop the direct daemon before starting this one:
 
 ```sh
 qwen serve --hostname 127.0.0.1 --port 4170 --require-auth --allow-origin https://qwen.example.com --oauth-config "$HOME/qwen-oauth.json"

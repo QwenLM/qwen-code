@@ -26,7 +26,7 @@ const state = vi.hoisted(() => ({
   stopHookBlockingCap: undefined as number | undefined,
 }));
 
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     merged: { stopHookBlockingCap: state.stopHookBlockingCap },
     getSystemHooks: () => undefined,
@@ -51,10 +51,7 @@ const baseInput = {
   signal: new AbortController().signal,
 };
 
-function setupConfig(
-  events: Array<{ type: LlmEventType; value?: unknown }>,
-  options: { unifiedAgentLoop?: boolean } = {},
-) {
+function setupConfig(events: Array<{ type: LlmEventType; value?: unknown }>) {
   const tools = new Set(['run_shell_command']);
   const getHistory = vi.fn<() => Content[]>(() => [
     { role: 'model', parts: [{ text: 'answer' }] },
@@ -93,7 +90,6 @@ function setupConfig(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => options.unifiedAgentLoop ?? false,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory: vi.fn(),
@@ -175,36 +171,30 @@ describe('Hosted Harness model boundary (Stop streaming and MessageDisplay gatin
     }
   });
 
-  it.each([false, true])(
-    'streams text incrementally when a Stop hook allows stopping (unified=%s)',
-    async (unifiedAgentLoop) => {
-      setupConfig(
-        [
-          { type: LlmEventType.Content, value: 'part 1 ' },
-          { type: LlmEventType.Content, value: 'part 2' },
-          { type: LlmEventType.Finished },
-        ],
-        { unifiedAgentLoop },
-      );
-      const hooks = makeHooks([{ eventName: HookEventName.Stop }]);
-      const textDeltas = {
-        delta: vi.fn(async () => undefined),
-        flush: vi.fn(async () => undefined),
-        retract: vi.fn(async () => undefined),
-      };
+  it('streams text incrementally when a Stop hook allows stopping', async () => {
+    setupConfig([
+      { type: LlmEventType.Content, value: 'part 1 ' },
+      { type: LlmEventType.Content, value: 'part 2' },
+      { type: LlmEventType.Finished },
+    ]);
+    const hooks = makeHooks([{ eventName: HookEventName.Stop }]);
+    const textDeltas = {
+      delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
+      retract: vi.fn(async () => undefined),
+    };
 
-      await expect(
-        runHostedHarnessTextTurn({
-          ...baseInput,
-          hooks: hooks.session,
-          textDeltas,
-        }),
-      ).resolves.toMatchObject({ text: 'part 1 part 2' });
+    await expect(
+      runHostedHarnessTextTurn({
+        ...baseInput,
+        hooks: hooks.session,
+        textDeltas,
+      }),
+    ).resolves.toMatchObject({ text: 'part 1 part 2' });
 
-      expect(textDeltas.delta.mock.calls).toEqual([['part 1 '], ['part 2']]);
-      expect(textDeltas.retract).not.toHaveBeenCalled();
-    },
-  );
+    expect(textDeltas.delta.mock.calls).toEqual([['part 1 '], ['part 2']]);
+    expect(textDeltas.retract).not.toHaveBeenCalled();
+  });
 
   it('retracts blocked Stop drafts (including additionalContext) and keeps the capped round', async () => {
     state.stopHookBlockingCap = 2;

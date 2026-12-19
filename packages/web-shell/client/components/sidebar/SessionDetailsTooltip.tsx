@@ -33,7 +33,9 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { SessionStackDetails } from './SessionTreeControls';
+import { formatRetryStatusLabel } from './retry-status-label';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { formatDateTime } from '../../utils/formatDateTime';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
 import {
@@ -66,8 +68,13 @@ import {
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { Button } from '../ui/button';
+import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
 import type { SessionPrActionHandlers } from './session-pr-actions';
+import {
+  SessionStatusIcon,
+  resolveSidebarSessionStatus,
+} from './SessionStatusIcon';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
 import {
@@ -89,6 +96,7 @@ export interface SessionDetailsContentProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -359,7 +367,7 @@ function SessionPrDetailGroup({
               isArchived: session.isArchived === true,
               worktreeRemoved: session.worktree?.worktreeRemoved !== undefined,
             }}
-            compact
+            compact={!isSheet}
             tabIndex={actionTabIndex}
             onTriggered={onActionTriggered}
           />
@@ -398,6 +406,7 @@ export function SessionDetailsContent({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot = false,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -568,6 +577,21 @@ export function SessionDetailsContent({
   // background dot outranks unread — and carries the suffix for the same
   // hidden-background reason. The background-only arm already names it and
   // must not repeat it.
+  const waiting =
+    session.isWaitingForPermission || session.isWaitingForUserQuestion;
+  const retryLabel = session.retryStatus
+    ? formatRetryStatusLabel(session.retryStatus, t)
+    : undefined;
+  const retrying =
+    Boolean(session.retryStatus) && session.hasActivePrompt && !waiting;
+  const backgroundOnly =
+    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const hasTurnError =
+    !waiting &&
+    !session.hasActivePrompt &&
+    !session.hasRunningBackgroundTasks &&
+    session.activeWorkState !== 'active' &&
+    session.hasTurnError === true;
   const backgroundSuffix = session.hasRunningBackgroundTasks
     ? ` · ${t('background.running')}`
     : '';
@@ -575,27 +599,26 @@ export function SessionDetailsContent({
     ? `${t('sessionsOverview.status.needsApproval')}${backgroundSuffix}`
     : session.isWaitingForUserQuestion
       ? `${t('sessionsOverview.status.askUserQuestion')}${backgroundSuffix}`
-      : !session.hasActivePrompt && session.hasRunningBackgroundTasks
+      : backgroundOnly
         ? t('background.running')
-        : completedUnread
-          ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
-          : session.hasActivePrompt
-            ? `${t('sidebar.running')}${backgroundSuffix}`
-            : session.activeWorkState === 'active'
-              ? t('sidebar.activeWork')
-              : session.activeWorkState === 'unknown'
-                ? t('sidebar.activityUnknown')
-                : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
-  // The status dot mirrors the sidebar row's cues and must follow the same
-  // precedence as the status text above: blocked states and the unread dot
-  // outrank the running dot, and a turn in flight hides the background dot.
-  const waiting =
-    session.isWaitingForPermission || session.isWaitingForUserQuestion;
-  const backgroundOnly =
-    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
-  const runningDot =
-    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
-  const backgroundDot = !waiting && backgroundOnly;
+        : hasTurnError
+          ? t('sessionsOverview.status.error')
+          : completedUnread
+            ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
+            : session.hasActivePrompt
+              ? `${retrying && retryLabel ? retryLabel : t('sidebar.running')}${backgroundSuffix}`
+              : session.activeWorkState === 'active'
+                ? t('sidebar.activeWork')
+                : session.activeWorkState === 'unknown'
+                  ? t('sidebar.activityUnknown')
+                  : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+  const statusIconKind = suppressStatusDot
+    ? null
+    : resolveSidebarSessionStatus(session, completedUnread);
+  const archivedAtText =
+    session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
+      ? formatDateTime(session.archivedAt)
+      : '';
   const isSheet = variant === 'sheet';
   const renderPrGroup = ({
     catalogPr,
@@ -633,9 +656,10 @@ export function SessionDetailsContent({
   return (
     <div
       data-web-shell-session-details-scroll={isSheet ? undefined : ''}
+      data-web-shell-session-details-sheet={isSheet ? '' : undefined}
       className={
         isSheet
-          ? 'flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground'
+          ? `${styles.sessionDetailsSheet} flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground`
           : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
       }
     >
@@ -646,13 +670,29 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
-          {time && <span className={styles.sessionDetailsTime}>{time}</span>}
+          {time && (
+            <span className={styles.sessionDetailsTime}>
+              {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+            </span>
+          )}
         </div>
       )}
+      {archivedAtText && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-archived-at=""
+        >
+          <Clock3Icon aria-hidden="true" />
+          <span>{t('sidebar.archivedAtLabel', { time: archivedAtText })}</span>
+        </div>
+      )}
+      {!readOnly && <SessionProgress session={session} />}
       {isSheet && time && (
         <div className={styles.sessionDetailsRow}>
           <Clock3Icon aria-hidden="true" />
-          <span>{time}</span>
+          <span>
+            {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+          </span>
         </div>
       )}
       <div className={styles.sessionDetailsRow}>
@@ -871,15 +911,9 @@ export function SessionDetailsContent({
         );
       })}
       <div className={styles.sessionDetailsRow}>
-        {runningDot || backgroundDot ? (
+        {statusIconKind ? (
           <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
-            <span
-              className={`${styles.sessionStatusDot} ${
-                runningDot
-                  ? styles.sessionStatusDotRunning
-                  : styles.sessionBackgroundRunning
-              }`}
-            />
+            <SessionStatusIcon kind={statusIconKind} decorative />
           </span>
         ) : (
           <RadioTowerIcon aria-hidden="true" />
@@ -961,6 +995,7 @@ interface SessionDetailsTooltipProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -983,6 +1018,7 @@ export function SessionDetailsTooltip({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -1354,6 +1390,7 @@ export function SessionDetailsTooltip({
           time={time}
           completedUnread={completedUnread}
           statusLabel={statusLabel}
+          suppressStatusDot={suppressStatusDot}
           workspaceLabel={workspaceLabel}
           parentSession={parentSession}
           childSessionCount={childSessionCount}

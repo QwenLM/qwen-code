@@ -166,6 +166,170 @@ for (const key of ['.', './transcript']) {
   }
 }
 
+function collectDeclarationSpecifiers(source) {
+  const tokens = [];
+  const templateBraceDepths = [];
+  let i = 0;
+  let lineStart = true;
+
+  const scanTemplateChunk = (startLine) => {
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === '\\' && i + 1 < source.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        i += 1;
+        tokens.push({ kind: 'template', value: '', lineStart: startLine });
+        lineStart = false;
+        return;
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        i += 2;
+        templateBraceDepths.push(0);
+        tokens.push({ kind: 'template', value: '', lineStart: startLine });
+        lineStart = false;
+        return;
+      }
+      i += 1;
+    }
+    tokens.push({ kind: 'template', value: '', lineStart: startLine });
+    lineStart = false;
+  };
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\n' || ch === '\r') {
+      lineStart = true;
+      i += 1;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (
+        i < source.length &&
+        !(source[i] === '*' && source[i + 1] === '/')
+      ) {
+        if (source[i] === '\n' || source[i] === '\r') {
+          lineStart = true;
+        }
+        i += 1;
+      }
+      if (i < source.length) i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      let value = '';
+      i += 1;
+      while (i < source.length && source[i] !== quote) {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          i += 1;
+        }
+        value += source[i];
+        i += 1;
+      }
+      if (i < source.length) i += 1;
+      tokens.push({ kind: 'string', value, lineStart });
+      lineStart = false;
+      continue;
+    }
+    if (ch === '`') {
+      i += 1;
+      scanTemplateChunk(lineStart);
+      continue;
+    }
+    if (templateBraceDepths.length > 0) {
+      if (ch === '{') {
+        templateBraceDepths[templateBraceDepths.length - 1] += 1;
+      } else if (ch === '}') {
+        const depth = templateBraceDepths[templateBraceDepths.length - 1];
+        if (depth === 0) {
+          templateBraceDepths.pop();
+          i += 1;
+          scanTemplateChunk(lineStart);
+          continue;
+        }
+        templateBraceDepths[templateBraceDepths.length - 1] = depth - 1;
+      }
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < source.length && /[A-Za-z0-9_$]/.test(source[i])) {
+        i += 1;
+      }
+      tokens.push({ kind: 'ident', value: source.slice(start, i), lineStart });
+      lineStart = false;
+      continue;
+    }
+    tokens.push({ kind: 'punct', value: ch, lineStart });
+    lineStart = false;
+    i += 1;
+  }
+
+  const canEndSpecifier = (token) =>
+    !token ||
+    token.lineStart ||
+    (token.kind === 'punct' && (token.value === ';' || token.value === '}')) ||
+    (token.kind === 'ident' &&
+      (token.value === 'with' || token.value === 'assert'));
+
+  const specifiers = [];
+  for (let t = 0; t < tokens.length; t += 1) {
+    const tok = tokens[t];
+    if (tok.kind !== 'ident') continue;
+    const prev = tokens[t - 1];
+    const next = tokens[t + 1];
+    const afterNext = tokens[t + 2];
+
+    if (tok.value === 'import') {
+      if (
+        prev?.value !== '.' &&
+        next?.kind === 'punct' &&
+        next.value === '(' &&
+        afterNext?.kind === 'string'
+      ) {
+        specifiers.push(afterNext.value);
+      } else if (
+        (!prev ||
+          tok.lineStart ||
+          (prev.kind === 'punct' &&
+            (prev.value === ';' ||
+              prev.value === '{' ||
+              prev.value === '}'))) &&
+        next?.kind === 'string' &&
+        canEndSpecifier(afterNext)
+      ) {
+        specifiers.push(next.value);
+      }
+    } else if (
+      tok.value === 'from' &&
+      (prev?.kind === 'ident' ||
+        prev?.kind === 'string' ||
+        (prev?.kind === 'punct' &&
+          (prev.value === '}' || prev.value === '*'))) &&
+      next?.kind === 'string' &&
+      canEndSpecifier(afterNext)
+    ) {
+      specifiers.push(next.value);
+    }
+  }
+  return specifiers;
+}
+
 // Published declarations must resolve without this repository's dev dependencies.
 const typeDependencies = new Set([
   pkg.name,
@@ -177,12 +341,8 @@ if (existsSync(typesDir)) {
   for (const name of readdirSync(typesDir, { recursive: true })) {
     if (!name.endsWith('.d.ts')) continue;
     if (packed && !packed.has(packPath(join(typesDir, name)))) continue;
-    const source = readFileSync(join(typesDir, name), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/.*$/gm, '');
-    for (const [, specifier] of source.matchAll(
-      /(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g,
-    )) {
+    const source = readFileSync(join(typesDir, name), 'utf8');
+    for (const specifier of collectDeclarationSpecifiers(source)) {
       if (specifier.startsWith('.') || isBuiltin(specifier)) continue;
       const dependency = specifier.startsWith('@')
         ? specifier.split('/').slice(0, 2).join('/')

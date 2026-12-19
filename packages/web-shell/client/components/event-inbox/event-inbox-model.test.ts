@@ -9,7 +9,6 @@ import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
 import type { SessionCard } from '../overview/overview-model';
 import {
   applyAckToEngineState,
-  canEmbedCardInSidePane,
   clampInboxSplitRatio,
   countEventInboxFilters,
   countEventInboxTabs,
@@ -249,6 +248,36 @@ describe('event-inbox-model', () => {
     expect(MAX_RESOLVED_EVENTS).toBe(200);
   });
 
+  it('drops stale resolved history when the same event becomes active again', () => {
+    const t0 = 1_700_000_000_000;
+    const blocking = makeCard({
+      sessionId: 'perm-return',
+      status: 'needsApproval',
+      hasActivePrompt: true,
+    });
+    let state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [blocking],
+      ackMap: {},
+      now: t0,
+    });
+    state = reconcileEventInbox(state, {
+      cards: [{ ...blocking, status: 'running', hasActivePrompt: true }],
+      ackMap: {},
+      now: t0 + 1_000,
+    });
+    const resolvedId = state.resolvedItems[0]?.item.id;
+    expect(resolvedId).toBeDefined();
+    state = reconcileEventInbox(state, {
+      cards: [blocking],
+      ackMap: {},
+      now: t0 + 2_000,
+    });
+    expect(selectTabItems(state, 'inbox')).toHaveLength(1);
+    expect(
+      state.resolvedItems.some((entry) => entry.item.id === resolvedId),
+    ).toBe(false);
+  });
+
   it('keeps acked items quiet while fingerprint is unchanged and wakes them up on new PR signal transitions', () => {
     const t0 = 1_700_000_000_000;
     const prCard = makeCard({
@@ -390,24 +419,7 @@ describe('event-inbox-model', () => {
     });
   });
 
-  it('rejects live voice and removed-worktree cards from side-pane embedding and clamps split ratios', () => {
-    expect(canEmbedCardInSidePane(makeCard())).toEqual({ ok: true });
-    expect(
-      canEmbedCardInSidePane(makeCard({ sourceType: 'qwen-live' })),
-    ).toEqual({ ok: false, reason: 'liveVoice' });
-    expect(
-      canEmbedCardInSidePane(
-        makeCard({
-          worktree: {
-            slug: 'wt-1',
-            path: '/tmp/wt-1',
-            branch: 'feat/x',
-            worktreeRemoved: { archiveKey: 'arch-1' },
-          },
-        }),
-      ),
-    ).toEqual({ ok: false, reason: 'removedWorktree' });
-
+  it('clamps split ratios within the inbox bounds', () => {
     expect(clampInboxSplitRatio(Number.NaN)).toBe(DEFAULT_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.1)).toBe(MIN_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.9)).toBe(MAX_INBOX_SPLIT_RATIO);

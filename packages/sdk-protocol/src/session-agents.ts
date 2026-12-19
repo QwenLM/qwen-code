@@ -21,11 +21,12 @@ export type SessionAgentRunStatus =
   | 'completed'
   | 'failed'
   | 'cancelled'
-  | 'offline';
+  | 'offline'
+  | 'indeterminate';
 
 export type SessionAgentTerminalStatus = Extract<
   SessionAgentRunStatus,
-  'completed' | 'failed' | 'cancelled' | 'offline'
+  'completed' | 'failed' | 'cancelled' | 'offline' | 'indeterminate'
 >;
 
 export interface SessionAgentStep {
@@ -52,20 +53,50 @@ export interface SessionAgentAuthor {
 /** `no_action`: a squad leader's empty reply, rendered as a muted line. */
 export type SessionSquadOutcome = 'no_action';
 
+/** Optional token usage breakdown reported for an `agent_message` turn. */
+export interface AgentMessageTokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  thoughtTokens?: number;
+  cachedReadTokens?: number;
+}
+
+/** Bounded remote target / continuation binding metadata on an `agent_mention`. */
+export interface AgentMentionRemoteTarget {
+  targetKey: string;
+  displayName: string;
+  remoteSessionId?: string;
+  remotePromptId?: string;
+  workspaceCwd?: string;
+  instanceLabel?: string;
+}
+
 /** `_meta.qwenAgentMessage` on a transcript update (live or replayed). */
 export interface QwenAgentMessageMeta {
   kind: 'agent_message' | 'agent_mention';
+  recordId?: string;
+  recordKey?: string;
   author?: SessionAgentAuthor;
   runId?: string;
   status?: SessionAgentTerminalStatus;
   error?: string;
   steps?: SessionAgentStep[];
+  nativeSessionId?: string;
+  triggerRecordId?: string;
   totalTokens?: number;
+  startedAt?: string | number;
+  endedAt?: string | number;
+  durationMs?: number;
+  usage?: AgentMessageTokenUsage;
   mentionedAgentIds?: string[];
   mentionedSquadIds?: string[];
   /** On an `agent_mention`: the other session the message was sent to. */
   sentTo?: SessionMessageTarget;
+  /** On an `agent_mention`: bounded remote target / continuation binding metadata. */
+  remoteTarget?: AgentMentionRemoteTarget;
   squadOutcome?: SessionSquadOutcome;
+  includeInModelContext?: boolean;
 }
 
 /** Another session a message in this one was sent to (`/send`). */
@@ -170,7 +201,82 @@ export interface SessionSquadView extends SessionSquad {
   members: Array<SessionSquadMember & { name: string }>;
 }
 
-const AGENT_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'offline']);
+const AGENT_TERMINAL = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'offline',
+  'indeterminate',
+]);
+
+function parseFiniteTimestamp(value: unknown): string | number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string' && value.length > 0 && value.length <= 64) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseAgentMessageUsage(
+  value: unknown,
+): AgentMessageTokenUsage | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const u = value as Record<string, unknown>;
+  const out: AgentMessageTokenUsage = {};
+  const keys = [
+    'inputTokens',
+    'outputTokens',
+    'totalTokens',
+    'thoughtTokens',
+    'cachedReadTokens',
+  ] as const;
+  let hasField = false;
+  for (const key of keys) {
+    const raw = u[key];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+      out[key] = raw;
+      hasField = true;
+    }
+  }
+  return hasField ? out : undefined;
+}
+
+function parseRemoteTarget(
+  value: unknown,
+): AgentMentionRemoteTarget | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const t = value as Record<string, unknown>;
+  if (
+    typeof t['targetKey'] !== 'string' ||
+    t['targetKey'].length === 0 ||
+    typeof t['displayName'] !== 'string' ||
+    t['displayName'].length === 0
+  ) {
+    return undefined;
+  }
+  return {
+    targetKey: t['targetKey'],
+    displayName: t['displayName'],
+    ...(typeof t['remoteSessionId'] === 'string' && t['remoteSessionId']
+      ? { remoteSessionId: t['remoteSessionId'] }
+      : {}),
+    ...(typeof t['remotePromptId'] === 'string' && t['remotePromptId']
+      ? { remotePromptId: t['remotePromptId'] }
+      : {}),
+    ...(typeof t['workspaceCwd'] === 'string' && t['workspaceCwd']
+      ? { workspaceCwd: t['workspaceCwd'] }
+      : {}),
+    ...(typeof t['instanceLabel'] === 'string' && t['instanceLabel']
+      ? { instanceLabel: t['instanceLabel'] }
+      : {}),
+  };
+}
 
 /** Narrow an unknown `_meta.qwenAgentMessage` value. */
 export function parseQwenAgentMessageMeta(
@@ -243,8 +349,24 @@ export function parseQwenAgentMessageMeta(
       )
     : undefined;
   const sentTo = record['sentTo'] as Record<string, unknown> | undefined;
+  const remoteTarget = parseRemoteTarget(record['remoteTarget']);
+  const startedAt = parseFiniteTimestamp(record['startedAt']);
+  const endedAt = parseFiniteTimestamp(record['endedAt']);
+  const durationMs =
+    typeof record['durationMs'] === 'number' &&
+    Number.isFinite(record['durationMs']) &&
+    record['durationMs'] >= 0
+      ? record['durationMs']
+      : undefined;
+  const usage = parseAgentMessageUsage(record['usage']);
   return {
     kind: record['kind'],
+    ...(typeof record['recordId'] === 'string' && record['recordId']
+      ? { recordId: record['recordId'] }
+      : {}),
+    ...(typeof record['recordKey'] === 'string' && record['recordKey']
+      ? { recordKey: record['recordKey'] }
+      : {}),
     ...(sentTo &&
     typeof sentTo === 'object' &&
     typeof sentTo['sessionId'] === 'string' &&
@@ -259,20 +381,36 @@ export function parseQwenAgentMessageMeta(
           },
         }
       : {}),
+    ...(remoteTarget ? { remoteTarget } : {}),
     ...(author ? { author } : {}),
     ...(typeof record['runId'] === 'string' ? { runId: record['runId'] } : {}),
     ...(status ? { status } : {}),
     ...(typeof record['error'] === 'string' ? { error: record['error'] } : {}),
     ...(steps ? { steps } : {}),
+    ...(typeof record['nativeSessionId'] === 'string' &&
+    record['nativeSessionId']
+      ? { nativeSessionId: record['nativeSessionId'] }
+      : {}),
+    ...(typeof record['triggerRecordId'] === 'string' &&
+    record['triggerRecordId']
+      ? { triggerRecordId: record['triggerRecordId'] }
+      : {}),
     ...(typeof record['totalTokens'] === 'number'
       ? { totalTokens: record['totalTokens'] }
       : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(endedAt !== undefined ? { endedAt } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(usage ? { usage } : {}),
     ...(mentioned ? { mentionedAgentIds: mentioned } : {}),
     ...(mentionedSquads && mentionedSquads.length > 0
       ? { mentionedSquadIds: mentionedSquads }
       : {}),
     ...(record['squadOutcome'] === 'no_action'
       ? { squadOutcome: 'no_action' as const }
+      : {}),
+    ...(typeof record['includeInModelContext'] === 'boolean'
+      ? { includeInModelContext: record['includeInModelContext'] }
       : {}),
   };
 }

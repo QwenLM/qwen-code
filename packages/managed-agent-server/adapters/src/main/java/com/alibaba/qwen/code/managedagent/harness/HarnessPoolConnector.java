@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -33,6 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -313,7 +315,9 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
         } finally {
             long endAt = claimFoundAt >= 0 ? claimFoundAt : System.nanoTime();
-            metrics.recordTurnClaimWait(outcome, Math.max(0L, endAt - startedAt));
+            long waitNanos = Math.max(0L, endAt - startedAt);
+            metrics.recordTurnClaimWait(outcome, waitNanos);
+            TurnPhaseTimingCollector.recordClaimWaitMs(TimeUnit.NANOSECONDS.toMillis(waitNanos));
         }
         return claimed == null ? null
                 : new Selected(claimed, channel(claimed), poolCall(tenant, session, claimed));
@@ -424,10 +428,12 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     private HostedHarnessClient channelClient(HarnessRequestChannel transport) {
         var settings = properties.getHarness();
+        // Pull holders are evicted by cleanup() placement checks and per-RPC failures;
+        // per-session SDK heartbeats over the SQL request tunnel renew nothing and contend with turns.
         return HostedHarnessClient.builder().baseUri(CHANNEL_URI).httpClient(transport)
                 .bearerToken(settings.getToken()).capabilityDigest(settings.getCapabilityDigest())
                 .requestTimeout(settings.getRequestTimeout()).loadTimeout(settings.getLoadTimeout())
-                .heartbeatInterval(settings.getHeartbeatInterval()).build();
+                .heartbeatInterval(Duration.ZERO).build();
     }
 
     private static HarnessContract contractOf(HostedHarnessCapabilities capabilities) {
@@ -1081,6 +1087,13 @@ public class HarnessPoolConnector implements HarnessConnector {
         return negotiated != null
                 && HarnessFeature.PUBLIC_CHILD_AGENTS.in(negotiated.features())
                 && supportsLifecycle(WorkspaceToolProfiles.SHELL);
+    }
+
+    @Override
+    public boolean supportsExternalPackageChildAgents() {
+        HarnessContract negotiated = activeContract();
+        return negotiated != null && HarnessFeature.EXTERNAL_PACKAGE_CHILDREN.in(negotiated.features())
+                && negotiated.lifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
     }
 
     @Override

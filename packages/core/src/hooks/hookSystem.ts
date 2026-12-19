@@ -65,6 +65,7 @@ import { resolveHookExecutionOwner } from './hook-execution-context.js';
 import type { AsyncHookRegistry } from './asyncHookRegistry.js';
 import { FileChangedWatcher } from './file-changed-watcher.js';
 import { runWithHookExecutionOwner } from './hook-execution-context.js';
+import { applySessionStartOutputs } from './session-start-outputs.js';
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
 
@@ -94,6 +95,7 @@ export class HookSystem {
   private fileWatchingEndedSession?: { sessionId: string };
   private fileWatcherClosing: Promise<void> = Promise.resolve();
   private closed = false;
+  private initialUserMessage?: string;
   private readonly configWarnings = new Set<string>();
 
   constructor(
@@ -615,11 +617,24 @@ export class HookSystem {
       this.fileWatchingEndedSession = undefined;
       this.fileWatchingAllowed = true;
       this.fileWatchingSessionId = sessionId;
-      await this.refreshFileWatching(result, HookEventName.SessionStart);
+      // Applying starts first so the title is recorded in the session checked
+      // above, not one started while the watcher update awaits.
+      const [initialUserMessage] = await Promise.all([
+        applySessionStartOutputs(this.config, result.allOutputs, source),
+        this.refreshFileWatching(result, HookEventName.SessionStart),
+      ]);
+      if (initialUserMessage) this.initialUserMessage = initialUserMessage;
     }
     return result.finalOutput
       ? createHookOutput('SessionStart', result.finalOutput)
       : undefined;
+  }
+
+  /** The first message a SessionStart hook gave a headless run; returned once. */
+  takeInitialUserMessage(): string | undefined {
+    const message = this.initialUserMessage;
+    this.initialUserMessage = undefined;
+    return message;
   }
 
   async fireSessionEndEvent(

@@ -160,31 +160,11 @@ function render(
     );
   };
   scope('workspace');
-  const open = (name: string) => {
-    const trigger = [
-      ...container.querySelectorAll<HTMLButtonElement>(
-        '[data-slot="collapsible-trigger"]',
-      ),
-    ].find(
-      (candidate) =>
-        candidate.querySelector('[class*="nameText"]')?.textContent === name,
-    );
-    if (!trigger) throw new Error(`Missing row ${name}`);
-    if (trigger.dataset['state'] === 'closed') act(() => trigger.click());
-  };
   const find = <T extends HTMLElement>(label: string) => {
     const result = container.querySelector<T>(`[aria-label="${label}"]`);
     if (!result) throw new Error(`Missing field ${label}`);
     return result;
   };
-  const save_ = (name = 'Chat') =>
-    container.querySelector<HTMLButtonElement>(
-      `button[aria-label="Save · ${name}"]`,
-    );
-  const cancel = (name = 'Chat') =>
-    container.querySelector<HTMLButtonElement>(
-      `button[aria-label="Cancel · ${name}"]`,
-    );
   const button = (label: string) => {
     const result = [...container.querySelectorAll('button')].find(
       (candidate) => candidate.textContent?.trim() === label,
@@ -193,19 +173,30 @@ function render(
     return result;
   };
   const windowInput = () => find<HTMLInputElement>('Chat · Context window');
-  if (models.some(({ name }) => name === 'Chat')) open('Chat');
   return {
     container,
     scope,
-    open,
     find,
     button,
-    saveButton: save_,
-    cancel,
+    saveButton: () => button('Save settings'),
+    cancel: () => button('Cancel'),
     save,
     reload,
     windowInput,
   };
+}
+
+async function choose(trigger: HTMLElement, label: string) {
+  const enter = (target: Element) =>
+    act(async () => {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+  await enter(trigger);
+  const options = [...document.querySelectorAll('[role="option"]')];
+  await enter(options.find((option) => option.textContent === label)!);
+  return options.map((option) => option.textContent);
 }
 
 function input(target: HTMLInputElement, value: string) {
@@ -249,11 +240,6 @@ describe('WorkspaceModelSettings', () => {
         </I18nProvider>,
       ),
     );
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!
-        .click(),
-    );
 
     const editor = container.querySelector<HTMLInputElement>(
       '[aria-label="Chat · Context window"]',
@@ -278,28 +264,27 @@ describe('model defaults in the settings model list', () => {
   it('keeps independent drafts per scope and saves only the changed fields', async () => {
     const view = render();
     expect(view.windowInput().value).toBe('96000');
-    expect(view.windowInput().placeholder).toBe('128,000 (inherited)');
-    expect(view.saveButton()).toBeNull();
+    expect(view.windowInput().placeholder).toBe('128,000');
+    expect(view.saveButton().disabled).toBe(true);
     input(view.windowInput(), '160000');
     expect(view.windowInput().value).toBe('160000');
-    expect(view.saveButton()?.disabled).toBe(false);
+    expect(view.saveButton().disabled).toBe(false);
     view.scope('user');
     expect(view.windowInput().value).toBe('128000');
-    expect(view.saveButton()).toBeNull();
-    act(() => view.find('Chat · Thinking').click());
-    expect(view.find('Chat · Effort').hasAttribute('disabled')).toBe(true);
-    expect(view.find('Chat · Effort').textContent).toContain('High');
+    expect(view.saveButton().disabled).toBe(true);
+    await choose(view.find('Chat · Thinking'), 'Off');
+    expect(view.find('Chat · Thinking').textContent).toBe('Off');
 
-    await act(async () => view.saveButton()!.click());
+    await act(async () => view.saveButton().click());
     expect(view.save).toHaveBeenCalledWith({
       scope: 'user',
       changes: [{ key: chat.key, reasoning: { enabled: false } }],
     });
     view.scope('workspace');
     expect(view.windowInput().value).toBe('160000');
-    act(() => view.cancel()!.click());
+    act(() => view.cancel().click());
     expect(view.windowInput().value).toBe('96000');
-    expect(view.saveButton()).toBeNull();
+    expect(view.saveButton().disabled).toBe(true);
   });
 
   it('keeps the saving row read-only and the other scope editable', async () => {
@@ -309,7 +294,7 @@ describe('model defaults in the settings model list', () => {
       vi.fn(() => pending.promise),
     );
     input(view.windowInput(), '160000');
-    act(() => view.saveButton()!.click());
+    act(() => view.saveButton().click());
     expect(view.windowInput().disabled).toBe(true);
     expect(view.find('Chat · Thinking').hasAttribute('disabled')).toBe(true);
 
@@ -317,11 +302,11 @@ describe('model defaults in the settings model list', () => {
     expect(view.windowInput().disabled).toBe(false);
     input(view.windowInput(), '150000');
     expect(view.windowInput().value).toBe('150000');
-    expect(view.saveButton()?.disabled).toBe(true);
+    expect(view.saveButton().disabled).toBe(true);
 
     await act(async () => pending.resolve());
     expect(view.windowInput().value).toBe('150000');
-    expect(view.saveButton()?.disabled).toBe(false);
+    expect(view.saveButton().disabled).toBe(false);
   });
 
   it('keeps a failed draft, validates the window, and inherits when cleared', async () => {
@@ -333,15 +318,23 @@ describe('model defaults in the settings model list', () => {
         .mockResolvedValue(undefined),
     );
     const editor = view.windowInput();
-    expect(view.container.textContent).toContain('Limit 200,000.');
+    expect(view.container.textContent).not.toContain('Limit 200,000');
+    const info = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Limit 200,000"]',
+    )!;
+    await act(async () => info.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+      'Limit 200,000 tokens.',
+    );
+    await act(async () => info.blur());
     for (const invalid of ['0', '12.5', '1e5', '200001']) {
       input(editor, invalid);
       expect(editor.getAttribute('aria-invalid')).toBe('true');
-      expect(view.saveButton()?.disabled).toBe(true);
+      expect(view.saveButton().disabled).toBe(true);
     }
     input(editor, '199999');
     expect(editor.getAttribute('aria-invalid')).toBe('false');
-    await act(async () => view.saveButton()!.click());
+    await act(async () => view.saveButton().click());
     expect(view.save).toHaveBeenCalledWith({
       scope: 'workspace',
       changes: [{ key: chat.key, contextWindow: 199_999 }],
@@ -351,7 +344,7 @@ describe('model defaults in the settings model list', () => {
 
     act(() => view.find('Chat · Context window · Reset to inherited').click());
     expect(view.windowInput().value).toBe('');
-    await act(async () => view.saveButton()!.click());
+    await act(async () => view.saveButton().click());
     expect(view.save).toHaveBeenLastCalledWith({
       scope: 'workspace',
       changes: [{ key: chat.key, contextWindow: null }],
@@ -359,7 +352,7 @@ describe('model defaults in the settings model list', () => {
 
     input(view.windowInput(), '');
     expect(view.windowInput().getAttribute('aria-invalid')).toBe('false');
-    await act(async () => view.saveButton()!.click());
+    await act(async () => view.saveButton().click());
     expect(view.save).toHaveBeenLastCalledWith({
       scope: 'workspace',
       changes: [{ key: chat.key, contextWindow: null }],
@@ -381,20 +374,20 @@ describe('model defaults in the settings model list', () => {
         .mockResolvedValue(undefined),
     );
     input(view.windowInput(), '160000');
-    await act(async () => view.saveButton()!.click());
+    await act(async () => view.saveButton().click());
 
     expect(
       view.container.querySelector('[role="alert"]')?.textContent ?? '',
     ).toMatch(/model catalog changed\./i);
     expect(view.button('Reload models').disabled).toBe(false);
-    expect(view.saveButton()?.disabled).toBe(true);
+    expect(view.saveButton().disabled).toBe(true);
     act(() => view.button('Reload models').click());
     expect(view.reload).toHaveBeenCalledOnce();
 
     view.scope('workspace', [chat]);
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
     expect(view.windowInput().value).toBe('160000');
-    await act(async () => view.saveButton()!.click());
+    await act(async () => view.saveButton().click());
     expect(view.save).toHaveBeenCalledTimes(2);
     expect(view.save).toHaveBeenLastCalledWith({
       scope: 'workspace',
@@ -402,54 +395,201 @@ describe('model defaults in the settings model list', () => {
     });
   });
 
-  it('renders thinking controls only where the route supports them', () => {
+  it('shows defaults without expansion and only offers supported thinking choices', async () => {
     const models = [
       {
         ...chat,
         key: 'mandatory',
+        modelId: 'mandatory',
         name: 'Mandatory',
         reasoning: { ...chat.reasoning!, canDisable: false },
       },
       {
         ...chat,
+        key: 'always',
+        modelId: 'always',
+        name: 'Always',
+        reasoning: { ...chat.reasoning!, canDisable: false, efforts: [] },
+      },
+      {
+        ...chat,
         key: 'toggle',
+        modelId: 'toggle',
         name: 'Toggle',
         reasoning: { ...chat.reasoning!, efforts: [] },
       },
-      { ...chat, key: 'plain', name: 'Plain', reasoning: undefined },
+      {
+        ...chat,
+        key: 'plain',
+        modelId: 'plain',
+        name: 'Plain',
+        reasoning: undefined,
+      },
     ];
-    const view = render(models, undefined, undefined, providersFor(models));
-    for (const name of ['Mandatory', 'Toggle', 'Plain']) view.open(name);
+    const view = render(models);
+    expect(
+      [...view.container.querySelectorAll('[role="columnheader"]')].map(
+        (header) => header.textContent,
+      ),
+    ).toEqual(['Model name', 'Thinking', 'Context window', 'Default']);
+    expect(view.container.querySelector('[role="switch"]')).toBeNull();
     expect(view.container.textContent).toContain('Always on');
-    expect(
-      view.container.querySelector('[aria-label="Mandatory · Thinking"]'),
-    ).toBeNull();
-    expect(view.find('Toggle · Thinking').getAttribute('role')).toBe('switch');
-    expect(
-      view.container.querySelector('[aria-label="Toggle · Effort"]'),
-    ).toBeNull();
     expect(
       view.container.querySelector('[aria-label="Plain · Thinking"]'),
     ).toBeNull();
+    expect(await choose(view.find('Mandatory · Thinking'), 'Low')).toEqual([
+      'Low',
+      'High',
+    ]);
+    expect(await choose(view.find('Toggle · Thinking'), 'Off')).toEqual([
+      'Off',
+      'On',
+    ]);
+    await act(async () => view.saveButton().click());
+    expect(view.save).toHaveBeenCalledExactlyOnceWith({
+      scope: 'workspace',
+      changes: [
+        { key: 'mandatory', reasoning: { effort: 'low' } },
+        { key: 'toggle', reasoning: { enabled: false } },
+      ],
+    });
   });
 
-  it('labels only values that do not come from the model itself', () => {
-    const view = render();
-    const text = view.container.textContent ?? '';
-    expect(text).toContain('Workspace');
-    expect(text).toContain('User');
-    expect(text).not.toContain('Model default');
+  it('enables thinking when picking a tier from Off and resets both overrides together', async () => {
+    const view = render([
+      {
+        ...chat,
+        values: {
+          ...chat.values,
+          workspace: { reasoning: { enabled: false, effort: 'low' } },
+          effective: { reasoning: { enabled: false, effort: 'low' } },
+        },
+      },
+    ]);
+    const control = view.find('Chat · Thinking');
+    expect(control.textContent).toBe('Off');
+    expect(await choose(control, 'High')).toEqual(['Off', 'Low', 'High']);
+    await act(async () => view.saveButton().click());
+    expect(view.save).toHaveBeenCalledWith({
+      scope: 'workspace',
+      changes: [
+        { key: chat.key, reasoning: { enabled: true, effort: 'high' } },
+      ],
+    });
+    act(() => view.find('Chat · Thinking · Reset to inherited').click());
+    expect(control.textContent).toBe('High');
+    await act(async () => view.saveButton().click());
+    expect(view.save).toHaveBeenLastCalledWith({
+      scope: 'workspace',
+      changes: [{ key: chat.key, reasoning: { enabled: null, effort: null } }],
+    });
   });
 
-  it('summarizes customized defaults on the collapsed row', () => {
-    const view = render();
+  it('respects locked fields, including a locked switch with editable effort', async () => {
+    const view = render([
+      { ...chat, locked: ['enabled', 'contextWindow'] },
+      {
+        ...chat,
+        key: 'off',
+        modelId: 'off',
+        name: 'Off',
+        locked: ['enabled'],
+        values: {
+          ...chat.values,
+          effective: { reasoning: { enabled: false } },
+        },
+      },
+      {
+        ...chat,
+        key: 'fixed',
+        modelId: 'fixed',
+        name: 'Fixed',
+        locked: ['effort'],
+      },
+      {
+        ...chat,
+        key: 'blocked',
+        modelId: 'blocked',
+        name: 'Blocked',
+        reasoning: { ...chat.reasoning!, canEnable: false },
+        values: {
+          ...chat.values,
+          effective: { reasoning: { enabled: false } },
+        },
+      },
+    ]);
+    expect(view.windowInput().disabled).toBe(true);
+    expect(view.find('Off · Thinking').hasAttribute('disabled')).toBe(true);
+    expect(view.find('Blocked · Thinking').hasAttribute('disabled')).toBe(true);
+    expect(await choose(view.find('Chat · Thinking'), 'Low')).toEqual([
+      'Low',
+      'High',
+    ]);
+    expect(await choose(view.find('Fixed · Thinking'), 'Off')).toEqual([
+      'Off',
+      'High',
+    ]);
+    await act(async () => view.saveButton().click());
+    expect(view.save).toHaveBeenCalledExactlyOnceWith({
+      scope: 'workspace',
+      changes: [
+        { key: chat.key, reasoning: { effort: 'low' } },
+        { key: 'fixed', reasoning: { enabled: false } },
+      ],
+    });
+  });
+
+  it('validates filtered drafts and saves all edited models in one request', async () => {
+    const view = render([
+      chat,
+      ...Array.from({ length: 8 }, (_, index) => ({
+        ...chat,
+        key: 'other-' + index,
+        modelId: 'other-' + index,
+        name: 'Other ' + index,
+        isCurrent: false,
+      })),
+    ]);
+    const search =
+      view.container.querySelector<HTMLInputElement>('input[type=search]')!;
+    input(view.windowInput(), '200001');
+    input(search, 'Other 1');
+    input(view.find('Other 1 · Context window'), '45000');
+    expect(view.saveButton().disabled).toBe(true);
+    expect(view.container.querySelector('[role=alert]')?.textContent).toContain(
+      'Chat',
+    );
+    input(search, 'Chat');
+    input(view.windowInput(), '123000');
     expect(
-      view.container.querySelector('[class*="summaryText"]')?.textContent,
-    ).toBe('Effort · High · Context window · 96,000');
-    view.scope('user');
-    expect(
-      view.container.querySelector('[class*="summaryText"]')?.textContent,
-    ).toBe('Effort · High · Context window · 128,000');
+      view.container.querySelector('[role=status]')?.textContent,
+    ).toContain('2 modified');
+    await act(async () => view.saveButton().click());
+    expect(view.save).toHaveBeenCalledExactlyOnceWith({
+      scope: 'workspace',
+      changes: [
+        { key: chat.key, contextWindow: 123000 },
+        { key: 'other-1', contextWindow: 45000 },
+      ],
+    });
+  });
+
+  it('drops removed models from the batch and skips edits reverted to saved values', async () => {
+    const view = render([
+      chat,
+      { ...chat, key: 'other', modelId: 'other', name: 'Other' },
+    ]);
+    input(view.windowInput(), '128000');
+    input(view.windowInput(), '96000');
+    expect(view.saveButton().disabled).toBe(true);
+    input(view.find('Other · Context window'), '45000');
+    input(view.windowInput(), '105000');
+    view.scope('workspace', [chat]);
+    await act(async () => view.saveButton().click());
+    expect(view.save).toHaveBeenCalledExactlyOnceWith({
+      scope: 'workspace',
+      changes: [{ key: chat.key, contextWindow: 105000 }],
+    });
   });
 
   it.each([true, false])(
@@ -478,11 +618,9 @@ describe('model defaults in the settings model list', () => {
         },
       ];
       const view = render([selected], undefined, undefined, [provider]);
-      view.open('Selected route');
       expect(view.find('Selected route · Context window').tagName).toBe(
         'INPUT',
       );
-      view.open('Implicit route');
       expect(
         view.container.querySelector(
           '[aria-label="Implicit route · Context window"]',
@@ -507,8 +645,9 @@ describe('model defaults in the settings model list', () => {
         ? selected.registryRouteKey
         : 'openai/chat';
       const view = render([selected], undefined, undefined, [provider]);
-      const rows = view.container.querySelectorAll('[data-slot="collapsible"]');
-      view.open(remaining.name);
+      const rows = view.container.querySelectorAll(
+        '[role="row"]:has([role="rowheader"])',
+      );
       const editor = rows[0].querySelector('[aria-label$=" · Context window"]');
       if (sameRoute) {
         expect(rows).toHaveLength(1);
@@ -519,7 +658,7 @@ describe('model defaults in the settings model list', () => {
     },
   );
 
-  it('groups and filters models by the effective host before defaults load', () => {
+  it('labels and filters models by the effective host before defaults load', () => {
     const others = Array.from({ length: 8 }, (_, index) => ({
       ...chat,
       key: 'openai/other-' + index,
@@ -535,15 +674,15 @@ describe('model defaults in the settings model list', () => {
       'input[type="search"]',
     )!;
     input(filter, 'proxy.example');
-    expect(
-      view.container.querySelector('[class*="groupName"]')?.textContent,
-    ).toBe('proxy.example');
+    expect(view.container.querySelector('[class*="host"]')?.textContent).toBe(
+      'proxy.example',
+    );
     expect(
       view.container.querySelector('[class*="nameText"]')?.textContent,
     ).toBe('Chat');
-    expect(
-      view.container.querySelectorAll('[data-slot="collapsible-trigger"]'),
-    ).toHaveLength(1);
+    expect(view.container.querySelectorAll('[role="rowheader"]')).toHaveLength(
+      1,
+    );
   });
 
   it.each(['coding-plan', 'coding-plan(beta)'])(
@@ -571,7 +710,6 @@ describe('model defaults in the settings model list', () => {
       expect(
         names.filter((name) => name.textContent === 'Coding Plan'),
       ).toHaveLength(1);
-      view.open('Coding Plan');
       expect(view.find('Coding Plan · Context window').tagName).toBe('INPUT');
       expect(view.find('Model actions · Coding Plan').tagName).toBe('BUTTON');
     },
@@ -595,7 +733,6 @@ describe('model defaults in the settings model list', () => {
         (name) => name.textContent,
       );
     expect(names()).toEqual(['Chat', 'Runtime only']);
-    joined.open('Runtime only');
     expect(joined.find('Runtime only · Context window').tagName).toBe('INPUT');
 
     const legacy = providersFor([chat]);

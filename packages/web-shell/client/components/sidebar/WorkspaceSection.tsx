@@ -52,7 +52,11 @@ import {
 } from './workspaceExpansion';
 import { sshWorkspaceLabel, workspaceLabel } from '../../utils/workspace';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
+import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
+import { shouldShowWorkspaceSessionsSkeleton } from './sidebar-workspace-priority';
 import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
+import { orderSessionFamilies } from './session-family-time';
+import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
@@ -177,6 +181,7 @@ interface WorkspaceSectionProps {
   sessionGroupCatalog?: DaemonSessionGroupCatalog;
   sessionLiveStateEnabled?: boolean;
   sortBy?: SessionSort;
+  groupByParent?: boolean;
   sourceType?: string;
   channelGroupingEnabled?: boolean;
   ungroupedLabel: string;
@@ -231,7 +236,8 @@ interface WorkspaceSectionProps {
    * Show a details popover on hover with the full path, git branch, session
    * counts and facet counts (MCP, skills, …). Off by default so embedders
    * that render their own header keep today's layout. Facets are fetched
-   * only while the details or header menu is open and the workspace is trusted.
+   * only while the details or header menu is open. Other than hooks, they
+   * require trust.
    */
   overviewEnabled?: boolean;
   overviewItems?: readonly WorkspaceOverviewItem[];
@@ -295,6 +301,10 @@ interface WorkspaceSectionProps {
   onOpenGitDiff?: (workspaceCwd: string) => void;
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
+  /** Pull requests entry for the same picker; omitted when unsupported. */
+  onOpenGitPrs?: (workspaceCwd: string) => void;
+  /** Worktrees entry for the same picker; omitted when unsupported. */
+  onOpenGitWorktrees?: (workspaceCwd: string) => void;
   /** Opens the management view for a clicked overview facet in this workspace. */
   onOpenOverviewItem?: (
     item: WorkspaceOverviewItem,
@@ -346,6 +356,7 @@ export function WorkspaceSection({
   sessionGroupCatalog,
   sessionLiveStateEnabled = false,
   sortBy,
+  groupByParent = false,
   sourceType,
   channelGroupingEnabled = false,
   ungroupedLabel,
@@ -385,6 +396,8 @@ export function WorkspaceSection({
   onOpenTerminalLocally,
   onOpenGitDiff,
   onOpenCommit,
+  onOpenGitPrs,
+  onOpenGitWorktrees,
   onOpenOverviewItem,
   manageableOverviewItems,
   isTouchActions = false,
@@ -436,6 +449,7 @@ export function WorkspaceSection({
   const headerExpanded = expanded && !temporarilyCollapsed;
   const readOnly = !workspace.primary && !workspace.trusted;
   const disabled = workspace.primary && !workspace.trusted;
+  const headerSticky = headerExpanded && !hideHeader && !disabled;
   const searchActive = searchQuery.trim().length > 0;
 
   // Uncontrolled workspace rows restore the user's last choice.
@@ -489,6 +503,7 @@ export function WorkspaceSection({
       options: {
         pageSize: SESSION_LIST_PAGE_SIZE,
         archiveState: 'active',
+        ...(groupByParent ? { groupByParent: true } : {}),
         ...(sortBy !== undefined ? { sortBy } : {}),
         ...(sourceType ? { sourceType } : {}),
         ...(organizationEnabled
@@ -496,7 +511,7 @@ export function WorkspaceSection({
           : {}),
       },
     }),
-    [organizationEnabled, sortBy, sourceType, workspace.cwd],
+    [organizationEnabled, sortBy, sourceType, workspace.cwd, groupByParent],
   );
   const sessionsResult = useSessionCatalogQuery(client, sessionsQuery, {
     autoLoad: sessionCatalogRequestsEnabled && !sessionLiveStateEnabled,
@@ -522,7 +537,7 @@ export function WorkspaceSection({
     firstPageNextCursor: sessionsResult.nextCursor,
     firstPageLoading: sessionsLoading || sessionsStale,
     enabled: sessionsActive,
-    scopeKey: `${workspace.cwd}\0${sortBy ?? ''}\0${sourceType ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
+    scopeKey: `${workspace.cwd}\0${groupByParent}\0${sortBy ?? ''}\0${sourceType ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
     reloadToken,
     flat: readOnly,
     hidePinned: excludePinned,
@@ -842,9 +857,12 @@ export function WorkspaceSection({
     !disabled &&
     ((!renderHeader && detailsOpen) ||
       (Boolean(headerActions) && overviewMenuOpen));
+  const readableOverviewItems = workspace.trusted
+    ? overviewItems
+    : overviewItems.filter((item) => item === 'hooks');
   const { overview } = useWorkspaceOverview(client, gitPollCwd, {
-    enabled: overviewConsumed && workspace.trusted,
-    items: overviewItems,
+    enabled: overviewConsumed,
+    items: readableOverviewItems,
     reloadToken,
   });
   // Keep the last snapshot while consumers are closed so reopening can show
@@ -854,6 +872,13 @@ export function WorkspaceSection({
   useEffect(() => {
     if (overview) setRetainedOverview(overview);
   }, [overview]);
+  const snapshot = overview ?? retainedOverview;
+  const visibleOverview =
+    !workspace.trusted && snapshot
+      ? snapshot.hooks
+        ? { hooks: snapshot.hooks, fetchedAt: snapshot.fetchedAt }
+        : undefined
+      : snapshot;
   const liveStats = useMemo<WorkspaceSessionStats | undefined>(() => {
     if (!overviewEnabled) return undefined;
     if (sessionStats) return sessionStats;
@@ -937,9 +962,9 @@ export function WorkspaceSection({
         .map((session) => mapSession?.(session) ?? session),
     [mapSession, sessions],
   );
-  const searchedSessions = useMemo(() => {
+  const rawSearchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return scopedSessions;
+    if (!query) return orderSessionFamilies(scopedSessions, sortBy);
     const localMatches = scopedSessions.filter((session) => {
       const label = (session.displayName || '').toLowerCase();
       return (
@@ -950,14 +975,30 @@ export function WorkspaceSection({
     });
     // Merge daemon transcript-content hits into the local fast-path
     // matches (shared with WebShellSidebar's copy — see sessionSearch).
-    return mergeSessionContentHits(
-      scopedSessions,
-      localMatches,
-      contentSearchHits,
-      sourceType,
-      mapSession,
+    return orderSessionFamilies(
+      mergeSessionContentHits(
+        scopedSessions,
+        localMatches,
+        contentSearchHits,
+        sourceType,
+        mapSession,
+      ),
+      sortBy,
+      true,
     );
-  }, [contentSearchHits, mapSession, scopedSessions, searchQuery, sourceType]);
+  }, [
+    contentSearchHits,
+    mapSession,
+    scopedSessions,
+    searchQuery,
+    sourceType,
+    sortBy,
+  ]);
+  const { orderedSessions: searchedSessions, anchorRef: sessionListRef } =
+    useSidebarOrderFreeze(rawSearchedSessions, {
+      resetKey: `${workspace.cwd}\0${sourceType ?? ''}\0${sortBy ?? ''}\0${reloadToken}`,
+      disabled: searchActive || sortBy === 'createdAt' || !renderSessions,
+    });
   const stackPageSessions = useMemo(() => {
     const ids = new Set(scopedSessions.map((session) => session.sessionId));
     const extras = searchedSessions.filter(
@@ -1394,7 +1435,7 @@ export function WorkspaceSection({
     ) : null
   ) : (
     headerActions?.(actionsVisible, {
-      overview: overview ?? retainedOverview,
+      overview: visibleOverview,
       gitBranch: gitStatus?.branch,
       gitStatus,
     })
@@ -1410,7 +1451,7 @@ export function WorkspaceSection({
             branch={gitStatus?.branch}
             gitStatus={gitStatus}
             sessions={stats}
-            overview={overview ?? retainedOverview}
+            overview={visibleOverview}
             items={overviewItems}
             gitActions={
               // Untrusted workspaces have no git runtime, and a synthetic
@@ -1421,6 +1462,12 @@ export function WorkspaceSection({
                     onOpenDiff: () => onOpenGitDiff(workspace.cwd),
                     onOpenCommit: onOpenCommit
                       ? () => onOpenCommit(workspace.cwd)
+                      : undefined,
+                    onOpenPrs: onOpenGitPrs
+                      ? () => onOpenGitPrs(workspace.cwd)
+                      : undefined,
+                    onOpenWorktrees: onOpenGitWorktrees
+                      ? () => onOpenGitWorktrees(workspace.cwd)
                       : undefined,
                     onStatusRefreshed: setGitStatus,
                     onBranchChanged: () => void loadGitStatus(),
@@ -1447,8 +1494,8 @@ export function WorkspaceSection({
             onOpenOverviewItem={
               onOpenOverviewItem &&
               gitPollCwd &&
-              workspace.trusted &&
-              !workspace.ssh
+              !workspace.ssh &&
+              (workspace.trusted || manageableOverviewItems?.has('hooks'))
                 ? (item) => onOpenOverviewItem(item, workspace.cwd)
                 : undefined
             }
@@ -1475,8 +1522,26 @@ export function WorkspaceSection({
           (section) => section.sessions.length > 0,
         ))
     );
+  // A source switch or initial live-state catalog sync leaves sessionsPage
+  // undefined until the first page settles; render an accessible skeleton
+  // instead of a blank void or a flashed empty notice.
+  const showsSkeleton =
+    !loadError &&
+    emptyCondition &&
+    !pendingSession &&
+    shouldShowWorkspaceSessionsSkeleton({
+      hasPage: sessionsPage !== undefined,
+      error: Boolean(loadError),
+      loading: sessionsLoading,
+      liveStateEnabled: sessionLiveStateEnabled,
+      liveStateAvailable: available,
+      catalogRequestsEnabled: sessionCatalogRequestsEnabled,
+    });
   const canShowLoadMoreServerPage =
-    !searchActive && !loadError && pagedWorkspaceSessions.hasMore;
+    !searchActive &&
+    !loadError &&
+    !showsSkeleton &&
+    pagedWorkspaceSessions.hasMore;
   // A source switch swaps the query key; until the new source's page
   // settles there is no data yet, so the "no sessions" notice would flash
   // for a whole fetch round-trip.
@@ -1486,6 +1551,7 @@ export function WorkspaceSection({
     !canShowLoadMoreServerPage &&
     !pending &&
     !pendingSession &&
+    !showsSkeleton &&
     !(sessionsLoading && sessionsPage === undefined);
   const showsDirectList =
     !loadError &&
@@ -1524,6 +1590,14 @@ export function WorkspaceSection({
       renderHeader={renderHeader ?? renderDefaultHeader}
       headerActions={headerActionsNode}
       headerRowProps={{
+        className: [
+          isTouchActions && styles.headerRowTouch,
+          renderSessions && headerSticky && styles.stickyHeader,
+        ]
+          .filter(Boolean)
+          .join(' '),
+        'data-web-shell-workspace-header-sticky':
+          renderSessions && headerSticky ? '' : undefined,
         onClick: (event) => {
           if (event.target === event.currentTarget) toggleExpanded();
         },
@@ -1536,10 +1610,18 @@ export function WorkspaceSection({
           }
         },
       }}
+      sectionProps={{
+        className: [!renderSessions && headerSticky && styles.stickyHeader]
+          .filter(Boolean)
+          .join(' '),
+        'data-web-shell-workspace-header-sticky':
+          !renderSessions && headerSticky ? '' : undefined,
+      }}
       dragHandleProps={dragHandleProps}
       wrapHeader={wrapHeader}
       renderBody={renderSessions}
       bodyHidden={temporarilyCollapsed}
+      listRef={sessionListRef}
       listScope={
         searchActive || temporarilyCollapsed ? null : `${sourceType}:${sortBy}`
       }
@@ -1603,7 +1685,11 @@ export function WorkspaceSection({
             {loadErrorLabel}
           </div>
         </>
-      ) : emptyCondition ? null : channelGroupEntries ? (
+      ) : emptyCondition ? (
+        showsSkeleton ? (
+          <WorkspaceSessionsSkeleton />
+        ) : null
+      ) : channelGroupEntries ? (
         <>
           {channelGroupEntries.map(({ group, tree, preview, groupLimited }) => (
             <SessionGroupSection

@@ -4,10 +4,47 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export {
+  SESSION_SUPERVISOR_CATEGORIES,
+  SESSION_SUPERVISOR_LIMIT,
+  type SessionSupervisorFollowUpRequest,
+  type SessionSupervisorItem,
+  type SessionSupervisorRequest,
+} from './session-supervisor.js';
 export type {
+  DaemonInboxActionKind,
+  DaemonInboxAgentState,
+  DaemonInboxAnalysis,
+  DaemonInboxAuditEntry,
+  DaemonInboxAuditStatus,
+  DaemonInboxEvent,
+  DaemonInboxExecuteResult,
+  DaemonInboxPlanStats,
+  DaemonInboxProposedAction,
+  DaemonInboxUndoResult,
+} from './inbox-agent.js';
+export type {
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
   DaemonCleanupSnapshot,
+  DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
+export type {
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
 export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
@@ -121,6 +158,7 @@ export {
   asKnownDaemonEvent,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -164,6 +202,7 @@ export {
   estimateDaemonTranscriptBlockBytes,
   extractContentPart,
   extractServerTimestamp,
+  extractToolPhaseBreakdown,
   extractTranscriptTiming,
   formatBlockTimestamp,
   findDaemonRewindUserBlock,
@@ -177,6 +216,7 @@ export {
   isTrimmedToolBlockId,
   isUnrecognizedDiagnosticReason,
   normalizeDaemonEvent,
+  normalizeTranscriptTraceId,
   redactDaemonUiSensitiveFields,
   rebuildDaemonTranscriptBlockIndex,
   reduceDaemonTranscriptEvents,
@@ -210,6 +250,7 @@ export type {
 export type {
   DaemonLoopStop,
   DaemonShellTranscriptBlock,
+  DaemonUserShellStatus,
   DaemonUserShellTranscriptBlock,
   DaemonPermissionTranscriptBlock,
   DaemonStatusTranscriptBlock,
@@ -235,6 +276,7 @@ export type {
   DaemonTranscriptState,
   DaemonTranscriptStore,
   DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
   DaemonTranscriptTruncationDetail,
   DaemonTurnUsage,
   DaemonUiAssistantDoneEvent,
@@ -272,6 +314,7 @@ export type {
   DaemonUiStatusEvent,
   DaemonUiTextEvent,
   DaemonUiUserResourceLinkEvent,
+  DaemonUiUserShellResultEvent,
   DaemonUiToolProvenance,
   DaemonUiToolUpdateEvent,
   DaemonUiWorkspaceAgentChangedEvent,
@@ -293,6 +336,12 @@ export {
   requireWorkspaceCwd,
 } from './types.js';
 export type { DaemonStatusRequestOptions } from './query-suffixes.js';
+export type {
+  DaemonHooksStateUpdateRequest,
+  DaemonHooksStateUpdateResult,
+  DaemonHookDeleteRequest,
+  DaemonHookDeleteResult,
+} from './hooks-management-types.js';
 export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
@@ -383,6 +432,7 @@ export type {
   DaemonSessionRecordingDegradedEvent,
   DaemonMidTurnMessageInjectedData,
   DaemonMidTurnMessageInjectedEvent,
+  DaemonMidTurnMessagesReorderedEvent,
   DaemonPendingPromptAddedData,
   DaemonPendingPromptAddedEvent,
   DaemonPendingPromptStartedData,
@@ -520,6 +570,7 @@ export type {
   DaemonMidTurnMessageSummary,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptSummary,
   DaemonPendingPromptsResult,
@@ -553,6 +604,8 @@ export type {
   DaemonSkillInstallOptions,
   DaemonSkillMutationResult,
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonPermissionRuleSet,
   DaemonPermissionRuleType,
   DaemonPermissionScope,
@@ -622,8 +675,17 @@ export type {
   DaemonGitBranchesResult,
   DaemonGitCheckoutResult,
   DaemonGitWorktree,
+  DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusBatchAvailable,
+  DaemonGitWorktreeStatusBatchError,
+  DaemonGitWorktreeStatusBatchItem,
+  DaemonGitWorktreeStatusBatchRequest,
+  DaemonGitWorktreeStatusBatchUnavailable,
+  DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
   DaemonGitPullResult,
@@ -639,6 +701,7 @@ export type {
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestTemplate,
   DaemonGitHubPullRequestResolution,
   DaemonWorkspaceRemovalActivity,
   DaemonWorkspaceRemovalResult,
@@ -694,17 +757,28 @@ export type {
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrAutoMergeRequest,
   DaemonSessionPrBlockingReview,
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
+  DaemonSessionPrDisableAutoMergeResult,
   DaemonSessionPrDismissReviewOptions,
   DaemonSessionPrDismissReviewResult,
+  DaemonSessionPrEnableAutoMergeOptions,
+  DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeInfo,
+  DaemonSessionPrMergeMethod,
+  DaemonSessionPrMergeOptions,
+  DaemonSessionPrMergeResult,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionPrRole,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
+  DaemonSessionPrVerification,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -712,6 +786,8 @@ export type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -786,10 +862,19 @@ export type {
 } from './types.js';
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';
+export type {
+  AutofixFleetAuditEntry,
+  AutofixFleetAuditTriggerResponse,
+  AutofixFleetCollisionGroupSummary,
+  PrWatchAuditPhase,
+} from './autofix-fleet-types.js';
 export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
@@ -817,6 +902,10 @@ export type {
   DaemonRestartRecoveryContinueStatus,
   DaemonRestartRecoveryContinueResult,
   DaemonRestartRecoveryContinueBatchResult,
+  DaemonRestartRecoveryDismissRequest,
+  DaemonRestartRecoveryDismissStatus,
+  DaemonRestartRecoveryDismissResult,
+  DaemonRestartRecoveryDismissBatchResult,
   DaemonSessionOrganizationResult,
   DaemonSessionOrganizationUpdate,
   DaemonPendingInteraction,
@@ -826,6 +915,9 @@ export type {
   DaemonPendingUserQuestionInteraction,
   DaemonSessionState,
   DaemonSessionSummary,
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEvent,
+  DaemonRetryStatusEventData,
   DaemonSessionShellChildProcess,
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,
@@ -1075,6 +1167,8 @@ export {
   parseQwenAgentMessageMeta,
 } from './session-agents.js';
 export type {
+  AgentMentionRemoteTarget,
+  AgentMessageTokenUsage,
   QwenAgentMessageMeta,
   SessionAgentAuthor,
   SessionMessageTarget,
@@ -1137,9 +1231,69 @@ export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
   SESSION_PR_ACTIONS_CAPABILITY,
+  SESSION_PR_MERGE_CAPABILITY,
   SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
+  WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
 } from './capabilities.js';
+export {
+  isDaemonPrAutomationReport,
+  type DaemonPrAutomationFindingSeverity,
+  type DaemonPrAutomationReport,
+  type DaemonPrAutomationReportRule,
+  type DaemonPrAutomationReportSource,
+  type DaemonPrAutomationReportStatus,
+  type DaemonPrAutomationReportVerdictStatus,
+} from './pr-automation-report-types.js';
+export {
+  isDaemonGitHubPrDecisionResponse,
+  type DaemonGitHubPrCheckItem,
+  type DaemonGitHubPrCheckStatus,
+  type DaemonGitHubPrChecksDetail,
+  type DaemonGitHubPrDecision,
+  type DaemonGitHubPrDecisionResponse,
+  type DaemonGitHubPrRecentComment,
+  type DaemonGitHubRepoPermission,
+} from './workspace-pr-decision-types.js';
+export {
+  WORKSPACE_GITHUB_PR_LABEL_NAME_MAX,
+  WORKSPACE_GITHUB_PR_LABELS_MAX,
+  WORKSPACE_GITHUB_PR_RERUN_MAX,
+  WORKSPACE_GITHUB_PR_REVIEW_BODY_MAX,
+  isDaemonWorkspacePrLabelsResult,
+  isDaemonWorkspacePrRerunResult,
+  isDaemonWorkspacePrReviewResult,
+  isDaemonWorkspacePrStateResult,
+  type DaemonWorkspacePrLabelsRequest,
+  type DaemonWorkspacePrLabelsResult,
+  type DaemonWorkspacePrRerunFailedRun,
+  type DaemonWorkspacePrRerunRequest,
+  type DaemonWorkspacePrRerunResult,
+  type DaemonWorkspacePrReviewEvent,
+  type DaemonWorkspacePrReviewRequest,
+  type DaemonWorkspacePrReviewResult,
+  type DaemonWorkspacePrStateAction,
+  type DaemonWorkspacePrStateRequest,
+  type DaemonWorkspacePrStateResult,
+  type DaemonWorkspacePrStateValue,
+} from './workspace-pr-actions-types.js';
+export {
+  changeWorkspaceGitHubPrState,
+  disableWorkspaceGitHubPrAutoMerge,
+  dismissWorkspaceGitHubPrReview,
+  enableWorkspaceGitHubPrAutoMerge,
+  fetchWorkspaceGitHubPrDecision,
+  getWorkspaceGitHubPrMergeInfo,
+  listWorkspaceGitHubPrBlockingReviews,
+  mergeWorkspaceGitHubPr,
+  rerunWorkspaceGitHubPrFailedChecks,
+  submitWorkspaceGitHubPrReview,
+  updateWorkspaceGitHubPrBranch,
+  updateWorkspaceGitHubPrLabels,
+  type DaemonWorkspacePrDecisionOptions,
+  type DaemonWorkspacePrSelectorOptions,
+} from './workspace-pr-decision.js';
 export type {
   ServeCapabilityDescriptor,
   ServeFeature,
@@ -1148,9 +1302,33 @@ export type {
 } from './capabilities.js';
 
 export type {
+  DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type {
+  DaemonHostMemoryLevel,
+  DaemonHostMemoryScope,
+  DaemonHostMemorySnapshot,
+  DaemonHostMemorySource,
+} from './host-memory-types.js';
+
+export type {
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
+} from './host-resource-limits-types.js';
+
+export type {
+  DaemonAvailableMemorySource,
+  DaemonMemoryPressureLevel,
+  DaemonMemoryPressureSource,
+  DaemonTreeMemoryPressure,
+} from './memory-pressure-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

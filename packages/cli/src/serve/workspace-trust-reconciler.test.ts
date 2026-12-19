@@ -9,8 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { makeRetentionRepo } from '../test-utils/worktree-session-retention-fixtures.js';
-import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
-import { TrustLevel } from '../config/trustedFolders.js';
+import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import { withWorkspaceSnapshotConsumerMutation } from './workspace-runtime-storage.js';
 import {
@@ -1021,12 +1021,14 @@ describe('workspace trust reconciler', () => {
       ).mockRejectedValue(new Error('snapshot history write refused'));
       const buildRuntime =
         vi.fn<WorkspaceTrustReconcilerOptions['buildRuntime']>();
+      const onHistoryIncomplete = vi.fn();
       const reconciler = createWorkspaceTrustReconciler({
         registry,
         readLatestSnapshot: async () => nextPolicy,
         buildRuntime,
         drainRuntime: async () => undefined,
         disposeRuntime: async () => undefined,
+        onHistoryIncomplete,
       });
 
       await reconciler.reconcile(nextPolicy);
@@ -1034,6 +1036,7 @@ describe('workspace trust reconciler', () => {
       expect(registry.primaryEntry.current?.runtime).toBe(initial);
       expect(registry.primaryEntry.state).toBe('active');
       expect(buildRuntime).not.toHaveBeenCalled();
+      expect(onHistoryIncomplete).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });

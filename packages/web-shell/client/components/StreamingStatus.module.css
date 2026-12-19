@@ -19,6 +19,15 @@
   color: var(--streaming-label-color);
 }
 
+.compressionLabel {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--streaming-label-color);
+}
+
 /* Explicit 80px width caps `.label`'s max-content contribution inside a
    wrapping parent row so long labels truncate on one line beside chips rather
    than forcing chips onto a second line, while `flex-grow: 1` + `max-width:
@@ -43,6 +52,10 @@
 
 .streamingMeta {
   color: var(--foreground);
+}
+
+.retryStatus {
+  color: inherit;
 }
 
 /* Keep spinner and trailing controls (e.g. minigame button) at their declared

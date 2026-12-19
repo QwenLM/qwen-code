@@ -113,4 +113,19 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
 
     expect(interpolatedKeyCount).toBeGreaterThan(10);
   });
+
+  it('uses plural verb forms for Russian and Arabic attention labels', () => {
+    expect(getTranslator('ru')('eventInbox.navAttention', { count: 1 })).toBe(
+      'Входящие события · 1 требует внимания',
+    );
+    expect(getTranslator('ru')('eventInbox.navAttention', { count: 2 })).toBe(
+      'Входящие события · 2 требуют внимания',
+    );
+    expect(getTranslator('ar')('eventInbox.navAttention', { count: 2 })).toBe(
+      'صندوق الأحداث · 2 يتطلبان الانتباه',
+    );
+    expect(getTranslator('ar')('eventInbox.navAttention', { count: 3 })).toBe(
+      'صندوق الأحداث · 3 تتطلب الانتباه',
+    );
+  });
 });

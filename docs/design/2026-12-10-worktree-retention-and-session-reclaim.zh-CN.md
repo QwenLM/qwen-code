@@ -498,6 +498,31 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **第五次 main 同步 — 退役重复抽取。** 上游把同一组 media-block 抽到 `routes/session-media-blocks.ts` 并新增 `MEDIA_CONTENT_MAX_BLOCKS`。归一化比对表明两次抽取完全相同，故本分支采用上游模块、删除自己的 `session-media-block.ts`，并保留新的块数上限。棘轮通过，**4329** 个生产文件 / **35** 个 pin。
 - **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **668 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig **4/4 链 exit 0**；棘轮 **4329 生产文件 / 35 pin**；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；四个改动生产/测试文件 ESLint 0 error / 0 warning；Prettier 净。本树变异见证：`H1` 仅打红 R13-1；`I1`/`I2` 打红 R13-2；`I3` 打红 flush-isolation 的合成断言。升级夹具采用延迟运行时，以在并行矩阵负载下保持确定性——早先急切启动版本单独跑绿但在完整矩阵中走了优雅路径，该脆性如实记录而非掩盖。
 
+### 5.19 R14 — 升级判定递归穿透错误包装（`1137b37924dd` 历史快照）
+
+第 17 轮验证返回 **✅ merge-ready、无新发现**（11/11 脚本断言、544 定向门禁例），确认第 6 轮两条 Critical 均已修复且见证被变异杀死，并判第五次同步的合并解法保真。它记录了一条**推断残余、非当前 head 的缺陷**：升级判定用裸 `instanceof WorktreeRetentionUncertainTeardownError`，不像 `isWorktreeRetentionFlushError` 那样递归穿透 `AggregateError` 包装。当前唯一生产者直接抛出该子类，故真实路径上标志会置位——但未来若加包装会静默失效。
+
+- **加固：** `isWorktreeRetentionUncertainTeardownError` 镜像 flush 谓词的递归，信号路径改用它。此为纯增量：未删任何守卫，真实 flush 的重试不变。
+- **夹具：** `R13-4` 抛出被 `AggregateError` 包装的子类，断言下次信号仍强制退出。retention-close 套件 **4/4**。
+- **变异：** `J2` 仅去掉谓词中的递归子句，**仅**打红 R13-4。早先的 `J1` 把调用点换成裸 `instanceof`，导致类未导入而运行时报错——属不忠实变异，已丢弃并记录而非声称。
+- **门禁：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **669 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig 确定化集 **4/4 链 exit 0**；棘轮 **4329 生产文件 / 35 pin**；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；三个改动文件 ESLint 0 error / 0 warning；Prettier 净。
+- **同类第二处 rig 竞态，公开并消除。** 默认链的 post-forget 会话被归档，使其在 shutdown flush 写入 claim 之前的窗口内可被淘汰；该窗口内的一次 sweep tick 合法删除了 checkout（`retention candidates … count=1` → `worktree cleanup snapshotted checkout action=delete`），rig 下一次 `git -C <cwd>` 以 `spawnSync git ENOENT` 失败。与 §5.11 的 reregister 竞态同根因：`selectWorktreeEvictionOrder` 对 archived 候选一律淘汰、与 `maxRetained` 无关。该场景现保持会话 active（发 prompt、不归档）；确定化后重跑 **4/4 exit 0**。未因此改动产品代码——淘汰策略文件本轮未被触及。
+
+### 5.20 跟进 PR #20406 — 两个保留谓词共用同一次遍历（一致性加固，非缺陷修复）
+
+§5.19 的加固是在 `#19873` 已合入之后才推送的，因此从当前 `main` 单独交付。triage 独立走通了链路，确认上文记录的判断：唯一生产者把该子类直接放进 drain 错误列表，drain helper 原样抛出该元素，而信号处理器就挂在这个 rejection 上。当前 head 上，**升级判定自己的输入**没有被包装，故本 diff 在今天不改变任何可观测行为。范围要说清：`ServeAppLifecycleController` 确实会包装——两个及以上 drain 同时拒绝时其 `throwErrors` 构造普通 `AggregateError`——但那是外层 `handle.close()` 的 rejection，而信号处理器挂在 host drain 上，后者的 rejection 由 drain helper 原样抛出该元素。若那层外层 aggregate 将来抵达升级判定，递归谓词正是保持其正确的东西。因此本 PR 的定性是一致性加固，而非对已观测失败的修复；没有可关联的复现，也不声称有。
+
+- **共用遍历（R1-1）：** 两个谓词改为调用同一个 `containsError(error, matches)` helper，不再各自持有一份同形递归。升级所依赖的不变式——`uncertain ⇒ flush`，因为信号路径先过 flush 谓词那道门——从此由结构保证，而非靠注释。求值顺序不变：先 `matches`，再 `AggregateError.errors.some(…)`。
+- **独立判据（R1-2）：** retention-close helper 改为断言 `rejects.toBe(error)`，不再用 `rejects.toSatisfy(isWorktreeRetentionFlushError)`，前置条件不再与它所监督的谓词同步漂移。该处恰有一次 drain 拒绝，且重抛是原样的。
+- **遍历夹具（R1-3）：** 新增谓词单测，覆盖子类直接抛出、不在 index 0、两层 aggregate 深度、三层深度，并配负例（普通 flush 错误、无关 aggregate、`undefined`）与 `uncertain ⇒ flush` 不变式。`R13-4` 现包装两个元素，子类不在 index 0。第三层由本轮无方向审计补上：用例名为「any aggregate depth」却只钉到两层，而深度保护正是 R1-1 点名的漂移之一。
+- **变异见证，以及哪条夹具杀哪个变异。** 六个变异全部 **KILLED**，字节级还原经 SHA-256 校验，但判别夹具取决于变异面。`N4`/`N5` **只**退化子类谓词——即 R1-1 描述的漂移——flush 门仍通过、中止仍可重试：`N4`（只看 `errors[0]`）打红 **R13-4 与新增单测**，`N5`（只递归一层）仅打红单测，因为两元素夹具一层即可命中。`N1`/`N2`/`N3`/`N7` 退化的是**共享遍历**，flush 门也随之失败，错误走 `finish()`，它保持 `shuttingDown` 为 true，下次信号无论如何都强制退出：此时 R13-4 照绿，判别者是**新增单测**（`N3` 额外打红 flush 重抛断言；`N7` 把遍历上限设为两层 aggregate，被三层用例杀死）。`N7` 是本轮的深度上限变异；沙箱 verify 报告用 `N6` 指另一个变异（调用点升级被禁用），故编号刻意区分。本轮中途曾把 `N1`/`N2` 归给 R13-4，那是错的，此处更正。第 1 轮的 `J2` 是另一个变异——它整个去掉子类谓词的下降，确实会打红 R13-4——故 §5.19 无需更正。
+- **首次信号存活性钉子（R2-1）。** 共享的 retention-close helper 断言了 rejection 与 drain 次数，却从未断言首次 close 之后进程仍存活，因此「处理器内立即强制退出」的回归不可见：后续信号本就会强制退出，所有用例照绿。helper 现在在 drain 计数之后断言 `expect(exitSpy).not.toHaveBeenCalled()`。两臂均实测：带该断言时「处理器内强制退出」变异 **KILLED**（`expected "spy" to not be called at all, but actually been called 1 times`）；去掉该断言后同一变异 **SURVIVED**（4/4）；仅在未改动源码上加该断言为 8/8 绿。本轮变异对两种保留形态都退出，故也打红 R13-3——比评审只针对 teardown 的变体更宽，如实披露而非等同。该变异的早先草稿删掉了 `rej(err)`，使 close promise 永不落定、以 60 秒超时而非断言杀死用例；该不忠实形态已丢弃并重跑。
+- **第二次信号的效果 oracle（R4-1）。** `R13-3` 原先只以「无 `forcing exit` 警告」为判据来钉「真实 flush 失败不强制退出」，因此删掉 `onSignal` catch 里 `isWorktreeRetentionFlushError` 提前返回的回归会落到 `process.exit(1)`——既不 SIGKILL 清扫 `qwen --acp` 子进程、也不打该警告——用例却照绿。该用例现在在第二次信号后另断言 `expect(exitSpy).not.toHaveBeenCalled()`。在 retention-close 套件上实测（删掉提前返回块，`-214` 字节，SHA-256 校验字节级还原）：带新断言时变异 **KILLED**（`expected "spy" to not be called at all, but actually been called 1 times`，spy 以 `1` 被调用而 `forcedExitLogged()` 仍为 false）；仅用原断言时同一变异 **SURVIVED**（4/4）；仅在未改动源码上加该断言为 4/4 绿。优雅重入本身仍如旧由真实 `--retry-signal` daemon 链钉住。
+- **深处的负例。** 每个 teardown 错误同时也是 flush 错误，因此「内层递归误用 flush 类」仍能满足全部正例。谓词用例现在另断言：纯 flush 错误被包装一层与两层时**都不是**该子类。两臂实测：带这些负例时「内层递归匹配 flush」变异 **KILLED**；去掉后 **SURVIVED**（8/8）；仅在未改动源码上加这些负例为 8/8 绿。
+- **生产者构造不出环状 aggregate。** 合成站点先 `new WorktreeRetentionUncertainTeardownError(errors)` 再向 `errors` push；该受守卫的数组在构造时已持有至少一个元素。`AggregateError` 在构造时快照其可迭代对象，因此快照冻结的是 push 前的元素、永不含错误自身，故该路径不会让遍历遇到环。遍历没有环保护，与本改动前完全一致。
+- **本树门禁：** 全仓 build 与 typecheck exit 0；触及这两个分类器的五个套件 **33 通过 / 0 失败**，更大范围三文件 daemon 运行 **600 通过 / 0 失败**；真实隔离 `qwen serve` rig **4/4 链 exit 0**（默认持久生命周期、`--retry-signal`、`--reregister`、`--residue`）；仓库级 TS 文件体积棘轮已被上游改为 diff-scoped 门禁（`#20461`），故旧计数仅作带标签的观测保留——`03de4cc` 为 **4350** 个生产文件、`1ddb29cb9f43` 为 **4364**、再下一次同步 main 后为 **4374**，pin 恒为 **35**，每棵树该门均绿；当前门禁在显式给 base（`--base origin/main --head HEAD`）时对本 PR 的**两个**改动生产文件通过，若缺 `BASE_SHA` 则会报「0 个改动生产文件」的空跑绿；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；四个改动 TypeScript 文件（两生产两测试）ESLint 0 error；Prettier 净。
+- **真实源码 A/B，零 mock。** 探针分别 import 两臂真实的 `workspace-shutdown.ts`，并用各臂自己的类构造错误（跨臂共用同一个类会让所有 `instanceof` 恒 false——初稿正是如此，作为夹具缺陷记录在案）。在当前唯一生产者会抛出的直接子类形态上，main 的裸调用点判定与本分支谓词都触发；在「子类不在 index 0 的包装」与「两层包装」上，main 不触发而本分支触发；在真实 flush 失败上两者都不触发，可修复的重试得以保留。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不

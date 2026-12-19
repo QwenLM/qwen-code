@@ -6,6 +6,7 @@
  */
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -29,6 +30,9 @@ import { I18nProvider } from '../../i18n';
 
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
+  available: true,
+  stale: false,
+  notReadyCwds: [] as string[],
   otherSessions: [] as DaemonSessionSummary[],
   standaloneSessions: [] as DaemonSessionSummary[],
   statusReport: undefined as DaemonStatusReport | undefined,
@@ -98,6 +102,7 @@ const mockClient = {
   getSessionsLiveState: vi.fn(),
 };
 const mockActions = {
+  restoreWorktreeSession: vi.fn(),
   cancel: mocks.cancelCurrent,
   releaseSession: mocks.releaseSession,
 };
@@ -182,7 +187,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 vi.mock('../../daemon/availability-context.js', () => ({
-  useDaemonAvailability: () => 'available',
+  useDaemonAvailability: () => (mocks.available ? 'available' : 'unavailable'),
   useDaemonAvailabilityController: () => mockAvailabilityController,
 }));
 
@@ -195,6 +200,7 @@ vi.mock('../../daemon/session/session-event-stream.js', () => ({
 vi.mock('../../hooks/useScopedSessions', () => ({
   useScopedSessions: () => ({
     sessions: mocks.scopedSessions,
+    stale: mocks.stale,
     loading: false,
     error: null,
     reload: mocks.reloadScoped,
@@ -204,6 +210,7 @@ vi.mock('../../hooks/useScopedSessions', () => ({
 vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
   useOtherWorkspaceSessions: () => ({
     sessions: mocks.otherSessions,
+    notReadyCwds: mocks.notReadyCwds,
     reload: mocks.reloadOther,
   }),
 }));
@@ -287,6 +294,8 @@ describe('EventInboxPanel', () => {
       'session_live_state',
       'session_live_state_batch',
       'session_archive',
+      'session_archive_idle_guard',
+      'session_delete_idle_guard',
       STANDALONE_SESSIONS_CAPABILITY,
     ];
     mocks.outerConnection.sessionId = 'sess-perm';
@@ -323,6 +332,142 @@ describe('EventInboxPanel', () => {
     cleanup();
     rectSpy?.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it('refuses a newly queued session after the archive confirmation opens', async () => {
+    mocks.scopedSessions = [makeSession({ hasTurnError: true })];
+    const view = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender } = render(view());
+    fireEvent.click(await screen.findByTestId('event-inbox-card'));
+    fireEvent.click(screen.getByTestId('event-inbox-side-archive'));
+    mocks.scopedSessions = [
+      makeSession({ hasTurnError: true, pendingPromptCount: 1 }),
+    ];
+    rerender(view());
+    fireEvent.click(screen.getByTestId('event-inbox-confirm'));
+    expect(await screen.findByTestId('event-inbox-retry')).toBeTruthy();
+    expect(mocks.archiveSessionsData).not.toHaveBeenCalled();
+  });
+
+  it('hands off a restored snapshot and keeps delete out of worktree actions', async () => {
+    const open = vi.fn();
+    mocks.outerConnection.capabilities.features.push(
+      'session_worktree_restore_v1',
+    );
+    mocks.scopedSessions = [
+      makeSession({
+        hasTurnError: true,
+        worktree: {
+          slug: 'gone',
+          path: '/repo/alpha/gone',
+          branch: '',
+          worktreeRemoved: { archiveKey: 'snap' },
+          canRestore: true,
+        },
+      }),
+    ];
+    const restored = { detach: vi.fn() };
+    mockActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={open} />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('event-inbox-card'));
+    expect(screen.queryByTestId('event-inbox-side-more')).toBeNull();
+    expect(
+      screen
+        .getByTestId('event-inbox-fallback-detail')
+        .contains(screen.getByTestId('event-inbox-side-archive')),
+    ).toBe(true);
+    fireEvent.click(screen.getByTestId('event-inbox-restore-worktree'));
+    expect(mockActions.restoreWorktreeSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('event-inbox-confirm'));
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        'sess-1',
+        '/repo/alpha',
+        undefined,
+        restored,
+      ),
+    );
+    expect(restored.detach).not.toHaveBeenCalled();
+  });
+
+  it('uses only current trusted rows for progress without opening a session or fetching history', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const scopes = mocks.outerConnection.capabilities;
+    const original = scopes.workspaces;
+    scopes.features = ['session_live_state'];
+    mockClient.getSessionsLiveState.mockClear();
+    mockClient.listStandaloneSessionsPage.mockClear();
+    const row = (name: string) =>
+      makeSession({
+        displayName: `Task ${name}`,
+        workspaceCwd: `/repo/${name}`,
+        hasTurnError: true,
+        goal: {
+          status: 'active',
+          objective: `goal-${name}`,
+          updatedAt: '2026-12-13T10:00:00Z',
+        },
+      });
+    mocks.scopedSessions = [row('alpha')];
+    mocks.otherSessions = [row('beta')];
+    const panel = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender } = render(panel());
+    const progress = (name: string) =>
+      screen
+        .getByText(`Task ${name}`)
+        .closest('[data-testid="event-inbox-card"]')
+        ?.querySelector('[data-web-shell-session-progress]');
+    try {
+      expect(await screen.findAllByTestId('event-inbox-card')).toHaveLength(2);
+      expect(progress('alpha')?.textContent).toContain('goal-alpha');
+      expect(progress('beta')?.textContent).toContain('goal-beta');
+      mocks.notReadyCwds = ['/repo/beta'];
+      rerender(panel());
+      expect(progress('beta')).toBeNull();
+      mocks.notReadyCwds = [];
+      mocks.stale = true;
+      rerender(panel());
+      expect(progress('alpha')).toBeNull();
+      expect(progress('beta')?.textContent).toContain('goal-beta');
+      mocks.stale = false;
+      scopes.workspaces = original.map((entry) => ({
+        ...entry,
+        trusted: entry.primary,
+      }));
+      rerender(panel());
+      expect(progress('beta')).toBeNull();
+      expect(progress('alpha')?.textContent).toContain('goal-alpha');
+      mocks.available = false;
+      rerender(panel());
+      expect(progress('alpha')).toBeNull();
+      mocks.available = true;
+      mocks.scopedSessions = [{ ...row('alpha'), hasTurnError: false }];
+      rerender(panel());
+      fireEvent.click(screen.getByTestId('event-inbox-tab-resolved'));
+      expect(progress('alpha')).toBeNull();
+      expect(mocks.mountedProviders).toHaveLength(0);
+      expect(mockClient.getSessionsLiveState).not.toHaveBeenCalled();
+      expect(mockClient.listStandaloneSessionsPage).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      scopes.workspaces = original;
+      mocks.available = true;
+      mocks.stale = false;
+      mocks.notReadyCwds = [];
+    }
   });
 
   it('opens selected event in right-side interactive pane, suspends duplicate outer SSE, and switches single active provider', async () => {
@@ -648,14 +793,27 @@ describe('EventInboxPanel', () => {
       expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
     });
 
-    fireEvent.click(screen.getAllByTestId('event-inbox-card')[0]!);
+    const card = screen.getAllByTestId('event-inbox-card')[0] as HTMLElement;
+    card.focus();
+    fireEvent.click(card);
     await waitFor(() => {
       expect(screen.getByTestId('event-inbox-narrow-overlay')).toBeTruthy();
+    });
+    const listPane = screen.getByTestId('event-inbox-list-pane');
+    expect(listPane.hasAttribute('inert')).toBe(true);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByTestId('event-inbox-narrow-overlay'),
+      );
     });
 
     fireEvent.click(screen.getByTestId('event-inbox-side-back'));
     await waitFor(() => {
       expect(screen.queryByTestId('event-inbox-narrow-overlay')).toBeNull();
+    });
+    expect(listPane.hasAttribute('inert')).toBe(false);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(card);
     });
     // Search state stayed intact because inbox stayed mounted underneath.
     expect(
@@ -740,8 +898,12 @@ describe('EventInboxPanel', () => {
     // Inline archive action on merged PR cleanup card.
     const archiveBtn = screen.getByTestId('event-inbox-card-archive');
     fireEvent.click(archiveBtn);
+    expect(mocks.archiveSessionsData).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('event-inbox-confirm'));
     await waitFor(() => {
-      expect(mocks.archiveSessionsData).toHaveBeenCalledWith(['sess-merged']);
+      expect(mocks.archiveSessionsData).toHaveBeenCalledWith(['sess-merged'], {
+        requireIdle: true,
+      });
       expect(mocks.refreshWorkspace).toHaveBeenCalledWith('/repo/alpha');
     });
   });
@@ -756,6 +918,10 @@ describe('EventInboxPanel', () => {
         hasTurnError: true,
       }),
     ];
+    // Collide the outer workspace session id with the standalone card so a
+    // misreported standalone live report would incorrectly suspend outer SSE.
+    mocks.outerConnection.sessionId = 'st-err-1';
+    mocks.outerConnection.sessionContext = undefined;
 
     render(
       <I18nProvider language="en">
@@ -773,6 +939,7 @@ describe('EventInboxPanel', () => {
     const lastMount = mocks.mountedProviders.at(-1);
     expect(lastMount?.workspaceCwd).toBeUndefined();
     expect(lastMount?.sessionContext).toEqual({ kind: 'standalone' });
+    expect(mocks.suspendOuterSseCalls.at(-1)).toBe(false);
 
     const splitter = screen.getByTestId('event-inbox-splitter');
     expect(splitter.getAttribute('aria-valuenow')).toBe('40');
@@ -850,7 +1017,14 @@ describe('EventInboxPanel', () => {
       ).toBe('multi-1');
     });
 
+    mocks.archiveSessionsData.mockResolvedValueOnce({
+      archived: ['multi-1'],
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    });
     fireEvent.click(screen.getByTestId('event-inbox-side-archive'));
+    fireEvent.click(screen.getByTestId('event-inbox-confirm'));
     // Must skip multi-1's sibling pr_attention card and advance to beta-err.
     await waitFor(() => {
       expect(
@@ -924,7 +1098,9 @@ describe('EventInboxPanel', () => {
     const entries = Object.entries(stored);
     expect(entries).toHaveLength(1);
     expect(entries[0]?.[0]).toBe('/repo/alpha\0sess-ack\0pr_attention');
-    expect(entries[0]?.[1].fingerprint).toBe('pr:20433:failingCi:2');
+    expect(entries[0]?.[1].fingerprint).toBe(
+      'pr:github.com/qwenlm/qwen-code#20433:failingCi:2',
+    );
     expect(typeof entries[0]?.[1].ackedAt).toBe('number');
 
     cleanup();
@@ -990,5 +1166,100 @@ describe('EventInboxPanel', () => {
     );
     expect(raw).not.toBeNull();
     expect(Object.keys(JSON.parse(raw!))).toHaveLength(1);
+  });
+
+  it('keeps a selected non-ackable event open when acknowledging visible events', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'perm-1',
+        displayName: 'Needs Permission',
+        isWaitingForPermission: true,
+        updatedAt: '2026-12-14T10:05:00.000Z',
+      }),
+      makeSession({
+        sessionId: 'err-1',
+        displayName: 'Errored Task',
+        hasTurnError: true,
+        updatedAt: '2026-12-14T10:04:00.000Z',
+      }),
+    ];
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    const permissionCard = (
+      await screen.findAllByTestId('event-inbox-card')
+    ).find(
+      (candidate) =>
+        candidate.getAttribute('data-event-kind') === 'permission_requested',
+    )!;
+    fireEvent.click(permissionCard);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('perm-1');
+    });
+
+    fireEvent.click(screen.getByTestId('event-inbox-ack-visible'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    });
+    expect(
+      screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+    ).toBe('perm-1');
+    expect(screen.getByTestId('event-inbox-side-pane')).toBeTruthy();
+  });
+
+  it('reports current-session removal after archiving clears the attachment', async () => {
+    const onCurrentSessionRemoved = vi.fn().mockResolvedValue(true);
+    mocks.outerConnection.sessionId = 'live-current';
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'live-current',
+        displayName: 'Current Archive',
+        hasTurnError: true,
+      }),
+    ];
+    const ui = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onOpenSession={vi.fn()}
+          onCurrentSessionRemoved={onCurrentSessionRemoved}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(ui());
+    fireEvent.click(await screen.findByTestId('event-inbox-card'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('live-current');
+    });
+    let clearedDuringRequest = false;
+    mocks.archiveSessionsData.mockImplementationOnce(async () => {
+      mocks.outerConnection.sessionId = undefined;
+      await act(async () => {
+        rerender(ui());
+      });
+      clearedDuringRequest = true;
+      return {
+        archived: ['live-current'],
+        alreadyArchived: [],
+        notFound: [],
+        errors: [],
+      };
+    });
+
+    fireEvent.click(screen.getByTestId('event-inbox-side-archive'));
+    fireEvent.click(screen.getByTestId('event-inbox-confirm'));
+    await waitFor(() => {
+      expect(onCurrentSessionRemoved).toHaveBeenCalledWith({
+        sessionId: 'live-current',
+        workspaceCwd: '/repo/alpha',
+      });
+    });
+    expect(clearedDuringRequest).toBe(true);
   });
 });

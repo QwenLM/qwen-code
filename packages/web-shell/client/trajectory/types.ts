@@ -42,7 +42,31 @@ export type TrajectoryEntry =
       kind: 'usage';
       usage: DaemonTurnUsage;
       missingUsage?: 'input' | 'output' | 'both';
+    }
+  /**
+   * Turn-level coarse lifecycle phase timings (Managed Agent).
+   * Kept out of the block stream so ordinary transcript consumers ignore it.
+   */
+  | {
+      kind: 'turnPhase';
+      turnId?: string;
+      phaseTimings: TrajectoryTurnPhaseTimings;
     };
+
+export type TrajectoryEnvironmentStatus = 'ready' | 'failed';
+
+/**
+ * Coarse turn-level phase timings derived from recorded lifecycle timestamps.
+ * Only recorded non-negative measurements appear here; missing fields mean
+ * "not recorded", never zero.
+ */
+export interface TrajectoryTurnPhaseTimings {
+  wallMs?: number;
+  dispatchWaitMs?: number;
+  environmentProvisionMs?: number;
+  environmentStartedAt?: number;
+  environmentStatus?: TrajectoryEnvironmentStatus;
+}
 
 /**
  * Recorded span of one row. Only values the daemon actually measured appear
@@ -123,6 +147,15 @@ export interface TrajectoryToolRow extends TrajectoryRowBase {
   subagentSummary?: TrajectorySubagentSummary;
 }
 
+/** Coarse lifecycle phase span (e.g. Managed environment provisioning). */
+export interface TrajectoryPhaseRow extends TrajectoryRowBase {
+  kind: 'phase';
+  phase: 'environment';
+  status: TrajectoryEnvironmentStatus;
+  timing: Pick<TrajectoryTiming, 'durationMs'> & { startedAt: number };
+  turnId?: string;
+}
+
 /** Shell output, permission prompts, status markers — carried, not paired. */
 export interface TrajectoryOtherRow extends TrajectoryRowBase {
   kind: 'other';
@@ -134,6 +167,7 @@ export type TrajectoryRow =
   | TrajectoryRequestRow
   | TrajectoryMessageRow
   | TrajectoryToolRow
+  | TrajectoryPhaseRow
   | TrajectoryOtherRow;
 
 export interface TrajectoryTurn {
@@ -149,6 +183,8 @@ export interface TrajectoryTurn {
   requestMs: number;
   /** The window cut this turn's head off. */
   partial: boolean;
+  /** Coarse turn-level lifecycle phase timings, when recorded. */
+  phaseTimings?: TrajectoryTurnPhaseTimings;
 }
 
 export interface Trajectory {
