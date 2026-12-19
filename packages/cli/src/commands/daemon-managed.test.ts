@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  MANAGED_STOP_TIMEOUT_MS,
   buildManagedLocalRestartPlan,
   canonicalizeManagedDataDirForMatch,
   findConflictingManagedDaemon,
@@ -19,6 +20,7 @@ import {
   resolveManagedLocalLogFile,
   validateManagedStartOptions,
 } from './daemon-managed.js';
+import { MANAGED_CHILD_STOP_GRACE_MS } from '../serve/managed-local-serve.js';
 import type {
   DaemonDiscoveryEntry,
   DaemonDiscoveryRecord,
@@ -466,6 +468,13 @@ describe('daemon-managed helpers', () => {
           {},
         ).error,
       ).toBe('--token must not be empty.');
+    });
+
+    it('keeps MANAGED_STOP_TIMEOUT_MS above the worst-case sequential two-child stopChild grace budget', () => {
+      // Shutdown sequentially stops Hosted Harness then Java, each up to MANAGED_CHILD_STOP_GRACE_MS.
+      expect(MANAGED_STOP_TIMEOUT_MS).toBeGreaterThanOrEqual(
+        2 * MANAGED_CHILD_STOP_GRACE_MS + 5_000,
+      );
     });
   });
 });

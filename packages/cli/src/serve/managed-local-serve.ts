@@ -256,6 +256,8 @@ export function managedLocalJavaEnvironment(
   };
 }
 
+export const MANAGED_CHILD_STOP_GRACE_MS = 35_000;
+
 async function stopChild(
   child: ChildProcess,
   processGroup: boolean,
@@ -271,7 +273,7 @@ async function stopChild(
   child.kill('SIGTERM');
   const stopped = await Promise.race([
     exited.then(() => true),
-    delay(35_000, false, { ref: false }),
+    delay(MANAGED_CHILD_STOP_GRACE_MS, false, { ref: false }),
   ]);
   if (!stopped) {
     // The Harness owns its ACP children. Java workers retain SQL ownership

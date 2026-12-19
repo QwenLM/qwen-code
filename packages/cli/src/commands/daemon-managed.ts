@@ -28,7 +28,9 @@ import { isLoopbackBind } from '../serve/loopback-binds.js';
 
 export const MANAGED_START_TIMEOUT_MS = 120_000;
 export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
-export const MANAGED_STOP_TIMEOUT_MS = 40_000;
+// Covers front-door close + 2 sequential children (Hosted Harness + Java/H2)
+// each with a 35s stopChild grace period, plus 5s margin.
+export const MANAGED_STOP_TIMEOUT_MS = 75_000;
 export const DAEMON_DETAIL_AUTH_REQUIRED =
   'auth required; set QWEN_SERVER_TOKEN';
 

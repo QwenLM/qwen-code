@@ -19,6 +19,7 @@ import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readDaemonDiscoveries } from './daemon-discovery.js';
 import {
+  isAllowedLoopbackHost,
   startManagedLocalGateway,
   type ManagedLocalGatewayHandle,
 } from './managed-local-gateway.js';
@@ -658,6 +659,74 @@ describe('managed-local pure gateway', () => {
     expect(sandboxRes.headers.get('Location')).toMatch(
       /^http:\/\/[0-9a-f-]+\.localhost:\d+\/mcp-app-sandbox$/u,
     );
+
+    // Cross-origin hostOrigin is rejected when not in --allow-origin.
+    const sandboxEvil = await fetch(
+      `${gateway.url}/mcp-app-sandbox?hostOrigin=${encodeURIComponent('https://evil.example')}`,
+      { redirect: 'manual' },
+    );
+    expect(sandboxEvil.status).toBe(400);
+
+    const sandboxDataEvil = await fetch(
+      `${gateway.url}/mcp-app-sandbox?mode=data&hostOrigin=${encodeURIComponent('https://evil.example')}`,
+    );
+    expect(sandboxDataEvil.status).toBe(400);
+  });
+
+  it('matches dual-track /mcp-app-sandbox wildcard allow-origin, extension frame-ancestors, and case-insensitive boundHost', async () => {
+    // Pins lowercased boundHost for non-builtin mixed-case loopback aliases.
+    expect(
+      isAllowedLoopbackHost(
+        'custom-loop.local:4170',
+        'Custom-Loop.Local',
+        4170,
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedLoopbackHost('evil.local:4170', 'Custom-Loop.Local', 4170),
+    ).toBe(false);
+
+    // 1. Extension allow-origins forward only extension origins into WebShell frame-ancestors.
+    gateway = await startGateway({
+      allowOrigins: [
+        'chrome-extension://abcdefghijklmnop',
+        'https://other.example',
+      ],
+    });
+    const extRootRes = await fetch(`${gateway.url}/`);
+    expect(extRootRes.status).toBe(200);
+    const csp = extRootRes.headers.get('Content-Security-Policy') ?? '';
+    expect(csp).toContain(
+      'frame-ancestors chrome-extension://abcdefghijklmnop',
+    );
+    expect(csp).not.toContain('https://other.example');
+    expect(extRootRes.headers.get('X-Frame-Options')).toBeNull();
+    await gateway.close();
+    gateway = undefined;
+
+    // 2. Wildcard --allow-origin '*' matches dual-track createServeApp for /mcp-app-sandbox
+    //    while keeping WebSocket CSRF origin checking strict (still 403 on cross-origin WS).
+    gateway = await startGateway({ allowOrigins: ['*'] });
+    const wildcardSandboxRes = await fetch(
+      `${gateway.url}/mcp-app-sandbox?mode=data&hostOrigin=${encodeURIComponent('https://remote.example')}`,
+    );
+    expect(wildcardSandboxRes.status).toBe(200);
+    expect(
+      wildcardSandboxRes.headers.get('Content-Security-Policy') ?? '',
+    ).toContain('sandbox allow-scripts');
+    expect(await wildcardSandboxRes.text()).toContain('https://remote.example');
+
+    const wildcardWsReject = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        Origin: 'https://remote.example',
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-wildcard-ws',
+      },
+    });
+    expect(wildcardWsReject.status).toBe(403);
   });
 
   it('normalizes bracketed IPv6 hostnames ([::1]) when binding and serves /health', async () => {

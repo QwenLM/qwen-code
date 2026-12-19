@@ -19,6 +19,7 @@ import express from 'express';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   allowOriginCors,
+  allowOriginMatches,
   bearerAuth,
   hostAllowlist,
   originIsExplicitlyAllowed,
@@ -89,7 +90,7 @@ export interface ManagedLocalGatewayHandle {
   close(): Promise<void>;
 }
 
-function isAllowedLoopbackHost(
+export function isAllowedLoopbackHost(
   host: string,
   hostname: string,
   port: number,
@@ -303,7 +304,7 @@ export async function startManagedLocalGateway(
       (await import('./mcp-app-sandbox.js')).mountMcpAppSandbox(
         router,
         (origin, req) => {
-          if (originIsExplicitlyAllowed(allowedOrigins, origin)) return true;
+          if (allowOriginMatches(allowedOrigins, origin)) return true;
           const hostHeader = req.headers.host;
           if (!hostHeader) return false;
           const scheme =
