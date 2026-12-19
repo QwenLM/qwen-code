@@ -330,7 +330,11 @@ export function ContextUsagePanel({
                   variant="outline"
                   size="sm"
                   disabled={Boolean(liveControls.cancelling)}
-                  onClick={() => void liveControls.cancel?.()}
+                  onClick={() =>
+                    void (
+                      liveControls.cancel ?? liveControls.cancelCompress
+                    )?.()
+                  }
                 >
                   {t(
                     liveControls.cancelling

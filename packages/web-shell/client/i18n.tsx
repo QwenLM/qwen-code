@@ -7,6 +7,7 @@ import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_EN } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_EN } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_EN } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
@@ -2512,6 +2513,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'A background fix was left behind — the next round redoes it',
   'autofixPrWatches.phase.watching': 'Watching',
   'autofixPrWatches.phase.idle': 'Not checked recently',
+  'autofixPrWatches.health.initializing': 'First round',
+  'autofixPrWatches.health.watching': 'Watching',
+  'autofixPrWatches.health.fixing': 'Fixing',
+  'autofixPrWatches.health.stalled': 'Interrupted',
+  'autofixPrWatches.health.degraded': 'Degraded',
+  'autofixPrWatches.health.needs_human': 'Needs your decision',
+  'autofixPrWatches.health.paused': 'Paused',
+  'autofixPrWatches.health.completed': 'Completed',
+  'autofixPrWatches.manualRecovery':
+    'Cannot resume here. Check this PR and its schedule in the original session before resuming.',
   'autofixPrWatches.pushes': (v) => `Pushes ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `Last check ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': 'Not checked yet',
@@ -2545,6 +2556,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
+  'autofixPrWatches.fleetPaused': 'All PR watches are paused.',
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -3157,6 +3169,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
   'sidebar.renameAiSuggestTooLarge':
     'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestNoModel':
+    'No fast model is available. Configure one in model settings, then try again.',
+  'sidebar.renameAiSuggestRateLimited':
+    'The fast model is rate limited or out of quota. Try again later or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestAuthError':
+    'The fast model rejected authentication. Check its API key or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Could not reach the fast model endpoint. Check the network or endpoint and try again.',
+  'sidebar.renameAiSuggestTimeout':
+    'The fast model timed out. Try again or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'The fast model returned an unusable response. Try again or choose another fast model in model settings.',
   'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
@@ -4581,6 +4605,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.unknown':
     'Context usage has not been observed for this session yet.',
   ...TOKEN_USAGE_MESSAGES_EN,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_EN,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_EN,
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',

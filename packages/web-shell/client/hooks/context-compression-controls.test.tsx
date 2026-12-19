@@ -432,7 +432,7 @@ describe('useContextUsageControls compression feedback state', () => {
     expect(settled.cancel).not.toHaveBeenCalled();
   });
 
-  it('keeps custom backend compression available without a command list and non-cancellable', async () => {
+  it('keeps custom backend compression available without a command list and cancellable via cancelCompress', async () => {
     const backend = deferred<{ outcome: 'compressed' | 'noop' }>();
     const compressContext = vi.fn().mockReturnValue(backend.promise);
     const h = mount({
@@ -446,8 +446,9 @@ describe('useContextUsageControls compression feedback state', () => {
       operation = h.controls.compress();
     });
     expect(h.controls.compressing).toBe(true);
-    expect(h.controls.canCancel).toBe(false);
+    expect(h.controls.canCancel).toBe(true);
     expect(h.controls.cancel).toBeUndefined();
+    expect(h.controls.cancelCompress).toBeDefined();
     expect(h.controls.cancelling).toBe(false);
     expect(h.controls.disabledReason).toBeUndefined();
     await act(async () => {

@@ -176,7 +176,7 @@ export function ContextCompressionActions({
                   disabled={Boolean(controls.cancelling)}
                   onClick={() => {
                     preserveFocus?.();
-                    void controls.cancel?.();
+                    void (controls.cancel ?? controls.cancelCompress)?.();
                   }}
                 >
                   {t(

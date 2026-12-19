@@ -154,6 +154,7 @@
     "check:tui-dep-direction": "node scripts/check-tui-dep-direction.mjs",
     "check:serve-boundary": "node scripts/check-serve-boundary.mjs",
     "check:core-subpath-exports": "node scripts/check-core-subpath-exports.mjs",
+    "check:folder-shape": "node scripts/check-folder-shape.mjs",
     "check:serve-fast-path-bundle": "node scripts/clean-package-build-artifacts.js && npm run build -- --cli-only && cross-env DEV=true npm run bundle && node scripts/check-serve-fast-path-bundle.js",
     "clean": "node scripts/clean.js",
     "pre-commit": "node scripts/pre-commit.js"
