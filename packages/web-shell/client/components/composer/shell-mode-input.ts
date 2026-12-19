@@ -34,7 +34,13 @@ export function resolveMobileShellChange({
     if (!startsWithShellBang(normalized)) return null;
     const stripped = stripLeadingShellBang(normalized);
     if (previousValue !== '' && stripped === '') return null;
-    return { text: stripped, enter: false };
+    return {
+      text:
+        previousValue.endsWith('\n') && nextValue.endsWith('\n')
+          ? stripLeadingShellBang(nextValue)
+          : stripped,
+      enter: false,
+    };
   }
   if (previousValue !== '') return null;
   if (isShellBang(normalized)) return { text: '', enter: true };

@@ -719,7 +719,6 @@ describe('Shell mode visual state', () => {
     );
   });
 });
-
 describe('Composer font-scale contract', () => {
   const single = (selector: string) =>
     entries((candidate) => candidate === selector)[0]?.decls ?? [];

@@ -672,17 +672,18 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(textarea.value).toBe('status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([6, 6]);
   });
-  it('keeps deleted text in shell mode for deleteContentBackward', async () => {
+  it('keeps draft text for mobile deletions and leading-bang insertion', async () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
     act(() => core().setShellMode(true));
-    for (const [before, after] of [
-      ['a!b', '!b'],
-      ['echo hi!', '!'],
+    for (const [before, after, inputType, expected] of [
+      ['a!b', '!b', 'deleteContentBackward', '!b'],
+      ['echo hi!', '!', 'deleteContentBackward', '!'],
+      ['echo a\n', '!echo a\n', 'insertText', 'echo a\n'],
     ]) {
       act(() => changeTextarea(textarea, before));
-      act(() => changeTextarea(textarea, after, 0, 'deleteContentBackward'));
-      expect(core().mobileComposer!.value).toBe(after);
+      act(() => changeTextarea(textarea, after, 0, inputType));
+      expect(core().mobileComposer!.value).toBe(expected);
     }
   });
   it('defers a lone composing bang in shell mode until compositionend', async () => {
