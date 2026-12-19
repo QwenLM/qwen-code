@@ -103,6 +103,10 @@ import type {
   AgentLoopStopReason,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
+import {
+  finishHeldTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import {
   startInkSharedLoopRound,
@@ -823,6 +827,8 @@ export const useLlmStream = (
   const activeInteractionOwnerRef = useRef<
     NonNullable<ReturnType<typeof getActiveInteractionSpan>> | undefined
   >(undefined);
+  const activeTurnTimingOwnerRef =
+    useRef<ReturnType<typeof getActiveTurnTiming>>(undefined);
   const activeGoalTurnRef = useRef<GoalTurnBinding | null>(null);
   const activeGoalAdmissionRef = useRef<GoalTurnAdmission | null>(null);
   const goalTurnBindingsRef = useRef(new Map<string, GoalTurnBinding>());
@@ -1775,6 +1781,11 @@ export const useLlmStream = (
     }
     const activeInteractionPromptId = activeInteractionPromptIdRef.current;
     const activeInteractionOwner = activeInteractionOwnerRef.current;
+    finishHeldTurnTiming(
+      activeTurnTimingOwnerRef,
+      activeInteractionPromptId,
+      'cancelled',
+    );
     if (
       activeInteractionPromptId &&
       activeInteractionOwner &&
@@ -3350,6 +3361,9 @@ export const useLlmStream = (
             activeInteractionOwnerRef.current ??= streamInteractionOwner;
           }
         }
+        if (trackInteractionOwner && promptId) {
+          activeTurnTimingOwnerRef.current ??= getActiveTurnTiming(promptId);
+        }
         dualOutput?.processEvent(event);
         const modTurn = modTurnRef.current;
         if (trackInteractionOwner && modTurn && modTurn.promptId === promptId)
@@ -4537,6 +4551,7 @@ export const useLlmStream = (
           submitType !== SendMessageType.Steer
         ) {
           activeInteractionOwnerRef.current = undefined;
+          activeTurnTimingOwnerRef.current = undefined;
         }
       }
 
@@ -6361,6 +6376,9 @@ export const useLlmStream = (
             continuationOwner.foregroundAbortController
         ) {
           abortControllerRef.current = null;
+        }
+        if (activeInteractionPromptIdRef.current === promptId) {
+          finishHeldTurnTiming(activeTurnTimingOwnerRef, promptId, status);
         }
         if (
           !promptId ||

@@ -44,16 +44,22 @@ import { SshExecutionEnvironment } from '../services/ssh-execution-environment.j
 import {
   commandRunsGhPrCreate,
   ghPrCreateInlineEnv,
-  upsertSessionPrs,
 } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
   fetchCurrentBranchName,
   fetchCurrentBranchPullRequest,
-  repoKeyFromWebUrl,
   type AttributionRepoKeys,
   type BranchPullRequestSnapshot,
+  type HeadPullRequestsSnapshot,
 } from '../utils/github-prs.js';
+import {
+  bindGhPrCreateOutcomes,
+  extractGhPrCreateInvocations,
+  mayRunGhPrCreate,
+  snapshotGhPrCreateHeads,
+  type GhPrCreateInvocation,
+} from './shell-pr-binding.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import type {
   ShellAbortReason,
@@ -1931,6 +1937,17 @@ async function resolveGhPrCreateDirectory(
           // directory the walk does not attribute; keep the fallback signal the
           // child-only-cd exemption above must not remove.
           if (subtreeHasCreateInMovingChild(node)) opaque = true;
+          // A create nested inside an assignment or compound statement whose
+          // subtree does not move this shell (`PR_URL=$(gh pr create …)`,
+          // `if PR_URL=$(gh pr create …); then …`) runs in `dir`.
+          if (
+            found === undefined &&
+            !opaque &&
+            subtreeRunsGhPrCreate(node) &&
+            !subtreeMayChangeDirectoryInThisShell(node)
+          ) {
+            found = dir;
+          }
           return dir;
         }
       }
@@ -3619,6 +3636,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let preRunBranch: string | undefined;
     let preRunRepoKeys: AttributionRepoKeys | undefined;
     let preRunGhEnv: Readonly<Record<string, string | undefined>> | undefined;
+    let ghPrCreateInvocations: GhPrCreateInvocation[] = [];
+    let preRunHeadSnapshots = new Map<string, HeadPullRequestsSnapshot>();
     // Both attribution legs must ask gh about the SAME directory, and that
     // directory is where the create runs — not necessarily where the shell
     // started. `cd <worktree> && gh pr create` without the `directory` param
@@ -3627,8 +3646,12 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let ghPrCreateDirectory: GhPrCreateDirectory = { kind: 'launch' };
     if (
       !this.config.getShellExecutionSandbox?.() &&
-      commandRunsGhPrCreate(commandToExecute)
+      mayRunGhPrCreate(commandToExecute)
     ) {
+      ghPrCreateInvocations =
+        await extractGhPrCreateInvocations(commandToExecute);
+    }
+    if (ghPrCreateInvocations.length > 0) {
       ghPrCreateDirectory = await resolveGhPrCreateDirectory(
         commandToExecute,
         cwd,
@@ -3686,6 +3709,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
         (ghPrCreateDirectory.kind === 'resolved'
           ? ghPrCreateDirectory.repository
           : undefined) ??
+        ghPrCreateInvocations.find(
+          (invocation) => invocation.repo !== undefined,
+        )?.repo ??
         // A real --repo flag overrides env for gh, so it must win here too.
         // GITHUB_REPOSITORY is an Actions context variable, not gh's repo
         // override; treating it as one would strand a local-repo create.
@@ -3707,6 +3733,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
           fetchAttributionRepoKeys(cwd, preRunGhEnv),
         ]);
       }
+      preRunHeadSnapshots = await snapshotGhPrCreateHeads(
+        attributionDir,
+        ghPrCreateInvocations,
+        preRunGhEnv,
+      );
     }
 
     let cumulativeOutput: string | AnsiOutput = '';
@@ -4112,13 +4143,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
       getShellAbortReasonKind(combinedSignal.reason) === 'background';
     if ((!result.aborted || wasPromoteRefused) && result.exitCode === 0) {
       this.bindGhPrCreate(
-        commandToExecute,
         result.output,
         attributionDir,
         preRunPrSnapshot,
         preRunBranch,
         preRunRepoKeys,
         preRunGhEnv,
+        ghPrCreateInvocations,
+        preRunHeadSnapshots,
       );
     }
 
@@ -4660,150 +4692,30 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * writes none, so backfill does NOT recover that shape.
    */
   private bindGhPrCreate(
-    command: string,
     output: string,
     cwd: string,
     preRunPrSnapshot: BranchPullRequestSnapshot | undefined,
     preRunBranch: string | undefined,
     preRunRepoKeys: AttributionRepoKeys | undefined,
-    ghCreateEnv?: Readonly<Record<string, string | undefined>>,
+    ghCreateEnv: Readonly<Record<string, string | undefined>> | undefined,
+    invocations: readonly GhPrCreateInvocation[],
+    preRunHeadSnapshots: ReadonlyMap<string, HeadPullRequestsSnapshot>,
   ): void {
     if (this.config.getShellExecutionSandbox?.()) return;
     void (async () => {
       try {
-        if (!commandRunsGhPrCreate(command)) return;
-        // An ERRORED pre-run fetch proved nothing about the branch's prior
-        // PRs — decline instead of failing open, or a branch whose snapshot
-        // flaked would bind its existing PR as this session's creation.
-        if (preRunPrSnapshot?.status === 'error') {
-          debugLogger.debug(
-            'gh pr create not bound: pre-run PR snapshot unavailable',
-          );
-          return;
-        }
-        // The attribution directory the caller resolved: the launch
-        // directory (`directory` param, else target dir), or the directory
-        // the command's own static `cd` chain proved. gh resolves THAT
-        // repo's branch, and the pre-run snapshot was taken in the same
-        // directory, so the two legs compare like with like. A directory
-        // change the resolver could not prove falls back to the launch
-        // directory and is surfaced as a tool-result notice.
-        const created = await fetchCurrentBranchPullRequest(cwd, ghCreateEnv);
-        if (created.status !== 'pr' || created.state !== 'open') {
-          // Keep the facts distinct: `none` is gh's proved absence for this
-          // branch; `error` means gh could not answer at all; a merged/closed
-          // PR arrives as status `pr` with a non-open state. A paraphrase that
-          // names only one cause sends the operator hunting for a PR this gate
-          // already ruled on.
-          debugLogger.debug('gh pr create not bound: post-run gh resolution', {
-            status: created.status,
-            ...(created.status === 'pr' ? { state: created.state } : {}),
-          });
-          return;
-        }
-        // The run resolved the branch's EXISTING PR — nothing was created
-        // (a retry's view segment exits 0 and prints the existing URL).
-        // Binding would stamp this session as creator of a PR it did not
-        // create, at a fresh createdAt that falsifies the badge's
-        // binding-time order.
-        if (
-          preRunPrSnapshot?.status === 'pr' &&
-          created.number === preRunPrSnapshot.number
-        ) {
-          debugLogger.debug(
-            'gh pr create not bound: PR already existed before the run',
-            { number: created.number },
-          );
-          return;
-        }
-        // Repo identity lives in on-disk state an in-command
-        // `git remote set-url origin` / `gh repo set-default` retargets, so
-        // the resolved PR must belong to a repo gh already attributed to
-        // this checkout BEFORE the run (itself, or its fork parent — from
-        // a fork checkout gh resolves the parent for PR operations). An
-        // unresolvable pre-run identity fails closed like the errored
-        // snapshot arm.
-        const createdRepoKey = repoKeyFromWebUrl(created.url);
-        if (
-          createdRepoKey === undefined ||
-          preRunRepoKeys === undefined ||
-          (createdRepoKey !== preRunRepoKeys.resolved &&
-            createdRepoKey !== preRunRepoKeys.parent)
-        ) {
-          debugLogger.debug('gh pr create not bound: repo identity mismatch', {
-            created: createdRepoKey ?? 'unknown',
-            expected: preRunRepoKeys?.resolved ?? 'unknown',
-            parent: preRunRepoKeys?.parent ?? 'unknown',
-          });
-          return;
-        }
-        // Branch identity: a command that switched branches mid-run
-        // resolves the NEW branch's existing PR post-run (its `|| gh pr
-        // view` segment prints the URL and exits 0); only a PR whose head
-        // branch is the pre-run branch was created by this run. An
-        // uncaptured pre-run branch (detached HEAD, git failure) cannot
-        // prove stability — decline.
-        if (
-          preRunBranch === undefined ||
-          created.headRefName !== preRunBranch
-        ) {
-          debugLogger.debug('gh pr create not bound: branch mismatch', {
-            created: created.headRefName ?? 'unknown',
-            expected: preRunBranch ?? 'unknown',
-          });
-          return;
-        }
-        if (!output.includes(created.url)) {
-          debugLogger.debug(
-            'gh pr create not bound: URL absent from the command output',
-          );
-          return;
-        }
-        const sessionService = this.config.getSessionService();
-        // Re-resolve the session's archive location immediately before the
-        // locked mutation: an archive transition landing during the gh
-        // round-trip above must not strand the binding on a resurrected
-        // active sidecar.
-        let archiveState: 'active' | 'archived' = 'active';
-        try {
-          if (
-            (await sessionService.getSessionLocation(
-              this.config.getSessionId(),
-            )) === 'archived'
-          ) {
-            archiveState = 'archived';
-          }
-        } catch {
-          // Best-effort binding — keep the default active location.
-        }
-        const prPath = sessionService.getPrSessionPathForArchiveState(
-          this.config.getSessionId(),
-          archiveState,
-        );
-        // The same PR already bound stays untouched (position and
-        // createdAt): only a genuinely new binding persists and notifies.
-        // A same-number entry pointing at ANOTHER repo is another PR and
-        // is re-bound here (the created one must win that slot).
-        const createdPr = {
-          number: created.number,
-          url: created.url,
-          state: created.state,
-        };
-        const applied = await upsertSessionPrs(prPath, [
-          { ...createdPr, source: 'create' },
-        ]);
-        if (!applied.added.includes(created.number)) {
-          debugLogger.debug('gh pr create not bound: already bound', {
-            number: created.number,
-          });
-          return;
-        }
-        // The daemon never sees this write; the notification carries the
-        // catalog mark so live-state clients refetch it (~2s) instead of
-        // waiting for unrelated catalog churn.
-        this.config
-          .getSessionService()
-          .emitSessionPrBound(this.config.getSessionId(), createdPr);
+        await bindGhPrCreateOutcomes({
+          output,
+          cwd,
+          sessionId: this.config.getSessionId(),
+          sessionService: this.config.getSessionService(),
+          preRunPrSnapshot,
+          preRunBranch,
+          preRunRepoKeys,
+          ghCreateEnv,
+          invocations,
+          preRunHeadSnapshots,
+        });
       } catch (error) {
         // Best-effort binding; name the swallowed cause so silence reads as a
         // failure, not as "the gate never ran".
