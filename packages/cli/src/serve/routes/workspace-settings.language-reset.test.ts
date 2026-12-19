@@ -513,3 +513,19 @@ describe('DELETE /workspaces/:workspace/settings language resets', () => {
     );
   });
 });
+
+describe('POST /workspaces/:workspace/settings language set path', () => {
+  it('does not sync language when a qualified workspace SET writes general.language', async () => {
+    const { app, setUserLanguage, publishWorkspaceEvent } = makeQualifiedApp();
+
+    const res = await request(app)
+      .post('/workspaces/secondary/settings')
+      .send({ scope: 'workspace', key: 'general.language', value: 'zh' });
+
+    expect(res.status).toBe(200);
+    expect(setUserLanguage).not.toHaveBeenCalled();
+    expect(publishWorkspaceEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'language_changed' }),
+    );
+  });
+});

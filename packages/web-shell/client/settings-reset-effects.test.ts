@@ -257,20 +257,96 @@ describe('applySettingsResetEffects guards', () => {
     );
   });
 
-  it('suppresses a refreshCommands rejection report when the owner is stale', async () => {
+  it('suppresses a refreshCommands rejection report when the owner turns stale mid-flight', async () => {
+    let current = true;
     const params = resetParams({
       key: 'general.language',
       effective: 'zh',
-      resetOwner: { isCurrent: () => false },
+      resetOwner: { isCurrent: () => current },
       sessionActions: {
-        refreshCommands: vi.fn(async () => Promise.reject(new Error('failed'))),
+        refreshCommands: vi.fn(async () => {
+          current = false;
+          throw new Error('failed');
+        }),
       },
     });
 
     applySettingsResetEffects(params);
     await new Promise((resolve) => setImmediate(resolve));
 
+    expect(params.sessionActions.refreshCommands).toHaveBeenCalled();
     expect(params.reportError).not.toHaveBeenCalled();
+  });
+
+  it('reports outcome.error on secondary user theme reset without host-owned appearance', async () => {
+    const error = new Error('reload failed');
+    const params = resetParams({
+      key: 'ui.theme',
+      scope: 'user',
+      isSecondaryPanel: true,
+      localAppearance: false,
+      reloadWorkspaceSettings: vi.fn(async () => ({
+        data: undefined,
+        superseded: false,
+        error,
+      })),
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.reportError).toHaveBeenCalledWith(
+      error,
+      'Failed to refresh settings after theme reset',
+    );
+    expect(params.handleThemeChange).not.toHaveBeenCalled();
+    expect(params.setSelectedTheme).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected secondary user theme reload without applying the theme', async () => {
+    const params = resetParams({
+      key: 'ui.theme',
+      scope: 'user',
+      isSecondaryPanel: true,
+      localAppearance: false,
+      reloadWorkspaceSettings: vi.fn(async () => {
+        throw new Error('reload failed');
+      }),
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'Failed to refresh settings after theme reset',
+    );
+    expect(params.handleThemeChange).not.toHaveBeenCalled();
+    expect(params.setSelectedTheme).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected secondary user language reload without applying the language', async () => {
+    const params = resetParams({
+      key: 'general.language',
+      scope: 'user',
+      isSecondaryPanel: true,
+      reloadWorkspaceSettings: vi.fn(async () => {
+        throw new Error('reload failed');
+      }),
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'Failed to refresh settings after language reset',
+    );
+    expect(params.handleLanguageChange).not.toHaveBeenCalled();
+    expect(params.setSelectedLanguage).not.toHaveBeenCalled();
+    expect(params.sessionActions.refreshCommands).not.toHaveBeenCalled();
   });
 
   it('leaves host-owned theme and language untouched on workspace-scope resets', () => {
