@@ -50,6 +50,7 @@ public class ManagedStatusController {
     public record StatusSessionsQueryRequest(
             String workspaceId,
             String state,
+            String filter,
             String cursor,
             Integer limit) {
     }
@@ -64,6 +65,7 @@ public class ManagedStatusController {
     public record ChannelDeliveryRetryRequest(
             String channelId,
             String deliveryId,
+            List<String> deliveryIds,
             String idempotencyKey) {
     }
 
@@ -84,10 +86,15 @@ public class ManagedStatusController {
             @RequestBody(required = false) StatusSessionsQueryRequest request,
             HttpServletResponse response) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        String stateFilter = request == null
+                ? null
+                : (request.state() != null && !request.state().isBlank()
+                        ? request.state()
+                        : request.filter());
         SessionStatusPage page = statusService.querySessions(
                 tenant,
                 request == null ? null : request.workspaceId(),
-                request == null ? null : request.state(),
+                stateFilter,
                 request == null ? null : request.cursor(),
                 request == null ? null : request.limit());
         return okNoStore(projectSessionPage(page));
@@ -114,12 +121,46 @@ public class ManagedStatusController {
             @RequestBody(required = false) ChannelDeliveryRetryRequest request,
             HttpServletResponse response) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        if (request != null
+                && (request.deliveryId() == null || request.deliveryId().isBlank())
+                && request.deliveryIds() != null
+                && !request.deliveryIds().isEmpty()) {
+            int accepted = 0;
+            boolean allReplayed = true;
+            ChannelDeliveryRetryResult last = null;
+            int idx = 0;
+            for (String deliveryId : request.deliveryIds()) {
+                String perItemKey = request.idempotencyKey() == null
+                        ? null
+                        : request.deliveryIds().size() == 1
+                                ? request.idempotencyKey()
+                                : request.idempotencyKey() + ":" + idx;
+                idx++;
+                ChannelDeliveryRetryResult res = statusService.retryChannelDelivery(
+                        tenant, request.channelId(), deliveryId, perItemKey);
+                last = res;
+                accepted++;
+                if (!res.replayed()) {
+                    allReplayed = false;
+                }
+            }
+            Map<String, Object> body = last == null
+                    ? new LinkedHashMap<>()
+                    : projectRetryResult(last);
+            body.put("acceptedCount", accepted);
+            body.put("skippedCount", 0);
+            body.put("replayed", allReplayed && accepted > 0);
+            return okNoStore(body);
+        }
         ChannelDeliveryRetryResult result = statusService.retryChannelDelivery(
                 tenant,
                 request == null ? null : request.channelId(),
                 request == null ? null : request.deliveryId(),
                 request == null ? null : request.idempotencyKey());
-        return okNoStore(projectRetryResult(result));
+        Map<String, Object> body = projectRetryResult(result);
+        body.put("acceptedCount", 1);
+        body.put("skippedCount", 0);
+        return okNoStore(body);
     }
 
     private static ResponseEntity<Map<String, Object>> okNoStore(Map<String, Object> body) {
@@ -264,6 +305,7 @@ public class ManagedStatusController {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("sessionId", row.sessionId());
         map.put("workspaceId", row.workspaceId());
+        map.put("role", row.role());
         if (row.title() != null) {
             map.put("title", row.title());
         }

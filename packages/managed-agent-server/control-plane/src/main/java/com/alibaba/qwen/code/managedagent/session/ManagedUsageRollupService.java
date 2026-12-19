@@ -389,6 +389,10 @@ public class ManagedUsageRollupService implements DisposableBean {
                 yield new TimeWindow(
                         "today", fromHour, Math.max(fromHour + HOUR_MS, currentHourEnd), offsetMinutes);
             }
+            case "1h" -> new TimeWindow(
+                    "1h", Math.max(0L, currentHourEnd - HOUR_MS), currentHourEnd, offsetMinutes);
+            case "6h" -> new TimeWindow(
+                    "6h", Math.max(0L, currentHourEnd - 6L * HOUR_MS), currentHourEnd, offsetMinutes);
             case "24h" -> new TimeWindow(
                     "24h", Math.max(0L, currentHourEnd - DAY_MS), currentHourEnd, offsetMinutes);
             case "7d", "week" -> new TimeWindow(

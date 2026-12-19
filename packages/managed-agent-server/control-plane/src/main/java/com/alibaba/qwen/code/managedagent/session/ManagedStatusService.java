@@ -72,7 +72,8 @@ public class ManagedStatusService {
     private static final Set<String> ACTIVE_TURN_STATES = Set.of(
             "ACCEPTED", "RUNNING", "CANCELLING");
     private static final Set<String> ALLOWED_SESSION_FILTERS = Set.of(
-            "all", "active", "running", "idle", "attention");
+            "all", "active", "running", "idle", "attention",
+            "approval", "recovery", "retry", "queued");
     private static final Set<String> ALLOWED_INCIDENT_KINDS = Set.of(
             "all",
             "pending_approval",
@@ -298,6 +299,10 @@ public class ManagedStatusService {
 
         List<ReadableWorkspaceRow> readable = resolveReadableWorkspaces(
                 tenant.tenantId(), actorId, filter);
+        Map<String, String> roleByWorkspace = new LinkedHashMap<>();
+        for (ReadableWorkspaceRow ws : readable) {
+            roleByWorkspace.put(ws.workspaceId(), ws.role().name());
+        }
         List<String> workspaceIds = readable.stream()
                 .map(ReadableWorkspaceRow::workspaceId)
                 .toList();
@@ -317,6 +322,11 @@ public class ManagedStatusService {
                 case "running" -> isRunning;
                 case "idle" -> isActive && !isRunning;
                 case "attention" -> needsAttention;
+                case "approval" -> s.pendingApprovals() > 0;
+                case "recovery" -> isBlocked;
+                case "retry" -> "RETRY_SCHEDULED".equalsIgnoreCase(s.activeTurnStatus())
+                        || "RETRYING".equalsIgnoreCase(s.activeTurnStatus());
+                case "queued" -> s.queuedMessages() > 0;
                 default -> false;
             };
             if (!matches) {
@@ -328,6 +338,7 @@ public class ManagedStatusService {
             filtered.add(new SessionStatusRow(
                     s.sessionId(),
                     s.workspaceId(),
+                    roleByWorkspace.getOrDefault(s.workspaceId(), "READER"),
                     s.title(),
                     s.status(),
                     s.activeTurnId(),

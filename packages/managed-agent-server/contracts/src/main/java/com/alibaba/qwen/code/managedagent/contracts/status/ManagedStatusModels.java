@@ -113,6 +113,7 @@ public final class ManagedStatusModels {
     public record SessionStatusRow(
             String sessionId,
             String workspaceId,
+            String role,
             String title,
             String status,
             String activeTurnId,

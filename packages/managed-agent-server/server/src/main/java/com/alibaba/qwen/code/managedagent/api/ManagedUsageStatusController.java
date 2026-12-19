@@ -51,11 +51,14 @@ public class ManagedUsageStatusController {
             TenantContext context,
             @RequestBody(required = false) PerformanceQueryRequest body) {
         context.requireActorId();
+        String effectiveRange = body == null
+                ? null
+                : (body.range() != null && !body.range().isBlank() ? body.range() : body.window());
         PerformanceQuery query = body == null
                 ? PerformanceQuery.EMPTY
                 : new PerformanceQuery(
                         body.workspaceId(),
-                        body.range(),
+                        effectiveRange,
                         body.fromMs(),
                         body.toMs(),
                         body.utcOffsetMinutes(),
@@ -79,6 +82,7 @@ public class ManagedUsageStatusController {
     public record PerformanceQueryRequest(
             String workspaceId,
             String range,
+            String window,
             Long fromMs,
             Long toMs,
             Integer utcOffsetMinutes,

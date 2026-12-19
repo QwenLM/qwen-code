@@ -1,0 +1,340 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  adaptManagedStatusChannelRetry,
+  adaptManagedStatusIncidents,
+  adaptManagedStatusPerformance,
+  adaptManagedStatusSessions,
+  adaptManagedStatusSummary,
+  adaptManagedStatusUsage,
+} from './managed-status-wire-adapter';
+
+describe('managed-status-wire-adapter', () => {
+  it('adapts Java ManagedStatusController summary wire JSON without physical leakage', () => {
+    const adapted = adaptManagedStatusSummary({
+      generatedAt: 1_766_100_000_000,
+      controlPlane: {
+        status: 'degraded',
+        serverVersion: '0.31.0-managed',
+        contractGeneration: 14,
+      },
+      quota: {
+        activeSessions: { used: 4, limit: 100, state: 'ok' },
+        concurrentTurns: { used: 28, limit: 32, state: 'near_limit' },
+        workspaces: { used: 3, limit: 50, state: 'ok' },
+        storageBytes: { used: 2_000_000, limit: 10_000_000, state: 'ok' },
+      },
+      attention: {
+        pendingApprovals: 2,
+        queuedMessages: 4,
+        recoveryBlocked: 1,
+        failedDeliveries: 3,
+        failedSchedules: 1,
+      },
+      sessions: {
+        total: 8,
+        active: 4,
+        runningTurns: 3,
+        idle: 1,
+        attentionRequired: 2,
+      },
+      workspaces: [
+        {
+          workspaceId: 'ws-etl',
+          displayName: 'etl-pipelines',
+          role: 'OPERATOR',
+          storageKind: 'MANAGED',
+          runtimeState: 'DEGRADED',
+          activeSessions: 2,
+          runningTurns: 1,
+          pendingApprovals: 1,
+          failedDeliveries: 3,
+          failedSchedules: 1,
+          lastActiveAt: 1_766_099_990_000,
+        },
+        {
+          workspaceId: 'ws-docs',
+          displayName: 'shared-docs',
+          role: 'READER',
+          storageKind: 'MANAGED',
+          runtimeState: 'IDLE',
+          activeSessions: 0,
+          runningTurns: 0,
+          pendingApprovals: 0,
+          failedDeliveries: 0,
+          failedSchedules: 0,
+        },
+      ],
+      channels: [
+        {
+          channelId: 'ch-feishu',
+          platform: 'feishu',
+          workspaceId: 'ws-etl',
+          state: 'degraded',
+          pendingDeliveries: 1,
+          failedDeliveries: 3,
+          updatedAt: 1_766_099_980_000,
+        },
+      ],
+      automations: [
+        {
+          scheduleId: 'sched-1',
+          workspaceId: 'ws-etl',
+          sessionId: 'sess-1',
+          state: 'blocked',
+          enabled: true,
+          lastOutcome: 'failed',
+          recentFailures: 2,
+          updatedAt: 1_766_099_970_000,
+        },
+      ],
+      clientFiles: [
+        {
+          sessionId: 'sess-1',
+          workspaceId: 'ws-etl',
+          connected: true,
+          expiresAt: 1_766_103_600_000,
+        },
+      ],
+    });
+
+    expect(adapted.overallLevel).toBe('error');
+    expect(adapted.serverVersion).toBe('0.31.0-managed');
+    expect(adapted.contractGeneration).toBe(14);
+    expect(adapted.connectivity.status).toBe('degraded');
+    expect(adapted.connectivity.activeClientFilesBindings).toBe(1);
+    expect(adapted.quotas.activeTurns).toEqual({ used: 28, limit: 32 });
+    expect(adapted.attentionCounts.quotaPressured).toBe(1);
+    expect(adapted.workspaces[0]?.runtimeState).toBe('RECOVERY_BLOCKED');
+    expect(adapted.workspaces[0]?.canRecheckRecovery).toBe(true);
+    expect(adapted.workspaces[1]?.canRecheckRecovery).toBe(false);
+    expect(adapted.channels[0]?.canRetryDeliveries).toBe(true);
+    expect(adapted.schedulesSummary.enabledCount).toBe(1);
+    expect(adapted.schedulesSummary.blockedCount).toBe(1);
+    expect(adapted.schedulesSummary.failed24h).toBe(2);
+  });
+
+  it('adapts Java ManagedUsageStatusController usage payload while preserving cacheHitUnknown honesty', () => {
+    const adapted = adaptManagedStatusUsage(
+      {
+        schemaVersion: '1',
+        range: '7d',
+        fromMs: 1_765_500_000_000,
+        toMs: 1_766_100_000_000,
+        utcOffsetMinutes: 0,
+        workspaceScope: 'authorized_all',
+        authorizedWorkspaceCount: 2,
+        totals: {
+          requestsTotal: 120,
+          requestsSuccess: 118,
+          requestsError: 2,
+          promptTokens: 100_000,
+          outputTokens: 20_000,
+          totalTokens: 120_000,
+          cachedTokens: 40_000,
+          cacheKnownPromptTokens: 60_000,
+          unknownCachePromptTokens: 40_000,
+          cacheKnownRequests: 80,
+          cacheHitUnknown: false,
+          cacheHitRate: 0.6667,
+        },
+        models: [
+          {
+            modelKey: 'k1',
+            modelDisplayName: 'qwen3-coder-plus',
+            requestsTotal: 80,
+            requestsSuccess: 79,
+            requestsError: 1,
+            promptTokens: 60_000,
+            outputTokens: 12_000,
+            totalTokens: 72_000,
+            cachedTokens: 40_000,
+            cacheKnownPromptTokens: 60_000,
+            unknownCachePromptTokens: 0,
+            cacheKnownRequests: 80,
+            cacheHitUnknown: false,
+            cacheHitRate: 0.6667,
+            tokenShare: 0.6,
+          },
+          {
+            modelKey: 'k2',
+            modelDisplayName: 'unknown-cache-model',
+            requestsTotal: 40,
+            requestsSuccess: 39,
+            requestsError: 1,
+            promptTokens: 40_000,
+            outputTokens: 8_000,
+            totalTokens: 48_000,
+            cachedTokens: 0,
+            cacheKnownPromptTokens: 0,
+            unknownCachePromptTokens: 40_000,
+            cacheKnownRequests: 0,
+            cacheHitUnknown: true,
+            cacheHitRate: null,
+            tokenShare: 0.4,
+          },
+        ],
+        bySource: [],
+        byWorkspace: [
+          {
+            workspaceId: 'ws-etl',
+            displayName: 'etl-pipelines',
+            requestsTotal: 120,
+            requestsSuccess: 118,
+            requestsError: 2,
+            promptTokens: 100_000,
+            outputTokens: 20_000,
+            totalTokens: 120_000,
+            cachedTokens: 40_000,
+            cacheKnownPromptTokens: 60_000,
+            unknownCachePromptTokens: 40_000,
+            cacheKnownRequests: 80,
+            cacheHitUnknown: false,
+            cacheHitRate: 0.6667,
+          },
+        ],
+        hourlySeries: [],
+        dailySeries: [
+          {
+            date: '2026-12-19',
+            requestsTotal: 120,
+            requestsError: 2,
+            promptTokens: 100_000,
+            outputTokens: 20_000,
+            totalTokens: 120_000,
+            cachedTokens: 40_000,
+            cacheKnownPromptTokens: 60_000,
+            unknownCachePromptTokens: 40_000,
+            cacheKnownRequests: 80,
+            cacheHitUnknown: false,
+            cacheHitRate: 0.6667,
+          },
+        ],
+      },
+      'week',
+    );
+
+    expect(adapted.range).toBe('week');
+    expect(adapted.totals.totalTokens).toBe(120_000);
+    expect(adapted.cacheCoverage.knownRequests).toBe(80);
+    expect(adapted.cacheCoverage.cacheHitUnknown).toBe(false);
+    expect(adapted.byModel[0]?.cacheReadRate).toBeCloseTo(0.6667);
+    expect(adapted.byModel[1]?.cacheHitUnknown).toBe(true);
+    expect(adapted.byModel[1]?.cacheReadRate).toBeNull();
+    expect(adapted.byWorkspace[0]?.label).toBe('etl-pipelines');
+    expect(adapted.heatmap).toHaveLength(1);
+  });
+
+  it('adapts Java performance, sessions, incidents, and channel retry payloads', () => {
+    const perf = adaptManagedStatusPerformance(
+      {
+        schemaVersion: '1',
+        range: '6h',
+        toMs: 1_766_100_000_000,
+        summary: {
+          avgTtftMs: 920,
+          effectiveOutputTokensPerSec: 61.5,
+          retryRate: 0.03,
+        },
+        failures: {
+          rateLimit429: 2,
+          provider5xx: 1,
+          timeout: 0,
+          other: 0,
+          backoffRetries: 3,
+        },
+        queueAndProvision: {
+          avgRuntimeProvisionMs: 1400,
+          avgClaimWaitMs: 250,
+        },
+        asyncWorkloads: {
+          activeSideQueries: 1,
+          activeWorktrees: 3,
+          activeOutputCaptures: 2,
+        },
+        hourlySeries: [
+          {
+            bucketHourMs: 1_766_096_400_000,
+            avgRuntimeProvisionMs: 1400,
+            avgClaimWaitMs: 250,
+            avgTtftMs: 920,
+          },
+        ],
+      },
+      '6h',
+    );
+    expect(perf.kpis.queueAndProvisionP95Ms).toBe(1650);
+    expect(perf.kpis.effectiveOutputTokPerSec).toBe(61.5);
+    expect(perf.primaryAttributionCode).toBe('upstream_rate_limited');
+    expect(perf.latencySeries).toHaveLength(1);
+
+    const sessions = adaptManagedStatusSessions({
+      items: [
+        {
+          sessionId: 'sess-other',
+          workspaceId: 'ws-etl',
+          role: 'OPERATOR',
+          title: 'Team job',
+          status: 'ACTIVE',
+          activeTurnId: 'turn-1',
+          activeTurnStatus: 'RUNNING',
+          queuedMessages: 2,
+          pendingApprovals: 0,
+          recoveryBlocked: false,
+          ownerOnly: false,
+          ownedByCaller: false,
+          updatedAt: 1_766_100_000_000,
+        },
+        {
+          sessionId: 'sess-reader-other',
+          workspaceId: 'ws-docs',
+          role: 'READER',
+          title: 'Docs job',
+          status: 'ACTIVE',
+          queuedMessages: 0,
+          pendingApprovals: 0,
+          recoveryBlocked: false,
+          ownerOnly: false,
+          ownedByCaller: false,
+          updatedAt: 1_766_099_000_000,
+        },
+      ],
+      hasMore: false,
+    });
+    expect(sessions.items[0]?.canMutate).toBe(true);
+    expect(sessions.items[1]?.canMutate).toBe(false);
+
+    const incidents = adaptManagedStatusIncidents({
+      items: [
+        {
+          incidentId: 'inc-1',
+          kind: 'failed_delivery',
+          severity: 'warning',
+          workspaceId: 'ws-etl',
+          summaryCode: 'provider_rate_limited',
+          retryable: true,
+          occurredAt: 1_766_099_500_000,
+        },
+      ],
+    });
+    expect(incidents.items[0]?.errorCode).toBe('provider_rate_limited');
+
+    const retry = adaptManagedStatusChannelRetry({
+      channelId: 'ch-feishu',
+      deliveryId: 'del-1',
+      resentDeliveryId: 'del-2',
+      state: 'planned',
+      replayed: true,
+    });
+    expect(retry).toEqual({
+      acceptedCount: 1,
+      skippedCount: 0,
+      replayed: true,
+    });
+  });
+});

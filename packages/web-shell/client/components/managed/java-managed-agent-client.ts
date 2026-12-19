@@ -51,6 +51,14 @@ import type {
   ManagedStatusUsageQuery,
   ManagedStatusUsageResponse,
 } from './status/managed-status-types';
+import {
+  adaptManagedStatusChannelRetry,
+  adaptManagedStatusIncidents,
+  adaptManagedStatusPerformance,
+  adaptManagedStatusSessions,
+  adaptManagedStatusSummary,
+  adaptManagedStatusUsage,
+} from './status/managed-status-wire-adapter';
 import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 
 type Schemas = components['schemas'];
@@ -1490,50 +1498,76 @@ export class JavaManagedAgentClient {
     >('/user-messages/command', { sessionId, command, idempotencyKey }, signal);
   }
 
-  getStatusSummary(
+  async getStatusSummary(
     query: ManagedStatusSummaryQuery,
     signal?: AbortSignal,
   ): Promise<ManagedStatusSummary> {
-    return this.postWithTimeout('/status/summary', query, signal);
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/summary',
+      query,
+      signal,
+    );
+    return adaptManagedStatusSummary(raw);
   }
 
-  queryStatusUsage(
+  async queryStatusUsage(
     query: ManagedStatusUsageQuery,
     signal?: AbortSignal,
   ): Promise<ManagedStatusUsageResponse> {
-    return this.postWithTimeout('/status/usage/query', query, signal);
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/usage/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusUsage(raw, query.range);
   }
 
-  queryStatusPerformance(
+  async queryStatusPerformance(
     query: ManagedStatusPerformanceQuery,
     signal?: AbortSignal,
   ): Promise<ManagedStatusPerformanceResponse> {
-    return this.postWithTimeout('/status/performance/query', query, signal);
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/performance/query',
+      { ...query, range: query.window },
+      signal,
+    );
+    return adaptManagedStatusPerformance(raw, query.window);
   }
 
-  queryStatusSessions(
+  async queryStatusSessions(
     query: ManagedStatusSessionsQuery,
     signal?: AbortSignal,
   ): Promise<ManagedStatusSessionsResponse> {
-    return this.postWithTimeout('/status/sessions/query', query, signal);
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/sessions/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusSessions(raw);
   }
 
-  queryStatusIncidents(
+  async queryStatusIncidents(
     query: ManagedStatusIncidentsQuery,
     signal?: AbortSignal,
   ): Promise<ManagedStatusIncidentsResponse> {
-    return this.postWithTimeout('/status/incidents/query', query, signal);
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/incidents/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusIncidents(raw);
   }
 
-  retryStatusChannelDeliveries(
+  async retryStatusChannelDeliveries(
     request: ManagedStatusChannelRetryRequest & { idempotencyKey: string },
     signal?: AbortSignal,
   ): Promise<ManagedStatusChannelRetryResult> {
-    return this.postWithTimeout(
+    const raw = await this.postWithTimeout<unknown>(
       '/status/channel-deliveries/retry',
       request,
       signal,
     );
+    return adaptManagedStatusChannelRetry(raw);
   }
 
   private async postWithTimeout<T>(
