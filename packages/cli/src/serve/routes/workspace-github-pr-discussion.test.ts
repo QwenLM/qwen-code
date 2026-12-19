@@ -304,7 +304,7 @@ describe('workspace-github-pr-discussion routes', () => {
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(2);
 
     // A different gh env fingerprint must not reuse another token's entry.
-    secondary.env.effectiveEnv['GH_TOKEN'] = 'token-b';
+    Object.assign(secondary.env.effectiveEnv!, { GH_TOKEN: 'token-b' });
     await getD('secondary', '?repo=QwenLM/qwen-code&before=CURSOR_50');
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(3);
 
