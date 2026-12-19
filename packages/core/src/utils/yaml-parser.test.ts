@@ -153,26 +153,44 @@ describe('yaml-parser', () => {
       expect(result['list']).toEqual(['jira', 'confluence']);
     });
 
-    it('should cut a comment outside quotes only in the fallback', () => {
-      // A flow list arrives as text too: a `#` inside its quotes is a
-      // character of a name, and a backslash keeps a quote from closing.
+    it('should hand a flow collection over as written in the fallback', () => {
+      // The callers that accept one decode it themselves, and their parser
+      // reads a comment after it for what it is — whatever stands before
+      // the collection, and whatever a quoted item holds (#17323 R18-1).
       const input = [
         'servers: ["jira #1", confluence] # note',
         "mapping: {a: 'x # y'} # note",
+        'escaped: ["a \\" # b", c] # note',
+        'anchored item: [&a "jira #1", confluence] # note',
+        'tagged: !!seq [jira] # note',
         'quoted: "a \\" # b" # note',
         'broken: [unclosed',
       ].join('\n');
       const result = parse(input);
-      expect(result['servers']).toBe('["jira #1", confluence]');
-      expect(result['mapping']).toBe("{a: 'x # y'}");
+      expect(result['servers']).toBe('["jira #1", confluence] # note');
+      expect(result['mapping']).toBe("{a: 'x # y'} # note");
+      expect(result['escaped']).toBe('["a \\" # b", c] # note');
+      expect(result['anchored item']).toBe('[&a "jira #1", confluence] # note');
+      expect(result['tagged']).toBe('!!seq [jira] # note');
       expect(result['quoted']).toBe('a " # b');
+    });
+
+    it('should not stall on a run of anchor characters in the fallback', () => {
+      // #17323 R21-1: the guard that keeps an anchored flow collection as
+      // text must not let the engine partition a run of `&` in every way
+      // once no bracket follows — the old shape needed seconds for
+      // thirty of them.
+      const run = '&'.repeat(30);
+      const started = performance.now();
+      const result = parse(`broken: [unclosed\nnote: ${run}\n`);
+      expect(result['broken']).toBe('[unclosed');
+      expect(performance.now() - started).toBeLessThan(2000);
     });
 
     it('should cut a comment after a plain value that holds a quote', () => {
       // #17323 R18-1: a plain value is read by the YAML parser, so an
-      // apostrophe in it is a character of the value wherever it stands;
-      // a quote opens a scalar only at the start of the value or of a
-      // flow item.
+      // apostrophe in it is a character of the value wherever it stands.
+      // A flow collection is handed over as written, comment included.
       const input = [
         "plain: Don't use this # it's broken",
         `feet: 5'11" # note`,
@@ -186,11 +204,11 @@ describe('yaml-parser', () => {
       const result = parse(input);
       expect(result['plain']).toBe("Don't use this");
       expect(result['feet']).toBe(`5'11"`);
-      expect(result['team']).toBe("[jira, o'brien]");
-      expect(result['quoted item']).toBe("[jira, 'o''brien #1']");
+      expect(result['team']).toBe("[jira, o'brien] # note");
+      expect(result['quoted item']).toBe("[jira, 'o''brien #1'] # note");
       expect(result['after a comma']).toBe("lists a, 'b and c");
       expect(result['after a colon']).toBe("it's: 'late");
-      expect(result['anchored']).toBe('&a [x, y]');
+      expect(result['anchored']).toBe('&a [x, y] # note');
     });
 
     it('should keep a value the fallback cannot decode as written', () => {
@@ -200,6 +218,9 @@ describe('yaml-parser', () => {
         "inner: it's",
         'hash: a#b',
         'regex: "^\\d+$"',
+        // #17323 R21-10: a `#` inside the closed scalar is data; only one
+        // after it would be a comment.
+        'regex comment: "matches \\d # tokens"',
         // A block scalar's content is on the lines after its header.
         'block: |',
         'folded: >- # note',
@@ -211,6 +232,7 @@ describe('yaml-parser', () => {
       expect(result['inner']).toBe("it's");
       expect(result['hash']).toBe('a#b');
       expect(result['regex']).toBe('^\\d+$');
+      expect(result['regex comment']).toBe('matches \\d # tokens');
       expect(result['block']).toBe('|');
       expect(result['folded']).toBe('>-');
     });

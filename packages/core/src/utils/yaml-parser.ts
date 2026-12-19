@@ -275,18 +275,20 @@ export function stringify(
  * A `key: value` line's value. A scalar is decoded by the YAML parser, so a
  * comment, a quote and an escape come out as the full parse would have
  * delivered them, without a hand-written grammar to keep in step with it
- * (#17323 R16-1, R18-1). A flow collection stays text, since the callers
- * that accept one decode it themselves; only the comment after it goes. A
- * block scalar's header stays as written too: its content is on the lines
- * after it, which this line-based parser does not assemble.
+ * (#17323 R16-1, R18-1). A flow collection stays as written, comment
+ * included: the callers that accept one decode it themselves, and their
+ * parser reads the comment for what it is. An anchored or tagged one stays
+ * text for a second reason — decoded, a self-referencing alias would send
+ * the null-stripping walk above round in circles. A block scalar's header
+ * stays as written too: its content is on the lines after it, which this
+ * line-based parser does not assemble.
  */
 function parseValue(value: string): unknown {
   if (value === '' || value.startsWith('#')) return '';
-  // Anchored or tagged as well: decoded, a self-referencing alias would
-  // send the null-stripping walk below round in circles.
-  if (/^(?:[!&]\S*\s*)*(?:\[|\{)/.test(value)) {
-    return cutFlowComment(value);
-  }
+  // Each step takes one `!` or `&` and then characters that are neither, so
+  // a run of them has one reading; with `\S*` there the engine tried every
+  // partition once no bracket followed (#17323 R21-1).
+  if (/^(?:[!&][^\s!&]*\s*)*(?:\[|\{)/.test(value)) return value;
   if (value.startsWith('|') || value.startsWith('>')) {
     return asWritten(value);
   }
@@ -298,55 +300,23 @@ function parseValue(value: string): unknown {
 }
 
 /**
- * A flow collection as written, without the comment after it. Inside the
- * collection a quote opens a scalar only at the start of an item, and a
- * whitespace-preceded `#` opens a comment only outside a quoted scalar.
- */
-function cutFlowComment(value: string): string {
-  let quote = '';
-  for (let i = 0; i < value.length; i++) {
-    const char = value.charAt(i);
-    if (quote) {
-      if (quote === '"' && char === '\\') {
-        i++;
-      } else if (char === quote) {
-        if (quote === "'" && value.charAt(i + 1) === "'") {
-          i++;
-        } else {
-          quote = '';
-        }
-      }
-    } else if ((char === '"' || char === "'") && opensFlowItem(value, i)) {
-      quote = char;
-    } else if (char === '#' && /\s/.test(value.charAt(i - 1))) {
-      return value.slice(0, i).trimEnd();
-    }
-  }
-  return value;
-}
-
-/**
- * Whether the quote at `index` starts an item of a flow collection: the
- * character before it, spaces aside, is a flow opener, a separator or a
- * mapping indicator. A quote anywhere else is a character of a plain item
- * (`[jira, o'brien]`).
- */
-function opensFlowItem(value: string, index: number): boolean {
-  const before = value.slice(0, index).trimEnd();
-  return ['[', '{', ',', ':'].includes(before.charAt(before.length - 1));
-}
-
-/**
  * A value the parser could not read — an unclosed quote, an escape it does
- * not know, a reserved first character — kept as written up to a comment; a
- * double-quoted one without its quotes.
+ * not know, a reserved first character — kept as written up to a comment. A
+ * closed double-quoted one loses its quotes, a `#` inside it being data.
  */
 function asWritten(value: string): string {
-  const text = value.startsWith('#')
-    ? ''
-    : value.replace(/\s#.*$/, '').trimEnd();
-  if (text.startsWith('"') && text.endsWith('"') && text.length >= 2) {
-    return text.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  const close = closingQuote(value);
+  if (close !== -1 && /^\s*(?:#.*)?$/.test(value.slice(close + 1))) {
+    return value.slice(1, close).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
   }
-  return text;
+  return value.replace(/\s#.*$/, '').trimEnd();
+}
+
+function closingQuote(value: string): number {
+  if (!value.startsWith('"')) return -1;
+  for (let i = 1; i < value.length; i++) {
+    if (value.charAt(i) === '\\') i++;
+    else if (value.charAt(i) === '"') return i;
+  }
+  return -1;
 }
