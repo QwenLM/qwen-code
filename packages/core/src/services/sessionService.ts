@@ -7,6 +7,7 @@
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
+  stageSessionRecency,
   initializeSessionRecency,
   readSessionRecency,
   readSessionRecencyOutcomeAsync,
@@ -94,6 +95,7 @@ import {
   validateWorktreeRoot,
 } from '../utils/worktree-root.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+import { isBunRuntime } from '../utils/runtime-info.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
@@ -3774,7 +3776,37 @@ export class SessionService {
       item.startTime,
       prompt,
       options,
-      (fallback) => this.initializeSessionRecencyAt(sessionId, fallback, state),
+      async (fallback) => {
+        if (!isBunRuntime() || lookup.kind !== 'missing') {
+          return this.initializeSessionRecencyAt(sessionId, fallback, state);
+        }
+        const transcript = this.getSessionFilePath(sessionId, state);
+        const active = this.getSessionFilePath(sessionId, 'active');
+        const original = await fs.promises
+          .lstat(transcript)
+          .catch(() => undefined);
+        signal?.throwIfAborted();
+        if (!original?.isFile() || !original.size) return undefined;
+        return stageSessionRecency(
+          file,
+          fallback,
+          (commit) =>
+            withSessionArchiveWriteLockSync(active, () => {
+              const current = fs.lstatSync(transcript, {
+                throwIfNoEntry: false,
+              });
+              if (
+                !current?.isFile() ||
+                !current.size ||
+                current.ino !== original.ino ||
+                current.dev !== original.dev
+              )
+                return undefined;
+              return commit();
+            }),
+          signal,
+        );
+      },
     );
   }
 

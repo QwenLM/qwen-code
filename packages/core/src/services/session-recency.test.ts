@@ -11,6 +11,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeSessionRecency,
+  stageSessionRecency,
   readSessionRecency,
   readSessionRecencyAsync,
   readSessionRecencyOutcomeAsync,
@@ -42,6 +43,24 @@ describe('session recency', () => {
     );
     expect(initializeSessionRecency(file, CREATED)).toBe(PROMPT);
     expect(fs.readdirSync(root)).toEqual([`${SESSION_ID}.recency.json`]);
+  });
+
+  it('publishes only after flushing and lets a concurrent turn win', async () => {
+    const result = await stageSessionRecency(file, CREATED, (commit) => {
+      expect(fs.existsSync(file)).toBe(false);
+      recordSessionRecency(file, 'turn', Date.parse(PROMPT));
+      return commit();
+    });
+    expect(result).toBe(PROMPT);
+    expect(readSessionRecency(file)).toBe(PROMPT);
+    expect(fs.readdirSync(root)).toEqual([`${SESSION_ID}.recency.json`]);
+  });
+
+  it('removes a staged stamp if the archive fence rejects publication', async () => {
+    expect(
+      await stageSessionRecency(file, CREATED, () => undefined),
+    ).toBeUndefined();
+    expect(fs.readdirSync(root)).toEqual([]);
   });
 
   it('deduplicates the same turn and advances new turns despite a backwards clock', () => {
