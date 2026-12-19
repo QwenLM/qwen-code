@@ -1199,14 +1199,14 @@ describe('Session', () => {
                     (part) => !part.partMetadata?.[DATE_REMINDER_METADATA],
                   ),
                 ),
-            ).toEqual(
-              [
-                'do it',
-                'correct foreground',
-                'first cron fire',
-                'second cron fire',
-              ].map((text) => [{ text }]),
-            );
+            ).toEqual([
+              // The person's prompts carry the typed-prompt mark; cron fires
+              // are not their words and stay unmarked.
+              [core.markTypedPrompt({ text: 'do it' })],
+              [core.markTypedPrompt({ text: 'correct foreground' })],
+              [{ text: 'first cron fire' }],
+              [{ text: 'second cron fire' }],
+            ]);
             expect(scheduler.stop).not.toHaveBeenCalled();
           } finally {
             release();

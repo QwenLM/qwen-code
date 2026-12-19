@@ -332,7 +332,16 @@ describe('Session', () => {
       });
 
       const parts = firstSentMessage();
-      expect(parts.every((part) => !part['partMetadata'])).toBe(true);
+      // Embedded, so no part is a stored attachment's reference. The text
+      // the person typed carries its own mark (#9455), which is not one.
+      expect(
+        parts.every(
+          (part) =>
+            !(part['partMetadata'] as Record<string, unknown> | undefined)?.[
+              TEXT_ATTACHMENT_METADATA
+            ],
+        ),
+      ).toBe(true);
       expect(
         parts.some(
           (p) =>

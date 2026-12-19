@@ -41,6 +41,7 @@ import {
   type UserPromptAdmission,
 } from './client.js';
 import { MESSAGE_DISPLAY_DEBOUNCE_MS } from './message-display-buffer.js';
+import { markTypedPrompt } from '../utils/typed-prompt.js';
 import { detectTurnInterruption } from './turn-interruption.js';
 import { getRecentGitStatus } from '../utils/gitUtils.js';
 import {
@@ -2349,7 +2350,10 @@ describe('Gemini Client (client.ts)', () => {
       await run([{ text: 'expanded request' }], 'dw03-human', options);
       expect(notices()).toHaveLength(1);
       const parts = mockTurnRunFn.mock.lastCall?.[1] as Array<string | Part>;
-      expect(parts).toContainEqual({ text: 'expanded request' });
+      // The prompt part also carries the typed-prompt mark (#9455).
+      expect(parts).toContainEqual(
+        markTypedPrompt({ text: 'expanded request' }),
+      );
       expect(
         parts.some(
           (part) =>

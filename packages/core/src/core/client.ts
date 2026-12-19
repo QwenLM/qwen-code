@@ -229,6 +229,10 @@ import { promptIdContext } from '../utils/promptIdContext.js';
 import { retryWithBackoff, isUnattendedMode } from '../utils/retry.js';
 import { subagentNameContext } from '../utils/subagentNameContext.js';
 import { escapeSystemReminderTags } from '../utils/xml.js';
+import {
+  markFirstTextPartUnlessMarked,
+  markRetriedPrompt,
+} from '../utils/typed-prompt.js';
 import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
 import { shouldUsePlanOnlyReminderInSubagentContext } from '../agents/runtime/subagent-plan-tool-policy.js';
@@ -241,8 +245,8 @@ import {
   appendAsyncHookContextPart,
   drainAsyncHookContextPart,
   isAsyncHookContextPartText,
-  isStampedAsyncHookContextPart,
   mergeAsyncHookContextParts,
+  takeStampedAsyncHookParts,
 } from '../hooks/async-hook-context.js';
 import {
   TrustedUserAnswers,
@@ -4059,6 +4063,10 @@ export class LlmClient {
       options?.humanInput
         ? { text: options.humanInput.text }
         : undefined;
+    // `humanInput` comes only with a prompt a person submitted (#9455).
+    if (humanInput && options?.submittedByMod === undefined) {
+      request = markFirstTextPartUnlessMarked(request);
+    }
     const onWorkflowIntentApplied = options?.onWorkflowIntentApplied;
     const workflowModeEligible =
       options?.workflowModeEligible === true &&
@@ -4430,33 +4438,16 @@ export class LlmClient {
 
     if (messageType === SendMessageType.Retry) {
       strippedRetryEntries = this.stripOrphanedUserEntriesFromHistory() ?? [];
-      // The stripped orphaned entry carries the async block the failed attempt
-      // drained and pushed. Recover it into the retention so the drain point
-      // re-attaches it (the registry is already cleared); removing it from the
-      // stripped entry keeps the restore path from re-adding a second copy.
-      let recoveredAsyncParts = 0;
-      for (const entry of strippedRetryEntries) {
-        const parts = entry.parts;
-        if (!parts) continue;
-        // Recover only parts this client stamped when it appended them; a
-        // shape-matched part the caller authored stays in the entry as text.
-        const isAsyncPart = (p: (typeof parts)[number]) =>
-          typeof p.text === 'string' && isStampedAsyncHookContextPart(p);
-        const asyncTexts = parts
-          .filter(isAsyncPart)
-          .map((p) => ({ text: p.text as string }));
-        if (asyncTexts.length > 0) {
-          entry.parts = parts.filter((p) => !isAsyncPart(p));
-          retainedAsyncHookParts.push(...asyncTexts);
-          recoveredAsyncParts += asyncTexts.length;
-        }
-      }
-      if (recoveredAsyncParts > 0) {
+      // The failed attempt's async block goes back into the retention.
+      const recovered = takeStampedAsyncHookParts(strippedRetryEntries);
+      retainedAsyncHookParts.push(...recovered);
+      if (recovered.length > 0) {
         debugLogger.info('[AsyncHook] recovered blocks from stripped entries', {
           entries: strippedRetryEntries.length,
-          recovered: recoveredAsyncParts,
+          recovered: recovered.length,
         });
       }
+      request = markRetriedPrompt(request, strippedRetryEntries);
       // The matching dangling-`functionCall` repair runs inside
       // `chat.sendMessageStream` AFTER the user content is pushed, so any
       // tool_result the user is supplying (Retry of a ToolResult
