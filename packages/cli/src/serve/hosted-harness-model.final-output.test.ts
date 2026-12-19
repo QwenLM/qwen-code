@@ -79,7 +79,7 @@ function config(rounds: Part[][]) {
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => false,
+    isUnifiedAgentLoopEnabled: () => true,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory: vi.fn(),

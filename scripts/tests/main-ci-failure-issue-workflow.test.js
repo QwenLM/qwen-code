@@ -142,6 +142,7 @@ describe('main CI failure issue workflow', () => {
         'contains(fromJSON(\'["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification"]\'), github.event.workflow.name)))) || ' +
         "(github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow.name == 'SDK Java') || " +
         "(github.event.workflow.name == 'Managed Agent gate' && " +
+        "github.event.workflow_run.conclusion == 'failure' && " +
         'contains(fromJSON(\'["pull_request","pull_request_review"]\'), github.event.workflow_run.event))) }}',
     );
     // Only a watched workflow ever raises the event, so a schedule-arm name
@@ -207,6 +208,14 @@ describe('main CI failure issue workflow', () => {
     ['Managed Agent gate', 'push', 'main', 'failure', true],
     ['Managed Agent gate', 'pull_request_review', 'feature', 'failure', true],
     ['Managed Agent gate', 'pull_request', 'feature', 'failure', true],
+    ['Managed Agent gate', 'pull_request', 'feature', 'cancelled', false],
+    [
+      'Managed Agent gate',
+      'pull_request_review',
+      'feature',
+      'cancelled',
+      false,
+    ],
     ['Qwen Code CI', 'pull_request', 'feature', 'failure', false],
     ['Managed Agent gate', 'pull_request_review', 'feature', 'success', false],
   ])(
@@ -303,7 +312,9 @@ fi
           },
         });
         expect(result.status, result.stderr).toBe(0);
+        const timeouts = join(tmp, 'timeout-jobs-39237270547-1');
         return {
+          timeouts: existsSync(timeouts) ? readFileSync(timeouts, 'utf8') : '',
           output: existsSync(output) ? readFileSync(output, 'utf8') : '',
           stdout: result.stdout,
           args: existsSync(join(tmp, 'lookup-args'))
@@ -366,6 +377,7 @@ printf '%s\\n' '1'
       ]);
       expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
       expect(resolved.stdout).toContain('execution-time timeout');
+      expect(resolved.timeouts).toBe('91234\n');
     });
 
     it('reports a timeout even when a shutdown annotation coexists on the job', () => {
@@ -2230,7 +2242,7 @@ fi
     // the array on one side loses failing-test details while the job/step
     // summary still renders.
     expect(download).toContain(
-      'job_ids=() while IFS= read -r job_id; do job_ids+=("${job_id}") done < <( jq -r \'.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id\' "${jobs_json}" 2>/dev/null )',
+      'job_ids=() while IFS= read -r job_id; do job_ids+=("${job_id}") done < <( jq -r \'.jobs[].id\' "${jobs_json}" 2>/dev/null )',
     );
     expect(download).toContain(
       'for job_id in ${job_ids[@]+"${job_ids[@]}"}; do',
@@ -2240,8 +2252,9 @@ fi
     // before a failure summary is rendered, and the `2>/dev/null` that keeps the
     // resulting jq parse error out of the log.
     expect(download).toContain(
-      'jq -r \'.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | [.name] + [.steps[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | @tsv\' "${jobs_json}" 2>/dev/null > "${RUNNER_TEMP}/failed-jobs.tsv" || true',
+      'jq -r \'.jobs[] | [.name] + [.steps[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | @tsv\' "${jobs_json}" 2>/dev/null > "${RUNNER_TEMP}/failed-jobs.tsv" || true',
     );
+    expect(summary).toContain('--jobs-json "${RUNNER_TEMP}/report-jobs.json"');
     // Keep the TSV job details in the analysis payload. The span ends at the
     // first analysis redirect, so the later comment invocation cannot satisfy it.
     const analyzeInvocation = summary.match(
@@ -2309,9 +2322,10 @@ printf '%s\\n' '{"jobs":[]}'
         steps: [],
       })),
     });
-    const runPages = (pages) => {
+    const runPages = (pages, timeouts = '') => {
       const tmp = mkdtempSync(join(tmpdir(), 'java-ci-pages-'));
       try {
+        writeFileSync(join(tmp, 'timeout-jobs-39045740099-1'), timeouts);
         writeFileSync(
           join(tmp, 'gh'),
           `${[
@@ -2346,6 +2360,7 @@ printf '%s\\n' '{"jobs":[]}'
           stdout: result.stdout,
           jobs: JSON.parse(readFileSync(join(tmp, 'run-jobs.json'), 'utf8'))
             .jobs,
+          report: readFileSync(join(tmp, 'failed-jobs.tsv'), 'utf8'),
           staged: existsSync(join(tmp, 'run-jobs.json.tmp')),
           complete: /jobs_complete=(\w+)/.exec(
             readFileSync(join(tmp, 'output'), 'utf8'),
@@ -2355,6 +2370,12 @@ printf '%s\\n' '{"jobs":[]}'
         rmSync(tmp, { recursive: true, force: true });
       }
     };
+
+    const mixed = page([9001, 9002]);
+    mixed.jobs[1].conclusion = 'cancelled';
+    expect(runPages([{ body: mixed }]).report).toBe('java-9001\n');
+    mixed.jobs[0].conclusion = 'cancelled';
+    expect(runPages([{ body: mixed }], '9002\n').report).toBe('java-9002\n');
 
     const truncated = runPages([
       { body: page([9001]) },
@@ -3055,7 +3076,9 @@ printf '%s\\n' '{"jobs":[]}'
         /test_markers<<QWEN_TEST_MARKERS_[0-9a-f]+\nQWEN_TEST_MARKERS_[0-9a-f]+\n$/,
       );
       expect(body).toContain('### `Managed Agent gate` failed');
-      expect(body).toContain('GitHub runner infrastructure failed');
+      expect(body).toContain(
+        'CI infrastructure failed; this result does not identify a test regression.',
+      );
       // A certified job list must not carry the degradation sentence.
       expect(body).not.toContain('could not be read in full');
 
@@ -3192,7 +3215,7 @@ printf '%s\\n' '{"jobs":[]}'
       try {
         const step = jobs.report_pr.steps[0];
         const comment = renderFailureComment({
-          analysis: { workflow: 'Managed Agent gate', tests: [] },
+          analysis: { workflow: 'Managed Agent gate', logCount: 0, tests: [] },
           occurrence: {
             sha: 'abc123456789',
             runId: '39045740099',

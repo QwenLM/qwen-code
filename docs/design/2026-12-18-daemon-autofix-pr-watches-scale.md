@@ -48,7 +48,7 @@ Three scaling defects were verified in `packages/cli/src/serve/routes/autofix-pr
 ### 3. Weak ETag / 304 on Both `GET` Routes
 
 - Compute weak `ETag` (`W/"apw-..."`) over semantic payload fields (`available`, `reason`, `root`, `watches` including `checkedRecently` / `fix.fresh`, `unreadable`), excluding the monotonically advancing `now` timestamp, and return `304` when `If-None-Match` matches.
-- The explicit `304` short-circuit is intentional: it returns before body serialization, so a conditional poll never `JSON.stringify`s the (potentially large) watches view, and it uses a quote-aware RFC 9110 weak comparison rather than relying on Express's version-specific freshness internals.
+- The explicit `304` short-circuit is intentional: it returns before Express's `res.json` body serialization, so a conditional poll skips serializing the (potentially large) watches view into a response body. The weak `ETag` itself still `JSON.stringify`s a stable projection of the view (the payload minus its advancing `now`) to compute the hash — the short-circuit avoids the body serialization, not all stringification — and it uses a quote-aware RFC 9110 weak comparison rather than relying on Express's version-specific freshness internals.
 
 ## Design Decisions, Constraints, and Risks
 

@@ -687,7 +687,9 @@ export function createdInCheckout(
     // the SHA before the tab and these ASCII subjects are all that is read.
     const subject = line.slice(tab + 1, line.lastIndexOf('\t'));
     const createdMerge =
-      (subject.startsWith('merge ') || subject.startsWith('pull ')) &&
+      (subject.startsWith('merge ') ||
+        subject.startsWith('pull ') ||
+        subject.startsWith('pull: ')) &&
       subject.includes('Merge made by') &&
       !subject.endsWith(': Fast-forward');
     // A reflog time is whole seconds, so the round's start is compared in the
