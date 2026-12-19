@@ -8,7 +8,6 @@ import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   AlertCircleIcon,
   CircleHelpIcon,
-  LoaderCircleIcon,
   RotateCwIcon,
   ShieldAlertIcon,
   TerminalIcon,
@@ -220,6 +219,30 @@ function statusKindClass(kind: SidebarSessionStatusKind): string | undefined {
   }
 }
 
+export function RunningRingIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        stroke="currentColor"
+        strokeOpacity="0.22"
+      />
+      <path
+        d="M4.206 16.5a9 9 0 0 1 12.294-12.294"
+        stroke="currentColor"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 function renderStatusGlyph(kind: SidebarSessionStatusKind) {
   switch (kind) {
     case 'approval':
@@ -231,7 +254,7 @@ function renderStatusGlyph(kind: SidebarSessionStatusKind) {
     case 'error':
       return <AlertCircleIcon aria-hidden="true" />;
     case 'running':
-      return <LoaderCircleIcon aria-hidden="true" />;
+      return <RunningRingIcon />;
     case 'background':
       return <TerminalIcon aria-hidden="true" />;
     case 'unread':
