@@ -327,7 +327,9 @@ describe('github-pr-discussion', () => {
 
   it('strips disallowed control chars, bounds lengths, skips pending-only threads, and clears missing startCursor', () => {
     const longBody = `line1\u0000\u0007\u000B\u000C\u001F\u007F\n\t${'x'.repeat(GITHUB_PR_DISCUSSION_BODY_MAX + 50)}`;
-    const longComment = 'y'.repeat(GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX + 10);
+    const cMax = GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX;
+    // Cut lands mid surrogate pair, so bounding must back off one unit.
+    const longComment = 'y'.repeat(cMax - 1) + '🚀tail';
     const longHunk = 'z'.repeat(GITHUB_PR_DISCUSSION_DIFF_HUNK_MAX + 25);
     const res = parseGitHubPullRequestDiscussionGraphQl(
       discussionPayload({
@@ -402,9 +404,7 @@ describe('github-pr-discussion', () => {
       bodyTruncated: true,
       isMinimized: true,
     });
-    expect(res.discussion.comments[0]?.body.length).toBe(
-      GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX,
-    );
+    expect(res.discussion.comments[0]?.body.length).toBe(cMax - 1);
     expect(res.discussion.reviewThreads).toHaveLength(1);
     expect(res.discussion.reviewThreads[0]?.commentsTruncated).toBe(true);
     expect(res.discussion.reviewThreads[0]?.comments[0]?.diffHunk?.length).toBe(
