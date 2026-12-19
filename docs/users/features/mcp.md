@@ -602,3 +602,9 @@ qwen mcp add [options] <name> <commandOrUrl> [args...]
 ```bash
 qwen mcp remove <name>
 ```
+
+#### Reconnecting to MCP servers (`qwen mcp reconnect`)
+
+Use `qwen mcp reconnect <name>` for one configured server or `qwen mcp reconnect --all` (`-a`) for all servers. A server name and `--all` are mutually exclusive.
+
+The command runs in a separate process. If tools are still unavailable in an existing Qwen Code session, restart that session.

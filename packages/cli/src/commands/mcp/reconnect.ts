@@ -276,7 +276,7 @@ async function reconnectMcpServer(
 ): Promise<void> {
   const mcpServers = await getMcpServersFromConfig();
 
-  if (!mcpServers[serverName]) {
+  if (!Object.hasOwn(mcpServers, serverName)) {
     throw createReconnectError(
       `Error: Server "${serverName}" not found in configuration.`,
     );
@@ -394,11 +394,11 @@ export const reconnectCommand: CommandModule = {
         describe: 'Name of the server to reconnect',
         type: 'string',
       })
+      // yargs treats even a false default as present when checking conflicts.
       .option('all', {
         alias: 'a',
         describe: 'Reconnect all configured servers',
         type: 'boolean',
-        default: false,
       })
       .option('safe-mode', {
         describe: 'Skip all MCP servers without connecting or expanding env',
@@ -418,7 +418,7 @@ export const reconnectCommand: CommandModule = {
       }),
   handler: async (argv) => {
     const serverName = argv['server-name'] as string | undefined;
-    const all = argv['all'] as boolean;
+    const all = argv['all'] === true;
     const safeMode = argv['safeMode'] === true || isSafeModeEnv();
 
     try {

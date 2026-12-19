@@ -147,27 +147,47 @@ describe('mcp reconnect command', () => {
     vi.restoreAllMocks();
   });
 
+  async function runReconnect(...args: string[]) {
+    await yargs([])
+      .locale('en')
+      .strict()
+      .exitProcess(false)
+      .fail(false)
+      .command(reconnectCommand)
+      .parseAsync(['reconnect', ...args]);
+  }
+
+  it('rejects a server name combined with --all', async () => {
+    await expect(runReconnect('test-server', '--all')).rejects.toThrow(
+      /mutually exclusive/,
+    );
+  });
+
+  it('requires a server name or --all', async () => {
+    await expect(runReconnect()).rejects.toThrow(
+      'Please specify a server name or use --all',
+    );
+  });
+
   describe('reconnect specific server', () => {
     it('should successfully reconnect a specific server', async () => {
       mockedLoadSettings.mockReturnValue({
         merged: {
           mcpServers: {
+            'other-server': { command: '/path/to/other' },
             'test-server': { command: '/path/to/server' },
           },
         },
       });
 
-      const handler = reconnectCommand.handler as (
-        argv: Record<string, unknown>,
-      ) => Promise<void>;
-      await handler({ 'server-name': 'test-server', all: false });
+      await runReconnect('test-server');
 
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Reconnecting to server "test-server"...',
       );
-      expect(mockToolRegistry.discoverToolsForServer).toHaveBeenCalledWith(
-        'test-server',
-      );
+      expect(
+        mockToolRegistry.discoverToolsForServer,
+      ).toHaveBeenCalledExactlyOnceWith('test-server');
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Successfully reconnected to server "test-server".',
       );
@@ -251,25 +271,20 @@ describe('mcp reconnect command', () => {
       );
     });
 
-    it('should print error when server not found', async () => {
-      mockedLoadSettings.mockReturnValue({
-        merged: {
-          mcpServers: {
-            'other-server': { command: '/path/to/server' },
-          },
-        },
-      });
+    it.each(['nonexistent-server', 'toString'])(
+      'rejects unconfigured server "%s" before discovery',
+      async (name) => {
+        mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
 
-      const handler = reconnectCommand.handler as (
-        argv: Record<string, unknown>,
-      ) => Promise<void>;
-      await handler({ 'server-name': 'nonexistent-server', all: false });
+        await runReconnect(name);
 
-      expect(mockWriteStderrLine).toHaveBeenCalledWith(
-        'Error: Server "nonexistent-server" not found in configuration.',
-      );
-      expect(mockProcessExit).toHaveBeenCalledWith(1);
-    });
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          `Error: Server "${name}" not found in configuration.`,
+        );
+        expect(mockProcessExit).toHaveBeenCalledWith(1);
+        expect(MockedConfig).not.toHaveBeenCalled();
+      },
+    );
 
     it('should print error when reconnection fails', async () => {
       mockedLoadSettings.mockReturnValue({
@@ -310,10 +325,7 @@ describe('mcp reconnect command', () => {
         },
       });
 
-      const handler = reconnectCommand.handler as (
-        argv: Record<string, unknown>,
-      ) => Promise<void>;
-      await handler({ 'server-name': undefined, all: true });
+      await runReconnect('--all');
 
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Reconnecting to all MCP servers...\n',
