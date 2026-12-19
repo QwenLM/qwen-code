@@ -2,7 +2,7 @@
 
 [English](2026-12-17-rust-walk-contained-managed-glob.md) | [简体中文](2026-12-17-rust-walk-contained-managed-glob.zh-CN.md)
 
-- **状态：** 已实现；S3（2026-12-19）将预编译覆盖扩展至 `x64-darwin`/`x64-win32` 并移除逐子目录 `canonicalize`（源码摘要 `59150ae60f7a`；`arm64-*`/`x64-darwin`/`x64-win32` 二进制待 CI 回填——见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)）
+- **状态：** 已实现；S3（2026-12-19）将预编译覆盖扩展至 `x64-darwin`/`x64-win32` 并移除逐子目录 `canonicalize`（源码摘要 `ff0869ab37ea`；六枚二进制均已提交——见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)）
 - **日期：** 2026-12-17
 - **基线提交：** `4c2fcd2aeec5bc9842a42b69106b2248897a41ae`
 
@@ -101,13 +101,13 @@ qwen-session-scan walk-contained
 
 ## 4. 约束、风险与缓解措施
 
-| 风险 / 约束                                                                                                          | 缓解措施                                                                                                                                                                                                                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4 ms 时间片让出暂停 `PassThrough` 后立刻命中 `hitLimit` 早停，导致 `WorkerChildAdapter.waitStreamDrain` 卡等 `'end'` | `terminate()` 在取消/杀进程前无条件先对 `child.stdout` 和 `child.stderr` 调用 `resume()`；已在 `glob-contained-native.test.ts` 中加入高频突发流回归测试永久锁定。                                                                                                                            |
-| one-shot 子进程调用 `unref()` 导致无其他保活句柄的短命进程在 `GlobTool` 返回前提前退出                               | one-shot 子进程与超时定时器在活跃搜索期间保持引用，并在 `finally` / `terminate()` 中确定性清理。                                                                                                                                                                                             |
-| 跨平台编译与 `x86_64-pc-windows-msvc` 告警                                                                           | 所有 Unix 专有代码置于 `#[cfg(unix)]` 下；使用 `ft.is_dir() && !ft.is_symlink()` 与「按归纳法规范 + 前缀判定」的 containment 校验；全部 6 个 Rust 目标在 `-D warnings` 下零告警通过（S3 新增 `x86_64-apple-darwin`）。                                                                       |
-| 6 平台预编译二进制同步                                                                                               | S3 将覆盖扩展至 `x64-darwin` 与 `x64-win32`。源码摘要 `59150ae60f7a`；`x64-linux`/`riscv64-linux` 已本机重编，`arm64-linux`/`arm64-darwin`/`x64-darwin`/`x64-win32` 待从 `Verify Session Scan helper` CI 工件回填（见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)）。 |
-| 复杂 ignore 语法差异（`[!a]`、转义、非 ASCII）                                                                       | Rust 侧剪枝对不确定语法严格 fail-open；TS 侧 `FileDiscoveryService.filterFiles` 始终对命中路径做权威后验过滤。                                                                                                                                                                               |
+| 风险 / 约束                                                                                                          | 缓解措施                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4 ms 时间片让出暂停 `PassThrough` 后立刻命中 `hitLimit` 早停，导致 `WorkerChildAdapter.waitStreamDrain` 卡等 `'end'` | `terminate()` 在取消/杀进程前无条件先对 `child.stdout` 和 `child.stderr` 调用 `resume()`；已在 `glob-contained-native.test.ts` 中加入高频突发流回归测试永久锁定。                                                                                        |
+| one-shot 子进程调用 `unref()` 导致无其他保活句柄的短命进程在 `GlobTool` 返回前提前退出                               | one-shot 子进程与超时定时器在活跃搜索期间保持引用，并在 `finally` / `terminate()` 中确定性清理。                                                                                                                                                         |
+| 跨平台编译与 `x86_64-pc-windows-msvc` 告警                                                                           | 所有 Unix 专有代码置于 `#[cfg(unix)]` 下；使用 `ft.is_dir() && !ft.is_symlink()` 与「按归纳法规范 + 前缀判定」的 containment 校验；全部 6 个 Rust 目标在 `-D warnings` 下零告警通过（S3 新增 `x86_64-apple-darwin`）。                                   |
+| 6 平台预编译二进制同步                                                                                               | S3 将覆盖扩展至 `x64-darwin` 与 `x64-win32`。六枚均内嵌源码摘要 `ff0869ab37ea`：`x64-linux`/`riscv64-linux` 已本机重编，其余四枚已从 `Verify Session Scan helper` CI 工件回填（见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)）。 |
+| 复杂 ignore 语法差异（`[!a]`、转义、非 ASCII）                                                                       | Rust 侧剪枝对不确定语法严格 fail-open；TS 侧 `FileDiscoveryService.filterFiles` 始终对命中路径做权威后验过滤。                                                                                                                                           |
 
 ---
 
@@ -175,4 +175,5 @@ qwen-session-scan walk-contained
 - [x] 全部 5 个 Rust 目标 `-D warnings` 检查通过；本机已重编 `x64-linux` 与 `riscv64-linux` 预编译件。
 - [x] 已从 `Verify Session Scan helper` run `50233758820` 回填 `packages/core/vendor/session-scan/arm64-linux/qwen-session-scan` 与 `packages/core/vendor/session-scan/arm64-darwin/qwen-session-scan`，4 平台预编译件统一内嵌源码摘要 `7ee80d0fea63...`（`session-scan-build.test.js` 14/14 通过）。
 - [x] **切片 S3（2026-12-19）：** 在 `verify-session-scan-helper.yml` 中补齐 `x64-darwin` / `x64-win32` 预编译件交付，并落实四项延后的 Rust 评审项（移除逐子目录 `canonicalize`、软链 ignore fail-open 夹具、合并 bracket/escape/tab/非 ASCII soundness 夹具、`--fallback-on-dir-symlink` parser 测试）——见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)。
-- [ ] **后续：** 从 `Verify Session Scan helper` CI 工件回填 `arm64-linux` / `arm64-darwin` / `x64-darwin` / `x64-win32` 二进制并把 digest 守卫扩展至全部 6 个 target；在 helper battery 中补充 `walk-contained` parity 门禁。
+- [x] 六枚二进制均已回填/重编至源码摘要 `ff0869ab37ea`，digest 守卫改为从 release 矩阵推导 target 列表，覆盖每个发货 target。
+- [ ] **后续：** 在 helper battery 中补充 `walk-contained` parity 门禁。

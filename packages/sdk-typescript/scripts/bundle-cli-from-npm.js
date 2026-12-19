@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CORE_NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
+  nativeToolShipsAtVersion,
   selectNativePlatformSpecsForManifest,
 } from '../../../scripts/release-packages.mjs';
 
@@ -183,20 +184,26 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
       spec,
       expectedVersion,
     );
-    const alreadyMerged = spec.requiredTools.every((tool) => {
-      const toolSpec = NATIVE_VENDOR_TOOLS.find((entry) => entry.tool === tool);
-      return (
-        toolSpec &&
-        existsSync(
-          join(
-            sdkVendorDir,
-            tool,
-            spec.vendorDir,
-            toolSpec.binaryName(spec.os),
-          ),
-        )
-      );
-    });
+    const alreadyMerged = spec.requiredTools
+      .filter((tool) =>
+        nativeToolShipsAtVersion(tool, spec.vendorDir, expectedVersion),
+      )
+      .every((tool) => {
+        const toolSpec = NATIVE_VENDOR_TOOLS.find(
+          (entry) => entry.tool === tool,
+        );
+        return (
+          toolSpec &&
+          existsSync(
+            join(
+              sdkVendorDir,
+              tool,
+              spec.vendorDir,
+              toolSpec.binaryName(spec.os),
+            ),
+          )
+        );
+      });
     if (!nativePkgDir && !alreadyMerged) {
       throw new Error(
         `[sdk bundle] Missing extracted native platform package ${spec.packageName}@${expectedVersion} for ${cliDistDir}`,
@@ -226,7 +233,10 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
         }
       }
       if (!existsSync(destBinary)) {
-        if (spec.requiredTools.includes(tool)) {
+        if (
+          spec.requiredTools.includes(tool) &&
+          nativeToolShipsAtVersion(tool, spec.vendorDir, expectedVersion)
+        ) {
           throw new Error(
             `[sdk bundle] Missing required native binary in ${spec.packageName}@${expectedVersion}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
           );

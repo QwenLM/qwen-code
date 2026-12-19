@@ -128,6 +128,31 @@ export function selectNativePlatformSpecsForManifest(
   );
 }
 
+// session-scan reaches the Intel Mac and Windows targets in 0.30.7. Released
+// CLI packages before that ship ripgrep only on those two platforms, and
+// release-sdk.yml's default npm_latest mode bundles those packages verbatim,
+// so consumers that read a published CLI must gate the requirement by version.
+const SESSION_SCAN_LATE_VENDOR_DIRS = new Set(['x64-darwin', 'x64-win32']);
+const SESSION_SCAN_LATE_MIN_CORE = [0, 30, 7];
+
+export function nativeToolShipsAtVersion(tool, vendorDir, cliVersion) {
+  if (
+    tool !== 'session-scan' ||
+    !SESSION_SCAN_LATE_VENDOR_DIRS.has(vendorDir)
+  ) {
+    return true;
+  }
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(cliVersion ?? '').trim());
+  if (!match) return false;
+  const core = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < SESSION_SCAN_LATE_MIN_CORE.length; i += 1) {
+    if (core[i] !== SESSION_SCAN_LATE_MIN_CORE[i]) {
+      return core[i] > SESSION_SCAN_LATE_MIN_CORE[i];
+    }
+  }
+  return true;
+}
+
 export const NATIVE_VENDOR_TOOLS = [
   {
     tool: 'ripgrep',

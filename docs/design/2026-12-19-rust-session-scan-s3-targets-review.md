@@ -2,7 +2,7 @@
 
 [English](2026-12-19-rust-session-scan-s3-targets-review.md) | [简体中文](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)
 
-- **Status:** Implemented locally; four prebuilt binaries pending CI backfill (see §6)
+- **Status:** Implemented; all six prebuilt binaries committed at source digest `ff0869ab37ea` (see §6)
 - **Date:** 2026-12-19
 - **Baseline commit:** `f35841226fd2d6877de95daf32ed306289c032f8`
 - **Builds on:** [#21164 persistent worker](rust-session-scan-persistent-worker.md), [#21165 walk-contained](2026-12-17-rust-walk-contained-managed-glob.md)
@@ -49,7 +49,8 @@ A maintainer review left four Rust items deferred. They were deferred precisely 
 | Risk / Constraint                                                                                             | Mitigation                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Host can only cross-compile `x64-linux` and `riscv64-linux` (no arm64/darwin/win32 cross linker or macOS SDK) | Rebuild those two locally; backfill `arm64-linux`, `arm64-darwin`, `x64-darwin`, `x64-win32` from the `Verify Session Scan helper` CI artifacts (§6). Never fabricate a binary.                                                                                                                                                    |
-| Moving the digest leaves the two committed `arm64-*` binaries stale until backfill                            | The digest guard (`session-scan-build.test.js`) passes for the rebuilt `x64-linux`/`riscv64-linux` and reds only on the stale `arm64-*` pending backfill — an explicit, reported pending state, not a fabricated green.                                                                                                            |
+| Moving the digest leaves committed binaries stale until backfill                                              | Backfill is complete: all six binaries embed `ff0869ab37ea`, and the digest guard (`session-scan-build.test.js`) now derives its target list from the release matrix instead of a hardcoded four, so a future target cannot slip past it.                                                                                          |
+| Requiring `session-scan` on the two new platforms breaks bundling of already-published CLI packages           | `release-sdk.yml` defaults to `npm_latest`, which bundles the published stable CLI (0.30.6 ships ripgrep only there). `nativeToolShipsAtVersion` gates the two late targets at 0.30.7 for every consumer that reads a published package; builds from the working tree stay unconditionally strict.                                 |
 | Windows cannot express FIFO / nofollow-symlink fixtures                                                       | `isUnix` guards skip exactly those fixtures on Windows; digest + cross-platform parity still gate the Windows binary. The Unix path is unchanged and re-verified locally.                                                                                                                                                          |
 | Shared-path Rust edit could break a non-host target                                                           | `cargo check --release -D warnings` (production, non-test) passes on all 6 targets, including the new `x86_64-apple-darwin` and `x86_64-pc-windows-msvc`.                                                                                                                                                                          |
 | Pre-existing Windows test dead code blocks native `cargo test`                                                | `cfg(unix)` test helpers in `search_text.rs` / `dir_fingerprint.rs` / `usage.rs` are dead code under `not(unix)` and trip `-D warnings` (outside this slice's `walk_contained.rs` scope). The Windows job skips native `cargo test` and is gated by digest + parity, like `riscv64-linux`; fixing those test gates is a follow-up. |
@@ -57,15 +58,18 @@ A maintainer review left four Rust items deferred. They were deferred precisely 
 
 ## 5. Verification
 
-- **Rust unit tests:** `QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 CARGO_ENCODED_RUSTFLAGS="-D\x1fwarnings" cargo test --offline` → **179 passed, 0 failed** (was 178; +2 new fixtures, −1 folded).
+- **Rust unit tests:** `QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 CARGO_ENCODED_RUSTFLAGS="-D\x1fwarnings" cargo test --offline` → **180 passed, 0 failed** (was 178; +2 new fixtures, −1 folded).
 - **6-target production cross-check:** `cargo check --release --offline --target <t>` with `-D warnings` passes for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-musl`, `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`. (The Windows _test_ module has pre-existing dead code — see §4 — so `--all-targets` is not clean there; the production check is what the workflow's Windows cross-typecheck step runs.)
 - **Mutation witnesses (each KILLED, then restored):**
   - (b) `OpaqueFallback => parent` (treat as Missing) → `symlinked_nested_gitignore_fails_open_and_keeps_root_ignored_build` FAILED (keep.ts pruned).
   - (c) disable the `unsafe_syntax` guard → `conservative_soundness_fails_open_on_bracket_escape_tab_and_non_ascii_rules` FAILED (`a[x]b/f.ts` pruned).
   - (d) `--fallback-on-dir-symlink` arm sets `false` → `parse_args_sets_fallback_on_dir_symlink_flag` FAILED.
   - (a) is behavior-preserving: the containment escape / sibling-prefix / symlink-loop tests pass unchanged (12/12 `walk_contained` tests).
-- **Script guards:** `session-scan-prebuilt-targets.test.js` (1/1), `session-scan-split-audit.test.js` (17/17), `verify-session-scan-helper-workflow.test.js` (10/10), `sdk-release-package.test.js` (12/12), `package-scripts.test.js` (75 passed, 1 skipped), `package-assets.test.js` (all passed). `session-scan-build.test.js`: 13/14 — the single failure is the stale `arm64-linux`/`arm64-darwin` digest pending backfill.
-- **Unix parity battery:** `node .github/scripts/verify-session-scan-helper-parity.cjs <committed x64-linux> <rebuilt x64-linux>` passes after the platform guards (Unix path unchanged).
+- **Script guards:** `session-scan-build.test.js` (14/14, now covering all six shipped targets), `session-scan-prebuilt-targets.test.js` (1/1), `verify-session-scan-helper-workflow.test.js` (10/10), `sdk-release-package.test.js` (12/12), `sdk-release-package.published-compat.test.js` (2/2, the pre-S3 published-package regression and the cutoff-mirror alignment), `macos-native-helpers.test.js` (4/4), `package-scripts.test.js` (75 passed, 1 skipped).
+- **Release-compatibility regression:** adding `session-scan` to `requiredTools` for the two new platforms initially red `macos-native-helpers.test.js` (3 of 4) and made `bundle-cli-from-npm` / version-only `validateSdkTarball` reject pre-S3 published packages. Both are fixed: the signing/exec-bit fixtures carry the new members, and the two published-package consumers gate the late targets by CLI version. The regression test pins 0.30.6 as accepted and 0.30.7 as fail-closed.
+- **Unix parity battery:** `node .github/scripts/verify-session-scan-helper-parity.cjs <committed x64-linux> <freshly rebuilt x64-linux>` exits 0 against a genuine local rebuild (not the same file twice); the rebuild is byte-identical to the committed binary. Negative control: passing `/bin/false` as the rebuilt side exits 1, so the battery is not vacuous.
+- **Guard mutation witnesses (each KILLED, then restored byte-exactly):** clearing the embedded digest in `x64-win32/qwen-session-scan.exe` alone reds the digest guard naming `x64-win32`; lowering the cutoff to 0.30.7→0.30.6 in `scripts/release-packages.mjs` reds the pre-S3 regression; drifting only the inline mirror reds the alignment test.
+- **Source-tree strictness probe:** with a real `packages/core/vendor` tree and a 0.30.6 (and 0.30.6-nightly) dist manifest, `detectRequiredSdkNativeBinaries` still requires both late helpers (13/13); deleting one from the tree drops exactly that one (12/13), proving the requirement is presence-driven rather than a constant.
 - **Core/CLI unit tests:** `session-scanner-health.test.ts` (4/4), `session-scanner.test.ts` + `session-scanner.compact-turn.test.ts` (81/81), `daemon-status.native-scanner.test.ts` (9/9).
 - **Build & typecheck:** `npm run build` and `npm run typecheck` clean.
 
@@ -73,8 +77,10 @@ A maintainer review left four Rust items deferred. They were deferred precisely 
 
 - [x] CI matrix builds and verifies `x64-darwin` and `x64-win32` with the same digest/parity battery; release matrix and `PREBUILT_SESSION_SCAN_TARGETS` ship both.
 - [x] Rust review items (a)–(d) landed with mutation/fixture evidence; 6-target `-D warnings` cross-check clean.
-- [x] `x64-linux` and `riscv64-linux` rebuilt locally to source digest `59150ae60f7a9ae4216452d6e5eb735a144b63775530e2c87fc74f5fd3fcbd71`.
-- [ ] **Backfill (requires a pushed CI run; not done in this local slice):** obtain the four pending binaries from the `Verify Session Scan helper` run and commit them, then extend the digest guard to all 6 targets.
+- [x] All six binaries embed source digest `ff0869ab37eab8680f72c8368092f7f872a9f50866cd13f6395bda17fc998b1e`: `x64-linux` and `riscv64-linux` rebuilt locally, the other four backfilled from `Verify Session Scan helper` run `50471494666` after verifying format and embedded digest.
+- [x] Digest guard covers every shipped target by deriving the list from `NATIVE_PLATFORM_SPECS` (with the `.exe` leaf from `NATIVE_VENDOR_TOOLS`), not a hardcoded four.
+- [x] Published-package compatibility preserved: `macos-native-helpers` fixtures carry the new members, and `nativeToolShipsAtVersion` gates the two late targets at 0.30.7 in `bundle-cli-from-npm` and the SDK tarball validator.
+- [x] `x64-win32/qwen-session-scan.exe` committed mode `100644`, matching `ripgrep/x64-win32/rg.exe` and the procedure below.
 - [ ] **Follow-up:** gate the pre-existing `cfg(unix)` test helpers in `search_text.rs` / `dir_fingerprint.rs` / `usage.rs` so the Windows test module compiles under `-D warnings`, then re-enable native `cargo test` for `x64-win32`; add `walk-contained` parity checks to the helper battery.
 
 ### Backfill procedure
@@ -94,4 +100,10 @@ install -m 0755 <dir>/qwen-session-scan-x64-darwin/qwen-session-scan-x64-darwin 
 install -m 0644 <dir>/qwen-session-scan-x64-win32/qwen-session-scan-x64-win32.exe packages/core/vendor/session-scan/x64-win32/qwen-session-scan.exe
 ```
 
-After backfill, extend the target list in `session-scan-build.test.js` ("embed the current source digest in every shipped target") from the current four to all six, and re-run the three session-scan script guards plus the helper workflow.
+The digest guard in `session-scan-build.test.js` ("embed the current source digest in every shipped target") reads its target list from the release matrix, so a future target is covered without editing the test. Re-run the session-scan script guards plus the helper workflow after any backfill.
+
+### Published-package version cutoff
+
+`requiredTools` describes the tree being built, but two consumers read an **already published** CLI package instead: `bundle-cli-from-npm.js` (used by `release-sdk.yml`'s default `npm_latest` mode) and `detectRequiredSdkNativeBinaries` (manifest-derived and version-only inference). Both would demand a helper that 0.30.6 and earlier never shipped on Intel Mac / Windows. `nativeToolShipsAtVersion(tool, vendorDir, cliVersion)` returns false only for `session-scan` on `x64-darwin`/`x64-win32` below 0.30.7, and is mirrored inline in `.github/scripts/sdk-release-package.mjs` because `release-sdk.yml` fetches that file standalone; an alignment test pins the mirror against the exported original across a version grid.
+
+The cutoff compares the numeric core, so `0.30.6-nightly.*` builds published after this lands are not _required_ to carry the two helpers. That is deliberate: it only relaxes an assertion, never fabricates one, and builds from a working tree stay strict because `collectLegacySourceBinaries` requires every helper present in `packages/core/vendor`.
