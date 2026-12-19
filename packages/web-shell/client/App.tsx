@@ -31450,19 +31450,27 @@ export function App({
                         !effectiveComposerCollapsed &&
                         tokenUsageHeaderItemVisible &&
                         !isChatEmptyState &&
-                        connection.status === 'connected' &&
-                        connection.sessionId &&
-                        freshHelpers.showFreshComposerUsage(connection) && (
+                        ((connection.status === 'connected' &&
+                          freshHelpers.showFreshComposerUsage(connection)) ||
+                          connection.status === 'connecting') &&
+                        connection.sessionId && (
                           <ComposerUsageStats
                             sessionId={connection.sessionId}
                             loadStats={loadComposerUsageStats}
                             refreshSignal={connection.tokenCount}
                             currentModel={currentModel || undefined}
+                            currentModelSessionId={
+                              currentModel &&
+                              currentModel === connection.currentModel
+                                ? connection.currentModelSessionId
+                                : undefined
+                            }
                             running={
                               streamingState !== 'idle' ||
                               sessionHasActivePrompt ||
                               sessionActiveWorkState === 'active'
                             }
+                            active={connection.status === 'connected'}
                             onOpen={openComposerUsagePanel}
                           />
                         )}

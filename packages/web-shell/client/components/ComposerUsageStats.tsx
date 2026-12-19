@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DatabaseIcon, GaugeIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { setBoundedMapEntry } from '../utils/bounded-map';
 import {
   formatCompact,
   formatOutputSpeedTooltip,
@@ -38,10 +39,66 @@ interface ComposerUsageStatsProps {
   running: boolean;
   /** Active model ID in the composer; scopes the headline tok/s reading. */
   currentModel?: string;
-  /** False while a keep-alive host hides this view; stops all refreshes/polling. */
+  /**
+   * Session that reported `currentModel`. A model retained from another
+   * session (a same-workspace switch before the target configuration lands)
+   * is not attributed to this session.
+   */
+  currentModelSessionId?: string;
+  /**
+   * False while this view is not live (hidden by a keep-alive host, or the
+   * session connection is reconnecting); cached readings still paint but all
+   * refreshes/polling stop.
+   */
   active?: boolean;
   /** Opens the full token usage or diagnostics statistics panel. */
   onOpen?: () => void;
+}
+
+type LoadStats = NonNullable<ComposerUsageStatsProps['loadStats']>;
+
+const MAX_CACHED_SESSIONS = 16;
+/**
+ * Last reading per loader and session. A remount or a switch back paints it
+ * immediately while the fresh stats are read, so the bar never collapses
+ * during a refresh; new data replaces it only once it arrives.
+ */
+interface CachedReading {
+  reading: SessionUsageStatsSnapshot;
+  model: string | undefined;
+}
+
+const lastReadings = new WeakMap<LoadStats, Map<string, CachedReading>>();
+
+function readCachedEntry(
+  loadStats: LoadStats | undefined,
+  sessionId: string | undefined,
+): CachedReading | undefined {
+  if (!loadStats || !sessionId) return undefined;
+  const entry = lastReadings.get(loadStats)?.get(sessionId);
+  return entry?.reading.sessionId === sessionId ? entry : undefined;
+}
+
+function cacheReading(
+  loadStats: LoadStats | undefined,
+  reading: SessionUsageStatsSnapshot,
+  model: string | undefined,
+): void {
+  if (!loadStats) return;
+  let bySession = lastReadings.get(loadStats);
+  if (!bySession) {
+    bySession = new Map();
+    lastReadings.set(loadStats, bySession);
+  }
+  // A missing model (for example before the connection reports it) must not
+  // erase a model already known for this session.
+  const knownModel = model ?? bySession.get(reading.sessionId)?.model;
+  setBoundedMapEntry(
+    bySession,
+    reading.sessionId,
+    { reading, model: knownModel },
+    MAX_CACHED_SESSIONS,
+  );
 }
 
 /**
@@ -77,6 +134,7 @@ export function ComposerUsageStats({
   refreshSignal,
   running,
   currentModel,
+  currentModelSessionId,
   active = true,
   onOpen,
 }: ComposerUsageStatsProps) {
@@ -86,6 +144,10 @@ export function ComposerUsageStats({
   sessionIdRef.current = sessionId;
   const loadStatsRef = useRef(loadStats);
   loadStatsRef.current = loadStats;
+  const ownedModel =
+    sessionId !== undefined && currentModelSessionId === sessionId
+      ? currentModel
+      : undefined;
   const activeRef = useRef(active);
   activeRef.current = active;
   const inFlightRef = useRef<symbol | undefined>(undefined);
@@ -144,8 +206,8 @@ export function ComposerUsageStats({
       });
   }, []);
 
-  // Declared before the refresh effect so a new session starts empty and
-  // reads at once.
+  // Declared before the refresh effect so a new session reads at once; the
+  // previous session's live snapshot must not be read as this one's.
   useEffect(() => {
     setStatus(null);
     lastStartRef.current = 0;
@@ -188,22 +250,43 @@ export function ComposerUsageStats({
     return () => document.removeEventListener('visibilitychange', refresh);
   }, [active, refresh]);
 
-  if (!status || status.sessionId !== sessionId) return null;
-  const totals = summarizeSessionUsage(status);
+  const live = status?.sessionId === sessionId ? status : undefined;
+  const cachedEntry = readCachedEntry(loadStats, sessionId);
+  // One displayed entry: the live snapshot uses the model owned by this
+  // session, or the recorded one until the composer reports it, and a cached
+  // snapshot keeps the model it was recorded with, never the outgoing one.
+  const displayedEntry: CachedReading | undefined = live
+    ? { reading: live, model: ownedModel ?? cachedEntry?.model }
+    : cachedEntry;
+
+  // Single cache write path: both a fresh snapshot and a composer model
+  // change keep the cached entry in step with the live render.
+  useEffect(() => {
+    if (!live) return;
+    cacheReading(loadStats, live, ownedModel ?? cachedEntry?.model);
+  }, [live, ownedModel, cachedEntry?.model, loadStats]);
+
+  const displayed = displayedEntry?.reading;
+  if (!displayed || displayed.sessionId !== sessionId) return null;
+  const totals = summarizeSessionUsage(displayed);
   if (totals.total <= 0) return null;
 
-  const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
+  const speedReading = resolvePrimaryOutputSpeed(
+    displayed,
+    totals,
+    displayedEntry?.model,
+  );
   const speed = speedReading?.speed;
   const speedText =
     speed !== undefined
       ? t('tokenUsage.tokensPerSecond', { rate: formatSpeed(speed) })
       : undefined;
   const turnsText =
-    status.promptCount > 0
-      ? t('tokenUsage.bar.turns', { count: status.promptCount })
+    displayed.promptCount > 0
+      ? t('tokenUsage.bar.turns', { count: displayed.promptCount })
       : undefined;
   const cacheHitUnknown =
-    status.cacheHitUnknown === true ||
+    displayed.cacheHitUnknown === true ||
     (totals.hasUnknownCacheBucket &&
       (totals.cachedKnownPrompt === 0 ||
         totals.cachedKnownPrompt < totals.prompt));

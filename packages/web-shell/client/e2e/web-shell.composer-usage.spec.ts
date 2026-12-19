@@ -381,6 +381,156 @@ test('composer usage waits for a historical session to finish loading @smoke', a
   expect(reads.every(Boolean)).toBe(true);
 });
 
+test('composer usage keeps the cached session reading while switching sessions @smoke', async ({
+  page,
+}, testInfo) => {
+  const workspaceCwd = '/tmp/composer-usage-switch';
+  const sessionA = 'usage-switch-a';
+  const sessionB = 'usage-switch-b';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: sessionA,
+    displayName: 'Session A',
+    sessions: [
+      {
+        sessionId: sessionA,
+        displayName: 'Session A',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        sessionId: sessionB,
+        displayName: 'Session B',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    events: [
+      userTextEvent('Hi A', { id: 1, sessionId: sessionA }),
+      assistantTextEvent('A answer', { id: 2, sessionId: sessionA }),
+      turnCompleteEvent('a-turn', { id: 3, sessionId: sessionA }),
+    ],
+  });
+  scenario.branch = {
+    sessionId: sessionB,
+    displayName: 'Session B',
+    events: [
+      userTextEvent('Hi B', { sessionId: sessionB }),
+      assistantTextEvent('B answer', { sessionId: sessionB }),
+    ],
+  };
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const statsBySession: Record<string, DaemonSessionStatsStatus> = {
+    [sessionA]: statsFor(sessionA, workspaceCwd, 4_080_000),
+    [sessionB]: statsFor(sessionB, workspaceCwd, 8_000_000),
+  };
+  const held = new Map<
+    string,
+    { promise: Promise<void>; release: () => void }
+  >();
+  const hold = (id: string) => {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    held.set(id, { promise, release });
+    return () => {
+      held.delete(id);
+      release();
+    };
+  };
+  await page.route('**/session/*/stats', async (route) => {
+    const id = decodeURIComponent(
+      new URL(route.request().url()).pathname.split('/').at(-2)!,
+    );
+    const pending = held.get(id)?.promise;
+    if (pending) await pending;
+    const stats = statsBySession[id];
+    if (!stats) {
+      return route.fulfill({
+        status: 404,
+        json: { code: 'session_not_found', sessionId: id },
+      });
+    }
+    return route.fulfill({ json: stats });
+  });
+  const sidebarRow = (label: string) =>
+    page
+      .locator('[data-sidebar-shell]')
+      .getByText(label, { exact: true })
+      .first();
+  const connectionsFor = async (id: string) =>
+    (await daemon.sse.connections()).filter((c) => c.sessionId === id).length;
+
+  await page.goto(`/session/${sessionA}?language=en`);
+  await daemon.sse.waitForConnection(sessionA);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId: sessionA }));
+  const bar = page.locator('[data-web-shell-composer-usage]');
+  await expect(bar).toContainText('4.2M tok');
+
+  const beforeB = await connectionsFor(sessionB);
+  await sidebarRow('Session B').click();
+  await expect.poll(() => connectionsFor(sessionB)).toBeGreaterThan(beforeB);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId: sessionB }));
+  await expect(bar).toContainText('8.12M tok');
+
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __barRemovals?: number;
+      __barObs?: MutationObserver;
+    };
+    w.__barRemovals = 0;
+    const obs = new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const node of rec.removedNodes) {
+          if (
+            node.nodeType === 1 &&
+            ((node as Element).matches?.('[data-web-shell-composer-usage]') ||
+              (node as Element).querySelector?.(
+                '[data-web-shell-composer-usage]',
+              ))
+          ) {
+            w.__barRemovals = (w.__barRemovals ?? 0) + 1;
+          }
+        }
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    w.__barObs = obs;
+  });
+
+  statsBySession[sessionA] = statsFor(sessionA, workspaceCwd, 4_580_000);
+  const releaseA = hold(sessionA);
+  const beforeA = await connectionsFor(sessionA);
+  await sidebarRow('Session A').click();
+  // The cached A reading paints at once; the fresh 4.7M reading is held.
+  await expect(bar).toContainText('4.2M tok');
+  await expect(bar).not.toContainText('4.7M tok');
+  await expect.poll(() => connectionsFor(sessionA)).toBeGreaterThan(beforeA);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId: sessionA }));
+  await expect(bar).toContainText('4.2M tok');
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __barRemovals?: number;
+            __barObs?: MutationObserver;
+          }
+        ).__barRemovals,
+    ),
+  ).toBe(0);
+
+  releaseA();
+  await expect(bar).toContainText('4.7M tok');
+});
+
 test('scopes composer and usage-panel hero speed to the active model recent main requests', async ({
   page,
 }, testInfo) => {
@@ -516,4 +666,152 @@ test('scopes composer and usage-panel hero speed to the active model recent main
     'title',
     /deepseek-flash · 最近 3 次主对话有效速度（含首 token）：200 tok\/s/,
   );
+});
+
+test('composer usage paints the cached reading while connecting from a fresh empty session @smoke', async ({
+  page,
+}, testInfo) => {
+  const workspaceCwd = '/tmp/composer-usage-fresh-cached';
+  const previousSession = 'previous-session';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'composer-usage-fresh-primary',
+    displayName: 'Fresh Session',
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_settings',
+        'client_mcp_over_ws',
+      ],
+      workspaces: [
+        { id: 'project', cwd: workspaceCwd, primary: true, trusted: true },
+      ],
+    },
+    events: [
+      userTextEvent('Previous question', { id: 1, sessionId: previousSession }),
+      assistantTextEvent('Previous answer', {
+        id: 2,
+        sessionId: previousSession,
+      }),
+      turnCompleteEvent('previous-turn', {
+        id: 3,
+        sessionId: previousSession,
+      }),
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  // A persisted directory grant parks the local-files panel in needs-session
+  // while no session is attached; its New session action creates the fresh
+  // empty session through the real client path.
+  await page.addInitScript(() => {
+    const fakeHandle = {
+      kind: 'directory',
+      name: 'fresh-session-dir',
+      queryPermission: async () => 'granted',
+      requestPermission: async () => 'granted',
+    };
+    const origGet = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (
+      ...args: Parameters<typeof origGet>
+    ) {
+      const req = origGet.apply(this, args);
+      try {
+        if (
+          this.name === 'handles' &&
+          String(args[0]).indexOf('directory') === 0
+        ) {
+          Object.defineProperty(req, 'result', {
+            get: () => fakeHandle,
+            configurable: true,
+          });
+        }
+      } catch {
+        // Leave unrelated stores untouched.
+      }
+      return req;
+    };
+  });
+
+  let previousStats = statsFor(previousSession, workspaceCwd, 8_000_000);
+  let holdStats = false;
+  let releaseStats = () => {};
+  const statsGate = new Promise<void>((resolve) => {
+    releaseStats = resolve;
+  });
+  await page.route('**/session/*/stats', async (route) => {
+    const id = decodeURIComponent(
+      new URL(route.request().url()).pathname.split('/').at(-2)!,
+    );
+    if (id === previousSession) {
+      if (holdStats) await statsGate;
+      return route.fulfill({ json: previousStats });
+    }
+    return route.fulfill({
+      json: statsFor(id, workspaceCwd, 4_080_000),
+    });
+  });
+
+  await page.goto(`/session/${previousSession}?language=en`);
+  await daemon.sse.waitForConnection(previousSession);
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId: previousSession, replayedCount: 3 }),
+  );
+  const bar = page.locator('[data-web-shell-composer-usage]');
+  await expect(bar).toContainText('8.12M tok');
+
+  // Clear to a fresh draft, then create the fresh empty session from the
+  // local-files panel.
+  await page
+    .getByRole('button', { name: 'New session', exact: true })
+    .first()
+    .click();
+  const more = page.getByRole('button', { name: 'More', exact: true });
+  if (await more.count()) {
+    await more.click();
+  }
+  await page.getByRole('button', { name: 'Local files', exact: true }).click();
+  const localFilesPanel = page.locator('[data-web-shell-local-files-panel]');
+  await localFilesPanel
+    .getByRole('button', { name: 'New session', exact: true })
+    .click();
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await expect(bar).toHaveCount(0);
+
+  // Switch back to the previously opened session; hold both its load (so the
+  // connection stays connecting) and its stats (so no fresh reading arrives).
+  let loadStarted = false;
+  let releaseLoad = () => {};
+  const loadGate = new Promise<void>((resolve) => {
+    releaseLoad = resolve;
+  });
+  await page.route(`**/session/${previousSession}/load`, async (route) => {
+    loadStarted = true;
+    await loadGate;
+    await route.fallback();
+  });
+  previousStats = statsFor(previousSession, workspaceCwd, 4_080_000);
+  holdStats = true;
+  await page
+    .locator('[data-sidebar-shell]')
+    .getByText('Previous Session', { exact: true })
+    .first()
+    .click();
+  await expect.poll(() => loadStarted).toBe(true);
+  await expect(bar).toContainText('8.12M tok');
+  await expect(bar).not.toContainText('4.2M tok');
+
+  releaseLoad();
+  await daemon.sse.waitForConnection(previousSession);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: previousSession,
+      replayedCount: 3,
+    }),
+  );
+  await expect(bar).toContainText('8.12M tok');
+  releaseStats();
+  await expect(bar).toContainText('4.2M tok');
 });
