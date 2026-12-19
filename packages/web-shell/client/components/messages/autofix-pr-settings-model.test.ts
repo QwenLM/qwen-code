@@ -164,6 +164,7 @@ describe('autofix-pr-settings-model', () => {
     const invalid = createDefaultAutofixPrSettingsDraft();
     invalid.serve.maxConcurrentRounds = 20;
     invalid.serve.repair.modelServiceId = 'bad\nmodel';
+    invalid.serve.repair.escalationModelServiceId = `${' '.repeat(300)}m(p)`;
     invalid.serve.repair.escalateAfterConsecutiveFailures = 0;
     invalid.serve.audit.fallbackModelServiceIds = Array.from(
       { length: 9 },
@@ -176,6 +177,7 @@ describe('autofix-pr-settings-model', () => {
     expect(validateAutofixPrSettingsDraft(invalid)).toEqual({
       maxConcurrentRounds: 'maxConcurrentRoundsRange',
       repairModelServiceId: 'modelIdInvalid',
+      repairEscalationModelServiceId: 'modelIdInvalid',
       repairEscalateAfterConsecutiveFailures: 'escalateFailuresRange',
       auditFallbackModelServiceIds: 'fallbacksTooMany',
       defaultInstructions: 'instructionsTooLong',

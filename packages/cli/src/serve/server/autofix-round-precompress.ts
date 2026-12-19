@@ -260,7 +260,7 @@ function validateModelServiceId(
   if (!allowEmpty && trimmed.length === 0) {
     return `${pathLabel} must not be empty`;
   }
-  if (trimmed.length > MAX_MODEL_ID_LENGTH) {
+  if (value.length > MAX_MODEL_ID_LENGTH) {
     return `${pathLabel} exceeds ${MAX_MODEL_ID_LENGTH}-character limit`;
   }
   if (hasAnyControlChars(value)) {
@@ -560,7 +560,7 @@ function validateAutofixPrObject(value: unknown): string | undefined {
       const trimmed = item.trim();
       if (
         trimmed.length < MIN_TRUSTED_MARKER_CHARS ||
-        trimmed.length > MAX_TRUSTED_MARKER_CHARS ||
+        item.length > MAX_TRUSTED_MARKER_CHARS ||
         hasAnyControlChars(item)
       ) {
         return `autofixPr.trustedBotReportMarkers[${i}] must be ${MIN_TRUSTED_MARKER_CHARS}..${MAX_TRUSTED_MARKER_CHARS} characters without control characters`;

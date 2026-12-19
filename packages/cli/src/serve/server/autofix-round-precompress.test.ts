@@ -627,6 +627,18 @@ describe('validateAutofixPrSettingValue', () => {
         audit: { auditTimeoutMs: 30_000 },
       }),
     ).toContain('between 60000 and 3600000');
+
+    expect(
+      validateAutofixPrSettingValue('serve.autofixPr', {
+        repair: { modelServiceId: `${' '.repeat(300)}m(p)` },
+      }),
+    ).toContain('256-character limit');
+
+    expect(
+      validateAutofixPrSettingValue('autofixPr', {
+        trustedBotReportMarkers: [`${' '.repeat(250)}<!-- ok -->`],
+      }),
+    ).toContain('4..200 characters');
   });
 });
 

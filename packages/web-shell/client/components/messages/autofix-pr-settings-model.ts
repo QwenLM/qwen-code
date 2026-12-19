@@ -452,10 +452,7 @@ export function removeFallbackModel(
 }
 
 function isValidOptionalModelId(value: string): boolean {
-  const trimmed = value.trim();
-  return (
-    trimmed.length <= AUTOFIX_MODEL_ID_MAX_LENGTH && !hasControlChars(value)
-  );
+  return value.length <= AUTOFIX_MODEL_ID_MAX_LENGTH && !hasControlChars(value);
 }
 
 function validateFallbacks(
@@ -468,7 +465,7 @@ function validateFallbacks(
     const trimmed = item.trim();
     if (
       trimmed.length === 0 ||
-      trimmed.length > AUTOFIX_MODEL_ID_MAX_LENGTH ||
+      item.length > AUTOFIX_MODEL_ID_MAX_LENGTH ||
       hasControlChars(item)
     ) {
       return 'modelIdInvalid';
