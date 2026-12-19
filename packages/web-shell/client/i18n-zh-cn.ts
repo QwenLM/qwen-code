@@ -3081,6 +3081,10 @@ export const ZH: Messages = {
   'sidebar.sessionPr': (v) => `合并请求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `合并请求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 个）`,
+  'sidebar.sessionPrOpenConsole': (v) =>
+    `在 Web Shell 中打开拉取请求 #${v?.number ?? ''}`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `在 GitHub 上打开拉取请求 #${v?.number ?? ''}`,
   'sidebar.sessionGoal': (v) =>
     `目标：${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': '已合入',

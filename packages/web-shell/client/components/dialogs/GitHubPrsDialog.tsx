@@ -312,11 +312,30 @@ function PullRequestRow({
  * Clicking a PR row opens an in-app detail view with lazy-loaded changed files;
  * each row also keeps a direct external link icon button to GitHub.
  */
+function fallbackPullRequest(
+  number: number,
+  url?: string,
+): DaemonGitHubPullRequest {
+  return {
+    number,
+    title: '',
+    url: url ?? '',
+    author: '',
+    headRefName: '',
+    state: 'open',
+    reviewDecision: null,
+    checks: 'none',
+    updatedAt: 0,
+  };
+}
+
 export function GitHubPrsContent({
   workspaceCwd,
   sessionId,
   gitCwd,
   gitSessionId,
+  initialPrNumber,
+  initialPrUrl,
   onOpenSession,
   onNewWorktreeSession,
   onSubtitleChange,
@@ -327,6 +346,9 @@ export function GitHubPrsContent({
   sessionId?: string;
   gitCwd?: string;
   gitSessionId?: string;
+  /** Open this PR detail (and its decision console) once the list loads. */
+  initialPrNumber?: number;
+  initialPrUrl?: string;
   onOpenSession?: (sessionId: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
@@ -370,6 +392,15 @@ export function GitHubPrsContent({
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const lastWorkspaceRef = useRef<string | null>(null);
+  const targetKey =
+    initialPrNumber !== undefined
+      ? `${initialPrNumber}:${initialPrUrl ?? ''}`
+      : undefined;
+  const resolvedTargetKeyRef = useRef<string | null>(null);
+  const fallbackTargetRef = useRef<{
+    key: string;
+    controller: AbortController;
+  } | null>(null);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 60_000);
@@ -546,6 +577,79 @@ export function GitHubPrsContent({
       abortRef.current = null;
     };
   }, [loadPullRequests]);
+
+  useEffect(
+    () => () => {
+      fallbackTargetRef.current?.controller.abort();
+      fallbackTargetRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    resolvedTargetKeyRef.current = null;
+    fallbackTargetRef.current?.controller.abort();
+    fallbackTargetRef.current = null;
+    if (initialPrNumber === undefined) return;
+    setSelectedPr(null);
+  }, [initialPrNumber, initialPrUrl, targetKey]);
+
+  useEffect(() => {
+    if (
+      initialPrNumber === undefined ||
+      targetKey === undefined ||
+      resolvedTargetKeyRef.current === targetKey
+    ) {
+      return;
+    }
+    if (list === null && loading) return;
+    if (list?.available) {
+      const found = list.pullRequests.find(
+        (candidate) => candidate.number === initialPrNumber,
+      );
+      if (found) {
+        resolvedTargetKeyRef.current = targetKey;
+        setSelectedPr(found);
+        return;
+      }
+    }
+    if (fallbackTargetRef.current?.key === targetKey) return;
+    const controller = new AbortController();
+    fallbackTargetRef.current = { key: targetKey, controller };
+    void client
+      .workspaceByCwd(workspaceCwd)
+      .workspaceGitHubPullRequests({
+        state: 'all',
+        search: initialPrUrl ?? `#${initialPrNumber}`,
+        limit: PR_LIST_DEFAULT_LIMIT,
+        signal: controller.signal,
+      })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const found = result.available
+          ? result.pullRequests.find(
+              (candidate) => candidate.number === initialPrNumber,
+            )
+          : undefined;
+        resolvedTargetKeyRef.current = targetKey;
+        setSelectedPr(
+          found ?? fallbackPullRequest(initialPrNumber, initialPrUrl),
+        );
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        resolvedTargetKeyRef.current = targetKey;
+        setSelectedPr(fallbackPullRequest(initialPrNumber, initialPrUrl));
+      });
+  }, [
+    client,
+    initialPrNumber,
+    initialPrUrl,
+    list,
+    loading,
+    targetKey,
+    workspaceCwd,
+  ]);
 
   useEffect(() => {
     if (selectedPr) return;

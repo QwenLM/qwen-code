@@ -99,4 +99,8 @@ export const AR: Messages = {
   ...WORKTREE_LOCK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
+  'sidebar.sessionPrOpenConsole': (v) =>
+    `فتح طلب السحب #${v?.number ?? ''} في Web Shell`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `فتح طلب السحب #${v?.number ?? ''} على GitHub`,
 };

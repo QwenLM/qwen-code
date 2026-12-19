@@ -25,6 +25,7 @@ import {
   Clock3Icon,
   CopyIcon,
   CornerUpLeftIcon,
+  ExternalLinkIcon,
   FolderClosedIcon,
   GitBranchIcon,
   ListTreeIcon,
@@ -64,6 +65,7 @@ import {
   isTerminalSessionPr,
   openableSessionPrs,
   selectPrimaryPrAttentionItem,
+  usePrConsoleOpener,
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
@@ -108,6 +110,8 @@ export interface SessionDetailsContentProps {
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
   prActions?: SessionPrActionHandlers;
+  /** Opens a bound PR in the in-app decision console; false falls back to GitHub. */
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   variant?: 'popover' | 'sheet';
   actionTabIndex?: number;
   copyButtonTabIndex?: number;
@@ -194,6 +198,7 @@ function SessionPrDetailGroup({
   isSheet,
   readOnly,
   openPrLinks,
+  onOpenPrConsole,
   onRefreshPr,
   prActions,
   refreshing,
@@ -210,6 +215,7 @@ function SessionPrDetailGroup({
   isSheet: boolean;
   readOnly: boolean;
   openPrLinks?: (url: string) => void;
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   refreshing: boolean;
@@ -286,8 +292,33 @@ function SessionPrDetailGroup({
           target="_blank"
           rel="noreferrer"
           title={pr.url}
+          data-web-shell-session-pr-open-console={
+            onOpenPrConsole ? pr.number : undefined
+          }
           onClick={(event) => {
             event.stopPropagation();
+            const plainClick = !(
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            );
+            if (onOpenPrConsole && plainClick) {
+              event.preventDefault();
+              const handled = onOpenPrConsole(pr);
+              if (handled !== false) {
+                acknowledgePrAttention(session.sessionId, pr);
+                onActionTriggered?.();
+                return;
+              }
+              const openedByShell = openExternalLink(event, pr.url, {
+                onOpened: () => acknowledgePrAttention(session.sessionId, pr),
+              });
+              if (openedByShell) return;
+              window.open(pr.url, '_blank', 'noopener,noreferrer');
+              acknowledgePrAttention(session.sessionId, pr);
+              return;
+            }
             // Same rule as the badge: acknowledge only once the PR really
             // opened, so a failed desktop open keeps the signal.
             const openedByShell = openExternalLink(event, pr.url, {
@@ -306,6 +337,34 @@ function SessionPrDetailGroup({
             <span className="sr-only">{` · ${srSuffix}`}</span>
           ) : null}
         </a>
+        {onOpenPrConsole ? (
+          <a
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={t('sidebar.sessionPrOpenExternal', {
+              number: pr.number,
+            })}
+            title={t('sidebar.sessionPrOpenExternal', {
+              number: pr.number,
+            })}
+            data-web-shell-session-pr-open-external={pr.number}
+            onClick={(event) => {
+              event.stopPropagation();
+              openExternalLink(event, pr.url, {
+                onOpened: () => acknowledgePrAttention(session.sessionId, pr),
+              });
+            }}
+            onAuxClick={(event) => {
+              if (event.button !== 1) return;
+              event.stopPropagation();
+              acknowledgePrAttention(session.sessionId, pr);
+            }}
+          >
+            <ExternalLinkIcon size={12} aria-hidden="true" />
+          </a>
+        ) : null}
         {refreshable && (
           <Button
             type="button"
@@ -415,6 +474,7 @@ export function SessionDetailsContent({
   readOnly = false,
   onRefreshPr,
   prActions,
+  onOpenPrConsole,
   variant = 'popover',
   actionTabIndex,
   copyButtonTabIndex,
@@ -425,6 +485,25 @@ export function SessionDetailsContent({
   const { t } = useI18n();
   const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
+  const prConsoleContextOpener = usePrConsoleOpener();
+  const openPrConsole = useMemo(() => {
+    if (onOpenPrConsole) return onOpenPrConsole;
+    if (!prConsoleContextOpener) return undefined;
+    return (pr: DaemonSessionPrInfo) =>
+      prConsoleContextOpener({
+        number: pr.number,
+        url: pr.url,
+        workspaceCwd: session.workspaceCwd,
+        gitCwd: session.worktree?.path,
+        gitSessionId: session.worktree ? session.sessionId : undefined,
+      });
+  }, [
+    onOpenPrConsole,
+    prConsoleContextOpener,
+    session.sessionId,
+    session.workspaceCwd,
+    session.worktree,
+  ]);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
   );
@@ -641,6 +720,7 @@ export function SessionDetailsContent({
       isSheet={isSheet}
       readOnly={readOnly}
       openPrLinks={openPrLinks}
+      onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
       prActions={prActions}
       refreshing={refreshingPrUrls.has(pr.url)}
@@ -1004,6 +1084,7 @@ interface SessionDetailsTooltipProps {
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
+  onOpenPrConsole?: SessionDetailsContentProps['onOpenPrConsole'];
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -1027,6 +1108,7 @@ export function SessionDetailsTooltip({
   readOnly = false,
   onRefreshPr,
   prActions,
+  onOpenPrConsole,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -1399,6 +1481,7 @@ export function SessionDetailsTooltip({
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
           prActions={prActions}
+          onOpenPrConsole={onOpenPrConsole}
           actionTabIndex={openOnClick ? undefined : -1}
           copyButtonTabIndex={openOnClick ? undefined : -1}
           copyButtonRef={copyButtonRef}

@@ -5,6 +5,7 @@
  */
 
 import {
+  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -95,6 +96,32 @@ interface SessionPrBadgeProps {
    * button trigger rather than an external anchor.
    */
   onActivate?: (triggerEl: HTMLElement) => void;
+  /**
+   * Optional in-app PR decision console opener. Renders a button trigger when
+   * no {@link onActivate} sheet handler is present; returning `false` falls
+   * back to opening the PR on GitHub.
+   */
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
+}
+
+export interface PrConsoleOpenRequest {
+  number: number;
+  url: string;
+  workspaceCwd?: string;
+  gitCwd?: string;
+  gitSessionId?: string;
+}
+
+export type OpenPrConsoleHandler = (
+  request: PrConsoleOpenRequest,
+) => boolean | void;
+
+export const PrConsoleOpenerContext = createContext<
+  OpenPrConsoleHandler | undefined
+>(undefined);
+
+export function usePrConsoleOpener(): OpenPrConsoleHandler | undefined {
+  return useContext(PrConsoleOpenerContext);
 }
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -983,6 +1010,7 @@ export function SessionPrBadge({
   compact = false,
   watchIconOnly = false,
   onActivate,
+  onOpenPrConsole,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -1092,11 +1120,12 @@ export function SessionPrBadge({
         }}
       >
         <TooltipTrigger asChild>
-          {onActivate ? (
+          {onActivate || onOpenPrConsole ? (
             <button
               type="button"
               className={badgeClassName}
               data-web-shell-pr-badge=""
+              data-web-shell-pr-open-console={onOpenPrConsole ? '' : undefined}
               aria-label={ariaParts.join(' · ')}
               aria-haspopup="dialog"
               {...(tabIndex !== undefined ? { tabIndex } : {})}
@@ -1113,7 +1142,17 @@ export function SessionPrBadge({
                   openPrInNewTab();
                   return;
                 }
-                onActivate(event.currentTarget);
+                if (onActivate) {
+                  onActivate(event.currentTarget);
+                  return;
+                }
+                event.preventDefault();
+                const handled = onOpenPrConsole?.(primary);
+                if (handled === false) {
+                  openPrInNewTab();
+                  return;
+                }
+                acknowledgePrAttention(sessionId, primary);
               }}
               onAuxClick={(event) => {
                 if (event.button !== 1) return;
