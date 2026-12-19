@@ -20,6 +20,7 @@ import {
   resolveManagedLocalLogFile,
   validateManagedStartOptions,
 } from './daemon-managed.js';
+import { readTailText, tailLines } from './daemon.js';
 import { MANAGED_CHILD_STOP_GRACE_MS } from '../serve/managed-local-serve.js';
 import type {
   DaemonDiscoveryEntry,
@@ -475,6 +476,96 @@ describe('daemon-managed helpers', () => {
       expect(MANAGED_STOP_TIMEOUT_MS).toBeGreaterThanOrEqual(
         2 * MANAGED_CHILD_STOP_GRACE_MS + 5_000,
       );
+    });
+
+    it('replays a hostile-but-legal recorded data directory as one unmodified argv element', () => {
+      const hostile = "/tmp/a b/$(echo pwn)/x'y";
+      const plan = buildManagedLocalRestartPlan(
+        makeManagedRecord({
+          managedLocal: { enabled: true, dataDirectory: hostile },
+        }),
+        {},
+        '/opt/qwen',
+        [],
+        {},
+      );
+      expect(plan.error).toBeUndefined();
+      const args = plan.startArgs!;
+      const flagAt = args.indexOf('--managed-data-dir');
+      expect(flagAt).toBeGreaterThan(-1);
+      expect(args[flagAt + 1]).toBe(hostile);
+      expect(args.filter((arg) => arg === hostile)).toHaveLength(1);
+      expect(plan.notices?.join('\n')).toContain('--allow-origin');
+    });
+  });
+
+  describe('readTailText', () => {
+    let dir: string | undefined;
+
+    afterEach(async () => {
+      if (dir) await fsp.rm(dir, { recursive: true, force: true });
+      dir = undefined;
+    });
+
+    const openCounting = async (file: string) => {
+      const opened = await openNoFollowRegularFile(file);
+      if (!opened.ok) throw new Error('expected a regular log file');
+      const counter = { bytesRead: 0 };
+      const handle = {
+        read: async (
+          buffer: Buffer,
+          offset: number,
+          length: number,
+          position: number,
+        ) => {
+          counter.bytesRead += length;
+          return opened.handle.read(buffer, offset, length, position);
+        },
+      } as unknown as fsp.FileHandle;
+      return { opened, handle, counter };
+    };
+
+    it('reads only a bounded tail of a multi-chunk log, not the whole file', async () => {
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-tail-'));
+      const file = path.join(dir, 'server.log');
+      const lines = Array.from({ length: 12_000 }, (_, i) => `line-${i}`);
+      const body =
+        `${'x'.repeat(200)}\n`.repeat(6_000) +
+        `${lines.join('\n')}\n尾部-end\n`;
+      await fsp.writeFile(file, body);
+      const size = (await fsp.stat(file)).size;
+      expect(size).toBeGreaterThan(1024 * 1024);
+
+      const { opened, handle, counter } = await openCounting(file);
+      try {
+        const text = await readTailText(handle, size, 50);
+        expect(tailLines(text, 50)).toEqual([...lines.slice(-49), '尾部-end']);
+        expect(counter.bytesRead).toBeLessThanOrEqual(2 * 64 * 1024);
+      } finally {
+        await opened.handle.close();
+      }
+    });
+
+    it('decodes a multi-byte character that straddles a chunk boundary', async () => {
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-tail-'));
+      const file = path.join(dir, 'harness.log');
+      const short = Array.from({ length: 48 }, (_, i) => `head-${i}`);
+      // 30k three-byte characters span >64 KiB, so the first chunk boundary
+      // necessarily lands inside this line.
+      const wide = '✅'.repeat(30_000);
+      const body =
+        `${'x'.repeat(200)}\n`.repeat(6_000) +
+        `${short.join('\n')}\n${wide}\nlast-line\n`;
+      await fsp.writeFile(file, body);
+      const size = (await fsp.stat(file)).size;
+
+      const { opened, handle } = await openCounting(file);
+      try {
+        const text = await readTailText(handle, size, 50);
+        expect(tailLines(text, 50)).toEqual([...short, wide, 'last-line']);
+      } finally {
+        await opened.handle.close();
+      }
     });
   });
 });

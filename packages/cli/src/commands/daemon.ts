@@ -599,6 +599,40 @@ export function tailLines(text: string, count: number): string[] {
   return lines.slice(-count);
 }
 
+const TAIL_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Reads only the tail of a log through an already-open no-follow handle, so a
+ * managed `server.log`/`harness.log` that grew for the daemon's whole lifetime
+ * costs O(last `count` lines) memory instead of O(file).
+ */
+export async function readTailText(
+  handle: fsp.FileHandle,
+  size: number,
+  count: number,
+): Promise<string> {
+  const chunks: Buffer[] = [];
+  let end = size;
+  let newlines = 0;
+  while (end > 0) {
+    const start = Math.max(0, end - TAIL_CHUNK_BYTES);
+    const chunk = Buffer.alloc(end - start);
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
+    // A concurrent truncation shortens the read; keep only what was read so the
+    // zero-filled remainder never reaches the terminal.
+    const filled = chunk.subarray(0, bytesRead);
+    chunks.unshift(filled);
+    for (const byte of filled) {
+      if (byte === 0x0a) newlines++;
+    }
+    end = start;
+    // One extra newline covers the trailing empty element tailLines drops.
+    if (newlines > count) break;
+  }
+  // Concatenate before decoding: a multi-byte character can straddle chunks.
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 function fallbackLogPath(): string {
   return path.join(
     path.dirname(resolveDaemonDiscoveryDir()),
@@ -1278,7 +1312,7 @@ async function printTail(
       return { ok: false, offset: 0 };
     }
     try {
-      const text = await opened.handle.readFile('utf8');
+      const text = await readTailText(opened.handle, opened.stat.size, count);
       for (const line of tailLines(text, count)) {
         writeStdoutLine(line);
       }

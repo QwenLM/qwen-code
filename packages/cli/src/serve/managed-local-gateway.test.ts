@@ -23,6 +23,7 @@ import {
   startManagedLocalGateway,
   type ManagedLocalGatewayHandle,
 } from './managed-local-gateway.js';
+import { loadServingTlsFiles } from './serving-tls-options.js';
 import { TEST_TLS_CERT, TEST_TLS_KEY } from './test-tls-cert.js';
 
 const BROWSER_TOKEN = 'managed-only-browser-token-123456';
@@ -533,8 +534,7 @@ describe('managed-local pure gateway', () => {
     await writeFile(keyPath, TEST_TLS_KEY);
 
     gateway = await startGateway({
-      tlsCert: certPath,
-      tlsKey: keyPath,
+      tlsFiles: loadServingTlsFiles(certPath, keyPath),
     });
     expect(gateway.url).toMatch(/^https:\/\/127\.0\.0\.1:\d+$/u);
 

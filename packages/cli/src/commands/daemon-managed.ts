@@ -550,6 +550,10 @@ export function buildManagedLocalRestartPlan(
   notices.push(
     'restarting a managed-local daemon: continuing an active Managed Session may wait for its previous SQL writer lease to expire (60s default).',
   );
+  notices.push(
+    'restarting a managed-local daemon does not replay --allow-origin (the discovery record does not carry it); ' +
+      'if this instance was started with cross-origin embeds, stop it and start it again with the original --allow-origin flags.',
+  );
 
   const env = { ...baseEnv };
   if (token) {

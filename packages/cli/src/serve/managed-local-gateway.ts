@@ -58,10 +58,7 @@ import {
   installSelfOriginStripMiddleware,
 } from './server/self-origin.js';
 import { normalizeServeListenHostname } from './serve-option-validation.js';
-import {
-  loadServingTlsFiles,
-  type ServingTlsFiles,
-} from './serving-tls-options.js';
+import type { ServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { mountWebShellAssets } from './web-shell-static.js';
 
@@ -73,8 +70,6 @@ export interface ManagedLocalGatewayOptions {
   token: string;
   dataDirectory: string;
   managedLocalWeb: Omit<ManagedLocalWebOptions, 'managedOnly'>;
-  tlsCert?: string;
-  tlsKey?: string;
   tlsFiles?: ServingTlsFiles;
   allowOrigins?: string[];
   tokenQr?: boolean;
@@ -262,8 +257,7 @@ export async function startManagedLocalGateway(
       origin.startsWith('chrome-extension://') ||
       origin.startsWith('moz-extension://'),
   );
-  const tlsFiles =
-    options.tlsFiles ?? loadServingTlsFiles(options.tlsCert, options.tlsKey);
+  const tlsFiles = options.tlsFiles;
   const managedWebOptions: ManagedLocalWebOptions = {
     ...options.managedLocalWeb,
     dataDirectory,

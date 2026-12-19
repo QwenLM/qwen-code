@@ -212,9 +212,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const spawnArgs = vi.mocked(spawn).mock.calls[0]?.[1] as string[];
       const spawnOpts = vi.mocked(spawn).mock.calls[0]?.[2] as {
         env?: NodeJS.ProcessEnv;
+        shell?: boolean | string;
       };
       expect(spawnArgs).toContain('--managed');
       expect(spawnArgs).not.toContain('--require-auth');
+      expect(spawnOpts.shell).toBeFalsy();
       expect(spawnOpts.env?.['QWEN_SERVER_TOKEN']).toBeUndefined();
       expect(loopbackRequireAuth.stderr).not.toContain(
         '--require-auth requires',

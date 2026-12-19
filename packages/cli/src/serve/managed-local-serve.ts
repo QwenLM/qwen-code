@@ -777,12 +777,6 @@ export async function runManagedLocalServe(
           dataDirectory: directory,
           managedLocalWeb,
           ...(tlsFiles ? { tlsFiles } : {}),
-          ...(validated.tlsCert !== undefined
-            ? { tlsCert: validated.tlsCert }
-            : {}),
-          ...(validated.tlsKey !== undefined
-            ? { tlsKey: validated.tlsKey }
-            : {}),
           ...(options.allowOrigins && options.allowOrigins.length > 0
             ? { allowOrigins: options.allowOrigins }
             : {}),
