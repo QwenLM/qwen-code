@@ -167,6 +167,15 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       });
     }
     for (const path of [
+      '/autofix-pr/watch-diagnostics',
+      '/AUTOFIX-PR/WATCH-DIAGNOSTICS',
+      '/autofix-pr/watch-diagnostics/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('GET', path))).toEqual({
+        route: 'GET /autofix-pr/watch-diagnostics',
+      });
+    }
+    for (const path of [
       '/autofix-pr/fleet/pause',
       '/AUTOFIX-PR/FLEET/PAUSE',
       '/autofix-pr/fleet/pause/',

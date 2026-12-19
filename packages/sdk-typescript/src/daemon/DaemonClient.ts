@@ -4325,6 +4325,7 @@ export class DaemonClient {
       {
         clientId: opts.clientId,
         mode: 'rest',
+        conditionalGet: true,
       },
     );
   }
@@ -4348,7 +4349,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionTurnIndexPage>(
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /session/:id/turn-index',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 
@@ -10572,7 +10573,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       `/session/${urlEncode(sessionId)}/transcript${transcriptPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/transcript',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 
@@ -10612,7 +10613,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/turn-index',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 

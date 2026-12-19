@@ -927,6 +927,7 @@ const DAEMON_PATH_SEGMENTS: readonly string[] = [
   // intentionally omits them.
   '/workspace/git/(?:branches|checkout|branch|push|pull|commit|diff|log)/?',
   '/workspace/github/(?:prs/create|default-branch)/?',
+  '/autofix-pr/watch-diagnostics/?',
   '/workspace/[^/?#]+/sessions/?',
   '/workspace/[^?#]+/(?:sessions/search|session-groups)/?',
   '/workspaces/[^/?#]+/(?:voice|providers|settings|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
@@ -973,6 +974,9 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
+    return true;
+  }
   if (
     (method === 'GET' || method === 'PATCH' || method === 'DELETE') &&
     (path === '/workspace/models' ||
@@ -1372,6 +1376,19 @@ async function handleDaemonRoute(
   }
   if (method === 'GET' && path === '/health') {
     await json(route, { status: 'ok' });
+    return;
+  }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
+    // PR Watches polls this while the page is open. Serve a clean snapshot so
+    // mock-daemon specs never fall through to Vite's proxy and log 502s.
+    await json(route, {
+      v: 1,
+      now: new Date().toISOString(),
+      watches: [],
+      unreadableCount: 0,
+      invalidCount: 0,
+      truncated: false,
+    });
     return;
   }
   if (method === 'GET' && path === '/daemon/status') {
