@@ -27449,6 +27449,20 @@ export function App({
         : undefined,
     onOpenWebPreview: workspaceContextActive ? openWebPreviewTab : undefined,
     onWebPreviewChange: updateWebPreviewTab,
+    onInsertPreviewContext:
+      workspaceContextActive && !dialogOpen && mainView === 'chat'
+        ? (text: string) => {
+            if (useFloatingArtifactPanel) {
+              focusComposerAfterArtifactPanelCloseRef.current = true;
+              closeArtifactPanel();
+            } else {
+              setArtifactPanelFullscreen(false);
+            }
+            expandMobileComposerIfCollapsed();
+            editorRef.current?.insertText(text);
+            requestAnimationFrame(() => editorRef.current?.focus());
+          }
+        : undefined,
     latestReviewAvailable: latestReviewChanges.length > 0,
     onOpenLatestReview: openLatestReviewPanel,
     // Available for any workspace; the panel itself reports non-git workspaces.
