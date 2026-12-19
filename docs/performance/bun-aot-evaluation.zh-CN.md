@@ -106,6 +106,8 @@ node scripts/startup-benchmark/bun-aot.mjs --repo "$repo" \
 
 脚本在每个场景中轮转 Node、Bun 1.4.5 JIT、Bun canary JIT、bytecode 和 AOT 五组，每轮左移一位。每组预热 2 次，再测量 20 次。可先加 `--rounds 1 --warmup 0` 做 25 次冒烟检查，正式测量时换一个输出文件。热缓存按场景和分组隔离，冷缓存每次新建。交互式和无头模式分别测量按键回显与本地模型桩接到请求的时间。ACP 直接启动新 worker，分别在空工作区和 31 项资源、90 个技能的合成工作区测量 `initialize`、`session/new`、两段总耗时和初始化 RSS。
 
+冷缓存口径补充：这 500 条样本采集于一处工具修正之前。冷启动的 Bun 分组当时把 `BUN_RUNTIME_TRANSPILER_CACHE_PATH` 设为 `0`，即完全关闭运行时 transpiler 缓存，而不是让它从空目录开始；而每个 Node 分组都持有一份全新可写的编译缓存（ACP 直连分组用 `NODE_COMPILE_CACHE`，`cli-entry.js` 分组用全新 `TMPDIR` 下的 `enableCompileCache()`）。因此 `headlessCold`、`acpColdEmpty` 与 `acpColdFixture` 中两个 JIT 分组的冷启动数据缺少 Bun 写缓存的开销；bytecode 与 AOT 分组的代码已编入可执行文件，从不使用该缓存，Node 的数据也不受影响。现在冷启动会把 Bun 指向每次运行独立的空缓存目录，复测时两个 JIT 分组的冷启动数据会计入这部分写入开销，上文「全新缓存」的描述对两种运行时都成立。
+
 新驱动复用现有基准工具，输出 `metadata` 和 `checkpoint4Interleaved20Rounds`，包括每轮顺序、原始样本、P50/P75/P95 和失败数。预热失败立即停止，计入测量的失败会记录到 JSON 并使脚本以非零状态退出。附件保留原实验的检查点 1–3 和体积数据，这些独立检查不计入 500 次测量。
 
 ---
@@ -203,6 +205,8 @@ Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189�
 | Bun `1.5.0-canary.1` JIT（`--expose-gc cli.js`） |            1,500.6 / 1,590.8 ms |                 201.1 MB |        1,518.0 / 1,585.1 ms |               102.5 ms | 1,622.6 / 1,693.9 ms |           211.2 / 215.8 MB |
 | Bun `1.5.0-canary.1` bytecode                    |                268.3 / 288.9 ms |                 177.9 MB |            314.6 / 324.7 ms |                79.4 ms |     397.5 / 411.0 ms |           197.1 / 198.1 MB |
 | **Bun `1.5.0-canary.1` AOT**                     |            **121.9 / 137.0 ms** |             **112.7 MB** |        **130.0 / 137.9 ms** |            **39.6 ms** | **172.5 / 181.1 ms** |       **118.0 / 118.4 MB** |
+
+表中「夹具总耗时」即 `totalToSessionNewMs`。采集这批样本时它的口径是 spawn → `session/new` 响应，因此还包含两次请求之间遍历 `/proc` 并采样 RSS 的时间，而 `initialize` 与 `session/new` 两列各自都不含这段。用表中已发布的 P50 相减可界定该区间：Node 1.8 ms、Bun 1.4.5 JIT 2.2 ms、Bun canary JIT 2.1 ms、bytecode 3.5 ms、AOT 2.9 ms，约占各自总耗时的 0.1%–1.7%；由于是中位数相减，这只界定量级，不等于逐样本差值的中位数。工具现在输出 `initializeMs + sessionNewMs`，因此复测得到的总耗时会低出这一段。
 
 ### Bytecode 与 AOT 收益拆解
 

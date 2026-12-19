@@ -106,6 +106,8 @@ node scripts/startup-benchmark/bun-aot.mjs --repo "$repo" \
 
 Each scenario rotates Node, Bun 1.4.5 JIT, Bun canary JIT, bytecode and AOT one position left per round. Each arm gets two warmups and 20 measured rounds. For a 25-run smoke check, add `--rounds 1 --warmup 0` and use a different output file. Warm caches are isolated by scenario and arm. Cold runs start with fresh caches. The CLI probes time a visible keystroke and the first request to a local model stub. Direct ACP workers measure `initialize`, `session/new`, their combined time and initialization RSS in both an empty workspace and a synthetic workspace with 31 resources and 90 skills.
 
+Recorded cold-cache caveat: these 500 samples predate one harness correction. Cold Bun arms ran with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, which disables the runtime transpiler cache instead of starting it empty, while every Node arm had a fresh writable compile cache (`NODE_COMPILE_CACHE` for the direct ACP arms, `enableCompileCache()` under a fresh `TMPDIR` for the `cli-entry.js` arms). Bun's cache population cost is therefore missing from the recorded cold numbers of the two JIT arms in `headlessCold`, `acpColdEmpty` and `acpColdFixture`. The compiled bytecode and AOT arms embed their code and never use that cache, and no Node number is affected. Cold runs now point Bun at an empty per-run cache directory, so a rerun's cold Bun JIT numbers include that write cost and the fresh-cache policy above holds for both runtimes.
+
 The new driver reuses the benchmark helpers and writes `metadata` and `checkpoint4Interleaved20Rounds` with the run order, raw samples, P50/P75/P95 and failure counts. A failed warmup stops the run. Measured failures are recorded in the JSON and cause a nonzero exit. The attachment preserves the separate Checkpoint 1–3 checks and size measurements from the original experiment. Those checks are outside the 500 samples.
 
 ---
@@ -203,6 +205,8 @@ Note that Bun JIT launched via `scripts/cli-entry.js` spawns a child `bun --expo
 | Bun `1.5.0-canary.1` JIT (`--expose-gc cli.js`) |         1,500.6 / 1,590.8 ms |              201.1 MB |           1,518.0 / 1,585.1 ms |                  102.5 ms |    1,622.6 / 1,693.9 ms |              211.2 / 215.8 MB |
 | Bun `1.5.0-canary.1` bytecode                   |             268.3 / 288.9 ms |              177.9 MB |               314.6 / 324.7 ms |                   79.4 ms |        397.5 / 411.0 ms |              197.1 / 198.1 MB |
 | **Bun `1.5.0-canary.1` AOT**                    |         **121.9 / 137.0 ms** |          **112.7 MB** |           **130.0 / 137.9 ms** |               **39.6 ms** |    **172.5 / 181.1 ms** |          **118.0 / 118.4 MB** |
+
+`Fixture total` is `totalToSessionNewMs`. As recorded here it spanned spawn → `session/new` response, so it also covers the `/proc` walk and RSS read taken between the two requests — the interval the `initialize` and `session/new` columns individually exclude. Subtracting the published P50s bounds that interval at 1.8 ms (Node), 2.2 ms (Bun 1.4.5 JIT), 2.1 ms (Bun canary JIT), 3.5 ms (bytecode) and 2.9 ms (AOT), or 0.1%–1.7% of each combined value; being a difference of medians it bounds the magnitude rather than reporting a per-sample median. The harness now reports `initializeMs + sessionNewMs`, so a rerun's combined values sit that much lower.
 
 ### Bytecode vs AOT attribution
 

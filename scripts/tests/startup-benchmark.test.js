@@ -55,15 +55,17 @@ describe('parseStrace', () => {
     });
   });
 
-  it('counts the selected runtime images instead of Node', () => {
+  it('counts the selected runtime images and only their JavaScript', () => {
     const bunTrace = [
       '200 2000.000 execve("/opt/bun/bin/bun", ["bun", "/q/cli.js"], 0x1 /* 6 vars */) = 0',
       '200 2000.010 openat(AT_FDCWD, "/q/cli.js", O_RDONLY|O_CLOEXEC) = 17',
       '201 2000.020 execve("/usr/bin/node", ["node", "/q/cli.js"], 0x2 /* 6 vars */) = 0',
+      '201 2000.025 openat(AT_FDCWD, "/q/chunk.js", O_RDONLY|O_CLOEXEC) = 17',
       '202 2000.030 execve("/opt/bun/bin/bun", ["bun", "/q/cli.js"], 0x3 /* 6 vars */) = 0',
+      '202 2000.040 openat(AT_FDCWD, "/npm/npm-cli.js", O_RDONLY|O_CLOEXEC) = 17',
     ].join('\n');
     expect(parseStrace(bunTrace, Infinity, fileSize, new Set(['bun']))).toEqual(
-      { nodeProcesses: 2, jsBytes: 100 },
+      { nodeProcesses: 2, jsBytes: 100 + 5 },
     );
   });
 });
@@ -149,11 +151,16 @@ describe('makeRunEnvironment', () => {
     const cold = makeRunEnvironment({
       root,
       modelServer,
+      tmpDir: path.join(root, 'shared-tmp'),
       renderer: 'opentui',
       cold: true,
     });
     expect(cold.env.QWEN_TUI_RENDERER).toBe('opentui');
-    expect(cold.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH).toBe('0');
+    // Empty and writable, not disabled, and never the pinned warm directory: a
+    // cold arm has to pay cache population like Node's compile cache does.
+    expect(cold.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH).toBe(
+      path.join(root, cold.runId, 'bun-transpiler-cache'),
+    );
   });
 
   it('rejects an unknown renderer', () => {

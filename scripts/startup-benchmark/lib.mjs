@@ -192,9 +192,12 @@ export function makeRunEnvironment({
       XDG_DATA_HOME: path.join(dir, 'xdg', 'data'),
       XDG_STATE_HOME: path.join(dir, 'xdg', 'state'),
       TMPDIR: tmp,
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: cold
-        ? '0'
-        : path.join(tmp, 'bun-transpiler-cache'),
+      // Cold means empty but still written, so a Bun arm pays cache population
+      // like Node's compile cache. `dir` is per run; a pinned `tmp` may not be.
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: path.join(
+        cold ? dir : tmp,
+        'bun-transpiler-cache',
+      ),
       ...(renderer ? { QWEN_TUI_RENDERER: renderer } : {}),
       ...(credentials === 'shell' ? modelEnv : {}),
       NO_PROXY: '127.0.0.1,localhost',
@@ -449,9 +452,11 @@ export async function runHeadless({
 }
 
 /**
- * Counts Node process images and the bytes of JavaScript they opened, from
+ * Counts the process images whose `execve` matches `runtimeNames` and the bytes
+ * of JavaScript those images opened, from
  * `strace -f -ttt -e trace=execve,openat` output, up to `cutoffEpochMs`.
- * Each file counts once per process image.
+ * Each file counts once per process image; other traced images contribute
+ * nothing.
  */
 export function parseStrace(
   text,
@@ -462,6 +467,7 @@ export function parseStrace(
   let nodeProcesses = 0;
   let jsBytes = 0;
   const opened = new Map();
+  const selected = new Map();
   for (const line of text.split('\n')) {
     const match = /^(\d+)\s+(\d+\.\d+)\s+(.*)$/.exec(line);
     if (!match || Number(match[2]) * 1000 > cutoffEpochMs) continue;
@@ -469,15 +475,16 @@ export function parseStrace(
     const call = match[3];
     const exec = /^execve\("([^"]+)",.* = 0$/.exec(call);
     if (exec) {
+      const isRuntime = runtimeNames.has(path.basename(exec[1]));
       opened.set(pid, new Set());
-      if (runtimeNames.has(path.basename(exec[1]))) nodeProcesses++;
+      selected.set(pid, isRuntime);
+      if (isRuntime) nodeProcesses++;
       continue;
     }
     const open = /^openat\([^,]+, "([^"]+\.(?:m|c)?js)", [^)]*\) = \d+$/.exec(
       call,
     );
-    if (!open) continue;
-    if (!opened.has(pid)) opened.set(pid, new Set());
+    if (!open || !selected.get(pid)) continue;
     const files = opened.get(pid);
     if (files.has(open[1])) continue;
     files.add(open[1]);

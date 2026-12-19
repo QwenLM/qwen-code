@@ -61,7 +61,8 @@ function targets({ repo, bun, canary, bin, interactive }, scenario) {
 }
 
 // Use the same worker entry as the direct ACP experiment, without a daemon
-// or a standby worker. Stop each clock before taking the RSS sample or exiting.
+// or a standby worker. Stop each clock before taking the RSS sample or exiting,
+// and report the combined time as their sum so the sample stays out of it.
 export async function measureAcp({ command, args }, { cwd, env }) {
   const start = performance.now();
   const child = spawn(command, [...args, '--acp', '--experimental-acp'], {
@@ -121,11 +122,12 @@ export async function measureAcp({ command, args }, { cwd, env }) {
     const code = await closed;
     if (failure) throw failure;
     assert.equal(code, 0, 'ACP worker did not exit cleanly');
+    const sessionNewMs = end - sessionStart;
     return {
       exePath: path.basename(command),
       initializeMs,
-      sessionNewMs: end - sessionStart,
-      totalToSessionNewMs: end - start,
+      sessionNewMs,
+      totalToSessionNewMs: initializeMs + sessionNewMs,
       initRssMb,
     };
   } finally {
