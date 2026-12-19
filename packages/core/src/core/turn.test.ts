@@ -1068,6 +1068,7 @@ describe('Turn', () => {
         textChunk(text, { finishReason: 'MAX_TOKENS' }),
       ]);
 
+      expect(turn.finishReason).toBe('MAX_TOKENS');
       expect(events).toEqual([contentEvent(text), finished('MAX_TOKENS')]);
     });
 

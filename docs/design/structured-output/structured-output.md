@@ -162,20 +162,20 @@ invocation time; the only call-site-specific binding is which
 `modelOverride` variable to write to — passed in as a setter.
 
 The **post-helper termination flow** differs between the two sites:
-the main-turn path directly calls `return emitStructuredSuccess()`,
+the main-turn path directly calls `return emitStructuredResult(truncationError)`,
 while the drain-turn path requires a two-hop termination
 (`processToolCallBatch` captures the result into the closure-scoped
 `structuredSubmission`; `drainLocalQueue` checks it to stop the drain
 loop, then the holdback loop checks it to break out and call
-`emitStructuredSuccess`). Both converge on the same terminal block,
+`emitStructuredResult`). Both converge on the same terminal block,
 but the extra indirection in the drain path is load-bearing —
 without it the drain loop would continue processing queued items
 after the structured result was captured.
 
-### Structured success terminal block
+### Structured result terminal block
 
-`emitStructuredSuccess()` (also defined inside `runNonInteractive`) is
-the shared "we got a valid call, shut down" path:
+Both paths pass the foreground truncation error to
+`emitStructuredResult`, which shuts down the run and emits the terminal result:
 
 1. `registry.abortAll()` aborts in-flight background agents — the
    structured-output contract is single-shot and shouldn't race
@@ -198,16 +198,19 @@ the shared "we got a valid call, shut down" path:
    queued.
 4. `finalizeOneShotMonitors()` (idempotent — safe to call twice; the
    drain-turn path already invoked it).
-5. `adapter.emitResult({ structuredResult: …, isError: false, … })`.
+5. Emit a successful result with the captured payload, or emit the
+   truncation error and withhold the payload if the foreground answer
+   was cut off.
 
 ### Failure paths
 
-| Cause                                                             | Exit code                     | Surface                                                                                                                                                                                                                                                                            |
-| ----------------------------------------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model emits plain text only                                       | 1                             | Error with turn count + truncated `Output preview`.                                                                                                                                                                                                                                |
-| Model never calls `structured_output` for `maxSessionTurns` turns | 53                            | `Reached max session turns` + `--json-schema` hint pointing at the common stuck-run symptom and its two likely causes.                                                                                                                                                             |
-| Validation fails repeatedly                                       | (eventually 53 via max-turns) | Each failure surfaces to the model on the next turn with the Ajv message.                                                                                                                                                                                                          |
-| Abort / SIGINT                                                    | 130                           | Cancellation path. A structured result is normally not emitted, but `emitStructuredSuccess()`'s holdback loop does not poll the abort signal — a SIGINT that arrives after capture but before/during the stdout emit may still flush the result. Exit code is the reliable signal. |
+| Cause                                                             | Exit code                     | Surface                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model emits plain text only                                       | 1                             | Error with turn count + truncated `Output preview`.                                                                                                                                                                                                                               |
+| Foreground answer remains truncated after recovery                | 1                             | Text mode reports the error on stderr and leaves stdout empty. JSON and stream-JSON emit `error_during_execution` without a structured payload.                                                                                                                                   |
+| Model never calls `structured_output` for `maxSessionTurns` turns | 53                            | `Reached max session turns` + `--json-schema` hint pointing at the common stuck-run symptom and its two likely causes.                                                                                                                                                            |
+| Validation fails repeatedly                                       | (eventually 53 via max-turns) | Each failure surfaces to the model on the next turn with the Ajv message.                                                                                                                                                                                                         |
+| Abort / SIGINT                                                    | 130                           | Cancellation path. A structured result is normally not emitted, but `emitStructuredResult()`'s holdback loop does not poll the abort signal — a SIGINT that arrives after capture but before/during the stdout emit may still flush the result. Exit code is the reliable signal. |
 
 ## Output envelope
 
@@ -407,7 +410,7 @@ points users at "schema is unsatisfiable" as a likely cause.
   `schemaRootAcceptsObject`, yargs `.check` mutex rules.
 - `packages/cli/src/gemini.tsx` — TUI guard, exit-code plumbing.
 - `packages/cli/src/nonInteractiveCli.ts` —
-  `processToolCallBatch`, `emitStructuredSuccess`,
+  `processToolCallBatch`, `emitStructuredResult`,
   `suppressedOutputBody`, plain-text failure path.
 - `packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts` —
   `structuredResult` → `result` + `structured_result` envelope.

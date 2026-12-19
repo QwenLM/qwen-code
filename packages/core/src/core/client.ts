@@ -28,6 +28,7 @@ import type {
   PartListUnion,
   Tool,
 } from '@google/genai';
+import { createInteractionCompletion } from './interaction-completion.js';
 import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import {
@@ -321,6 +322,9 @@ function hostContinuationOptions(
   return {
     ...(options?.toolCallPreparations && { toolCallPreparations: true }),
     ...(options?.retractToolCallsOnRetry && { retractToolCallsOnRetry: true }),
+    ...(options?.deferTruncatedInteractionEnd && {
+      deferTruncatedInteractionEnd: true,
+    }),
     ...(options?.interactionSpan && {
       interactionSpan: options.interactionSpan,
     }),
@@ -510,6 +514,8 @@ export interface SendMessageOptions {
    * attempt it replaces. Spent by the first request.
    */
   historyPromptId?: string;
+  /** Leave a truncated interaction open for the headless host's terminal decision. */
+  deferTruncatedInteractionEnd?: true;
   /** Also yield `ToolCallPreparation` for calls the model starts streaming. */
   toolCallPreparations?: boolean;
   /**
@@ -4121,55 +4127,38 @@ export class LlmClient {
       recordInteractionActivity(prompt_id, interactionOwner);
     }
     const agentOutput = new AgentOutputMessageCapture(this.config);
-    const endCurrentInteraction = (
-      status: 'ok' | 'error' | 'cancelled',
-      errorMessage?: string,
-      errorType?: string,
-    ) => {
-      if (hostInteractionSpan) {
-        this.interactionStartTypes.delete(prompt_id);
-        return;
-      }
-      const interactionStartType = this.interactionStartTypes.get(prompt_id);
-      const ownsStructuredOutputContract =
-        interactionStartType === SendMessageType.UserQuery ||
-        interactionStartType === SendMessageType.Retry;
-      const structuredOutputMissing =
-        status === 'ok' &&
-        ownsStructuredOutputContract &&
-        Boolean(this.config.getJsonSchema?.());
-      if (!hostOwnedTurnTiming && turnTimingOwner) {
-        finishTurnTiming(
-          prompt_id,
-          structuredOutputMissing ? 'error' : status,
-          { expectedOwner: turnTimingOwner },
-        );
-      }
-      if (
-        interactionOwner &&
-        getActiveInteractionSpan(prompt_id) !== interactionOwner
-      ) {
-        return;
-      }
-      this.interactionStartTypes.delete(prompt_id);
-      if (!interactionOwner) return;
-      if (structuredOutputMissing) {
-        endInteractionSpan('error', {
-          promptId: prompt_id,
-          errorMessage: 'model did not produce structured output',
-          errorType: 'structured_output_missing',
-        });
-        return;
-      }
-      if (status === 'ok') {
-        agentOutput.writeToSpan(interactionOwner);
-      }
-      endInteractionSpan(status, {
+    const { endCurrentInteraction, completeTurnInteraction, isDeferred } =
+      createInteractionCompletion({
         promptId: prompt_id,
-        ...(errorMessage ? { errorMessage } : {}),
-        ...(errorType ? { errorType } : {}),
+        hostOwnsInteraction: Boolean(hostInteractionSpan),
+        getInteractionOwner: () => interactionOwner,
+        agentOutput,
+        endInteractionSpan,
+        getActiveInteractionSpan,
+        finishTiming: (status) => {
+          if (!hostOwnedTurnTiming && turnTimingOwner) {
+            finishTurnTiming(prompt_id, status, {
+              expectedOwner: turnTimingOwner,
+            });
+          }
+        },
+        deferTruncated: options?.deferTruncatedInteractionEnd,
+        clearStart: () => this.interactionStartTypes.delete(prompt_id),
+        hasStructuredOutputSchema: () => Boolean(this.config.getJsonSchema?.()),
+        hasStructuredOutputContract: () => {
+          const start = this.interactionStartTypes.get(prompt_id);
+          return (
+            start === SendMessageType.UserQuery ||
+            start === SendMessageType.Retry
+          );
+        },
       });
-    };
+    const completeContinuation = (child: Turn) =>
+      completeTurnInteraction(
+        child,
+        signal.aborted ? 'cancelled' : 'ok',
+        'continuation',
+      );
     if (
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.Cron ||
@@ -4635,12 +4624,17 @@ export class LlmClient {
             await runtime.finishTurn(goalPermit);
             goalPermitReleased = true;
             closeGoalStateEvents();
-            endCurrentInteraction('cancelled');
-            for (const goalEvent of takePendingGoalEvents()) {
-              yield goalEvent;
-            }
+          }
+          if (options?.deferTruncatedInteractionEnd) {
+            endCurrentInteraction(
+              'error',
+              verdict.blockReason || 'User prompt blocked.',
+            );
           } else {
             endCurrentInteraction('cancelled');
+          }
+          if (goalPermit) {
+            for (const goalEvent of takePendingGoalEvents()) yield goalEvent;
           }
           await this.settlePendingGoalProposal(
             true,
@@ -6102,7 +6096,7 @@ export class LlmClient {
           }
           hasToolCalls = steeredTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeContinuation(steeredTurn);
           }
           normalCompletion = true;
           return steeredTurn;
@@ -6214,7 +6208,7 @@ export class LlmClient {
             )) {
               yield goalEvent;
             }
-            endCurrentInteraction('ok');
+            completeTurnInteraction(turn);
             return turn;
           } else {
             for (const goalEvent of takePendingGoalEvents()) {
@@ -6268,7 +6262,7 @@ export class LlmClient {
             }
             hasToolCalls = hookTurn.pendingToolCalls.length > 0;
             if (!hasToolCalls) {
-              endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+              completeContinuation(hookTurn);
             }
             normalCompletion = true;
             return hookTurn;
@@ -6316,7 +6310,7 @@ export class LlmClient {
             for (const goalEvent of takePendingGoalEvents()) {
               yield goalEvent;
             }
-            endCurrentInteraction('ok');
+            completeTurnInteraction(turn);
             return turn;
           }
 
@@ -6369,7 +6363,7 @@ export class LlmClient {
           }
           hasToolCalls = hookTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeContinuation(hookTurn);
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6438,7 +6432,7 @@ export class LlmClient {
           );
           hasToolCalls = policyTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeContinuation(policyTurn);
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6471,7 +6465,7 @@ export class LlmClient {
         for (const goalEvent of takePendingGoalEvents()) {
           yield goalEvent;
         }
-        endCurrentInteraction('ok');
+        completeTurnInteraction(turn);
         normalCompletion = true;
         return turn;
       }
@@ -6501,7 +6495,7 @@ export class LlmClient {
           for (const goalEvent of takePendingGoalEvents()) {
             yield goalEvent;
           }
-          endCurrentInteraction('ok');
+          completeTurnInteraction(turn);
           return turn;
         }
 
@@ -6548,7 +6542,7 @@ export class LlmClient {
           }
           hasToolCalls = continueTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeContinuation(continueTurn);
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6586,7 +6580,7 @@ export class LlmClient {
       }
 
       if (!hasToolCalls) {
-        endCurrentInteraction(signal?.aborted ? 'cancelled' : 'ok');
+        completeTurnInteraction(turn, signal?.aborted ? 'cancelled' : 'ok');
       }
       // Reached the bottom of the try — this turn ended cleanly. If the
       // model did not request tool calls, no future ToolResult will arrive
@@ -6705,7 +6699,7 @@ export class LlmClient {
           signal?.aborted ? 'abort' : 'no_safe_delivery_point',
         );
       }
-      if (!normalCompletion) {
+      if (!normalCompletion && (!isDeferred() || signal.aborted)) {
         endCurrentInteraction(
           signal?.aborted ? 'cancelled' : 'error',
           signal?.aborted ? undefined : 'unexpected exit',
