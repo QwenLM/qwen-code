@@ -113,6 +113,19 @@ export function detectImageMime(data: Buffer): string {
 }
 
 /**
+ * `/tmp` and its real path (`/private/tmp` on macOS), or nothing when there is
+ * no such folder. On Windows `/tmp` means `\tmp` on the current drive, which
+ * usually doesn't exist.
+ */
+function posixTmpDirs(): string[] {
+  try {
+    return ['/tmp/', realpathSync('/tmp/') + '/'];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Validate and resolve an image path before reading.
  *
  * Security: prevents AI-controlled [IMAGE: ...] markers from reading
@@ -152,12 +165,11 @@ export function validateImagePath(
     );
   }
 
-  // Build the allowlist: /tmp/ (and macOS real /private/tmp/), os.tmpdir(),
-  // plus workspace directories passed by the caller. Use realpathSync to
-  // resolve symlinks (e.g. /tmp → /private/tmp on macOS).
+  // Build the allowlist: /tmp/ (and macOS real /private/tmp/) where it exists,
+  // os.tmpdir(), plus workspace directories passed by the caller. Use
+  // realpathSync to resolve symlinks (e.g. /tmp → /private/tmp on macOS).
   const ALLOWED_DIRS = [
-    '/tmp/',
-    realpathSync('/tmp/') + '/',
+    ...posixTmpDirs(),
     tmpdir() + '/',
     realpathSync(tmpdir()) + '/',
     ...workspaceDirs.map((d) => realpathSync(resolve(d)) + '/'),

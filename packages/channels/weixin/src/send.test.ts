@@ -308,6 +308,32 @@ describe('validateImagePath', () => {
     expect(validateImagePath(imagePath, [workspaceDir])).toBe(imagePath);
   });
 
+  describe('when /tmp does not exist, as on most Windows machines', () => {
+    const workspaceDir = 'D:\\WorkGroup\\QwenCode\\002';
+    const realpathWithoutTmp = (imagePath: string) => (p: string) => {
+      if (p === '/tmp/') throw new Error("ENOENT: lstat 'D:\\tmp'");
+      if (p.includes('hello.png')) return imagePath;
+      if (p.includes('QwenCode\\002')) return workspaceDir;
+      return p;
+    };
+
+    it('still allows an image inside the workspace directory', () => {
+      const imagePath = `${workspaceDir}\\hello.png`;
+      mockRealpathSync.mockImplementation(realpathWithoutTmp(imagePath));
+
+      expect(validateImagePath(imagePath, [workspaceDir])).toBe(imagePath);
+    });
+
+    it('still rejects an image outside the allowed directories', () => {
+      const imagePath = 'D:\\Other\\hello.png';
+      mockRealpathSync.mockImplementation(realpathWithoutTmp(imagePath));
+
+      expect(() => validateImagePath(imagePath, [workspaceDir])).toThrow(
+        'Image path outside allowed directories',
+      );
+    });
+  });
+
   it('rejects Windows paths in a sibling directory with the same prefix', () => {
     const imagePath = 'D:\\WorkGroup\\QwenCode\\0022\\hello.png';
     const workspaceDir = 'D:\\WorkGroup\\QwenCode\\002';
