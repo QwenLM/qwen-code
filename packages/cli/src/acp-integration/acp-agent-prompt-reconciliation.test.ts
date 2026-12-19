@@ -13,12 +13,10 @@ import type {
   LoadSessionRequest,
   LoadSessionResponse,
 } from '@agentclientprotocol/sdk';
-import {
-  ApprovalMode,
-  Config,
-  SessionService,
-  type SessionRestoreProjection,
-} from '@qwen-code/qwen-code-core';
+import type { SessionRestoreProjection } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
   type SessionPromptReconciliationResult,

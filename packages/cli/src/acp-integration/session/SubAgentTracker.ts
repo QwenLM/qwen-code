@@ -43,6 +43,12 @@ import {
   resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
+import {
+  createElicitationWithAbort,
+  type ElicitationRequester,
+  shouldUseFormElicitationForAskUser,
+  tryAskUserQuestionViaElicitation,
+} from './ask-user-elicitation.js';
 
 const debugLogger = createDebugLogger('ACP_SUBAGENT_TRACKER');
 
@@ -90,6 +96,10 @@ export class SubAgentTracker {
     ) => requestPermissionWithAbort(this.client, params, signal),
     private readonly permissionPersistencePolicy?: PermissionPersistencePolicy,
     private readonly parentAgent: AgentIdentity = ROOT_AGENT_IDENTITY,
+    private readonly elicitationRequester: ElicitationRequester = (
+      params,
+      signal,
+    ) => createElicitationWithAbort(this.client, params, signal),
   ) {
     this.toolCallEmitter = new ToolCallEmitter(ctx);
     // Subagent text is sent per-chunk (coalesce: false). Each chunk still goes
@@ -393,25 +403,47 @@ export class SubAgentTracker {
       };
 
       try {
-        // Request permission from client
-        const output = await this.permissionRequester(params, abortSignal);
-        const outcome = resolvePermissionOutcome(
-          output,
-          offeredPermissionOptions,
-        );
-        const rejectionReason = readPermissionRejectionReason(output, outcome);
+        const elicitationResult =
+          fullConfirmationDetails.type === 'ask_user_question' &&
+          shouldUseFormElicitationForAskUser(this.ctx.clientCapabilities)
+            ? await tryAskUserQuestionViaElicitation({
+                sessionId: this.ctx.sessionId,
+                toolCallId: event.callId,
+                details: fullConfirmationDetails,
+                signal: abortSignal,
+                requestElicitation: this.elicitationRequester,
+                logWarn: (message, error) => debugLogger.warn(message, error),
+              })
+            : undefined;
+
+        let outcome: ToolConfirmationOutcome;
+        let answers: Record<string, string> | undefined;
+        let rejectionReason: string | undefined;
+        let cancelReason: unknown;
+        if (elicitationResult) {
+          cancelReason =
+            elicitationResult._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+          outcome = elicitationResult.outcome;
+          answers = elicitationResult.answers;
+        } else {
+          // Request permission from client
+          const output = await this.permissionRequester(params, abortSignal);
+          outcome = resolvePermissionOutcome(output, offeredPermissionOptions);
+          rejectionReason = readPermissionRejectionReason(output, outcome);
+          cancelReason =
+            output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+          answers =
+            'answers' in output
+              ? (output.answers as Record<string, string> | undefined)
+              : undefined;
+        }
         const notice =
           outcome === ToolConfirmationOutcome.Cancel
-            ? unattendedPermissionNotice(
-                output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY],
-              )
+            ? unattendedPermissionNotice(cancelReason)
             : undefined;
         const cancelMessage = notice ?? rejectionReason;
         await event.respond(outcome, {
-          answers:
-            'answers' in output
-              ? (output.answers as Record<string, string> | undefined)
-              : undefined,
+          answers,
           ...(cancelMessage !== undefined ? { cancelMessage } : {}),
         });
         if (
