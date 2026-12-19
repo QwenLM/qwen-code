@@ -4038,6 +4038,11 @@ export interface GitHubPullRequestCommentActivity {
    * select the newest actionable comment when the latest is bot/self noise.
    */
   recentComments?: SessionPrCommentActivity[];
+  /**
+   * True when the raw candidate pool exceeded the bounded page size and older
+   * entries were sliced out of `recentComments`.
+   */
+  recentCommentsTruncated?: true;
   /** Latest sandboxed verification summary parsed from the recent issue-comment window. */
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
@@ -4156,6 +4161,8 @@ function parseGhPrCommentActivityRecord(
         ...(excerpt !== undefined ? { excerpt } : {}),
       }
     : undefined;
+  const recentCommentsTruncated =
+    candidates.length > MAX_RECENT_COMMENT_CANDIDATES;
   const recentComments = candidates
     .slice(-MAX_RECENT_COMMENT_CANDIDATES)
     .map((candidate) => candidate.comment);
@@ -4283,6 +4290,7 @@ function parseGhPrCommentActivityRecord(
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
     ...(recentComments.length > 0 ? { recentComments } : {}),
+    ...(recentCommentsTruncated ? { recentCommentsTruncated: true } : {}),
     ...(verification ? { verification } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }

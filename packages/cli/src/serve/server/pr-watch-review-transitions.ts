@@ -278,16 +278,19 @@ export function detectReviewAndCommentTransitions(
         );
         const commentCreatedAt =
           selectedTs !== undefined ? selected.createdAt : undefined;
-        out.push({
-          type: 'new_comment',
-          key: stableTransitionKey(identity, 'new_comment', commentId),
-          summary: formatNewCommentSummary(lang, sender),
-          detectedAt,
-          headSha: effectiveHead,
-          ...(sender ? { sender } : {}),
-          commentId,
-          ...(commentCreatedAt ? { commentCreatedAt } : {}),
-        });
+        const key = stableTransitionKey(identity, 'new_comment', commentId);
+        if (!previous.delivered?.includes(key)) {
+          out.push({
+            type: 'new_comment',
+            key,
+            summary: formatNewCommentSummary(lang, sender),
+            detectedAt,
+            headSha: effectiveHead,
+            ...(sender ? { sender } : {}),
+            commentId,
+            ...(commentCreatedAt ? { commentCreatedAt } : {}),
+          });
+        }
       }
     }
   }

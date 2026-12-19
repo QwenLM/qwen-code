@@ -673,6 +673,7 @@ describe('review and comment PR watch transitions', () => {
             author: 'github-actions[bot]',
           },
         ],
+        recentCommentsTruncated: true,
       }),
       now: () => Date.parse(T2),
     });
@@ -688,6 +689,10 @@ describe('review and comment PR watch transitions', () => {
       commentId: 'IC_human',
     });
     expect(reread.state.unresolvedReviewThreadsTruncated).toBe(true);
+    expect(reread.state.recentCommentsTruncated).toBe(true);
+    // Saturated bounded page: keep the previous latest-comment baseline so a
+    // comment hidden outside the slice is not permanently lost.
+    expect(reread.state.latestComment?.id).toBe('IC_1');
   });
 
   it('keeps pr-watch-store parsing backward compatible with legacy files and validates new optional pending fields', () => {
