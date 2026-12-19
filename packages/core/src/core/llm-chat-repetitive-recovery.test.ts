@@ -417,6 +417,46 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     expect(compressSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('only fires completion effects after the entire recovery turn fits', async () => {
+    const postCompact = vi.fn();
+    const invalidate = vi.fn();
+    vi.mocked(mockConfig.getHookSystem).mockReturnValue({
+      firePreCompactEvent: vi.fn(),
+      firePostCompactEvent: postCompact,
+    } as unknown as ReturnType<Config['getHookSystem']>);
+    vi.mocked(mockConfig.getMemoryManager).mockReturnValue({
+      invalidatePendingExtract: invalidate,
+    } as unknown as ReturnType<Config['getMemoryManager']>);
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText: vi.fn().mockResolvedValue({
+        text: '<state_snapshot>Job finished.</state_snapshot>',
+      }),
+    } as unknown as ReturnType<Config['getBaseLlmClient']>);
+    chat.setHistory(buildPollingHistory());
+    const before = chat.getHistory();
+    const compress = (text: string) =>
+      chat.tryCompress('admission', true, undefined, {
+        trigger: 'auto',
+        repetitiveToolCalls: true,
+        trailingNonToolPartsAfterRepetitiveCompaction: [{ text }],
+      });
+    const rejected = await compress('x'.repeat(127_950 * 4));
+    expect(rejected.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+    );
+    expect(chat.getHistory()).toEqual(before);
+    expect(postCompact).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+
+    const accepted = await compress('Report the outcome.');
+    expect(accepted.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(postCompact).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(chat.getHistory().at(-1)?.parts).toContainEqual({
+      text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER,
+    });
+  });
+
   it('respects cancellation during reactive compaction without mutating history', async () => {
     chat.setHistory(buildPollingHistory());
     const beforeLength = chat.getHistory().length;

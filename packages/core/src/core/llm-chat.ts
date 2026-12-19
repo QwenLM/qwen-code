@@ -858,6 +858,7 @@ interface TryCompressOptions extends rr.RepetitiveCompactionOptions {
    * post-compression guards that may roll the in-memory chat state back.
    */
   deferChatCompressionRecord?: boolean;
+  retryOverheadTokens?: number;
   /**
    * Forwarded to the compression side-query system prompt. Sourced from
    * `/compress <text>` invocation arg; appended after the base prompt as
@@ -3142,6 +3143,9 @@ export class LlmChat {
       options,
     );
     const service = new ChatCompressionService();
+    const buildCommit = (history: Content[]) =>
+      rr.buildRepetitiveHistoryCommit(history, options, excludeTrailing);
+    let prepared: ReturnType<typeof buildCommit> | undefined;
     const { newHistory, info } = await service.compress(this, {
       promptId,
       force,
@@ -3165,6 +3169,15 @@ export class LlmChat {
       repetitiveToolCalls: options?.repetitiveToolCalls,
       sourceHistory: excludeTrailing
         ? extractCuratedHistory(this.curatedBaseHistory().slice(0, -1))
+        : undefined,
+      prepareRetry: options?.repetitiveToolCalls
+        ? (summary) => {
+            prepared = buildCommit(summary);
+            return {
+              history: prepared.committedHistory,
+              overhead: options.retryOverheadTokens ?? 0,
+            };
+          }
         : undefined,
       signal,
       restoreRecentFiles: this.compressionObserverOptions?.restoreRecentFiles,
@@ -3194,11 +3207,9 @@ export class LlmChat {
       // explicit authoritative `false`.
       info.newTokenCountIsEstimated ??= true;
       const { committedHistory, recordedHistory } =
-        rr.buildRepetitiveHistoryCommit(newHistory, options, excludeTrailing);
-      if (options?.repetitiveToolCalls) {
-        // The service sized the summary before the recovery turn was added.
-        // A preserved prompt can already be in its estimate. Count the final
-        // history once and keep any higher estimate from the service.
+        prepared ?? buildCommit(newHistory);
+      // Keep the local guard for compression adapters that only return a summary.
+      if (!prepared && options?.repetitiveToolCalls) {
         info.newTokenCount = Math.max(
           info.newTokenCount,
           estimateContentTokens(
@@ -5373,6 +5384,14 @@ export class LlmChat {
                         isEstimated: reactiveOriginalTokenCountIsEstimated,
                       },
                       precomputedEffectiveTokens: reactiveOriginalTokenCount,
+                      retryOverheadTokens: Math.max(
+                        0,
+                        promptTokensForClamp -
+                          reactiveOriginalTokenCount -
+                          (self.promptCountIsEstimateDerived()
+                            ? ESTIMATE_CLAMP_OVERHEAD_PAD
+                            : 0),
+                      ),
                       // The ceiling this very error reported. Sizing the
                       // retry against the inferred window instead re-posts the
                       // oversize history to the server that just rejected it
