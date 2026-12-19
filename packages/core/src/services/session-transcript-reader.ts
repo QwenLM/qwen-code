@@ -6128,7 +6128,9 @@ export class SessionTranscriptReader {
     const deferredPreReadRecords = new Map<string, ChatRecord>();
     const dispatchRecord = (record: ChatRecord): void => {
       reconciliationRecords?.set(record.uuid, record);
-      if (modelSet.has(record.uuid)) apiHistory.add(record);
+      if (modelSet.has(record.uuid) || record.uuid === sessionSourceUuid) {
+        apiHistory.add(record);
+      }
       if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
       if (uiTelemetrySet.has(record.uuid)) {
         const uiEvent = (
