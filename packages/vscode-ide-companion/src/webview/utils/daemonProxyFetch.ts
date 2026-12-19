@@ -29,6 +29,7 @@ interface PendingProxyRequest {
   streamController?: ReadableStreamDefaultController<Uint8Array>;
   signal?: AbortSignal;
   onAbort?: () => void;
+  keepalive?: boolean;
 }
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
@@ -329,12 +330,14 @@ export function createWebviewDaemonProxyFetch(
     headers.forEach((value, name) => {
       serializedHeaders.push([name, value]);
     });
+    const keepalive = init?.keepalive === true;
 
     return new Promise<Response>((resolve, reject) => {
       const entry: PendingProxyRequest = {
         resolve,
         reject,
         signal,
+        keepalive,
       };
       if (signal) {
         entry.onAbort = () => {
@@ -369,6 +372,7 @@ export function createWebviewDaemonProxyFetch(
             ? { headers: serializedHeaders }
             : {}),
           ...(body ? { body } : {}),
+          ...(keepalive ? { keepalive: true } : {}),
         },
       });
     });
@@ -385,10 +389,14 @@ export function createWebviewDaemonProxyFetch(
     for (const requestId of Array.from(pending.keys())) {
       const entry = cleanupEntry(requestId);
       if (!entry) continue;
-      vscode.postMessage({
-        type: DAEMON_PROXY_MESSAGE_TYPES.abort,
-        data: { requestId },
-      });
+      // A teardown request must still reach the daemon: only the local promise
+      // is settled, the host keeps forwarding it.
+      if (!entry.keepalive) {
+        vscode.postMessage({
+          type: DAEMON_PROXY_MESSAGE_TYPES.abort,
+          data: { requestId },
+        });
+      }
       if (entry.reject) {
         entry.reject(error);
       } else if (entry.streamController) {

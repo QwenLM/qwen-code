@@ -21,18 +21,26 @@ export interface DaemonProxyBindingTarget {
   token?: string;
 }
 
+interface InFlightProxyRequest {
+  controller: AbortController;
+  clientAborted: boolean;
+  keepalive: boolean;
+  graceTimer?: ReturnType<typeof setTimeout>;
+}
+
 interface WebviewProxyState {
   target: {
     baseUrl: string;
     token?: string;
   };
-  inFlight: Map<
-    string,
-    { controller: AbortController; clientAborted: boolean }
-  >;
+  inFlight: Map<string, InFlightProxyRequest>;
 }
 
 const MAX_CONCURRENT_REQUESTS = 128;
+// A teardown request is in flight precisely because the webview is going away,
+// so unbinding must not abort it; the grace period bounds how long a hung
+// upstream may keep the host-side request alive afterwards.
+const KEEPALIVE_TEARDOWN_GRACE_MS = 5_000;
 const MAX_REQUEST_ID_LENGTH = 128;
 // Keep each base64-encoded chunk well below reverse-proxy / WebSocket frame caps.
 const MAX_CHUNK_BYTES = 256 * 1024;
@@ -79,7 +87,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseRequestPayload(data: unknown): DaemonProxyRequestPayload | null {
   if (!isRecord(data)) return null;
-  const { requestId, method, url, headers, body } = data;
+  const { requestId, method, url, headers, body, keepalive } = data;
   if (
     typeof requestId !== 'string' ||
     requestId.length === 0 ||
@@ -91,6 +99,9 @@ function parseRequestPayload(data: unknown): DaemonProxyRequestPayload | null {
     return null;
   }
   if (typeof url !== 'string' || url.length === 0) {
+    return null;
+  }
+  if (keepalive !== undefined && typeof keepalive !== 'boolean') {
     return null;
   }
   let parsedHeaders: Array<[string, string]> | undefined;
@@ -126,6 +137,7 @@ function parseRequestPayload(data: unknown): DaemonProxyRequestPayload | null {
     url,
     headers: parsedHeaders,
     body: parsedBody,
+    keepalive: keepalive === true,
   };
 }
 
@@ -219,6 +231,12 @@ export class WebviewDaemonProxy {
     if (!state) return;
     this.bindings.delete(webview);
     for (const entry of state.inFlight.values()) {
+      if (entry.keepalive) {
+        entry.graceTimer = setTimeout(() => {
+          entry.controller.abort(new TypeError('Daemon proxy closed'));
+        }, KEEPALIVE_TEARDOWN_GRACE_MS);
+        continue;
+      }
       entry.controller.abort(new TypeError('Daemon proxy closed'));
     }
     state.inFlight.clear();
@@ -324,7 +342,11 @@ export class WebviewDaemonProxy {
     }
 
     const controller = new AbortController();
-    const entry = { controller, clientAborted: false };
+    const entry: InFlightProxyRequest = {
+      controller,
+      clientAborted: false,
+      keepalive: payload.keepalive === true,
+    };
     state.inFlight.set(payload.requestId, entry);
 
     void this.executeRequest(webview, state, payload, targetUrl, entry);
@@ -336,7 +358,7 @@ export class WebviewDaemonProxy {
     state: WebviewProxyState,
     payload: DaemonProxyRequestPayload,
     targetUrl: string,
-    entry: { controller: AbortController; clientAborted: boolean },
+    entry: InFlightProxyRequest,
   ): Promise<void> {
     const { requestId, method } = payload;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -489,6 +511,9 @@ export class WebviewDaemonProxy {
         data: { requestId, name, message },
       });
     } finally {
+      if (entry.graceTimer) {
+        clearTimeout(entry.graceTimer);
+      }
       if (reader) {
         try {
           reader.releaseLock();

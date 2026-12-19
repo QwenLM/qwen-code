@@ -40,6 +40,11 @@ export interface DaemonProxyRequestPayload {
   url: string;
   headers?: Array<[string, string]>;
   body?: DaemonProxyRequestBody;
+  /**
+   * Teardown request (session detach) that must reach the daemon even though
+   * the webview is going away, mirroring the Fetch API's `keepalive`.
+   */
+  keepalive?: boolean;
 }
 
 export interface DaemonProxyAbortPayload {

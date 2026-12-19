@@ -50,7 +50,7 @@
 协议消息定义（`packages/vscode-ide-companion/src/webview/daemonProxyProtocol.ts`）：
 
 - **Webview → 扩展宿主**：
-  - `daemonProxyRequest`：`{ requestId, method, url, headers?, body?: { encoding: 'utf8' | 'base64', data } }`
+  - `daemonProxyRequest`：`{ requestId, method, url, headers?, body?: { encoding: 'utf8' | 'base64', data }, keepalive? }`
   - `daemonProxyAbort`：`{ requestId }`
 - **扩展宿主 → Webview**：
   - `daemonProxyResponse`：`{ requestId, status, statusText, headers, hasBody }`（收到响应头即刻发送，确保 SSE 流无需等待 EOF 即可建立）
@@ -70,7 +70,7 @@
 - **Token 隔离**：代理模式下 `runtime.token` 绝不出现在 `webShellBootstrap` 中。`WebviewDaemonProxy` 会剥离客户端传入的 `Authorization`、`Host`、`Cookie`、`Origin`、`Referer` 及逐跳头，再由宿主侧注入 `Authorization: Bearer <runtime.token>`。
 - **防 SSRF**：`WebviewDaemonProxy.bind()` 只接受 loopback 目标（`isLoopbackHostname`）。每条 `daemonProxyRequest` 的 URL 必须精确匹配哨兵 origin `http://qwen-daemon.invalid` 且 pathname 以单斜杠开头；宿主只提取 `pathname + search` 拼接到已绑定的 loopback `baseUrl`。出站请求强制使用 `redirect: 'manual'`，防止重定向跳离 loopback 或泄漏 bearer 头。
 - **防子 iframe 伪造**：`createWebviewDaemonProxyFetch` 丢弃所有 `event.origin` 与 webview 自身 origin 不一致的 `MessageEvent`，防止沙箱化的 MCP App（daemon loopback origin）与 artifact 预览（opaque origin）iframe 伪造 daemon 响应。不能改用 `event.source` 与 `window.parent` 比较：VS Code 的 webview preload 会把 `window.parent` 重新指向内容窗口自身，宿主消息永远匹配不上。
-- **资源上限与清理**：每个 webview 绑定最多允许 `128` 个并发在途请求。重新 bootstrap（`webShellReady`）、daemon 退出或被替换、侧边栏销毁、面板销毁及 provider 销毁时，均会解绑该 webview 并中止所有在途宿主请求与 SSE 流。
+- **资源上限与清理**：每个 webview 绑定最多允许 `128` 个并发在途请求。重新 bootstrap（`webShellReady`）、daemon 退出或被替换、侧边栏销毁、面板销毁及 provider 销毁时，均会解绑该 webview 并中止所有在途宿主请求与 SSE 流。标记为 `keepalive` 的请求（页面隐藏时发出的会话 detach）是例外：它们本就是因 webview 即将销毁才发出的，因此解绑时不会中止，而是允许其在宿主侧于 5 秒宽限上限内完成；webview 侧传输 `dispose()` 也只结算本地 promise，不发送 `daemonProxyAbort`。
 
 ## 风险与权衡
 
@@ -79,7 +79,7 @@
 
 ## 验证
 
-- **端到端协议与 SDK 测试**（`webviewDaemonProxy.test.ts`）：串联真实 `DaemonClient` → `createWebviewDaemonProxyFetch` → JSON 往返 `postMessage` 桥（`JSON.parse(JSON.stringify(...))`）→ `WebviewDaemonProxy` → 强制校验 `Authorization: Bearer <secret>` 的真实 loopback `node:http` 服务。覆盖 `/health`、`/capabilities`、`304`/`204` 空响应体、二进制上传下载、含跨分片多字节 UTF-8 字符与自定义响应头的分块 SSE、SSE 取消断开服务端连接、SSRF/非法 origin 拒绝、非父 frame 伪造拒绝以及宿主解绑清理。
+- **端到端协议与 SDK 测试**（`webviewDaemonProxy.test.ts`）：串联真实 `DaemonClient` → `createWebviewDaemonProxyFetch` → JSON 往返 `postMessage` 桥（`JSON.parse(JSON.stringify(...))`）→ `WebviewDaemonProxy` → 强制校验 `Authorization: Bearer <secret>` 的真实 loopback `node:http` 服务。覆盖 `/health`、`/capabilities`、`304`/`204` 空响应体、二进制上传下载、含跨分片多字节 UTF-8 字符与自定义响应头的分块 SSE、SSE 取消断开服务端连接、SSRF/非法 origin 拒绝、非父 frame 伪造拒绝以及宿主解绑清理，并覆盖 `keepalive` 拆卸请求在真实解绑与 webview 传输销毁两种场景下于上限内送达。
 - **宿主选择与接线测试**（`WebViewProvider.test.ts`）：覆盖 `UIKind.Web`、relay origin（`codespaces`）、空值与相对路径 `asExternalUri`（`""`、`./proxy/4101`）、带方括号 IPv6 回退、`daemonProxyRequest` 转发、daemon 退出解绑，以及本地 / Remote-SSH 直连路径保持不变。
 - **Webview 与 Web Shell 测试**（`EmbeddedApp.test.tsx`、`DaemonWorkspaceProvider.test.tsx`）：验证 `fetch` 透传到 `WebShellWithProviders`、`DaemonClient`、`DaemonAvailability`、`restFetch`、订阅操作以及重新 bootstrap 时的代理重建。
 - **真实浏览器 IDE 验证**：HTTPS 下的真实 `code-server` 端到端体验需要浏览器托管的 VS Code 服务环境，无头 CI 无法覆盖，需在真实 `code-server` 部署中手工确认。

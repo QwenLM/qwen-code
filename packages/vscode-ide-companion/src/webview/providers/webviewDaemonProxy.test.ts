@@ -469,6 +469,144 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
     await expect(requestPromise).rejects.toThrow(TypeError);
   });
 
+  it('delivers a keepalive session detach across an actual host unbind while cancelling ordinary requests', async () => {
+    let releaseResponses!: () => void;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponses = resolve;
+    });
+    const detachHits: Array<{ url: string; auth: string | undefined }> = [];
+    const server = await startLoopbackServer(async (req, res) => {
+      if (req.url?.endsWith('/detach')) {
+        detachHits.push({ url: req.url, auth: req.headers.authorization });
+      }
+      await responseGate;
+      if (!res.destroyed) {
+        res.writeHead(204).end();
+      }
+    });
+    cleanups.push(async () => {
+      releaseResponses();
+      await server.close();
+    });
+
+    const upstreamSignals: Record<string, AbortSignal | undefined> = {};
+    const upstreamFetch = vi.fn<typeof globalThis.fetch>((url, init) => {
+      upstreamSignals[new URL(String(url)).pathname] = init?.signal;
+      return globalThis.fetch(url, init);
+    });
+
+    const proxy = new WebviewDaemonProxy(upstreamFetch);
+    const { client, webviewTarget } = createJsonRoundTripBridge(proxy);
+    cleanups.push(() => {
+      client.dispose();
+      proxy.unbindAll();
+    });
+    proxy.bind(webviewTarget, {
+      baseUrl: server.baseUrl,
+      token: 'host-only-token',
+    });
+
+    const detach = client.fetch(
+      `${DAEMON_PROXY_BASE_URL}/session/sess-1/detach`,
+      { method: 'POST', keepalive: true },
+    );
+    const events = client.fetch(
+      `${DAEMON_PROXY_BASE_URL}/session/sess-1/events`,
+    );
+    await vi.waitFor(() => {
+      expect(detachHits).toHaveLength(1);
+      expect(upstreamSignals['/session/sess-1/events']).toBeDefined();
+    });
+
+    // The webview reloads or its panel is disposed while both are in flight.
+    proxy.unbind(webviewTarget);
+
+    expect(upstreamSignals['/session/sess-1/events']?.aborted).toBe(true);
+    expect(upstreamSignals['/session/sess-1/detach']?.aborted).toBe(false);
+    await expect(events).rejects.toThrow(TypeError);
+
+    releaseResponses();
+    // The webview is gone, so the caller still sees a failure — but the daemon
+    // received the teardown POST with the host-injected bearer token.
+    await expect(detach).rejects.toThrow(TypeError);
+    expect(detachHits).toEqual([
+      { url: '/session/sess-1/detach', auth: 'Bearer host-only-token' },
+    ]);
+  });
+
+  it('bounds a keepalive teardown request whose upstream never responds', async () => {
+    vi.useFakeTimers();
+    try {
+      let detachSignal: AbortSignal | undefined;
+      const upstreamFetch = vi.fn<typeof globalThis.fetch>((_url, init) => {
+        detachSignal = init?.signal;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(init.signal?.reason ?? new Error('aborted'));
+          });
+        });
+      });
+      const proxy = new WebviewDaemonProxy(upstreamFetch);
+      const { client, webviewTarget } = createJsonRoundTripBridge(proxy);
+      cleanups.push(() => {
+        client.dispose();
+        proxy.unbindAll();
+      });
+      proxy.bind(webviewTarget, { baseUrl: 'http://127.0.0.1:4101' });
+
+      const detach = client.fetch(
+        `${DAEMON_PROXY_BASE_URL}/session/sess-1/detach`,
+        { method: 'POST', keepalive: true },
+      );
+      // Attach a handler before advancing timers: the grace-period abort
+      // rejects this promise from inside the awaited timer run.
+      const detachOutcome = detach.catch((error: unknown) => error);
+      await vi.waitFor(() => expect(upstreamFetch).toHaveBeenCalledTimes(1));
+
+      proxy.unbind(webviewTarget);
+      expect(detachSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(detachSignal?.aborted).toBe(true);
+      expect(await detachOutcome).toBeInstanceOf(TypeError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps forwarding a keepalive teardown request when the webview transport is disposed', async () => {
+    const upstreamSignals: Record<string, AbortSignal | undefined> = {};
+    const upstreamFetch = vi.fn<typeof globalThis.fetch>((url, init) => {
+      upstreamSignals[new URL(String(url)).pathname] = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new Error('aborted'));
+        });
+      });
+    });
+    const proxy = new WebviewDaemonProxy(upstreamFetch);
+    const { client, webviewTarget } = createJsonRoundTripBridge(proxy);
+    cleanups.push(() => {
+      client.dispose();
+      proxy.unbindAll();
+    });
+    proxy.bind(webviewTarget, { baseUrl: 'http://127.0.0.1:4101' });
+
+    const detach = client.fetch(
+      `${DAEMON_PROXY_BASE_URL}/session/sess-1/detach`,
+      { method: 'POST', keepalive: true },
+    );
+    const health = client.fetch(`${DAEMON_PROXY_BASE_URL}/health`);
+    await vi.waitFor(() => expect(upstreamFetch).toHaveBeenCalledTimes(2));
+
+    client.dispose();
+
+    expect(upstreamSignals['/health']?.aborted).toBe(true);
+    expect(upstreamSignals['/session/sess-1/detach']?.aborted).toBe(false);
+    await expect(health).rejects.toThrow(TypeError);
+    await expect(detach).rejects.toThrow(TypeError);
+  });
+
   it('recovers cleanly across dispose -> attach cycles and rejects malformed headers without leaking slots', async () => {
     const upstreamFetch = vi.fn<typeof globalThis.fetch>(
       async () => new Response(null, { status: 204 }),
