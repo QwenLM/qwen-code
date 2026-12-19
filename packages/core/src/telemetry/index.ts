@@ -263,6 +263,23 @@ export type {
   DaemonPipeDirection,
 } from './daemon-metrics.js';
 export {
+  subscribeModelRouteHealth,
+  hasModelRouteHealthListeners,
+  emitModelRouteHealthEvent,
+  extractSanitizedEndpointHost,
+  resolveModelRouteKey,
+  isModelRouteHealthStatus,
+  parseProviderModelHealthEntry,
+  parseProviderModelHealthPayload,
+  type ModelRouteHealthSource,
+  type ModelRouteHealthStatus,
+  type ModelRouteHealthError,
+  type ModelRouteHealthMetrics,
+  type ModelRouteHealthEvent,
+  type ProviderModelHealthReport,
+  type ModelRouteHealthListener,
+} from './model-route-health.js';
+export {
   startEventLoopLagMonitor,
   type EventLoopLagMonitor,
   type EventLoopLagMonitorOptions,

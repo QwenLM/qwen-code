@@ -31,6 +31,7 @@ import {
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
 import {
@@ -163,11 +164,13 @@ import {
   parseOptionalApprovalMode,
   parseOptionalAutomaticMemory,
   parseOptionalPlanMode,
+  parseOptionalSessionDisplayName,
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
   parseSubSessionWorkspace,
 } from './session-request-parsers.js';
+import { applyInitialSessionDisplayName } from './session-initial-display-name.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import {
@@ -2571,6 +2574,8 @@ export function registerSessionRoutes(
     if (automaticMemory === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
+    const initialDisplayName = parseOptionalSessionDisplayName(body, res);
+    if (initialDisplayName === null) return;
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
 
@@ -2954,6 +2959,8 @@ export function registerSessionRoutes(
             .json({ error: slugError, code: 'worktree_invalid_slug' });
           return;
         }
+        await runtime.waitForBranchWorktreeRecovery?.();
+        assertRuntimeGenerationOpen?.();
         const [baseBranch, headCommit] = await Promise.all([
           wtService.getCurrentBranch().catch(() => undefined),
           getHeadCommit(workspaceCwd),
@@ -3291,6 +3298,12 @@ export function registerSessionRoutes(
                 activeBranchSessions.set(workspaceCwd, session.sessionId);
                 inFlightBranchWorkspaces.delete(workspaceCwd);
               }
+              applyInitialSessionDisplayName(
+                runtime,
+                session,
+                initialDisplayName,
+                daemonLog,
+              );
             }
           } catch (reapError) {
             daemonLog?.warn(
@@ -3319,6 +3332,12 @@ export function registerSessionRoutes(
               activeBranchSessions.set(workspaceCwd, session.sessionId);
               inFlightBranchWorkspaces.delete(workspaceCwd);
             }
+            applyInitialSessionDisplayName(
+              runtime,
+              session,
+              initialDisplayName,
+              daemonLog,
+            );
           }
         } else {
           // When an attaching client disconnects
@@ -3426,6 +3445,12 @@ export function registerSessionRoutes(
                 branch: worktreeMeta.branch,
               },
             );
+            applyInitialSessionDisplayName(
+              runtime,
+              session,
+              initialDisplayName,
+              daemonLog,
+            );
           }
           res.status(500).json({
             error: 'Failed to persist worktree session ownership',
@@ -3439,6 +3464,13 @@ export function registerSessionRoutes(
         activeBranchSessions.set(workspaceCwd, session.sessionId);
         inFlightBranchWorkspaces.delete(workspaceCwd);
       }
+
+      applyInitialSessionDisplayName(
+        runtime,
+        session,
+        initialDisplayName,
+        daemonLog,
+      );
 
       res.status(200).json(session);
     } catch (err) {
@@ -4130,6 +4162,8 @@ export function registerSessionRoutes(
             return;
           }
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
+          await runtime.waitForBranchWorktreeRecovery?.();
+          runtime.generationGuard?.assertOpen();
           if (runtime.bridge.getSessionSummary(sessionId).hasActivePrompt) {
             throw new BranchWhilePromptActiveError(sessionId);
           }
@@ -4966,6 +5000,7 @@ export function registerSessionRoutes(
         }
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        await runtime.waitForBranchWorktreeRecovery?.();
         runtime.generationGuard?.assertOpen();
         const result = await runtime.bridge.changeSessionCwd(
           sessionId,
@@ -5183,6 +5218,7 @@ export function registerSessionRoutes(
   registerSessionTranscriptRoutes(app, {
     archiveCoordinator,
     exportChannel: deps.exportChannel,
+    mutate,
     sendBridgeError,
     captureRuntimeGenerationAssertion,
     resolveQualifiedSessionTarget,
@@ -6934,7 +6970,7 @@ export function registerSessionRoutes(
         res.once('finish', onResFinish);
 
         let admission: SessionPromptAdmission;
-        let historyRecorded: Promise<void> | undefined;
+        let historyRecorded = false;
         const recordInputHistory = () => {
           if (
             historyRecorded ||
@@ -6949,22 +6985,21 @@ export function registerSessionRoutes(
             classification.submittedPrompt,
           );
           if (!historyText) return;
-          historyRecorded = runWithWorkspaceRuntimeStorage(runtime, () =>
+          historyRecorded = true;
+          void runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(
               runtime.workspaceCwd,
               'prompt',
               historyText,
-            )
-              .then(() => undefined)
-              .catch((err) => {
-                daemonLog?.warn('failed to record workspace input history', {
-                  sessionId,
-                  kind: 'prompt' satisfies WorkspaceInputHistoryKind,
-                  workspaceCwd: runtime.workspaceCwd,
-                  error: err instanceof Error ? err.message : String(err),
-                });
-              }),
-          );
+            ),
+          ).catch((err) => {
+            daemonLog?.warn('failed to record workspace input history', {
+              sessionId,
+              kind: 'prompt' satisfies WorkspaceInputHistoryKind,
+              workspaceCwd: runtime.workspaceCwd,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
         };
         let turnSkillLease: string | undefined;
         let skillDigest: string | undefined;
@@ -7253,7 +7288,6 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
-        await historyRecorded;
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
@@ -7838,7 +7872,7 @@ export function registerSessionRoutes(
           }
           const effective = runtime.bridge.initializeSessionTitle?.(
             sessionId,
-            initialDisplayName.slice(0, 256),
+            initialDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH),
             clientId !== undefined ? { clientId } : undefined,
           );
           invalidateSessionLists(runtime, ['active'], {
@@ -7861,7 +7895,7 @@ export function registerSessionRoutes(
               };
         const displayName =
           typeof rawDisplayName === 'string'
-            ? rawDisplayName.slice(0, 256)
+            ? rawDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH)
             : undefined;
         let effective: ReturnType<AcpSessionBridge['updateSessionMetadata']>;
         try {
@@ -7989,7 +8023,7 @@ export function registerSessionRoutes(
       try {
         const displayName =
           typeof rawDisplayName === 'string'
-            ? rawDisplayName.slice(0, 256)
+            ? rawDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH)
             : undefined;
         if (displayName !== undefined) {
           if (displayName.trim() === '') {

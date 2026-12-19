@@ -7,11 +7,11 @@
 import type { CommandModule } from 'yargs';
 import { getErrorMessage } from '../../utils/errors.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  ExtensionManager,
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
 import {
   requestConsentNonInteractive,
   requestConsentOrFail,

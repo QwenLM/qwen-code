@@ -3106,8 +3106,11 @@ describe('package scripts', () => {
     expect(workspaceTestStep).toContain(
       '.github/scripts/run-release-workspace-tests.sh',
     );
-    expect(workspaceTestScript).toContain('npm run test:release:workspaces');
-    expect(workspaceTestScript).not.toContain('npm run test:ci');
+    expect(workspaceTestScript).toContain(
+      "NODE_OPTIONS='--max-old-space-size=3072'",
+    );
+    expect(workspaceTestScript).toContain("'--coverage.enabled=false'");
+    expect(workspaceTestScript).not.toContain('npm run test:ci --workspaces');
     expect(scriptsTestStep).toContain('npm run test:scripts');
     for (const cappedStep of [workspaceTestStep, scriptsTestStep]) {
       for (const name of ['VITEST_MAX_THREADS', 'VITEST_MAX_FORKS']) {

@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { InvalidSessionMetadataError } from './bridgeErrors.js';
-
-const MAX_DISPLAY_NAME_LENGTH = 256;
 
 export function hasControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -21,11 +20,11 @@ export function hasControlCharacter(value: string): boolean {
 export function validateSessionDisplayName(displayName: string): void {
   if (
     typeof displayName !== 'string' ||
-    displayName.length > MAX_DISPLAY_NAME_LENGTH
+    displayName.length > SESSION_TITLE_MAX_LENGTH
   ) {
     throw new InvalidSessionMetadataError(
       'displayName',
-      `must be a string of at most ${MAX_DISPLAY_NAME_LENGTH} characters`,
+      `must be a string of at most ${SESSION_TITLE_MAX_LENGTH} characters`,
     );
   }
   if (hasControlCharacter(displayName)) {

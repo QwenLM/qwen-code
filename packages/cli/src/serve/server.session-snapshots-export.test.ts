@@ -15,7 +15,8 @@ import {
   WS_DIFFERENT,
 } from './__tests__/server-test-fixture.js';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { SessionService, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { GoalSnapshotV2 } from '@qwen-code/qwen-code-core';
 import { SessionNotFoundError } from './acp-session-bridge.js';
 import type {

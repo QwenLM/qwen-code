@@ -39,6 +39,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -707,6 +708,10 @@ export class DaemonSessionClient {
 
   get planModeApplied(): DaemonSession['planModeApplied'] {
     return this.session.planModeApplied;
+  }
+
+  get displayName(): DaemonSession['displayName'] {
+    return this.session.displayName;
   }
 
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
@@ -1491,6 +1496,24 @@ export class DaemonSessionClient {
     );
   }
 
+  addTurnBookmark(turnId: string): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.addSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
+  removeTurnBookmark(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.removeSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
   removePendingPrompt(
     promptId: string,
   ): Promise<DaemonRemovePendingPromptResult> {
@@ -1734,11 +1757,15 @@ export class DaemonSessionClient {
     initialDisplayName?: string;
     pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
   }): Promise<SessionMetadataResult> {
-    return await this.client.updateSessionMetadata(
+    const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,
       this.clientId,
     );
+    if (result.displayName !== undefined) {
+      this.session.displayName = result.displayName;
+    }
+    return result;
   }
 
   events(
