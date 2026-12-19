@@ -277,6 +277,14 @@ describe('web-shell i18n catalog', () => {
     ).toContain('設為 0 只關閉自動清掃，不禁止明確復原快照');
   });
 
+  it('localizes the font-scale controls in zh-TW through the shared catalog spread', () => {
+    expect(getTranslator('zh-TW')('fontScale.option.standard')).toBe('標準');
+    expect(getTranslator('zh-TW')('settings.label.ui.fontSize')).toBe(
+      '字體大小',
+    );
+    expect(getTranslator('zh-TW')('fontScale.groupLabel')).toBe('字體大小選項');
+  });
+
   it('labels the incremental session expansion with its count in both locales', () => {
     expect(getTranslator('en')('sidebar.showMoreSessions', { count: 10 })).toBe(
       'Show 10 more',
@@ -1979,6 +1987,15 @@ describe('PR attention catalog parity', () => {
 });
 
 const AUTOFIX_PR_ENTRY_KEYS = [
+  'autofixPrWatches.health.initializing',
+  'autofixPrWatches.health.watching',
+  'autofixPrWatches.health.fixing',
+  'autofixPrWatches.health.stalled',
+  'autofixPrWatches.health.degraded',
+  'autofixPrWatches.health.needs_human',
+  'autofixPrWatches.health.paused',
+  'autofixPrWatches.health.completed',
+  'autofixPrWatches.manualRecovery',
   'autofixPrWatches.addWatch',
   'autofixPrWatches.resume',
   'autofixPrWatches.resumeHint',
@@ -1990,6 +2007,7 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.stopNewSessionHint',
   'autofixPrWatches.resumeFailed',
   'autofixPrWatches.startFailed',
+  'autofixPrWatches.fleetPaused',
   'autofixPr.action.start',
   'autofixPr.action.startHint',
   'autofixPr.action.startInSessionHint',
@@ -2073,6 +2091,13 @@ describe('autofix-pr entry points catalog parity', () => {
     for (const key of AUTOFIX_PR_ENTRY_KEYS) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
+      if (
+        /^autofixPrWatches\.(health\.|manualRecovery|resume|fleetPaused$)/.test(
+          key,
+        )
+      ) {
+        expect(getTranslator('ar')(key, vars)).not.toBe(en);
+      }
       for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
