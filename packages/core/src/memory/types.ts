@@ -70,6 +70,12 @@ export interface AutoMemoryMetadata {
   lastDreamTouchedTopics?: AutoMemoryType[];
   lastDreamStatus?: 'updated' | 'noop';
   recentSessionIdsSinceDream?: string[];
+  /** A capacity pass does not consume the ordinary transcript watermark. */
+  lastCapacityDream?: {
+    fingerprint: string;
+    completedAt?: string;
+    sessionId?: string;
+  };
   /**
    * Outcome of the one-time import from the pre-injective (`sanitizeCwd`) key.
    * Recorded for both outcomes so a later read never re-imports a shared

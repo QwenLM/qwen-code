@@ -97,7 +97,7 @@ ALTER TABLE ma_tool_execution
 #### 为 S4 预置的 Repository 读写接口
 
 - **`TurnExecutionStore`**：
-  - `mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings)` —— 事务内行锁合并，仅更新 `ma_turn.phase_timings_json`。
+  - `mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings)` —— 不开事务的比较并写入（compare-and-set）合并，仅更新 `ma_turn.phase_timings_json`：一个 Turn 的首次写入只有一条条件 UPDATE；并发写入失败时重读该列再重试（最多三次，尽力而为）。
 - **`SessionQueryStore`**（返回 `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)`）：
   - `findTurnPhaseDiagnostics(String tenantId, String sessionId, String turnId)`
   - `listTurnPhaseDiagnostics(String tenantId, String sessionId)`

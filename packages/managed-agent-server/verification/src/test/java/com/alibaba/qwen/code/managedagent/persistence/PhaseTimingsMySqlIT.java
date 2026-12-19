@@ -102,6 +102,30 @@ class PhaseTimingsMySqlIT {
     }
 
     @Test
+    void turnPhaseTimingsMergeKeepsAnotherWriterThatLandsBeforeItsUpdate() {
+        TurnPhaseTimings peer = new TurnPhaseTimings(120L, null, null, null, 3);
+        JdbcTemplate racing = new ManagedSchemaJdbcTemplate(source) {
+            private boolean raced;
+
+            @Override
+            public int update(String sql, Object... args) {
+                if (!raced && sql.startsWith("UPDATE ma_turn SET phase_timings_json")) {
+                    raced = true;
+                    new AgentTurnPhaseTimings(jdbc).mergeTurnPhaseTimings(TENANT, SESSION, "turn", peer);
+                }
+                return super.update(sql, args);
+            }
+        };
+
+        new AgentTurnPhaseTimings(racing).mergeTurnPhaseTimings(TENANT, SESSION, "turn",
+                new TurnPhaseTimings(null, 50L, 500L, null, 1));
+
+        assertThat(new AgentTurnPhaseTimings(jdbc).findTurnPhaseDiagnostics(TENANT, SESSION, "turn")
+                .orElseThrow().phaseTimings())
+                .isEqualTo(new TurnPhaseTimings(120L, 50L, 500L, null, 3));
+    }
+
+    @Test
     void mergesToolExecutionPhaseTimingsAndActionApprovalWaitOnMysql() {
         JdbcToolExecutionRepository executions = prepareToolExecution("exec-approval", "call");
         executions.mergePhaseTimings("exec-approval", new ToolPhaseTimings(null, 20L, 30L, 40L));

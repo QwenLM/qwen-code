@@ -179,6 +179,19 @@ async function routeP1ManagedTrajectoryApi(
     if (path.endsWith('/session-stats/query')) {
       return route.fulfill({ json: TRAJECTORY_STATS });
     }
+    if (path.endsWith('/tool-details/get')) {
+      return route.fulfill({
+        json: {
+          input: { command: 'npm run build' },
+          inputStatus: 'available',
+          output: 'Build finished cleanly.',
+          error: null,
+          truncated: false,
+          resultStatus: 'available',
+          mediaOmitted: false,
+        },
+      });
+    }
     if (path.endsWith('/session-turn-timings/query')) {
       if (turnTimingsStatus === 200) {
         return route.fulfill({ json: P1_TURN_TIMINGS });

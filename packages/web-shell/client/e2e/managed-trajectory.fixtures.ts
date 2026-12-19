@@ -254,6 +254,18 @@ export async function routeManagedTrajectoryApi(page: Page) {
       });
     if (path.endsWith('/session-stats/query'))
       return route.fulfill({ json: TRAJECTORY_STATS });
+    if (path.endsWith('/tool-details/get'))
+      return route.fulfill({
+        json: {
+          input: { path: 'note.txt' },
+          inputStatus: 'available',
+          output: 'hello',
+          error: null,
+          truncated: false,
+          resultStatus: 'available',
+          mediaOmitted: false,
+        },
+      });
     if (path.endsWith('/deliverables/query'))
       return route.fulfill({
         json: { data: [], nextCursor: null, hasMore: false },

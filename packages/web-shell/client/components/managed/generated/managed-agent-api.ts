@@ -3842,6 +3842,7 @@ export interface components {
             sessionId: string;
             turnIds?: string[] | null;
             cursor?: string | null;
+            /** @description Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with hasMore set and nextCursor omitted. */
             limit?: number | null;
         };
         ManagedTurnPhaseTimings: {
