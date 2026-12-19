@@ -4503,6 +4503,8 @@ function WorkspaceFilePreview({
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const workspaceActions = useMemo<ArtifactWorkspaceActions>(
     () => ({
       ...actions,
@@ -4511,15 +4513,18 @@ function WorkspaceFilePreview({
           return await actions.stat(path);
         } catch (error) {
           if (error instanceof Error && /\bENOENT\b/.test(error.message)) {
-            throw new Error(t('rightPanel.savedContentUnavailable'), {
-              cause: error,
-            });
+            throw new Error(
+              tRef.current('rightPanel.savedContentUnavailable'),
+              {
+                cause: error,
+              },
+            );
           }
           throw error;
         }
       },
     }),
-    [actions, t],
+    [actions],
   );
   if (isDocxFile(workspacePath, previewMimeType || previewData?.type)) {
     return (
