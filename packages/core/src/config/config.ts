@@ -2182,6 +2182,8 @@ export interface ConfigInitializeOptions {
    * is absent from the registry.
    */
   lenientToolWarmup?: boolean;
+  /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
+  skipBuiltinTools?: boolean;
 }
 
 const DEFAULT_BARE_CORE_TOOLS = [
@@ -2749,6 +2751,7 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
+  private skipBuiltinTools = false;
   private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private prepareBundledGeneratedUi?: (
     workspaceTrusted: boolean,
@@ -4089,6 +4092,7 @@ export class Config {
   private async initializeOnce(
     options?: ConfigInitializeOptions,
   ): Promise<void> {
+    this.skipBuiltinTools = options?.skipBuiltinTools === true;
     const ripgrepAbort = new AbortController();
     let ripgrepAvailability: Promise<boolean> | undefined;
     try {
@@ -4119,6 +4123,7 @@ export class Config {
         this.getExperimentalZedIntegration() &&
         this.getUseRipgrep() &&
         this.sessionExecutionEngine !== 'managed' &&
+        !this.skipBuiltinTools &&
         !this.getExecutionEnvironment() &&
         !this.shellExecutionSandbox &&
         !this.getBareMode()
@@ -4427,9 +4432,12 @@ export class Config {
       options?.skipMcpDiscovery === true;
 
     recordStartupEvent('config_initialize_tool_registry_start');
+    const skipBuiltinTools = this.skipBuiltinTools && !this.isOmniEnabled();
     this.toolRegistry = await this.createToolRegistry(
       options?.sendSdkMcpMessage,
-      skipInlineMcpDiscovery ? { skipDiscovery: true } : undefined,
+      skipInlineMcpDiscovery || skipBuiltinTools
+        ? { skipDiscovery: skipInlineMcpDiscovery, skipBuiltinTools }
+        : undefined,
       ripgrepAvailability,
     );
     options?.signal?.throwIfAborted();
@@ -4460,7 +4468,7 @@ export class Config {
     // read-only replay Configs pass `lenientToolWarmup` so a tool that cannot be
     // constructed under their deliberately-skipped subsystems (e.g. SkillTool without
     // a SkillManager) is logged and skipped instead of aborting initialize().
-    if (!this.provisionalWorkspace) {
+    if (!this.provisionalWorkspace && !skipBuiltinTools) {
       recordStartupEvent('config_initialize_tool_warmup_start');
       await this.toolRegistry.warmAll({
         strict: options?.lenientToolWarmup !== true,
@@ -5973,6 +5981,7 @@ export class Config {
       this.initialized &&
       this.toolRegistry &&
       !this.shellExecutionSandbox &&
+      !this.skipBuiltinTools &&
       this.sessionExecutionEngine !== 'managed'
     ) {
       await this.syncWebSearchToolRegistration(this.toolRegistry);
@@ -14032,7 +14041,11 @@ export class Config {
 
   async createToolRegistry(
     sendSdkMcpMessage?: SendSdkMcpMessage,
-    options?: { skipDiscovery?: boolean; forSubAgent?: boolean },
+    options?: {
+      skipDiscovery?: boolean;
+      forSubAgent?: boolean;
+      skipBuiltinTools?: boolean;
+    },
     ripgrepAvailability?: Promise<boolean>,
   ): Promise<ToolRegistry> {
     const registry = new ToolRegistry(
@@ -14045,6 +14058,11 @@ export class Config {
     if (this.sessionExecutionEngine === 'managed') {
       this.applyPendingMcpBudgetCallback(registry);
       await this.registerManagedRuntimeTools(registry);
+      return registry;
+    }
+    if (options?.skipBuiltinTools) {
+      this.applyPendingMcpBudgetCallback(registry);
+      if (!options.skipDiscovery) await registry.discoverAllTools();
       return registry;
     }
 
