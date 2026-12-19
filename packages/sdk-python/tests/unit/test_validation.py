@@ -513,6 +513,36 @@ def test_timeout_rejects_boolean_value() -> None:
         TimeoutOptions.from_mapping({"stream_close": True})
 
 
+def test_timeout_rejects_non_finite_control_request() -> None:
+    # ``float("inf")`` is not accepted by the merged TimeoutOptions validation;
+    # it must fail before an initialize payload can serialize ``Infinity``.
+    pattern = r"timeout\.control_request must be a positive finite number"
+    with pytest.raises(ValueError, match=pattern):
+        TimeoutOptions.from_mapping({"control_request": float("inf")})
+
+
+def test_timeout_rejects_control_request_that_overflows_in_milliseconds() -> None:
+    # Finite seconds still overflow when multiplied by 1000 for the payload.
+    pattern = r"timeout\.control_request must not exceed"
+    with pytest.raises(ValueError, match=pattern):
+        TimeoutOptions.from_mapping({"control_request": 1e306})
+
+
+def test_timeout_keeps_infinite_local_only_budgets() -> None:
+    # Upstream validates every timeout field as a positive finite number, so
+    # local-only fields share that contract.
+    pattern = r"timeout\.(can_use_tool|stream_close) must be a positive finite number"
+    with pytest.raises(ValueError, match=pattern):
+        TimeoutOptions.from_mapping({"can_use_tool": float("inf")})
+    with pytest.raises(ValueError, match=pattern):
+        TimeoutOptions.from_mapping({"stream_close": float("inf")})
+
+
+def test_timeout_rejects_oversized_control_request_built_directly() -> None:
+    with pytest.raises(ValueError, match=r"must not exceed"):
+        TimeoutOptions(control_request=1e306)
+
+
 def test_rejects_invalid_max_tool_calls() -> None:
     with pytest.raises(ValidationError, match="max_tool_calls"):
         validate_query_options(QueryOptions(max_tool_calls=-2))

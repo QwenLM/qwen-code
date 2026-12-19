@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import time
 from collections.abc import AsyncIterable, Mapping, MutableMapping
 from dataclasses import dataclass, replace
 from types import TracebackType
@@ -178,7 +179,18 @@ class Query:
 
     async def _initialize(self) -> None:
         try:
-            payload: dict[str, Any] = {"hooks": None}
+            control_request_ms = self._options.timeout.control_request * 1000
+            deadline_unix_ms = time.time() * 1000 + control_request_ms
+            payload: dict[str, Any] = {
+                "hooks": None,
+                # The CLI bounds its deferred initialize reply below this
+                # budget, so it must carry the caller's value rather than
+                # leaving the CLI to assume the default.
+                "timeout": {
+                    "controlRequest": control_request_ms,
+                    "controlRequestDeadlineUnixMs": deadline_unix_ms,
+                },
+            }
             if self._options.mcp_servers:
                 payload["mcpServers"] = self._options.mcp_servers
             if self._options.agents:
