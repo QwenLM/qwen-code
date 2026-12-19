@@ -167,10 +167,15 @@ describe('resolveAppLiveStateWorkspaceCwds', () => {
   it('covers trusted Live connection workspaces from the App poller in sidebar layouts', () => {
     const liveA = ws('/live-a', { kind: 'live' });
     const liveB = ws('/live-b', { kind: 'live' });
+    const liveUntrusted = ws('/live-untrusted', {
+      kind: 'live',
+      trusted: false,
+    });
+    const liveRelative = ws('relative-live', { kind: 'live' });
     const base = {
       sidebarEnabled: true,
-      workspaces: [liveA, liveB],
-      trustedLiveWorkspaces: [liveA, liveB],
+      workspaces: [liveA, liveB, liveUntrusted, liveRelative],
+      trustedLiveWorkspaces: [liveA, liveB, liveUntrusted, liveRelative],
       splitPaneWorkspaces: [],
       overviewLiveStateWorkspaceCwds: [],
       connectionSessionId: 'live-session',
@@ -188,6 +193,12 @@ describe('resolveAppLiveStateWorkspaceCwds', () => {
         getLiveStateUserCount: (cwd: string) => (cwd === '/live-a' ? 1 : 0),
       }),
     ).toEqual(['/live-b']);
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        connectionSessionId: undefined,
+      }),
+    ).toEqual([]);
     expect(
       resolveAppLiveStateWorkspaceCwds({
         ...base,
