@@ -29,7 +29,6 @@ import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
-import { ENVIRONMENT_TASK_MESSAGES_ZH_TW } from './components/panels/environment-task-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW } from './components/managed/local-workspace-managed-import-messages.js';
@@ -7579,7 +7578,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
-  ...ENVIRONMENT_TASK_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,

@@ -107,11 +107,15 @@ completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引�
   - `formatTaskSecondaryMeta(task, t)`：生成紧凑多语言副指标——Shell 显示耗时与退出码，
     Monitor 显示耗时、事件数与丢弃行数，SubAgent 显示耗时与最新 `recentActivities`
     （或工具调用次数），Workflow 显示耗时与阶段/派发进度。
-- 新增交互式专用多语言目录 `environment-task-messages.ts` 及对应
-  `.transcript-stub.ts`，同步覆盖全部 5 套语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），
-  并在 HTML 导出包构建中替换为 stub，守住 `packages/web-templates` 体积预算。
-- 更新 `EnvironmentPanel.tsx` 与 `EnvironmentPanel.module.css`，同时作用于
-  `Background tasks` 与 `Subagents` 两个区块：
+- 新增交互式专用多语言目录 `environment-task-messages.ts`，同步覆盖全部 5 套语言
+  （`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并入既有 transcript-stubbed 的
+  `task-observability-messages` 目录，使 HTML 导出包不含这些键并守住
+  `packages/web-templates` 体积预算。
+- 更新 `EnvironmentPanel.tsx`、`EnvironmentPanel.module.css` 以及任务面板专用的
+  `EnvironmentPanel.tasks.module.css`，同时作用于 `Background tasks` 与 `Subagents`
+  两个区块；任务专用规则放在独立 CSS module，因为共享的
+  `EnvironmentPanel.module.css` 也被 transcript 可达的 source 组件引用，拆开可避免
+  任务样式泄漏进文档导出包。
   - 标题旁显示计数徽标（存在运行中任务时高亮展示 `running/total`，否则展示 `total`），
     可见数字标记 `aria-hidden`，由 `sr-only` 多语言文案向读屏器提供完整标签。
   - 使用共享标题格式化（被精简或用描述替代时在 `title` 保留完整命令），标题下方显示

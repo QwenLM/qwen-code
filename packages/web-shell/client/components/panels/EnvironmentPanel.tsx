@@ -57,6 +57,7 @@ import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
+import taskStyles from './EnvironmentPanel.tasks.module.css';
 import { SourcesSection, type SourcesState } from './SourcesSection';
 import { SubSessionFleetPanel } from './SubSessionFleetPanel';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
@@ -625,14 +626,14 @@ export function EnvironmentPanel({
               <li key={task.id}>
                 <button
                   type="button"
-                  className={styles.task}
+                  className={taskStyles.task}
                   data-running={
                     isTaskInProgress(task.status) ? 'true' : undefined
                   }
                   disabled={!onOpenAgent}
                   onClick={() => onOpenAgent?.(task)}
                 >
-                  <span className={styles.taskBody}>
+                  <span className={taskStyles.taskBody}>
                     <span className={styles.taskLabel}>
                       {!isForkAgent(task) && (
                         <span
@@ -655,8 +656,8 @@ export function EnvironmentPanel({
                       <span
                         className={
                           isForkAgent(task)
-                            ? styles.taskMeta
-                            : `${styles.taskMeta} ${styles.taskMetaIndented}`
+                            ? taskStyles.taskMeta
+                            : `${taskStyles.taskMeta} ${taskStyles.taskMetaIndented}`
                         }
                         title={meta}
                       >
@@ -664,7 +665,10 @@ export function EnvironmentPanel({
                       </span>
                     )}
                   </span>
-                  <span className={styles.taskStatus} data-status={task.status}>
+                  <span
+                    className={taskStyles.taskStatus}
+                    data-status={task.status}
+                  >
                     {taskStatusIcon(task.status)}
                     {t(taskStatusKey(task.status))}
                   </span>
@@ -685,8 +689,8 @@ export function EnvironmentPanel({
                   <span
                     className={
                       partitionedAgents.runningCount > 0
-                        ? styles.sectionCountActive
-                        : styles.sectionCount
+                        ? taskStyles.sectionCountActive
+                        : taskStyles.sectionCount
                     }
                     data-testid="environment-agents-count"
                   >
@@ -730,10 +734,10 @@ export function EnvironmentPanel({
                     </ul>
                   )}
                   {showSettledDisclosure && (
-                    <div className={styles.settledGroup}>
+                    <div className={taskStyles.settledGroup}>
                       <button
                         type="button"
-                        className={styles.settledToggle}
+                        className={taskStyles.settledToggle}
                         data-testid="environment-agents-settled-toggle"
                         data-expanded={settledOpen ? 'true' : 'false'}
                         aria-expanded={settledOpen}
@@ -743,7 +747,7 @@ export function EnvironmentPanel({
                         onClick={() => setAgentsSettledExpanded(!settledOpen)}
                       >
                         <ChevronRightIcon
-                          className={`${styles.settledChevron} rtl:-scale-x-100`}
+                          className={`${taskStyles.settledChevron} rtl:-scale-x-100`}
                           aria-hidden="true"
                         />
                         <span>
@@ -755,7 +759,7 @@ export function EnvironmentPanel({
                       {settledOpen && (
                         <ul
                           id={agentsSettledListId}
-                          className={`${styles.tasks} ${styles.settledList}`}
+                          className={`${styles.tasks} ${taskStyles.settledList}`}
                         >
                           {partitionedAgents.settled.map((task) =>
                             renderAgentRow(task),
@@ -815,26 +819,29 @@ export function EnvironmentPanel({
               <li key={`${task.kind}:${task.id}`}>
                 <button
                   type="button"
-                  className={styles.task}
+                  className={taskStyles.task}
                   data-running={
                     isTaskInProgress(task.status) ? 'true' : undefined
                   }
                   onClick={() => onOpenTask(task)}
                 >
-                  <span className={styles.taskIcon}>{taskIcon(task)}</span>
-                  <span className={styles.taskBody}>
+                  <span className={taskStyles.taskIcon}>{taskIcon(task)}</span>
+                  <span className={taskStyles.taskBody}>
                     <span className={styles.taskLabel}>
                       <span className={styles.taskName} title={tooltip}>
                         {displayLabel}
                       </span>
                     </span>
                     {meta && (
-                      <span className={styles.taskMeta} title={meta}>
+                      <span className={taskStyles.taskMeta} title={meta}>
                         {meta}
                       </span>
                     )}
                   </span>
-                  <span className={styles.taskStatus} data-status={task.status}>
+                  <span
+                    className={taskStyles.taskStatus}
+                    data-status={task.status}
+                  >
                     {taskStatusIcon(task.status)}
                     {t(taskStatusKey(task.status))}
                   </span>
@@ -854,8 +861,8 @@ export function EnvironmentPanel({
                 <span
                   className={
                     partitionedTasks.runningCount > 0
-                      ? styles.sectionCountActive
-                      : styles.sectionCount
+                      ? taskStyles.sectionCountActive
+                      : taskStyles.sectionCount
                   }
                   data-testid="environment-tasks-count"
                 >
@@ -887,10 +894,10 @@ export function EnvironmentPanel({
                     </ul>
                   )}
                   {showSettledDisclosure && (
-                    <div className={styles.settledGroup}>
+                    <div className={taskStyles.settledGroup}>
                       <button
                         type="button"
-                        className={styles.settledToggle}
+                        className={taskStyles.settledToggle}
                         data-testid="environment-tasks-settled-toggle"
                         data-expanded={settledOpen ? 'true' : 'false'}
                         aria-expanded={settledOpen}
@@ -900,7 +907,7 @@ export function EnvironmentPanel({
                         onClick={() => setTasksSettledExpanded(!settledOpen)}
                       >
                         <ChevronRightIcon
-                          className={`${styles.settledChevron} rtl:-scale-x-100`}
+                          className={`${taskStyles.settledChevron} rtl:-scale-x-100`}
                           aria-hidden="true"
                         />
                         <span>
@@ -912,7 +919,7 @@ export function EnvironmentPanel({
                       {settledOpen && (
                         <ul
                           id={tasksSettledListId}
-                          className={`${styles.tasks} ${styles.settledList}`}
+                          className={`${styles.tasks} ${taskStyles.settledList}`}
                         >
                           {partitionedTasks.settled.map(renderTaskRow)}
                         </ul>
@@ -1013,7 +1020,10 @@ export function EnvironmentPanel({
                         onClick={() => onOpenScheduledTask?.(entry)}
                         disabled={!onOpenScheduledTask}
                       >
-                        <span className={styles.taskIcon} aria-hidden="true">
+                        <span
+                          className={taskStyles.taskIcon}
+                          aria-hidden="true"
+                        >
                           {entry.scope === 'session' &&
                           entry.source === 'wakeup' ? (
                             <RefreshCwIcon />

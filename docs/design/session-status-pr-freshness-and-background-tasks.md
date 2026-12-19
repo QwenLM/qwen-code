@@ -139,12 +139,17 @@ Shell and the daemon status endpoint:
     metrics — shell runtime + exit code, monitor runtime + event count +
     dropped lines, subagent runtime + latest `recentActivities` entry (or tool
     count), workflow runtime + phase/dispatch progress.
-- Add an interactive-only message catalog
-  (`environment-task-messages.ts` + `.transcript-stub.ts`) covering all five
-  shipped locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) and stubbed out of the
-  HTML transcript export bundle to keep the web-templates bundle budget intact.
-- Update `EnvironmentPanel.tsx` and `EnvironmentPanel.module.css` for both
-  `Background tasks` and `Subagents`:
+- Add an interactive-only message catalog (`environment-task-messages.ts`)
+  covering all five shipped locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) and
+  folded into the transcript-stubbed `task-observability-messages` catalogs so
+  the HTML transcript export bundle carries none of its keys and the
+  web-templates bundle budget stays intact.
+- Update `EnvironmentPanel.tsx`, `EnvironmentPanel.module.css`, and the
+  task-panel-only `EnvironmentPanel.tasks.module.css` for both
+  `Background tasks` and `Subagents`: the task rules live in their own CSS
+  module because the shared `EnvironmentPanel.module.css` is also imported by
+  transcript-reachable source components, so keeping task-only CSS out of it
+  avoids leaking into the document export bundle.
   - Display running/total count badges (`running/total` highlighted when
     `running > 0`, otherwise `total`) whose visible count is `aria-hidden`
     while an `sr-only` localized label carries the full accessible text.

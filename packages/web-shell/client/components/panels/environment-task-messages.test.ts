@@ -4,11 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { getTranslator } from '../../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
+import {
+  TASK_OBSERVABILITY_MESSAGES_AR,
+  TASK_OBSERVABILITY_MESSAGES_EN,
+  TASK_OBSERVABILITY_MESSAGES_RU,
+  TASK_OBSERVABILITY_MESSAGES_ZH,
+  TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+} from '../tasks/task-observability-messages';
 import {
   ENVIRONMENT_TASK_MESSAGES_AR,
   ENVIRONMENT_TASK_MESSAGES_EN,
@@ -16,52 +21,30 @@ import {
   ENVIRONMENT_TASK_MESSAGES_ZH,
   ENVIRONMENT_TASK_MESSAGES_ZH_TW,
 } from './environment-task-messages';
-import * as transcriptStub from './environment-task-messages.transcript-stub';
-
-const CONFIG_PATH = resolve(import.meta.dirname, '../../../vite.lib.config.ts');
-const MODULE = './client/components/panels/environment-task-messages.ts';
-const STUB =
-  './client/components/panels/environment-task-messages.transcript-stub.ts';
-
-function transcriptStubPairs(): string[][] {
-  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
-  if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
-  const end = source.indexOf('\n);', start);
-  if (end < 0) throw new Error('TRANSCRIPT_STUBS map is not closed');
-  const pairs: string[][] = [];
-  for (const match of source
-    .slice(start, end)
-    .matchAll(/\[\s*'([^']+)',\s*'([^']+)',\s*\]/g)) {
-    pairs.push([match[1]!, match[2]!]);
-  }
-  return pairs;
-}
 
 describe('environment task catalog parity', () => {
-  it('carries every key in all five shipped catalogs, preserves interpolation, and keeps the transcript stub empty', () => {
+  it('carries every key in all five shipped catalogs, preserves interpolation, and rides the transcript-stubbed catalog', () => {
     const keys = Object.keys(ENVIRONMENT_TASK_MESSAGES_EN).sort();
     expect(keys.length).toBeGreaterThan(0);
     expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_ZH).sort()).toEqual(keys);
     expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_ZH_TW).sort()).toEqual(keys);
     expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_RU).sort()).toEqual(keys);
     expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_AR).sort()).toEqual(keys);
-
-    expect(transcriptStub.ENVIRONMENT_TASK_MESSAGES_EN).toEqual({});
-    expect(transcriptStub.ENVIRONMENT_TASK_MESSAGES_ZH).toEqual({});
-    expect(transcriptStub.ENVIRONMENT_TASK_MESSAGES_ZH_TW).toEqual({});
-    expect(transcriptStub.ENVIRONMENT_TASK_MESSAGES_RU).toEqual({});
-    expect(transcriptStub.ENVIRONMENT_TASK_MESSAGES_AR).toEqual({});
-    expect(Object.keys(transcriptStub).sort()).toEqual(
-      Object.keys({
-        ENVIRONMENT_TASK_MESSAGES_AR,
-        ENVIRONMENT_TASK_MESSAGES_EN,
-        ENVIRONMENT_TASK_MESSAGES_RU,
-        ENVIRONMENT_TASK_MESSAGES_ZH,
-        ENVIRONMENT_TASK_MESSAGES_ZH_TW,
-      }).sort(),
+    expect(TASK_OBSERVABILITY_MESSAGES_EN).toMatchObject(
+      ENVIRONMENT_TASK_MESSAGES_EN,
     );
-    expect(transcriptStubPairs()).toContainEqual([MODULE, STUB]);
+    expect(TASK_OBSERVABILITY_MESSAGES_ZH).toMatchObject(
+      ENVIRONMENT_TASK_MESSAGES_ZH,
+    );
+    expect(TASK_OBSERVABILITY_MESSAGES_ZH_TW).toMatchObject(
+      ENVIRONMENT_TASK_MESSAGES_ZH_TW,
+    );
+    expect(TASK_OBSERVABILITY_MESSAGES_RU).toMatchObject(
+      ENVIRONMENT_TASK_MESSAGES_RU,
+    );
+    expect(TASK_OBSERVABILITY_MESSAGES_AR).toMatchObject(
+      ENVIRONMENT_TASK_MESSAGES_AR,
+    );
 
     expect(
       getTranslator('ar')('environment.taskMeta.events', { count: 1 }),
