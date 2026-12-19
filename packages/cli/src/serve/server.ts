@@ -39,6 +39,7 @@ import type {
   DaemonSlowRouteSummary,
   DaemonPerfSnapshot,
   DaemonStartupSnapshot,
+  DaemonTurnTimingSummary,
 } from './daemon-status.js';
 import { resolveSseAdmissionCaps } from './daemon-status.js';
 import { getSseOccupancy } from './sse-occupancy.js';
@@ -182,6 +183,8 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import { registerSessionSupervisorRoutes } from './routes/session-supervisor.js';
+import { createSupervisorScope } from './supervisor/scope.js';
 import {
   resolveRuntimeWorktreeRootSetting,
   resolveWorkspaceWorktreeRootSetting,
@@ -752,6 +755,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   resolveConfiguredProviderHealthTargets?: () => ConfiguredProviderHealthTarget[];
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
+  /** Rolling turn critical-path timing summary across retained windows. */
+  getTurnTiming?: () => DaemonTurnTimingSummary;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   managedChildProcesses?: {
@@ -3088,6 +3093,7 @@ export function createServeApp(
     getPerfSnapshot: deps.getPerfSnapshot,
     getMetricsSeries: deps.getMetricsSeries,
     getSlowRoutes: deps.getSlowRoutes,
+    getTurnTiming: deps.getTurnTiming,
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
@@ -4049,6 +4055,23 @@ export function createServeApp(
   const liveConversationWorkspaceForRoutes = deps.liveConversationWorkspace;
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
+  registerSessionSupervisorRoutes(app, {
+    ...createSupervisorScope({
+      onInvalid: (event) =>
+        daemonLog?.warn('session supervisor rejected model item', {
+          workspaceId: event.workspaceId,
+          sessionId: event.sessionId,
+          reason: event.reason,
+        }),
+    }),
+    workspaceRegistry,
+    archiveCoordinator,
+    runtimeToken: opts.token,
+    strictGate: mutate({ strict: true }),
+    daemonLog,
+    promptDeadlineMs: opts.promptDeadlineMs,
+    isLiveSessionActive: (id) => liveCoordinator.isActiveSession(id),
+  });
   registerAutofixPrSessionStartRoutes(app, {
     gate: deps.autofixFleet,
     strictSupported: () =>

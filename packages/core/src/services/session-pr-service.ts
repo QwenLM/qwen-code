@@ -138,8 +138,9 @@ export interface SessionPr {
   source?: SessionPrSource;
   /**
    * The job this session does for the PR (role-aware bound delivery).
-   * Assigned by the command-position backfill (`/review`, `/verify-pr`) or
-   * explicitly through the metadata route; absent means untyped.
+   * Assigned by the command-position backfill (`/review`, `/verify-pr`,
+   * `/autofix-pr`) or explicitly through the metadata route; absent means
+   * untyped.
    */
   role?: SessionPrRole;
   /**
@@ -184,9 +185,9 @@ export type SessionPrSource = 'create' | 'worktree' | 'review';
  * The job a bound session does for a PR — the routing axis of the GitHub
  * channel's role-aware bound delivery (one winner per role, fan-out across
  * roles). A closed vocabulary: the command-position backfill assigns
- * `review` / `verify` from `/review` / `/verify-pr`, `fix` is bound
- * explicitly through the session metadata route. Absent means untyped:
- * every binding persisted before roles existed stays valid.
+ * `review` / `verify` / `fix` from `/review` / `/verify-pr` / `/autofix-pr`;
+ * `fix` is also bound explicitly through the session metadata route. Absent
+ * means untyped: every binding persisted before roles existed stays valid.
  */
 export const PR_BINDING_ROLES = ['review', 'verify', 'fix'] as const;
 

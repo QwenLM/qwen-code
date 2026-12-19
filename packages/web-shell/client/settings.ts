@@ -75,6 +75,7 @@ const SETTING_KEYS = {
   'setting:arena-artifacts': 'agents.arena.preserveArtifacts',
   'setting:worktree-root': 'worktree.root',
   'setting:worktree-retention': 'worktree.maxRetained',
+  'setting:worktree-clean-archived': 'worktree.cleanArchived',
   'setting:session-workflow': 'experimental.sessionWorkflow',
   'setting:generated-ui': 'experimental.generatedUi',
   'setting:scheduled-tasks': 'experimental.cron',

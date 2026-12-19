@@ -2,7 +2,7 @@
 
 [English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
 
-Status: implemented (Phase 1 — shared ledger store, shared managed channel driver, WeCom/DingTalk protocol extraction, and unified `qwen channel managed <name>` dispatcher).
+Status: implemented (Phase 1 — shared ledger store, shared managed channel driver, WeCom/DingTalk protocol extraction, and unified `qwen channel managed <name>` dispatcher; Phase 2 — `ManagedGithubAdapter` and `ManagedEmailAdapter` migration onto `ManagedChannelDriver`, converged driver defaults, and shared `github-protocol.ts` extraction).
 
 ## Problem
 
@@ -47,6 +47,7 @@ Each channel package places protocol constants, URL/config validation, markdown 
 
 - `packages/channels/wecom/src/wecom-protocol.ts` — shared by `WeComChannel` (Daemon), `managed-wecom-deps.ts`, and `ManagedWecomAdapter` (`WECOM_AUTHENTICATION_TIMEOUT_MS`, `WECOM_MARKDOWN_CHUNK_BYTES`, `WECOM_MARKDOWN_MAX_CHUNK_BYTES`, `isSecureWeComWsUrl`, `createWeComSdkLogger`, `splitWeComMarkdown`, `sendWeComMarkdownChunks`, `extractWeComInboundIdentity`, `extractWeComTextFrameContent`).
 - `packages/channels/dingtalk/src/dingtalk-protocol.ts` — shared by `DingtalkChannel` (Daemon, which re-exports the constants for backward compatibility), `managed-dingtalk-deps.ts`, and `ManagedDingtalkAdapter` (`TOKEN_API`, `ROBOT_MESSAGE_HOSTS`, `PERMANENT_TOKEN_ERROR_CODES`, `extractDingtalkString`, `extractDingtalkTextContent`). Managed DingTalk deps no longer import `DingtalkAdapter.ts`.
+- `packages/channels/github/src/github-protocol.ts` — shared by `GithubChannel` (Daemon), `managed-github-deps.ts`, and `ManagedGithubAdapter` (`MAX_TIMER_DELAY_MS`, `SECONDARY_RATE_LIMIT_MESSAGE`, `REPOSITORY_FULL_NAME_RE`, `GithubRequestError`, `parseRateLimitCount`, `rateLimitRemaining`, `isRateLimitAnswer`, `rateLimitWaitHintMs`, `isWatchPassAbortError`).
 
 ### Layer 2b: Shared Managed Infrastructure in `@qwen-code/channel-base`
 
@@ -56,9 +57,10 @@ Each channel package places protocol constants, URL/config validation, markdown 
   - Adopted by all four existing managed state stores: `wecom`, `dingtalk`, `email`, and `github`.
 - **`ManagedChannelDriver`** (`packages/channels/base/src/managed-channel-driver.ts`):
   - Centralizes shared constants (`MANAGED_CLAIM_BATCH`, `MANAGED_PENDING_LIMIT`, `MANAGED_RECENT_LIMIT`, poll interval bounds, `MANAGED_INSTANCE_SCOPED_REFUSALS`), validation/classification helpers (`isValidManagedCredential`, `resolveManagedPollInterval`, `resolveManagedPrivatePolicy`, `isManagedSenderAllowed`, `isManagedRegistrationRefusal`, `isManagedDeterministicInboundRefusal`, `isManagedDeterministicReceiptRefusal`), and the full control-plane state machine (`ensureRegistered`, `resubmitPending`, `submitPending`, `pullOutbox`, `reportOrphanedOutbound`, `runPollLoop`).
-  - Exposes narrow outbox hooks (`canClaim`, `resolveTarget`, `onDeliveryRejected`, `prepareSegment` with rollback, `sendSegment`, `onSegmentOutcome`, `onSegmentReported`) plus an `onOrphanSettled` callback on `reportOrphanedOutbound`, so provider-specific mechanics such as DingTalk card progress and webhook eviction plug in without copying the state machine.
-  - Only the symbols the provider packages consume are re-exported from the package barrel; the internal classifiers, batch/drop bounds and structural record types stay module-local.
-  - Adopted in Phase 1 by `ManagedWecomAdapter` and `ManagedDingtalkAdapter`.
+  - Exposes narrow outbox hooks (`canClaim`, `canSendSegment`, `onClaimRegistrationRefusal`, `resolveTarget`, `onDeliveryRejected`, `prepareSegment` with rollback, `sendSegment`, `onSegmentOutcome`, `onSegmentReported`), inbound customization hooks (`itemNoun`, `isPendingAllowed`, `policyDropReason`, `recordSettledEvent` with rollback, `onRegisterError`), and an `onOrphanSettled` callback on `reportOrphanedOutbound`, so provider-specific mechanics (DingTalk card progress and webhook eviction, GitHub repo allowlist and `dispatchedComments` cursor, Email SMTP readiness and route `Message-ID` rollback) plug in without copying the state machine.
+  - Behavioral defaults converge to the shared DingTalk/GitHub disk-resilience posture (`formatPersistErrorWithCause`, `rollbackOnSettlePersistFailure`, `containRefusalPersistFailure` default `true`; `logFreshStallReset`, `latchRegistrationErrors`, `containTransientOrphanRefusal` default `false`), so DingTalk and GitHub pass zero behavioral flags while WeCom keeps its explicit overrides.
+  - Only the symbols the provider packages consume are re-exported from the package barrel; internal batch bounds, receipt classifiers, and structural record types stay module-local.
+  - Adopted across all four existing managed adapters: `ManagedWecomAdapter`, `ManagedDingtalkAdapter`, `ManagedGithubAdapter` (full state machine), and `ManagedEmailAdapter` (registration, stall re-arm, outbox/send, orphan replay, and shared refusal/policy classifiers; Email keeps its IMAP-rebuilding `submit`/`resubmitPending` and `uidValidity` epoch loop).
 
 ### Layer 3: Unified CLI Dispatch
 
@@ -80,6 +82,5 @@ Each channel package places protocol constants, URL/config validation, markdown 
 
 ## Follow-up Work
 
-1. Migrate `ManagedEmailAdapter` and `ManagedGithubAdapter` control-plane loops onto `ManagedChannelDriver` (preserving Email's `uidValidity` epoch bumps and GitHub's PR-watch loop).
-2. Extract shared protocol/client modules for remaining platforms (`feishu`, `telegram`, `weixin`, `qqbot`, `msteams`, `gitlab`) before wiring them to `ManagedChannelDriver`.
-3. Evaluate a best-effort `ManagedChannelBridge` or worker supervisor integration for local single-host `qwen serve --managed`.
+1. Extract shared protocol/client modules for remaining platforms (`feishu`, `telegram`, `weixin`, `qqbot`, `msteams`, `gitlab`) before wiring them to `ManagedChannelDriver`.
+2. Evaluate a best-effort `ManagedChannelBridge` or worker supervisor integration for local single-host `qwen serve --managed`.

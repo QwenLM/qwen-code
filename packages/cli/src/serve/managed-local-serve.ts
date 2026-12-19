@@ -33,6 +33,7 @@ import {
   type ManagedLocalServeOptions,
 } from './managed-local-frontdoor-options.js';
 import {
+  readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
 } from './managed-local-runtime.js';
@@ -54,7 +55,10 @@ import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
-import { ensureManagedLocalAssetManifestPaths } from './managed-local-assets-bridge.js';
+import {
+  ensureManagedLocalAssetManifestPaths,
+  readManagedLocalAssetManifestActivity,
+} from './managed-local-assets-bridge.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -135,7 +139,8 @@ function withGitCeilingDirectories(
   };
   if (existing) {
     for (const entry of existing.split(path.delimiter)) {
-      add(entry);
+      if (entry) add(entry);
+      else entries.push('');
     }
   }
   for (const directory of directories) {
@@ -323,6 +328,9 @@ export async function runManagedLocalServe(
     throw new Error('The Managed distribution requires built WebShell assets.');
   const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
+    ...(runtime.serverSha256
+      ? { runtimeFingerprint: `sha256:${runtime.serverSha256}` }
+      : {}),
   });
   const { state, directory } = local;
   const children: Array<{
@@ -355,7 +363,10 @@ export async function runManagedLocalServe(
         }
       };
       await cleanup(async () => frontDoor?.close());
-      for (const child of [...children].reverse()) {
+      // Stop the Hosted Harness before the Java control plane so open work
+      // long-poll requests close immediately instead of stalling Tomcat
+      // graceful shutdown.
+      for (const child of children) {
         await cleanup(() => stopChild(child.process, child.group));
       }
       process.off('SIGINT', onSignal);
@@ -411,12 +422,11 @@ export async function runManagedLocalServe(
     const failed = (reason: string) => {
       if (handled) return;
       handled = true;
+      if (closing) return;
       const detail = `${name} ${reason} (pid=${child.pid ?? 'unknown'}). See ${logPath}`;
       failure ??= new Error(`${name} ${reason}. See ${logPath}`);
-      if (!closing) {
-        appendLifecycleLog(logPath, detail);
-      }
-      if (ready && !closing) {
+      appendLifecycleLog(logPath, detail);
+      if (ready) {
         writeStderrLine(`qwen serve --managed: ${failure.message}`);
         void shutdown(1);
       }
@@ -426,7 +436,8 @@ export async function runManagedLocalServe(
     return child;
   };
   const waitFor = async (name: string, probe: () => Promise<boolean>) => {
-    const deadline = Date.now() + 120_000;
+    const startedAt = Date.now();
+    const deadline = startedAt + 120_000;
     while (Date.now() < deadline) {
       if (failure) throw failure;
       if (closing) throw new Error('Managed startup interrupted.');
@@ -435,7 +446,7 @@ export async function runManagedLocalServe(
       } catch {
         /* process is still starting */
       }
-      await delay(200);
+      await delay(Date.now() - startedAt < 10_000 ? 50 : 200);
     }
     throw new Error(
       `${name} did not become ready. See ${path.join(directory, 'logs')}`,
@@ -714,6 +725,7 @@ export async function runManagedLocalServe(
       process.env['QWEN_SERVER_TOKEN'],
       state.publicToken,
     );
+    const runtimeMetadata = await readManagedLocalRuntimeMetadata(runtime);
     frontDoor = await runQwenServe(
       buildFrontDoorRunQwenServeOptions(
         options,
@@ -747,6 +759,13 @@ export async function runManagedLocalServe(
               state.writerBindingKey,
               state.runtimeCredentialKey,
             ],
+            runtimeInfo: {
+              ...runtimeMetadata,
+              approvalMode,
+              modelCount: models.length,
+              ...(defaultModelId ? { defaultModelId } : {}),
+              ...readManagedLocalAssetManifestActivity(assetManifestPaths),
+            },
           },
         },
       },
