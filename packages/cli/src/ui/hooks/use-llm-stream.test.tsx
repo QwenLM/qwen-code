@@ -12318,7 +12318,7 @@ describe('useLlmStream', () => {
       return [[], mockScheduleToolCalls, mockMarkToolsAsSubmitted];
     });
 
-    // Held stream: never yields, never returns. Pins isResponding=true.
+    // The held stream pins isResponding=true until we release it.
     let releaseStream!: () => void;
     const holdStream = new Promise<void>((resolve) => {
       releaseStream = resolve;
@@ -12357,37 +12357,42 @@ describe('useLlmStream', () => {
 
     // Kick the stream so submitQuery flips isResponding=true and parks
     // on the first `await` inside the held async generator.
+    let submission!: Promise<void>;
     act(() => {
-      void result.current.submitQuery('next prompt');
+      submission = result.current.submitQuery('next prompt');
     });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
 
-    // Now fire the deduped completion while isResponding=true.
-    await act(async () => {
-      if (capturedOnComplete) {
-        await capturedOnComplete([lateRealResult]);
-      }
-    });
+      // Now fire the deduped completion while isResponding=true.
+      await act(async () => {
+        if (capturedOnComplete) {
+          await capturedOnComplete([lateRealResult]);
+        }
+      });
 
-    // The dedup MUST still fire — markToolsAsSubmitted called with the
-    // deduped callId — even though the active-stream guard would
-    // otherwise skip every later branch.
-    await waitFor(() => {
-      expect(mockMarkToolsAsSubmitted).toHaveBeenCalledWith([
-        'call_race_A_responding',
-      ]);
-    });
+      // The dedup MUST still fire — markToolsAsSubmitted called with the
+      // deduped callId — even though the active-stream guard would
+      // otherwise skip every later branch.
+      await waitFor(() => {
+        expect(mockMarkToolsAsSubmitted).toHaveBeenCalledWith([
+          'call_race_A_responding',
+        ]);
+      });
 
-    // No additional sendMessageStream: the held one is still the only
-    // call. The dedup path does NOT submit a new request.
-    expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
-
-    // Release the held stream so the test exits cleanly.
-    releaseStream();
+      // No additional sendMessageStream: the held one is still the only
+      // call. The dedup path does NOT submit a new request.
+      expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        releaseStream();
+        await submission;
+      });
+    }
   });
 
   it('submits a fast tool result that settles right after the stream ended', async () => {

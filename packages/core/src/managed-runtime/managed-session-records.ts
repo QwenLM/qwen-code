@@ -264,6 +264,7 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'dingtalk',
   'github',
   'wecom',
+  'feishu',
 ] as const);
 
 /**
