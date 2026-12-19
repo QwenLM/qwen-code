@@ -4089,6 +4089,10 @@ export class Config {
     return this.provisionalWorkspace;
   }
 
+  private shouldSkipBuiltinTools(): boolean {
+    return this.skipBuiltinTools && !this.isOmniEnabled();
+  }
+
   private async initializeOnce(
     options?: ConfigInitializeOptions,
   ): Promise<void> {
@@ -4123,7 +4127,7 @@ export class Config {
         this.getExperimentalZedIntegration() &&
         this.getUseRipgrep() &&
         this.sessionExecutionEngine !== 'managed' &&
-        !this.skipBuiltinTools &&
+        !this.shouldSkipBuiltinTools() &&
         !this.getExecutionEnvironment() &&
         !this.shellExecutionSandbox &&
         !this.getBareMode()
@@ -4432,7 +4436,7 @@ export class Config {
       options?.skipMcpDiscovery === true;
 
     recordStartupEvent('config_initialize_tool_registry_start');
-    const skipBuiltinTools = this.skipBuiltinTools && !this.isOmniEnabled();
+    const skipBuiltinTools = this.shouldSkipBuiltinTools();
     this.toolRegistry = await this.createToolRegistry(
       options?.sendSdkMcpMessage,
       skipInlineMcpDiscovery || skipBuiltinTools
@@ -5981,7 +5985,7 @@ export class Config {
       this.initialized &&
       this.toolRegistry &&
       !this.shellExecutionSandbox &&
-      !this.skipBuiltinTools &&
+      !this.shouldSkipBuiltinTools() &&
       this.sessionExecutionEngine !== 'managed'
     ) {
       await this.syncWebSearchToolRegistration(this.toolRegistry);

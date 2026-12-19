@@ -659,18 +659,23 @@ async function runPreparedHostedHarnessTextTurn(
     signal = input.signal,
   ) => {
     if (!input.hooks) return undefined;
+    const includeMessages = input.hooks.hasHooks?.(event) !== false;
     const result = await input.hooks.fire(
       event,
       occurrence,
       {
         ...fields,
         prompt_id: input.promptId,
-        messages: structuredClone(
-          fields['messages'] ??
-            (historyReady
-              ? config.getLlmClient().getHistory()
-              : initialMessages),
-        ),
+        ...(includeMessages
+          ? {
+              messages: structuredClone(
+                fields['messages'] ??
+                  (historyReady
+                    ? config.getLlmClient().getHistory()
+                    : initialMessages),
+              ),
+            }
+          : {}),
       },
       signal,
       runPromptHook,
@@ -680,10 +685,11 @@ async function runPreparedHostedHarnessTextTurn(
   const dispatcher: ManagedHookDispatcher = {
     hasHooksForEvent: (event) =>
       !HOSTED_EXPLICIT_HOOK_EVENTS.has(event) &&
-      (input.hooks
-        ?.getCatalog()
-        ?.hooks.some((hook) => hook.eventName === event) ??
-        false),
+      (input.hooks?.hasHooks
+        ? input.hooks.hasHooks(event)
+        : (input.hooks
+            ?.getCatalog()
+            ?.hooks.some((hook) => hook.eventName === event) ?? false)),
     async execute(event, fields, signal) {
       const empty = {
         success: true,
@@ -991,17 +997,19 @@ async function runPreparedHostedHarnessTextTurn(
     // the reply before publication (FG13f). Stop Hooks stream optimistically
     // and retract a blocked draft before continuing.
     const hasMessageDisplayHook =
-      input.hooks
-        ?.getCatalog()
-        ?.hooks.some(
-          (hook) =>
-            hook.eventName === HookEventName.MessageDisplay &&
-            hook.enabled !== false &&
-            hook.sourceTrusted !== false &&
-            (!hook.owner || hook.owner.sessionId === input.sessionId) &&
-            (!hook.agentScope ||
-              (hook.owner !== undefined && hook.owner.agentId === null)),
-        ) ?? false;
+      input.hooks?.hasHooks?.(HookEventName.MessageDisplay) === false
+        ? false
+        : (input.hooks
+            ?.getCatalog()
+            ?.hooks.some(
+              (hook) =>
+                hook.eventName === HookEventName.MessageDisplay &&
+                hook.enabled !== false &&
+                hook.sourceTrusted !== false &&
+                (!hook.owner || hook.owner.sessionId === input.sessionId) &&
+                (!hook.agentScope ||
+                  (hook.owner !== undefined && hook.owner.agentId === null)),
+            ) ?? false);
     const textDeltas = hasMessageDisplayHook ? undefined : input.textDeltas;
     const client = config.getLlmClient();
     const registry = config.getToolRegistry();

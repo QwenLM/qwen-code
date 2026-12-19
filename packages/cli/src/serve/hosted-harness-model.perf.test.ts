@@ -16,11 +16,14 @@ import {
 } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { ManagedHookCatalog } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import * as sessionApiHistory from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
+import { HostedHookSession } from './hosted-hook-session.js';
 import {
   hostedToolOutputBudget,
   runHostedHarnessTextTurn,
@@ -157,7 +160,105 @@ describe('Hosted Harness per-turn performance invariants', () => {
     };
   }
 
-  it('skips local tool registration/unregistration, avoids cloning history when hooks are absent, and builds conversation history once', async () => {
+  function countHistoryClones(cloneSpy: ReturnType<typeof vi.spyOn>): number {
+    return cloneSpy.mock.calls.filter(
+      ([value]) =>
+        Array.isArray(value) &&
+        value.some(
+          (entry) =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            'role' in entry &&
+            'parts' in entry,
+        ),
+    ).length;
+  }
+
+  async function createRealHostedHookSession(
+    hooksCatalog: ManagedHookCatalog['hooks'],
+  ) {
+    const hookRoot = path.join(root, `hooks-${randomUUID()}`);
+    await mkdir(hookRoot, { recursive: true });
+    const sessionKey = {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId: randomUUID(),
+    };
+    const resources = LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: hookRoot,
+      sessionKey,
+    });
+    const managed = await openManagedSession({
+      runtimeBaseDir: hookRoot,
+      cwd: hookRoot,
+      transcriptPath: path.join(hookRoot, 'session.jsonl'),
+      sessionId: sessionKey.sessionId,
+      sessionKey,
+      version: 'perf-test',
+      workerId: 'perf-worker',
+      activationLeaseDurationMs: 60_000,
+      create: {
+        definitionRef: await resources.publish(
+          'managed-definition',
+          Buffer.from('{}'),
+        ),
+        rootSnapshotRef: await resources.publish(
+          'managed-root',
+          Buffer.from('{}'),
+        ),
+        createdBy: 'perf-test',
+      },
+    });
+    const pin = {
+      catalogId: 'deployment',
+      catalogRevision: 1,
+      definitionDigest: 'a'.repeat(64),
+    };
+    const catalog: ManagedHookCatalog = { ...pin, hooks: hooksCatalog };
+    const hooks = new HostedHookSession(
+      { baseUrl: 'http://127.0.0.1:9999', token: 'test' },
+      managed,
+      pin,
+    );
+    vi.spyOn(hooks.broker, 'warm').mockResolvedValue();
+    vi.spyOn(hooks.broker, 'acquire').mockImplementation(async () => {
+      hooks.broker.runtime = {
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      };
+      Object.defineProperty(hooks.broker, 'acquired', {
+        value: true,
+        configurable: true,
+      });
+    });
+    vi.spyOn(hooks.broker, 'authorizeLifecycle').mockResolvedValue();
+    vi.spyOn(hooks.broker, 'hookControl').mockImplementation(
+      async (operation) => {
+        if (operation.kind === 'hook-catalog') {
+          return {
+            operationId: operation.operationId,
+            state: 'settled',
+            catalog: structuredClone(catalog),
+          };
+        }
+        if (operation.kind === 'hook-execute') {
+          return {
+            operationId: operation.operationId,
+            state: 'settled',
+            result: { success: true, outcome: 'success', duration: 1 },
+          };
+        }
+        return {
+          operationId: operation.operationId,
+          state: 'settled',
+        };
+      },
+    );
+    return { managed, hooks, sessionId: sessionKey.sessionId };
+  }
+
+  it('skips local tool registration/unregistration and builds conversation history once', async () => {
     const registerFactorySpy = vi.spyOn(
       ToolRegistry.prototype,
       'registerFactory',
@@ -171,7 +272,6 @@ describe('Hosted Harness per-turn performance invariants', () => {
       sessionApiHistory,
       'buildSessionHistoryFromConversation',
     );
-    const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
 
     const history = [
       historyRecord('user', 'first prompt'),
@@ -195,26 +295,95 @@ describe('Hosted Harness per-turn performance invariants', () => {
     expect(unregisterToolSpy).not.toHaveBeenCalled();
     expect(ensureToolSpy).not.toHaveBeenCalled();
     expect(buildHistorySpy).toHaveBeenCalledTimes(1);
-
-    // No clone argument should contain the prior conversation history array
-    // (fire() short-circuits when input.hooks is absent).
-    const clonedHistoryArrays = cloneSpy.mock.calls.filter(
-      ([value]) =>
-        Array.isArray(value) &&
-        value.some(
-          (entry) =>
-            typeof entry === 'object' &&
-            entry !== null &&
-            'role' in entry &&
-            'parts' in entry,
-        ),
-    );
-    expect(clonedHistoryArrays).toEqual([]);
     expect(reportedCounts).toMatchObject({
       promptTokenCount: 1234,
       outputTokenCount: 42,
       isEstimated: false,
     });
+  });
+
+  it('deep-clones hook history only for events present in the HostedHookSession catalog', async () => {
+    const history = [
+      historyRecord('user', 'first prompt'),
+      historyRecord('assistant', 'first reply'),
+    ];
+
+    // (a) No HostedHookSession -> 0 history clones.
+    const noHooksCloneSpy = vi.spyOn(globalThis, 'structuredClone');
+    await runHostedHarnessTextTurn({
+      sessionId: randomUUID(),
+      cwd: root,
+      history,
+      prompt: 'no hooks prompt',
+      promptId: randomUUID(),
+      signal: AbortSignal.timeout(15_000),
+    });
+    expect(countHistoryClones(noHooksCloneSpy)).toBe(0);
+    noHooksCloneSpy.mockRestore();
+
+    // (b) Real HostedHookSession with empty catalog -> 0 history clones
+    // (on base, SessionStart + UserPromptSubmit + Stop + MessageDisplay cloned 4 times).
+    const empty = await createRealHostedHookSession([]);
+    try {
+      const fireSpy = vi.spyOn(empty.hooks, 'fire');
+      const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+      const res = await runHostedHarnessTextTurn({
+        sessionId: empty.sessionId,
+        cwd: root,
+        history,
+        prompt: 'empty catalog prompt',
+        promptId: randomUUID(),
+        hooks: empty.hooks,
+        signal: AbortSignal.timeout(15_000),
+      });
+      expect(res.text).toBe('PERF_OK');
+      expect(fireSpy).toHaveBeenCalledTimes(4);
+      expect(countHistoryClones(cloneSpy)).toBe(0);
+      cloneSpy.mockRestore();
+    } finally {
+      await empty.managed.close();
+    }
+
+    // (c) Real HostedHookSession with only a UserPromptSubmit hook -> exactly 1
+    // history clone (for UserPromptSubmit), while SessionStart / Stop / MessageDisplay skip cloning.
+    const single = await createRealHostedHookSession([
+      {
+        hookId: 'submit-only',
+        eventName: HookEventName.UserPromptSubmit,
+        sequential: false,
+        async: false,
+        failClosed: true,
+        onceKey: null,
+        config: { type: 'command' },
+      },
+    ]);
+    try {
+      const fireSpy = vi.spyOn(single.hooks, 'fire');
+      const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+      const res = await runHostedHarnessTextTurn({
+        sessionId: single.sessionId,
+        cwd: root,
+        history,
+        prompt: 'single hook prompt',
+        promptId: randomUUID(),
+        hooks: single.hooks,
+        signal: AbortSignal.timeout(15_000),
+      });
+      expect(res.text).toBe('PERF_OK');
+      expect(fireSpy).toHaveBeenCalledTimes(4);
+      expect(countHistoryClones(cloneSpy)).toBe(1);
+      const userPromptCall = fireSpy.mock.calls.find(
+        ([event]) => event === HookEventName.UserPromptSubmit,
+      );
+      expect(Array.isArray(userPromptCall?.[2]['messages'])).toBe(true);
+      const stopCall = fireSpy.mock.calls.find(
+        ([event]) => event === HookEventName.Stop,
+      );
+      expect(stopCall?.[2]['messages']).toBeUndefined();
+      cloneSpy.mockRestore();
+    } finally {
+      await single.managed.close();
+    }
   });
 
   it('seeds LlmChat resume token counts on Turn 2 when anchored, and skips when route or tail record changes', async () => {
