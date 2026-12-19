@@ -91,7 +91,22 @@ test('manual scoped AI triage in the overview @smoke', async ({
     .getByRole('button', { name: 'Session Overview', exact: true })
     .click();
   await page.setViewportSize({ width: 390, height: 844 });
+  const sessionsTab = page.locator('#sessions-overview-tab-sessions');
+  const subSessionsTab = page.locator('#sessions-overview-tab-subSessions');
+  const supervisorTab = page.locator('#sessions-overview-tab-supervisor');
   await page.getByRole('tab', { name: 'AI triage' }).click();
+  await expect(supervisorTab).toBeFocused();
+  await expect(supervisorTab).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(subSessionsTab).toBeFocused();
+  await expect(subSessionsTab).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowRight');
+  await expect(supervisorTab).toBeFocused();
+  await expect(supervisorTab).toHaveAttribute('aria-selected', 'true');
+  await sessionsTab.click();
+  await expect(sessionsTab).toBeFocused();
+  await supervisorTab.click();
+  await expect(supervisorTab).toBeFocused();
   const panel = page.locator('#sessions-overview-panel');
   await panel.getByLabel('Choose a trusted workspace').selectOption('trusted');
   await panel.getByLabel('Choose a model').selectOption('selected-route');
