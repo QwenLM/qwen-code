@@ -123,6 +123,7 @@ describe('useQueuedShellCommands', () => {
     const editor: QueuedShellCommandEditor = {
       isShellMode: vi.fn(() => true),
       saveCurrentDraftToHistory: vi.fn(),
+      clear: vi.fn(),
       setText: vi.fn(),
       focus: vi.fn(),
     };
@@ -138,12 +139,16 @@ describe('useQueuedShellCommands', () => {
 
     expect(onBeforeEdit).toHaveBeenCalledTimes(1);
     expect(editor.saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
-    expect(
-      (editor.saveCurrentDraftToHistory as ReturnType<typeof vi.fn>).mock
-        .invocationCallOrder[0],
-    ).toBeLessThan(
-      (editor.setText as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!,
-    );
+    expect(editor.clear).toHaveBeenCalledTimes(1);
+    const saveOrder = (
+      editor.saveCurrentDraftToHistory as ReturnType<typeof vi.fn>
+    ).mock.invocationCallOrder[0]!;
+    const clearOrder = (editor.clear as ReturnType<typeof vi.fn>).mock
+      .invocationCallOrder[0]!;
+    const setTextOrder = (editor.setText as ReturnType<typeof vi.fn>).mock
+      .invocationCallOrder[0]!;
+    expect(saveOrder).toBeLessThan(clearOrder);
+    expect(clearOrder).toBeLessThan(setTextOrder);
     expect(editor.setText).toHaveBeenCalledWith('git status');
     expect(editor.focus).toHaveBeenCalledTimes(1);
     expect(latest!.queuedCommands).toEqual([]);
@@ -169,6 +174,7 @@ describe('useQueuedShellCommands', () => {
     const editor: QueuedShellCommandEditor = {
       isShellMode: vi.fn(() => false),
       saveCurrentDraftToHistory: vi.fn(),
+      clear: vi.fn(),
       setText: vi.fn(),
       focus: vi.fn(),
     };
@@ -179,6 +185,7 @@ describe('useQueuedShellCommands', () => {
     act(() => latestEdit!(id));
 
     expect(editor.saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
+    expect(editor.clear).toHaveBeenCalledTimes(1);
     expect(editor.setText).toHaveBeenCalledWith('!ls -la');
   });
 });

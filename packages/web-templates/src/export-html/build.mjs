@@ -765,7 +765,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,018,203); reverse-applying this PR's i18n net diff on this merged head
 // measures 2,176,108, again a 1,776-byte contribution from this PR's keys.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_884;
+// Merging main ae885622fe4a (through #21368 executionSandbox serve support and
+// the latest web-shell/transcript bundles) plus this PR's shell-queue/quick-
+// history slice and R5 fixes (queued-edit clear, cmd paired-% refusal,
+// shell-mode async file-reference discard, proportional quick-strip leading)
+// measures 2,178,515 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 2,019,339 unchanged), +631 over the 2,177,884 row above. This PR's
+// interactive shell-queue and quick-history components remain outside the
+// document entry; third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_515;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

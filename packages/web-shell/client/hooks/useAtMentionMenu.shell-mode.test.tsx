@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import type { WebShellComposerTag } from '../customization';
 import {
   useAtMentionMenu,
   type AtMentionEditor,
@@ -41,11 +42,13 @@ function Harness({
   getTouchEditor?: () => AtMentionEditor | null;
   onUploadRequest?: () => void;
 }) {
+  const shellModeRef = useRef(shellMode);
+  shellModeRef.current = shellMode;
   latest = useAtMentionMenu({
     viewRef: { current: view ?? null },
     getTouchEditor,
     disabledRef: { current: false },
-    shellModeRef: { current: shellMode },
+    shellModeRef,
     shellKind,
     workspaceActionsRef: { current: actions },
     onUploadRequest,
@@ -298,6 +301,173 @@ describe('useAtMentionMenu shell mode path completion', () => {
       selection: { anchor: 21 },
       scrollIntoView: true,
     });
+  });
+
+  it('closes without inserting cmd paths with paired %VAR% expansion', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@100');
+    mount({
+      shellMode: true,
+      shellKind: 'cmd',
+      actions: {
+        globWorkspace: vi.fn().mockResolvedValue({
+          matches: ['reports/100%TEMP%.txt'],
+        }),
+      },
+      view,
+    });
+
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(view.dispatch).not.toHaveBeenCalled();
+    expect(latest!.state).toBeNull();
+  });
+
+  it('discards a prepared file reference that resolves after shell mode turns on', async () => {
+    vi.useFakeTimers();
+    listDirectory.mockResolvedValue({
+      kind: 'list',
+      path: '.',
+      entries: [{ name: 'notes.ts', kind: 'file', ignored: false }],
+      truncated: false,
+    });
+    const deferred = Promise.withResolvers<WebShellComposerTag>();
+    const prepareFileReference = vi.fn(() => deferred.promise);
+    const onFileReferenceDiscarded = vi.fn();
+    const replace = vi.fn();
+    const actions: AtMentionWorkspaceActions = {
+      listDirectory,
+      prepareFileReference,
+      onFileReferenceDiscarded,
+    };
+    const touchEditor: AtMentionEditor = {
+      getText: () => '@',
+      getRevision: () => 1,
+      isCurrent: () => true,
+      replace,
+    };
+    mount({
+      shellMode: false,
+      actions,
+      getTouchEditor: () => touchEditor,
+    });
+    act(() => {
+      expect(latest!.refreshForTextarea('@', 1, 1, true)).toBe(true);
+    });
+    const filesIndex =
+      latest!.state?.providers.findIndex(
+        (provider) => provider.id === 'files',
+      ) ?? -1;
+    expect(filesIndex).toBeGreaterThanOrEqual(0);
+    act(() => expect(latest!.enterCategory(filesIndex)).toBe(true));
+    await runDebounce();
+    const itemIndex =
+      latest!.state?.items.findIndex((item) => item.label === 'notes.ts') ?? -1;
+    expect(itemIndex).toBeGreaterThanOrEqual(0);
+    act(() => expect(latest!.accept(itemIndex)).toBe(true));
+    expect(prepareFileReference).toHaveBeenCalledTimes(1);
+    expect(latest!.state).toBeNull();
+
+    act(() => {
+      root!.render(
+        <Harness
+          shellMode
+          shellKind="bash"
+          actions={actions}
+          getTouchEditor={() => touchEditor}
+        />,
+      );
+    });
+    await act(async () => {
+      deferred.resolve({
+        id: 'snapshot',
+        kind: 'file',
+        value: 'notes.ts',
+        metadata: { contents: 'selected bytes' },
+      });
+      await deferred.promise;
+    });
+
+    expect(replace).not.toHaveBeenCalled();
+    expect(onFileReferenceDiscarded).toHaveBeenCalledTimes(1);
+    expect(touchEditor.getText()).toBe('@');
+  });
+
+  it('does not restore upload query text after shell mode turns on', async () => {
+    vi.useFakeTimers();
+    listDirectory.mockResolvedValue({
+      kind: 'list',
+      path: '.',
+      entries: [{ name: 'notes.ts', kind: 'file', ignored: false }],
+      truncated: false,
+    });
+    let text = '@';
+    const replace = vi.fn(
+      ({
+        from,
+        to = from,
+        insert,
+      }: {
+        from: number;
+        to?: number;
+        insert: string;
+      }) => {
+        text = text.slice(0, from) + insert + text.slice(to);
+      },
+    );
+    const touchEditor: AtMentionEditor = {
+      getText: () => text,
+      getRevision: () => 1,
+      isCurrent: () => true,
+      replace,
+    };
+    let restore: (() => void) | undefined;
+    const onUploadRequest = vi.fn((_dir: string, cb?: () => void) => {
+      restore = cb;
+    });
+    const actions: AtMentionWorkspaceActions = { listDirectory };
+    mount({
+      shellMode: false,
+      actions,
+      getTouchEditor: () => touchEditor,
+      onUploadRequest,
+    });
+    act(() => {
+      expect(latest!.refreshForTextarea('@', 1, 1, true)).toBe(true);
+    });
+    const filesIndex =
+      latest!.state?.providers.findIndex(
+        (provider) => provider.id === 'files',
+      ) ?? -1;
+    expect(filesIndex).toBeGreaterThanOrEqual(0);
+    act(() => expect(latest!.enterCategory(filesIndex)).toBe(true));
+    await runDebounce();
+    const uploadIndex =
+      latest!.state?.items.findIndex((item) => item.kind === 'upload') ?? -1;
+    expect(uploadIndex).toBeGreaterThanOrEqual(0);
+    act(() => expect(latest!.accept(uploadIndex)).toBe(true));
+    expect(onUploadRequest).toHaveBeenCalledTimes(1);
+    expect(restore).toBeTypeOf('function');
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(text).toBe('');
+
+    act(() => {
+      root!.render(
+        <Harness
+          shellMode
+          shellKind="bash"
+          actions={actions}
+          getTouchEditor={() => touchEditor}
+          onUploadRequest={onUploadRequest}
+        />,
+      );
+    });
+    act(() => restore!());
+
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(text).toBe('');
   });
 
   it('uses the same plain path insertion for the touch textarea editor', async () => {

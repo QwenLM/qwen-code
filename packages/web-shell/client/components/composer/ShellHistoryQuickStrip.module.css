@@ -32,7 +32,7 @@
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
-  line-height: 18px;
+  line-height: 1.5;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -64,6 +64,7 @@
     --web-shell-text-sm,
     calc(13px * var(--web-shell-font-scale, 1))
   );
+  line-height: 1.38462;
 }
 
 @media (pointer: coarse) {

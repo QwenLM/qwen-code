@@ -46,6 +46,7 @@ import type {
   McpStatus,
 } from './useAtMentionSources';
 import {
+  canInsertShellPath,
   shellDirectoryInsertText,
   shellPathInsertText,
   type ShellKind,
@@ -1520,6 +1521,10 @@ export function useAtMentionMenu({
           close();
           return true;
         }
+        if (!canInsertShellPath(shellPath, activeShellKind)) {
+          close();
+          return true;
+        }
         const isDirectory =
           item.kind === 'directory' || item.fileKind === 'directory';
         editor.replace({
@@ -1562,6 +1567,7 @@ export function useAtMentionMenu({
           // the insertion point. Whole-doc session swaps flush this callback
           // before the swap, so a foreign doc never reaches here.
           if (
+            shellModeRef.current ||
             !editor.isCurrent() ||
             current.from > text.length ||
             !text.startsWith(textAfterRemoval)
@@ -1673,6 +1679,12 @@ export function useAtMentionMenu({
         void actions
           .prepareFileReference(tag)
           .then((prepared) => {
+            if (shellModeRef.current) {
+              if (workspaceActionsRef.current === actions) {
+                actions.onFileReferenceDiscarded?.();
+              }
+              return;
+            }
             if (editor.isCurrent() && workspaceActionsRef.current === actions) {
               if (editor.getRevision() === revision) insertPrepared(prepared);
               else actions.onFileReferenceDiscarded?.();

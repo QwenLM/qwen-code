@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  canInsertShellPath,
   escapeShellPath,
   resolveShellKind,
   shellDirectoryInsertText,
@@ -48,6 +49,19 @@ describe('shell-path-escape', () => {
     );
     expect(escapeShellPath('docs/say "hi".md', 'cmd')).toBe(
       '"docs/say ""hi"".md"',
+    );
+  });
+
+  it('refuses cmd paths with paired %VAR% references that cmd.exe expands', () => {
+    expect(canInsertShellPath('reports/100%TEMP%.txt', 'cmd')).toBe(false);
+    expect(() => escapeShellPath('reports/100%TEMP%.txt', 'cmd')).toThrow(
+      /paired %VAR%/,
+    );
+    expect(() => shellPathInsertText('reports/100%TEMP%.txt', 'cmd')).toThrow(
+      /paired %VAR%/,
+    );
+    expect(escapeShellPath('src/100%TEMP%.ts', 'bash')).toBe(
+      "'src/100%TEMP%.ts'",
     );
   });
 

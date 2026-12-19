@@ -7,6 +7,7 @@
 export type ShellKind = 'bash' | 'powershell' | 'cmd';
 
 const SHELL_SAFE_PATH = /^[A-Za-z0-9_./-]+$/;
+const CMD_VARIABLE_REFERENCE = /%[^%]*%/;
 
 export function resolveShellKind(
   value: string | undefined,
@@ -32,11 +33,25 @@ function prepareShellPath(path: string): string {
   return path.startsWith('-') ? `./${path}` : path;
 }
 
+export function canInsertShellPath(
+  path: string,
+  shell: ShellKind = 'bash',
+): boolean {
+  return !(
+    shell === 'cmd' && CMD_VARIABLE_REFERENCE.test(prepareShellPath(path))
+  );
+}
+
 export function escapeShellPath(
   path: string,
   shell: ShellKind = 'bash',
 ): string {
   const target = prepareShellPath(path);
+  if (!canInsertShellPath(target, shell)) {
+    throw new RangeError(
+      'cmd.exe expands paired %VAR% references even inside double quotes',
+    );
+  }
   if (SHELL_SAFE_PATH.test(target)) return target;
   return quoteShellPath(target, shell);
 }
