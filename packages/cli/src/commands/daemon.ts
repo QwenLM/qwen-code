@@ -60,7 +60,6 @@ import {
   formatManagedStartSummary,
   openNoFollowRegularFile,
   probeManagedLocalFrontDoorReady,
-  probeManagedOnlyHealth,
   resolveManagedLocalLogFile,
   validateManagedStartOptions,
   type DaemonLogSource,
@@ -441,11 +440,6 @@ export async function waitForDaemonReady(
   probeManagedReady: (record: DaemonDiscoveryRecord) => Promise<boolean> = (
     candidate,
   ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS),
-  probeManagedHealth: (
-    record: DaemonDiscoveryRecord,
-    bearerToken: string,
-  ) => Promise<boolean> = (candidate, bearerToken) =>
-    probeManagedOnlyHealth(candidate, bearerToken, DETAIL_TIMEOUT_MS),
 ): Promise<DaemonDetailSummary | string> {
   const deadline = Date.now() + timeoutMs;
   const effectiveToken =
@@ -467,17 +461,6 @@ export async function waitForDaemonReady(
       result === DAEMON_DETAIL_AUTH_REQUIRED
     ) {
       if (await probeManagedReady(record)) {
-        return identityVerified()
-          ? { status: 'ok', issues: [] }
-          : 'daemon process exited before readiness';
-      }
-    } else if (
-      record.managedLocal?.enabled &&
-      record.managedLocal.managedOnly === true &&
-      effectiveToken &&
-      result === 'status endpoint returned HTTP 404'
-    ) {
-      if (await probeManagedHealth(record, effectiveToken)) {
         return identityVerified()
           ? { status: 'ok', issues: [] }
           : 'daemon process exited before readiness';
@@ -1061,19 +1044,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
     const settleProbe = record.managedLocal?.enabled
       ? async (candidate: DaemonDiscoveryRecord) => {
           if (token) {
-            const detail = await fetchDaemonDetail(candidate, true, token);
-            if (
-              candidate.managedLocal?.managedOnly === true &&
-              detail === 'status endpoint returned HTTP 404' &&
-              (await probeManagedOnlyHealth(
-                candidate,
-                token,
-                DETAIL_TIMEOUT_MS,
-              ))
-            ) {
-              return { status: 'ok', issues: [] } as DaemonDetailSummary;
-            }
-            return detail;
+            return fetchDaemonDetail(candidate, true, token);
           }
           return (await probeManagedLocalFrontDoorReady(
             candidate,

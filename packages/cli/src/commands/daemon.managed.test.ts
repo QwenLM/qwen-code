@@ -556,34 +556,6 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(res).toBe(DAEMON_DETAIL_AUTH_REQUIRED);
       expect(probeManagedReady).not.toHaveBeenCalled();
     });
-
-    it('falls back to authenticated /health for managedOnly when /daemon/status returns 404', async () => {
-      const record = makeManagedRecord({
-        port: 4187,
-        managedLocal: {
-          enabled: true,
-          dataDirectory: '/tmp/managed-local-data',
-          managedOnly: true,
-        },
-      });
-      const fetchDetail = vi.fn(
-        async () => 'status endpoint returned HTTP 404',
-      );
-      const probeManagedHealth = vi.fn(async () => true);
-
-      const ready = await waitForDaemonReady(
-        record,
-        'explicit-token',
-        5_000,
-        1,
-        fetchDetail,
-        () => true,
-        vi.fn(async () => false),
-        probeManagedHealth,
-      );
-      expect(ready).toEqual({ status: 'ok', issues: [] });
-      expect(probeManagedHealth).toHaveBeenCalledWith(record, 'explicit-token');
-    });
   });
 
   describe('daemon status managed-local markers', () => {

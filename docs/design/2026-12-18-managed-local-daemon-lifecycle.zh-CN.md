@@ -2,7 +2,7 @@
 
 [English](2026-12-18-managed-local-daemon-lifecycle.md) | [简体中文](2026-12-18-managed-local-daemon-lifecycle.zh-CN.md)
 
-- **状态：** 已实现（本地切片 OPS-1）
+- **状态：** 已实现（与 [`--managed-only` 模式](2026-12-18-managed-local-managed-only.zh-CN.md)同批提交）
 - **日期：** 2026-12-18
 - **范围：** 本地 Managed Agent（`qwen serve --managed`）的 `qwen daemon start|status|logs|stop|restart` 后台生命周期管理与非敏感发现记录扩展
 - **关联设计：** [本地 Managed Agent 统一发现与运维诊断](2026-12-15-managed-local-discovery-ops.zh-CN.md)、[本地 Managed Serve](2026-10-20-managed-local-serve.zh-CN.md)
@@ -31,13 +31,13 @@
 1. **非敏感发现记录扩展：** 在 `DaemonDiscoveryManagedLocal` 中新增严格白名单校验的可选字段 `approvalMode?: 'default' | 'auto-edit'` 与 `managedOnly?: boolean`，并经 `managed-local-serve.ts` -> `managed-local-web.ts` -> `run-qwen-serve.ts` 透传发布。
 2. **后台启动（`qwen daemon start --managed`）：** 支持 `--managed`、`--managed-data-dir`、`--managed-approval-mode` 与 `--managed-only`，提供前置参数与鉴权校验、规范化 `dataDirectory` 冲突检测、放宽的冷启动超时（120 秒）、子进程早退日志尾部诊断，以及 loopback 有/无显式 token 下的 `--wait` 正确收敛。
 3. **托管重启（`qwen daemon restart`）：** 正式支持 `managedLocal` 记录重启，同时保持 HTTPS 拒绝、`hostedBy` 防自杀守卫、非 loopback 强鉴权、不兼容参数覆盖拦截、`dataDirectory`/`approvalMode`/`managedOnly`/`conversationsDir`/`startupWorkspaces` 精确回放，以及 SQL writer 租约接管提示。
-4. **优雅停机窗口（`qwen daemon stop`）：** 对 `managedLocal` 实例将 SIGTERM 优雅退出等待时间放宽至 25 秒，避免过早触发 `--force` 强杀。
+4. **优雅停机窗口（`qwen daemon stop`）：** 对 `managedLocal` 实例将 SIGTERM 优雅退出等待时间放宽至 75 秒（覆盖前门与顺序停机的两个子进程），避免过早触发 `--force` 强杀。
 5. **多源安全日志查看（`qwen daemon logs --source`）：** 新增 `--source daemon|server|harness`（默认 `daemon`），对 `<dataDirectory>/logs/{server,harness}.log` 执行目录包含校验、防软链与常规文件校验，并同时支持 `--lines` 与 `--follow`。
 6. **状态清晰标识（`qwen daemon status`）：** 双轨实例保持 `[managed-local]` 标记，`managedOnly === true` 时显示 `[managed-local:only]`，`--json` 输出完整非敏感 `managedLocal` 对象。
 
 ### 非目标（切片边界）
 
-- **不触碰 OPS-2 归属文件：** `packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/managed-local-frontdoor-options.ts`、`packages/cli/src/serve/managed-local-diagnostics.ts` 与 `packages/web-shell/**` 归并行切片 OPS-2 所有，本切片不修改这些文件。（`daemon start`/`restart`/`status` 中的 `--managed-only` 为前向兼容接线，与 OPS-2 的 `serve --managed --managed-only` 协同。）
+- **不重做前门：** 生命周期命令只编排既有前门，不改动其路由契约。`packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/managed-local-frontdoor-options.ts`、`packages/cli/src/serve/managed-local-diagnostics.ts` 与 `packages/web-shell/**` 由同批提交的 [`--managed-only` 设计](2026-12-18-managed-local-managed-only.zh-CN.md)改动；`daemon start`/`restart`/`status` 中的 `--managed-only` 与其 `serve --managed --managed-only` 配对。
 - **不做 HTTPS 自动重启：** 因发现记录故意不保存 TLS 证书/私钥路径，重启 `https:` 守护进程仍保持拒绝。
 - **不在发现记录写入任何凭据：** token、signingKey、数据库密码或环境变量绝不落盘到 `daemon-<port>.json`。
 
@@ -87,7 +87,7 @@ export interface DaemonDiscoveryManagedLocal {
 
 - **重复 `dataDirectory` 冲突检测：** `--managed` 模式下解析目标数据目录（显式 `--managed-data-dir` 或默认 `<Qwen home>/managed-local`），通过现有祖先前缀 `realpath` 规范化后，与全部存活的本机 `managedLocal` 记录比对。只要已有存活实例占用同一规范化数据目录，**无论是否传了 `--port`** 都立即拒绝并提示冲突端口，避免白白拉起子进程去撞 `.launcher.lock` / H2 独占锁。
 - **重复主工作区检测：** 双轨 `--managed`（`!managedOnly`）在未传 `--port` 时保留常规主工作区冲突检查；`--managed-only` 不挂载本地工作区，因此跳过工作区规范化与主工作区冲突检查。
-- **子进程参数构造（`buildDaemonStartArgs`）：** `managed: true` 时生成 `serve --managed --port <port> --hostname <hostname> --no-token-qr`，按需附带 `--managed-data-dir`、`--managed-approval-mode`，以及 `--managed-only` 或 `--conversations-dir` + `--workspace ...`。绝不附带 `--no-web` 或多余的 `--require-auth`。每个生成的双轨参数均与 `SUPPORTED_MANAGED_LOCAL_FLAGS` 对齐（`--managed-only` 预留给 OPS-2）。
+- **子进程参数构造（`buildDaemonStartArgs`）：** `managed: true` 时生成 `serve --managed --port <port> --hostname <hostname> --no-token-qr`，按需附带 `--managed-data-dir`、`--managed-approval-mode`，以及 `--managed-only` 或 `--conversations-dir` + `--workspace ...`。绝不附带 `--no-web` 或多余的 `--require-auth`。每个生成的双轨参数均与 `SUPPORTED_MANAGED_LOCAL_FLAGS` 对齐。
 - **子进程环境变量（`buildDaemonStartEnv`）：** 保留宿主 `QWEN_MANAGED_LOCAL_DB_*`（兼容外部 MySQL 配置），同时按既有规则剥离父会话/worker 归属变量（`QWEN_CODE_MANAGED_RUNTIME`、`QWEN_CODE_AGENT_ID`、`QWEN_CODE_SESSION_ID` 等）及所有 `QWEN_CODE_PRIVATE_*` 私有标记。在 loopback 无显式 token 启动 `--managed` 时，会删除继承的空/全空白 `QWEN_SERVER_TOKEN`，确保 `serve --managed` 正常回退复用 `state.json`。
 - **启动输出：** 人类可读摘要展示模式信息（`managed-local` 或 `managed-local (managed-only)`、`approval`、`data`）及 `qwen daemon logs --port <port> --source server|harness` 提示；`--json` 输出包含发现记录上的 `managedLocal`。
 
@@ -155,12 +155,11 @@ export interface DaemonDiscoveryManagedLocal {
 2. 当且仅当 `record.managedLocal?.enabled === true` 且未提供显式 token 时，`waitForDaemonReady` 不把 `401` 当作超时失败，而是探测鉴权前 WebShell 根路径 `GET /`：
    - 当 `bootstrapApp` 仍在启动 `runtimeApp` 时，`GET /` 会落入 `bearerAuth` 返回 `401`，轮询继续等待（从而仍能捕获 `startRuntime()` 崩溃导致的进程退出）。
    - 一旦 `runtimeApp` 挂载完成（而 Java、Harness 与默认工作区在监听前已全部就绪），`mountWebShellAssets` 会以 HTTP `200` 响应 `GET /`，`--wait` 立即收敛为就绪（`{ status: 'ok', issues: [] }`）。
-3. 当提供了显式 token 时，`waitForDaemonReady` 直接携带 Bearer 探测 `/daemon/status?detail=summary`（若 `managedOnly: true` 且 `/daemon/status` 返回 `404`，前向兼容回退到带 Bearer 的 `GET /health`）。若显式 token 收到 `401`，**绝不**回退到无鉴权探测（fail-closed）。
+3. 当提供了显式 token 时，`waitForDaemonReady` 直接携带 Bearer 探测 `/daemon/status?detail=summary`；两种前门都提供该路由，因此不需要二次探测。若显式 token 收到 `401`，**绝不**回退到无鉴权探测（fail-closed）。
 
 ## 7. 风险与权衡
 
 - **重启后的 SQL writer 租约窗口：** 重启 `managedLocal` 守护进程不会清除已有持久 worker 的 SQL 租约；`daemon restart` 会在停机前打印明确提示，操作者也可通过 WebShell 本地运维卡片查看剩余接管时间。
-- **`--managed-only` 与 OPS-2 的协同边界：** 在 OPS-2 将 `--managed-only` 合入 `serve.ts` 之前，向 `daemon start --managed` 传入 `--managed-only` 会在子进程 `serve` 校验阶段报错；在 OPS-1 先行完成发现记录与 `daemon` 参数接线可避免跨切片合并冲突，使两切片合流后即刻打通。
 - **不直接读取 `state.json`：** `daemon start` 刻意不读取 `state.json` 提取 `publicToken`，将凭据读写严格限制在 `managed-local-state.ts` 内，避免 CLI 编排层接触或复制凭据。
 
 ## 8. 验证计划与验收标准
@@ -180,7 +179,7 @@ export interface DaemonDiscoveryManagedLocal {
    - `daemon status` 输出 `[managed-local]` / `[managed-local:only]` 与 JSON 字段。
    - `daemon restart` 托管模式全场景（loopback 无 token、带 token 校验 `rejectsToken`、非 loopback 拒绝、HTTPS 拒绝、`hostedBy` 拒绝、`--no-web`/`--no-require-auth` 拒绝、参数完整回放含 `managedOnly`、租约提示、旧持久化 token 不误复制）。
    - `daemon logs --source daemon|server|harness`（正常读取、文件缺失、非托管拒绝、`dataDirectory`/`logs`/`server.log`/`harness.log` 软链拒绝、`--follow` 轮转软链替换拒绝）。
-   - `daemon stop` 对 `managedLocal` 选用 25 秒优雅停机窗口。
+   - `daemon stop` 对 `managedLocal` 选用 75 秒优雅停机窗口，并按单子进程停机宽限钉住该预算，使其不会静默降到顺序停机两子进程的最坏耗时之下。
 
 ### 仓库验证门禁
 

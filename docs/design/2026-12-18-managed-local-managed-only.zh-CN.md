@@ -28,7 +28,7 @@
 ### 非目标
 
 - 不改变默认双轨模式 `qwen serve --managed`（不传 `--managed-only`）的任何行为。
-- 不修改 `packages/cli/src/commands/daemon.ts` 与 `packages/cli/src/serve/run-qwen-serve.ts`（归并行切片 OPS-1 所有）。
+- 不重做 `qwen daemon` 生命周期命令与双轨前门。`packages/cli/src/commands/daemon.ts` 与 `packages/cli/src/serve/run-qwen-serve.ts` 由同批提交的 [`qwen daemon` 生命周期设计](2026-12-18-managed-local-daemon-lifecycle.zh-CN.md)改动；本模式只新增这些命令要回放的发现标记与选项。
 - 不改变 Java 控制面存储后端（H2 / 外部数据库）、Hosted Harness 生命周期或 Managed Local 运行时下载解析机制。
 - 不将旧 `~/.qwen/projects` JSONL 会话自动导入 Managed H2。
 

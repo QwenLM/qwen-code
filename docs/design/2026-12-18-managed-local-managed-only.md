@@ -28,7 +28,7 @@ For operators who want Managed Local to fully replace the legacy Node Daemon rat
 ### Non-goals
 
 - Changing the default dual-track behavior of `qwen serve --managed` (without `--managed-only`).
-- Modifying `packages/cli/src/commands/daemon.ts` or `packages/cli/src/serve/run-qwen-serve.ts` (owned by parallel slice OPS-1).
+- Redesigning the `qwen daemon` lifecycle commands or the dual-track front door. `packages/cli/src/commands/daemon.ts` and `packages/cli/src/serve/run-qwen-serve.ts` are changed by the companion [`qwen daemon` lifecycle design](2026-12-18-managed-local-daemon-lifecycle.md), which ships in the same change; this mode only adds the discovery marker and options those commands replay.
 - Changing Java control plane persistence (H2 / external DB), Hosted Harness lifecycle, or Managed Local runtime resolution.
 - Importing legacy `~/.qwen/projects` JSONL sessions into Managed H2.
 

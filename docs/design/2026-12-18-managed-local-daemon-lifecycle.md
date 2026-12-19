@@ -2,7 +2,7 @@
 
 [English](2026-12-18-managed-local-daemon-lifecycle.md) | [简体中文](2026-12-18-managed-local-daemon-lifecycle.zh-CN.md)
 
-- **Status:** Implemented (local slice OPS-1)
+- **Status:** Implemented (ships together with the [`--managed-only` mode](2026-12-18-managed-local-managed-only.md))
 - **Date:** 2026-12-18
 - **Scope:** `qwen daemon start|status|logs|stop|restart` lifecycle management and non-secret discovery metadata for local Managed Agent (`qwen serve --managed`)
 - **Related Designs:** [Local Managed Agent Unified Discovery & Ops](2026-12-15-managed-local-discovery-ops.md), [Local Managed Serve](2026-10-20-managed-local-serve.md)
@@ -31,13 +31,13 @@ While [Slice P3-1](2026-12-15-managed-local-discovery-ops.md) published a `manag
 1. **Non-secret discovery extensions:** Add optional `approvalMode?: 'default' | 'auto-edit'` and `managedOnly?: boolean` to `DaemonDiscoveryManagedLocal` with strict allowlist validation, forwarded from `managed-local-serve.ts` via `managed-local-web.ts` into `run-qwen-serve.ts`.
 2. **Background launch (`qwen daemon start --managed`):** Support `--managed`, `--managed-data-dir`, `--managed-approval-mode`, and `--managed-only`, with upfront flag/auth validation, canonical `dataDirectory` conflict detection, extended cold-start timeouts (120 s), early-exit log diagnostics, and reliable `--wait` convergence on loopback with or without an explicit bearer token.
 3. **Managed restart (`qwen daemon restart`):** Support restarting `managedLocal` daemons while preserving HTTPS refusal, `hostedBy` anti-suicide guard, non-loopback auth enforcement, flag override guards, exact replay of `dataDirectory`/`approvalMode`/`managedOnly`/`conversationsDir`/`startupWorkspaces`, and SQL writer lease takeover notice.
-4. **Graceful stop window (`qwen daemon stop`):** Extend the graceful SIGTERM exit window to 25 s for `managedLocal` daemons before recommending or applying `--force`.
+4. **Graceful stop window (`qwen daemon stop`):** Extend the graceful SIGTERM exit window to 75 s for `managedLocal` daemons before recommending or applying `--force`, covering the front door plus both children stopped in sequence.
 5. **Multi-source safe log inspection (`qwen daemon logs --source`):** Add `--source daemon|server|harness` (default `daemon`), enforcing containment and non-symlink regular-file checks on `<dataDirectory>/logs/{server,harness}.log` for both tailing and `--follow`.
 6. **Status visibility (`qwen daemon status`):** Preserve `[managed-local]` for dual-path instances and surface `[managed-local:only]` when `managedOnly === true`, while emitting the full non-secret `managedLocal` object in `--json`.
 
 ### Non-Goals (Slice Boundaries)
 
-- **No changes to OPS-2 files:** `packages/cli/src/commands/serve.ts`, `packages/cli/src/serve/managed-local-frontdoor-options.ts`, `packages/cli/src/serve/managed-local-diagnostics.ts`, and `packages/web-shell/**` belong to parallel slice OPS-2 and are untouched here. (`--managed-only` in `daemon start`/`restart`/`status` is forward-compatible wiring that pairs with OPS-2's `serve --managed --managed-only`.)
+- **No front-door redesign:** the lifecycle commands orchestrate the existing front doors and never change their route contracts. `packages/cli/src/commands/serve.ts`, `packages/cli/src/serve/managed-local-frontdoor-options.ts`, `packages/cli/src/serve/managed-local-diagnostics.ts`, and `packages/web-shell/**` are changed by the companion [`--managed-only` design](2026-12-18-managed-local-managed-only.md), which ships in the same change; `--managed-only` in `daemon start`/`restart`/`status` pairs with its `serve --managed --managed-only`.
 - **No TLS restart automation:** Restarting an `https:` daemon remains refused because TLS certificate/key paths are intentionally not stored in discovery records.
 - **No secret persistence in discovery:** Tokens, signing keys, database passwords, and environment variables are never written to `daemon-<port>.json`.
 
@@ -87,7 +87,7 @@ Additional pre-spawn guards:
 
 - **Duplicate `dataDirectory` guard:** Under `--managed`, resolve the target data directory (explicit `--managed-data-dir` or default `<Qwen home>/managed-local`) and canonicalize existing ancestor prefixes via `realpath`. If any live local `managedLocal` daemon already owns that canonical data directory, refuse startup immediately (even when `--port` is explicitly specified) and report the conflicting port instead of spawning a child that will fail on `.launcher.lock` / H2 exclusive lock.
 - **Duplicate primary workspace guard:** Preserved for dual-path `--managed` (`!managedOnly`) when `--port` is omitted; skipped for `--managed-only` because no local workspaces are mounted.
-- **Child command generation (`buildDaemonStartArgs`):** Under `managed: true`, emits `serve --managed --port <port> --hostname <hostname> --no-token-qr`, plus optional `--managed-data-dir`, `--managed-approval-mode`, and either `--managed-only` or `--conversations-dir` + `--workspace ...`. Never emits `--no-web` or redundant `--require-auth`. Every emitted flag is validated against `SUPPORTED_MANAGED_LOCAL_FLAGS` (with `--managed-only` reserved for OPS-2).
+- **Child command generation (`buildDaemonStartArgs`):** Under `managed: true`, emits `serve --managed --port <port> --hostname <hostname> --no-token-qr`, plus optional `--managed-data-dir`, `--managed-approval-mode`, and either `--managed-only` or `--conversations-dir` + `--workspace ...`. Never emits `--no-web` or redundant `--require-auth`. Every emitted flag is validated against `SUPPORTED_MANAGED_LOCAL_FLAGS`.
 - **Child environment (`buildDaemonStartEnv`):** Preserves host `QWEN_MANAGED_LOCAL_DB_*` variables (supporting external MySQL configuration) while continuing to strip parent session/worker attribution variables (`QWEN_CODE_MANAGED_RUNTIME`, `QWEN_CODE_AGENT_ID`, `QWEN_CODE_SESSION_ID`, etc.) and all `QWEN_CODE_PRIVATE_*` markers. When `--managed` launches on loopback without an explicit token, any inherited empty/whitespace `QWEN_SERVER_TOKEN` is deleted so `serve --managed` falls back cleanly to `state.json`.
 - **Start output:** Human summary prints mode details (`managed-local` or `managed-local (managed-only)`, `approval`, `data`) and hints `qwen daemon logs --port <port> --source server|harness`. `--json` includes `managedLocal` when present on the published record.
 
@@ -155,12 +155,11 @@ When `qwen daemon start --managed --wait` runs on loopback without `--token` / `
 2. Rather than treating `401` as a timeout failure, when `record.managedLocal?.enabled === true` and no explicit token was supplied, `waitForDaemonReady` probes `GET /` (the pre-auth WebShell root).
    - While `bootstrapApp` is still starting `runtimeApp`, `GET /` falls into `bearerAuth` and returns `401`, so polling continues (preserving failure detection if `startRuntime()` crashes and the process exits).
    - Once `runtimeApp` mounts (and Java + Harness + default workspace were already verified before listen), `mountWebShellAssets` serves `GET /` pre-auth with HTTP `200`, converging immediately to ready (`{ status: 'ok', issues: [] }`).
-3. When an explicit token **is** supplied, `waitForDaemonReady` authenticates `/daemon/status?detail=summary` directly (and for `managedOnly: true` forward compatibility, falls back to authenticated `GET /health` only if `/daemon/status` returns `404`). If a supplied explicit token receives `401`, it does **not** fall back to unauthenticated probing (fail-closed).
+3. When an explicit token **is** supplied, `waitForDaemonReady` authenticates `/daemon/status?detail=summary` directly; both front doors serve that route, so no secondary probe is needed. If a supplied explicit token receives `401`, it does **not** fall back to unauthenticated probing (fail-closed).
 
 ## 7. Risks and Trade-offs
 
 - **SQL writer lease window on restart:** Restarting a `managedLocal` daemon does not clear existing durable worker leases; operators receive an explicit notice during `daemon restart` and can continue monitoring lease settling via WebShell local ops.
-- **`--managed-only` coupling to OPS-2:** Until OPS-2 lands `--managed-only` in `serve.ts`, passing `--managed-only` to `daemon start --managed` will fail in the child `serve` process during flag validation. Accepting and replaying `--managed-only` in OPS-1 avoids cross-slice merge conflicts and makes OPS-2 integration seamless once merged.
 - **No automatic discovery of `state.json` token:** `daemon start` intentionally does not read `state.json` to extract `publicToken`, keeping credential access strictly confined to `managed-local-state.ts` and avoiding credential duplication in CLI orchestration code.
 
 ## 8. Validation Plan and Acceptance Criteria
@@ -180,7 +179,7 @@ When `qwen daemon start --managed --wait` runs on loopback without `--token` / `
    - `daemon status` `[managed-local]` and `[managed-local:only]` markers + JSON output.
    - `daemon restart` for `managedLocal` (loopback no-token, token verification via `rejectsToken`, non-loopback rejection, HTTPS refusal, `hostedBy` refusal, `--no-web`/`--no-require-auth` refusal, full flag replay including `managedOnly`, lease notice, stale persisted token guard).
    - `daemon logs --source daemon|server|harness` (valid tail, missing file, non-managed refusal, symlink refusal on `dataDirectory`/`logs`/`server.log`/`harness.log`, `--follow` symlink-swap refusal).
-   - `daemon stop` 25 s graceful timeout selection for `managedLocal`.
+   - `daemon stop` 75 s graceful timeout selection for `managedLocal`, pinned against the per-child stop grace so the budget cannot silently drop below the sequential two-child worst case.
 
 ### Repository Verification Gates
 

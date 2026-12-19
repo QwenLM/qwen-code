@@ -409,25 +409,6 @@ export async function probeManagedLocalFrontDoorReady(
   }
 }
 
-export async function probeManagedOnlyHealth(
-  record: DaemonDiscoveryRecord,
-  token: string,
-  timeoutMs: number = 1_500,
-): Promise<boolean> {
-  try {
-    const response = await fetch(new URL('/health', record.url), {
-      signal: AbortSignal.timeout(timeoutMs),
-      redirect: 'manual',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const ok = response.ok;
-    await response.body?.cancel();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 export function noFollowOpenFlags(): number {
   return (
     fs.constants.O_RDONLY |
