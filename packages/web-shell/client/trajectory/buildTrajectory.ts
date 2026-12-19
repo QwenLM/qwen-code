@@ -13,12 +13,15 @@ import type {
 import type {
   Trajectory,
   TrajectoryEntry,
+  TrajectoryPhaseRow,
   TrajectoryRequestRow,
   TrajectoryRow,
   TrajectoryToolRow,
   TrajectoryTurn,
+  TrajectoryTurnPhaseTimings,
 } from './types';
 
+import { sanitizePhaseTimings } from './managed-phase-meta';
 import { resolveToolCallName } from '../adapters/toolClassification';
 
 /**
@@ -309,6 +312,64 @@ export function buildTrajectory(
     }
   };
 
+  const addTurnPhase = (
+    raw: TrajectoryTurnPhaseTimings,
+    turnId: string | undefined,
+  ) => {
+    const phaseTimings = sanitizePhaseTimings(raw);
+    if (!phaseTimings) return;
+    const active = turn ?? openTurn(true);
+    active.phaseTimings = active.phaseTimings
+      ? { ...active.phaseTimings, ...phaseTimings }
+      : phaseTimings;
+    if (
+      phaseTimings.environmentProvisionMs !== undefined &&
+      phaseTimings.environmentStartedAt !== undefined &&
+      phaseTimings.environmentStatus !== undefined
+    ) {
+      const existingIndex = active.rowKeys
+        .map((key) => rowIndexByKey.get(key))
+        .find((idx) => {
+          const candidate = idx !== undefined ? rows[idx] : undefined;
+          return (
+            candidate?.kind === 'phase' && candidate.phase === 'environment'
+          );
+        });
+      if (existingIndex !== undefined) {
+        const existing = rows[existingIndex];
+        if (existing?.kind === 'phase') {
+          existing.status = phaseTimings.environmentStatus;
+          existing.timing = {
+            durationMs: phaseTimings.environmentProvisionMs,
+            startedAt: phaseTimings.environmentStartedAt,
+          };
+          if (turnId !== undefined && turnId.length > 0) {
+            existing.turnId = turnId;
+          }
+        }
+        return;
+      }
+      const candidateKey =
+        turnId !== undefined && turnId.length > 0
+          ? `phase:env:${turnId}`
+          : `phase:env:turn:${active.index}`;
+      const row: TrajectoryPhaseRow = {
+        kind: 'phase',
+        key: uniqueKey(candidateKey),
+        turnIndex: active.index,
+        depth: 0,
+        phase: 'environment',
+        status: phaseTimings.environmentStatus,
+        timing: {
+          durationMs: phaseTimings.environmentProvisionMs,
+          startedAt: phaseTimings.environmentStartedAt,
+        },
+        ...(turnId !== undefined && turnId.length > 0 ? { turnId } : {}),
+      };
+      push(row);
+    }
+  };
+
   for (const entry of entries) {
     if (entry.kind === 'block') {
       addBlock(entry.block);
@@ -321,6 +382,8 @@ export function buildTrajectory(
         if (entry.missingUsage) request.missingUsage = entry.missingUsage;
       }
       usageRowIndex = undefined;
+    } else if (entry.kind === 'turnPhase') {
+      addTurnPhase(entry.phaseTimings, entry.turnId);
     } else if (entry.timing.kind === 'request') {
       addRequest(entry.timing, entry.recordId);
     } else {

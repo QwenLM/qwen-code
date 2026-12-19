@@ -28,6 +28,7 @@ import org.springframework.context.SmartLifecycle;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -45,6 +46,7 @@ import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -753,20 +755,26 @@ class HarnessWorkPollTest {
         when(harness.claimLoad(any(), any(), any())).thenReturn(Map.of());
         // Demand that no claim can satisfy keeps the mark, so it costs the waiting poll nothing after one look.
         var mark = new AtomicReference<>(new DemandMark(1, 10));
-        when(placements.unreservedDemand()).thenAnswer(call -> mark.get());
+        var reads = new AtomicInteger();
+        when(placements.unreservedDemand()).thenAnswer(call -> {
+            reads.incrementAndGet();
+            return mark.get();
+        });
 
         var pending = work.poll("test-token", poll(1, 20_000));
         // Demand is read every 250 ms; its first read wakes the poll once.
-        Thread.sleep(600);
-        int settled = attempts.get();
-        Thread.sleep(500);
-        assertThat(attempts).hasValue(settled);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(attempts).hasValue(2));
+        int settledReads = reads.get();
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(reads.get()).isGreaterThanOrEqualTo(settledReads + 2);
+            assertThat(attempts).hasValue(2);
+        });
         assertThat(pending).isNotDone();
 
         // Demand recorded on another instance changes the mark.
         claimable.set(true);
         mark.set(new DemandMark(2, 20));
-        assertThat(pending.get(1, TimeUnit.SECONDS).claims())
+        assertThat(pending.get(5, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("woken");
     }
 
