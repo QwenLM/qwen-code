@@ -42,6 +42,15 @@ import {
   type FinalizedPrefixHashState,
   type PrefixChunkDigest,
 } from './session-transcript-prefix-hash.js';
+import {
+  PERSISTED_CACHE_HIT_TOUCH_INTERVAL_MS,
+  extractPersistedCacheSessionKey,
+  isEvictionGroupEligible,
+  orderPersistedCacheEvictionGroups,
+  peekPersistedCacheSnapshotSize,
+  resolvePersistedDiskCacheLimits,
+  type PersistedDiskCacheEntry,
+} from './session-transcript-disk-cache-eviction.js';
 import { runOrSchedulePersistedTranscriptWrite } from './session-transcript-persist-scheduler.js';
 import type { SessionTurnRecordHint } from './session-turn-state.js';
 
@@ -181,8 +190,8 @@ export interface PersistedIndexHeaderV2 {
 export const PERSISTED_INDEX_CACHE_VERSION = 4;
 export const PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024;
-export const PERSISTED_INDEX_CACHE_MAX_FILES = 32;
-export const PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+export const PERSISTED_INDEX_CACHE_MAX_FILES = 256;
+export const PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const HEADER_PEEK_BYTES = 16384;
 const STALE_TEMP_FILE_AGE_MS = 5 * 60 * 1000;
 const STALE_LOCK_FILE_AGE_MS = 30 * 1000;
@@ -419,13 +428,23 @@ function getEffectiveLimits(): {
   maxTotalBytes: number;
   maxFileBytes: number;
 } {
-  return {
-    maxFiles: limitsForTest?.maxFiles ?? PERSISTED_INDEX_CACHE_MAX_FILES,
-    maxTotalBytes:
-      limitsForTest?.maxTotalBytes ?? PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES,
-    maxFileBytes:
-      limitsForTest?.maxFileBytes ?? PERSISTED_INDEX_CACHE_MAX_FILE_BYTES,
-  };
+  return resolvePersistedDiskCacheLimits({
+    defaults: {
+      maxFiles: PERSISTED_INDEX_CACHE_MAX_FILES,
+      maxTotalBytes: PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES,
+      maxFileBytes: PERSISTED_INDEX_CACHE_MAX_FILE_BYTES,
+    },
+    env: process.env,
+    overrides: limitsForTest,
+  });
+}
+
+export function getPersistedTranscriptIndexCacheLimits(): {
+  maxFiles: number;
+  maxTotalBytes: number;
+  maxFileBytes: number;
+} {
+  return getEffectiveLimits();
 }
 
 export function persistedTranscriptIndexCacheDir(
@@ -2047,6 +2066,12 @@ export async function readAuthenticatedPersistedCacheBody(params: {
     }
 
     await bodyDecodeHookForTest?.(params.filePath);
+    params.signal?.throwIfAborted();
+    const nowMs = Date.now();
+    if (nowMs - st.mtimeMs >= PERSISTED_CACHE_HIT_TOUCH_INTERVAL_MS) {
+      const touchSec = nowMs / 1000;
+      await fh.utimes?.(touchSec, touchSec).catch(() => {});
+    }
     return {
       kind: 'body',
       isExact,
@@ -2784,12 +2809,7 @@ async function prunePersistedIndexCacheDir(
   try {
     const names = await fsp.readdir(cacheDir);
     const now = Date.now();
-    const entries: Array<{
-      name: string;
-      size: number;
-      mtimeMs: number;
-      isProj: boolean;
-    }> = [];
+    const entries: PersistedDiskCacheEntry[] = [];
     for (const name of names) {
       const fullPath = path.join(cacheDir, name);
       let st: fs.Stats;
@@ -2884,19 +2904,19 @@ async function prunePersistedIndexCacheDir(
         continue;
       }
       if (fileVersion !== PERSISTED_INDEX_CACHE_VERSION) continue;
+      const parsed = extractPersistedCacheSessionKey(
+        name,
+        PERSISTED_INDEX_CACHE_VERSION,
+      );
+      if (!parsed) continue;
       entries.push({
         name,
+        sessionKey: parsed.sessionKey,
         size: st.size,
         mtimeMs: st.mtimeMs,
-        isProj: versionMatch[2] === '.proj',
+        isProj: parsed.isProj,
       });
     }
-    const keepVersionIdx = keepFilename.indexOf('.v');
-    const keepPrefix =
-      keepVersionIdx > 0 ? keepFilename.slice(0, keepVersionIdx) : '';
-    const isProtected = (name: string): boolean =>
-      name === keepFilename ||
-      (keepPrefix.length > 0 && name.startsWith(`${keepPrefix}.v`));
     let indexCount = 0;
     let projCount = 0;
     let totalBytes = 0;
@@ -2912,8 +2932,34 @@ async function prunePersistedIndexCacheDir(
     ) {
       return;
     }
-    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const keepSessionKey = extractPersistedCacheSessionKey(
+      keepFilename,
+      PERSISTED_INDEX_CACHE_VERSION,
+    )?.sessionKey;
+    const enriched: PersistedDiskCacheEntry[] = [];
     for (const entry of entries) {
+      const isProtectedEntry =
+        entry.name === keepFilename ||
+        (keepSessionKey !== undefined && entry.sessionKey === keepSessionKey);
+      const snapshotSize = isProtectedEntry
+        ? undefined
+        : await peekPersistedCacheSnapshotSize({
+            fullPath: path.join(cacheDir, entry.name),
+            fileSize: entry.size,
+            expectedVersion: PERSISTED_INDEX_CACHE_VERSION,
+            openFlags: getOpenFlags('read'),
+            maxHeaderBytes: HEADER_PEEK_BYTES,
+          });
+      enriched.push(
+        snapshotSize !== undefined ? { ...entry, snapshotSize } : entry,
+      );
+    }
+    const orderedGroups = orderPersistedCacheEvictionGroups(
+      enriched,
+      keepFilename,
+      PERSISTED_INDEX_CACHE_VERSION,
+    );
+    for (const group of orderedGroups) {
       if (
         indexCount <= maxFiles &&
         projCount <= maxFiles &&
@@ -2921,25 +2967,36 @@ async function prunePersistedIndexCacheDir(
       ) {
         break;
       }
-      const overBytes = totalBytes > maxTotalBytes;
-      const overKind = entry.isProj
-        ? projCount > maxFiles
-        : indexCount > maxFiles;
-      if (!overBytes && !overKind) continue;
-      if (isProtected(entry.name)) continue;
-      try {
+      if (
+        !isEvictionGroupEligible(
+          group,
+          { indexCount, projCount, totalBytes },
+          { maxFiles, maxTotalBytes },
+        )
+      ) {
+        continue;
+      }
+      for (const entry of group.files) {
         const entryPath = path.join(cacheDir, entry.name);
-        await evictUnlinkHookForTest?.(entryPath);
-        await fsp.unlink(entryPath);
-        if (entry.isProj) projCount -= 1;
-        else indexCount -= 1;
-        totalBytes -= entry.size;
-      } catch (error) {
-        debugLogger.debug(
-          `persisted index cache eviction skipped path=${path.join(cacheDir, entry.name)}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+        try {
+          await evictUnlinkHookForTest?.(entryPath);
+          await fsp.unlink(entryPath);
+          if (entry.isProj) projCount -= 1;
+          else indexCount -= 1;
+          totalBytes -= entry.size;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+            if (entry.isProj) projCount -= 1;
+            else indexCount -= 1;
+            totalBytes -= entry.size;
+            continue;
+          }
+          debugLogger.debug(
+            `persisted index cache eviction skipped path=${entryPath}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
     }
   } catch (error) {
