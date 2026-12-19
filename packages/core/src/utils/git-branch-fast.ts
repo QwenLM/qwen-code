@@ -449,6 +449,20 @@ function queryPackedRefsSync(
     if (!stat.isFile()) {
       return null;
     }
+    // A small packed-refs fits in one read; scanning that single buffer for
+    // every target avoids re-reading the whole file once per ref.
+    if (stat.size > 0 && stat.size <= SMALL_PACKED_REFS_BYTES) {
+      const full = readExactBytesSync(fd, stat.size, 0);
+      if (!full) {
+        return null;
+      }
+      return {
+        missing: false,
+        results: refs.map((ref) =>
+          scanPackedRefsWindow(full, full.length, Buffer.from(ref, 'utf8')),
+        ),
+      };
+    }
     const results = refs.map((ref) =>
       lookupPackedRefWithFd(fd, stat.size, ref),
     );
@@ -628,7 +642,11 @@ export function readGitBranchFast(cwd: string): FastGitBranchResult {
       path.join(commonDir, 'refs', 'remotes', branch, 'HEAD'),
     ) ||
     isRegularFileSync(path.join(commonDir, 'refs', branch)) ||
-    isRegularFileSync(path.join(gitDir, branch))
+    isRegularFileSync(path.join(gitDir, branch)) ||
+    // Per-worktree refs (refs/worktree/*, refs/bisect/*, refs/rewritten/*) are
+    // always loose under the worktree gitdir and never packed. In the main
+    // worktree gitDir === commonDir, so this repeats the check above.
+    isRegularFileSync(path.join(gitDir, 'refs', branch))
   ) {
     return { resolved: false };
   }

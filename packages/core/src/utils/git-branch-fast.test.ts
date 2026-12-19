@@ -8,7 +8,7 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readGitBranchFast } from './git-branch-fast.js';
 import { getGitBranch, NO_EXEC_CONFIG } from './gitUtils.js';
 
@@ -55,7 +55,35 @@ function initCommittedRepo(branch = 'main'): string {
   return repo;
 }
 
+// The zero-spawn contract only holds with no ambient git override. A husky
+// hook exports GIT_DIR, and a developer shell may export GIT_WORK_TREE or
+// GIT_CEILING_DIRECTORIES; without this the whole file reds for environment
+// reasons while production code is correct.
+const GIT_OVERRIDE_ENV_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+] as const;
+const savedGitEnv = new Map<string, string | undefined>();
+
+beforeEach(() => {
+  savedGitEnv.clear();
+  for (const key of GIT_OVERRIDE_ENV_VARS) {
+    savedGitEnv.set(key, process.env[key]);
+    delete process.env[key];
+  }
+});
+
 afterEach(() => {
+  for (const [key, value] of savedGitEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  savedGitEnv.clear();
   vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
@@ -225,10 +253,21 @@ describe('readGitBranchFast / getGitBranch parity without spawning git', () => {
     expect(readGitBranchFast(repo)).toEqual({ resolved: false });
     expect(getGitBranch(repo)).toBe(oracleGitBranch(repo));
 
-    // 3. Symlink .git directory -> fallback
+    // 3. Symlink .git directory -> fallback. Use a fresh repo: `repo` is left
+    // ambiguous by step 2, so the collision guard would force a fallback even
+    // with the symlink guard removed and the assertion would be vacuous.
+    const symlinkTarget = initCommittedRepo('main');
     const symlinkHost = makeTempDir('git-branch-fast-symlink-');
-    fs.symlinkSync(path.join(repo, '.git'), path.join(symlinkHost, '.git'));
+    fs.symlinkSync(
+      path.join(symlinkTarget, '.git'),
+      path.join(symlinkHost, '.git'),
+    );
+    const symlinkExpected = oracleGitBranch(symlinkHost);
+    const symlinkSpy = vi.mocked(childProcess.execFileSync);
+    symlinkSpy.mockClear();
     expect(readGitBranchFast(symlinkHost)).toEqual({ resolved: false });
+    expect(getGitBranch(symlinkHost)).toBe(symlinkExpected);
+    expect(symlinkSpy).toHaveBeenCalledTimes(1);
 
     // 4. Malformed .git file (bad prefix / control chars / bogus target) -> fallback
     const badFileHost = makeTempDir('git-branch-fast-badgitfile-');
@@ -646,6 +685,131 @@ describe('readGitBranchFast conservative bounds', () => {
       path.join(repo, '.git', 'packed-refs'),
       `# pack-refs with: peeled fully-peeled sorted\n${oid} refs/heads/main`,
     );
+    expectFallback(repo);
+  });
+
+  function linkedWorktree(branch: string): { wt: string; gitDir: string } {
+    const main = initCommittedRepo('main');
+    const wt = path.join(makeTempDir('git-branch-fast-wt-'), 'wt');
+    runGit(main, 'worktree', 'add', '-b', branch, wt);
+    const gitDir = fs
+      .readFileSync(path.join(wt, '.git'), 'utf8')
+      .trim()
+      .replace(/^gitdir: /, '');
+    return { wt, gitDir };
+  }
+
+  it('falls back for per-worktree refs that make git emit heads/<branch>', () => {
+    for (const [branch, ref] of [
+      ['worktree/foo', 'refs/worktree/foo'],
+      ['bisect/start', 'refs/bisect/start'],
+      ['rewritten/x', 'refs/rewritten/x'],
+    ]) {
+      const { wt } = linkedWorktree(branch);
+      runGit(wt, 'update-ref', ref, runGit(wt, 'rev-parse', 'HEAD'));
+      expect(oracleGitBranch(wt)).toBe(`heads/${branch}`);
+      expectFallback(wt);
+    }
+  });
+
+  it('resolves deep nesting below the ancestor cap and falls back beyond it', () => {
+    const repo = initCommittedRepo('main');
+    let deep = repo;
+    for (let i = 0; i < 60; i++) deep = path.join(deep, 'd');
+    fs.mkdirSync(deep, { recursive: true });
+    expectFast(deep, 'main');
+
+    const tooDeepRepo = initCommittedRepo('main');
+    let tooDeep = tooDeepRepo;
+    for (let i = 0; i < 130; i++) tooDeep = path.join(tooDeep, 'd');
+    fs.mkdirSync(tooDeep, { recursive: true });
+    expectFallback(tooDeep);
+  });
+
+  it('falls back when HEAD exceeds the metadata byte cap', () => {
+    const repo = initCommittedRepo('main');
+    fs.writeFileSync(
+      path.join(repo, '.git', 'HEAD'),
+      `ref: refs/heads/main${' '.repeat(5000)}\n`,
+    );
+    expectFallback(repo);
+  });
+
+  it('falls back for loose ref names git rejects (~, ^, :) and leading-dot segments', () => {
+    for (const target of [
+      'refs/heads/foo~1',
+      'refs/heads/foo^2',
+      'refs/heads/foo:bar',
+      'refs/heads/.hidden',
+    ]) {
+      const repo = initCommittedRepo('main');
+      const oid = runGit(repo, 'rev-parse', 'HEAD');
+      const refPath = path.join(repo, '.git', target);
+      fs.mkdirSync(path.dirname(refPath), { recursive: true });
+      fs.writeFileSync(refPath, `${oid}\n`);
+      fs.writeFileSync(path.join(repo, '.git', 'HEAD'), `ref: ${target}\n`);
+      expect(oracleGitBranch(repo)).toBeUndefined();
+      expectFallback(repo);
+    }
+  });
+
+  it('falls back for padded or empty commondir, and for a symlinked commondir target', () => {
+    for (const mode of ['leading', 'trailing', 'empty', 'symlink'] as const) {
+      const { wt, gitDir } = linkedWorktree(`wt/${mode}`);
+      // Without a store in the worktree gitdir, hasGitStoreSync forces the
+      // fallback for an unrelated reason and the commondir guard never decides.
+      fs.mkdirSync(path.join(gitDir, 'refs'), { recursive: true });
+      fs.mkdirSync(path.join(gitDir, 'objects'), { recursive: true });
+      const cdFile = path.join(gitDir, 'commondir');
+      const raw = fs.readFileSync(cdFile, 'utf8').trim();
+      if (mode === 'leading') fs.writeFileSync(cdFile, `  ${raw}\n`);
+      else if (mode === 'trailing') fs.writeFileSync(cdFile, `${raw}  \n`);
+      else if (mode === 'empty') fs.writeFileSync(cdFile, '\n');
+      else {
+        const link = path.join(makeTempDir('git-branch-fast-cdlink-'), 'store');
+        fs.symlinkSync(path.resolve(gitDir, raw), link, 'dir');
+        fs.writeFileSync(cdFile, `${link}\n`);
+      }
+      expectFallback(wt);
+    }
+  });
+
+  it('falls back when the gitfile path carries a control character', () => {
+    const { gitDir } = linkedWorktree('wt/ctrl');
+    // The target must exist: a missing target falls back for another reason.
+    const controlTarget = `${gitDir}\u0001tail`;
+    fs.cpSync(gitDir, controlTarget, { recursive: true });
+    const host = makeTempDir('git-branch-fast-ctrl-');
+    fs.writeFileSync(path.join(host, '.git'), `gitdir: ${controlTarget}\n`);
+    expectFallback(host);
+  });
+
+  it('falls back for a commonDir refs/<branch> collision in a linked worktree', () => {
+    const { wt, gitDir } = linkedWorktree('release');
+    const commonDir = path.resolve(
+      gitDir,
+      fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim(),
+    );
+    expect(commonDir).not.toBe(gitDir);
+    fs.writeFileSync(
+      path.join(commonDir, 'refs', 'release'),
+      `${runGit(wt, 'rev-parse', 'HEAD')}\n`,
+    );
+    expectFallback(wt);
+  });
+
+  it('falls back for a CRLF header on a large sorted packed-refs', () => {
+    const repo = initCommittedRepo('main');
+    const oid = runGit(repo, 'rev-parse', 'HEAD');
+    const lines: string[] = [];
+    for (let i = 0; i < 2000; i++) {
+      lines.push(`${oid} refs/heads/a${String(i).padStart(6, '0')}`);
+    }
+    lines.push(`${oid} refs/heads/main`);
+    const body = `# pack-refs with: peeled fully-peeled sorted\r\n${lines.join('\n')}\n`;
+    expect(Buffer.byteLength(body)).toBeGreaterThan(64 * 1024);
+    fs.rmSync(path.join(repo, '.git', 'refs', 'heads', 'main'));
+    fs.writeFileSync(path.join(repo, '.git', 'packed-refs'), body);
     expectFallback(repo);
   });
 });
