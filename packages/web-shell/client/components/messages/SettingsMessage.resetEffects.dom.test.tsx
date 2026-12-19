@@ -75,6 +75,59 @@ describe('SettingsMessage reset callbacks', () => {
     expect(onThemeChange).not.toHaveBeenCalled();
   });
 
+  it('forwards the System-scope operator effective as the host opinion on user reset', async () => {
+    const unsetValue = vi.fn(async () => ({
+      key: 'general.language',
+      scope: 'user' as const,
+      unset: true,
+      requiresRestart: true,
+    }));
+    const state = makeState(
+      [
+        {
+          ...languageSetting(),
+          values: { effective: 'zh', user: 'zh' },
+        },
+      ],
+      vi.fn(),
+      undefined,
+      unsetValue,
+    );
+    state.reload = vi.fn(
+      async (): Promise<DaemonWorkspaceSettingsStatus> => ({
+        v: 1,
+        settings: [
+          {
+            ...languageSetting(),
+            values: { effective: 'zh', userEffective: 'zh' },
+          },
+        ],
+      }),
+    );
+    const onSettingReset = vi.fn();
+    const container = renderPanel(state, { onSettingReset });
+
+    clickUserTab(container);
+    const resetBtn = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="general.language"]',
+    );
+    expect(resetBtn).not.toBeNull();
+    await act(async () => {
+      resetBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onSettingReset).toHaveBeenCalledWith(
+      'general.language',
+      'user',
+      'zh',
+      false,
+      'zh',
+      undefined,
+    );
+  });
+
   it('reports the refreshed workspace-scope theme fallback with the secondary panel flag', async () => {
     const unsetValue = vi.fn(async () => ({
       key: 'ui.theme',

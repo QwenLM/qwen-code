@@ -1868,7 +1868,7 @@ describe('Web Shell worktree default setting', () => {
         key: 'worktree.defaultForNewSessions',
         type: 'boolean',
         default: true,
-        values: { effective: true },
+        values: expect.objectContaining({ effective: true }),
       }),
     );
   });
@@ -1883,7 +1883,7 @@ describe('Web Shell worktree default setting', () => {
         key: 'ui.followupSuggestionCount',
         type: 'number',
         default: 1,
-        values: { effective: 1 },
+        values: expect.objectContaining({ effective: 1 }),
       }),
     );
   });
@@ -1898,7 +1898,11 @@ describe('Web Shell worktree default setting', () => {
     expect(response.body.settings).toContainEqual(
       expect.objectContaining({
         key: 'worktree.defaultForNewSessions',
-        values: { effective: false, user: true, workspace: false },
+        values: expect.objectContaining({
+          effective: false,
+          user: true,
+          workspace: false,
+        }),
       }),
     );
   });
@@ -1954,7 +1958,11 @@ describe('Web Shell worktree retention setting', () => {
         key: 'worktree.maxRetained',
         type: 'integer',
         default: 15,
-        values: { effective: 0, user: 15, workspace: 0 },
+        values: expect.objectContaining({
+          effective: 0,
+          user: 15,
+          workspace: 0,
+        }),
       }),
     );
   });

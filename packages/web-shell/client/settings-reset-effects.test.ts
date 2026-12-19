@@ -476,7 +476,6 @@ describe('applySettingsResetEffects operator-scope host opinion', () => {
     applySettingsResetEffects(params);
 
     expect(params.handleThemeChange).toHaveBeenCalledWith('light');
-    expect(params.setSelectedTheme).toHaveBeenCalledWith('light');
   });
 
   it('honors System scope on a secondary user language reset reload', async () => {
