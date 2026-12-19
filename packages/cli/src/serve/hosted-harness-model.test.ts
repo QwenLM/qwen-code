@@ -147,7 +147,7 @@ function config(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => false,
+    isUnifiedAgentLoopEnabled: () => true,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory,
@@ -1639,6 +1639,7 @@ describe('Hosted Harness model boundary', () => {
       allowed: false,
     });
     expect(args?.[9]?.lspDisabled).toBe(true);
+    expect(args?.[9]?.localToolsDisabled).toBe(true);
   });
 
   it('returns complete no-tool model Parts without aliasing provider history', async () => {
@@ -3742,7 +3743,7 @@ describe('Hosted Harness resume and retraction', () => {
       }),
       getModel: () => 'test-model',
       getMaxSessionTurns: () => -1,
-      isUnifiedAgentLoopEnabled: () => false,
+      isUnifiedAgentLoopEnabled: () => true,
       getContentGeneratorConfig: () => undefined,
       setUserMemory: vi.fn(),
       setPromptToolSnapshot: vi.fn(),
@@ -4444,6 +4445,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
       { type: LlmEventType.Finished },
     ];
     const off = config(events);
+    state.config['isUnifiedAgentLoopEnabled'] = () => false;
     const offSpy = vi.spyOn(agentLoop, 'runModelRound');
     const offResult = await runHostedHarnessTextTurn(input);
     expect(offSpy).not.toHaveBeenCalled();
@@ -4472,6 +4474,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
       { type: LlmEventType.Finished },
     ];
     const off = config(events);
+    state.config['isUnifiedAgentLoopEnabled'] = () => false;
     const offResult = await runHostedHarnessTextTurn(input);
     const on = config(events);
     const flag = vi.fn(() => true);
@@ -4494,6 +4497,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
       { type: LlmEventType.Finished },
     ];
     const off = config(events);
+    state.config['isUnifiedAgentLoopEnabled'] = () => false;
     const offResult = await runHostedHarnessTextTurn(input);
     const on = config(events);
     const flag = vi.fn(() => true);
@@ -4521,6 +4525,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
       retract: vi.fn(async () => undefined),
     };
     config(events);
+    state.config['isUnifiedAgentLoopEnabled'] = () => false;
     const offResult = await runHostedHarnessTextTurn({
       ...input,
       textDeltas: offDeltas,
@@ -4564,6 +4569,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
       });
     try {
       config([]);
+      state.config['isUnifiedAgentLoopEnabled'] = () => false;
       const offResult = await runHostedHarnessTextTurn({
         ...input,
         resumeModel,

@@ -767,9 +767,11 @@ export function createEventMapper(
             ? `accumulated enough tool screenshots to trigger compaction for ${model}`
             : v?.triggerReason === 'payload_overflow'
               ? `exceeded the endpoint request-body limit for ${model}`
-              : v?.triggerReason === 'repetitive_tool_calls'
-                ? `was rejected for repetitive tool calls by ${model} and was automatically compacted to recover`
-                : `approached the input token limit for ${model}`;
+              : v?.triggerReason === 'stalled_tool_calls'
+                ? 'was automatically compacted because repeated tool calls made no progress'
+                : v?.triggerReason === 'repetitive_tool_calls'
+                  ? `was rejected for repetitive tool calls by ${model} and was automatically compacted to recover`
+                  : `approached the input token limit for ${model}`;
         // ink's formatCount (useGeminiStream): estimated counts carry a '~'
         // prefix so locally-measured figures don't read as API-reported ones.
         const formatCount = (count?: number, isEstimated?: boolean) =>

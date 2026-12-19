@@ -308,6 +308,16 @@ starting the session process and can use up to five seconds of the discovery
 budget. Keep the default legacy policy for servers with non-idempotent startup
 side effects, single-owner locks or PID files, or slow initialize handshakes.
 
+### When a server changes its tools
+
+A server can add or remove tools while it runs, for example after you sign in
+through one of its tools. When it sends `notifications/tools/list_changed`,
+Qwen Code lists its tools again and updates them without reconnecting; the
+server's `trust` and tool filters apply as they do at startup. The model can
+find a new tool with tool search in the same turn, and in the interactive UI
+the next prompt also tells the model which MCP tools were added or removed. If
+listing the tools again fails, the previous tools stay in place.
+
 ### Rolling back progressive MCP
 
 If you need the old synchronous behavior (cli waits for every MCP server
