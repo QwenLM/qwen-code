@@ -71,11 +71,11 @@ export interface SessionPrBackfillOptions {
    */
   aoneBackend?: AoneMrBackend;
   /**
-   * A `/review` or `/verify-pr` command from a prompt the daemon has just
-   * admitted. Its mentions are bound directly instead of being discovered by
-   * the transcript scan: the live turn's user record may not be on disk yet,
-   * and the badge must not wait for a later sweep. When set, no other session
-   * is scanned.
+   * A `/review`, `/verify-pr`, or `/autofix-pr` command from a prompt the
+   * daemon has just admitted. Its mentions are bound directly instead of
+   * being discovered by the transcript scan: the live turn's user record may
+   * not be on disk yet, and the badge must not wait for a later sweep. When
+   * set, no other session is scanned.
    */
   liveCommand?: { sessionId: string; rawCommand: string };
 }
@@ -125,10 +125,10 @@ export interface SessionPrBackfillWorkspaceResult {
    */
   unresolved: number;
   /**
-   * Numbers (or url forms) a `/verify-pr` claim named for ANOTHER
-   * repository, so the binding was declined by the `--repo` gate rather
-   * than failing to resolve. A zero `bound` count with this above zero is a
-   * policy decline, not a degraded run — without it the two are
+   * Numbers (or url forms) a `/verify-pr` or `/autofix-pr` claim named for
+   * ANOTHER repository, so the binding was declined by the `--repo` gate
+   * rather than failing to resolve. A zero `bound` count with this above
+   * zero is a policy decline, not a degraded run — without it the two are
    * indistinguishable in the result.
    */
   repoDeclined?: number;
@@ -154,13 +154,14 @@ interface BackfillCandidate {
   /** PR number named by the worktree slug/branch convention, if any. */
   conventionNumber: number | undefined;
   /**
-   * Numbers named by the session's `/review` and `/verify-pr` commands in
-   * TRANSCRIPT ORDER (first mention wins, bare and url forms interleaved as
-   * typed): the cap trim tie-breaks same-rank plan members by plan position
-   * as an age proxy, so appending one form after the other would evict the
-   * wrong (younger) review. `bare` is true when ANY mention was bare or
-   * `#N` — those name one repo's PR N: this workspace's, unless the mention
-   * carries `/verify-pr`'s `--repo` qualifier.
+   * Numbers named by the session's `/review`, `/verify-pr`, and
+   * `/autofix-pr` commands in TRANSCRIPT ORDER (first mention wins, bare and
+   * url forms interleaved as typed): the cap trim tie-breaks same-rank plan
+   * members by plan position as an age proxy, so appending one form after the
+   * other would evict the wrong (younger) review. `bare` is true when ANY
+   * mention was bare or `#N` — those name one repo's PR N: this workspace's,
+   * unless the mention carries `/verify-pr`'s or `/autofix-pr`'s `--repo`
+   * qualifier.
    */
   mentions: readonly CommandMention[];
   /** URL forms, repo-gated once the page key is known. */
@@ -173,25 +174,26 @@ interface CommandMention {
   bare: boolean;
   /**
    * The command that named the number — the binding's role source:
-   * `/review` mints `review`, `/verify-pr` mints `verify`. The FIRST mention
-   * keeps its command (the same first-wins rule as position), so a session
-   * that reviewed and later verified one PR keeps the role it earned first;
-   * an explicit metadata-route role outranks both and is never overwritten
-   * by a backfill re-offer.
+   * `/review` mints `review`, `/verify-pr` mints `verify`, `/autofix-pr`
+   * mints `fix`. The FIRST mention keeps its command (the same first-wins
+   * rule as position), so a session that reviewed and later verified one PR
+   * keeps the role it earned first; an explicit metadata-route role
+   * outranks all of them and is never overwritten by a backfill re-offer.
    */
-  command: 'review' | 'verify-pr';
+  command: 'review' | 'verify-pr' | 'autofix-pr';
   /**
-   * Every `[HOST/]OWNER/REPO` spelling a `/verify-pr` claim on this number
-   * carried: the number names THAT repo's PR, not this workspace's. Absent
-   * means this workspace's, the only reading `/review` has. Kept as a list —
-   * not the first spelling alone — so a later claim on this workspace's own
-   * repository binds after an earlier one named another.
+   * Every `[HOST/]OWNER/REPO` spelling a `/verify-pr` or `/autofix-pr` claim
+   * on this number carried: the number names THAT repo's PR, not this
+   * workspace's. Absent means this workspace's, the only reading `/review`
+   * has. Kept as a list — not the first spelling alone — so a later claim on
+   * this workspace's own repository binds after an earlier one named another.
    */
   repoForms?: readonly string[];
 }
 
 // `/review 9584`, `/review #9584`, `/review https://…/pull/9584 …` and the
-// same forms after `/verify-pr`, read only at COMMAND position — the very
+// same forms after `/verify-pr` or `/autofix-pr`, read only at COMMAND
+// position — the very
 // start of the prompt the user typed. User records lead with that prompt;
 // @-imported file content is appended as later text parts, and shipped docs
 // contain line-leading `/review N` examples, so nothing after the first part
@@ -207,8 +209,9 @@ interface CommandMention {
 // characters, an optional `=value`, then whitespace or end — so a single
 // `-` (date-style `2026-08-25-notes.md`) and double-dash file names
 // (`42--diff.patch`, `2026--08-25-notes.md`), digit tails (`42--45`) and a
-// lone `--` all stay rejected. parsePrCommand grants the tolerance to
-// /verify-pr only: /review also accepts extension-less file paths
+// lone `--` all stay rejected. parsePrCommand grants the tolerance to the
+// non-/review commands (`/verify-pr`, `/autofix-pr`): /review also accepts
+// extension-less file paths
 // (`42--notes`), which no tail grammar can tell from a flag — but the
 // policy rejection still falls through to the URL arm, because a prompt
 // like `/review 42--notes https://…/pull/7` names PR 7 by URL and bound it
@@ -237,7 +240,7 @@ const PR_COMMAND_URL_PATTERN = new RegExp(
 const PR_FLAG_LINK_BODY = String.raw`[A-Za-z]\w*(?:-\w+)*(?:=(?:[^\s-]|-(?!-))*)?`;
 const PR_FLAG_LINK = String.raw`--` + PR_FLAG_LINK_BODY;
 const PR_COMMAND_PATTERN = new RegExp(
-  String.raw`^\s*\/(review|verify-pr)(?:[ \t]+#?(\d{1,9})(?![\w./]|-(?!-` +
+  String.raw`^\s*\/(review|verify-pr|autofix-pr)(?:[ \t]+#?(\d{1,9})(?![\w./]|-(?!-` +
     PR_FLAG_LINK_BODY +
     String.raw`(?:` +
     PR_FLAG_LINK +
@@ -245,9 +248,13 @@ const PR_COMMAND_PATTERN = new RegExp(
     PR_URL_FORM_PATTERN.source +
     ')',
 );
+const AUTOFIX_NON_BINDING_SUBCOMMAND_RE =
+  /^\s*\/autofix-pr[ \t]+(?:status|stop|tick|after-fix)(?=[ \t\r\n]|$)/;
+const AUTOFIX_RESUME_RE = /^(\s*\/autofix-pr)[ \t]+resume(?=[ \t])/;
 
-// `/verify-pr --repo <owner>/<repo>` scopes the number to another repository;
-// a bare number beside it must never bind this workspace's same-numbered PR.
+// `/verify-pr --repo <owner>/<repo>` (and `/autofix-pr --repo …`) scopes the
+// number to another repository; a bare number beside it must never bind this
+// workspace's same-numbered PR.
 // The flag is recognised by its TOKEN, not by whether its value parses: the
 // value capture below tolerates quotes, but a URL, an scp form, a
 // `host:port`, gh's `-R`, or a value on the next line would otherwise parse
@@ -267,7 +274,7 @@ const PR_COMMAND_PATTERN = new RegExp(
 // uses the same PR_FLAG_LINK as the number tail, valued links included, so
 // `77--publish=x--repo` declines exactly like `77--publish--repo`.
 const REPO_FLAG_PATTERN = new RegExp(
-  String.raw`(?:^|[^-\w])--repo(?![\w-])|^\s*\/(?:review|verify-pr)[ \t]+#?\d{1,9}(?:` +
+  String.raw`(?:^|[^-\w])--repo(?![\w-])|^\s*\/(?:review|verify-pr|autofix-pr)[ \t]+#?\d{1,9}(?:` +
     PR_FLAG_LINK +
     String.raw`)*--repo(?=[ \t\r\n=-]|$)|(?:^|[\s])-R[ \t\r\n]*=?[ \t\r\n]*["']?(?:[a-z][a-z0-9+.-]*:\/\/[^\s"']+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?(?![\w./-]))["']?`,
   'g',
@@ -284,10 +291,12 @@ function parsePrCommand(prompt: string): {
   urlForm?: { number: number; url: string };
 } {
   if (prompt.length > PR_COMMAND_MAX_LENGTH) return {};
-  const match = PR_COMMAND_PATTERN.exec(prompt);
+  if (AUTOFIX_NON_BINDING_SUBCOMMAND_RE.test(prompt)) return {};
+  const normalized = prompt.replace(AUTOFIX_RESUME_RE, '$1');
+  const match = PR_COMMAND_PATTERN.exec(normalized);
   if (!match) return {};
   // The pattern's first capture is the closed command alternation.
-  const command = match[1] as 'review' | 'verify-pr';
+  const command = match[1] as 'review' | 'verify-pr' | 'autofix-pr';
   const bareNumber = match[2];
   if (bareNumber !== undefined) {
     // `\d{1,9}` admits 0; PR 0 does not exist and the sidecar write
@@ -295,16 +304,17 @@ function parsePrCommand(prompt: string): {
     if (Number(bareNumber) <= 0) return {};
     // `/review <file-path>` is a documented invocation form, and an
     // extension-less path (`42--notes`) is indistinguishable from a glued
-    // flag — so the glued-tail tolerance is /verify-pr's alone, the
-    // incident command, which takes no file path. The regex encodes the
-    // tail SHAPE; this is the per-command POLICY. The rejection still
-    // falls through to URL evidence: before the policy existed the bare
-    // alternative failed on these prompts and the alternation bound the
-    // URL's PR, and that binding must survive. The fallback is the
-    // command-anchored URL arm, not a prompt-wide scan: a URL on a later
-    // line or behind a quote was never evidence the alternation could read.
-    if (match[1] === 'review' && prompt.charAt(match[0].length) === '-') {
-      const urlMatch = PR_COMMAND_URL_PATTERN.exec(prompt);
+    // flag — so the glued-tail tolerance is the non-/review commands' alone
+    // (`/verify-pr`, the incident command, and `/autofix-pr`), which take no
+    // file path. The regex encodes the tail SHAPE; this is the per-command
+    // POLICY. The rejection still falls through to URL evidence: before the
+    // policy existed the bare alternative failed on these prompts and the
+    // alternation bound the URL's PR, and that binding must survive. The
+    // fallback is the command-anchored URL arm, not a prompt-wide scan: a URL
+    // on a later line or behind a quote was never evidence the alternation
+    // could read.
+    if (match[1] === 'review' && normalized.charAt(match[0].length) === '-') {
+      const urlMatch = PR_COMMAND_URL_PATTERN.exec(normalized);
       if (urlMatch) {
         const urlNumber = Number(urlMatch[2]);
         if (urlNumber > 0) {
@@ -316,15 +326,15 @@ function parsePrCommand(prompt: string): {
       }
       return {};
     }
-    const repoForm = REPO_FORM_PATTERN.exec(prompt)?.[1];
+    const repoForm = REPO_FORM_PATTERN.exec(normalized)?.[1];
     // The TOKEN decides, not the VALUE: a qualifier this grammar cannot read
     // is still a qualifier, so the number must decline. Comparing the counts
     // keeps the two independent — an unrelated readable `--repo` later in the
     // prompt must not excuse an unreadable one on the command itself — and the
     // empty list keeps the decline countable instead of looking like a prompt
     // that named no PR at all.
-    const flagCount = (prompt.match(REPO_FLAG_PATTERN) ?? []).length;
-    const valueCount = (prompt.match(REPO_VALUE_PATTERN) ?? []).length;
+    const flagCount = (normalized.match(REPO_FLAG_PATTERN) ?? []).length;
+    const valueCount = (normalized.match(REPO_VALUE_PATTERN) ?? []).length;
     if (valueCount < flagCount) {
       return {
         mention: {
@@ -430,8 +440,9 @@ function collectCommandPrNumbersFromPrompts(prompts: readonly string[]): {
 
 /**
  * Backfills PR bindings onto a workspace's persisted sessions. Sources, in
- * ascending authority order: `/review` and `/verify-pr` commands the user
- * typed (the session merely looked at that PR), and the worktree slug/branch
+ * ascending authority order: `/review`, `/verify-pr`, and `/autofix-pr`
+ * commands the user typed (the session merely looked at that PR), and the
+ * worktree slug/branch
  * convention last (the session exists FOR that PR, so it must never be
  * evicted by weaker numbers). Transcript `gh pr create` traces and bare
  * session git branches are deliberately NOT sources: text alone carries no
@@ -893,9 +904,10 @@ export async function backfillWorkspaceSessionPrs(
     }
     const numbers: number[] = [];
     // A bare number names this workspace's PR N unless EVERY `/verify-pr
-    // --repo` claim on it names another repository: one claim on this
-    // workspace's own repo (or the page's trusted fork parent) is enough, so
-    // a later correct spelling is not lost to an earlier foreign one.
+    // --repo` (or `/autofix-pr --repo`) claim on it names another repository:
+    // one claim on this workspace's own repo (or the page's trusted fork
+    // parent) is enough, so a later correct spelling is not lost to an
+    // earlier foreign one.
     const ownsBareNumber = (mention: CommandMention): boolean =>
       mention.bare &&
       (mention.repoForms === undefined ||
@@ -1353,7 +1365,11 @@ export async function backfillWorkspaceSessionPrs(
         const roleByNumber = new Map<number, SessionPrRole>(
           candidate.mentions.map((mention) => [
             mention.number,
-            mention.command === 'review' ? 'review' : 'verify',
+            mention.command === 'review'
+              ? 'review'
+              : mention.command === 'verify-pr'
+                ? 'verify'
+                : 'fix',
           ]),
         );
         const additions: SessionPr[] = [];
@@ -1460,10 +1476,11 @@ function publishSessionPrWrites(runtime: WorkspaceRuntime): void {
 }
 
 /**
- * Binds the PR named by a `/review` or `/verify-pr` prompt the daemon has
- * just admitted. The transcript sweep would find the same command later (or
- * never, for a brand-new session), so the live path injects it instead of
- * waiting. Best-effort: callers must not fail the prompt on a binding error.
+ * Binds the PR named by a `/review`, `/verify-pr`, or `/autofix-pr` prompt
+ * the daemon has just admitted. The transcript sweep would find the same
+ * command later (or never, for a brand-new session), so the live path
+ * injects it instead of waiting. Best-effort: callers must not fail the
+ * prompt on a binding error.
  */
 export async function bindSessionPrsFromPromptCommand(
   runtime: WorkspaceRuntime,

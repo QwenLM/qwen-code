@@ -5,15 +5,17 @@
  */
 
 import { vi } from 'vitest';
+import type {
+  Extension,
+  CommittedExtensionMutation,
+  PrepareExtensionInstallOptions,
+  PreparedExtensionMutation,
+} from '@qwen-code/qwen-code-core';
 import {
   ExtensionManager,
   ExtensionUpdateState,
-  type Extension,
-  type CommittedExtensionMutation,
-  type PrepareExtensionInstallOptions,
-  type PreparedExtensionMutation,
-} from '@qwen-code/qwen-code-core';
-import * as qwenCore from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import * as extensionGithub from '@qwen-code/qwen-code-core/extension/github.js';
 
 export const testExtension = (name = 'test-ext'): Extension =>
   ({
@@ -82,7 +84,7 @@ export const mockExtensionManagerMethods = (overrides?: {
         this: ExtensionManager,
         { extension, signal },
       ) {
-        const state = await qwenCore.checkForExtensionUpdate(
+        const state = await extensionGithub.checkForExtensionUpdate(
           extension,
           this,
           signal,
