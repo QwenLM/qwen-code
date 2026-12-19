@@ -14,10 +14,14 @@ import {
   appendAutoMemorySnapshot,
   EMPTY_AUTO_MEMORY_CATALOG,
   getAutoMemorySnapshot,
+  restoreMemoryCatalogs,
   withoutAutoMemorySnapshots,
 } from './request-context.js';
 import { buildAutoMemoryIndexContext } from './prompt.js';
-import { rebuildManagedAutoMemoryIndex } from './indexer.js';
+import {
+  buildManagedAutoMemoryIndex,
+  rebuildManagedAutoMemoryIndex,
+} from './indexer.js';
 import { getAutoMemoryIndexPath, getAutoMemoryRoot } from './paths.js';
 import { REATTACH_BOUNDARY_METADATA } from '../services/image-payload-references.js';
 
@@ -231,6 +235,260 @@ describe('retained memory snapshots', () => {
       smallWindow,
     );
     expect(getAutoMemorySnapshot(history, promotedCatalog)).toBeDefined();
+  });
+});
+
+describe('incremental legacy catalogs', () => {
+  const entries = Array.from(
+    { length: 40 },
+    (_, i) => `- [Note ${i}](notes/${i}.md) — saved detail`,
+  );
+  const render = (lines: string[]) =>
+    buildAutoMemoryIndexContext('/project', lines.join('\n'), {
+      memoryDir: '/user',
+      indexContent: entries[0],
+    });
+
+  it('updates the generated truncation warning with two edits, then with a scan-count change alone', () => {
+    const docs = Array.from({ length: 205 }, (_, i) => ({
+      scope: 'project' as const,
+      type: 'project' as const,
+      relativePath: `notes/${i}.md`,
+      filePath: `/project/notes/${i}.md`,
+      filename: `${i}.md`,
+      title: `Topic ${i}`,
+      description: 'detail '.repeat(16).trim(),
+      category: 'uncategorized' as const,
+      keywords: [],
+      usageScenarios: [],
+      body: '',
+      mtimeMs: 0,
+    }));
+    const history: Content[] = [];
+    const send = () => {
+      const index = buildManagedAutoMemoryIndex(
+        docs.slice(0, 200),
+        undefined,
+        docs.slice(200),
+        true,
+      );
+      const catalog = buildAutoMemoryIndexContext('/project', index, {
+        memoryDir: '/user',
+        indexContent: entries[0],
+      });
+      const snapshot = getAutoMemorySnapshot(history, catalog)!;
+      appendAutoMemorySnapshot(history, snapshot);
+      const restored = restoreMemoryCatalogs(structuredClone(history));
+      expect(getAutoMemorySnapshot(restored, catalog)).toBeUndefined();
+      const warning = index.split('\n').at(-1)!;
+      expect(warning).toContain('UTF-16 code units');
+      expect(snapshot.text).toContain(warning);
+      return snapshot.text!;
+    };
+    const base = send();
+    for (const doc of docs.slice(0, 2))
+      doc.description = doc.description.slice(0, -3);
+    const edit = send();
+    expect(edit).toContain('update v1');
+    expect(edit.match(/^- \[/gm)).toHaveLength(2);
+    expect(edit).not.toContain('/user/MEMORY.md');
+    expect(edit.length).toBeLessThan(base.length / 10);
+    docs.pop();
+    const countOnly = send();
+    expect(countOnly).toContain('Dropped 4 of 204 topic files');
+    expect(countOnly).not.toMatch(/^- \[|^Remove /m);
+  });
+
+  it('reconstructs each visible set across eviction, return, reorder and an empty reset', () => {
+    const history: Content[] = [];
+    const send = (lines: string[]) => {
+      const snapshot = getAutoMemorySnapshot(history, render(lines))!;
+      appendAutoMemorySnapshot(history, snapshot);
+      expect(
+        getAutoMemorySnapshot(
+          structuredClone(history),
+          render([...lines].reverse()),
+        ),
+      ).toBeUndefined();
+      return snapshot.text!;
+    };
+    const baseline = send(entries);
+    const replacement = '- [New](notes/new.md) — new detail';
+    const change = send([...entries.slice(1), replacement]);
+    expect(change).toContain('Remove notes/0.md');
+    expect(change).toContain(replacement);
+    expect(change).not.toContain('/user');
+    expect(send(entries)).toContain('Remove notes/new.md');
+    expect(
+      getAutoMemorySnapshot(history, EMPTY_AUTO_MEMORY_CATALOG)?.text,
+    ).toContain(EMPTY_AUTO_MEMORY_CATALOG);
+    expect(
+      getAutoMemorySnapshot(history, render([...entries, '> WARNING: more']))
+        ?.text,
+    ).toContain('full snapshot');
+    expect(
+      getAutoMemorySnapshot(history, render([...entries, entries[0]]))?.text,
+    ).toContain('full snapshot');
+    expect(history[0].parts?.[0].text).toBe(baseline);
+  });
+
+  it('re-anchors after eight updates and rejects a missing intermediate link', () => {
+    const history: Content[] = [];
+    for (let i = 0; i <= 9; i++) {
+      const next = render([`- [Version ${i}](v.md)`, ...entries]);
+      const part = getAutoMemorySnapshot(history, next)!;
+      expect(part.text).toContain(
+        i === 0 || i === 9 ? 'full snapshot' : 'update v1',
+      );
+      appendAutoMemorySnapshot(history, part);
+      expect(getAutoMemorySnapshot(history, next)).toBeUndefined();
+    }
+    const parts = history[0].parts!;
+    const corrupt = [
+      { role: 'user', parts: [{ ...parts[1], text: 1 }] },
+    ] as unknown as Content[];
+    expect(restoreMemoryCatalogs(corrupt)).toEqual([]);
+    const broken = [
+      { role: 'user', parts: [{ text: 'ask' }, parts[0], parts[2]] },
+    ];
+    expect(restoreMemoryCatalogs(broken)).toEqual([
+      { role: 'user', parts: [{ text: 'ask' }] },
+    ]);
+    expect(getAutoMemorySnapshot(broken, render(entries))?.text).toContain(
+      'full snapshot',
+    );
+    expect(
+      restoreMemoryCatalogs([
+        ...broken,
+        { role: 'user', parts: [parts[9]] },
+      ]).at(-1)?.parts,
+    ).toEqual([parts[9]]);
+  });
+
+  // The header digest authenticates the parent block only, so a body that
+  // addresses one target twice is the one ambiguity replay itself must catch.
+  it.each([
+    {
+      name: 'path',
+      base: entries,
+      next: [...entries.slice(1), '- [New](notes/new.md) — new detail'],
+      repeat: '- [New](notes/new.md) — new detail',
+    },
+    {
+      name: 'warning',
+      base: [
+        ...entries,
+        '',
+        '> WARNING: MEMORY.md is too large; only part of it was written.',
+      ],
+      next: [
+        ...entries,
+        '',
+        '> WARNING: MEMORY.md is 320 lines (limit 200). Only part of it was loaded.',
+      ],
+      repeat:
+        'Replace index warning: > WARNING: MEMORY.md is 320 lines (limit 200). Only part of it was loaded.',
+    },
+  ])(
+    'reseeds a full snapshot when an update repeats one $name',
+    ({ base, next, repeat }) => {
+      const history: Content[] = [];
+      appendAutoMemorySnapshot(
+        history,
+        getAutoMemorySnapshot(history, render(base))!,
+      );
+      const nextCatalog = render(next);
+      const update = getAutoMemorySnapshot(history, nextCatalog)!;
+      expect(update.text).toContain('update v1');
+      expect(update.text!.split(repeat)).toHaveLength(2);
+      const ambiguous: Content[] = [
+        {
+          role: 'user',
+          parts: [
+            { text: 'ask' },
+            history[0].parts![0],
+            {
+              ...update,
+              text: update.text!.replace(repeat, `${repeat}\n${repeat}`),
+            },
+          ],
+        },
+      ];
+      expect(ambiguous[0].parts!.at(-1)!.text!.split('\n')).toHaveLength(
+        update.text!.split('\n').length + 1,
+      );
+      expect(restoreMemoryCatalogs(structuredClone(ambiguous))).toEqual([
+        { role: 'user', parts: [{ text: 'ask' }] },
+      ]);
+      expect(getAutoMemorySnapshot(ambiguous, nextCatalog)?.text).toContain(
+        'full snapshot',
+      );
+    },
+  );
+
+  it('replaces the same relative path once per section in a single update', () => {
+    const history: Content[] = [];
+    appendAutoMemorySnapshot(
+      history,
+      getAutoMemorySnapshot(history, render(entries))!,
+    );
+    const update = getAutoMemorySnapshot(
+      history,
+      buildAutoMemoryIndexContext(
+        '/project',
+        [
+          entries[0].replace('saved detail', 'project edit'),
+          ...entries.slice(1),
+        ].join('\n'),
+        {
+          memoryDir: '/user',
+          indexContent: entries[0].replace('saved detail', 'user edit'),
+        },
+      ),
+    )!;
+    expect(update.text).toContain('update v1');
+    expect(
+      update.text!.match(/^- \[Note 0\]\(notes\/0\.md\) — /gm),
+    ).toHaveLength(2);
+    expect(
+      restoreMemoryCatalogs([
+        ...structuredClone(history),
+        { role: 'user', parts: [update] },
+      ]),
+    ).toHaveLength(2);
+  });
+
+  it('re-anchors when an update costs as much as the snapshot it replaces', () => {
+    const long = 'x'.repeat(200);
+    const seed = (catalog: string) => {
+      const history: Content[] = [];
+      appendAutoMemorySnapshot(
+        history,
+        getAutoMemorySnapshot(history, catalog)!,
+      );
+      return history;
+    };
+    // One changed entry in a one-entry catalog: the update repeats that entry
+    // and still carries the header, note and heading.
+    const small = seed(
+      buildAutoMemoryIndexContext('/project', '- [Note](notes/0.md)'),
+    );
+    expect(
+      getAutoMemorySnapshot(
+        small,
+        buildAutoMemoryIndexContext(
+          '/project',
+          `- [Note](notes/0.md) — ${long}`,
+        ),
+      )?.text,
+    ).toContain('full snapshot');
+    const large = seed(render(entries));
+    expect(
+      getAutoMemorySnapshot(
+        large,
+        render([`- [Note 0](notes/0.md) — ${long}`, ...entries.slice(1)]),
+      )?.text,
+    ).toContain('update v1');
   });
 });
 
