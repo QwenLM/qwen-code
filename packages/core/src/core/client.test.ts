@@ -439,6 +439,7 @@ vi.mock('../telemetry/index.js', async (importOriginal) => {
   };
 });
 vi.mock('../ide/ideContext.js');
+vi.mock('../telemetry/prompt-cache-break-tracking.js');
 vi.mock('../telemetry/uiTelemetry.js', () => ({
   uiTelemetryService: mockUiTelemetryService,
 }));
@@ -489,6 +490,7 @@ vi.mock(
   },
 );
 import { microcompactHistory } from '../services/microcompaction/microcompact.js';
+import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import {
   collect,
   content,
@@ -6401,6 +6403,33 @@ describe('Gemini Client (client.ts)', () => {
         expect(markReadEvictedFromHistory).not.toHaveBeenCalled();
       },
     );
+
+    it('tells the prompt cache check nothing when microcompaction saves nothing', async () => {
+      vi.mocked(notePromptCacheRewrite).mockClear();
+      const { setHistory } = await arrangeReads(Date.now());
+      vi.mocked(microcompactHistory).mockImplementationOnce((history) => ({
+        history: [...history],
+        meta: {
+          triggerReason: 'size',
+          gapMinutes: 0,
+          thresholdMinutes: 60,
+          toolsCleared: 0,
+          mediaCleared: 0,
+          toolsKept: 6,
+          mediaKept: 0,
+          keepRecent: 5,
+          tokensSaved: 0,
+          evictedReadPaths: [],
+          unresolvedEvictedReads: 0,
+          unresolvedEvictedMemoryBodies: 0,
+        },
+      }));
+
+      await turn(SendMessageType.UserQuery, 'hi', 'mc-cache-no-note');
+
+      expect(setHistory).not.toHaveBeenCalled();
+      expect(notePromptCacheRewrite).not.toHaveBeenCalled();
+    });
 
     it('does not abort the turn when microcompaction cleanup fails', async () => {
       const { markReadEvictedFromHistory } = await arrangeReads(
