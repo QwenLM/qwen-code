@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -26,7 +27,8 @@ final class RuntimeSessionAcquisition {
 
     static CompletionStage<SessionContext> acquireNewSession(
             RuntimeSession session, RuntimeProvisionRequest request, RuntimeBindingRecord pinned,
-            AtomicBoolean freshlyAcquired, RuntimeBindingProvisioning bindingProvisioning,
+            String mountClaimId, RuntimeMountOperations mounts, AtomicBoolean freshlyAcquired,
+            RuntimeBindingProvisioning bindingProvisioning,
             RuntimeBindingRegistry bindingRegistry, RuntimeBindingRepository bindingRepository,
             RuntimeSessionRepository sessionRepository, RuntimeTransport transport,
             RuntimeExecutionRecovery executionRecovery, Clock clock) {
@@ -62,29 +64,31 @@ final class RuntimeSessionAcquisition {
                 throw conflict("runtime_session_not_acquirable",
                         "Runtime Session is not acquirable");
             }
-            RuntimeSessionRecord expected = stored;
-            return mapFailure(safeStage(() -> transport.acquire(binding.lease(), session)),
-                    "runtime_session_acquire_failed",
-                    "Runtime Session acquisition failed")
-                    .handle((ignored, error) -> {
-                        if (error != null) {
-                            throw new CompletionException(unwrap(error));
-                        }
-                        RuntimeSessionRecord ready = sessionRepository.compareAndSet(expected,
-                                expected.withState(RuntimeSessionRecord.State.READY, clock.instant()));
-                        if (ready == null) {
-                            RuntimeSessionRecord current = sessionRepository.findById(
-                                    session.getScope(), session.getRuntimeSessionId());
-                            if (current == null
-                                    || !current.sameIdentity(candidate)
-                                    || current.getState() != RuntimeSessionRecord.State.READY) {
-                                throw conflict("runtime_session_state_conflict",
-                                        "Runtime Session changed while it was being acquired");
+            return mounts.run(context, Mode.INITIAL, mountClaimId, op -> {
+                RuntimeSessionRecord expected = stored.withMountOperation(op.id());
+                return mapFailure(safeStage(() -> transport.acquire(binding.lease(), expected.getSession())),
+                        "runtime_session_acquire_failed",
+                        "Runtime Session acquisition failed")
+                        .handle((ignored, error) -> {
+                            if (error != null) {
+                                throw new CompletionException(unwrap(error));
                             }
-                        }
-                        freshlyAcquired.set(true);
-                        return context;
-                    });
+                            RuntimeSessionRecord ready = sessionRepository.compareAndSet(expected,
+                                    expected.withState(RuntimeSessionRecord.State.READY, clock.instant()));
+                            if (ready == null) {
+                                RuntimeSessionRecord current = sessionRepository.findById(
+                                        session.getScope(), session.getRuntimeSessionId());
+                                if (current == null
+                                        || !current.sameIdentity(candidate)
+                                        || current.getState() != RuntimeSessionRecord.State.READY) {
+                                    throw conflict("runtime_session_state_conflict",
+                                            "Runtime Session changed while it was being acquired");
+                                }
+                            }
+                            freshlyAcquired.set(true);
+                            return context;
+                        });
+            });
         });
     }
 }

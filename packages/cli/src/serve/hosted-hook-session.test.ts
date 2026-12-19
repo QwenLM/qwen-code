@@ -4707,6 +4707,17 @@ it('retains historical Hook ownership for cleanup without claiming a live MCP mo
   expect(restored.mountHeld).toBe(false);
 });
 
+function configScopedHooks() {
+  return new HostedHookSession(
+    options,
+    session,
+    pin,
+    undefined,
+    () => false,
+    `extensions-components-${'e'.repeat(64)}`,
+  );
+}
+
 it.each([
   'runtime_session_busy',
   'runtime_session_conflict',
@@ -4715,19 +4726,8 @@ it.each([
 ])(
   'names a refused non-terminal mount handback as recovery-required (R14-2: %s)',
   async (code) => {
-    // A deterministic config-scoped owner closing non-terminally hands its
-    // mount back; the handback sweeps nothing, so live or unproven work
-    // refuses it. The refusal must be named as recovery-required (the Session
-    // stays attached and retryable), never escape as a raw Broker rejection,
-    // and never fall back to a terminal release that would tombstone the id.
-    const deterministic = new HostedHookSession(
-      options,
-      session,
-      pin,
-      undefined,
-      () => false,
-      `extensions-components-${'e'.repeat(64)}`,
-    );
+    // A refused handback must leave the deterministic owner available for retry.
+    const deterministic = configScopedHooks();
     await deterministic.acquire();
     expect(deterministic.mountHeld).toBe(true);
     vi.spyOn(HostedWorkspaceBroker.prototype, 'mountClaim').mockReturnValue(
@@ -4745,21 +4745,50 @@ it.each([
   },
 );
 
-it('names a Broker-restart handback refusal as recovery-required, not a broken close (R15-2)', async () => {
-  // A Broker that restarted beside the Harness holds no resident Session
-  // Context, so releaseMount answers 503 runtime_reconciliation_required —
-  // proof nothing was handed back. It must be named recovery-required (the
-  // Session stays attached and retryable), exactly as the close's held-Runtime
-  // drain already tolerates it, never escape as a raw rejection that takes the
-  // whole close down, and never be read as a successful handback.
-  const deterministic = new HostedHookSession(
-    options,
-    session,
-    pin,
-    undefined,
-    () => false,
-    `extensions-components-${'e'.repeat(64)}`,
+it('keeps the explicit detach obligation across a lost reply and releases with the drained claim', async () => {
+  const stderr = vi
+    .spyOn(stdio, 'writeStderrLineSafe')
+    .mockImplementation(() => {});
+  const hooked = configScopedHooks();
+  await hooked.acquire();
+  const claim = vi
+    .spyOn(hooked.broker, 'mountClaim')
+    .mockReturnValue('original');
+  const drain = vi.spyOn(hooked.broker, 'drain').mockResolvedValue();
+  const release = vi.spyOn(hooked.broker, 'releaseMount').mockResolvedValue();
+  hooked.recordBackgroundShell(hooked.broker.runtimeSessionId);
+  await hooked.close({ terminal: false });
+  expect(drain).not.toHaveBeenCalled();
+  await hooked.acquire();
+  release.mockClear();
+  drain.mockRejectedValueOnce(new Error('drain reply lost'));
+  await expect(hooked.close({ detach: true })).rejects.toBeInstanceOf(
+    HostedHookRecoveryRequiredError,
   );
+  expect(release).not.toHaveBeenCalled();
+  expect(stderr).toHaveBeenLastCalledWith(
+    expect.stringContaining('background drain could not be confirmed'),
+  );
+  release.mockRejectedValueOnce(new Error('reply lost'));
+  await expect(hooked.close({ detach: true })).rejects.toBeInstanceOf(
+    HostedHookRecoveryRequiredError,
+  );
+  expect(stderr).toHaveBeenLastCalledWith(
+    expect.stringContaining('mount handback could not be confirmed'),
+  );
+  drain.mockImplementationOnce(async () => {
+    claim.mockReturnValue('successor');
+  });
+  await hooked.close({ detach: true });
+  expect(drain).toHaveBeenLastCalledWith('original');
+  expect(release).toHaveBeenLastCalledWith('original');
+  await hooked.close({ detach: true });
+  expect(drain).toHaveBeenCalledTimes(3);
+});
+
+it('names a Broker-restart handback refusal as recovery-required, not a broken close (R15-2)', async () => {
+  // A restarted Broker has no resident Session and cannot confirm handback.
+  const deterministic = configScopedHooks();
   await deterministic.acquire();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'mountClaim').mockReturnValue(
     'det-claim',

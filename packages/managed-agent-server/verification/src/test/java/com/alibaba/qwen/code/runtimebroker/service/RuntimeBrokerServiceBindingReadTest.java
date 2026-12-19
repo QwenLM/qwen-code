@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
@@ -29,6 +30,9 @@ class RuntimeBrokerServiceBindingReadTest {
     private static <T> T stub(Class<T> iface) {
         return iface.cast(Proxy.newProxyInstance(iface.getClassLoader(),
                 new Class<?>[] {iface}, (proxy, method, args) -> {
+                    if (iface == RuntimeSessionRepository.class && method.getName().equals("mountOperations")) {
+                        return stub(RuntimeMountOperation.Store.class);
+                    }
                     throw new UnsupportedOperationException(method.getName());
                 }));
     }

@@ -571,6 +571,7 @@ export function parseHostedHookPin(value: unknown): ManagedHookCatalogPin {
 export class HostedHookSession {
   readonly broker: HostedWorkspaceBroker;
   private ownsBroker: boolean;
+  private detachDrainOwed = false;
   private acquired = false;
   private acquiring?: Promise<void>;
   private readonly aggregator = new HookAggregator();
@@ -894,6 +895,24 @@ export class HostedHookSession {
    */
   private get deterministicOwner(): boolean {
     return isHostedConfigScopedOwner(this.broker.runtimeSessionId);
+  }
+
+  recordBackgroundShell(runtimeSessionId: string): void {
+    if (
+      this.ownsBroker &&
+      this.deterministicOwner &&
+      this.broker.runtimeSessionId === runtimeSessionId
+    )
+      this.detachDrainOwed = true;
+  }
+
+  get claimedDetachOwner(): string | undefined {
+    return this.ownsBroker &&
+      this.deterministicOwner &&
+      this.mountHeld &&
+      this.broker.mountClaim() !== undefined
+      ? this.broker.runtimeSessionId
+      : undefined;
   }
 
   delegateBrokerToMcp(): void {
@@ -2561,7 +2580,9 @@ export class HostedHookSession {
     }
   }
 
-  async close(opts: { terminal?: boolean } = {}): Promise<void> {
+  async close(
+    opts: { terminal?: boolean; detach?: boolean } = {},
+  ): Promise<void> {
     // A detach keeps the deterministic owner re-acquirable (R13-1).
     // Public close/delete opt into terminal release after lifecycle effects;
     // applying it to a detach would fence every later same-revision load.
@@ -2600,9 +2621,12 @@ export class HostedHookSession {
     // arm off the transient mount hold alone would orphan the owner on every
     // load -> detach -> reload -> delete cycle. broker.release() resolves stored
     // rows and needs no prior acquisition.
+    const drainForDetach = opts.detach === true && this.detachDrainOwed;
     if (
       this.ownsBroker &&
-      (this.mountHeld || (terminal && this.deterministicOwner))
+      (this.mountHeld ||
+        drainForDetach ||
+        (terminal && this.deterministicOwner))
     ) {
       if (!terminal && this.deterministicOwner) {
         // R13-1: a detach hands the mount back but keeps the deterministic
@@ -2613,17 +2637,22 @@ export class HostedHookSession {
         // mount is the scarce shared resource; releasing it lets other
         // Sessions acquire while this owner's row stays re-acquirable.
         const claim = this.broker.mountClaim();
+        if (drainForDetach && claim === undefined)
+          throw new HostedHookRecoveryRequiredError();
         if (claim !== undefined) {
+          let operation = drainForDetach
+            ? 'background drain'
+            : 'mount handback';
           try {
+            if (drainForDetach) await this.broker.drain(claim);
+            operation = 'mount handback';
             await this.broker.releaseMount(claim);
           } catch (cause) {
-            // The handback sweeps nothing, so live or unproven work refuses
-            // it (R14-2). Name that condition the way the terminal arm names
-            // its hold fence: the Session stays attached and retryable rather
-            // than letting a bare Broker rejection escape as a close failure.
-            if (!fencedMountHandback(cause)) throw cause;
+            // Keep the Session attached and retryable until the Broker confirms
+            // the drain and handback, including when a response is lost.
+            if (!drainForDetach && !fencedMountHandback(cause)) throw cause;
             writeStderrLineSafe(
-              `qwen serve: Hook owner mount handback held by unfinished work: ${
+              `qwen serve: Hook owner ${operation} could not be confirmed: ${
                 this.broker.runtimeSessionId
               } ${
                 cause instanceof HostedWorkspaceBrokerRejection
@@ -2634,6 +2663,7 @@ export class HostedHookSession {
             throw new HostedHookRecoveryRequiredError();
           }
         }
+        if (drainForDetach) this.detachDrainOwed = false;
         this.acquired = false;
         return;
       }
