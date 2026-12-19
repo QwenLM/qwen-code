@@ -33,6 +33,7 @@ const RECOVERY_ROUNDS = 2;
 // strike, and only when every result supports the same conclusion.
 export class StalledToolGuard {
   private readonly files = new Map<string, Map<number, string>>();
+  private readonly extents = new Map<string, number>();
   private storedChars = 0;
   private search?: { query: object; limit: number; output: string };
   private waitStarted?: number;
@@ -43,6 +44,7 @@ export class StalledToolGuard {
 
   reset(): void {
     this.files.clear();
+    this.extents.clear();
     this.storedChars = 0;
     this.search = undefined;
     this.status = undefined;
@@ -102,6 +104,12 @@ export class StalledToolGuard {
           (this.lastStatusAt !== undefined && now - this.lastStatusAt >= 10_000)
         )
           this.reset();
+        // The launch belongs to the wait sequence, so it only ends a streak
+        // that is counting some other operation.
+        if (this.pattern !== 'wait') {
+          this.pattern = undefined;
+          this.rounds = 0;
+        }
         this.waitStarted = now;
         return;
       }
@@ -186,7 +194,7 @@ export class StalledToolGuard {
 
   private read(path: string, offset: number, output: string): boolean {
     const header =
-      /^Showing lines (\d+)-(\d+) of (?:at least )?\d+ total lines\.\n\n---\n\n/.exec(
+      /^Showing lines (\d+)-(\d+) of (?:at least )?(\d+) total lines\.\n\n---\n\n/.exec(
         output,
       );
     if (!header && (offset !== 0 || output.startsWith('Wasted call')))
@@ -199,6 +207,11 @@ export class StalledToolGuard {
     )
       return false;
     const seen = this.files.get(path) ?? new Map<number, string>();
+    // A window can stay identical while the file around it grows or shrinks,
+    // so a different extent is new evidence and invalidates stored coverage.
+    const extent = header ? Number(header[3]) : lines.length;
+    if (this.extents.get(path) !== extent) seen.clear();
+    this.extents.set(path, extent);
     const repeated = lines.every((line, i) => seen.get(offset + i) === line);
     if (repeated) return true;
     // A changed line invalidates earlier coverage for this file.

@@ -92,6 +92,30 @@ it('allows pagination and changes at already covered positions', () => {
   }
 });
 
+it('treats a resized file as new read evidence', () => {
+  const send = sequence();
+  const body = Array.from({ length: 10 }, (_, i) => 'line ' + i).join('\n');
+  const window = (total: number) =>
+    send(
+      'read_file',
+      { file_path: '/app.log', offset: 0, limit: 10 },
+      `Showing lines 1-10 of ${total} total lines.\n\n---\n\n${body}`,
+    );
+  for (let total = 200; total < 215; total++)
+    expect(window(total)).toBeUndefined();
+  const whole = (count: number) =>
+    send(
+      'read_file',
+      { file_path: '/shrinking.txt' },
+      Array.from({ length: count }, (_, i) => 'line ' + i).join('\n'),
+    );
+  for (let count = 20; count > 8; count--) expect(whole(count)).toBeUndefined();
+  // An unchanged file at a stable size still escalates.
+  expect(Array.from({ length: 7 }, () => whole(8)).filter(Boolean)).toEqual([
+    'warn',
+  ]);
+});
+
 it('recognizes immediate background waits with fresh IDs and allows paced checks', () => {
   const { poll, clock } = waitSequence();
   try {
@@ -114,6 +138,27 @@ it('leaves a productive shell command after a rapid wait alone', () => {
       launch();
       elapse(100);
       return send('run_shell_command', { command: 'node next.js' }, 'success');
+    });
+    expect(actions.filter(Boolean)).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('does not carry a read streak across a background launch', () => {
+  const { send, launch, elapse, clock } = waitSequence();
+  try {
+    const read = () =>
+      send(
+        'read_file',
+        { file_path: '/a', offset: 0, limit: 1 },
+        'Showing lines 1-1 of 30 total lines.\n\n---\n\nsame',
+      );
+    expect(read()).toBeUndefined();
+    const actions = Array.from({ length: 12 }, () => {
+      launch();
+      elapse(100);
+      return read();
     });
     expect(actions.filter(Boolean)).toEqual([]);
   } finally {
