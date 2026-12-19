@@ -30,6 +30,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerSessionRoutes } from './session.js';
+import type { WorktreeStandbyPoolManager } from '../worktree-standby-pool.js';
 
 const tmpRoot = realpathSync(
   mkdtempSync(path.join(tmpdir(), 'session-worktree-baseref-')),
@@ -50,7 +51,7 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-function makeFixture() {
+function makeFixture(worktreeStandbyPools?: WorktreeStandbyPoolManager) {
   const dir = mkdtempSync(path.join(tmpRoot, 'case-'));
   const home = path.join(dir, 'home');
   const repoRoot = path.join(dir, 'repo');
@@ -196,6 +197,7 @@ function makeFixture() {
     sendBridgeError,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
+    ...(worktreeStandbyPools !== undefined ? { worktreeStandbyPools } : {}),
   });
 
   return { repoRoot, app, sessions, sessionService, baseCommit, headCommit };
@@ -346,5 +348,80 @@ describe('POST /session worktree baseRef and branch selection', () => {
     expect(existing.body.code).toBe('worktree_branch_exists');
 
     expect(fixture.sessions.size).toBe(0);
+  });
+});
+
+describe('POST /session worktree creation with a standby pool', () => {
+  function makeStubPools() {
+    const claimCalls: Array<Record<string, unknown>> = [];
+    const warmCalls: string[] = [];
+    const pools = {
+      size: 1,
+      claimForWorkspace: async (
+        _workspaceCwd: string,
+        options: Record<string, unknown>,
+      ) => {
+        claimCalls.push(options);
+        return null;
+      },
+      warmForWorkspace: async (workspaceCwd: string) => {
+        warmCalls.push(workspaceCwd);
+      },
+    } as unknown as WorktreeStandbyPoolManager;
+    return { pools, claimCalls, warmCalls };
+  }
+
+  it('claims a standby worktree for the default flow and warms the pool on a miss', async () => {
+    const { pools, claimCalls, warmCalls } = makeStubPools();
+    const fixture = makeFixture(pools);
+    writeFileSync(path.join(fixture.repoRoot, 'dirty.txt'), 'untracked\n');
+
+    const created = await request(fixture.app)
+      .post('/session')
+      .send({ worktree: { slug: 'pool-default' } });
+    expect(created.status).toBe(200);
+    expect(claimCalls).toHaveLength(1);
+    expect(claimCalls[0]).toMatchObject({
+      slug: 'pool-default',
+      baseCommit: fixture.headCommit,
+      detached: true,
+      carryDirtyState: true,
+    });
+    expect(warmCalls).toEqual([fixture.repoRoot]);
+    const worktreePath = created.body.worktree.path as string;
+    expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(fixture.headCommit);
+    expect(existsSync(path.join(worktreePath, 'dirty.txt'))).toBe(true);
+  });
+
+  it('bypasses the standby claim for an explicit baseRef', async () => {
+    const { pools, claimCalls, warmCalls } = makeStubPools();
+    const fixture = makeFixture(pools);
+    writeFileSync(path.join(fixture.repoRoot, 'dirty.txt'), 'untracked\n');
+
+    const created = await request(fixture.app)
+      .post('/session')
+      .send({ worktree: { slug: 'pool-baseref', baseRef: 'base-branch' } });
+    expect(created.status).toBe(200);
+    expect(claimCalls).toHaveLength(0);
+    expect(warmCalls).toHaveLength(0);
+    const worktreePath = created.body.worktree.path as string;
+    expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(fixture.baseCommit);
+    expect(existsSync(path.join(worktreePath, 'dirty.txt'))).toBe(false);
+  });
+
+  it('bypasses the standby claim for an explicit branch name', async () => {
+    const { pools, claimCalls, warmCalls } = makeStubPools();
+    const fixture = makeFixture(pools);
+
+    const created = await request(fixture.app)
+      .post('/session')
+      .send({ worktree: { slug: 'pool-branch', branch: 'feat/pooled' } });
+    expect(created.status).toBe(200);
+    expect(claimCalls).toHaveLength(0);
+    expect(warmCalls).toHaveLength(0);
+    const worktreePath = created.body.worktree.path as string;
+    expect(git(worktreePath, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(
+      'feat/pooled',
+    );
   });
 });

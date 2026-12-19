@@ -173,6 +173,7 @@ import {
 import { applyInitialSessionDisplayName } from './session-initial-display-name.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
+import type { WorktreeStandbyPoolManager } from '../worktree-standby-pool.js';
 import {
   BtwStreamError,
   BtwStreamRequests,
@@ -453,6 +454,7 @@ interface RegisterSessionRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
@@ -615,6 +617,7 @@ export function registerSessionRoutes(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot,
+    worktreeStandbyPools,
     daemonLog,
     promptDeadlineMs,
     sessionShellCommandEnabled,
@@ -3003,19 +3006,40 @@ export function registerSessionRoutes(
           );
         }
         coldPreheatHandle = wtInit.startColdWorktreePreheat(runtime.bridge);
-        const wtResult = await wtService.createUserWorktree(
-          slug,
-          createOptions.baseRef !== undefined
-            ? createOptions.resolvedBaseCommit
-            : baseBranch,
-          {
-            carryDirtyState: createOptions.baseRef === undefined,
-            detached: createOptions.branch === undefined,
-            ...(createOptions.branch !== undefined
-              ? { branchName: createOptions.branch }
-              : {}),
-          },
-        );
+        // Standby worktrees only serve the default detached-at-HEAD flow:
+        // an explicit baseRef must not carry dirty state, and an explicit
+        // branch name cannot come from the pool's slug-derived branch.
+        const canUseStandby =
+          worktreeStandbyPools !== undefined &&
+          worktreeStandbyPools.size > 0 &&
+          runtime.trusted &&
+          createOptions.baseRef === undefined &&
+          createOptions.branch === undefined;
+        const claimed = canUseStandby
+          ? await worktreeStandbyPools.claimForWorkspace(workspaceCwd, {
+              worktreeRoot: worktreeRootParsed.normalized,
+              slug,
+              baseBranch,
+              baseCommit: worktreeBaseCommit,
+              detached: true,
+              carryDirtyState: true,
+            })
+          : null;
+        const wtResult = claimed
+          ? { success: true as const, ...claimed }
+          : await wtService.createUserWorktree(
+              slug,
+              createOptions.baseRef !== undefined
+                ? createOptions.resolvedBaseCommit
+                : baseBranch,
+              {
+                carryDirtyState: createOptions.baseRef === undefined,
+                detached: createOptions.branch === undefined,
+                ...(createOptions.branch !== undefined
+                  ? { branchName: createOptions.branch }
+                  : {}),
+              },
+            );
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
           if (
@@ -3037,6 +3061,12 @@ export function registerSessionRoutes(
           });
           res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
+        }
+        if (canUseStandby && !claimed) {
+          void worktreeStandbyPools.warmForWorkspace(workspaceCwd, {
+            worktreeRoot: worktreeRootParsed.normalized,
+            env: runtime.env?.effectiveEnv,
+          });
         }
         worktreeMeta = {
           slug,

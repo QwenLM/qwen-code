@@ -462,4 +462,37 @@ describe('workspace git worktrees multi-workspace ownership & sessionSummary', (
       sessions: 1,
     });
   }, 20_000);
+
+  it('hides daemon standby worktrees from the list while keeping user worktree ownership', async () => {
+    const { repo, worktrees, sessionRuntimeBaseDir } = makeRepo(['wt-user']);
+    const [userWt] = worktrees;
+    const standbyPath = path.join(
+      repo,
+      '.qwen',
+      'worktrees',
+      '.standby-abc123',
+    );
+    git(repo, 'worktree', 'add', '-q', '--detach', standbyPath);
+
+    const rtMain = makeRuntime({
+      workspaceId: 'primary',
+      workspaceCwd: repo,
+      sessionRuntimeBaseDir,
+      primary: true,
+    });
+    const app = mount([rtMain]);
+
+    const res = await request(app).get('/workspaces/primary/git/worktrees');
+    expect(res.status).toBe(200);
+    const items = res.body.worktrees as DaemonGitWorktree[];
+    expect(items.some((w) => w.path.includes('.standby-'))).toBe(false);
+    const user = items.find(
+      (w) => fs.realpathSync(w.path) === fs.realpathSync(userWt!),
+    );
+    expect(user).toMatchObject({
+      slug: 'wt-user',
+      isWorkspace: false,
+      ownerWorkspaceCwd: repo,
+    });
+  }, 20_000);
 });
