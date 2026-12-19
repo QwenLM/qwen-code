@@ -1,3 +1,4 @@
+/* global AbortController, clearInterval, clearTimeout, crypto, document, fetch, navigator, setInterval, setTimeout */
 (function () {
   'use strict';
 
@@ -74,7 +75,8 @@
       auditCard: '不可变运维审计日志（ma_ops_audit_log）',
       noData: '暂无记录',
       loading: '加载中…',
-      authRequiredHint: '需要本机回环运维凭据（403）。请点击右上角「凭据配置」填入 Bearer Token。',
+      authRequiredHint:
+        '需要本机回环运维凭据（403）。请点击右上角「凭据配置」填入 Bearer Token。',
       reasonRequired: '请填写运维原因（将写入不可变审计日志）',
       invalidThrottle: '请输入有效的并发上限（>= 0）与有效期（>= 1 分钟）',
       copiedCmd: '已复制受控恢复命令（inspect / prepare）',
@@ -91,7 +93,8 @@
       dark: 'Dark',
       updatedAt: 'Captured',
       authTitle: 'Operator Credentials (in-memory only, never persisted)',
-      authHint: 'Leave blank if an internal SRE proxy injects the Authorization header.',
+      authHint:
+        'Leave blank if an internal SRE proxy injects the Authorization header.',
       tokenLabel: 'Operator Bearer Token',
       opIdLabel: 'Operator ID (X-Qwen-Operator-Id)',
       applyAuth: 'Apply & Refresh',
@@ -120,7 +123,8 @@
       confirmUndrain: 'Confirm Resume',
       cancel: 'Cancel',
       reasonLabel: 'Operational reason (required, audited)',
-      reasonPlaceholder: 'e.g. node maintenance / contract rollout / burst protection',
+      reasonPlaceholder:
+        'e.g. node maintenance / contract rollout / burst protection',
       recoveryDist: 'Runtime Bindings by Provisioner',
       recoveryBindings: 'Attention Bindings (ma_runtime_binding)',
       storageFences: 'Physical Storage Fences (ma_storage_owner)',
@@ -150,9 +154,12 @@
       auditCard: 'Immutable Operator Audit Log (ma_ops_audit_log)',
       noData: 'No records',
       loading: 'Loading...',
-      authRequiredHint: 'Loopback operator credential required (403). Open Credentials to enter a Bearer token.',
-      reasonRequired: 'Operational reason is required for the immutable audit log.',
-      invalidThrottle: 'Enter valid max active turns (>= 0) and duration (>= 1 min).',
+      authRequiredHint:
+        'Loopback operator credential required (403). Open Credentials to enter a Bearer token.',
+      reasonRequired:
+        'Operational reason is required for the immutable audit log.',
+      invalidThrottle:
+        'Enter valid max active turns (>= 0) and duration (>= 1 min).',
       copiedCmd: 'Copied attested WorkspaceRecoveryCommand instructions.',
       actionDone: 'Action applied and recorded in audit log.',
       actionReplayed: 'Idempotent replay returned existing audit record.',
@@ -189,20 +196,33 @@
   }
 
   function esc(val) {
-    return String(val == null ? '' : val).replace(/[&<>"']/g, (ch) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    }[ch]));
+    return String(val == null ? '' : val).replace(
+      /[&<>"']/g,
+      (ch) =>
+        ({
+          '&': '&amp;',
+          '<': '&lt;',
+          '>': '&gt;',
+          '"': '&quot;',
+          "'": '&#39;',
+        })[ch],
+    );
   }
 
   function genIdempotencyKey(prefix) {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    if (
+      typeof crypto !== 'undefined' &&
+      typeof crypto.randomUUID === 'function'
+    ) {
       return prefix + '-' + crypto.randomUUID();
     }
-    return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    return (
+      prefix +
+      '-' +
+      Date.now().toString(36) +
+      '-' +
+      Math.random().toString(36).slice(2, 10)
+    );
   }
 
   function fmtBytes(bytes) {
@@ -215,7 +235,11 @@
       val /= 1024;
       idx++;
     }
-    return (idx === 0 ? val.toFixed(0) : val.toFixed(val >= 10 ? 1 : 2)) + ' ' + units[idx];
+    return (
+      (idx === 0 ? val.toFixed(0) : val.toFixed(val >= 10 ? 1 : 2)) +
+      ' ' +
+      units[idx]
+    );
   }
 
   function fmtDurationMs(ms) {
@@ -236,7 +260,12 @@
     if (!epochMs) return '--';
     const d = new Date(epochMs);
     if (Number.isNaN(d.getTime())) return '--';
-    return d.toLocaleTimeString([], { hour12: false }) + ' (' + d.toISOString().slice(0, 10) + ')';
+    return (
+      d.toLocaleTimeString([], { hour12: false }) +
+      ' (' +
+      d.toISOString().slice(0, 10) +
+      ')'
+    );
   }
 
   function fmtMs(val) {
@@ -256,7 +285,9 @@
   function authHeaders(extra) {
     const headers = Object.assign({ Accept: 'application/json' }, extra || {});
     if (state.token) {
-      headers.Authorization = state.token.startsWith('Bearer ') ? state.token : 'Bearer ' + state.token;
+      headers.Authorization = state.token.startsWith('Bearer ')
+        ? state.token
+        : 'Bearer ' + state.token;
     }
     if (state.operatorId) {
       headers['X-Qwen-Operator-Id'] = state.operatorId;
@@ -275,8 +306,14 @@
       payload = null;
     }
     if (!res.ok) {
-      const code = payload && payload.error && payload.error.code ? payload.error.code : String(res.status);
-      const detail = payload && payload.error && payload.error.message ? payload.error.message : res.statusText;
+      const code =
+        payload && payload.error && payload.error.code
+          ? payload.error.code
+          : String(res.status);
+      const detail =
+        payload && payload.error && payload.error.message
+          ? payload.error.message
+          : res.statusText;
       const err = new Error(code + ': ' + detail);
       err.status = res.status;
       err.code = code;
@@ -302,7 +339,9 @@
       } else if (state.tab === 'harness') {
         state.data.harness = await apiFetch('/harness/fleet', { signal });
       } else if (state.tab === 'recovery') {
-        const qs = appendCursor ? '?cursor=' + encodeURIComponent(appendCursor) : '';
+        const qs = appendCursor
+          ? '?cursor=' + encodeURIComponent(appendCursor)
+          : '';
         const next = await apiFetch('/recovery/inbox' + qs, { signal });
         if (appendCursor && state.data.recovery) {
           state.data.recovery = Object.assign({}, next, {
@@ -312,13 +351,23 @@
           state.data.recovery = next;
         }
       } else if (state.tab === 'tenants') {
-        state.data.tenants = await apiFetch('/tenants/top?sortBy=' + encodeURIComponent(state.sortBy) + '&limit=20', { signal });
+        state.data.tenants = await apiFetch(
+          '/tenants/top?sortBy=' +
+            encodeURIComponent(state.sortBy) +
+            '&limit=20',
+          { signal },
+        );
       } else if (state.tab === 'queues') {
         state.data.queues = await apiFetch('/queues/summary', { signal });
       }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      state.error = err && err.status === 403 ? msg().authRequiredHint : (err && err.message ? err.message : String(err));
+      state.error =
+        err && err.status === 403
+          ? msg().authRequiredHint
+          : err && err.message
+            ? err.message
+            : String(err);
       if (err && err.status === 403) {
         document.getElementById('authPanel').hidden = false;
       }
@@ -331,15 +380,22 @@
   function renderChrome() {
     const m = msg();
     document.documentElement.setAttribute('data-theme', state.theme);
-    document.documentElement.setAttribute('lang', state.lang === 'zh' ? 'zh-CN' : 'en');
+    document.documentElement.setAttribute(
+      'lang',
+      state.lang === 'zh' ? 'zh-CN' : 'en',
+    );
     document.getElementById('appTitle').textContent = m.title;
     document.getElementById('authToggleBtn').textContent = m.authBtn;
     const autoBtn = document.getElementById('autoRefreshBtn');
-    autoBtn.textContent = state.autoRefresh ? m.autoRefreshOn : m.autoRefreshOff;
+    autoBtn.textContent = state.autoRefresh
+      ? m.autoRefreshOn
+      : m.autoRefreshOff;
     autoBtn.setAttribute('aria-pressed', String(state.autoRefresh));
     document.getElementById('refreshBtn').textContent = m.refresh;
-    document.getElementById('langToggleBtn').textContent = state.lang === 'zh' ? 'EN' : '中文';
-    document.getElementById('themeToggleBtn').textContent = state.theme === 'dark' ? m.light : m.dark;
+    document.getElementById('langToggleBtn').textContent =
+      state.lang === 'zh' ? 'EN' : '中文';
+    document.getElementById('themeToggleBtn').textContent =
+      state.theme === 'dark' ? m.light : m.dark;
     document.getElementById('authPanelTitle').textContent = m.authTitle;
     document.getElementById('authPanelHint').textContent = m.authHint;
     document.getElementById('tokenLabel').textContent = m.tokenLabel;
@@ -354,9 +410,12 @@
       tenants: 'tabTenants',
       queues: 'tabQueues',
     };
-    const recCount = state.data.cluster && state.data.cluster.store
-      ? state.data.cluster.store.recoveryAttentionCount
-      : (state.data.recovery && state.data.recovery.bindings ? state.data.recovery.bindings.length : 0);
+    const recCount =
+      state.data.cluster && state.data.cluster.store
+        ? state.data.cluster.store.recoveryAttentionCount
+        : state.data.recovery && state.data.recovery.bindings
+          ? state.data.recovery.bindings.length
+          : 0;
 
     Object.keys(tabIds).forEach((key) => {
       const btn = document.getElementById(tabIds[key]);
@@ -364,14 +423,21 @@
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', String(active));
       if (key === 'recovery' && recCount > 0) {
-        btn.innerHTML = esc(m.tabs[key]) + ' <span class="ops-tab-badge mono">' + esc(recCount) + '</span>';
+        btn.innerHTML =
+          esc(m.tabs[key]) +
+          ' <span class="ops-tab-badge mono">' +
+          esc(recCount) +
+          '</span>';
       } else {
         btn.textContent = m.tabs[key];
       }
     });
 
     const activeData = state.data[state.tab];
-    const cap = activeData && activeData.capturedAt ? m.updatedAt + ' ' + fmtTime(activeData.capturedAt) : '--';
+    const cap =
+      activeData && activeData.capturedAt
+        ? m.updatedAt + ' ' + fmtTime(activeData.capturedAt)
+        : '--';
     document.getElementById('capturedAtLabel').textContent = cap;
 
     const errBanner = document.getElementById('errorBanner');
@@ -385,13 +451,26 @@
 
   function renderCluster(d) {
     const m = msg();
-    if (!d) return '<div class="ops-empty">' + esc(state.loading ? m.loading : m.noData) + '</div>';
+    if (!d)
+      return (
+        '<div class="ops-empty">' +
+        esc(state.loading ? m.loading : m.noData) +
+        '</div>'
+      );
     const st = d.store || {};
     const rep = d.replica || {};
     const metrics = d.metrics || {};
-    const heapPct = rep.heapMaxBytes > 0 ? Math.min(100, Math.round((rep.heapUsedBytes / rep.heapMaxBytes) * 100)) : 0;
+    const heapPct =
+      rep.heapMaxBytes > 0
+        ? Math.min(
+            100,
+            Math.round((rep.heapUsedBytes / rep.heapMaxBytes) * 100),
+          )
+        : 0;
 
-    const timerRows = Object.entries(metrics.timers || {}).map(([name, t]) => `
+    const timerRows = Object.entries(metrics.timers || {})
+      .map(
+        ([name, t]) => `
       <tr>
         <td class="mono">${esc(name)}</td>
         <td class="mono">${esc(t.count)}</td>
@@ -399,13 +478,24 @@
         <td class="mono">${esc(fmtMs(t.p95Ms))}</td>
         <td class="mono">${esc(fmtMs(t.maxMs))}</td>
       </tr>
-    `).join('');
+    `,
+      )
+      .join('');
 
-    const cgRows = Object.entries(metrics.counters || {}).map(([k, v]) => `
+    const cgRows = Object.entries(metrics.counters || {})
+      .map(
+        ([k, v]) => `
       <tr><td class="mono">${esc(k)}</td><td><span class="ops-pill ops-pill-muted">COUNTER</span></td><td class="mono">${esc(v)}</td></tr>
-    `).concat(Object.entries(metrics.gauges || {}).map(([k, v]) => `
+    `,
+      )
+      .concat(
+        Object.entries(metrics.gauges || {}).map(
+          ([k, v]) => `
       <tr><td class="mono">${esc(k)}</td><td><span class="ops-pill ops-pill-info">GAUGE</span></td><td class="mono">${esc(v)}</td></tr>
-    `)).join('');
+    `,
+        ),
+      )
+      .join('');
 
     return `
       <div class="ops-grid-4">
@@ -435,7 +525,7 @@
           </div>
           <div class="ops-row"><span class="ops-row-label">Uptime / CPUs</span><span class="ops-row-val mono">${esc(fmtDurationMs(rep.uptimeMs))} · ${esc(rep.availableProcessors || 0)} cores</span></div>
           <div class="ops-row"><span class="ops-row-label">JVM Heap</span><span class="ops-row-val mono">${esc(fmtBytes(rep.heapUsedBytes))} / ${esc(fmtBytes(rep.heapMaxBytes))} (${heapPct}%)</span></div>
-          <progress class="ops-progress ${heapPct >= 85 ? 'err' : (heapPct >= 70 ? 'warn' : '')}" value="${heapPct}" max="100" aria-label="JVM Heap Usage">${heapPct}%</progress>
+          <progress class="ops-progress ${heapPct >= 85 ? 'err' : heapPct >= 70 ? 'warn' : ''}" value="${heapPct}" max="100" aria-label="JVM Heap Usage">${heapPct}%</progress>
           <div class="ops-row"><span class="ops-row-label">Local SSE Sessions</span><span class="ops-row-val mono">${esc(rep.localSubscribedSseSessions || 0)}</span></div>
           <div class="ops-row"><span class="ops-row-label">Runtime Provisioner</span><span class="ops-row-val mono">${esc(rep.runtimeProvisioner || 'none')} · harness=${esc(String(Boolean(rep.harnessEnabled)))}</span></div>
           <div class="ops-row"><span class="ops-row-label">Draining Harnesses / Throttled Tenants</span><span class="ops-row-val mono">${esc(st.drainingHarnesses || 0)} / ${esc(st.activeTenantThrottles || 0)}</span></div>
@@ -472,15 +562,24 @@
 
   function renderHarness(d) {
     const m = msg();
-    if (!d) return '<div class="ops-empty">' + esc(state.loading ? m.loading : m.noData) + '</div>';
+    if (!d)
+      return (
+        '<div class="ops-empty">' +
+        esc(state.loading ? m.loading : m.noData) +
+        '</div>'
+      );
     const q = d.requestQueue || {};
     const instances = d.instances || [];
     const contracts = d.contracts || [];
 
-    const instRows = instances.map((h) => {
-      const pending = state.pendingAction && state.pendingAction.kind === 'drain' && state.pendingAction.targetId === h.instanceId;
-      const nextDraining = !h.draining;
-      return `
+    const instRows = instances
+      .map((h) => {
+        const pending =
+          state.pendingAction &&
+          state.pendingAction.kind === 'drain' &&
+          state.pendingAction.targetId === h.instanceId;
+        const nextDraining = !h.draining;
+        return `
         <tr data-ops-harness="${esc(h.instanceId)}">
           <td class="mono">
             <strong>${esc(h.instanceId)}</strong>
@@ -497,7 +596,9 @@
             <button type="button" class="ops-btn ops-btn-xs ${h.draining ? '' : 'ops-btn-warn'}" data-ask-drain="${esc(h.instanceId)}" data-next-draining="${nextDraining}">
               ${esc(h.draining ? m.undrain : m.drain)}
             </button>
-            ${pending ? `
+            ${
+              pending
+                ? `
               <div class="ops-inline-panel" data-confirm-panel="drain">
                 <label class="ops-field ops-field-grow">
                   <span>${esc(m.reasonLabel)}</span>
@@ -508,13 +609,18 @@
                 </button>
                 <button type="button" class="ops-btn ops-btn-xs" data-cancel-action="1">${esc(m.cancel)}</button>
               </div>
-            ` : ''}
+            `
+                : ''
+            }
           </td>
         </tr>
       `;
-    }).join('');
+      })
+      .join('');
 
-    const contractRows = contracts.map((c) => `
+    const contractRows = contracts
+      .map(
+        (c) => `
       <tr>
         <td class="mono">${esc(c.generation)}</td>
         <td class="mono">${esc((c.contractHash || '').slice(0, 16))}…</td>
@@ -522,7 +628,9 @@
         <td><span class="ops-pill ${c.leaseAlive ? 'ops-pill-ok' : 'ops-pill-warn'}">${c.leaseAlive ? 'ALIVE' : 'STALE'}</span></td>
         <td class="mono">${esc(fmtTime(c.updatedAt))}</td>
       </tr>
-    `).join('');
+    `,
+      )
+      .join('');
 
     return `
       <div class="ops-grid-4">
@@ -556,25 +664,61 @@
 
   function renderRecovery(d) {
     const m = msg();
-    if (!d) return '<div class="ops-empty">' + esc(state.loading ? m.loading : m.noData) + '</div>';
+    if (!d)
+      return (
+        '<div class="ops-empty">' +
+        esc(state.loading ? m.loading : m.noData) +
+        '</div>'
+      );
     const dist = d.bindingCountsByProvisioner || {};
     const bindings = d.bindings || [];
     const fences = d.storageFences || [];
     const retries = d.cleanupRetries || [];
 
-    const distHtml = Object.keys(dist).length === 0
-      ? '<div class="ops-note">' + esc(m.noData) + '</div>'
-      : Object.entries(dist).map(([prov, counts]) => {
-        const pills = Object.entries(counts || {}).map(([st, cnt]) => {
-          const cls = st === 'RECOVERY_BLOCKED' || st === 'LOST' || st === 'OPERATOR_RECOVERY' ? 'ops-pill-err' : (st === 'READY' ? 'ops-pill-ok' : 'ops-pill-muted');
-          return '<span class="ops-pill ' + cls + ' mono">' + esc(st) + ': ' + esc(cnt) + '</span>';
-        }).join(' ');
-        return '<div class="ops-row"><span class="ops-row-label mono">' + esc(prov) + '</span><span class="ops-row-val">' + pills + '</span></div>';
-      }).join('');
+    const distHtml =
+      Object.keys(dist).length === 0
+        ? '<div class="ops-note">' + esc(m.noData) + '</div>'
+        : Object.entries(dist)
+            .map(([prov, counts]) => {
+              const pills = Object.entries(counts || {})
+                .map(([st, cnt]) => {
+                  const cls =
+                    st === 'RECOVERY_BLOCKED' ||
+                    st === 'LOST' ||
+                    st === 'OPERATOR_RECOVERY'
+                      ? 'ops-pill-err'
+                      : st === 'READY'
+                        ? 'ops-pill-ok'
+                        : 'ops-pill-muted';
+                  return (
+                    '<span class="ops-pill ' +
+                    cls +
+                    ' mono">' +
+                    esc(st) +
+                    ': ' +
+                    esc(cnt) +
+                    '</span>'
+                  );
+                })
+                .join(' ');
+              return (
+                '<div class="ops-row"><span class="ops-row-label mono">' +
+                esc(prov) +
+                '</span><span class="ops-row-val">' +
+                pills +
+                '</span></div>'
+              );
+            })
+            .join('');
 
-    const bindRows = bindings.map((b) => {
-      const cli = 'workspace-recovery inspect ' + b.bindingId + ' ' + b.runtimeGeneration;
-      return `
+    const bindRows = bindings
+      .map((b) => {
+        const cli =
+          'workspace-recovery inspect ' +
+          b.bindingId +
+          ' ' +
+          b.runtimeGeneration;
+        return `
         <tr data-ops-binding="${esc(b.bindingId)}">
           <td class="mono">${esc(b.bindingId)}</td>
           <td class="mono">${esc(b.tenantId)} / ${esc(b.workspaceId)}</td>
@@ -585,9 +729,12 @@
           <td><button type="button" class="ops-btn ops-btn-xs" data-copy-cmd="${esc(cli)}">${esc(m.copyRecoveryCmd)}</button></td>
         </tr>
       `;
-    }).join('');
+      })
+      .join('');
 
-    const fenceRows = fences.map((f) => `
+    const fenceRows = fences
+      .map(
+        (f) => `
       <tr>
         <td class="mono">${esc(f.tenantId)}</td>
         <td class="mono">${esc(f.storageId)}</td>
@@ -596,9 +743,13 @@
         <td class="mono">${esc(f.maintenanceId || '--')}</td>
         <td class="mono">${esc(f.memberCount)}</td>
       </tr>
-    `).join('');
+    `,
+      )
+      .join('');
 
-    const retryRows = retries.map((r) => `
+    const retryRows = retries
+      .map(
+        (r) => `
       <tr>
         <td class="mono">${esc(r.tenantId)}</td>
         <td class="mono">${esc(r.sessionId)}</td>
@@ -606,7 +757,9 @@
         <td class="mono"><span class="ops-pill ops-pill-err">${esc(r.failureCount)}</span></td>
         <td class="mono">${esc(fmtTime(r.updatedAt))}</td>
       </tr>
-    `).join('');
+    `,
+      )
+      .join('');
 
     return `
       <section class="ops-card">
@@ -653,14 +806,23 @@
 
   function renderTenants(d) {
     const m = msg();
-    if (!d) return '<div class="ops-empty">' + esc(state.loading ? m.loading : m.noData) + '</div>';
+    if (!d)
+      return (
+        '<div class="ops-empty">' +
+        esc(state.loading ? m.loading : m.noData) +
+        '</div>'
+      );
     const items = d.items || [];
     const sorts = ['turns', 'runtimes', 'streams', 'storage', 'retries'];
 
-    const rows = items.map((t) => {
-      const pending = state.pendingAction && state.pendingAction.kind === 'throttle' && state.pendingAction.targetId === t.tenantId;
-      const lifting = pending && state.pendingAction.targetState === 'lift';
-      return `
+    const rows = items
+      .map((t) => {
+        const pending =
+          state.pendingAction &&
+          state.pendingAction.kind === 'throttle' &&
+          state.pendingAction.targetId === t.tenantId;
+        const lifting = pending && state.pendingAction.targetState === 'lift';
+        return `
         <tr data-ops-tenant="${esc(t.tenantId)}">
           <td class="mono">
             <strong>${esc(t.tenantId)}</strong>
@@ -675,9 +837,14 @@
             <button type="button" class="ops-btn ops-btn-xs ${t.throttled ? '' : 'ops-btn-danger'}" data-ask-throttle="${esc(t.tenantId)}" data-throttle-mode="${t.throttled ? 'lift' : 'apply'}">
               ${esc(t.throttled ? m.unthrottle : m.throttle)}
             </button>
-            ${pending ? `
+            ${
+              pending
+                ? `
               <div class="ops-inline-panel" data-confirm-panel="throttle">
-                ${lifting ? '' : `
+                ${
+                  lifting
+                    ? ''
+                    : `
                   <label class="ops-field ops-field-sm">
                     <span>${esc(m.maxTurnsLabel)}</span>
                     <input type="number" id="throttleMaxTurnsInput" min="0" value="5" />
@@ -686,7 +853,8 @@
                     <span>${esc(m.durationMinLabel)}</span>
                     <input type="number" id="throttleDurationInput" min="1" value="30" />
                   </label>
-                `}
+                `
+                }
                 <label class="ops-field ops-field-grow">
                   <span>${esc(m.reasonLabel)}</span>
                   <input type="text" id="throttleReasonInput" placeholder="${esc(m.reasonPlaceholder)}" />
@@ -696,11 +864,14 @@
                 </button>
                 <button type="button" class="ops-btn ops-btn-xs" data-cancel-action="1">${esc(m.cancel)}</button>
               </div>
-            ` : ''}
+            `
+                : ''
+            }
           </td>
         </tr>
       `;
-    }).join('');
+      })
+      .join('');
 
     return `
       <section class="ops-card">
@@ -723,7 +894,12 @@
 
   function renderQueues(d) {
     const m = msg();
-    if (!d) return '<div class="ops-empty">' + esc(state.loading ? m.loading : m.noData) + '</div>';
+    if (!d)
+      return (
+        '<div class="ops-empty">' +
+        esc(state.loading ? m.loading : m.noData) +
+        '</div>'
+      );
     const ops = d.operations || {};
     const sch = d.schedules || {};
     const del = d.deliveries || {};
@@ -732,11 +908,23 @@
 
     const kvRows = (obj) => {
       const entries = Object.entries(obj || {});
-      if (entries.length === 0) return '<div class="ops-note">' + esc(m.noData) + '</div>';
-      return entries.map(([k, v]) => '<div class="ops-row"><span class="ops-row-label mono">' + esc(k) + '</span><span class="ops-row-val mono">' + esc(v) + '</span></div>').join('');
+      if (entries.length === 0)
+        return '<div class="ops-note">' + esc(m.noData) + '</div>';
+      return entries
+        .map(
+          ([k, v]) =>
+            '<div class="ops-row"><span class="ops-row-label mono">' +
+            esc(k) +
+            '</span><span class="ops-row-val mono">' +
+            esc(v) +
+            '</span></div>',
+        )
+        .join('');
     };
 
-    const auditRows = audits.map((a) => `
+    const auditRows = audits
+      .map(
+        (a) => `
       <tr data-ops-audit="${esc(a.auditId)}">
         <td class="mono">${esc(fmtTime(a.createdAt))}</td>
         <td class="mono">${esc(a.operatorPrincipal)}</td>
@@ -745,7 +933,9 @@
         <td>${esc(a.reason)}</td>
         <td><span class="ops-pill ops-pill-ok">${esc(a.outcome)}</span></td>
       </tr>
-    `).join('');
+    `,
+      )
+      .join('');
 
     return `
       <div class="ops-grid-2">
@@ -787,10 +977,14 @@
   function render() {
     renderChrome();
     const main = document.getElementById('opsMain');
-    if (state.tab === 'cluster') main.innerHTML = renderCluster(state.data.cluster);
-    else if (state.tab === 'harness') main.innerHTML = renderHarness(state.data.harness);
-    else if (state.tab === 'recovery') main.innerHTML = renderRecovery(state.data.recovery);
-    else if (state.tab === 'tenants') main.innerHTML = renderTenants(state.data.tenants);
+    if (state.tab === 'cluster')
+      main.innerHTML = renderCluster(state.data.cluster);
+    else if (state.tab === 'harness')
+      main.innerHTML = renderHarness(state.data.harness);
+    else if (state.tab === 'recovery')
+      main.innerHTML = renderRecovery(state.data.recovery);
+    else if (state.tab === 'tenants')
+      main.innerHTML = renderTenants(state.data.tenants);
     else main.innerHTML = renderQueues(state.data.queues);
   }
 
@@ -804,17 +998,25 @@
     state.submitting = true;
     render();
     try {
-      const res = await apiFetch('/harness/' + encodeURIComponent(instanceId) + ':drain', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          draining: Boolean(draining),
-          reason: reason,
-          idempotencyKey: genIdempotencyKey('ops-ui-drain'),
-        }),
-      });
+      const res = await apiFetch(
+        '/harness/' + encodeURIComponent(instanceId) + ':drain',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            draining: Boolean(draining),
+            reason: reason,
+            idempotencyKey: genIdempotencyKey('ops-ui-drain'),
+          }),
+        },
+      );
       state.pendingAction = null;
-      showToast((res && res.replayed ? msg().actionReplayed : msg().actionDone) + ' (' + res.auditId + ')');
+      showToast(
+        (res && res.replayed ? msg().actionReplayed : msg().actionDone) +
+          ' (' +
+          res.auditId +
+          ')',
+      );
       await loadActiveTab();
     } catch (err) {
       state.error = err && err.message ? err.message : String(err);
@@ -839,7 +1041,12 @@
       const durEl = document.getElementById('throttleDurationInput');
       const maxNum = Number(maxEl ? maxEl.value : NaN);
       const durMin = Number(durEl ? durEl.value : NaN);
-      if (!Number.isInteger(maxNum) || maxNum < 0 || !Number.isFinite(durMin) || durMin < 1) {
+      if (
+        !Number.isInteger(maxNum) ||
+        maxNum < 0 ||
+        !Number.isFinite(durMin) ||
+        durMin < 1
+      ) {
         showToast(msg().invalidThrottle);
         return;
       }
@@ -849,18 +1056,26 @@
     state.submitting = true;
     render();
     try {
-      const res = await apiFetch('/tenants/' + encodeURIComponent(tenantId) + '/throttle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          maxActiveTurns: maxActiveTurns,
-          expiresAt: expiresAt,
-          reason: reason,
-          idempotencyKey: genIdempotencyKey('ops-ui-throttle'),
-        }),
-      });
+      const res = await apiFetch(
+        '/tenants/' + encodeURIComponent(tenantId) + '/throttle',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            maxActiveTurns: maxActiveTurns,
+            expiresAt: expiresAt,
+            reason: reason,
+            idempotencyKey: genIdempotencyKey('ops-ui-throttle'),
+          }),
+        },
+      );
       state.pendingAction = null;
-      showToast((res && res.replayed ? msg().actionReplayed : msg().actionDone) + ' (' + res.auditId + ')');
+      showToast(
+        (res && res.replayed ? msg().actionReplayed : msg().actionDone) +
+          ' (' +
+          res.auditId +
+          ')',
+      );
       await loadActiveTab();
     } catch (err) {
       state.error = err && err.message ? err.message : String(err);
@@ -892,7 +1107,9 @@
     }
     if (el.id === 'applyAuthBtn') {
       state.token = document.getElementById('tokenInput').value.trim();
-      state.operatorId = document.getElementById('operatorIdInput').value.trim();
+      state.operatorId = document
+        .getElementById('operatorIdInput')
+        .value.trim();
       document.getElementById('authPanel').hidden = true;
       void loadActiveTab();
       return;
@@ -938,16 +1155,27 @@
       return;
     }
     if (el.dataset.askDrain) {
-      state.pendingAction = { kind: 'drain', targetId: el.dataset.askDrain, targetState: el.dataset.nextDraining };
+      state.pendingAction = {
+        kind: 'drain',
+        targetId: el.dataset.askDrain,
+        targetState: el.dataset.nextDraining,
+      };
       render();
       return;
     }
     if (el.dataset.submitDrain) {
-      void submitDrain(el.dataset.submitDrain, el.dataset.nextDraining === 'true');
+      void submitDrain(
+        el.dataset.submitDrain,
+        el.dataset.nextDraining === 'true',
+      );
       return;
     }
     if (el.dataset.askThrottle) {
-      state.pendingAction = { kind: 'throttle', targetId: el.dataset.askThrottle, targetState: el.dataset.throttleMode };
+      state.pendingAction = {
+        kind: 'throttle',
+        targetId: el.dataset.askThrottle,
+        targetState: el.dataset.throttleMode,
+      };
       render();
       return;
     }
@@ -966,8 +1194,13 @@
     }
     if (el.dataset.copyCmd) {
       const text = el.dataset.copyCmd;
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        void navigator.clipboard.writeText(text).then(() => showToast(msg().copiedCmd));
+      if (
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => showToast(msg().copiedCmd));
       } else {
         showToast(text);
       }
