@@ -215,12 +215,11 @@ export function SidebarNavigationSheet({
     ? [
         take('home', 'sessions'),
         take('live', 'event-inbox'),
-        take('monitor', 'goals'),
-        take('artifacts'),
+        take('goals', 'artifacts'),
       ]
     : [
         take('home', 'sessions'),
-        take('event-inbox', 'monitor'),
+        take('event-inbox'),
         take('goals', 'artifacts'),
       ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
