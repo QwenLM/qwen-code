@@ -700,6 +700,7 @@ describe('WebPreviewPanel', () => {
     await act(async () => {
       root!.render(renderPanel('http://localhost:5173/app', vi.fn()));
     });
+    expect(sessions).toBe(1);
     expect(
       container!.querySelector('[data-web-shell-preview-diagnostics]'),
     ).toBeNull();

@@ -90,7 +90,8 @@ export function WebPreviewPanel({
   const [allowedDesktopHref, setAllowedDesktopHref] = useState<string>();
   const registerRequestRef = useRef(0);
 
-  const [bridgeEnabled, setBridgeEnabled] = useState(false);
+  const [captureTarget, setCaptureTarget] = useState<string>();
+  const bridgeEnabled = captureTarget === state.url;
   const [bridgeSession, setBridgeSession] = useState<PreviewBridgeSession>();
   const [bridgeError, setBridgeError] = useState<string>();
   const [inspecting, setInspecting] = useState(false);
@@ -121,7 +122,7 @@ export function WebPreviewPanel({
     setBridgeError(undefined);
     setCurrentRouteHref(undefined);
     setInspecting(false);
-    setBridgeEnabled(false);
+    setCaptureTarget(undefined);
   }, [state.url]);
 
   const stopBridgeSession = useCallback(
@@ -170,7 +171,7 @@ export function WebPreviewPanel({
         setBridgeError(
           error instanceof Error ? error.message : t('webPreview.bridgeFailed'),
         );
-        setBridgeEnabled(false);
+        setCaptureTarget(undefined);
         setInspecting(false);
       });
 
@@ -416,7 +417,7 @@ export function WebPreviewPanel({
               }
               onClick={() => {
                 if (!bridgeEnabled) {
-                  setBridgeEnabled(true);
+                  setCaptureTarget(state.url);
                   setInspecting(true);
                 } else {
                   setInspecting((value) => !value);
@@ -434,7 +435,7 @@ export function WebPreviewPanel({
                 aria-pressed={diagnosticsOpen}
                 title={t('webPreview.diagnosticsHint')}
                 onClick={() => {
-                  if (!bridgeEnabled) setBridgeEnabled(true);
+                  if (!bridgeEnabled) setCaptureTarget(state.url);
                   setDiagnosticsOpen((value) => !value);
                 }}
               >
@@ -456,7 +457,7 @@ export function WebPreviewPanel({
                 onClick={() => {
                   setInspecting(false);
                   setDiagnosticsOpen(false);
-                  setBridgeEnabled(false);
+                  setCaptureTarget(undefined);
                   // The direct iframe is restored, so a route learned through
                   // the proxy no longer describes what is on screen.
                   setCurrentRouteHref(undefined);
