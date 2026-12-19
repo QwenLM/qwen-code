@@ -324,7 +324,9 @@ function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
     }
     const match = PR_URL_PATH_PATTERN.exec(parsed.pathname);
     if (!match) return undefined;
-    const host = parsed.hostname.toLowerCase();
+    // `host`, not `hostname`: a non-default port names a distinct endpoint that
+    // the backend's canonicalGhRepoHost keeps, while default ports are elided.
+    const host = parsed.host.toLowerCase();
     const ownerRepo = `${match[1]}/${match[2]}`;
     return host === 'github.com' ? ownerRepo : `${host}/${ownerRepo}`;
   } catch {

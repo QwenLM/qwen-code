@@ -44,32 +44,32 @@
 ### 2. 目标 PR 即时直达与跨仓库安全（V1）
 
 - 给 `GitHubPrsContent` 传入 `initialPrNumber` / `initialPrUrl` 时，若列表已加载且严格匹配则直接选中，否则立即构造轻量占位 PR 挂载 `GitHubPrDetailView` 并发起 `/decision` 与 `/files` 请求，不再串行等待列表返回或触发 `gh pr list --search=<url>`（GitHub Search 对完整 URL 恒 0 命中，且消耗每分钟 30 次的 Search API 配额）。
-- `extractRepoSlugFromPrUrl` 从 `initialPrUrl` 解析可选 `repo`（`github.com` 为 `owner/repo`，企业版为 `<host>/owner/repo`）。`matchesTargetPullRequest` 同时校验 PR 编号与所属仓库，防止跨仓 PR 与当前工作区同编号 PR 撞号误开。
+- `extractRepoSlugFromPrUrl` 从 `initialPrUrl` 解析可选 `repo`（`github.com` 为 `owner/repo`，企业版为 `<host>/owner/repo`）。它读取 URL 的 `host` 而非 `hostname`，因此非默认端口会被保留（`ghe.corp.example:8443/owner/repo`），默认 `:443`/`:80` 则被省略——与后端 `canonicalGhRepoHost` 比较的端点拼写一致，避免非默认端口的企业版 PR 被 host 白名单拒绝。`matchesTargetPullRequest` 同时校验 PR 编号与所属仓库，防止跨仓 PR 与当前工作区同编号 PR 撞号误开。
 - `repo` 经由 `PrDecisionConsole` 的 `selector` 透传至 `workspaceGitHubPullRequestFiles`、`fetchWorkspaceGitHubPrDecision` 和所有 PR 写操作。`liveDecision` 返回后，`GitHubPrDetailView` 自动回填权威标题、状态、分支、作者、CI 与 URL；后台并发加载的列表在点击「返回」时即可浏览。
 
 ### 3. 受信任验证结论解析与决策台渲染（V2）
 
-- `fetchWorkspaceGitHubPullRequestDecision` 将 GraphQL 评论查询扩展为 `comments(last: 100)` + `earlyComments: comments(first: 100)`，按评论 ID 去重；`recentComments` 维持按 `createdAt` 排序（上限 10 条），同时按最近更新时间（`updatedAt ?? createdAt`）排序后喂给 `parseDecisionVerification`（`packages/core/src/utils/github-pr-decision-verification.ts`）。
+- `fetchWorkspaceGitHubPullRequestDecision` 将 GraphQL 评论窗口扩展为 `comments(last: 100)` 并索取 `totalCount`。只有评论量大的 PR 才付第二次往返：当 `totalCount > 100` 时另发一次 `earlyComments: comments(first: 100)` 查询；若早期页应答的 `pullRequest.number` 与请求的 PR 不符，则拒绝合并而非照单全收。评论按 ID 去重；`recentComments` 维持按 `createdAt` 排序（上限 10 条），同时按最近更新时间（`updatedAt ?? createdAt`）排序后喂给 `parseDecisionVerification`（`packages/core/src/utils/github-pr-decision-verification.ts`）。
 - `parseDecisionVerification` 直接复用 `pr-comment-insights.ts` 的 `parseSandboxedVerificationFromComments` 与 `extractSandboxedVerificationReportBody`，完整继承受信任发布者白名单与伪造评论 fail-closed 拒绝语义，不重复维护解析正则。
 - 报告正文剥离头部 HTML 注释标记后经清洗（保留 `\n` 与 `\t`，剔除控制字符和双向覆盖字符），长度上限为 `16,000` 个 UTF-16 码元，超长截断并标记 `bodyTruncated: true`。
 - 在 `DaemonGitHubPrDecision` 上新增向后兼容的可选字段 `verification?: DaemonGitHubPrVerification`，并在 `packages/sdk-typescript/src/daemon/workspace-pr-decision-types.ts` 中做严格运行时校验（闭合状态/原因枚举、SHA 格式、`assertionsPassed + assertionsFailed === assertionsTotal`、必填布尔 `isStale`）。CLI 路由层原样透传并缓存，无需分支改造。
-- **杜绝无 `headSha` 假绿：** `PrDecisionConsole` 要求 `verification.headSha` 与 `decision.headSha` 同时存在且非 stale（`isCurrentHeadVerification`）才呈现绿色 `success` 与绿色 `Merge Ready` 徽章，与会话侧 `prAttention.ts` 的 `verificationMatchesHead` 判定口径严格一致；`running` 维持 `info` 态，stale 态以中性色提示 `Stale · built on <7位旧SHA>`。
-- **去重与通用规则：** 本仓新增 `.qwen/pr-automation-reports.json` 声明式 `bot_comment` 规则（`qwen-triage-verify`）；`PrDecisionConsole` 对 `rule:qwen-triage-verify`、同 URL 或同正文+同时间的 `bot_comment` 报告去重，防止渲染两张冲突的验证卡。
+- **杜绝无 `headSha` 或 head 不一致的假绿：** `PrDecisionConsole` 只有在 `verification.headSha` 与 `decision.headSha` 同时存在、结论非 stale、**且两个 head 指向同一提交**时（`isCurrentHeadVerification`）才呈现绿色 `success` 与绿色 `Merge Ready` 徽章。head 同一性沿用会话侧 `prAttention.ts` 的 `verificationMatchesHead` 口径：大小写不敏感，短 SHA 只要互为前缀即视为同一提交。载荷即使声称 `isStale: false`，只要 head 不一致就降级为中性色；`running` 维持 `info` 态，stale 态以中性色提示 `Stale · built on <7位旧SHA>`。
+- **去重与通用规则：** 本仓新增 `.qwen/pr-automation-reports.json` 声明式 `bot_comment` 规则（`qwen-triage-verify`）。`PrDecisionConsole` 在三种情形下抑制重复的 `bot_comment` 报告：规则声明了 `sandboxedVerification` 元数据、报告指向与结构化验证相同的评论 URL、或正文与 `updatedAt` 完全相同——不按字面报告 id 匹配，因此机制对其他仓库保持通用。
 
 ## 约束与风险
 
 - **文件体积与产物预算：** `App.tsx`（+29）与 `WebShellSidebar.tsx`（+30）需守住 5,000+ 行文件净增 ≤ +30 行的硬门禁；验证提取已抽入 `github-pr-decision-verification.ts`，使 `github-pr-decision.ts` 低于 2,000 行软目标；文档导出渲染 JS（`packages/web-templates`）实测 `2,176,343` 字节，低于警告阈值 `2,176,543` 字节。
 - **本机运行版 Daemon 滞后：** 若本机运行的打包 Daemon 版本早于 #20280 与 `PrDecisionConsole`（如构建于 12 月 10 日的 `0.30.6`），需升级/切换到含本变更的构建后方可见效。
 - **不可信正文渲染安全：** 完整验证报告正文经控制字符与 bidi 字符清洗后，一律以纯文本渲染在 `<pre>` 中（绝不使用 `dangerouslySetInnerHTML`）。
-- **跨主机 PR 安全：** 后端路由对传入的 `repo` 统一执行 `isAllowedHost` 白名单校验，拒绝未配置主机。
+- **跨主机 PR 安全：** 后端路由对传入的 `repo` 统一执行 `isAllowedPrSelectorHost` 白名单校验，按 `canonicalGhRepoHost` 的端点拼写比较（小写、省略默认端口、保留非默认端口、仅对 `github.com` 折叠 `www.`），干净地拒绝未配置主机。
 
 ## 验证计划与验收标准
 
 1. **单元与契约测试：**
-   - Core（`github-pr-decision`、`github-pr-automation-reports`、`pr-comment-insights`）：受信任/伪造作者、`running`/`passed`/`passed_with_findings`/`failed`/`incomplete`、当前/过期 head、原地编辑评论按 `updatedAt` 优先、超过 10 条评论及早期分页定位、正文清洗与 16,000 字符截断、工作区规则加载。
+   - Core（`github-pr-decision`、`github-pr-automation-reports`、`pr-comment-insights`）：受信任/伪造作者、`running`/`passed`/`passed_with_findings`/`failed`/`incomplete`、当前/过期 head、原地编辑评论按 `updatedAt` 优先、100 条评论窗口边界（窗口内单次查询、超出窗口按需取早期页、早期页应答其他 PR 时拒绝合并、早期页取失败时回退最新窗口结论）、正文清洗与 16,000 字符截断、工作区规则加载。
    - CLI（`workspace-github-pr-decision`）：`verification` 字段透传、缓存命中、刷新更新与错误路径。
    - SDK（`workspace-pr-decision-types`、`workspace-pr-decision`）：合法与异常 `verification` 对象的严格运行时校验。
-   - Web Shell：全部入口（顶栏、侧栏桌面/移动端、详情弹层/ActionSheet、总览、收件箱、选择器行、Watch 行、链接组）单击原地打开且修饰键/中键/外链图标维持跳 GitHub；`GitHubPrsContent` 即时直达并透传 `repo` 防跨仓撞号；`PrDecisionConsole` 覆盖 `Merge Ready`、stale SHA、缺 SHA 中性降级、正文展开/收起、同源报告去重及五语言文案 parity。
+   - Web Shell：全部入口（顶栏、侧栏桌面/移动端、详情弹层/ActionSheet、总览、收件箱、选择器行、Watch 行、链接组）单击原地打开且修饰键/中键/外链图标维持跳 GitHub；`GitHubPrsContent` 即时直达并透传 `repo` 防跨仓撞号，且在 `/files` 选择器与 `/decision` 查询中保留企业版非默认端口、省略默认 `:443`/`:80`；`PrDecisionConsole` 覆盖 `Merge Ready`、stale SHA、缺 SHA 中性降级、**`isStale: false` 但 head 不一致时同样中性降级**、大小写不敏感与短 SHA 前缀匹配、正文展开/收起、同源报告去重及五语言文案 parity。
 2. **构建、类型检查与门禁：** 整仓 `npm run build`、`npm run typecheck`、`scripts/ts-file-size-ratchet.mjs`、`scripts/tests/document-export-budget.test.ts` 与 Prettier/ESLint/Oxlint 全净。
 3. **真实打包环境浏览器验收：** 启动隔离打包的 `qwen serve` 并配合真实 PR/验证夹具，在无头 Chromium 的桌面端（`1280×800`）与移动端（`390×844`）视口下从会话界面直接点击进入 `PrDecisionConsole`，核实 `Merge Ready` 标识、展开完整 verify 报告正文，并逐张目视检查截图。
 

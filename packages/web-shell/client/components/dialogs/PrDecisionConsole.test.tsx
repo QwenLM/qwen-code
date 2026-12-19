@@ -173,6 +173,30 @@ async function flush() {
   });
 }
 
+async function mountVerificationHeads(
+  verificationHeadSha: string,
+  decisionHeadSha: string,
+) {
+  workspaceJsonRequest.mockResolvedValue(
+    sampleResponse(
+      { automationReports: [] },
+      {
+        headSha: decisionHeadSha,
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha: verificationHeadSha,
+          updatedAt: '2026-12-17T02:00:00Z',
+          isStale: false,
+        },
+      },
+    ),
+  );
+  mount();
+  await flush();
+  return container.querySelector('[data-testid="pr-decision-verification"]');
+}
+
 function mount(
   props: {
     pr?: DaemonGitHubPullRequest;
@@ -512,6 +536,44 @@ describe('PrDecisionConsole', () => {
       '[data-testid="pr-decision-verification-reason"]',
     );
     expect(reasonPill?.className).not.toContain('pillSuccess');
+  });
+
+  it('demotes passed merge-ready verification to neutral when the heads differ despite isStale:false', async () => {
+    const card = await mountVerificationHeads('b'.repeat(40), HEAD_SHA);
+    expect(card?.getAttribute('data-tone')).toBe('neutral');
+    expect(card?.getAttribute('data-stale')).toBe('false');
+    const reasonPill = container.querySelector(
+      '[data-testid="pr-decision-verification-reason"]',
+    );
+    expect(reasonPill?.textContent).toContain('Merge Ready');
+    expect(reasonPill?.className).not.toContain('pillSuccess');
+  });
+
+  it('keeps success tone when the verification head differs only by case', async () => {
+    const card = await mountVerificationHeads(HEAD_SHA.toUpperCase(), HEAD_SHA);
+    expect(card?.getAttribute('data-tone')).toBe('success');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-reason"]')
+        ?.className,
+    ).toContain('pillSuccess');
+  });
+
+  it('keeps success tone when the verification head is a short prefix of the PR head', async () => {
+    const card = await mountVerificationHeads(HEAD_SHA.slice(0, 7), HEAD_SHA);
+    expect(card?.getAttribute('data-tone')).toBe('success');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-reason"]')
+        ?.className,
+    ).toContain('pillSuccess');
+  });
+
+  it('keeps success tone when the PR head is a short prefix of the verification head', async () => {
+    const card = await mountVerificationHeads(HEAD_SHA, HEAD_SHA.slice(0, 7));
+    expect(card?.getAttribute('data-tone')).toBe('success');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-reason"]')
+        ?.className,
+    ).toContain('pillSuccess');
   });
 
   it('deduplicates a rule-declared sandboxed verification report pointing at a different comment URL', async () => {

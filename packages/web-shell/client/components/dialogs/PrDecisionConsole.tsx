@@ -138,8 +138,18 @@ function isCurrentHeadVerification(
   verification: DaemonGitHubPrVerification,
   currentHeadSha: string | undefined,
 ): boolean {
+  // Same head identity as session-side `verificationMatchesHead` in
+  // prAttention.ts: the wire contract permits 7-64 hex chars on either side,
+  // so a short sha is the same commit when it prefixes the other. A payload
+  // that claims `isStale: false` for a different head is not current.
+  const verificationHead = verification.headSha?.toLowerCase();
+  const decisionHead = currentHeadSha?.toLowerCase();
   return Boolean(
-    verification.headSha && currentHeadSha && !verification.isStale,
+    verificationHead &&
+      decisionHead &&
+      !verification.isStale &&
+      (verificationHead.startsWith(decisionHead) ||
+        decisionHead.startsWith(verificationHead)),
   );
 }
 
