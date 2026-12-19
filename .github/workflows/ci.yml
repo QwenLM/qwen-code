@@ -1587,7 +1587,7 @@ jobs:
           # Symlink aliases break tests that intentionally compare real paths.
           # The sample-file setup sits BEFORE the TMPDIR routing block (#10035)
           # because no-ak-integration-ci pins that block byte-identical across
-          # the test/test_macos/test_windows legs; each DFSAMPLE line already
+          # the test/test_macos_shards/test_windows legs; each DFSAMPLE line already
           # carries the routed tmpdir, so the header only needs job/runner ids.
           DISK_SAMPLES="${RUNNER_TEMP}/disk-pressure-samples.log"
           if [ ! -s "$DISK_SAMPLES" ]; then
@@ -2204,6 +2204,17 @@ jobs:
           HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: 'node scripts/ts-file-size-ratchet.mjs'
+
+      # Diff-scoped production directory breadth & prefix-family advisory guard;
+      # complements `Check TypeScript file sizes` without blocking PRs.
+      - name: 'Check production folder shape'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          BASE_SHA: '${{ github.event.pull_request.base.sha }}'
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: 'node scripts/check-folder-shape.mjs'
 
       - name: 'Configure persistent npm cache (self-hosted)'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
@@ -3164,7 +3175,7 @@ jobs:
           if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
           exit "$RC"
 
-  # Windows counterpart of test_macos (see that job's note). Runs on hosted
+  # Windows counterpart of test_macos_shards. Runs on hosted
   # windows-2022 while no self-hosted ecs-win runner is provisioned; the check
   # name stays unchanged so it matches the required-status-check context.
   # ECS-only tuning remains gated on runner.environment so re-enabling a
@@ -3181,7 +3192,9 @@ jobs:
         )
       }}
     runs-on: 'windows-2022'
-    timeout-minutes: 60
+    # The unsharded workspace run was still executing Web Shell at 60 minutes
+    # in #20832, before the scripts, installer checks and Hosted process suite.
+    timeout-minutes: 120
     permissions:
       contents: 'read'
     steps:

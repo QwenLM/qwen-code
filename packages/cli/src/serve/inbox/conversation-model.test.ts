@@ -22,7 +22,7 @@ type Req = {
   headers: http.IncomingHttpHeaders;
   body: unknown;
 };
-type AnyRoute = Omit<cm.InboxModelRoute, 'protocol'> & {
+type AnyRoute = Omit<cm.InboxModelRoute, 'protocol' | 'registryRouteKey'> & {
   protocol?: cm.InboxModelProtocol;
 };
 const servers: Array<ReturnType<typeof http.createServer>> = [];
@@ -83,6 +83,7 @@ const mkRoute = (
   label: model,
   model,
   protocol,
+  registryRouteKey: `${protocol}/${model}`,
   endpoint: `https://${protocol}.example/endpoint`,
   apiKey: `key-${protocol}`,
   ...o,
@@ -177,7 +178,14 @@ describe('inboxRoutes', () => {
     const exp = rows.map(([p, m, endpoint, apiKey]) =>
       mkRoute(p, m, { endpoint, apiKey }),
     );
-    expect(routes).toEqual(exp);
+    expect(routes.map(({ registryRouteKey: _key, ...route }) => route)).toEqual(
+      exp.map(({ registryRouteKey: _key, ...route }) => route),
+    );
+    expect(
+      routes.every((route) =>
+        /^[^/]+\/[^#]+#[a-f0-9]{64}$/.test(route.registryRouteKey),
+      ),
+    ).toBe(true);
   });
 
   it('preserves all safety gates across protocols and excludes unsupported auth types', () => {

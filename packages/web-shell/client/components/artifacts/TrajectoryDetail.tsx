@@ -26,6 +26,11 @@ import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import { DiffView } from '../messages/tools/DiffView';
+import {
+  useToolDetails,
+  type ToolDetailsNote,
+} from '../messages/tools/ToolDetailsContext';
+import type { ACPToolCall } from '../../adapters/types';
 import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
 import type { TrajectoryLifecycleEntry } from '../../trajectory/project-trajectory-lifecycle';
 import type { TrajectoryExecutionRow } from '../../trajectory/project-trajectory-executions';
@@ -39,6 +44,7 @@ import {
   ToolCallDetail,
   toolCallContent,
 } from './tool-call-content';
+import { phaseRowContent, turnPhaseFacts } from './turn-phase-detail';
 import styles from './TrajectoryDetail.module.css';
 
 const EXPANDED_LENGTH = 40_000;
@@ -55,6 +61,7 @@ interface Fact {
   /** Copyable plain text of the value, when it differs from its node. */
   text?: string;
   mono?: boolean;
+  wide?: boolean;
 }
 
 interface Section {
@@ -65,9 +72,35 @@ interface Section {
   /** Fence language for text that is code rather than a recorded value. */
   language?: string;
   diff?: string;
+  /** True while on-demand details for this section are still loading. */
+  loading?: boolean;
+  /** Specific notice shown when no payload was recorded or returned. */
+  emptyNote?: string;
+  /** Additional non-blocking notices shown beneath the section body. */
+  notes?: readonly string[];
   /** Collapsed until opened: identifiers and lifecycle. */
   collapsed?: boolean;
   fields?: Array<[label: string, value: string]>;
+}
+
+interface ToolDetailsMeta {
+  loading: boolean;
+  notes: readonly ToolDetailsNote[];
+}
+
+const IDLE_TOOL_LOOKUP: ACPToolCall = {
+  callId: '',
+  toolName: '',
+  status: 'completed',
+};
+
+function persistedToolItemId(
+  row: TrajectoryRow | undefined,
+): string | undefined {
+  if (row?.kind !== 'tool') return undefined;
+  const segment = row.block.segmentId?.trim();
+  if (segment) return segment;
+  return row.block.sourceRecordIds?.find((id) => id.trim().length > 0)?.trim();
 }
 
 type Status = 'failed' | 'cancelled' | 'running';
@@ -123,6 +156,7 @@ function rowContent(
   lifecycle: TrajectoryLifecycleEntry | undefined,
   t: Translate,
   language: string,
+  toolDetails?: ToolDetailsMeta,
 ): { status?: Status; facts: Fact[]; sections: Section[] } {
   if (row.kind === 'request') {
     const { durationMs, startedAt, ttftMs } = row.timing;
@@ -315,17 +349,46 @@ function rowContent(
                   : {}),
               },
             ]
-          : []),
+          : toolDetails?.notes.includes('input_too_large')
+            ? [
+                {
+                  key: 'input',
+                  label: t('trajectory.detail.input'),
+                  emptyNote: t('managed.toolDetails.inputTooLarge'),
+                },
+              ]
+            : []),
         content.diff
           ? {
               key: 'output',
               label: t('trajectory.detail.output'),
               diff: content.diff,
+              ...(() => {
+                const diffNotes = [
+                  ...(toolDetails?.notes.includes('result_unavailable')
+                    ? [t('shell.result.unavailable')]
+                    : []),
+                  ...(toolDetails?.notes.includes('media_omitted')
+                    ? [t('managed.toolDetails.mediaOmitted')]
+                    : []),
+                ];
+                return diffNotes.length > 0 ? { notes: diffNotes } : {};
+              })(),
             }
           : {
               key: 'output',
               label: t('trajectory.detail.output'),
               text: output,
+              ...(output === undefined && toolDetails?.loading
+                ? { loading: true }
+                : {}),
+              ...(output === undefined &&
+              toolDetails?.notes.includes('result_unavailable')
+                ? { emptyNote: t('shell.result.unavailable') }
+                : {}),
+              ...(toolDetails?.notes.includes('media_omitted')
+                ? { notes: [t('managed.toolDetails.mediaOmitted')] }
+                : {}),
             },
         {
           key: 'raw',
@@ -433,6 +496,9 @@ function rowContent(
       ],
     };
   }
+  if (row.kind === 'phase') {
+    return phaseRowContent(row, t, language, clock);
+  }
   const block = row.block;
   const body = (text: string | undefined): Section[] =>
     text ? [{ key: 'text', label: t('trajectory.detail.text'), text }] : [];
@@ -526,6 +592,13 @@ function turnFacts(
             ? formatDuration(turn.requestMs)
             : undefined,
     },
+    ...turnPhaseFacts(turn, t, requestRecordsAvailable, {
+      phaseBar: styles.phaseBar,
+      phaseSegment: styles.phaseSegment,
+      phaseLegend: styles.phaseLegend,
+      phaseLegendItem: styles.phaseLegendItem,
+      phaseDot: styles.phaseDot,
+    }),
   ];
 }
 
@@ -712,9 +785,54 @@ export function TrajectoryDetail({
   }, [identity]);
 
   const [missing, setMissing] = useState<TrajectoryRow>();
+  const toolItemId = !turn && !execution ? persistedToolItemId(row) : undefined;
+  const toolLookup = useMemo(() => {
+    if (row?.kind !== 'tool' || !toolItemId) return IDLE_TOOL_LOOKUP;
+    return {
+      ...daemonToolBlockToToolCall(row.block, false),
+      callId: toolItemId,
+    };
+  }, [row, toolItemId]);
+  const loadedToolDetails = useToolDetails(toolLookup, Boolean(toolItemId));
+  const effectiveRow = useMemo(() => {
+    if (row?.kind !== 'tool' || !toolItemId) return row;
+    const addInput =
+      row.block.rawInput === undefined &&
+      loadedToolDetails.tool.args !== undefined;
+    const addOutput =
+      row.block.rawOutput === undefined &&
+      loadedToolDetails.tool.rawOutput !== undefined;
+    if (!addInput && !addOutput) return row;
+    return {
+      ...row,
+      block: {
+        ...row.block,
+        ...(addInput ? { rawInput: loadedToolDetails.tool.args } : {}),
+        ...(addOutput ? { rawOutput: loadedToolDetails.tool.rawOutput } : {}),
+      },
+    };
+  }, [
+    row,
+    toolItemId,
+    loadedToolDetails.tool.args,
+    loadedToolDetails.tool.rawOutput,
+  ]);
   const content = useMemo(() => {
     if (execution) return executionContent(execution, t, language);
-    const recorded = row ? rowContent(row, lifecycle, t, language) : undefined;
+    const recorded = effectiveRow
+      ? rowContent(
+          effectiveRow,
+          lifecycle,
+          t,
+          language,
+          toolItemId
+            ? {
+                loading: loadedToolDetails.loading,
+                notes: loadedToolDetails.notes,
+              }
+            : undefined,
+        )
+      : undefined;
     if (recorded && row?.kind === 'tool' && rows) {
       const group = parallelGroup(rows, row);
       if (group) {
@@ -746,6 +864,10 @@ export function TrajectoryDetail({
     execution,
     rows,
     row,
+    effectiveRow,
+    toolItemId,
+    loadedToolDetails.loading,
+    loadedToolDetails.notes,
     turn,
     lifecycle,
     t,
@@ -798,8 +920,24 @@ export function TrajectoryDetail({
         <p className={styles.empty}>{notRecorded}</p>
       );
     const full = section.diff ?? section.text;
+    const notes = section.notes?.map((note) => (
+      <p key={note} className={styles.empty}>
+        {note}
+      </p>
+    ));
     if (full === undefined)
-      return <p className={styles.empty}>{notRecorded}</p>;
+      return (
+        <>
+          {section.loading ? (
+            <p role="status" className={styles.empty}>
+              {t('managed.loading')}
+            </p>
+          ) : (
+            <p className={styles.empty}>{section.emptyNote ?? notRecorded}</p>
+          )}
+          {notes}
+        </>
+      );
     // Cut here rather than in the renderer, so Copy takes exactly what shows.
     const shown = full.slice(0, limit);
     return (
@@ -816,6 +954,7 @@ export function TrajectoryDetail({
         {full.length > limit && (
           <p className={styles.empty}>{t('trajectory.inspector.truncated')}</p>
         )}
+        {notes}
       </>
     );
   };
@@ -993,7 +1132,10 @@ export function TrajectoryDetail({
             {content.facts.length > 0 && (
               <dl className={styles.facts} data-kind={row?.kind}>
                 {content.facts.map((fact) => (
-                  <div key={fact.label} className={styles.fact}>
+                  <div
+                    key={fact.label}
+                    className={`${styles.fact} ${fact.wide ? styles.factWide : ''}`}
+                  >
                     <dt>{fact.label}</dt>
                     <dd
                       className={fact.mono ? styles.mono : undefined}

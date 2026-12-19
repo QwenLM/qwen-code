@@ -12,6 +12,7 @@ import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-mess
 import { TURN_BOOKMARKS_MESSAGES_AR } from './components/turn-bookmarks-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_AR } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_AR } from './components/composer/context-compression-modes-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_AR } from './trajectory/execution-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_AR } from './trajectory/filter-messages.js';
@@ -31,6 +32,7 @@ import { TRANSCRIPT_TOO_LARGE_MESSAGES_AR } from './components/transcript-too-la
 import { EVENT_INBOX_MESSAGES_AR } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_AR } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_AR } from './components/context-compression-ux-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_AR } from './components/sidebar/archived-sessions-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
@@ -63,6 +65,7 @@ export const AR: Messages = {
   ...TURN_BOOKMARKS_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_AR,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
   ...TRAJECTORY_EXECUTION_MESSAGES_AR,
   ...TRAJECTORY_FILTER_MESSAGES_AR,
@@ -77,6 +80,7 @@ export const AR: Messages = {
   ...EVENT_INBOX_MESSAGES_AR,
   ...CHANNELS_HUB_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_AR,
   ...ARCHIVED_SESSIONS_MESSAGES_AR,
   ...FONT_SCALE_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,

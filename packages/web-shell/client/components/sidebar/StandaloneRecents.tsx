@@ -80,6 +80,11 @@ interface StandaloneRecentsProps {
   ) => ReactNode;
   renderRecent?: (adapter?: StandaloneAdapter) => ReactNode;
   onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
+  /** Reports all loaded standalone summaries (including child sessions) after
+   * each completed load or local removal, and `null` when unsupported or
+   * unmounted, so the Event Inbox badge can count standalone blockers even when
+   * `RecentSessions` is not mounted. */
+  onSessionsChange?: (sessions: readonly DaemonSessionSummary[] | null) => void;
   onLoadSession: (
     sessionId: string,
     displayName?: string,
@@ -152,6 +157,7 @@ export function StandaloneRecents({
   onRenameSession,
   onMutated,
   onSessionIdsChange,
+  onSessionsChange,
   onStatusChange,
   onError,
   onNotice,
@@ -172,6 +178,9 @@ export function StandaloneRecents({
   );
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
+  const rawSessionsRef = useRef<DaemonStandaloneSessionSummary[]>([]);
+  const onSessionsChangeRef = useRef(onSessionsChange);
+  onSessionsChangeRef.current = onSessionsChange;
   const [cursor, setCursor] = useState<string>();
   const expansionId = `standalone:${archiveState}`;
   const [expanded, setExpanded] = useState(() =>
@@ -222,6 +231,7 @@ export function StandaloneRecents({
         });
         if (loadGenerationRef.current !== generation) return;
         let loaded = withoutChildren(page.sessions);
+        let rawLoaded = appendUnique([], page.sessions);
         while (page.nextCursor && loaded.length < targetCount) {
           page = await workspace.client.listStandaloneSessionsPage({
             archiveState,
@@ -231,11 +241,14 @@ export function StandaloneRecents({
           });
           if (loadGenerationRef.current !== generation) return;
           loaded = appendUnique(loaded, withoutChildren(page.sessions));
+          rawLoaded = appendUnique(rawLoaded, page.sessions);
         }
         loadedRef.current = true;
         setLoadedSort(sortBy);
         rememberSessionDisplayNames(workspace.client, loaded);
+        rawSessionsRef.current = rawLoaded;
         setSessions(loaded);
+        onSessionsChangeRef.current?.(rawLoaded);
         setCursor(page.nextCursor);
         setLoadError(undefined);
       } catch (error) {
@@ -349,7 +362,12 @@ export function StandaloneRecents({
       if (loadGenerationRef.current !== generation) return;
       const appended = withoutChildren(page.sessions);
       rememberSessionDisplayNames(workspace.client, appended);
+      rawSessionsRef.current = appendUnique(
+        rawSessionsRef.current,
+        page.sessions,
+      );
       setSessions((current) => appendUnique(current, appended));
+      onSessionsChangeRef.current?.(rawSessionsRef.current);
       // A fetched page must stay visible in full: reveal the already-loaded
       // catalog plus the appended page, rather than adding the page length to
       // a count that may still trail the catalog (e.g. the five-row preview).
@@ -426,9 +444,13 @@ export function StandaloneRecents({
 
   const removeMutated = useCallback(
     (sessionId: string) => {
+      rawSessionsRef.current = rawSessionsRef.current.filter(
+        (entry) => entry.sessionId !== sessionId,
+      );
       setSessions((current) =>
         current.filter((entry) => entry.sessionId !== sessionId),
       );
+      onSessionsChangeRef.current?.(rawSessionsRef.current);
       onMutated?.();
     },
     [onMutated],
@@ -565,6 +587,21 @@ export function StandaloneRecents({
     lastEmittedSessionIdsRef.current = next;
     onSessionIdsChange(next);
   }, [onSessionIdsChange, sessions, supported]);
+
+  useEffect(() => {
+    if (!supported) {
+      rawSessionsRef.current = [];
+      onSessionsChangeRef.current?.(null);
+    }
+  }, [supported]);
+
+  useEffect(
+    () => () => {
+      rawSessionsRef.current = [];
+      onSessionsChangeRef.current?.(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!onSessionIdsChange) return;

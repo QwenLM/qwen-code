@@ -13,11 +13,25 @@ import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
 
+export interface ManagedLocalOpsRuntimeInfo {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+  approvalMode?: string;
+  modelCount?: number;
+  defaultModelId?: string;
+  mcpManifestActive?: boolean;
+  hookManifestActive?: boolean;
+}
+
 export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
   javaPid?: number;
   harnessPid?: number;
+  harnessToken?: string;
   redactedSecrets?: readonly string[];
+  runtimeInfo?: ManagedLocalOpsRuntimeInfo;
 }
 
 export interface ManagedLocalWebOptions {

@@ -38,7 +38,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { getHeapStatistics } from 'node:v8';
+import { getHeapSizeLimit } from '../utils/heap-size-limit.js';
 import type { Content } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
@@ -224,10 +224,10 @@ import {
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
   persistedTranscriptTurnProjectionCachePath,
+  persistTranscriptIndex,
   resetPersistedTranscriptIndexCacheConfigForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
-  writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState as IncrementalIndexState,
   type PersistedPhysicalRecordHint as PhysicalRecordHint,
   type PersistedRecordSegment as RecordSegment,
@@ -246,14 +246,22 @@ import {
   isAssistantPreviewCandidate,
   managedNavigationTurns,
   navigationKindForRecord,
+  persistTurnHookProjection,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
   setTurnProjectionModeHookForTest,
-  writePersistedTurnHookProjection,
   type CachedHookTurnAggregate,
   type CompactTurnHookProjection,
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
+import {
+  configurePersistedTranscriptWriteDebounceMs,
+  flushPersistedTranscriptWrites,
+  getPersistedTranscriptWriteDebounceMs,
+  resetPersistedTranscriptWriteSchedulerForTest,
+  setPersistedTranscriptWriteDebounceMsForTest,
+} from './session-transcript-persist-scheduler.js';
+import { clearSessionTelemetrySidecarCacheForTest } from './session-telemetry-sidecar.js';
 import type { SessionTurnChapter } from './session-turn-chapters.js';
 import {
   readSessionBookmarksForTranscript,
@@ -1734,6 +1742,7 @@ function getIndexCacheOversizedMaxBytes(): number {
 export function configureSessionTranscriptIndexCacheLimits(limits: {
   maxBytes?: number;
   oversizedMaxBytes?: number;
+  persistedWriteDebounceMs?: number;
 }): void {
   if (limits.maxBytes !== undefined && limits.maxBytes > 0) {
     configuredIndexCacheMaxBytes = limits.maxBytes;
@@ -1741,8 +1750,19 @@ export function configureSessionTranscriptIndexCacheLimits(limits: {
   if (limits.oversizedMaxBytes !== undefined && limits.oversizedMaxBytes > 0) {
     configuredIndexCacheOversizedMaxBytes = limits.oversizedMaxBytes;
   }
+  if (limits.persistedWriteDebounceMs !== undefined) {
+    configurePersistedTranscriptWriteDebounceMs(
+      limits.persistedWriteDebounceMs,
+    );
+  }
   pruneCache();
 }
+
+export const getSessionTranscriptIndexCacheLimitsForTest = () => ({
+  maxBytes: getIndexCacheMaxBytes(),
+  oversizedMaxBytes: getIndexCacheOversizedMaxBytes(),
+  persistedWriteDebounceMs: getPersistedTranscriptWriteDebounceMs(),
+});
 
 function getMaxIndexEstimateBytes(): number {
   return (
@@ -2619,7 +2639,7 @@ function computeIndexHeapBudgets(): {
 } {
   const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
   const buildHeapUsedStart = process.memoryUsage().heapUsed;
-  const heapSizeLimit = getHeapStatistics().heap_size_limit;
+  const heapSizeLimit = getHeapSizeLimit();
   const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
   const remainingHeapBudget =
     availableHeapBudgetForTest ??
@@ -3682,7 +3702,7 @@ async function getCachedIndexOnce(params: {
         diskEligible &&
         value.projectedRecords === undefined
       ) {
-        await writePersistedTranscriptIndex({
+        await persistTranscriptIndex({
           runtimeBaseDir: params.runtimeBaseDir!,
           index: value,
           incrementalState: incrementalForPersist,
@@ -3694,7 +3714,7 @@ async function getCachedIndexOnce(params: {
             incrementalForPersist,
           );
           putCachedTurnProjection(projection);
-          await writePersistedTurnHookProjection({
+          await persistTurnHookProjection({
             runtimeBaseDir: params.runtimeBaseDir!,
             projection,
           });
@@ -5554,7 +5574,7 @@ export class SessionTranscriptReader {
         incrementalIndexStates.get(index),
       );
       putCachedTurnProjection(healed);
-      await writePersistedTurnHookProjection({
+      await persistTurnHookProjection({
         runtimeBaseDir: this.storage.getRuntimeBaseDir(),
         projection: healed,
       });
@@ -6108,7 +6128,9 @@ export class SessionTranscriptReader {
     const deferredPreReadRecords = new Map<string, ChatRecord>();
     const dispatchRecord = (record: ChatRecord): void => {
       reconciliationRecords?.set(record.uuid, record);
-      if (modelSet.has(record.uuid)) apiHistory.add(record);
+      if (modelSet.has(record.uuid) || record.uuid === sessionSourceUuid) {
+        apiHistory.add(record);
+      }
       if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
       if (uiTelemetrySet.has(record.uuid)) {
         const uiEvent = (
@@ -7271,6 +7293,8 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
   indexCacheOversizedMaxBytesForTest = undefined;
+  configuredIndexCacheMaxBytes = undefined;
+  configuredIndexCacheOversizedMaxBytes = undefined;
   maxIndexEstimateBytesForTest = undefined;
   availableHeapBudgetForTest = undefined;
   maxLineBytesForTest = undefined;
@@ -7287,10 +7311,14 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   readStreamBytesHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
   resetPersistedTranscriptIndexCacheConfigForTest();
+  resetPersistedTranscriptWriteSchedulerForTest();
+  clearSessionTelemetrySidecarCacheForTest();
   noteAdmission();
 }
 
 export {
+  flushPersistedTranscriptWrites as flushPersistedTranscriptIndexWrites,
+  setPersistedTranscriptWriteDebounceMsForTest as setSessionTranscriptPersistedIndexWriteDebounceMsForTest,
   getSideRecordUnavailableCacheStatsForTest as getSessionTranscriptSideRecordCacheStatsForTest,
   getTurnProjectionCacheStatsForTest as getSessionTranscriptTurnProjectionCacheStatsForTest,
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,

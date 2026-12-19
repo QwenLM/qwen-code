@@ -27,6 +27,18 @@ export const RU_PART4: Record<
     'Недостаточно сообщений для генерации названия',
   'sidebar.renameAiSuggestTooLarge':
     'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestNoModel':
+    'Нет доступной быстрой модели. Настройте её в настройках модели и повторите попытку.',
+  'sidebar.renameAiSuggestRateLimited':
+    'Быстрая модель ограничена по частоте запросов или исчерпала квоту. Повторите позже или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestAuthError':
+    'Быстрая модель отклонила аутентификацию. Проверьте API-ключ или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Не удалось подключиться к конечной точке быстрой модели. Проверьте сеть или адрес и повторите попытку.',
+  'sidebar.renameAiSuggestTimeout':
+    'Превышено время ожидания ответа быстрой модели. Повторите попытку или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'Быстрая модель вернула непригодный ответ. Повторите попытку или выберите другую быструю модель в настройках.',
   'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
@@ -39,6 +51,8 @@ export const RU_PART4: Record<
     'Сначала откройте другой чат, чтобы удалить текущую сессию без рабочей области',
   'sidebar.deleteConfirmDescription': (v) =>
     `Удалить «${v?.name ?? ''}»? Это действие нельзя отменить.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'Чистые управляемые worktree удаляются автоматически; worktree с незафиксированными изменениями остаются на диске.',
   'sidebar.clients': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'клиент', 'клиента', 'клиентов')}`,
   'sidebar.running': 'Выполняется',
@@ -429,11 +443,12 @@ export const RU_PART4: Record<
     'Пока нет рабочей области, для которой можно показать запросы на слияние.',
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
-  'prCommand.usage': 'Использование: /pr <номер | url>',
+  'prCommand.usage':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
   'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'prCommand.resolveFailed': (v) =>
     `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
   'prCommand.ghUnavailable':
@@ -445,6 +460,18 @@ export const RU_PART4: Record<
   'prCommand.bindFailed': (v) => `Не удалось привязать PR #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `Не удалось привязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbound': (v) =>
+    `PR #${v?.number ?? ''} отвязан от этой сессии: ${v?.url ?? ''}`,
+  'prCommand.notBound': (v) =>
+    `PR #${v?.number ?? ''} не привязан к этой сессии.`,
+  'prCommand.urlMismatch': (v) =>
+    `PR #${v?.number ?? ''} привязан к другому URL в этой сессии: ${v?.url ?? ''}`,
+  'prCommand.unbindFailed': (v) =>
+    `Не удалось отвязать PR #${v?.number ?? ''}.`,
+  'prCommand.unbindFailedWithMessage': (v) =>
+    `Не удалось отвязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbindUnsupported':
+    'Этот демон не поддерживает отвязку запросов на слияние.',
   'prCommand.readFailed': 'Не удалось прочитать привязки PR этой сессии.',
   'prCommand.attachmentsUnsupported': 'Уберите вложения перед /pr.',
   'local.agents': 'Управлять субагентами',

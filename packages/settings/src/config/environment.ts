@@ -439,9 +439,7 @@ export function isFileSourcedEnvKey(key: string): boolean {
  * `~/.env`). `??=` ensures the first file to define a key wins, matching
  * dotenv's first-occurrence-wins semantics used elsewhere.
  */
-export function getHomeEnvFallbackVars(
-  onReadError?: (message: string) => void,
-): Record<string, string> {
+export function getHomeEnvFallbackPaths(): string[] {
   const globalQwenDir = Storage.getGlobalQwenDir();
   const candidates = [path.join(globalQwenDir, '.env')];
   // When QWEN_HOME is set, skip ~/.env to avoid surprise cross-contamination
@@ -451,9 +449,14 @@ export function getHomeEnvFallbackVars(
   if (!process.env['QWEN_HOME']) {
     candidates.push(path.join(path.dirname(globalQwenDir), '.env'));
   }
+  return candidates;
+}
 
+export function getHomeEnvFallbackVars(
+  onReadError?: (message: string) => void,
+): Record<string, string> {
   const result: Record<string, string> = {};
-  for (const candidate of candidates) {
+  for (const candidate of getHomeEnvFallbackPaths()) {
     if (!fs.existsSync(candidate)) {
       continue;
     }
@@ -829,25 +832,21 @@ function reportRejectedSettingsEnv(
       `qwen: ${source} cannot set ${entry[0]}; ignored. Set verifyPr.${setting} at user scope in settings.json, or export it in the launch environment.`,
     );
   }
-  // The loop-rollout switches are operator-only. The merged settings.env map
-  // carries a workspace entry indistinguishably from an operator one, so they
-  // are dropped at every settings scope (a home-scoped .env still applies).
-  // Say so instead of dropping the entry silently, and name the channel that
-  // works. The gate folds case, so report whichever spelling was written.
-  for (const key of [
-    'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-    'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
-  ]) {
-    const entry = Object.entries(env).find(
-      ([candidate, value]) =>
-        candidate.toUpperCase() === key &&
-        typeof value === 'string' &&
-        value.trim() !== '',
-    );
-    if (!entry) continue;
+  // The streaming tool dispatch switch is operator-only. The merged
+  // settings.env map carries a workspace entry indistinguishably from an
+  // operator one, so it is dropped at every settings scope (a home-scoped .env
+  // still applies). Say so instead of dropping the entry silently, and name
+  // the channel that works. The gate folds case, so report whichever spelling
+  // was written.
+  const dispatch = Object.entries(env).find(
+    ([candidate, value]) =>
+      candidate.toUpperCase() === 'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH' &&
+      typeof value === 'string' &&
+      value.trim() !== '',
+  );
+  if (dispatch) {
     writeStderrLineSafe(
-      `qwen: ${source} cannot set ${entry[0]}; ignored. Export it in the launch environment instead.`,
+      `qwen: ${source} cannot set ${dispatch[0]}; ignored. Export it in the launch environment instead.`,
     );
   }
 }
