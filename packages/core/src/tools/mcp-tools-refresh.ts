@@ -9,10 +9,10 @@ import type { DiscoveredMCPTool } from './mcp-tool.js';
 /**
  * Re-lists one MCP connection's tools after `notifications/tools/list_changed`.
  *
- * One listing runs at a time. A notification that arrives while one runs, or
- * before the owner has applied the connection's initial discovery, costs one
- * more listing afterwards, so the last listing applied always started after
- * the last notification. A listing that ends after {@link close} is dropped.
+ * The client waits for one refresh at a time. Changes during that wait or
+ * during initial discovery queue one follow-up. The client's discovery timeout
+ * can end the wait while the SDK request is still in flight. Results that
+ * arrive after a timeout or {@link close} are discarded.
  */
 export class McpToolsRefresh {
   private apply?: (tools: DiscoveredMCPTool[]) => void;

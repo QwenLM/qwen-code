@@ -26,7 +26,7 @@ qwen-code ignores the notification. Tools that a server adds stay invisible unti
 ## Goals
 
 1. When a connected server sends `notifications/tools/list_changed`, list its tools again through the same tool discovery path as at startup, and replace that server's tools. This applies to both owners of connections.
-2. Apply only the newest listing. Notifications that arrive while a listing runs are folded into one more listing.
+2. Use the latest successful listing. Notifications received while the client waits for a listing are folded into one follow-up refresh.
 3. A failed listing keeps the last tools and is logged. The server's status does not change.
 4. A notification that arrives during the initial discovery is not lost.
 5. Receive the notification on legacy connections, including from servers that send it without declaring `tools.listChanged`, and on 2026-07-28 connections through the SDK's listen stream.
@@ -54,27 +54,27 @@ qwen-code ignores the notification. Tools that a server adds stay invisible unti
 - With `autoRefresh: false` and `debounceMs: 0`, the SDK only reports the notification. The SDK's own refresh would call `listTools()` directly and skip qwen-code's discovery path, which applies the config filters, the conversion, the pagination bounds and the duplicate-name rule. Its debounce would also cover only servers that declare the capability. qwen-code coalesces in one place instead (section 2).
 - When the notification arrives, the SDK drops its cached `tools/list` result before any handler runs. So the new listing reaches the server even when the server sent cache hints.
 
-### 2. One listing at a time per connection
+### 2. Coalescing notifications per connection
 
 `McpClient` keeps three pieces of state per connection, and every `connect()` resets them:
 
-- whether a listing is running or its result is still waiting for the owner;
+- whether the client is waiting for a refresh or the owner is still applying the initial result;
 - whether a change is pending, that is, a notification arrived after the current or last listing started;
 - the owner's apply function, which installs a listing. The owner sets it after it has applied a discovery result.
 
 The rules:
 
-- A notification marks a change as pending. If an apply function is set and no listing runs, a refresh starts.
+- A notification marks a change as pending. Once the apply function is set, an idle refresh loop starts a refresh.
 - Starting a listing, the initial discovery or a refresh, clears the pending change.
 - The initial discovery counts as a running listing until the owner has applied its result and set the apply function. If a change is pending at that moment, a refresh starts at once.
-- A refresh hands its result to the apply function in the same tick in which the listing resolves. When a refresh ends, successfully or not, and a change is pending, another refresh starts.
+- The client applies the result as soon as the refresh succeeds. If a change is pending when the refresh succeeds, fails or times out, another refresh starts.
 - A result is dropped when its listing began on an earlier connection, or when it ends after the client started to disconnect. A pool restart reconnects the same `McpClient`, so this check is needed.
 - If the owner never sets an apply function, for example because discovery failed, a notification only marks a change. The next discovery lists the tools anyway. On the lazy `readResource` path the connection outlives a failed discovery, so there the next discovery comes with the next reconnect.
 
 How this meets the goals, using the cases from the #13632 thread:
 
-- **Ordering.** Notification 1 starts refresh A. Notification 2 arrives while A runs and marks a change. A's result is applied, then refresh B starts, and its result is applied. B started after notification 2, so the final state is the newest listing. Listings never overlap, so an older response can never be applied after a newer one.
-- **Bursts.** Any number of notifications during a listing cost one more listing. A server that sends notifications faster than a listing completes gets listings back to back, and each result is applied. Its tools are never blocked.
+- **Ordering.** Notification 1 starts refresh A. Notification 2 arrives while the client is waiting for A and marks a change. If both refreshes succeed, the client applies A first and then B. B started after notification 2, so its result becomes the current list.
+- **Bursts.** Notifications received while the client waits for a refresh merge into one follow-up. A server that keeps sending notifications can trigger another refresh as each wait ends. Its tools remain callable during these attempts.
 - **Startup.** A notification that arrives after the first `tools/list` response, while the rest of the initial discovery still runs, marks a change. The owner applies the initial listing and sets its apply function, and the refresh that follows applies the newer list.
 - **Removal.** A refresh that no longer contains a tool removes it from the standalone registry and from every session view.
 
@@ -88,7 +88,7 @@ The design needs no debounce timer and no per-notification revision number.
 - The refresh lists tools only, and it does not go through `discoverAndReturn`. So it has no prompt or resource reads, no "empty server" check, no status change and no last-error record. A server that removes every tool ends up with an empty set. It stays connected, but as at startup, the next reconnect or restart treats it as failed if it also offers no prompts or resources.
 - The refresh calls the listing in a re-list mode. It rethrows a failure instead of returning an empty list, and on 2026-07-28 connections it skips the SDK's cached listing (`cacheMode: 'refresh'`), as the SDK's own refresh does. The SDK already drops the cached list when the notification arrives; the re-list does not depend on that drop having finished.
 - Startup attaches MCP App display metadata that it takes from the resource listing. The refresh does not list resources, so it uses the resources from the last discovery on the same connection.
-- The listing is bounded by the server's discovery timeout (`discoveryTimeoutFor`: 30 s for stdio, 5 s for remote servers, or the server's `discoveryTimeoutMs`). A listing that times out counts as failed, and its late answer is ignored.
+- Qwen Code waits for each refresh up to the server's discovery timeout (`discoveryTimeoutFor`, 30 s for stdio, 5 s for remote servers, or the server's `discoveryTimeoutMs`). A timeout counts as a failed refresh. Qwen Code discards the late result, and the SDK may still be waiting for the response.
 - On a failure, qwen-code logs a redacted warning with the server's name. The last tools stay, and the status does not change. Nothing retries beyond the listing's own retries: the next notification, a reconnect or a restart lists again.
 
 ### 4. Applying a listing
@@ -126,7 +126,7 @@ The design needs no debounce timer and no per-notification revision number.
 | #   | Decision                       | Choice                                                                                                       | Reason                                                                                                                                                                                                                               |
 | :-- | :----------------------------- | :----------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | How to receive it              | The SDK's `listChanged` option, set only by `McpClient`, plus a handler of its own registered before connect | The option is the only way to get change notifications on 2026-07-28 connections without writing listen code; the own handler covers legacy servers that do not declare the capability.                                              |
-| 2   | Coalescing                     | One listing at a time per connection, plus a pending-change flag                                             | It gives newest-wins, bursts and the startup case together, with no debounce timer and no per-notification revision number.                                                                                                          |
+| 2   | Coalescing                     | One refresh wait per connection and one pending-change flag                                                  | This handles result ordering, bursts and startup with a single pending flag.                                                                                                                                                         |
 | 3   | Failed listing                 | Keep the last tools, log a warning, leave the status unchanged                                               | A listing can fail while the connection is healthy. Treating it as a disconnect would rebuild the connection for nothing, and treating it as empty would remove every tool.                                                          |
 | 4   | Calls during a refresh         | Not held back                                                                                                | The server decides which calls it accepts. Holding calls back would block every tool of a server whose listing fails or that sends notifications faster than a listing completes.                                                    |
 | 5   | Scope                          | Tools only                                                                                                   | #21139 and #13632 ask for tools. Prompts and resources can reuse the same mechanism when someone needs them.                                                                                                                         |
@@ -148,7 +148,7 @@ The design needs no debounce timer and no per-notification revision number.
 ## Risks
 
 - **The listen acknowledgement delays connect.** On a 2026-07-28 connection whose server declares `tools.listChanged`, `connect()` now also waits for the listen stream to be acknowledged, up to the server's `timeout` setting or the SDK's default of 60 s. A server that never answers delays its connect by that much, and where discovery has a time budget, as in progressive startup and in the pool (30 s for stdio), it fails to start. A server that follows the protocol answers or refuses at once. Today only stdio servers with `versionNegotiation: "auto"` are affected. The tests use a server that follows the protocol, and P0-b, which needs its own handling of the listen stream for remote servers, revisits this.
-- **Load from busy servers.** A server that sends notifications continuously keeps one listing running at a time, back to back. That is bounded, and it is the price of decision 4.
+- **Load from busy servers.** A server that sends notifications continuously keeps the client refreshing. If a listing exceeds the discovery timeout, a follow-up can reach the server before the earlier SDK request finishes.
 - **Conflicts with open PRs** that touch the same files: #16661, #16972, #17358, #20733 and #21382. #20733 counts registry changes through the registry's own add and remove methods, so the replacement here should use those methods too, and #20733 then counts it without changes.
 
 ## Validation plan
@@ -178,7 +178,7 @@ An E2E test plan in `.qwen/e2e-tests/` runs the CLI against a stdio server whose
 Each item restates a commitment of P0-a in #21139:
 
 1. On a notification, the server's tools are listed again through the same discovery path as at startup and replace the old ones, both standalone and pooled.
-2. Only the newest listing applies.
+2. The tool registry uses the latest successful listing.
 3. Notifications that arrive during a refresh are folded into one more refresh.
 4. A failed listing keeps the last one and is logged. The status does not change.
 5. Calls are not held back while a refresh runs.
