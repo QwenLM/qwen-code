@@ -34,6 +34,7 @@ import {
 } from './managed-local-frontdoor-options.js';
 import { startManagedLocalGateway } from './managed-local-gateway.js';
 import {
+  readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
 } from './managed-local-runtime.js';
@@ -55,7 +56,10 @@ import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
-import { ensureManagedLocalAssetManifestPaths } from './managed-local-assets-bridge.js';
+import {
+  ensureManagedLocalAssetManifestPaths,
+  readManagedLocalAssetManifestActivity,
+} from './managed-local-assets-bridge.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -727,6 +731,7 @@ export async function runManagedLocalServe(
       process.env['QWEN_SERVER_TOKEN'],
       state.publicToken,
     );
+    const runtimeMetadata = await readManagedLocalRuntimeMetadata(runtime);
     const redactedSecrets = [
       ...new Set([
         frontDoorToken,
@@ -755,6 +760,13 @@ export async function runManagedLocalServe(
           return harnessEntry?.process.pid;
         },
         redactedSecrets,
+        runtimeInfo: {
+          ...runtimeMetadata,
+          approvalMode,
+          modelCount: models.length,
+          ...(defaultModelId ? { defaultModelId } : {}),
+          ...readManagedLocalAssetManifestActivity(assetManifestPaths),
+        },
       },
     };
     frontDoor = options.managedOnly

@@ -18,14 +18,9 @@ import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
+import { hasManagedAppMarker } from './utils/managed-app-marker';
 
-export function hasManagedAppMarker(): boolean {
-  return (
-    document
-      .querySelector('meta[name="qwen-managed-app"]')
-      ?.getAttribute('content') === 'true'
-  );
-}
+export { hasManagedAppMarker };
 
 export function ManagedStandaloneApp({
   daemonToken,
