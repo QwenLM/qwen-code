@@ -2520,6 +2520,9 @@ describe('platform lanes — a failing nightly is visible', () => {
     expect(cond).toContain(
       'contains(fromJSON(\'["failure","cancelled"]\'), github.event.workflow_run.conclusion)',
     );
+    expect(cond).toContain(
+      "github.event.workflow.name == 'Managed Agent gate' && github.event.workflow_run.conclusion == 'failure'",
+    );
   });
 });
 

@@ -54,7 +54,13 @@ describe('main CI failure issue workflow — zero jobs', () => {
         join(tmp, 'failed-jobs.tsv'),
         'Hosted processes\tRun tests\n',
       );
-      writeFileSync(join(tmp, 'run-jobs.json'), JSON.stringify({ jobs: [] }));
+      expect(summary.env.ZERO_JOBS).toBe(
+        '${{ steps.download.outputs.zero_jobs }}',
+      );
+      writeFileSync(
+        join(tmp, 'report-jobs.json'),
+        JSON.stringify({ jobs: [] }),
+      );
       const output = join(tmp, 'output');
       const env = {
         ...process.env,
@@ -64,6 +70,7 @@ describe('main CI failure issue workflow — zero jobs', () => {
         REPO: 'QwenLM/qwen-code',
         INFRA_ONLY: 'true',
         JOBS_COMPLETE: 'true',
+        ZERO_JOBS: 'true',
         WORKFLOW_NAME: 'Managed Agent gate',
         WORKFLOW_RUN_ID: '39045740099',
         WORKFLOW_RUN_URL:
@@ -96,6 +103,21 @@ describe('main CI failure issue workflow — zero jobs', () => {
       // A certified job list must not carry the degradation sentence.
       expect(body).not.toContain('could not be read in full');
 
+      // Cancelled siblings can leave an empty report even when jobs ran.
+      const filteredOut = join(tmp, 'output-filtered');
+      const filtered = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', summary.run],
+        {
+          env: { ...env, GITHUB_OUTPUT: filteredOut, ZERO_JOBS: 'false' },
+          encoding: 'utf8',
+        },
+      );
+      expect(filtered.status, filtered.stderr).toBe(0);
+      expect(readFileSync(filteredOut, 'utf8')).not.toContain(
+        'GitHub returned zero jobs',
+      );
+
       // An unread list leaves the same body looking like a run with no
       // identifiable failure, so the reader has to be told. This body is also
       // what the issue record publishes, so one flag covers both surfaces.
@@ -108,6 +130,7 @@ describe('main CI failure issue workflow — zero jobs', () => {
             ...env,
             GITHUB_OUTPUT: degradedOut,
             JOBS_COMPLETE: 'false',
+            ZERO_JOBS: '',
           },
           encoding: 'utf8',
         },

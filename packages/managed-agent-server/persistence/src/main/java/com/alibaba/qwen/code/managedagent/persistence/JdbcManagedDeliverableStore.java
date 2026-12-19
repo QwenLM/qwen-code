@@ -33,6 +33,7 @@ import java.util.Optional;
 import static com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.eventPayload;
 import static com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.executeWithRetry;
 import static com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.notFound;
+import static com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.updateContentAttribution;
 
 @Repository
 public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
@@ -297,7 +298,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             String deliverableId, AttachContentCommand command,
             WriterAuthorization writerAuth) {
         return executeWithRetry(() -> writeTx.execute(status -> {
-            if (writerAuth != null) {
+            if (writerAuth != null || command.provenance() != null) {
                 // Re-authorize the writer lease in the commit transaction after
                 // spooling and object upload, keeping root-before-head lock order.
                 authorizeInternalWriter(tenantId, sessionId, writerAuth);
@@ -315,6 +316,13 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                         "deliverable_revision_conflict",
                         "Deliverable revision does not match the expected revision.");
             }
+            ContentProvenance provenance = command.provenance();
+            Optional<String> producerAction = provenance == null ? Optional.empty()
+                    : findTurnAttributionAction(tenantId, sessionId, deliverableId, provenance.turnId())
+                            .filter(action -> !"removed".equals(action));
+            if (provenance != null && producerAction.isEmpty()) {
+                throw notFound();
+            }
             if ("available".equals(existing.contentStatus())
                     && Objects.equals(existing.sha256(), command.sha256())
                     && Objects.equals(existing.sizeBytes(), command.sizeBytes())
@@ -326,34 +334,40 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             }
             long now = clock.millis();
             String previousObjectKey = existing.objectKey();
-            boolean replacingExistingBytes = previousObjectKey != null
-                    && !Objects.equals(existing.sha256(), command.sha256());
+            boolean digestChanged = !Objects.equals(existing.sha256(), command.sha256());
+            boolean replacingExistingBytes = previousObjectKey != null && digestChanged;
             long nextRevision = replacingExistingBytes
                     ? existing.revision() + 1 : existing.revision();
             String nextMimeType = command.mimeType() != null
                     ? command.mimeType() : existing.mimeType();
+            RawDeliverable attached = existing.withAttachedContent(command, nextMimeType,
+                    nextRevision, digestChanged ? provenance : null, now);
             int updated = jdbc.update(
                     "UPDATE ma_session_deliverable SET object_key = ?,"
                             + " sha256 = ?, size_bytes = ?, mime_type = ?,"
                             + " content_status = 'available', revision = ?,"
+                            + " latest_turn_id = ?, source = ?, tool_name = ?, tool_call_id = ?, hook_event_name = ?,"
                             + " gmt_modified = ?, version = version + 1"
                             + " WHERE tenant_id = ? AND session_id = ?"
                             + " AND deliverable_id = ? AND version = ?",
                     command.objectKey(), command.sha256(), command.sizeBytes(),
-                    nextMimeType, nextRevision, now, tenantId, sessionId,
+                    nextMimeType, nextRevision, attached.latestTurnId(), attached.source(),
+                    attached.toolName(), attached.toolCallId(), attached.hookEventName(), now, tenantId, sessionId,
                     deliverableId, existing.version());
             if (updated == 0) {
                 throw new OptimisticConflictException();
             }
-            if (replacingExistingBytes && existing.latestTurnId() != null) {
+            if (digestChanged && provenance != null) {
+                String action = producerAction.orElseThrow();
+                updateContentAttribution(jdbc, attached,
+                        replacingExistingBytes ? mergeTurnAction(action, "updated") : action);
+            } else if (replacingExistingBytes && existing.latestTurnId() != null) {
                 upsertTurnAttribution(tenantId, sessionId, deliverableId,
                         existing.latestTurnId(), "updated", nextRevision,
                         existing.source(), existing.toolName(),
                         existing.toolCallId(), existing.hookEventName(), now);
             }
-            DeliverableRecord record = withLoadedAttributions(tenantId, sessionId,
-                    existing.withAttachedContent(command.objectKey(), command.sha256(),
-                            command.sizeBytes(), nextMimeType, nextRevision, now));
+            DeliverableRecord record = withLoadedAttributions(tenantId, sessionId, attached);
             String sourceKey = "deliverable:" + deliverableId + ":rev:"
                     + nextRevision + ":content:" + command.sha256()
                     + (!replacingExistingBytes && !Objects.equals(existing.mimeType(), nextMimeType)

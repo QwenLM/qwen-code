@@ -407,7 +407,7 @@ export function renderFailureComment({
   analysis,
   occurrence,
   jobs = [],
-  jobsComplete = false,
+  zeroJobs = false,
 }) {
   const code = (text) => `\`${String(text).replace(/[`\r\n]/g, ' ')}\``;
   // A job that hit its execution cap concludes `cancelled`, not `failure`;
@@ -427,7 +427,8 @@ export function renderFailureComment({
     `[Run ${occurrence.runId}](${occurrence.runUrl}) · commit ${code(occurrence.sha.slice(0, 12))}`,
     '',
   ];
-  if (jobsComplete && jobs.length === 0) {
+  // Only the complete, unfiltered API response can certify a zero-job attempt.
+  if (zeroJobs && jobs.length === 0) {
     return [
       ...header,
       'GitHub returned zero jobs for this attempt. Check the run annotations for approval or workflow errors.',
@@ -633,7 +634,7 @@ export function runCli(argv) {
           runUrl: options['run-url'],
         },
         jobs,
-        jobsComplete: options['jobs-complete'] === 'true' && jobs !== undefined,
+        zeroJobs: options['zero-jobs'] === 'true' && jobs !== undefined,
       }),
     );
     return;
