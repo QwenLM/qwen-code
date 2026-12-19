@@ -1,9 +1,11 @@
 package com.alibaba.qwen.code.cli.session;
 
+import java.io.IOException;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
@@ -46,6 +48,8 @@ import org.slf4j.LoggerFactory;
 public class Session {
     private static final Logger log = LoggerFactory.getLogger(Session.class);
     private final Transport transport;
+    private final SdkMcpServer[] servers;
+    private volatile McpRuntime mcp;
     private CLIControlInitializeResponse lastCliControlInitializeResponse;
     private SDKSystemMessage lastSdkSystemMessage;
     private final Timeout defaultEventTimeout = Timeout.TIMEOUT_60_SECONDS;
@@ -69,6 +73,12 @@ public class Session {
      * @throws com.alibaba.qwen.code.cli.session.exception.SessionControlException if the transport is not available
      */
     public Session(Transport transport) throws SessionControlException {
+        this(transport, new SdkMcpServer[0]);
+    }
+
+    /** Registers local tools before the CLI initialization handshake. */
+    public Session(Transport transport, SdkMcpServer... servers) throws SessionControlException {
+        this.servers = servers.clone();
         if (transport == null || !transport.isAvailable()) {
             throw new SessionControlException("Transport is not available");
         }
@@ -86,11 +96,31 @@ public class Session {
             if (!transport.isAvailable()) {
                 transport.start();
             }
-            String response = transport.inputWaitForOneLine(CLIControlRequest.create(new CLIControlInitializeRequest()).toString());
+            if (mcp != null) {
+                mcp.close();
+            }
+            mcp = servers.length == 0 ? null : new McpRuntime(transport, servers);
+            String request = CLIControlRequest.create(new CLIControlInitializeRequest()).toString();
+            String response = mcp == null ? transport.inputWaitForOneLine(request) : mcp.exchange(request, true);
             CLIControlResponse<CLIControlInitializeResponse> cliControlResponse = JSON.parseObject(response,
                     new TypeReference<CLIControlResponse<CLIControlInitializeResponse>>() {});
-            this.lastCliControlInitializeResponse = cliControlResponse.getResponse().getResponse();
+            CLIControlInitializeResponse initialized = cliControlResponse.getResponse().getResponse();
+            if (mcp != null && (initialized == null || initialized.getCapabilities() == null
+                    || !initialized.getCapabilities().isCanHandleMcpMessage())) {
+                throw new IOException("CLI does not advertise can_handle_mcp_message");
+            }
+            this.lastCliControlInitializeResponse = initialized;
         } catch (Exception e) {
+            if (mcp != null) {
+                mcp.close();
+            }
+            if (servers.length > 0) {
+                try {
+                    transport.close();
+                } catch (Exception cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
             throw new SessionControlException("Failed to initialize the session", e);
         }
     }
@@ -102,6 +132,9 @@ public class Session {
      */
     public void close() throws SessionControlException {
         try {
+            if (mcp != null) {
+                mcp.close();
+            }
             transport.close();
         } catch (Exception e) {
             throw new SessionControlException("Failed to close the session", e);
@@ -116,6 +149,9 @@ public class Session {
      */
     public Optional<Boolean> interrupt() throws SessionControlException {
         checkAvailable();
+        if (mcp != null) {
+            mcp.cancelAll();
+        }
         return processControlRequest(new CLIControlRequest<CLIControlInterruptRequest>().setRequest(new CLIControlInterruptRequest()).toString());
     }
 
@@ -154,7 +190,7 @@ public class Session {
                 transport.inputNoWaitResponse(request);
                 return Optional.empty();
             } else {
-                String response = transport.inputWaitForOneLine(request);
+                String response = mcp == null ? transport.inputWaitForOneLine(request) : mcp.exchange(request, false);
                 CLIControlResponse<?> cliControlResponse = JSON.parseObject(response, new TypeReference<CLIControlResponse<?>>() {});
                 return Optional.of("success".equals(cliControlResponse.getResponse().getSubtype()));
             }
@@ -195,9 +231,14 @@ public class Session {
      */
     public void sendPrompt(String prompt, SessionEventConsumers sessionEventConsumers) throws SessionSendPromptException, SessionControlException {
         checkAvailable();
+        McpRuntime active = mcp;
+        AtomicBoolean finished = new AtomicBoolean();
         try {
             transport.inputWaitForMultiLine(new SDKUserMessage().setContent(prompt).toString(), (line) -> {
                 JSONObject jsonObject = JSON.parseObject(line);
+                if (active != null && active.dispatch(jsonObject)) {
+                    return false;
+                }
                 String messageType = jsonObject.getString("type");
                 if ("system".equals(messageType)) {
                     lastSdkSystemMessage = jsonObject.to(SDKSystemMessage.class);
@@ -224,6 +265,7 @@ public class Session {
                             Optional.ofNullable(sessionEventConsumers.onUserMessageTimeout(this, sdkUserMessage)).orElse(defaultEventTimeout));
                     return false;
                 } else if ("result".equals(messageType)) {
+                    finished.set(true);
                     SDKResultMessage sdkResultMessage = jsonObject.to(SDKResultMessage.class);
                     MyConcurrentUtils.runAndWait(() -> sessionEventConsumers.onResultMessage(this, sdkResultMessage),
                             Optional.ofNullable(sessionEventConsumers.onResultMessageTimeout(this, sdkResultMessage)).orElse(defaultEventTimeout));
@@ -302,8 +344,26 @@ public class Session {
                     return false;
                 }
             });
+            if (active != null) {
+                active.checkWrite();
+            }
+            if (active != null && !finished.get()) {
+                throw new IOException("CLI stream ended without a result");
+            }
         } catch (Exception e) {
+            if (active != null) {
+                active.close();
+                try {
+                    transport.close();
+                } catch (Exception cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
             throw new SessionSendPromptException("Failed to send prompt", e);
+        } finally {
+            if (active != null) {
+                active.cancelAll();
+            }
         }
     }
 

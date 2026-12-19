@@ -16,7 +16,9 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.lang.ProcessBuilder.Redirect;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -112,8 +114,8 @@ public class ProcessTransport implements Transport {
         }
 
         process = processBuilder.start();
-        processInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
-        processOutput = new BufferedReader(new InputStreamReader(process.getInputStream()));
+        processInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+        processOutput = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
         processError = new BufferedReader(new InputStreamReader(process.getErrorStream()));
         startErrorReading();
     }
@@ -121,18 +123,30 @@ public class ProcessTransport implements Transport {
     /** {@inheritDoc} */
     @Override
     public void close() throws IOException {
-        if (processInput != null) {
-            processInput.close();
+        // Signal EOF before terminating a launcher (e.g. qwen.cmd) that owns CLI children.
+        try (BufferedReader output = processOutput; BufferedReader error = processError) {
+            try {
+                if (processInput != null) {
+                    processInput.close();
+                }
+            } finally {
+                if (process != null && process.isAlive()) {
+                    try {
+                        if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                            terminateProcess();
+                        }
+                    } catch (InterruptedException e) {
+                        terminateProcess();
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
         }
-        if (processOutput != null) {
-            processOutput.close();
-        }
-        if (processError != null) {
-            processError.close();
-        }
-        if (process != null) {
-            process.destroy();
-        }
+    }
+
+    private void terminateProcess() {
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
     }
 
     /** {@inheritDoc} */
@@ -181,7 +195,7 @@ public class ProcessTransport implements Transport {
 
     /** {@inheritDoc} */
     @Override
-    public void inputNoWaitResponse(String message) throws IOException {
+    public synchronized void inputNoWaitResponse(String message) throws IOException {
         log.debug("input message to process: {}", message);
         processInput.write(message);
         processInput.newLine();

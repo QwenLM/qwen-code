@@ -382,6 +382,30 @@ The `TransportOptions` class allows configuration of how the SDK communicates wi
 - `resumeSessionId`: ID of a previous session to resume
 - `otherOptions`: Additional command-line options to pass to the CLI
 
+### In-process MCP tools (stdio)
+
+Register local tools before constructing the session. The CLI treats SDK servers as trusted, so validate arguments in each handler. The schema is advertised to the CLI.
+
+```java
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.qwen.code.cli.session.SdkMcpServer;
+import com.alibaba.qwen.code.cli.session.Session;
+import com.alibaba.qwen.code.cli.session.event.consumers.SessionEventSimpleConsumers;
+import com.alibaba.qwen.code.cli.transport.process.ProcessTransport;
+
+// Inside a method that throws Exception
+SdkMcpServer local = new SdkMcpServer("local").tool("hello", "Return a greeting",
+        JSON.parseObject("{\"type\":\"object\",\"properties\":{}}"), args -> "Hello from Java");
+Session session = new Session(new ProcessTransport(), local);
+try {
+    session.sendPrompt("Call the hello tool", new SessionEventSimpleConsumers());
+} finally {
+    session.close();
+}
+```
+
+Pass additional servers as separate constructor arguments. Each session snapshots registrations at startup and requires a CLI advertising `can_handle_mcp_message`. Up to four handlers run at once, with a limit of 64 outstanding calls per session. Only tools with text results are supported. Handlers may run concurrently and should finish within the CLI's 30-second MCP timeout. Exceptions return a generic tool error. Cancellation and session close interrupt handlers and discard late results. Handlers should cooperate with interruption.
+
 ### Session Control Features
 
 - **Session creation**: Use `QwenCodeCli.newSession()` to create a new session with custom options
