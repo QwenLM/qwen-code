@@ -63,6 +63,7 @@ export interface AutofixCentralEvent {
   worktreePath?: string;
   reason: AutofixCentralEventReason;
   fingerprint: string;
+  batchKeys?: string[];
   summary: string;
   /** Optional pre-formatted bounded prompt for `audit_findings` repair rounds. */
   auditFindingsPrompt?: string;
@@ -94,6 +95,8 @@ export interface CentralDriverPromptDeliveryResult {
   deduplicated: boolean;
   /** Resolves once the admitted turn settles so the gate bounds full rounds. */
   settled?: Promise<void>;
+  failed?: () => boolean;
+  cancelled?: () => boolean;
 }
 
 export interface AutofixCentralDriverDeps {
@@ -114,6 +117,8 @@ export interface AutofixCentralDriverDeps {
     sessionId: string;
     promptText: string;
     idempotencyKey: string;
+    assertCurrent?: () => void;
+    prUrl?: string;
   }) => Promise<CentralDriverPromptDeliveryResult>;
   archiveCoordinator?: () => SessionArchiveCoordinator | undefined;
   ghCwd?: string;
@@ -350,10 +355,21 @@ function formatMergedNotificationPrompt(input: {
   return lines.join('\n');
 }
 
-function buildIdempotencyKey(event: AutofixCentralEvent): string {
-  const digest = createHash('sha256')
-    .update(`${event.prKey}\u0000${event.sessionId}\u0000${event.fingerprint}`)
-    .digest('hex');
+function roundScope(
+  prKey: string,
+  recipient: Pick<AutofixCentralEvent, 'workspaceCwd' | 'sessionId'>,
+  task?: string,
+): string {
+  return JSON.stringify([
+    prKey,
+    recipient.workspaceCwd,
+    recipient.sessionId,
+    task,
+  ]);
+}
+
+function buildIdempotencyKey(dedupeKey: string): string {
+  const digest = createHash('sha256').update(dedupeKey).digest('hex');
   return `autofix-central:${digest}`;
 }
 
@@ -648,7 +664,9 @@ export class AutofixCentralDriver {
       return { status: 'disabled' };
     }
 
-    const dedupeKey = `${event.prKey}\u0000${event.sessionId}\u0000${event.fingerprint}`;
+    const task = this.gate.registeredOwner?.(event.prKey)?.task;
+    const scope = roundScope(event.prKey, event, task);
+    const dedupeKey = `${scope}\u0000${event.fingerprint}`;
     if (this.deliveredFingerprints.has(dedupeKey)) {
       return { status: 'already_delivered' };
     }
@@ -675,8 +693,28 @@ export class AutofixCentralDriver {
       };
     }
 
+    const isCurrent = () => {
+      if (!this.gate.registeredOwner) return true;
+      const owner = this.gate.registeredOwner(event.prKey);
+      if (!owner) return task === undefined;
+      return (
+        owner.scheduler === 'central' &&
+        owner.task === task &&
+        owner.workspaceId === preCheck.runtime.workspaceId &&
+        owner.sessionId === event.sessionId
+      );
+    };
+    if (!isCurrent()) return { status: 'disabled' };
     return this.enqueueEvent(event, async (lease) => {
-      await this.executeBoundedRound(event, dedupeKey, lease);
+      const assertCurrent = () => {
+        preCheck.runtime.generationGuard?.assertOpen();
+        if (lease.isReleased() || !isCurrent()) {
+          throw new Error(
+            'Autofix deferred: stale round or different scheduler',
+          );
+        }
+      };
+      await this.executeBoundedRound(event, scope, assertCurrent);
     });
   }
 
@@ -746,6 +784,12 @@ export class AutofixCentralDriver {
         }
         const runtime = resolved.runtime;
         runtime.generationGuard?.assertOpen();
+        const assertCurrent = () => {
+          runtime.generationGuard?.assertOpen();
+          if (lease.isReleased()) {
+            throw new Error('Autofix deferred: stale merged notification');
+          }
+        };
 
         let wakeRelease: (() => Promise<void>) | undefined;
         try {
@@ -791,8 +835,8 @@ export class AutofixCentralDriver {
             );
           if (lease.isReleased()) return;
 
-          runtime.generationGuard?.assertOpen();
-          await this.deps.deliverPrompt({
+          assertCurrent();
+          const delivery = await this.deps.deliverPrompt({
             runtime,
             sessionId: recipient.sessionId,
             promptText: formatMergedNotificationPrompt({
@@ -806,7 +850,11 @@ export class AutofixCentralDriver {
               recipient.sessionId,
               state.headSha,
             ),
+            assertCurrent,
+            prUrl: recipient.url,
           });
+          await delivery.settled;
+          if (delivery.failed?.()) return;
           rememberBounded(
             this.deliveredFingerprints,
             markerKey,
@@ -1081,6 +1129,16 @@ export class AutofixCentralDriver {
       };
     }
 
+    const batch: Array<
+      Omit<PrWatchPendingEntry, 'type'> & { type: AutofixCentralEventReason }
+    > = [];
+    const scope = roundScope(
+      prKey,
+      recipient,
+      this.gate.registeredOwner?.(prKey)?.task,
+    );
+    const delivered = (key: string) =>
+      this.deliveredFingerprints.has(`${scope}\u0000${key}`);
     for (const entry of pending) {
       // Informational check states do not start automated repair rounds:
       // approval-gated workflows wait on a human maintainer rather than code
@@ -1093,47 +1151,8 @@ export class AutofixCentralDriver {
         suppressedPendingKeys.add(entry.key);
         continue;
       }
-      const result = this.submitEvent({
-        prKey,
-        prNumber: state.pr.number,
-        prUrl: recipient.url,
-        host: state.pr.host,
-        repo: state.pr.repo,
-        sessionId: recipient.sessionId,
-        workspaceCwd: recipient.workspaceCwd,
-        worktreePath: recipient.worktreePath,
-        reason: entry.type,
-        fingerprint: entry.key,
-        summary: entry.summary,
-        headSha: entry.headSha ?? state.headSha,
-        headRefName: state.headRefName,
-        baseRefName: state.baseRefName,
-        prState: state.state,
-        detectedAt: entry.detectedAt,
-      });
-      if (result.status === 'already_delivered') {
-        handledPendingKeys.add(entry.key);
-      } else if (
-        result.status === 'started' ||
-        result.status === 'queued' ||
-        result.status === 'deduplicated' ||
-        result.status === 'disposed'
-      ) {
-        // Keep pending until prompt admission actually lands; the delivered
-        // fingerprint flips this entry to handled on a later tick.
-        deferredPendingKeys.add(entry.key);
-      } else if (result.status === 'refused') {
-        if (isTransientRefusal(result.code)) {
-          deferredPendingKeys.add(entry.key);
-        } else {
-          suppressedPendingKeys.add(entry.key);
-        }
-      } else if (
-        result.status === 'disabled' ||
-        result.status === 'closeout_dispatched'
-      ) {
-        deferredPendingKeys.add(entry.key);
-      }
+      if (delivered(entry.key)) handledPendingKeys.add(entry.key);
+      else batch.push({ ...entry, type: entry.type });
     }
 
     // Detect substantive review / unresolved-thread changes for open PRs
@@ -1157,7 +1176,25 @@ export class AutofixCentralDriver {
           `unresolvedReviewThreads=${prevCursor.unresolvedReviewThreads}->${nextCursor.unresolvedReviewThreads}`,
         );
       }
-      const reviewResult = this.submitEvent({
+      const key = `review:${state.headSha ?? ''}:${nextCursor.digest}`;
+      if (!delivered(key)) {
+        rememberReviewCursor = false;
+        batch.push({
+          type: 'review_change',
+          key,
+          summary:
+            reviewSummaryParts.join(', ') || 'PR review activity updated',
+          detectedAt:
+            state.commentsObservedAt ??
+            state.observedAt ??
+            new Date(this.now()).toISOString(),
+        });
+      }
+    }
+    const first = batch[0];
+    if (first) {
+      const keys = batch.map((entry) => entry.key);
+      const result = this.submitEvent({
         prKey,
         prNumber: state.pr.number,
         prUrl: recipient.url,
@@ -1166,27 +1203,34 @@ export class AutofixCentralDriver {
         sessionId: recipient.sessionId,
         workspaceCwd: recipient.workspaceCwd,
         worktreePath: recipient.worktreePath,
-        reason: 'review_change',
-        fingerprint: `review:${nextCursor.digest}`,
-        summary: reviewSummaryParts.join(', ') || 'PR review activity updated',
-        headSha: state.headSha,
+        reason: first.type,
+        fingerprint: keys.length === 1 ? first.key : JSON.stringify(keys),
+        batchKeys: keys,
+        summary: batch
+          .map((entry) => `${entry.type}: ${entry.summary}`)
+          .join('; '),
+        headSha: state.headSha ?? first.headSha,
         headRefName: state.headRefName,
         baseRefName: state.baseRefName,
         prState: state.state,
-        detectedAt:
-          state.commentsObservedAt ??
-          state.observedAt ??
-          new Date(this.now()).toISOString(),
+        detectedAt: first.detectedAt,
       });
+      const permanent =
+        result.status === 'refused' && !isTransientRefusal(result.code);
       reviewTriggered =
-        reviewResult.status === 'started' || reviewResult.status === 'queued';
-      // Commit the cursor only after delivery, or on a permanent refusal to
-      // avoid log spam. In-flight/transient outcomes keep the old cursor so
-      // the delta retries until admitted.
-      rememberReviewCursor =
-        reviewResult.status === 'already_delivered' ||
-        (reviewResult.status === 'refused' &&
-          !isTransientRefusal(reviewResult.code));
+        !rememberReviewCursor &&
+        (result.status === 'started' || result.status === 'queued');
+      if (permanent) rememberReviewCursor = true;
+      for (const entry of pending) {
+        if (
+          !handledPendingKeys.has(entry.key) &&
+          !suppressedPendingKeys.has(entry.key)
+        ) {
+          (permanent ? suppressedPendingKeys : deferredPendingKeys).add(
+            entry.key,
+          );
+        }
+      }
     }
     if (rememberReviewCursor) {
       rememberBounded(
@@ -1255,10 +1299,11 @@ export class AutofixCentralDriver {
 
   private async executeBoundedRound(
     event: AutofixCentralEvent,
-    dedupeKey: string,
-    lease: AutofixGateLease,
+    scope: string,
+    assertCurrent: () => void,
   ): Promise<void> {
-    if (lease.isReleased()) return;
+    assertCurrent();
+    const dedupeKey = `${scope}\u0000${event.fingerprint}`;
     if (this.deliveredFingerprints.has(dedupeKey)) return;
 
     const resolved = this.deps.resolveWorkspaceRuntime(event.workspaceCwd);
@@ -1298,22 +1343,16 @@ export class AutofixCentralDriver {
         wakeRelease = wake.release;
       }
 
-      if (lease.isReleased()) return;
       runtime.generationGuard?.assertOpen();
-
+      assertCurrent();
       const delivery = await this.deps.deliverPrompt({
         runtime,
+        assertCurrent,
         sessionId: event.sessionId,
         promptText: formatAutofixCentralPrompt(event),
-        idempotencyKey: buildIdempotencyKey(event),
+        idempotencyKey: buildIdempotencyKey(dedupeKey),
+        prUrl: event.prUrl,
       });
-
-      rememberBounded(
-        this.deliveredFingerprints,
-        dedupeKey,
-        this.now(),
-        MAX_DELIVERED_FINGERPRINTS,
-      );
 
       if (
         event.reason === 'ci_failure' ||
@@ -1339,8 +1378,24 @@ export class AutofixCentralDriver {
         await releaseFn().catch(() => {});
       }
 
-      if (delivery.settled && !lease.isReleased()) {
-        await delivery.settled;
+      await delivery.settled;
+      if (delivery.failed?.()) {
+        this.deliveredFingerprints.delete(dedupeKey);
+        return;
+      }
+      rememberBounded(
+        this.deliveredFingerprints,
+        dedupeKey,
+        this.now(),
+        MAX_DELIVERED_FINGERPRINTS,
+      );
+      for (const key of event.batchKeys ?? [event.fingerprint]) {
+        rememberBounded(
+          this.deliveredFingerprints,
+          `${scope}\u0000${key}`,
+          this.now(),
+          MAX_DELIVERED_FINGERPRINTS,
+        );
       }
     } finally {
       if (wakeRelease) {
