@@ -763,7 +763,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // probe #21401) onto the b4871a4bbd98 row plus this PR keeps 2,178,207
 // injected JS bytes on Node 26.12.1 (component CSS 2,018,186), +0 over the
 // 2,178,207 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_207;
+// Merging main 243f26e6195b (sidebar status palette, icons, micro-badges,
+// and mobile density #21380) onto the 6e4e553421d5 row plus this PR measures
+// 2,178,205 injected JS bytes on Node 26.12.1 (component CSS 2,018,709),
+// -2 under the 2,178,207 row above. Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_205;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

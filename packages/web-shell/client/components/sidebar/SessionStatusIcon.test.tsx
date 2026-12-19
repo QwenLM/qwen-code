@@ -205,6 +205,22 @@ describe('SessionStatusIcon glyphs', () => {
     },
   );
 
+  it('renders a dual-track circle + arc ring for running status without hardcoded stroke-width overrides', () => {
+    act(() => {
+      root.render(<SessionStatusIcon kind="running" label="Running" />);
+    });
+    const svg = host.querySelector<SVGSVGElement>(
+      '[data-web-shell-session-status-icon="running"] svg',
+    );
+    expect(svg).not.toBeNull();
+    const circle = svg!.querySelector('circle');
+    const path = svg!.querySelector('path');
+    expect(circle).not.toBeNull();
+    expect(path).not.toBeNull();
+    expect(circle!.getAttribute('stroke-width')).toBeNull();
+    expect(path!.getAttribute('stroke-width')).toBeNull();
+  });
+
   it('omits row-level selector hooks when rowHooks is false (details popover)', () => {
     act(() => {
       root.render(
@@ -233,7 +249,7 @@ describe('SessionStatusIcon glyphs', () => {
 });
 
 describe('formatRetryShortLabel', () => {
-  it('formats compact attempt ratio in English and Chinese', () => {
+  it('returns the compact tabular ratio when maxRetries is positive and falls back to the localized word otherwise', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
     expect(
@@ -241,19 +257,25 @@ describe('formatRetryShortLabel', () => {
         { attempt: 2, maxRetries: 5, delayMs: 1000, retryAt: 0 },
         en,
       ),
-    ).toBe('Retrying 2/5');
+    ).toBe('2/5');
     expect(
       formatRetryShortLabel(
         { attempt: 2, maxRetries: 5, delayMs: 1000, retryAt: 0 },
         zh,
       ),
-    ).toBe('重试中 2/5');
+    ).toBe('2/5');
     expect(
       formatRetryShortLabel(
         { attempt: 1, maxRetries: 0, delayMs: 1000, retryAt: 0 },
         en,
       ),
     ).toBe('Retrying');
+    expect(
+      formatRetryShortLabel(
+        { attempt: 1, maxRetries: 0, delayMs: 1000, retryAt: 0 },
+        zh,
+      ),
+    ).toBe('重试中');
   });
 });
 
@@ -379,7 +401,7 @@ describe('WebShellSidebar Option A status cues', () => {
     );
     expect(icon?.querySelector('svg')).not.toBeNull();
     expect(pill).not.toBeNull();
-    expect(pill!.textContent).toBe('重试中 2/5');
+    expect(pill!.textContent).toBe('2/5');
     expect(pill!.getAttribute('aria-hidden')).toBe('true');
     expect(pill!.getAttribute('title')).toBe('重试中 (2/5 · 429)');
   });
