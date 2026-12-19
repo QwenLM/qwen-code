@@ -381,6 +381,12 @@ jobs:
           trap 'docker ps -aq --filter "label=org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}" | xargs -r docker rm -f' EXIT
           npm run test:integration:sdk:sandbox:none
           sandbox_image="qwen-sdk-release:${RELEASE_CONTAINER_OWNER}"
+          # A manually selected older release ref may predate this helper.
+          if [[ -f .github/scripts/apt-mirror-probe.sh ]]; then
+            # shellcheck source=.github/scripts/apt-mirror-probe.sh
+            source .github/scripts/apt-mirror-probe.sh
+            apply_apt_mirror
+          fi
           QWEN_SANDBOX=docker npm run build:sandbox -- --no-prune -i "$sandbox_image"
           export QWEN_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' "$sandbox_image")"
           [[ "$QWEN_SANDBOX_IMAGE" == sha256:* ]]
