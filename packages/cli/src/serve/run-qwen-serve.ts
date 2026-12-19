@@ -2022,6 +2022,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     acpStandbyControllerModule,
     hostedHarnessMountModule,
     daemonHousekeepingModule,
+    transcriptReaderModule,
   ] = await Promise.all([
     import('./server.js'),
     import('@qwen-code/acp-bridge/bridge'),
@@ -2046,6 +2047,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
       ? import('./hosted-harness-mount.js')
       : Promise.resolve(undefined),
     import('./daemon-housekeeping.js'),
+    import('@qwen-code/qwen-code-core/services/session-transcript-reader.js'),
   ]);
   return {
     createServeApp: serverModule.createServeApp,
@@ -2093,6 +2095,10 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     createServeAcpStandbyPool:
       acpStandbyControllerModule.createServeAcpStandbyPool,
     attachHousekeeping: daemonHousekeepingModule.attachServeDaemonHousekeeping,
+    configureSessionTranscriptIndexCacheLimits:
+      transcriptReaderModule.configureSessionTranscriptIndexCacheLimits,
+    flushPersistedTranscriptIndexWrites:
+      transcriptReaderModule.flushPersistedTranscriptIndexWrites,
   };
 }
 
@@ -4436,6 +4442,7 @@ async function runQwenServeImpl(
   let getWorkspaceRuntimeCoordinatorIfSupported:
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
+  let flushTranscriptIndexWrites: (() => Promise<void>) | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
   let managedProcessRegistry: ProcessRegistry | undefined;
   let managedStandbyPool:
@@ -5039,6 +5046,16 @@ async function runQwenServeImpl(
     ]);
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
+    flushTranscriptIndexWrites = runtime.flushPersistedTranscriptIndexWrites;
+    const lowMemoryDaemon =
+      opts.daemonMemoryBudget?.insufficientMemory === true ||
+      (opts.daemonMemoryBudget !== undefined &&
+        opts.daemonMemoryBudget.effectiveBudgetMb <= 1024);
+    runtime.configureSessionTranscriptIndexCacheLimits({
+      maxBytes: (lowMemoryDaemon ? 16 : 32) * 1024 * 1024,
+      oversizedMaxBytes: (lowMemoryDaemon ? 32 : 64) * 1024 * 1024,
+      persistedWriteDebounceMs: 5_000,
+    });
     cliVersion = resolvedCliVersion;
     const { bootTrustSnapshot, trustedWorkspace } =
       await readBootWorkspaceTrust(settingsRuntime, trustPolicy);
@@ -8551,6 +8568,11 @@ async function runQwenServeImpl(
             ] as
               | ((workspaceCwd: string) => Promise<void> | undefined)
               | undefined;
+            const stopWorktreeStandbyPoolsForWorkspace = app?.locals?.[
+              'stopWorktreeStandbyPoolsForWorkspace'
+            ] as
+              | ((workspaceCwd: string) => Promise<void> | undefined)
+              | undefined;
             const stopScheduledTaskKeepaliveForWorkspace = app?.locals?.[
               'stopScheduledTaskKeepaliveForWorkspace'
             ] as
@@ -8566,6 +8588,16 @@ async function runQwenServeImpl(
             } catch (err) {
               daemonLog.error(
                 'workspace git-state cleanup error',
+                err instanceof Error ? err : null,
+              );
+            }
+            try {
+              await stopWorktreeStandbyPoolsForWorkspace?.(
+                runtimeToDrain.workspaceCwd,
+              );
+            } catch (err) {
+              daemonLog.error(
+                'workspace worktree-standby cleanup error',
                 err instanceof Error ? err : null,
               );
             }
@@ -11034,11 +11066,13 @@ async function runQwenServeImpl(
                 'uncaughtExceptionMonitor',
                 onUncaughtExceptionMonitor,
               );
-              void (
+              void Promise.all([
+                flushTranscriptIndexWrites?.().catch(() => undefined) ??
+                  Promise.resolve(),
                 coreRuntimePromise
                   ? coreRuntimePromise.then((core) => core.shutdownTelemetry())
-                  : Promise.resolve()
-              )
+                  : Promise.resolve(),
+              ])
                 .catch((telemetryErr) => {
                   writeStderrLine(
                     `qwen serve: telemetry shutdown error: ${
