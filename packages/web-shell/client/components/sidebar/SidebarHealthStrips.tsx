@@ -6,6 +6,7 @@
 
 import {
   ChevronRightIcon,
+  CpuIcon,
   GaugeIcon,
   HardDriveIcon,
   MemoryStickIcon,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   DaemonDiskSpaceSnapshot,
+  DaemonFastModelDiagnostic,
   DaemonHostMemorySnapshot,
 } from '../../daemon/index.js';
 import type { WebShellLanguage } from '../../i18n.js';
@@ -30,6 +32,7 @@ import {
   type DaemonLoadAdmissionSnapshot,
 } from './daemon-resource-headroom';
 import { DaemonResourcePills } from './DaemonResourcePills';
+import { getFastModelCopy } from './fast-model-copy';
 
 export function hasActiveDiskAlert(
   snapshot: DaemonDiskSpaceSnapshot | undefined,
@@ -45,13 +48,14 @@ export function resolveSidebarResourceSummary(input: {
   readonly diskSpace?: DaemonDiskSpaceSnapshot;
   readonly hostMemory?: DaemonHostMemorySnapshot;
   readonly loadAdmission?: DaemonLoadAdmissionSnapshot;
+  readonly fastModelDiagnostic?: DaemonFastModelDiagnostic;
   readonly showResourceStrip?: boolean;
   readonly language: WebShellLanguage;
 }): {
   readonly hasStrips: boolean;
   /** True when a non-overload health strip is shown in the rail. */
   readonly hasRailAlert: boolean;
-  /** Exact number of strips rendered in compact rail mode (0–3). */
+  /** Exact number of strips rendered in compact rail mode (0–4). */
   readonly railStripCount: number;
   readonly summaryText: string | undefined;
 } {
@@ -62,16 +66,19 @@ export function resolveSidebarResourceSummary(input: {
   });
   const diskAlert = hasActiveDiskAlert(input.diskSpace);
   const memoryAlert = hasActiveHostMemoryAlert(input.hostMemory);
+  const fastModelAlert = input.fastModelDiagnostic?.state === 'invalid';
   const elevatedOnly =
     !input.overloadPaused &&
     !diskAlert &&
     !memoryAlert &&
     headroom.hasAttention;
-  const hasRailAlert = diskAlert || memoryAlert || elevatedOnly;
+  const hasRailAlert =
+    diskAlert || memoryAlert || fastModelAlert || elevatedOnly;
   const railStripCount =
     (input.overloadPaused ? 1 : 0) +
     (diskAlert ? 1 : 0) +
     (memoryAlert ? 1 : 0) +
+    (fastModelAlert ? 1 : 0) +
     (elevatedOnly ? 1 : 0);
   const hasStrips =
     input.overloadPaused ||
@@ -159,6 +166,8 @@ export interface SidebarHealthStripsProps {
   readonly loadAdmission?: DaemonLoadAdmissionSnapshot;
   readonly hostMemory?: DaemonHostMemorySnapshot;
   readonly diskSpace?: DaemonDiskSpaceSnapshot;
+  readonly fastModelDiagnostic?: DaemonFastModelDiagnostic;
+  readonly onOpenFastModelSettings?: () => void;
   readonly onInspectDiskSpace: () => void;
   readonly showResourceStrip?: boolean;
   readonly language: WebShellLanguage;
@@ -180,6 +189,8 @@ export function SidebarHealthStrips({
   loadAdmission,
   hostMemory,
   diskSpace,
+  fastModelDiagnostic,
+  onOpenFastModelSettings,
   onInspectDiskSpace,
   showResourceStrip = false,
   language,
@@ -188,6 +199,10 @@ export function SidebarHealthStrips({
   styles,
 }: SidebarHealthStripsProps) {
   const diskSummary = formatDiskStripSummary(diskSpace, language);
+  const fastModelIssue =
+    fastModelDiagnostic?.state === 'invalid' && onOpenFastModelSettings
+      ? fastModelDiagnostic
+      : undefined;
   const headroom = buildDaemonResourceHeadroom({
     loadAdmission,
     hostMemory,
@@ -208,17 +223,22 @@ export function SidebarHealthStrips({
     !overloadPaused &&
     !memoryAlertActive &&
     !diskSummary &&
+    !fastModelIssue &&
     !showElevatedStrip
   ) {
     return null;
   }
 
   const resourceCopy = getDaemonResourceCopy(language);
+  const fastModelCopy = getFastModelCopy(language);
   const overloadAriaLabel = overloadDetail
     ? `${overloadLabel}: ${overloadDetail}`
     : overloadLabel;
   const diskAriaLabel = diskSummary
     ? `${diskSummary.label}: ${diskSummary.detail}`
+    : undefined;
+  const fastModelAriaLabel = fastModelIssue
+    ? fastModelCopy.issueDetail(fastModelIssue)
     : undefined;
 
   const memoryReading = headroom.memory;
@@ -334,6 +354,32 @@ export function SidebarHealthStrips({
             <>
               <span className={styles.overloadStripLabel}>
                 {diskSummary.label}
+              </span>
+              <ChevronRightIcon
+                size={12}
+                strokeWidth={1.75}
+                className={`${styles.overloadStripChevron} rtl:-scale-x-100`}
+                aria-hidden="true"
+              />
+            </>
+          )}
+        </button>
+      )}
+      {fastModelIssue && fastModelAriaLabel && (
+        <button
+          type="button"
+          className={styles.overloadStrip}
+          data-web-shell-fast-model-strip
+          data-issue={fastModelIssue.issue ?? 'invalid'}
+          title={fastModelAriaLabel}
+          aria-label={fastModelAriaLabel}
+          onClick={onOpenFastModelSettings}
+        >
+          <CpuIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+          {showLabel && (
+            <>
+              <span className={styles.overloadStripLabel}>
+                {fastModelCopy.stripLabel}
               </span>
               <ChevronRightIcon
                 size={12}
