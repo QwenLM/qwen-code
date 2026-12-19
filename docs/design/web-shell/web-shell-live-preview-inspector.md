@@ -132,6 +132,7 @@ Every message in both directions MUST include `{ channel: 'qwen-preview-bridge',
 - **Toolbar controls in `WebPreviewPanel.tsx`:**
   - Add an **Inspect element** toggle button (crosshair/pointer icon) next to Refresh and Desktop/Mobile viewport toggles. Enabled when the current URL is a supported loopback dev server (disabled with an explanatory tooltip for non-loopback URLs unless remote proxy opt-in is enabled).
   - Add a **Console / Errors** button with an error badge count (shown when bridge mode is active). Clicking opens a compact drawer/popover listing recent captured diagnostics with **Send to chat** and **Clear** actions.
+  - Add a **Stop capture** button while bridge mode is active. Clicking it exits Inspect mode, closes the diagnostics drawer, revokes the bridge session via `DELETE /api/preview-bridge/sessions/:bridgeId`, and restores the direct `srcDoc` preview. Refresh also mints a fresh session so an idle-evicted proxy is never reloaded.
 - **Routing to the owning session's composer:**
   - Pass an `onInsertPreviewContext?: (context: PreviewComposerContext) => void` callback from `App.tsx` through `ArtifactPanel.tsx` to `WebPreviewPanel.tsx`, gated on the same `workspaceContextActive && !dialogOpen && mainView === 'chat'` and `tab.workspaceCwd === workspaceCwd` guard used by `onReferenceFile` (`packages/web-shell/client/App.tsx`).
   - When the user clicks an element (or clicks **Send errors to chat**), insert a compact, removable inline composer tag/context chip (or structured markdown context block) and focus the composer so the user can immediately type _"Fix the alignment on this element"_ and send.
@@ -146,10 +147,10 @@ Every message in both directions MUST include `{ channel: 'qwen-preview-bridge',
 ## Security and isolation constraints
 
 1. **SSRF prevention:** The preview proxy accepts **loopback targets only** (`localhost`, `127.0.0.1`, `[::1]`) and explicitly refuses the daemon's own listening port across all loopback aliases (matching `parseWebPreviewUrl` and Desktop's `preview_origin_of`). Arbitrary LAN/cloud metadata IPs (`169.254.169.254`, private RFC1918 ranges) are rejected.
-2. **Origin isolation:** Proxied documents are never served from the daemon's origin (`http://127.0.0.1:<daemonPort>`). Each bridge gets a distinct origin (`<bridgeId>.localhost:<proxyPort>`) with `Origin-Agent-Cluster: ?1`, so previewed apps cannot read Web Shell `localStorage`, cookies, or daemon APIs.
+2. **Origin isolation:** Proxied documents are never served from the daemon's origin (`http://127.0.0.1:<daemonPort>`). Each bridge gets a distinct origin (its own ephemeral `http://localhost:<proxyPort>`) with `Origin-Agent-Cluster: ?1`, so previewed apps cannot read Web Shell `localStorage`, cookies, or daemon APIs.
 3. **Frame sandboxing:** Keep `sandbox="allow-scripts allow-same-origin allow-forms"` (no `allow-top-navigation`, no `allow-popups`) inside the outer `srcDoc` wrapper whose CSP pins `frame-src ${proxyOrigin}`.
 4. **Authenticated bridge control:** `POST`/`DELETE /api/preview-bridge/sessions` require the existing daemon bearer token and reject unauthenticated requests. The `postMessage` bridge requires both exact `event.origin` matching and the per-bridge random `nonce`.
-5. **Sensitive data scrubbing:** Mask `<input type="password">` values and truncate DOM/console payloads before they enter the composer.
+5. **Sensitive data scrubbing:** Mask `<input type="password">` and `<input type="hidden">` values plus any `[data-sensitive]` subtree, and truncate DOM/console payloads before they enter the composer. Both the HTML snippet and the text preview are derived from the scrubbed clone; if an element cannot be cloned and scrubbed, the snippet is omitted instead of being sent unscrubbed.
 
 ## Rollout phases
 

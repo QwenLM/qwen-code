@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
+  CircleStopIcon,
   CrosshairIcon,
   GlobeIcon,
   MonitorIcon,
@@ -183,6 +184,9 @@ export function WebPreviewPanel({
     baseUrl,
     bridgeEnabled,
     loopbackSupported,
+    // Refresh must mint a new session: the daemon evicts idle bridges, and a
+    // session whose proxy is already gone would otherwise be reloaded as-is.
+    revision,
     stopBridgeSession,
     t,
     token,
@@ -423,6 +427,22 @@ export function WebPreviewPanel({
                     {errorCount}
                   </span>
                 ) : null}
+              </Button>
+            )}
+            {bridgeEnabled && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                title={t('webPreview.stopCaptureHint')}
+                onClick={() => {
+                  setInspecting(false);
+                  setDiagnosticsOpen(false);
+                  setBridgeEnabled(false);
+                }}
+              >
+                <CircleStopIcon />
+                {t('webPreview.stopCapture')}
               </Button>
             )}
             <Button asChild variant="ghost" size="sm" className="ms-auto">

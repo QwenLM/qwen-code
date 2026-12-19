@@ -2626,6 +2626,8 @@ export const ZH: Messages = {
   'webPreview.sendDiagnostics': '发送到对话',
   'webPreview.clearDiagnostics': '清空诊断日志',
   'webPreview.bridgeFailed': '无法启动本地预览审查桥接。',
+  'webPreview.stopCapture': '停止捕获',
+  'webPreview.stopCaptureHint': '撤销审查桥接会话，恢复直连预览',
   'terminal.title': '终端',
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,

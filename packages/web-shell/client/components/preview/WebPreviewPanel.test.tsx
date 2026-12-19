@@ -52,6 +52,61 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+let sessions = 0;
+
+function mockBridgeFetch() {
+  sessions = 0;
+  const fetchMock = vi
+    .fn()
+    .mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (
+        url.endsWith('/api/preview-bridge/sessions') &&
+        init?.method === 'POST'
+      ) {
+        sessions += 1;
+        const id = sessions;
+        const port = 55100 + id;
+        return Promise.resolve({
+          ok: true,
+          status: 201,
+          json: async () => ({
+            bridgeId: `bridge-${id}`,
+            proxyUrl: `http://localhost:${port}/`,
+            proxyOrigin: `http://localhost:${port}`,
+            nonce: `nonce-${id}`,
+            expiresAt: Date.now() + 60_000,
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+function findButton(label: string) {
+  return Array.from(container!.querySelectorAll('button')).find((btn) =>
+    btn.textContent?.includes(label),
+  );
+}
+
+async function mountPanel(
+  url: string,
+  onInsertContext?: (text: string) => void,
+) {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(renderPanel(url, onInsertContext));
+  });
+}
+
+function mountedIframe() {
+  return container!.querySelector('iframe')!;
+}
+
 describe('WebPreviewPanel', () => {
   it('mounts the preview iframe immediately outside the desktop shell', async () => {
     container = document.createElement('div');
@@ -352,5 +407,57 @@ describe('WebPreviewPanel', () => {
       (btn) => btn.textContent?.includes('Inspect'),
     )!;
     expect(inspectButton.disabled).toBe(true);
+  });
+
+  it('revokes the bridge session and restores the direct preview when Stop capture is clicked', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel('http://localhost:4000', vi.fn());
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55101/');
+
+    await act(async () => {
+      findButton('Stop capture')!.click();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:49152/api/preview-bridge/sessions/bridge-1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    // Capture stopped, so the panel must fall back to the direct srcDoc frame.
+    const directIframe = mountedIframe();
+    expect(directIframe.getAttribute('src')).toBeNull();
+    expect(directIframe.getAttribute('srcdoc')).toContain(
+      'http://localhost:4000/',
+    );
+    expect(findButton('Stop capture')).toBeUndefined();
+    vi.unstubAllGlobals();
+  });
+
+  it('mints a fresh bridge session and revokes the previous one on refresh', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel('http://localhost:4000', vi.fn());
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55101/');
+
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh preview"]',
+        )!
+        .click();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:49152/api/preview-bridge/sessions/bridge-1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55102/');
+    vi.unstubAllGlobals();
   });
 });

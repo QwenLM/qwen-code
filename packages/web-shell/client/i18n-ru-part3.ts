@@ -681,6 +681,9 @@ export const RU_PART3: Record<
   'webPreview.sendDiagnostics': 'Отправить в чат',
   'webPreview.clearDiagnostics': 'Очистить диагностику',
   'webPreview.bridgeFailed': 'Не удалось запустить мост инспектора превью.',
+  'webPreview.stopCapture': 'Остановить захват',
+  'webPreview.stopCaptureHint':
+    'Отозвать сессию моста инспектора и вернуться к прямому превью',
   'terminal.title': 'Терминал',
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>

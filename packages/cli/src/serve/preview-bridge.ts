@@ -292,22 +292,27 @@ export function buildPreviewBridgeScript(
     return parts.join(' > ');
   };
 
-  const sanitizedOuterHtml = (el) => {
+  const REDACTED = '[REDACTED]';
+
+  const redactNode = (node) => {
+    const type = (node.getAttribute('type') || '').toLowerCase();
+    if (type !== 'password' && type !== 'hidden' && !node.hasAttribute('data-sensitive')) return;
+    if (node.hasAttribute('value')) node.setAttribute('value', REDACTED);
+    if (node.textContent) node.textContent = REDACTED;
+  };
+
+  // Returns null when the element cannot be cloned and redacted, so callers
+  // omit the snippet instead of falling back to the unsanitized live DOM.
+  const sanitizedClone = (el) => {
     try {
       const clone = el.cloneNode(true);
-      const inputs = clone.matches && clone.matches('input')
-        ? [clone]
-        : Array.from(clone.querySelectorAll ? clone.querySelectorAll('input,textarea,[data-sensitive]') : []);
-      for (const node of inputs) {
-        const type = (node.getAttribute('type') || '').toLowerCase();
-        if (type === 'password' || node.hasAttribute('data-sensitive')) {
-          node.setAttribute('value', '[REDACTED]');
-          if (node.tagName === 'TEXTAREA') node.textContent = '[REDACTED]';
-        }
+      redactNode(clone);
+      for (const node of clone.querySelectorAll('input,textarea,[data-sensitive]')) {
+        redactNode(node);
       }
-      return clip(clone.outerHTML || '', 1500);
+      return clone;
     } catch {
-      return clip(el.outerHTML || '', 1500);
+      return null;
     }
   };
 
@@ -371,14 +376,15 @@ export function buildPreviewBridgeScript(
     const r = el.getBoundingClientRect();
     const keepInspecting = Boolean(event.shiftKey);
     if (!keepInspecting) setInspectMode(false);
+    const safeClone = sanitizedClone(el);
     post('element-picked', {
       url: window.location.href,
       selector: selectorFor(el),
       tagName: el.tagName.toLowerCase(),
       role: el.getAttribute('role') || undefined,
       accessibleName: clip(el.getAttribute('aria-label') || el.getAttribute('title') || '', 120) || undefined,
-      textPreview: clip(el.innerText || el.textContent || '', 200),
-      outerHtmlSnippet: sanitizedOuterHtml(el),
+      textPreview: safeClone ? clip(safeClone.textContent || '', 200) : '',
+      outerHtmlSnippet: safeClone ? clip(safeClone.outerHTML || '', 1500) : '',
       bounds: {
         x: Math.round(r.x),
         y: Math.round(r.y),
@@ -481,8 +487,15 @@ function buildUpstreamHeaders(
   for (const [key, rawValue] of Object.entries(headers)) {
     if (rawValue === undefined) continue;
     const lower = key.toLowerCase();
-    // Never forward daemon auth headers; rewrite host/origin/referer cleanly.
-    if (lower === 'authorization' || lower === 'proxy-authorization') continue;
+    // Never forward daemon auth headers or Web Shell cookies (cookies are
+    // shared across ports on one hostname); rewrite host/origin/referer cleanly.
+    if (
+      lower === 'authorization' ||
+      lower === 'proxy-authorization' ||
+      lower === 'cookie'
+    ) {
+      continue;
+    }
     if (lower === 'host') continue;
     if (lower === 'accept-encoding' && forceIdentityEncoding) continue;
     if (lower === 'origin' && typeof rawValue === 'string') {
@@ -722,6 +735,10 @@ function createBridgeProxyServer(
         if (head.length > 0) upstreamSocket.write(head);
         upstreamSocket.pipe(clientSocket);
         clientSocket.pipe(upstreamSocket);
+        // An actively used HMR connection can run for hours without a single
+        // HTTP request, so proxied frames must count as activity too.
+        clientSocket.on('data', onActivity);
+        upstreamSocket.on('data', onActivity);
       };
 
       if (isHttps) {

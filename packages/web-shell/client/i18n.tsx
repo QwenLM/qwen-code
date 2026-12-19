@@ -2715,6 +2715,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'webPreview.clearDiagnostics': 'Clear captured diagnostics',
   'webPreview.bridgeFailed':
     'Could not start the local preview inspector bridge.',
+  'webPreview.stopCapture': 'Stop capture',
+  'webPreview.stopCaptureHint':
+    'Revoke the inspector bridge session and return to the direct preview',
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>

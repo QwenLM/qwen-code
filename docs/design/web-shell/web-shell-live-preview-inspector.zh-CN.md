@@ -132,6 +132,7 @@ flowchart LR
 - **`WebPreviewPanel.tsx` 工具栏扩展：**
   - 在刷新与桌面/手机视口切换按钮旁增加 **Inspect element** 开关按钮；当当前 URL 为受支持的本地回环开发服务器时可用，非回环地址则禁用并提示原因。
   - 在桥接模式激活时展示 **Console / Errors** 按钮及错误计数角标，点击打开紧凑抽屉/浮层展示近期诊断，提供 **Send to chat** 与 **Clear** 操作。
+  - 在桥接模式激活时展示 **停止捕获** 按钮：点击后退出 Inspect 模式、关闭诊断浮层，通过 `DELETE /api/preview-bridge/sessions/:bridgeId` 撤销桥接会话并恢复直连 `srcDoc` 预览。刷新也会重新申请会话，避免复用已被空闲回收的代理。
 - **路由到所属会话的输入框：**
   - 从 `App.tsx` 经 `ArtifactPanel.tsx` 向 `WebPreviewPanel.tsx` 透传 `onInsertPreviewContext?: (context: PreviewComposerContext) => void`，复用 `onReferenceFile`（`packages/web-shell/client/App.tsx`）相同的 `workspaceContextActive && !dialogOpen && mainView === 'chat'` 与 `tab.workspaceCwd === workspaceCwd` 守卫。
   - 用户点选元素（或点击「发送错误到对话」）后，向输入框插入可移除的紧凑上下文标签（或结构化片段）并自动聚焦输入框，方便直接输入 _“修一下这个元素的对齐”_ 并发送。
@@ -146,10 +147,10 @@ flowchart LR
 ## 安全与隔离约束
 
 1. **SSRF 防护：** 预览代理默认**仅接受回环目标**（`localhost`、`127.0.0.1`、`[::1]`），并显式拒绝所有回环别名下指向 daemon 自身监听端口的地址（与 `parseWebPreviewUrl` 及 Desktop 的 `preview_origin_of` 对齐）。拒绝任意局域网地址及云元数据 IP（如 `169.254.169.254`、RFC1918 私网段）。
-2. **来源隔离：** 代理文档绝不从 daemon 自身来源（`http://127.0.0.1:<daemonPort>`）提供服务。每个桥接使用独立来源（`<bridgeId>.localhost:<proxyPort>`）并附带 `Origin-Agent-Cluster: ?1`，确保被预览应用无法读取 Web Shell 的 `localStorage`、cookie 或调用 daemon API。
+2. **来源隔离：** 代理文档绝不从 daemon 自身来源（`http://127.0.0.1:<daemonPort>`）提供服务。每个桥接使用独立来源（各自临时端口上的 `http://localhost:<proxyPort>`）并附带 `Origin-Agent-Cluster: ?1`，确保被预览应用无法读取 Web Shell 的 `localStorage`、cookie 或调用 daemon API。
 3. **框架沙箱：** 外层 `srcDoc` 包装层继续保持 `frame-src ${proxyOrigin}`，内层保持 `sandbox="allow-scripts allow-same-origin allow-forms"`（不授予 `allow-top-navigation` 与 `allow-popups`）。
 4. **鉴权与消息校验：** `POST`/`DELETE /api/preview-bridge/sessions` 必须通过现有 daemon bearer token 鉴权；`postMessage` 桥接同时校验精确 `event.origin` 与每桥接随机 `nonce`。
-5. **敏感数据脱敏：** 密码输入框值在进入输入框上下文前脱敏，DOM 与控制台载荷按上限裁剪。
+5. **敏感数据脱敏：** 密码输入框与隐藏 `<input>` 的值、以及任何 `[data-sensitive]` 子树在进入输入框上下文前脱敏，DOM 与控制台载荷按上限裁剪。HTML 片段与文本预览均取自脱敏后的克隆节点；若元素无法克隆脱敏，则省略该片段，绝不回退发送未脱敏内容。
 
 ## 分阶段落地计划
 

@@ -2104,6 +2104,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.sendDiagnostics': 'إرسال إلى المحادثة',
   'webPreview.clearDiagnostics': 'مسح التشخيصات الملتقطة',
   'webPreview.bridgeFailed': 'تعذر بدء جسر فحص المعاينة المحلية.',
+  'webPreview.stopCapture': 'إيقاف الالتقاط',
+  'webPreview.stopCaptureHint':
+    'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>

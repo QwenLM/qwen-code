@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import { createServer, type Server } from 'node:http';
-import { connect as netConnect } from 'node:net';
+import { connect as netConnect, type Socket } from 'node:net';
 import {
   injectPreviewBridgeScript,
   mountPreviewBridge,
@@ -25,6 +25,49 @@ function listenServer(server: Server): Promise<number> {
       server.off('error', reject);
       servers.push(server);
       resolve((server.address() as { port: number }).port);
+    });
+  });
+}
+
+interface BridgeSession {
+  bridgeId: string;
+  proxyUrl: string;
+  proxyOrigin: string;
+}
+
+async function createSession(
+  daemonPort: number,
+  upstreamPort: number,
+): Promise<BridgeSession> {
+  const response = await fetch(
+    `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        targetUrl: `http://localhost:${upstreamPort}/`,
+        hostOrigin: `http://127.0.0.1:${daemonPort}`,
+      }),
+    },
+  );
+  expect(response.status).toBe(201);
+  return (await response.json()) as BridgeSession;
+}
+
+function proxyPortOf(session: BridgeSession): number {
+  return Number(new URL(session.proxyOrigin).port);
+}
+
+function proxyAcceptsConnections(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = netConnect(port, '127.0.0.1');
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => {
+      socket.destroy();
+      resolve(false);
     });
   });
 }
@@ -251,5 +294,117 @@ describe('mountPreviewBridge', () => {
       },
     );
     expect(res.status).toBe(400);
+  });
+
+  it('never forwards browser cookies upstream over HTTP or WebSocket', async () => {
+    const seenHttpCookies: Array<string | undefined> = [];
+    const seenUpgradeCookies: Array<string | undefined> = [];
+    const upstream = createServer((req, res) => {
+      seenHttpCookies.push(req.headers.cookie);
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    upstream.on('upgrade', (req, socket) => {
+      seenUpgradeCookies.push(req.headers.cookie);
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+      );
+      socket.end();
+    });
+    const upstreamPort = await listenServer(upstream);
+
+    const app = express();
+    app.use(express.json());
+    const daemonServer = createServer(app);
+    const daemonPort = await listenServer(daemonServer);
+    disposers.push(
+      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
+    );
+    const session = await createSession(daemonPort, upstreamPort);
+    const proxyPort = proxyPortOf(session);
+
+    await fetch(session.proxyUrl, {
+      headers: { cookie: 'qwen-oauth=secret; session=abc' },
+    });
+    expect(seenHttpCookies).toEqual([undefined]);
+
+    await new Promise<void>((resolve, reject) => {
+      const socket = netConnect(proxyPort, '127.0.0.1', () => {
+        socket.write(
+          `GET /hmr HTTP/1.1\r\nHost: localhost:${proxyPort}\r\nCookie: qwen-oauth=secret\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+        );
+      });
+      socket.once('data', () => {
+        socket.destroy();
+        resolve();
+      });
+      socket.on('error', reject);
+    });
+    expect(seenUpgradeCookies).toEqual([undefined]);
+  });
+
+  it('keeps an actively used HMR bridge alive past the idle TTL', async () => {
+    const upgradeSockets: Socket[] = [];
+    let hmrSocket: Socket | undefined;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const upstream = createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok');
+      });
+      upstream.on('upgrade', (_req, socket) => {
+        // Upgraded sockets leave the server's connection tracking, so the
+        // suite teardown cannot close them; destroy them explicitly.
+        upgradeSockets.push(socket);
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+        );
+        socket.on('data', (chunk) => socket.write(chunk));
+      });
+      const upstreamPort = await listenServer(upstream);
+
+      const app = express();
+      app.use(express.json());
+      const daemonServer = createServer(app);
+      const daemonPort = await listenServer(daemonServer);
+      disposers.push(
+        mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
+      );
+
+      const active = await createSession(daemonPort, upstreamPort);
+      const idle = await createSession(daemonPort, upstreamPort);
+
+      hmrSocket = await new Promise<Socket>((resolve, reject) => {
+        const socket = netConnect(proxyPortOf(active), '127.0.0.1', () => {
+          socket.write(
+            `GET /hmr HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+          );
+        });
+        socket.once('data', () => resolve(socket));
+        socket.on('error', reject);
+      });
+      const sendHmrFrame = (frame: string) =>
+        new Promise<void>((resolve, reject) => {
+          hmrSocket!.once('data', (chunk) => {
+            if (chunk.toString().includes(frame)) resolve();
+            else reject(new Error(`unexpected frame ${chunk.toString()}`));
+          });
+          hmrSocket!.write(frame);
+        });
+
+      await sendHmrFrame('frame-1');
+      vi.setSystemTime(Date.now() + 31 * 60 * 1000);
+      await sendHmrFrame('frame-2');
+
+      // Creating a session runs the daemon's idle sweep.
+      await createSession(daemonPort, upstreamPort);
+
+      expect(await proxyAcceptsConnections(proxyPortOf(active))).toBe(true);
+      expect(await proxyAcceptsConnections(proxyPortOf(idle))).toBe(false);
+    } finally {
+      hmrSocket?.destroy();
+      for (const socket of upgradeSockets) socket.destroy();
+      vi.useRealTimers();
+    }
   });
 });

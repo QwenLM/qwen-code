@@ -2498,6 +2498,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.sendDiagnostics': '傳送到對話',
   'webPreview.clearDiagnostics': '清空診斷日誌',
   'webPreview.bridgeFailed': '無法啟動本地預覽審查橋接。',
+  'webPreview.stopCapture': '停止擷取',
+  'webPreview.stopCaptureHint': '撤銷審查橋接工作階段，恢復直接預覽',
   'terminal.title': '終端',
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
