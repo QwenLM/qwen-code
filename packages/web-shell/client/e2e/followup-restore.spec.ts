@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from './utils/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -14,9 +14,9 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('restores verified follow-ups on return and reload only in the original tab @smoke', async ({
-  page,
-}, info) => {
+const STORAGE_KEY = 'qwen:followup:v1';
+
+async function setupFollowupSession(page: Page, info: TestInfo) {
   const workspaceCwd = '/tmp/followup';
   const sessionId = 'followup-a';
   const other = 'followup-b';
@@ -39,18 +39,6 @@ test('restores verified follow-ups on return and reload only in the original tab
   const ready = async (id: string) => {
     await daemon.sse.waitForConnection(id);
     await daemon.sendEvent(replayCompleteEvent({ sessionId: id }));
-  };
-  const open = async (id: string) => {
-    const count = async () =>
-      (await daemon.sse.connections()).filter((c) => c.sessionId === id).length;
-    const before = await count();
-    await page
-      .locator('[data-sidebar-shell]')
-      .getByText(id, { exact: true })
-      .first()
-      .click();
-    await expect.poll(count).toBeGreaterThan(before);
-    await ready(id);
   };
   await page.goto(`/session/${sessionId}?lang=en`);
   await ready(sessionId);
@@ -89,6 +77,46 @@ test('restores verified follow-ups on return and reload only in the original tab
   await expect(ghost).toHaveText(suggestions[0]);
   await expect(chips).toHaveText([suggestions[1]]);
   scenario.events = [user, assistantTextEvent(answer, { id: 2, sessionId })];
+  return {
+    sessionId,
+    other,
+    answer,
+    suggestions,
+    scenario,
+    options,
+    daemon,
+    ready,
+    chips,
+    ghost,
+  };
+}
+
+test('restores verified follow-ups on session switch and same-tab reload @smoke', async ({
+  page,
+}, info) => {
+  const {
+    sessionId,
+    other,
+    answer,
+    suggestions,
+    scenario,
+    daemon,
+    ready,
+    chips,
+    ghost,
+  } = await setupFollowupSession(page, info);
+  const open = async (id: string) => {
+    const count = async () =>
+      (await daemon.sse.connections()).filter((c) => c.sessionId === id).length;
+    const before = await count();
+    await page
+      .locator('[data-sidebar-shell]')
+      .getByText(id, { exact: true })
+      .first()
+      .click();
+    await expect.poll(count).toBeGreaterThan(before);
+    await ready(id);
+  };
   scenario.branch = {
     sessionId: other,
     displayName: other,
@@ -112,21 +140,43 @@ test('restores verified follow-ups on return and reload only in the original tab
   await page.screenshot({ path: info.outputPath('restored.png') });
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);
-  const key = 'qwen:followup:v1';
   const cached = await page.evaluate(
     (name) => sessionStorage.getItem(name),
-    key,
+    STORAGE_KEY,
   );
   expect(cached).toContain(suggestions[0]);
   expect(cached).not.toContain(answer);
   expect(
-    await page.evaluate((name) => localStorage.getItem(name), key),
+    await page.evaluate((name) => localStorage.getItem(name), STORAGE_KEY),
+  ).toBeNull();
+  await daemon.sendEvent(
+    userTextEvent('Next request', { sessionId, promptId: 'next', id: 5 }),
+  );
+  await expect(chips).toHaveCount(0);
+  expect(
+    await page.evaluate((name) => sessionStorage.getItem(name), STORAGE_KEY),
+  ).toBeNull();
+});
+
+test('does not restore inherited follow-ups in a fresh tab @smoke', async ({
+  page,
+}, info) => {
+  const { sessionId, answer, suggestions, scenario, options } =
+    await setupFollowupSession(page, info);
+  const cached = await page.evaluate(
+    (name) => sessionStorage.getItem(name),
+    STORAGE_KEY,
+  );
+  expect(cached).toContain(suggestions[0]);
+  expect(cached).not.toContain(answer);
+  expect(
+    await page.evaluate((name) => localStorage.getItem(name), STORAGE_KEY),
   ).toBeNull();
   const peer = await page.context().newPage();
   // A newly opened window can inherit the opener's session storage.
   await peer.addInitScript(
     ({ name, value }) => sessionStorage.setItem(name, value),
-    { name: key, value: cached! },
+    { name: STORAGE_KEY, value: cached! },
   );
   const peerDaemon = await installMockDaemon(peer, scenario, options);
   await peer.goto(`/session/${sessionId}?lang=en`);
@@ -136,14 +186,7 @@ test('restores verified follow-ups on return and reload only in the original tab
   await expect(peer.locator('[data-web-shell-followup-chip]')).toHaveCount(0);
   await expect(peer.locator('.cm-followup-ghost')).toHaveCount(0);
   expect(
-    await peer.evaluate((name) => sessionStorage.getItem(name), key),
+    await peer.evaluate((name) => sessionStorage.getItem(name), STORAGE_KEY),
   ).toBeNull();
   await peer.close();
-  await daemon.sendEvent(
-    userTextEvent('Next request', { sessionId, promptId: 'next', id: 5 }),
-  );
-  await expect(chips).toHaveCount(0);
-  expect(
-    await page.evaluate((name) => sessionStorage.getItem(name), key),
-  ).toBeNull();
 });
