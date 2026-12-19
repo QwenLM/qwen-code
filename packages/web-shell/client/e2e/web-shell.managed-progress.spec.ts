@@ -414,21 +414,21 @@ test('Managed tool details load only after expansion and remain readable after r
     '[data-transcript-tool-call-id="p1:item-saved-shell"]',
   );
   const old = list.locator('[data-transcript-tool-call-id="p1:item-old-read"]');
-  await read.getByRole('button').first().click();
+  await read.locator('div[role="button"][aria-expanded]').first().click();
   await expect(read).toContainText(
     'Hosted file tools require file_path relative',
   );
   expect(fixture.detailRequests).toEqual([
     { sessionId: SESSION_ID, itemId: 'item-saved-read' },
   ]);
-  await shell.getByRole('button').first().click();
+  await shell.locator('div[role="button"][aria-expanded]').first().click();
   await expect(shell).toContainText("printf 'saved shell output'");
   await expect(shell).toContainText('saved shell output\nExit Code: 0');
   expect(fixture.detailRequests).toEqual([
     { sessionId: SESSION_ID, itemId: 'item-saved-read' },
     { sessionId: SESSION_ID, itemId: 'item-saved-shell' },
   ]);
-  await old.getByRole('button').first().click();
+  await old.locator('div[role="button"][aria-expanded]').first().click();
   await expect(old).toContainText('Output is unavailable for this tool call.');
   await expect.poll(() => fixture.detailRequests.length).toBe(3);
   await testInfo.attach('managed-tool-details', {
@@ -489,12 +489,21 @@ test('Managed MCP, write and other cards load saved details and explain missing 
   expect(fixture.detailRequests).toEqual([]);
   const line = (item: string) =>
     list.locator(`[data-transcript-tool-call-id="p1:${item}"]`);
-  await line('item-saved-mcp').getByRole('button').first().click();
+  await line('item-saved-mcp')
+    .locator('div[role="button"][aria-expanded]')
+    .first()
+    .click();
   await expect(line('item-saved-mcp')).toContainText('open pull requests');
   await expect(line('item-saved-mcp')).toContainText('pull request 17');
-  await line('item-saved-write').getByRole('button').first().click();
+  await line('item-saved-write')
+    .locator('div[role="button"][aria-expanded]')
+    .first()
+    .click();
   await expect(line('item-saved-write')).toContainText('drafted content');
-  await line('item-saved-fetch').getByRole('button').first().click();
+  await line('item-saved-fetch')
+    .locator('div[role="button"][aria-expanded]')
+    .first()
+    .click();
   await expect(line('item-saved-fetch')).toContainText(
     'Arguments are too large to show.',
   );
@@ -515,7 +524,9 @@ test('Managed MCP, write and other cards load saved details and explain missing 
     'item-saved-write',
     'item-saved-fetch',
   ]) {
-    const toggle = line(item).getByRole('button').first();
+    const toggle = line(item)
+      .locator('div[role="button"][aria-expanded]')
+      .first();
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await toggle.click();
@@ -533,7 +544,10 @@ test('Managed MCP, write and other cards load saved details and explain missing 
   await expect(groupButton).toHaveAttribute('aria-expanded', 'false');
   await groupButton.click();
   await expect(groupButton).toHaveAttribute('aria-expanded', 'true');
-  await line('item-saved-mcp').getByRole('button').first().click();
+  await line('item-saved-mcp')
+    .locator('div[role="button"][aria-expanded]')
+    .first()
+    .click();
   await expect(line('item-saved-mcp')).toContainText('pull request 17');
   expect(fixture.detailRequests).toEqual(
     ['item-saved-mcp', 'item-saved-write', 'item-saved-fetch'].map(
