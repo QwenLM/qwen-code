@@ -294,3 +294,47 @@ it('matches whitespace-padded tool call ids on both sides', () => {
     records: ['item_tool_1'],
   });
 });
+
+it('drops the tool call id when one message holds two matching occurrences', () => {
+  const row: TrajectoryToolRow = {
+    kind: 'tool',
+    key: 'tool:call-shared',
+    turnIndex: 1,
+    depth: 0,
+    block: {
+      kind: 'tool',
+      toolCallId: 'call-shared',
+      sourceRecordIds: ['item_tool_x'],
+    } as TrajectoryToolRow['block'],
+  };
+  const messages = [
+    {
+      id: 'msg-one',
+      role: 'tool_group' as const,
+      timestamp: 1,
+      sourceRecordIds: ['item_tool_x'],
+      tools: [
+        {
+          callId: 'turn-1:item_tool_x',
+          toolCallId: 'call-shared',
+          toolName: 'read_file',
+          status: 'completed' as const,
+          sourceRecordIds: ['item_tool_x'],
+        },
+        {
+          callId: 'turn-1:item_tool_x:retry',
+          toolCallId: 'call-shared',
+          toolName: 'read_file',
+          status: 'completed' as const,
+          sourceRecordIds: ['item_tool_x'],
+        },
+      ],
+    },
+  ];
+
+  expect(chatTarget(messages, row)).toEqual({
+    id: 'msg-one',
+    callId: undefined,
+    records: ['item_tool_x'],
+  });
+});

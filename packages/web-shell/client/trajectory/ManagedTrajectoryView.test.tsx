@@ -18,6 +18,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import { ManagedTrajectoryView } from './ManagedTrajectoryView';
+import type { ManagedTrajectoryNavigation } from './use-managed-trajectory-navigation';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionEvent,
@@ -306,6 +307,10 @@ async function render(
   capabilities:
     | ManagedAgentSessionSummary['capabilities']
     | undefined = SESSION_CAPABILITIES,
+  options?: {
+    active?: boolean;
+    navigation?: ManagedTrajectoryNavigation;
+  },
 ): Promise<HTMLElement> {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -318,6 +323,8 @@ async function render(
           provider={provider}
           sessionId={sessionId}
           clientId="client-1"
+          active={options?.active ?? true}
+          navigation={options?.navigation}
           session={capabilities ? { capabilities } : undefined}
         />
       </I18nProvider>,
@@ -1001,5 +1008,28 @@ describe('ManagedTrajectoryView', () => {
     expect(panel!.textContent).toContain('second prompt');
     expect(panel!.textContent).toContain('Read README.md');
     expect(panel!.textContent).toContain('Search CHANGELOG.md');
+  });
+
+  it('does not apply a navigation target while the keep-alive view is inactive', async () => {
+    const consume = vi.fn();
+    const { provider } = stubProvider(HISTORY_EVENTS);
+    const container = await render(provider, 's1', SESSION_CAPABILITIES, {
+      active: false,
+      navigation: {
+        sessionId: 's1',
+        target: { callId: 'call-1', records: ['i1'] },
+        consume,
+        locate: () => true,
+      },
+    });
+    await flush();
+    const panel = container.querySelector('[data-testid="trajectory-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('Read note.txt');
+    expect(consume).not.toHaveBeenCalled();
+    expect(panel!.querySelectorAll('[aria-selected="true"]').length).toBe(0);
+    expect(container.textContent).not.toContain(
+      'No unique match in the loaded history of the current session.',
+    );
   });
 });

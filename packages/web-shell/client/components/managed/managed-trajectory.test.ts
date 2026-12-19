@@ -1334,6 +1334,25 @@ describe('managedTrajectoryLiveFrames', () => {
       ),
     ).toEqual([]);
   });
+
+  it('trims a padded live tool call id on the started frame', () => {
+    const frames = managedTrajectoryLiveFrames(
+      event(18, 'tool_started', {
+        toolCallId: '  call-trim  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      }),
+    );
+    expect(frames).toHaveLength(1);
+    const update = (frames[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(extractToolLifecycle(update)).toMatchObject({
+      kind: 'tool',
+      executionId: 'call-trim',
+      callId: 'call-trim',
+      phase: 'started',
+    });
+  });
 });
 
 describe('createManagedTrajectoryLiveFeed', () => {
@@ -1459,6 +1478,41 @@ describe('createManagedTrajectoryLiveFeed', () => {
         phase: 'ended',
         executionDurationMs: 777,
       },
+    ]);
+  });
+
+  it('settles a live tool against a padded activity call id', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured(' call-1 ', '40')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    const lifecycle = frames.flatMap((frame) => {
+      const update = (
+        frame.data as { update?: Record<string, unknown> } | undefined
+      )?.update;
+      return update ? [extractToolLifecycle(update)] : [];
+    });
+    expect(lifecycle).toMatchObject([
+      { callId: 'call-1', phase: 'started' },
+      { callId: 'call-1', phase: 'ended', executionDurationMs: 40 },
     ]);
   });
 

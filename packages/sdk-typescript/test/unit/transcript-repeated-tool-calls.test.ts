@@ -210,4 +210,36 @@ describe('shared transcript reducer with repeated tool call ids', () => {
       'cancelled',
     ]);
   });
+
+  it('applies a segment-scoped nameOnly update to its own occurrence', () => {
+    const state = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+      toolUpdate('call_shared', {
+        status: 'pending',
+        segmentId: 'item_tool_1',
+      }),
+      toolUpdate('call_shared', {
+        status: 'pending',
+        segmentId: 'item_tool_2',
+      }),
+    ]);
+    expect(toolBlocks(state).map((block) => block.toolName)).toEqual([
+      undefined,
+      undefined,
+    ]);
+
+    const renamed = reduceDaemonTranscriptEvents(state, [
+      {
+        type: 'tool.update',
+        toolCallId: 'call_shared',
+        toolName: 'read_file',
+        nameOnly: true,
+        segmentId: 'item_tool_1',
+      } as DaemonUiEvent,
+    ]);
+
+    expect(toolBlocks(renamed).map((block) => block.toolName)).toEqual([
+      'read_file',
+      undefined,
+    ]);
+  });
 });
