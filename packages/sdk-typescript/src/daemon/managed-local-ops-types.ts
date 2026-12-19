@@ -6,6 +6,38 @@
 
 export type ManagedLocalLogSource = 'server' | 'harness';
 
+export interface ManagedLocalOpsHarnessSuspension {
+  cleanSuspensions: number;
+  revertedAttempts: number;
+  eligibilityFailures: number;
+  blockedTeardowns: number;
+  openBusyRefusals: number;
+  coldOpens: number;
+  coldOpenTotalMs: number;
+  approvalColdOpens: number;
+  parkRefusalTotal: number;
+}
+
+export interface ManagedLocalOpsBackupMeta {
+  lastSuccessfulCliVersion?: string;
+  lastBackupAt?: string;
+  lastBackupReason?: string;
+  backupCount: number;
+}
+
+export interface ManagedLocalOpsRuntimeConfig {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+  approvalMode?: string;
+  modelCount?: number;
+  defaultModelId?: string;
+  mcpManifestActive?: boolean;
+  hookManifestActive?: boolean;
+  totalManagedRssBytes?: number;
+}
+
 export interface ManagedLocalOpsWorkerItem {
   id: string;
   state: string;
@@ -13,6 +45,8 @@ export interface ManagedLocalOpsWorkerItem {
   alive: boolean;
   sameBoot: boolean | null;
   version: number;
+  rssBytes?: number;
+  startedAt?: string;
 }
 
 export interface ManagedLocalOpsStatusResponse {
@@ -20,14 +54,17 @@ export interface ManagedLocalOpsStatusResponse {
   generatedAt: string;
   overallStatus: 'ok' | 'degraded' | 'error';
   dataDirectory: string | null;
+  runtime?: ManagedLocalOpsRuntimeConfig;
   java: {
     status: 'up' | 'down' | 'degraded' | 'unreachable';
     ready: boolean;
     httpStatus: number | null;
     pid: number | null;
     pidAlive: boolean | null;
+    rssBytes?: number;
     actuatorStatus: string | null;
     components: Record<string, string>;
+    componentDetails?: Record<string, string>;
     checkedAt: string;
     latencyMs: number;
     error?: string;
@@ -38,11 +75,14 @@ export interface ManagedLocalOpsStatusResponse {
     pollStatus: string | null;
     pid: number | null;
     pidAlive: boolean | null;
+    rssBytes?: number;
     instanceId: string | null;
+    bootId?: string;
     startedAt: string | null;
     lastPollAt: string | null;
     updatedAt: string | null;
     stale: boolean;
+    suspension?: ManagedLocalOpsHarnessSuspension;
     error?: string;
   };
   storage: {
@@ -51,9 +91,13 @@ export interface ManagedLocalOpsStatusResponse {
     dataDirectoryBytesTruncated: boolean;
     databaseBytes: number | null;
     logsBytes: number | null;
+    backupsBytes?: number | null;
+    workspacesBytes?: number | null;
+    runtimeBytes?: number | null;
     diskFreeBytes: number | null;
     diskTotalBytes: number | null;
     diskUsedPercent: number | null;
+    backupMeta?: ManagedLocalOpsBackupMeta;
     error?: string;
   };
   workers: {
@@ -64,6 +108,8 @@ export interface ManagedLocalOpsStatusResponse {
     retiring: number;
     retired: number;
     stale: number;
+    totalRssBytes?: number;
+    rssSampled?: number;
     truncated: boolean;
     itemsTruncated: boolean;
     items: ManagedLocalOpsWorkerItem[];

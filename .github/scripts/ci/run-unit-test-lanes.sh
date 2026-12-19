@@ -344,9 +344,10 @@ rpc_only_failure_text() {
 suite_args=("$@")
 
 # The trusted base selected packages/web-shell: run its audited downstream unit
-# test closure (web-shell, vscode-ide-companion, CLI export/manifest tests, and
-# web-shell/web-templates contract script tests) across both Linux shards with
-# normal failure propagation and RPC retry handling.
+# test closure (web-shell, vscode-ide-companion, CLI manifest tests, the serve
+# package's HTML export test, and web-shell/web-templates contract script
+# tests) across both Linux shards with normal failure propagation and RPC
+# retry handling.
 #
 # The classifier's manifest audit only sees package dependencies, so the
 # closure also names the suites that reach `packages/web-shell/client/`
@@ -359,7 +360,6 @@ if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
     --workspace=packages/vscode-ide-companion || rc=$?
   NODE_OPTIONS="$workspace_node_options" run_suite \
     npm run test:ci --workspace=packages/cli -- \
-    src/ui/utils/export/formatters/html.test.ts \
     src/commands/review/lib/manifest-repository-context.committed.test.ts \
     src/commands/channel/session-scope-parity.test.ts \
     src/serve/routes/autofix-pr-watches.test.ts \
@@ -370,6 +370,14 @@ if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
   cli_rc=$?
   if [ "$rc" -eq 0 ] && [ "$cli_rc" -ne 0 ]; then
     rc=$cli_rc
+  fi
+  NODE_OPTIONS="$workspace_node_options" run_suite \
+    npm run test:ci --workspace=packages/serve -- \
+    src/support/ui/utils/export/formatters/html.test.ts \
+    "${suite_args[@]}"
+  serve_rc=$?
+  if [ "$rc" -eq 0 ] && [ "$serve_rc" -ne 0 ]; then
+    rc=$serve_rc
   fi
   NODE_OPTIONS="$workspace_node_options" run_suite \
     npm run test:ci --workspace=packages/core -- \
