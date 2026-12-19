@@ -456,6 +456,13 @@ public class ManagedAgentProperties
             throw new IllegalStateException(
                     "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
         }
+        // Pull channels no longer forward this value to the SDK builder, so its
+        // refusal has to live here or a negative override would bind silently.
+        Duration harnessHeartbeat = harness.getHeartbeatInterval();
+        if (harnessHeartbeat == null || harnessHeartbeat.isNegative()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.harness.heartbeat-interval must be zero or positive");
+        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
