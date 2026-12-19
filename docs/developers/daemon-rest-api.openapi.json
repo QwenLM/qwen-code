@@ -4227,6 +4227,26 @@
           },
           "pr": {
             "$ref": "#/components/schemas/SessionPrInput"
+          },
+          "unbindPr": {
+            "$ref": "#/components/schemas/SessionPrUnbindInput"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnbindInput": {
+        "type": "object",
+        "description": "Remove an existing pull request binding from the session. Mutually exclusive with `pr` in the same request; requires the `session_pr_unbind` capability.",
+        "required": ["number"],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\u0000-\\u001F\\u007F]*$"
           }
         },
         "additionalProperties": false
@@ -4533,6 +4553,10 @@
             "items": {
               "$ref": "#/components/schemas/SessionPr"
             }
+          },
+          "unboundPr": {
+            "$ref": "#/components/schemas/SessionPr",
+            "description": "Present when an `unbindPr` request matched and removed a binding; omitted when no binding matched."
           }
         },
         "additionalProperties": false

@@ -28,6 +28,7 @@ import { READ_ALOUD_MESSAGES_ZH } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
@@ -703,6 +704,15 @@ export const ZH: Messages = {
   'gitMode.worktree': 'Worktree 隔离',
   'gitMode.worktreeDesc': '发送首条消息时自动创建独立副本',
   'gitMode.confirmBranch': '创建分支',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'gitMode.worktreeBaseRefLabel': '基准引用',
+        'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+        'gitMode.worktreeHint':
+          '可选——基准留空使用当前 HEAD；分支留空保持分离检出',
+        'gitMode.confirmWorktree': '创建工作树',
+      }),
   'gitMode.resetToCurrent': '恢复当前分支',
   'gitLog.title': '提交历史',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} 条提交`,
@@ -803,6 +813,13 @@ export const ZH: Messages = {
   'sessionsOverview.bindPrFailed': '绑定 PR 失败',
   'sessionsOverview.bindPrUnavailable':
     '当前工作区不是 git 仓库，无法按编号查询 PR。请改用完整 PR URL。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sessionsOverview.boundPrsLabel': '已绑定 PR',
+        'sessionsOverview.unbindPrAction': (v) => `移除 PR #${v?.number ?? ''}`,
+        'sessionsOverview.unbindPrFailed': '取消绑定 PR 失败',
+      } satisfies Messages)),
   'workspace.paneLabel': (v) => `工作区：${v?.['name'] ?? ''}`,
   // Tool display names (chat-stream badge labels). Keyed by `toolName.<wire>`;
   // a wire name with no entry here falls back to the English display name via
@@ -3067,6 +3084,12 @@ export const ZH: Messages = {
     '请先打开另一个对话，再删除当前无工作区会话',
   'sidebar.deleteConfirmDescription': (v) =>
     `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.deleteConfirmWorktreeHint':
+          '干净的托管 worktree 会自动删除；有未提交改动的 worktree 会保留在磁盘上。',
+      }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
   'retryStatus.compact': (v) => {
@@ -3399,10 +3422,11 @@ export const ZH: Messages = {
   'localCommand.logNoWorkspace': '当前还没有可用于查看历史的工作区。',
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
-  'prCommand.usage': '用法：/pr <编号 | url>',
+  'prCommand.usage': '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
   'prCommand.noneBound': '本会话尚未绑定 PR。',
   'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
-  'prCommand.invalidRef': '无效的 PR 引用。用法：/pr <编号 | url>',
+  'prCommand.invalidRef':
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
   'prCommand.resolveFailed': (v) =>
     `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -3414,6 +3438,20 @@ export const ZH: Messages = {
   'prCommand.bindFailed': (v) => `绑定 PR #${v?.number ?? ''} 失败。`,
   'prCommand.bindFailedWithMessage': (v) =>
     `绑定 PR #${v?.number ?? ''} 失败：${v?.message ?? ''}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'prCommand.unbound': (v) =>
+          `已取消绑定本会话的 PR #${v?.number ?? ''}：${v?.url ?? ''}`,
+        'prCommand.notBound': (v) => `PR #${v?.number ?? ''} 未绑定到本会话。`,
+        'prCommand.urlMismatch': (v) =>
+          `本会话上的 PR #${v?.number ?? ''} 绑定的是其他 URL：${v?.url ?? ''}`,
+        'prCommand.unbindFailed': (v) =>
+          `取消绑定 PR #${v?.number ?? ''} 失败。`,
+        'prCommand.unbindFailedWithMessage': (v) =>
+          `取消绑定 PR #${v?.number ?? ''} 失败：${v?.message ?? ''}`,
+        'prCommand.unbindUnsupported': '当前 daemon 不支持取消绑定拉取请求。',
+      } satisfies Messages)),
   'prCommand.readFailed': '无法读取本会话的 PR 绑定。',
   'prCommand.attachmentsUnsupported': '使用 /pr 前请先移除附件。',
   'local.agents': '管理智能体',
@@ -5708,6 +5746,7 @@ export const ZH: Messages = {
   ...WORKSPACE_REGISTRATION_MESSAGES_ZH,
   ...ARTIFACT_LIBRARY_MESSAGES_ZH,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH,
   ...MANAGED_DELIVERABLES_MESSAGES_ZH,
   ...MANAGED_MCP_MESSAGES_ZH,
   ...MANAGED_EXTENSION_MESSAGES_ZH,
