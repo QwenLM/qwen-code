@@ -252,3 +252,45 @@ it('disambiguates same-item assistant and folded thinking segments by segmentId'
   expect(chatTarget(messages, thought1)?.id).toBe('summary-run:g1');
   expect(chatTarget(messages, thought2)?.id).toBe('summary-run:g2');
 });
+
+it('matches whitespace-padded tool call ids on both sides', () => {
+  const row: TrajectoryToolRow = {
+    kind: 'tool',
+    key: 'tool:call-padded',
+    turnIndex: 1,
+    depth: 0,
+    block: {
+      kind: 'tool',
+      toolCallId: '  call-padded  ',
+      sourceRecordIds: ['item_tool_1'],
+    } as TrajectoryToolRow['block'],
+  };
+  const messages = [
+    {
+      id: 'msg-1',
+      role: 'tool_group' as const,
+      sourceRecordIds: ['item_tool_1'],
+      tools: [
+        {
+          callId: 'turn-1:item_tool_1',
+          toolCallId: ' call-padded ',
+          toolName: 'read_file',
+          status: 'completed' as const,
+          sourceRecordIds: ['item_tool_1'],
+        },
+      ],
+    },
+  ];
+
+  expect(
+    trajectoryTarget([row], {
+      callId: ' call-padded ',
+      records: ['item_tool_1'],
+    }),
+  ).toBe('tool:call-padded');
+  expect(chatTarget(messages, row)).toEqual({
+    id: 'msg-1',
+    callId: 'turn-1:item_tool_1',
+    records: ['item_tool_1'],
+  });
+});

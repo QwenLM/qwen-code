@@ -925,4 +925,81 @@ describe('ManagedTrajectoryView', () => {
     // s2 is idle by now, so a late bump from s1 would re-read its window.
     expect(getTranscript.mock.calls.length).toBe(before);
   });
+
+  it('renders repeated tool call ids as separate rows per persisted item', async () => {
+    const { provider } = stubProvider(
+      [
+        event(1, 'accepted', {
+          itemId: 'item_t1_input',
+          prompt: [{ type: 'text', text: 'first prompt' }],
+        }),
+        event(
+          2,
+          'tool_requested',
+          {
+            itemId: 'item_t1_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'read_file',
+            title: 'Read README.md',
+            status: 'pending',
+          },
+          2000,
+        ),
+        event(
+          3,
+          'tool_completed',
+          {
+            itemId: 'item_t1_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'read_file',
+            title: 'Read README.md',
+            status: 'completed',
+          },
+          3000,
+        ),
+        event(
+          4,
+          'accepted',
+          {
+            itemId: 'item_t2_input',
+            prompt: [{ type: 'text', text: 'second prompt' }],
+          },
+          4000,
+        ),
+        event(
+          5,
+          'tool_requested',
+          {
+            itemId: 'item_t2_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'grep_search',
+            title: 'Search CHANGELOG.md',
+            status: 'pending',
+          },
+          5000,
+        ),
+        event(
+          6,
+          'tool_completed',
+          {
+            itemId: 'item_t2_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'grep_search',
+            title: 'Search CHANGELOG.md',
+            status: 'completed',
+          },
+          6000,
+        ),
+      ],
+      [],
+    );
+    const container = await render(provider);
+    await flush();
+    const panel = container.querySelector('[data-testid="trajectory-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('first prompt');
+    expect(panel!.textContent).toContain('second prompt');
+    expect(panel!.textContent).toContain('Read README.md');
+    expect(panel!.textContent).toContain('Search CHANGELOG.md');
+  });
 });

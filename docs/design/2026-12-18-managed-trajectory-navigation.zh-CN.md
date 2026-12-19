@@ -45,8 +45,12 @@ Web Shell 已经将共享的 `TrajectoryPanel` 复用于 Managed Agent 会话（
   - 在 `toolFrame` 中附加 `_meta: transcriptIdentity(data)`，让 Managed `ToolCallBlock` 携带 `sourceRecordIds: [itemId]` 用于同调用 ID 的实例消歧。
 - **双向匹配（`trajectory-links.ts`、`ToolGroup.tsx`、`MessageItem.tsx`、`AssistantMessage.tsx`）**：
   - 为 `ChatTarget` 的 records 变体增加可选 `segmentId?: string`，两端均存在 `segmentId` 时要求精确相等。
-  - `ToolGroup` 直接在属性中传入 `callId: tool.toolCallId?.trim() || tool.callId`（不向文档导出闭包引入任何新依赖）。
+  - `ToolGroup` 直接在属性中传入 `callId: tool.toolCallId?.trim() || tool.callId`（不向文档导出闭包引入任何新依赖）；Managed 事件投影、对话消息投影与轨迹帧构造均在边界处对 `toolCallId` 做 trim，链接匹配两端统一按 trim 后的 ID 比较。
   - `chatTarget` 匹配工具时同时检查 `tool.callId === callId || tool.toolCallId === callId`，按 `sameOccurrence(tool.sourceRecordIds ?? message.sourceRecordIds, row.block.sourceRecordIds)` 消歧，并返回**对话侧的 `tool.callId`**，使 `MessageList.scrollToMessage` 无需改动即可直接展开并闪烁高亮对应工具行。
+- **共享 reducer 的重复工具调用 ID 消歧（`packages/sdk-protocol/src/ui/transcript.ts`）**：
+  - Managed 模型可能在跨 Turn 复用同一 provider `toolCallId`，而 reducer 原先仅按 `toolCallId` 索引工具块，会把两次调用合并为一行。
+  - `tool.update` 现在按 `segmentId`（每个 Managed 工具帧上持久化的 item id）解析目标块：若映射块携带不同且非空的 `segmentId`，则不能再接收该更新，reducer 会更新 `segmentId` 相同的块或新建块。Daemon 工具帧不带 `segmentId`（同一次调用的创建帧与结果帧本来就携带不同记录 ID），因此继续沿用裸 call-id 映射不变。
+  - 回合取消改为遍历全部保留的工具块而非 call-id 映射，确保所有在飞 occurrence 都落定。
 
 ### 2. 导航 Hook 与右栏桥接
 
@@ -54,7 +58,7 @@ Web Shell 已经将共享的 `TrajectoryPanel` 复用于 Managed Agent 会话（
 - 新增零 daemon 依赖的 `useManagedTrajectoryNavigation`（`client/trajectory/use-managed-trajectory-navigation.ts`），以 `${provider.storageKey}\0${sessionId}` 作为归属键实现跨 provider 隔离：
   - 仅在 `sessionId`、`canOpenTrajectory` 和 `interactive` 均满足时提供 `trajectorySessionId`、`openFromChat` 与 `trajectoryNavigation`。
   - 右栏关闭、`interactive` 变为 `false` 或 `(provider, sessionId)` 归属变化时自动清理挂起跳转。
-- 通过 `ManagedRightPanel` -> `managedTrajectoryContribution` -> `ManagedTrajectoryView` 透传 `trajectoryNavigation`，由 `ManagedTrajectoryView` 绑定自身的 `loadPage` 组装成 `TrajectoryNavigation`（满足 `TrajectoryPanel` 的 `chat?.loader === loadPage` 身份校验）。
+- 通过 `ManagedRightPanel` -> `managedTrajectoryContribution` -> `ManagedTrajectoryView` 透传 `trajectoryNavigation`，由 `ManagedTrajectoryView` 绑定自身的 `loadPage` 组装成 `TrajectoryNavigation`（满足 `TrajectoryPanel` 的 `chat?.loader === loadPage` 身份校验）。关闭活动中的 Trajectory 标签页时，`ManagedRightPanel.closeTab` 会同步调用 `trajectoryNavigation.consume()`，因为卸载面板体不会触发 `active` 切换清理，且之后重新打开 Trajectory 标签页绝不能重放过期目标。
 - `ManagedSessionsPage` 向 `ChatSurface` 传入 `transcriptRef={messageListRef}`、`trajectorySessionId` 与 `trajectoryOpenFromChat`，并向 `ManagedRightPanel` 传入 `trajectoryNavigation`。
 
 ### 3. 保活切回刷新协调
@@ -72,6 +76,6 @@ Web Shell 已经将共享的 `TrajectoryPanel` 复用于 Managed Agent 会话（
 
 ## 验证计划与验收标准
 
-- 单元测试（`trajectory-links.test.ts`、`java-managed-agent-event-projector.test.ts`）：覆盖 Managed `toolCallId` -> 对话侧 `callId` 映射、跨 Turn 重复 `callId` 消歧、同 `itemId` 多段 `segmentId` 消歧（含折叠思考），以及实时与物化 `contentPartId` 一致性。
-- 集成与 DOM 测试（`use-managed-trajectory-navigation.test.tsx`）：覆盖 hook 门控与清理、停靠与抽屉定位、折叠思考回退、保活切回刷新竞态，以及真实 `ManagedSessionsPage` -> `ManagedRightPanel` -> `ManagedTrajectoryView` -> `MessageList` 全链路双向跳转与折叠回合自动展开。
+- 单元测试（`trajectory-links.test.ts`、`java-managed-agent-event-projector.test.ts`、`compactToolGroups.test.ts`、`ToolGroup.trajectory-link.test.tsx`、`sdk-typescript/test/unit/transcript-repeated-tool-calls.test.ts`）：覆盖 Managed `toolCallId` -> 对话侧 `callId` 映射、带空白 ID 的 trim 匹配、跨 Turn 重复 `callId` 消歧、同 `itemId` 多段 `segmentId` 消歧（含折叠思考）、实时与物化 `contentPartId` 一致性、reducer 按 `segmentId` 拆分重复调用 ID（同时保持 Daemon 调用/结果记录合并）、取消所有在飞 occurrence，以及 summaryOnly 跳转目标。
+- 集成与 DOM 测试（`use-managed-trajectory-navigation.test.tsx`、`projectTrajectoryWindow.test.ts`、`ManagedTrajectoryView.test.tsx`、`ManagedRightPanel.test.tsx`）：覆盖 hook 门控与清理、停靠与抽屉定位、折叠思考回退、保活切回刷新竞态、关闭标签页取消未消费跳转、重复调用 ID 投影为独立行并可链接，以及真实 `ManagedSessionsPage` -> `ManagedRightPanel` -> `ManagedTrajectoryView` -> `MessageList` 全链路双向跳转与折叠回合自动展开。
 - 回归与门禁检查：`ManagedSessionsPage.test.tsx`、`ManagedRightPanel.test.tsx`、`TrajectoryPanel.test.tsx`、`AppTrajectoryLocate.test.tsx`、`boundary.test.ts`、`ts-file-size-ratchet.mjs`、`web-shell` 构建/类型检查/`managed-host` 构建、`web-templates` 文档导出构建及 lint/format 检查全部通过。

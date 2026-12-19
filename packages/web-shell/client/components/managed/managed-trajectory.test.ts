@@ -240,6 +240,45 @@ describe('createManagedTrajectoryTranscriptClient', () => {
     expect(page.nextCursor).toBeUndefined();
   });
 
+  it('stamps persisted item identity onto projected tool frames', async () => {
+    const events = [
+      event(1, 'accepted', {
+        itemId: 'item_t_turn-1_input',
+        prompt: [{ type: 'text', text: 'check' }],
+      }),
+      event(2, 'tool_requested', {
+        itemId: 'item_t_turn-1_tool_1',
+        toolCallId: 'call-read-1',
+        toolName: 'read_file',
+        status: 'pending',
+      }),
+      event(3, 'tool_completed', {
+        itemId: 'item_t_turn-1_tool_1',
+        toolCallId: 'call-read-1',
+        toolName: 'read_file',
+        status: 'completed',
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+      }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.sourceRecordIds).toEqual([
+      'item_t_turn-1_tool_1',
+    ]);
+    expect(tool?.kind === 'tool' && tool.block.segmentId).toBe(
+      'item_t_turn-1_tool_1',
+    );
+  });
+
   it('clamps the page limit to the server hard cap', async () => {
     const getTranscript = vi.fn(async () => transcript([]));
     const client = createManagedTrajectoryTranscriptClient(

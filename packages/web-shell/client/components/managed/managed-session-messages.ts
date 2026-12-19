@@ -379,7 +379,7 @@ function appendManagedEvents(
         else messages.push(message);
       }
       tools.set(key, tool);
-      if (typeof callId === 'string') tool.toolCallId = callId;
+      if (typeof callId === 'string') tool.toolCallId = callId.trim();
       if (Number.isSafeInteger(data['sourceSequence'])) {
         const revision = Number(data['sourceSequence']);
         if (

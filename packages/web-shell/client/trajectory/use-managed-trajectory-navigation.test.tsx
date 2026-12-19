@@ -943,7 +943,7 @@ describe('ManagedSessionsPage bidirectional chat <-> trajectory navigation', () 
     // Locate succeeded without showing the missing-in-chat warning and kept the docked panel open.
     expect(container.querySelector('[role="grid"]')).not.toBeNull();
     expect(container.textContent).not.toContain(
-      'Cannot uniquely locate this record',
+      'No unique match in the loaded history of the current session.',
     );
     // Verify the collapsed turn auto-expanded and revealed the Managed tool card.
     expect(

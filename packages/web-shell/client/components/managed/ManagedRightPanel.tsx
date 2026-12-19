@@ -507,6 +507,12 @@ export function ManagedRightPanel({
       // pick a bogus fallback instead of leaving the first close's neighbour.
       if (index === -1) return;
       const closing = current[index];
+      if (closing?.kind === 'trajectory') {
+        // Closing the active Tab unmounts ManagedTrajectoryView without its
+        // active-effect cleanup; cancel any unspent jump so reopening a
+        // Trajectory Tab later never replays an obsolete target.
+        trajectoryNavigation?.consume();
+      }
       if (closing?.kind === 'terminal') {
         // Explicit terminal tab close releases the remote PTY and discards
         // the cached terminalId so a future open starts a fresh shell.
@@ -530,7 +536,7 @@ export function ManagedRightPanel({
         setActiveTabId(fallbackId);
       }
     },
-    [onTerminalReleased, touchTab],
+    [onTerminalReleased, touchTab, trajectoryNavigation],
   );
   const closeTabRef = useRef(closeTab);
   closeTabRef.current = closeTab;

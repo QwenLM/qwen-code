@@ -198,8 +198,10 @@ function toolFrame(
   resolvedToolName?: string,
 ): DaemonEvent[] {
   const data = isRecord(event.data) ? event.data : {};
-  const toolCallId = data['toolCallId'];
-  if (typeof toolCallId !== 'string' || toolCallId.length === 0) return [];
+  const rawToolCallId = data['toolCallId'];
+  const toolCallId =
+    typeof rawToolCallId === 'string' ? rawToolCallId.trim() : '';
+  if (toolCallId.length === 0) return [];
   const rawToolName = data['toolName'];
   const rawName = data['name'];
   const title = data['title'];
@@ -315,9 +317,8 @@ function managedEventFrames(
 function callIdOf(event: ManagedAgentSessionEvent): string | undefined {
   const data = isRecord(event.data) ? event.data : {};
   const toolCallId = data['toolCallId'];
-  return typeof toolCallId === 'string' && toolCallId.length > 0
-    ? toolCallId
-    : undefined;
+  const trimmed = typeof toolCallId === 'string' ? toolCallId.trim() : '';
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function measuredDurationMs(value: unknown): number | undefined {
@@ -727,9 +728,10 @@ export function managedTrajectoryLiveFrames(
   }
   if (event.type !== 'tool_started') return [];
   const data = isRecord(event.data) ? event.data : {};
-  const callId = data['toolCallId'];
+  const rawCallId = data['toolCallId'];
+  const callId = typeof rawCallId === 'string' ? rawCallId.trim() : '';
   const toolName = liveToolName(data);
-  if (typeof callId !== 'string' || callId.length === 0 || !toolName) return [];
+  if (callId.length === 0 || !toolName) return [];
   return [
     toolLifecycleFrame(
       event.sessionId,

@@ -53,11 +53,12 @@ export function trajectoryTarget(
   rows: readonly TrajectoryRow[],
   target: ChatTarget,
 ) {
+  const targetCallId = 'callId' in target ? target.callId.trim() : '';
   const matches = rows.filter((row) =>
     'callId' in target
       ? row.kind === 'tool' &&
-        target.callId.trim() &&
-        row.block.toolCallId === target.callId &&
+        targetCallId.length > 0 &&
+        row.block.toolCallId.trim() === targetCallId &&
         sameOccurrence(row.block.sourceRecordIds, target.records)
       : row.kind === 'message' &&
         !row.thought &&
@@ -72,8 +73,8 @@ export function chatTarget(
   row: TrajectoryRow,
 ) {
   if (row.kind === 'tool') {
-    const callId = row.block.toolCallId;
-    if (!callId?.trim()) return;
+    const callId = row.block.toolCallId.trim();
+    if (!callId) return;
     const rowRecords = row.block.sourceRecordIds;
     const matches: Array<{ id: string; callId: string }> = [];
     function visit(
@@ -82,8 +83,8 @@ export function chatTarget(
       messageRecords: readonly string[] | undefined,
     ) {
       const idMatches =
-        tool.callId === callId ||
-        (tool.toolCallId !== undefined && tool.toolCallId === callId);
+        tool.callId.trim() === callId ||
+        (tool.toolCallId !== undefined && tool.toolCallId.trim() === callId);
       if (
         idMatches &&
         sameOccurrence(tool.sourceRecordIds ?? messageRecords, rowRecords)

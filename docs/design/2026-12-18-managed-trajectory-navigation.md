@@ -45,8 +45,12 @@ Non-goals:
   - Stamp `_meta: transcriptIdentity(data)` on `toolFrame` so Managed `ToolCallBlock` rows carry `sourceRecordIds: [itemId]` for occurrence disambiguation.
 - **Bidirectional matching (`trajectory-links.ts`, `ToolGroup.tsx`, `MessageItem.tsx`, `AssistantMessage.tsx`)**:
   - Extend `ChatTarget` with optional `segmentId?: string` on the records variant and check segment agreement when both sides supply `segmentId`.
-  - `ToolGroup` emits `callId: tool.toolCallId?.trim() || tool.callId` inline (adding no new imports to the document-export closure).
+  - `ToolGroup` emits `callId: tool.toolCallId?.trim() || tool.callId` inline (adding no new imports to the document-export closure). The Managed event projector, chat message projector, and trajectory frame builder trim `toolCallId` at their boundaries, and both link matchers compare trimmed ids.
   - `chatTarget` matches tools by `tool.callId === callId || tool.toolCallId === callId`, enforces per-tool `sameOccurrence(tool.sourceRecordIds ?? message.sourceRecordIds, row.block.sourceRecordIds)`, and returns the **chat-side `tool.callId`** so `MessageList.scrollToMessage` reveals and flashes the exact tool row without altering `MessageList`.
+- **Repeated tool call ids in the shared reducer (`packages/sdk-protocol/src/ui/transcript.ts`)**:
+  - A Managed model may reuse the same provider `toolCallId` across turns, and the reducer previously keyed tool blocks solely by `toolCallId`, collapsing two occurrences into one row.
+  - `tool.update` now resolves its target block by `segmentId` (the persisted item id stamped on every Managed tool frame): a mapped block carrying a different non-empty `segmentId` cannot receive the update, so the reducer updates the block with the matching `segmentId` or creates a new block. Daemon tool frames omit `segmentId` (one call's create and result frames legitimately carry different record ids), so they keep the bare call-id mapping unchanged.
+  - Turn cancellation walks every retained tool block rather than the call-id map, so all in-flight occurrences settle.
 
 ### 2. Navigation hook and right-panel bridge
 
@@ -54,7 +58,7 @@ Non-goals:
 - Add `useManagedTrajectoryNavigation` (`client/trajectory/use-managed-trajectory-navigation.ts`), free of daemon imports, keyed by `${provider.storageKey}\0${sessionId}` for cross-provider isolation:
   - Exposes `trajectorySessionId`, `openFromChat`, and `trajectoryNavigation` only when `sessionId`, `canOpenTrajectory`, and `interactive` hold.
   - Clears pending jumps when the panel closes, `interactive` becomes false, or the `(provider, sessionId)` owner changes.
-- Forward `trajectoryNavigation` through `ManagedRightPanel` -> `managedTrajectoryContribution` -> `ManagedTrajectoryView`, where `ManagedTrajectoryView` binds its own `loadPage` into `TrajectoryNavigation` (satisfying `TrajectoryPanel`'s `chat?.loader === loadPage` identity check).
+- Forward `trajectoryNavigation` through `ManagedRightPanel` -> `managedTrajectoryContribution` -> `ManagedTrajectoryView`, where `ManagedTrajectoryView` binds its own `loadPage` into `TrajectoryNavigation` (satisfying `TrajectoryPanel`'s `chat?.loader === loadPage` identity check). Closing an active Trajectory tab also calls `trajectoryNavigation.consume()` inside `ManagedRightPanel.closeTab`, since unmounting the panel body skips the `active` transition cleanup and reopening a Trajectory tab later must not replay an obsolete target.
 - In `ManagedSessionsPage`, wire `transcriptRef={messageListRef}`, `trajectorySessionId`, and `trajectoryOpenFromChat` into `ChatSurface`, and pass `trajectoryNavigation` into `ManagedRightPanel`.
 
 ### 3. Keep-alive reactivation coordination
@@ -72,6 +76,6 @@ Non-goals:
 
 ## Validation plan and acceptance criteria
 
-- Unit tests (`trajectory-links.test.ts`, `java-managed-agent-event-projector.test.ts`): Managed `toolCallId` -> chat `callId` mapping, cross-turn duplicate `callId` disambiguation, same-item multi-part `segmentId` disambiguation (including folded thoughts), and live/replay `contentPartId` parity.
-- Integration & DOM tests (`use-managed-trajectory-navigation.test.tsx`): hook gating/cleanup, docked vs. drawer locate, folded thought retry, keep-alive reactivation refresh race, and end-to-end `ManagedSessionsPage` -> `ManagedRightPanel` -> `ManagedTrajectoryView` -> `MessageList` bidirectional jumps including auto-expanding collapsed turns.
+- Unit tests (`trajectory-links.test.ts`, `java-managed-agent-event-projector.test.ts`, `compactToolGroups.test.ts`, `ToolGroup.trajectory-link.test.tsx`, `sdk-typescript/test/unit/transcript-repeated-tool-calls.test.ts`): Managed `toolCallId` -> chat `callId` mapping, whitespace-padded id matching, cross-turn duplicate `callId` disambiguation, same-item multi-part `segmentId` disambiguation (including folded thoughts), live/replay `contentPartId` parity, reducer separation of repeated call ids by `segmentId` (and union of Daemon call/result records), cancellation of every in-flight occurrence, and the summary-only trajectory link target.
+- Integration & DOM tests (`use-managed-trajectory-navigation.test.tsx`, `projectTrajectoryWindow.test.ts`, `ManagedTrajectoryView.test.tsx`, `ManagedRightPanel.test.tsx`): hook gating/cleanup, docked vs. drawer locate, folded thought retry, keep-alive reactivation refresh race, Tab-close cancellation of an unspent jump, repeated call ids projected to distinct rows and links, and end-to-end `ManagedSessionsPage` -> `ManagedRightPanel` -> `ManagedTrajectoryView` -> `MessageList` bidirectional jumps including auto-expanding collapsed turns.
 - Regression checks: `ManagedSessionsPage.test.tsx`, `ManagedRightPanel.test.tsx`, `TrajectoryPanel.test.tsx`, `AppTrajectoryLocate.test.tsx`, `boundary.test.ts`, `ts-file-size-ratchet.mjs`, `web-shell` build/typecheck/managed-host build, `web-templates` export budget build, and lint/format checks all pass.

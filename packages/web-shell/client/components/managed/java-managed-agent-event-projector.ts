@@ -189,9 +189,11 @@ function normalizeData(
       'tool_result_updated',
     ].includes(type)
   ) {
+    const toolCallId = value['toolCallId'] ?? value['callId'];
     return {
       ...value,
-      toolCallId: value['toolCallId'] ?? value['callId'],
+      toolCallId:
+        typeof toolCallId === 'string' ? toolCallId.trim() : toolCallId,
       toolName: value['toolName'] ?? value['name'],
       failed:
         value['failed'] === true ||
