@@ -7849,6 +7849,8 @@ export class Config {
       this.contentGeneratorConfig.splitToolMedia = config.splitToolMedia;
       this.contentGeneratorConfig.toolResultContentFormat =
         config.toolResultContentFormat;
+      this.contentGeneratorConfig.cumulativeStreamingDeltas =
+        config.cumulativeStreamingDeltas;
       // Modalities are model-derived: a hot switch between oauth models with
       // different image support must update them, or the vision-bridge gate and
       // image-stripping read the previous model's modalities.
@@ -7901,6 +7903,10 @@ export class Config {
       if ('toolResultContentFormat' in sources) {
         this.contentGeneratorConfigSources['toolResultContentFormat'] =
           sources['toolResultContentFormat'];
+      }
+      if ('cumulativeStreamingDeltas' in sources) {
+        this.contentGeneratorConfigSources['cumulativeStreamingDeltas'] =
+          sources['cumulativeStreamingDeltas'];
       }
       if (
         priorReasoningEffort &&

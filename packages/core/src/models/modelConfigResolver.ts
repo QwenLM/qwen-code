@@ -185,6 +185,7 @@ export function resolveModelConfig(
       'retryInitialDelayMs',
       'retryMaxDelayMs',
       'retryErrorCodes',
+      'cumulativeStreamingDeltas',
     ] as const) {
       const value = settings?.generationConfig?.[field];
       if (value !== undefined) {

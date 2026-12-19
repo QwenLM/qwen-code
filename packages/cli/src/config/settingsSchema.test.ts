@@ -1212,5 +1212,18 @@ describe('SettingsSchema', () => {
         { value: 'verbatim', label: 'Verbatim' },
       ]);
     });
+
+    it('should expose model.generationConfig.cumulativeStreamingDeltas with undefined default', () => {
+      const cumulativeStreamingDeltas =
+        getSettingsSchema().model.properties.generationConfig.properties
+          .cumulativeStreamingDeltas;
+
+      expect(cumulativeStreamingDeltas).toMatchObject({
+        type: 'boolean',
+        default: undefined,
+        requiresRestart: false,
+        showInDialog: false,
+      });
+    });
   });
 });

@@ -409,6 +409,65 @@ describe('isolated Managed model attempt', () => {
       text: 'complete answer',
     });
   });
+
+  it.each([
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      undefined,
+      'Hello world',
+    ],
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      false,
+      'HelHelloHello world',
+    ],
+    ['https://api.openai.com/v1', undefined, 'HelHelloHello world'],
+    ['https://api.openai.com/v1', true, 'Hello world'],
+  ])(
+    'applies cumulativeStreamingDeltas policy for %s (cumulativeStreamingDeltas=%s)',
+    async (baseUrl, cumulativeStreamingDeltas, expectedText) => {
+      mocks.create.mockResolvedValueOnce(
+        (async function* () {
+          for (const content of ['Hel', 'Hello', 'Hello world']) {
+            yield {
+              id: 'r',
+              object: 'chat.completion.chunk',
+              model: 'qwen-plus',
+              created: 1,
+              choices: [{ index: 0, delta: { content }, finish_reason: null }],
+            };
+          }
+          yield {
+            id: 'r',
+            object: 'chat.completion.chunk',
+            model: 'qwen-plus',
+            created: 1,
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          };
+        })(),
+      );
+      const result = await generateManagedSideQuery(
+        {
+          model: 'qwen-plus',
+          authType: AuthType.USE_OPENAI,
+          apiKey: 'literal-key',
+          baseUrl,
+          ...(cumulativeStreamingDeltas !== undefined
+            ? { cumulativeStreamingDeltas }
+            : {}),
+        },
+        {
+          model: 'qwen-plus',
+          contents: [{ role: 'user', parts: [{ text: 'q' }] }],
+        },
+        new AbortController().signal,
+      );
+      expect(result).toMatchObject({
+        outcome: 'success',
+        text: expectedText,
+      });
+    },
+  );
   it.each([
     [FinishReason.STOP, 'success'],
     [FinishReason.MAX_TOKENS, 'truncated'],

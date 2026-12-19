@@ -56,6 +56,7 @@ import {
   SERVE_SESSION_PR_WATCH_SETTINGS,
 } from './serve-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
+import { GENERATION_CONFIG_SETTINGS } from './generation-config-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
 export { DEFAULT_OPENAI_LOG_RETENTION_DAYS };
@@ -2416,6 +2417,7 @@ const SETTINGS_SCHEMA = {
               { value: 'string', label: 'String' },
             ],
           },
+          ...GENERATION_CONFIG_SETTINGS,
           schemaCompliance: {
             type: 'enum',
             label: 'Tool Schema Compliance',

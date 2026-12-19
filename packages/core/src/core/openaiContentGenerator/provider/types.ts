@@ -7,6 +7,7 @@ export type OpenAIRequestContextOverrides = {
   splitToolMedia?: boolean;
   toolResultContentFormat?: ContentGeneratorConfig['toolResultContentFormat'];
   useAudioDataUri?: boolean;
+  cumulativeStreamingDeltas?: boolean;
 };
 
 // Extended types to support cache_control for DashScope

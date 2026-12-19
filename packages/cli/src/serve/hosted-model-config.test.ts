@@ -64,6 +64,27 @@ describe('Hosted Session model configuration', () => {
     },
   );
 
+  it.each([true, false])(
+    'plumbs cumulative_streaming_deltas=%s from generation_config without putting it in samplingParams',
+    (flag) => {
+      const parsed = parseHostedModelConfig(
+        {
+          digest,
+          config: {
+            ...config,
+            generation_config: {
+              temperature: 0.4,
+              cumulative_streaming_deltas: flag,
+            },
+          },
+        },
+        digest,
+      );
+      expect(parsed.cumulativeStreamingDeltas).toBe(flag);
+      expect(parsed.samplingParams).toEqual({ temperature: 0.4 });
+    },
+  );
+
   it.each([
     { protocol: 'qwen-oauth' },
     { api_key: '' },
@@ -74,6 +95,9 @@ describe('Hosted Session model configuration', () => {
     { model: 'x'.repeat(513) },
     { headers: { authorization: 'secret' } },
     { generation_config: { model: 'override' } },
+    { generation_config: { unknown_flag: true } },
+    { generation_config: { cumulative_streaming_deltas: 'true' } },
+    { generation_config: { cumulative_streaming_deltas: 1 } },
     { generation_config: { temperature: 3 } },
     { generation_config: { top_p: -1 } },
     { generation_config: { max_tokens: 0.5 } },
