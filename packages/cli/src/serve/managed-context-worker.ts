@@ -30,11 +30,16 @@ import { parseManagedExtensionPin } from '@qwen-code/qwen-code-core/managed-runt
 import {
   type ManagedToolSet,
   type ManagedToolSetResolver,
-  createManagedToolSet,
   ManagedToolExecutor,
   realpathDeepestExisting,
   type ManagedShellCapturePublisher,
 } from './managed-runtime-tool-executor.js';
+import {
+  ManagedToolSetCache,
+  pickManagedToolMap,
+  readCurrentProcessGroupId,
+  restrictManagedToolMapToResident,
+} from './managed-tool-set-cache.js';
 import { ManagedExtensionProcessOwners } from './managed-extension-process.js';
 import { stageManagedExtensionManifests } from './managed-extension-manifests.js';
 
@@ -44,9 +49,7 @@ import {
   mkdirSync,
   type BigIntStats,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
   computeManagedContextDigest,
   normalizeWorkspaceRelativePath,
@@ -408,11 +411,7 @@ export function registerManagedContextRoutes(
     : undefined;
   if (extensionConfiguration && !ledger && processDirectory) {
     mkdirSync(processDirectory, { recursive: true, mode: 0o700 });
-    const pgid = Number(
-      execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(process.pid)], {
-        encoding: 'utf8',
-      }).trim(),
-    );
+    const pgid = readCurrentProcessGroupId();
     if (!Number.isSafeInteger(pgid) || pgid < 2)
       throw new Error('Worker process group is unavailable.');
     ledger = ManagedRuntimeLedger.create({
@@ -436,7 +435,12 @@ export function registerManagedContextRoutes(
     : undefined;
   const foregroundOnly = transport !== undefined && !extensionConfiguration;
   const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
-  const activations = new WorkspaceActivations();
+  const toolSetCache = new ManagedToolSetCache();
+  const activations = new WorkspaceActivations({
+    onRelease: (sessionId) => {
+      toolSetCache.evict(runtimeSessionKey(boot.runtimeInstanceId, sessionId));
+    },
+  });
   const publisherMode = resolveManagedShellPublisherMode({
     capabilityDigest: boot.capabilityDigest,
     managedExtensions: extensionConfiguration !== undefined,
@@ -645,20 +649,16 @@ export function registerManagedContextRoutes(
         return undefined;
       }
       const { directory, isActive } = resolved;
-      // Built for each call, so the tools see the directory just verified. Built
-      // in the Session's context, so core does not hold the configuration as
-      // the process's debug log session.
       const sessionId = runtimeSessionKey(
         boot.runtimeInstanceId,
         reference.sessionId,
       );
-      let toolSet = sessionIdContext.run(sessionId, () =>
-        createManagedToolSet(
-          directory,
-          sessionId,
-          requiresActivation ? boot.mountRoot : directory,
-        ),
-      );
+      let toolSet = toolSetCache.getOrCreate({
+        sessionId,
+        directory,
+        workspaceRoot: requiresActivation ? boot.mountRoot : directory,
+        resident,
+      });
       if (invocation) {
         if (!extensionToolSet)
           throw new Error('Extension tool context is unavailable.');
@@ -666,16 +666,15 @@ export function registerManagedContextRoutes(
           ...toolSet,
           isActive,
         });
+        if (resident) {
+          toolSet = {
+            ...toolSet,
+            tools: restrictManagedToolMapToResident(toolSet.tools),
+          };
+        }
       }
       return {
         ...toolSet,
-        tools: resident
-          ? new Map(
-              [...toolSet.tools].filter(([name]) =>
-                ['read_file', 'write_file', 'edit'].includes(name),
-              ),
-            )
-          : toolSet.tools,
         isActive: toolSet.isActive ?? isActive,
       };
     },
@@ -743,6 +742,7 @@ export function registerManagedContextRoutes(
       ledger,
       sshForegroundOnly: shellForegroundOnly,
       directoryForSession: resolveSessionDirectory,
+      onClose: () => toolSetCache.clear(),
     },
   );
   if (!shellForegroundOnly) {
@@ -1195,24 +1195,21 @@ export function registerManagedContextRoutes(
         invocation.toolName === 'read_file' ||
         invocation.toolName === 'glob'
       ) {
-        const assetTools = createManagedToolSet(
-          selected.assetRoot,
-          runtimeSessionKey(
+        const assetTools = toolSetCache.getOrCreate({
+          sessionId: runtimeSessionKey(
             boot.runtimeInstanceId,
             logicalId +
               '/' +
               parseManagedExtensionPin(context['pin']).extensionId,
           ),
-          selected.assetRoot,
-        );
+          directory: selected.assetRoot,
+          workspaceRoot: selected.assetRoot,
+          resident: false,
+        });
         return {
           ...assetTools,
           extensionAssets: true,
-          tools: new Map(
-            [...assetTools.tools].filter(
-              ([name]) => name === invocation.toolName,
-            ),
-          ),
+          tools: pickManagedToolMap(assetTools.tools, invocation.toolName),
           isActive: active,
         };
       }

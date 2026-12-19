@@ -445,9 +445,12 @@ export async function startManagedRuntimeAttestationWorker(
     ownedManagedRuntimeRouteGate(app, routePlan.routes),
   );
   server.maxHeadersCount = 32;
+  // On Node >= 22, headersTimeout/requestTimeout govern active requests only
+  // (with headersTimeout <= requestTimeout), while keepAliveTimeout governs
+  // idle sockets between turns so cross-turn LLM pauses reuse connections.
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;
-  server.keepAliveTimeout = 1_000;
+  server.keepAliveTimeout = 60_000;
   const interactiveTerminal =
     boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST;
   const terminals = routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
@@ -518,7 +521,7 @@ export async function startManagedRuntimeAttestationWorker(
       publicationServer.maxHeadersCount = 32;
       publicationServer.headersTimeout = 5_000;
       publicationServer.requestTimeout = 5_000;
-      publicationServer.keepAliveTimeout = 1_000;
+      publicationServer.keepAliveTimeout = 60_000;
       try {
         await new Promise<void>((resolve, reject) => {
           publicationServer.once('error', reject);

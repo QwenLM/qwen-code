@@ -1052,6 +1052,7 @@ export class ManagedToolExecutor {
         | null
         | undefined
       >;
+      readonly onClose?: () => void;
     } = {},
   ) {
     this.backgroundRegistry =
@@ -2477,6 +2478,7 @@ export class ManagedToolExecutor {
         );
       }
     }
+    this.options.onClose?.();
   }
 
   async retireSsh(retirementId: string): Promise<void> {

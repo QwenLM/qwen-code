@@ -125,6 +125,12 @@ const KEYS = [
 export class WorkspaceActivations {
   private readonly sessions = new Map<string, boolean>();
 
+  constructor(
+    private readonly options?: {
+      readonly onRelease?: (sessionId: string) => void;
+    },
+  ) {}
+
   isActive(sessionId: string): boolean {
     return this.sessions.get(sessionId) === true;
   }
@@ -224,6 +230,9 @@ export class WorkspaceActivations {
           }
         }
         this.sessions.set(sessionId, active);
+        if (!active) {
+          this.options?.onRelease?.(sessionId);
+        }
         res.json({
           ...request,
           runtimeInstanceId: boot.runtimeInstanceId,
