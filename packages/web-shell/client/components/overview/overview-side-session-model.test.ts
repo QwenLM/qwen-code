@@ -106,6 +106,18 @@ describe('overview-side-session-model', () => {
       ),
     ).toBe(true);
     expect(
+      canOpenCardInSidePane(
+        makeCard('active-wt', {
+          worktree: {
+            slug: 'wt-active',
+            path: '/ws-wt-active',
+            branch: 'feat/active',
+            canRestore: true,
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
       canOpenCardInSidePane(makeCard('voice-1', { sourceType: 'qwen-live' })),
     ).toBe(false);
     expect(

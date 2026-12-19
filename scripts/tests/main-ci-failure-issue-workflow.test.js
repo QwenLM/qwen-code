@@ -1670,7 +1670,8 @@ fi
 
     it('serializes lookup and write per workflow and reuses the failure renderer', () => {
       expect(jobs.file_issue.concurrency).toEqual({
-        group: 'main-ci-failure-issue-${{ github.event.workflow.id }}',
+        group:
+          'main-ci-failure-issue-${{ contains(fromJSON(\'["SDK Java","Managed Agent gate"]\'), github.event.workflow.name) && \'managed-java\' || github.event.workflow.id }}',
         'cancel-in-progress': false,
         queue: 'max',
       });
