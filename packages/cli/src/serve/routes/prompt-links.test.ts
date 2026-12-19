@@ -281,4 +281,37 @@ describe('prompt-links routes', () => {
     expect(forwardedBody['promptLinkId']).toBeUndefined();
     expect(forwardedBody['promptLinkEdited']).toBeUndefined();
   });
+
+  it('returns 400 prompt_link_capacity_reached instead of 201 dead link when global cap is full across other owners', async () => {
+    const { baseUrl, store } = await startTestServer();
+    for (let ownerIdx = 0; ownerIdx < 5; ownerIdx += 1) {
+      const actor = {
+        kind: 'oauth' as const,
+        providerId: 'github',
+        subject: `cap-owner-${ownerIdx}`,
+        displayName: `cap-owner-${ownerIdx}`,
+      };
+      for (let i = 0; i < 100; i += 1) {
+        await store.create({ text: `seed ${ownerIdx}-${i}` }, actor);
+      }
+    }
+
+    const overflowRes = await fetch(`${baseUrl}/prompt-links`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-test-oauth-user': 'newcomer',
+      },
+      body: JSON.stringify({ text: 'Should be rejected cleanly' }),
+    });
+    expect(overflowRes.status).toBe(400);
+    expect(await overflowRes.json()).toMatchObject({
+      code: 'prompt_link_capacity_reached',
+    });
+
+    const listRes = await fetch(`${baseUrl}/prompt-links`, {
+      headers: { 'x-test-oauth-user': 'newcomer' },
+    });
+    expect(await listRes.json()).toMatchObject({ links: [] });
+  });
 });

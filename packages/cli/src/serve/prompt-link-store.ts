@@ -26,6 +26,7 @@ export const MAX_EVENTS_PER_LINK = 50;
 export const DEFAULT_PROMPT_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_PROMPT_LINK_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 export const MAX_PROMPT_LINK_USES = 1000;
+export const MAX_SENT_PROMPT_IDS_PER_LINK = MAX_PROMPT_LINK_USES;
 export const PROMPT_LINK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const MAX_SCOPE_ID_LENGTH = 200;
 const SCHEMA_VERSION = 1;
@@ -57,6 +58,7 @@ interface StoredPromptLink {
   sentCount: number;
   lastEventAt?: number;
   events: DaemonPromptLinkEvent[];
+  sentPromptIds?: string[];
 }
 
 interface StoredPromptLinksFile {
@@ -277,8 +279,27 @@ function isStoredEntry(value: unknown): value is StoredPromptLink {
     typeof raw['dismissCount'] === 'number' &&
     typeof raw['sentCount'] === 'number' &&
     Array.isArray(raw['events']) &&
-    raw['events'].every(isStoredEvent)
+    raw['events'].every(isStoredEvent) &&
+    (raw['sentPromptIds'] === undefined ||
+      (Array.isArray(raw['sentPromptIds']) &&
+        raw['sentPromptIds'].every((item) => typeof item === 'string')))
   );
+}
+
+function hydrateSentPromptIds(entry: StoredPromptLink): void {
+  const seen = new Set<string>(entry.sentPromptIds ?? []);
+  for (const event of entry.events) {
+    if (event.kind === 'sent' && typeof event.promptId === 'string') {
+      seen.add(event.promptId);
+    }
+  }
+  if (seen.size > 0) {
+    const ids = Array.from(seen);
+    entry.sentPromptIds =
+      ids.length > MAX_SENT_PROMPT_IDS_PER_LINK
+        ? ids.slice(ids.length - MAX_SENT_PROMPT_IDS_PER_LINK)
+        : ids;
+  }
 }
 
 export interface PromptLinkStoreOptions {
@@ -338,6 +359,7 @@ export class PromptLinkStore {
       }
       for (const item of (parsed as StoredPromptLinksFile).links) {
         if (isStoredEntry(item)) {
+          hydrateSentPromptIds(item);
           this.entries.set(item.id, item);
         }
       }
@@ -372,35 +394,51 @@ export class PromptLinkStore {
     }
   }
 
-  private pruneIfNeeded(now: number, creatingOwnerKey: string): void {
-    const ownerEntries = Array.from(this.entries.values()).filter(
-      (entry) => entry.createdByKey === creatingOwnerKey,
-    );
-    if (ownerEntries.length > MAX_STORED_LINKS_PER_OWNER) {
-      ownerEntries.sort((a, b) => {
-        const aInactive = deriveStatus(a, now) !== 'active' ? 0 : 1;
-        const bInactive = deriveStatus(b, now) !== 'active' ? 0 : 1;
-        if (aInactive !== bInactive) return aInactive - bInactive;
-        return a.createdAt - b.createdAt;
-      });
-      const ownerExcess = ownerEntries.length - MAX_STORED_LINKS_PER_OWNER;
-      for (let i = 0; i < ownerExcess; i += 1) {
-        this.entries.delete(ownerEntries[i].id);
-      }
-    }
-    if (this.entries.size <= MAX_STORED_PROMPT_LINKS) return;
-    const ordered = Array.from(this.entries.values()).sort((a, b) => {
+  private makeRoomForCreate(now: number, creatingOwnerKey: string): void {
+    const toDelete = new Set<string>();
+    const byInactiveThenOldest = (a: StoredPromptLink, b: StoredPromptLink) => {
       const aInactive = deriveStatus(a, now) !== 'active' ? 0 : 1;
       const bInactive = deriveStatus(b, now) !== 'active' ? 0 : 1;
       if (aInactive !== bInactive) return aInactive - bInactive;
-      const aSelf = a.createdByKey === creatingOwnerKey ? 0 : 1;
-      const bSelf = b.createdByKey === creatingOwnerKey ? 0 : 1;
-      if (aSelf !== bSelf) return aSelf - bSelf;
       return a.createdAt - b.createdAt;
-    });
-    const excess = this.entries.size - MAX_STORED_PROMPT_LINKS;
-    for (let i = 0; i < excess; i += 1) {
-      this.entries.delete(ordered[i].id);
+    };
+
+    const ownerEntries = Array.from(this.entries.values())
+      .filter((entry) => entry.createdByKey === creatingOwnerKey)
+      .sort(byInactiveThenOldest);
+    const ownerExcess = ownerEntries.length - (MAX_STORED_LINKS_PER_OWNER - 1);
+    for (let i = 0; i < ownerExcess; i += 1) {
+      toDelete.add(ownerEntries[i].id);
+    }
+
+    const remainingAfterOwnerPrune = this.entries.size - toDelete.size;
+    const globalExcess =
+      remainingAfterOwnerPrune - (MAX_STORED_PROMPT_LINKS - 1);
+    if (globalExcess > 0) {
+      // Globally, evict inactive entries from any owner first, then older
+      // active entries belonging to the creating owner — never evict another
+      // owner's active link and never silently drop the new link.
+      const globalCandidates = Array.from(this.entries.values())
+        .filter(
+          (entry) =>
+            !toDelete.has(entry.id) &&
+            (deriveStatus(entry, now) !== 'active' ||
+              entry.createdByKey === creatingOwnerKey),
+        )
+        .sort(byInactiveThenOldest);
+      if (globalCandidates.length < globalExcess) {
+        throw new PromptLinkValidationError(
+          'prompt_link_capacity_reached',
+          'Prompt link storage capacity is reached; remove an existing prompt link first',
+        );
+      }
+      for (let i = 0; i < globalExcess; i += 1) {
+        toDelete.add(globalCandidates[i].id);
+      }
+    }
+
+    for (const id of toDelete) {
+      this.entries.delete(id);
     }
   }
 
@@ -501,8 +539,8 @@ export class PromptLinkStore {
         events: [],
       };
 
+      this.makeRoomForCreate(now, entry.createdByKey);
       this.entries.set(id, entry);
-      this.pruneIfNeeded(now, entry.createdByKey);
       await this.persist();
       return toRecord(entry, now);
     });
@@ -597,9 +635,11 @@ export class PromptLinkStore {
       if (!entry) return false;
       if (
         input.promptId &&
-        entry.events.some(
-          (event) => event.kind === 'sent' && event.promptId === input.promptId,
-        )
+        (entry.sentPromptIds?.includes(input.promptId) ||
+          entry.events.some(
+            (event) =>
+              event.kind === 'sent' && event.promptId === input.promptId,
+          ))
       ) {
         return true;
       }
@@ -612,6 +652,16 @@ export class PromptLinkStore {
         return false;
       }
       entry.sentCount += 1;
+      if (input.promptId) {
+        entry.sentPromptIds ??= [];
+        entry.sentPromptIds.push(input.promptId);
+        if (entry.sentPromptIds.length > MAX_SENT_PROMPT_IDS_PER_LINK) {
+          entry.sentPromptIds.splice(
+            0,
+            entry.sentPromptIds.length - MAX_SENT_PROMPT_IDS_PER_LINK,
+          );
+        }
+      }
       this.pushEvent(entry, {
         kind: 'sent',
         at: now,

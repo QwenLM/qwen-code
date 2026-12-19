@@ -55,6 +55,7 @@ function renderLink(
     getCurrentSourceVersion?: () => number;
     transport?: PromptLinkTransport;
     onAppliedTrackedLink?: (attribution: PromptLinkDraftAttribution) => void;
+    onClearTrackedAttribution?: () => void;
   } = {},
 ) {
   const sessionId = 'sessionId' in opts ? opts.sessionId : 's';
@@ -77,6 +78,7 @@ function renderLink(
             ready={ready}
             transport={opts.transport}
             onAppliedTrackedLink={opts.onAppliedTrackedLink}
+            onClearTrackedAttribution={opts.onClearTrackedAttribution}
           />
         </PromptLinkContext.Provider>
       </I18nProvider>,
@@ -402,4 +404,86 @@ it('shows revoked error without apply button and records dismissed on cancel', a
     kind: 'dismissed',
     workspaceId: 'ws-1',
   });
+});
+
+it('clears tracked attribution when an inline prompt link is confirmed, but not on cancel or tracked apply', async () => {
+  const onClearTrackedAttribution = vi.fn();
+  const onAppliedTrackedLink = vi.fn();
+
+  // Cancelling an inline link leaves any existing tracked attribution untouched.
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: 'Inline draft',
+      removed: 0,
+    },
+    {
+      sessionId: undefined,
+      onAppliedTrackedLink,
+      onClearTrackedAttribution,
+    },
+  );
+  click('取消');
+  expect(onClearTrackedAttribution).not.toHaveBeenCalled();
+
+  // Confirming an inline link clears any previously armed tracked attribution.
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: 'Inline draft 2',
+      removed: 0,
+    },
+    {
+      sessionId: undefined,
+      onAppliedTrackedLink,
+      onClearTrackedAttribution,
+    },
+  );
+  click('用作草稿');
+  expect(setText).toHaveBeenCalledWith('Inline draft 2');
+  expect(onClearTrackedAttribution).toHaveBeenCalledTimes(1);
+  expect(onAppliedTrackedLink).not.toHaveBeenCalled();
+
+  // Confirming a tracked link arms attribution without calling onClearTrackedAttribution.
+  onClearTrackedAttribution.mockClear();
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => ({
+      link: {
+        id: 'trackedClearCheck123',
+        text: 'Tracked draft',
+        workspaceId: 'ws-1',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: { kind: 'local' },
+      },
+    })),
+    recordEvent: vi.fn(async () => ({ recorded: true as const })),
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'trackedClearCheck123',
+    },
+    {
+      sessionId: undefined,
+      transport,
+      onAppliedTrackedLink,
+      onClearTrackedAttribution,
+    },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  click('用作草稿');
+  expect(onAppliedTrackedLink).toHaveBeenCalledTimes(1);
+  expect(onClearTrackedAttribution).not.toHaveBeenCalled();
 });

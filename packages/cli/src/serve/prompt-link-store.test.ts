@@ -336,12 +336,110 @@ describe('PromptLinkStore', () => {
 
     // Bob spamming >100 links prunes only Bob's links and never evicts Alice's active links.
     const aliceActive = await store.create({ text: 'Alice stays' }, ALICE);
+    let lastBobLinkId = '';
     for (let i = 0; i < 105; i += 1) {
-      await store.create({ text: `Bob spam ${i}` }, BOB);
+      lastBobLinkId = (await store.create({ text: `Bob spam ${i}` }, BOB)).id;
     }
-    expect((await store.list(BOB)).length).toBe(100);
+    const bobLinks = await store.list(BOB);
+    expect(bobLinks.length).toBe(100);
+    // Same-millisecond creation must never evict the just-created entry.
+    expect(bobLinks.some((item) => item.id === lastBobLinkId)).toBe(true);
     expect(
       (await store.list(ALICE)).some((item) => item.id === aliceActive.id),
     ).toBe(true);
+  });
+
+  it('rejects a new owner at global 500 active capacity instead of returning a dead link, and survives event-ring eviction for promptId dedup', async () => {
+    let clock = 1_700_000_000_000;
+    const { storagePath, store } = await makeStore(() => clock);
+
+    // Fill all 500 global slots with 5 distinct OAuth owners (100 active links each).
+    const owners: DaemonPromptLinkActor[] = Array.from(
+      { length: 5 },
+      (_, idx) => ({
+        kind: 'oauth',
+        providerId: 'github',
+        subject: `owner-${idx}`,
+        displayName: `owner-${idx}`,
+      }),
+    );
+    let revocableId = '';
+    for (const owner of owners) {
+      for (let i = 0; i < 100; i += 1) {
+        clock += 1;
+        const created = await store.create(
+          { text: `${owner.displayName}-${i}` },
+          owner,
+        );
+        if (!revocableId) revocableId = created.id;
+      }
+    }
+
+    const sixthOwner: DaemonPromptLinkActor = {
+      kind: 'oauth',
+      providerId: 'github',
+      subject: 'owner-6',
+      displayName: 'owner-6',
+    };
+
+    // 6th owner cannot evict other owners' active links and must not get a dead link.
+    await expect(
+      store.create({ text: 'Sixth owner first link' }, sixthOwner),
+    ).rejects.toMatchObject({ code: 'prompt_link_capacity_reached' });
+    expect(await store.list(sixthOwner)).toEqual([]);
+
+    // Existing owner at global cap can still replace their own oldest active link.
+    clock += 1;
+    const replacement = await store.create(
+      { text: 'Owner 0 replacement' },
+      owners[0],
+    );
+    expect((await store.getForRecipient(replacement.id)).ok).toBe(true);
+    expect((await store.list(owners[0])).length).toBe(100);
+
+    // Once any link becomes inactive (revoked), a new owner can take its slot.
+    const activeOwner0 = (await store.list(owners[0]))[0];
+    await store.revoke(activeOwner0.id, owners[0]);
+    clock += 1;
+    const sixthCreated = await store.create(
+      { text: 'Sixth owner succeeds after revoke' },
+      sixthOwner,
+    );
+    expect((await store.getForRecipient(sixthCreated.id)).ok).toBe(true);
+
+    // promptId deduplication survives >50 subsequent events AND disk reload.
+    expect(
+      await store.recordSent({
+        id: sixthCreated.id,
+        actor: BOB,
+        sessionId: 'sess-1',
+        promptId: 'prompt-dedup-1',
+      }),
+    ).toBe(true);
+    for (let i = 0; i < 55; i += 1) {
+      clock += 1;
+      await store.recordClientEvent(sixthCreated.id, { kind: 'opened' }, BOB);
+    }
+    const beforeReplay = (await store.list(sixthOwner))[0];
+    expect(beforeReplay.events.length).toBe(50);
+    expect(
+      beforeReplay.events.some(
+        (e) => e.kind === 'sent' && e.promptId === 'prompt-dedup-1',
+      ),
+    ).toBe(false);
+
+    // Reload from disk to prove sentPromptIds is persisted, not only in memory.
+    const reloaded = new PromptLinkStore({ storagePath, now: () => clock });
+    expect(
+      await reloaded.recordSent({
+        id: sixthCreated.id,
+        actor: BOB,
+        sessionId: 'sess-1',
+        promptId: 'prompt-dedup-1',
+      }),
+    ).toBe(true);
+    const afterReplay = (await reloaded.list(sixthOwner))[0];
+    expect(afterReplay.sentCount).toBe(1);
+    expect(afterReplay.events.some((e) => e.kind === 'sent')).toBe(false);
   });
 });
