@@ -61,6 +61,27 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Provisions with Broker-created credentials and optionally returns the
+     * {@link RuntimeAttestation} already fetched during startup verification.
+     * The Broker still validates a returned attestation independently before
+     * recording the binding ready.
+     */
+    public default CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        return provision(request, seed).thenApply(
+                lease -> lease == null ? null : new ProvisionedRuntime(lease, null));
+    }
+
+    /** Lease returned by provisioning together with any startup attestation already obtained. */
+    public record ProvisionedRuntime(RuntimeLease lease, RuntimeAttestation attestation) {
+        public ProvisionedRuntime {
+            if (lease == null) {
+                throw new IllegalArgumentException("lease is required");
+            }
+        }
+    }
+
+    /**
      * Ensures the physical resource for a durable placement and returns its
      * scheduler handle. The default fails: a provisioner that opts into a
      * durable kind must implement the durable provisioning path.

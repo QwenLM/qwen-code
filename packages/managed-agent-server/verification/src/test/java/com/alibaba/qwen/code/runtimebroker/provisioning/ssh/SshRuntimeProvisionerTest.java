@@ -15,8 +15,11 @@ import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeStorage;
 import com.sun.net.httpserver.HttpServer;
@@ -43,6 +46,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,6 +68,7 @@ class SshRuntimeProvisionerTest {
     private static final RuntimeScope SCOPE = new RuntimeScope("tenant", "workspace", "1", "/workspace/project",
             WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
     private final List<Map<String, Object>> commands = new ArrayList<>();
+    private final AtomicInteger attestRequests = new AtomicInteger();
     private final AtomicReference<String> lastAttestTraceparent = new AtomicReference<>();
     private final AtomicReference<String> lastAttestTracestate = new AtomicReference<>();
     private Map<String, Object> boot;
@@ -80,6 +85,7 @@ class SshRuntimeProvisionerTest {
     void setUp() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/managed-runtime/v3/attest", exchange -> {
+            attestRequests.incrementAndGet();
             assertEquals("Bearer " + boot.get("token"), exchange.getRequestHeaders().getFirst("Authorization"));
             lastAttestTraceparent.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
             lastAttestTracestate.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
@@ -441,6 +447,50 @@ class SshRuntimeProvisionerTest {
         assertEquals(Boolean.TRUE, SpanRecorder.booleanAttribute(sshResolveSpans.get(1),
                 "managed_agent.runtime.ssh.forward_reused"));
         assertEquals(null, SpanRecorder.longAttribute(sshResolveSpans.get(1), "managed_agent.runtime.ssh.forward_ms"));
+    }
+
+    @Test
+    void ensurePassesReadyWaitOnlyOnLaunchAndDeduplicatesBrokerAttestation() throws Exception {
+        JdbcDataSource source = source();
+        try (RuntimeBrokerService service = new RuntimeBrokerService(
+                ignored -> CompletableFuture.completedFuture(SCOPE),
+                provisioner, transport,
+                new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
+                new JdbcRuntimeSessionRepository(source),
+                new JdbcToolExecutionRepository(source),
+                "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            RuntimeBindingRecord ready = await(service.warm("harness-ssh"));
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(2, commands.size(), "Single ready ensure must require 0 extra observe polls");
+            assertEquals(false, commands.get(0).get("launch"));
+            assertFalse(commands.get(0).containsKey("readyWaitMs"),
+                    "ensureResource (launch=false) must not send readyWaitMs");
+            assertEquals(true, commands.get(1).get("launch"));
+            assertEquals(SshRuntimeProvisioner.ENSURE_READY_WAIT_MS,
+                    ((Number) commands.get(1).get("readyWaitMs")).intValue());
+            assertEquals(0, commands.stream().filter(c -> "observe".equals(c.get("operation"))).count());
+            assertEquals(1, attestRequests.get(),
+                    "Broker warm over SshRuntimeProvisioner must attest the remote worker once, not twice");
+        }
+    }
+
+    @Test
+    void fallsBackToObservePollingWhenLegacyRemoteReturnsStartingAndStillAttestsOnce() throws Exception {
+        startingObservations = 2;
+        JdbcDataSource source = source();
+        try (RuntimeBrokerService service = new RuntimeBrokerService(
+                ignored -> CompletableFuture.completedFuture(SCOPE),
+                provisioner, transport,
+                new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
+                new JdbcRuntimeSessionRepository(source),
+                new JdbcToolExecutionRepository(source),
+                "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            RuntimeBindingRecord ready = await(service.warm("harness-ssh-legacy"));
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(2, commands.stream().filter(c -> "observe".equals(c.get("operation"))).count());
+            assertEquals(1, attestRequests.get(),
+                    "Fallback observe path must still deduplicate attestation to a single request");
+        }
     }
 
     private SshRuntimeProvisioner provisioner() {

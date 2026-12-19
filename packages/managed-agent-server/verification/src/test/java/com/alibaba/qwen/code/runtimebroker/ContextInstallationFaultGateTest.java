@@ -38,14 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ContextInstallationFaultGateTest {
     private static final String NEXT_SESSION = "runtime-session-2";
 
-    /** Which attestation of a new managed worker is lost. */
-    enum Attester {
-        /** The provisioner's, while it starts the worker. */
-        PROVISIONER,
-        /** The service's, after the provisioner handed over the lease. */
-        SERVICE
-    }
-
     /** How far acquire got when its Broker JVM died. */
     enum Window {
         /** Installed; the activation request never reached the worker. */
@@ -84,9 +76,9 @@ class ContextInstallationFaultGateTest {
         assertEquals("success", rig.execution(execution)
                 .getExecutionStatus());
         assertEquals(List.of(rig.directory.toString()), rig.runs());
-        // Warm attests the new worker twice (provisioner, then service),
+        // Warm attests the new worker once (validated by the service),
         // and acquire re-attests it once.
-        assertEquals(3, proxy.count("attest"));
+        assertEquals(2, proxy.count("attest"));
         assertEquals(1, proxy.count("context"));
         assertEquals(1, proxy.count("activation"));
         assertEquals(1, proxy.count("execute"));
@@ -174,14 +166,10 @@ class ContextInstallationFaultGateTest {
         assertEquals(1, proxy.count("execute"));
     }
 
-    @ParameterizedTest
-    @EnumSource(Attester.class)
-    void aLostManagedAttestationBlocksRecoveryWithoutARelaunch(
-            Attester attester) throws Exception {
+    @Test
+    void aLostManagedAttestationBlocksRecoveryWithoutARelaunch()
+            throws Exception {
         FaultProxy proxy = rig.proxy();
-        if (attester == Attester.SERVICE) {
-            proxy.schedule("attest", FaultProxy.Action.PASS);
-        }
         // Neither attempt of the bounded read-only EOF retry can attest.
         proxy.schedule("attest", FaultProxy.Action.DROP);
         proxy.schedule("attest", FaultProxy.Action.DROP);
@@ -192,20 +180,15 @@ class ContextInstallationFaultGateTest {
         // retried: the binding is blocked and the unproven worker stopped.
         BrokerProcess.Reply failed = broker.warm(HARNESS);
         assertFalse(failed.ok(),
-                () -> "an unattested managed worker became READY (" + attester
-                        + "): " + failed.value() + rig.diagnostics() + rig.logs());
+                () -> "an unattested managed worker became READY: "
+                        + failed.value() + rig.diagnostics() + rig.logs());
         assertFalse(failed.retryable());
-        assertEquals(attester == Attester.PROVISIONER ? 2 : 3, proxy.count("attest"),
-                () -> "unexpected attest request count for %s (status %d, code %s): %s"
-                        .formatted(attester, failed.status(), failed.code(),
+        assertEquals(2, proxy.count("attest"),
+                () -> "unexpected attest request count (status %d, code %s): %s"
+                        .formatted(failed.status(), failed.code(),
                                 failed.message())
                         + rig.diagnostics() + rig.logs());
-        if (attester == Attester.PROVISIONER) {
-            assertEquals("runtime_provision_failed", failed.code());
-        } else {
-            assertEquals(409, failed.status());
-            assertEquals("runtime_broker_recovery_blocked", failed.code());
-        }
+        assertEquals("runtime_provision_failed", failed.code());
         RuntimeBindingRecord blocked = rig.activeBinding();
         assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED,
                 blocked.getState());

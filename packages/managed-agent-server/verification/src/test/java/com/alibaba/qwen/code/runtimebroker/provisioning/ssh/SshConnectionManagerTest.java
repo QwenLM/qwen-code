@@ -569,6 +569,103 @@ class SshConnectionManagerTest {
         }
     }
 
+    @Test
+    void cachesWorkspaceFileCapabilityProbePerConnectionAndSeparatesUploadMode() {
+        AtomicInteger helpCalls = new AtomicInteger();
+        AtomicInteger bootstrapCalls = new AtomicInteger();
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                return success();
+            }
+            String remote = command.getLast();
+            if (remote.endsWith(" --help")) {
+                helpCalls.incrementAndGet();
+                return new HostCommandRunner.Result(0,
+                        "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1,\"workspaceFileUpload\":1}}"
+                                .getBytes(StandardCharsets.UTF_8));
+            }
+            bootstrapCalls.incrementAndGet();
+            return new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
+        })) {
+            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "list"));
+            Map<String, Object> uploadRequest = Map.of("operation", "probe", "files", Map.of("operation", "upload"));
+            manager.bootstrap(NODE, readRequest);
+            manager.bootstrap(NODE, readRequest);
+            manager.bootstrap(NODE, readRequest);
+            assertEquals(1, helpCalls.get(), "Read capability probe should be cached across calls on the same connection");
+            assertEquals(3, bootstrapCalls.get());
+
+            manager.upload(NODE, uploadRequest);
+            manager.upload(NODE, uploadRequest);
+            assertEquals(2, helpCalls.get(), "Upload mode must probe independently once and then hit cache");
+            assertEquals(5, bootstrapCalls.get());
+
+            SshRuntimeNode otherNode = new SshRuntimeNode("linux-2", "Linux 2", "worker-linux-2",
+                    "/opt/node22", "/opt/qwen2/cli.js", "/var/tmp/qwen", List.of("/workspace"), 34562);
+            manager.upload(otherNode, uploadRequest);
+            manager.upload(otherNode, uploadRequest);
+            assertEquals(3, helpCalls.get(), "Distinct node/executable/entry must probe independently and cache");
+            assertEquals(7, bootstrapCalls.get());
+        }
+    }
+
+    @Test
+    void doesNotCacheFailedCapabilityProbeAndInvalidatesCacheOnReconnectAndFailure() {
+        AtomicInteger helpCalls = new AtomicInteger();
+        AtomicBoolean uploadSupported = new AtomicBoolean(false);
+        AtomicBoolean checkAlive = new AtomicBoolean(true);
+        AtomicBoolean failNextBootstrap = new AtomicBoolean(false);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("exit")) {
+                return success();
+            }
+            if (command.contains("check")) {
+                return new HostCommandRunner.Result(checkAlive.get() ? 0 : 1, new byte[0]);
+            }
+            if (command.getLast().endsWith(" --help")) {
+                helpCalls.incrementAndGet();
+                String caps = uploadSupported.get()
+                        ? "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1,\"workspaceFileUpload\":1}}"
+                        : "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1}}";
+                return new HostCommandRunner.Result(0, caps.getBytes(StandardCharsets.UTF_8));
+            }
+            if (failNextBootstrap.getAndSet(false)) {
+                return new HostCommandRunner.Result(255, new byte[0]);
+            }
+            return new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
+        })) {
+            Map<String, Object> uploadRequest = Map.of("operation", "probe", "files", Map.of("operation", "upload"));
+
+            RuntimeBrokerException firstDenied = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.upload(NODE, uploadRequest));
+            assertEquals("workspace_files_unsupported", firstDenied.getCode());
+            RuntimeBrokerException secondDenied = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.upload(NODE, uploadRequest));
+            assertEquals("workspace_files_unsupported", secondDenied.getCode());
+            assertEquals(2, helpCalls.get(), "Failed capability probes must never be cached");
+
+            uploadSupported.set(true);
+            manager.upload(NODE, uploadRequest);
+            manager.upload(NODE, uploadRequest);
+            assertEquals(3, helpCalls.get(), "Positive probe should be cached after recovery");
+
+            // Drop the control socket so the manager reconnects; cache must invalidate.
+            checkAlive.set(false);
+            manager.upload(NODE, uploadRequest);
+            checkAlive.set(true);
+            assertEquals(4, helpCalls.get(), "Control connection reconnect must invalidate capability cache");
+
+            // A failed main bootstrap execution must invalidate the cache for the next call.
+            failNextBootstrap.set(true);
+            assertThrows(RuntimeBrokerException.class, () -> manager.upload(NODE, uploadRequest));
+            assertEquals(4, helpCalls.get());
+            manager.upload(NODE, uploadRequest);
+            assertEquals(5, helpCalls.get(), "Failed bootstrap execution must clear cached capability");
+        }
+    }
+
     private static HostCommandRunner.Result success() {
         return new HostCommandRunner.Result(0, new byte[0]);
     }
