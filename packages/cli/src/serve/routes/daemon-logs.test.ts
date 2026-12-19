@@ -855,8 +855,98 @@ describe('registerDaemonLogsRoutes', () => {
     ).toBe(1);
   });
 
+  it('redacts backslash-terminated, unquoted and double-escaped unicode pairs while keeping siblings', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'escaped-edge-shapes.log');
+    const header = '2026-12-19T00:01:0';
+    const backslashChain = JSON.stringify(
+      JSON.stringify({
+        password: 'bsTailSecret\\',
+        api_key: 'bsChainNextSecret',
+        user: 'BENIGN_BS_ALICE',
+      }),
+    );
+    const unicodePayload = JSON.stringify(
+      '{\\u0022password\\u0022:\\u0022bsStringifiedUniSecret\\u0022}',
+    );
+    const lines = [
+      `${header}0.000Z [WARN] [DAEMON] payload=${backslashChain}`,
+      String.raw`${header}1.000Z [WARN] [DAEMON] payload={\"password\":\"bsRawTail\\\",\"user\":\"BENIGN_BS_RAW\"}`,
+      String.raw`${header}2.000Z [WARN] [DAEMON] {\"password\":bsUnquotedSolo}`,
+      String.raw`${header}3.000Z [WARN] [DAEMON] \"password\"=bsUnquotedEq`,
+      String.raw`${header}4.000Z [WARN] [DAEMON] {\"authorization\":bsUnquotedBearer}`,
+      String.raw`${header}5.000Z [WARN] [DAEMON] {\"token\":987654321}`,
+      String.raw`${header}6.000Z [WARN] [DAEMON] {\"password\":bsUnquotedSib,\"user\":\"BENIGN_BS_SIB\"}`,
+      String.raw`${header}7.000Z [WARN] [DAEMON] {\\u0022password\\u0022:\\u0022bsDoubleUniSecret\\u0022}`,
+      String.raw`${header}8.000Z [WARN] [DAEMON] {\"password\"\\u003a\"bsDoubleColonSecret\"}`,
+      `${header}9.000Z [WARN] [DAEMON] payload=${unicodePayload}`,
+      String.raw`2026-12-19T00:01:10.000Z [WARN] [DAEMON] {\\u0027password\\u0027:\\u0027bsDoubleSingleSecret\\u0027}`,
+      String.raw`2026-12-19T00:01:11.000Z [INFO] [DAEMON] benign={\"token_type\":\"opaque\",\"tokens\":1500}`,
+      `2026-12-19T00:01:12.000Z [WARN] [DAEMON] payload={"api key":"spaceKeySecret","user":"BENIGN_SPACE_ALICE"}`,
+      `2026-12-19T00:01:13.000Z [WARN] [DAEMON] x api key=spaceHeaderSecret status=200`,
+      String.raw`2026-12-19T00:01:14.000Z [WARN] [DAEMON] {\"password\":C:\dir\bsPathSecret}`,
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs?tailLines=500`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    for (const secret of [
+      'bsTailSecret',
+      'bsChainNextSecret',
+      'bsRawTail',
+      'bsUnquotedSolo',
+      'bsUnquotedEq',
+      'bsUnquotedBearer',
+      '987654321',
+      'bsUnquotedSib',
+      'bsDoubleUniSecret',
+      'bsDoubleColonSecret',
+      'bsStringifiedUniSecret',
+      'bsDoubleSingleSecret',
+      'spaceKeySecret',
+      'spaceHeaderSecret',
+      'bsPathSecret',
+    ]) {
+      expect(combined).not.toContain(secret);
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(
+        ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
+      ).toBe(0);
+    }
+
+    // The close of a backslash-terminated value keeps its delimiter, so the
+    // next field stays a recognizable, searchable sibling.
+    for (const benign of [
+      'BENIGN_BS_ALICE',
+      'BENIGN_BS_RAW',
+      'BENIGN_BS_SIB',
+      'BENIGN_SPACE_ALICE',
+      'status=200',
+      String.raw`[REDACTED]\",\"api_key\"`,
+      String.raw`\"user\":\"BENIGN_BS_RAW\"`,
+      String.raw`\"user\":\"BENIGN_BS_SIB\"`,
+      String.raw`benign={\"token_type\":\"opaque\",\"tokens\":1500}`,
+    ]) {
+      expect(combined).toContain(benign);
+    }
+    const benignProbe = await fetch(
+      `${url}/daemon/logs?search=BENIGN_BS_ALICE`,
+    );
+    expect(
+      ((await benignProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
+    const backslashRun = `${'\\'.repeat(50_000)}x`;
     const adversarial = [
+      backslashRun,
       `Authorization:${' '.repeat(50_000)}x`,
       `Authorization: Digest ${'a=b, '.repeat(10_000)}`,
       `Bearer${' '.repeat(50_000)}!`,
@@ -866,6 +956,7 @@ describe('registerDaemonLogsRoutes', () => {
       `{"password":"${'a\\"'.repeat(15_000)}end"}`,
       `${'a-'.repeat(25_000)}notauri`,
       `sk-${'a'.repeat(50_000)}!`,
+      `api${' '.repeat(50_000)}key${' '.repeat(50_000)}novalue`,
     ].join('\n');
 
     const started = performance.now();
@@ -873,6 +964,7 @@ describe('registerDaemonLogsRoutes', () => {
     const elapsedMs = performance.now() - started;
 
     expect(out).toContain('token=[REDACTED]');
+    expect(out).toContain(backslashRun);
     expect(elapsedMs).toBeLessThan(500);
   });
 });
