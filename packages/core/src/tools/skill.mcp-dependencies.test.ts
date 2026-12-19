@@ -287,6 +287,50 @@ describe('SkillTool MCP dependencies (#17323)', () => {
     expect(text).not.toContain('configured but currently unusable');
   });
 
+  it('keeps the skill body beside the warning (#17323 R21-5)', async () => {
+    const skill = mcpSkill('mcp-needy', ['missing-server']);
+    setSkills([skill]);
+    loads(skill);
+    setMcpServers();
+
+    const text = await execText('mcp-needy');
+    expect(text).toContain('Base directory for this skill:');
+    expect(text).toContain('Body.');
+    expect(text).toContain(
+      'MCP dependencies that are not configured: missing-server',
+    );
+  });
+
+  it('warns again when the skill is already loaded (#17323 R21-6)', async () => {
+    const skill = mcpSkill('mcp-needy', ['missing-server']);
+    setSkills([skill]);
+    loads(skill);
+    setMcpServers();
+
+    await execText('mcp-needy');
+    const again = await execText('mcp-needy');
+    expect(again).toContain('already loaded in context');
+    expect(again).toContain(
+      'MCP dependencies that are not configured: missing-server',
+    );
+    expect(again).not.toContain('Body.');
+  });
+
+  it('guides each unusable reason and joins two of them once (#17323 R21-3)', async () => {
+    const skill = mcpSkill('mcp-gates', ['awaiting', 'gone']);
+    setSkills([skill]);
+    loads(skill);
+    setMcpServers('awaiting', 'gone');
+    setUnavailableReasons({ awaiting: 'pending_approval', gone: 'removed' });
+
+    const text = await execText('mcp-gates');
+    expect(text).toContain('configured but currently unusable: awaiting, gone');
+    expect(text).toContain(
+      'approve them via /mcp / re-add them to your MCP configuration',
+    );
+    expect(text).toContain('skill tool calls that need them will fail');
+  });
+
   it('adds no MCP warning when all declared servers are registered (#17317)', async () => {
     const skill = mcpSkill('mcp-satisfied', ['github']);
     setSkills([skill]);
