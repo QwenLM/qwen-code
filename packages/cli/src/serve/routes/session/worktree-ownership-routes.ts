@@ -271,6 +271,8 @@ export function registerSessionWorktreeOwnershipRoutes(
             [runtime.workspaceCwd],
             readRuntimeWorktreeRootForRoute(runtime),
           );
+          await runtime.waitForBranchWorktreeRecovery?.();
+          runtime.generationGuard?.assertOpen();
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
           // The session record must exist (this resolver also normalizes
           // legacy case-variant spellings to the stored id).
@@ -954,6 +956,9 @@ export function registerSessionWorktreeOwnershipRoutes(
         captureRuntimeGenerationAssertion(runtime);
       const fields = parseSessionRestoreFields(req, res, body, 'load');
       if (fields === null) return;
+      // Re-read busy after recovery: this route admits prompts while it drains.
+      await runtime.waitForBranchWorktreeRecovery?.();
+      assertRuntimeGenerationOpen?.();
       const service = createWorkspaceRuntimeSessionService(runtime);
       const storedSessionId = await resolveSessionIdForRestore(
         service,

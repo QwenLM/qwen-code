@@ -455,6 +455,14 @@ function formatNullableLimit(value: number | null | undefined): string {
   return value === null ? 'unlimited' : String(value);
 }
 
+function formatPerfExportMs(ms: number): string {
+  if (!Number.isFinite(ms)) return 'n/a';
+  const clamped = Math.max(0, ms);
+  if (clamped === 0) return '0ms';
+  if (clamped < 10) return `${clamped.toFixed(1)}ms`;
+  return `${Math.round(clamped)}ms`;
+}
+
 // Shared comparator with the dialog's overload-source block so the clipboard
 // cannot disagree with the on-screen cards on NaN/tie timestamps. The caller
 // passes the raw summary report plus its poll-error flag — the same two inputs
@@ -699,11 +707,13 @@ export function formatDaemonDiagnosticsSummary({
       `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, used=${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)} (${Math.round(hostMemory.usedRatio * 100)}%), available=${formatBytes(hostMemory.availableBytes)}`,
     );
   }
+  const processMemory = metricsSource.runtime.process ?? runtime.process;
   lines.push(
-    `  Process: rss=${formatBytes(runtime.process.rss)}, heapUsed=${formatBytes(runtime.process.heapUsed)}, heapTotal=${formatBytes(runtime.process.heapTotal)}${runtime.process.external !== undefined ? `, external=${formatBytes(runtime.process.external)}` : ''}`,
+    `  Process: rss=${formatBytes(processMemory.rss)}, heapUsed=${formatBytes(processMemory.heapUsed)}, heapTotal=${formatBytes(processMemory.heapTotal)}${processMemory.external !== undefined ? `, external=${formatBytes(processMemory.external)}` : ''}`,
   );
-  if (runtime.memory) {
-    const mem = runtime.memory;
+  const runtimeMemory = metricsSource.runtime.memory ?? runtime.memory;
+  if (runtimeMemory) {
+    const mem = runtimeMemory;
     const memParts = [
       `registeredWorkspaces=${mem.registeredWorkspaces}`,
       `activeAcpChildren=${mem.activeAcpChildren}`,
@@ -719,6 +729,17 @@ export function formatDaemonDiagnosticsSummary({
     if (mem.children) {
       lines.push(
         `  Children RSS: ${formatBytes(mem.children.rssBytes)} (sampled=${mem.children.sampled}/${mem.activeAcpChildren})`,
+      );
+    }
+    if (mem.treePressure) {
+      const tp = mem.treePressure;
+      const ratioText =
+        tp.source === 'unknown' ? 'ratio=n/a' : `ratio=${tp.ratio.toFixed(2)}`;
+      const coverageText = tp.coverageComplete
+        ? `sampled=${tp.childrenSampled}/${tp.activeAcpChildren}, coverage=complete`
+        : `sampled=${tp.childrenSampled}/${tp.activeAcpChildren}, coverage=partial`;
+      lines.push(
+        `  Tree pressure: level=${tp.level} (source=${tp.source}, ${ratioText}, treeRss=${formatBytes(tp.treeRssBytes)}, rootRss=${formatBytes(tp.rootRssBytes)}, childrenRss=${formatBytes(tp.childrenRssBytes)}, available=${formatBytes(tp.availableBytes)}, availableSource=${tp.availableMemorySource}, ${coverageText})`,
       );
     }
   }
@@ -799,11 +820,35 @@ export function formatDaemonDiagnosticsSummary({
     `  Rate limit: enabled=${runtime.rateLimit.enabled ? 'yes' : 'no'}${rejected ? ` (rejected: ${rejected})` : ''}`,
   );
 
+  // Instantaneous runtime performance counters
+  const perf = metricsSource.runtime.perf ?? runtime.perf;
+  if (perf) {
+    lines.push('', 'Performance:');
+    const el = perf.eventLoop;
+    lines.push(
+      `  Event loop lag: p50=${formatPerfExportMs(el.p50Ms)}, p99=${formatPerfExportMs(el.p99Ms)}, max=${formatPerfExportMs(el.maxMs)}, mean=${formatPerfExportMs(el.meanMs)}`,
+    );
+    if (perf.promptQueueWait) {
+      const pq = perf.promptQueueWait;
+      const lastText =
+        pq.lastMs === null ? 'none' : formatPerfExportMs(pq.lastMs);
+      lines.push(
+        `  Prompt queue wait: count=${pq.count}, mean=${formatPerfExportMs(pq.meanMs)}, max=${formatPerfExportMs(pq.maxMs)}, last=${lastText}`,
+      );
+    }
+    const inbound = perf.pipe.inbound;
+    const outbound = perf.pipe.outbound;
+    lines.push(
+      `  ACP pipe inbound: count=${inbound.count}, total=${formatBytes(inbound.totalBytes)}, max=${formatBytes(inbound.maxBytes)}`,
+    );
+    lines.push(
+      `  ACP pipe outbound: count=${outbound.count}, total=${formatBytes(outbound.totalBytes)}, max=${formatBytes(outbound.maxBytes)}`,
+    );
+  }
+
   // Slow routes
   const slowRoutes =
-    metricsSource.runtime.metrics?.slowRoutes ??
-    runtime.metrics?.slowRoutes ??
-    fullReport?.runtime.metrics?.slowRoutes;
+    metricsSource.runtime.metrics?.slowRoutes ?? runtime.metrics?.slowRoutes;
   lines.push('', 'Slow routes (recent 60s):');
   if (slowRoutes === undefined) {
     lines.push('  not reported');
