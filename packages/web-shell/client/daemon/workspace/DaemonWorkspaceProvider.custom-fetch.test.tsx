@@ -9,6 +9,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { findDaemonAvailability } from '../availability.js';
 import {
   DaemonWorkspaceProvider,
   useOptionalDaemonWorkspace,
@@ -103,6 +104,50 @@ describe('DaemonWorkspaceProvider custom fetch forwarding', () => {
     } finally {
       act(() => root.unmount());
       container.remove();
+    }
+  });
+
+  it('probes daemon health through the custom fetch, not the browser fetch', async () => {
+    const nativeFetch = vi.fn<typeof globalThis.fetch>();
+    vi.stubGlobal('fetch', nativeFetch);
+    const customFetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response('{}', { status: 200 }),
+    );
+    const baseUrl = 'http://qwen-daemon.invalid';
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let registered: ReturnType<typeof findDaemonAvailability>;
+    try {
+      await act(async () => {
+        root.render(
+          <DaemonWorkspaceProvider baseUrl={baseUrl} fetch={customFetch}>
+            {null}
+          </DaemonWorkspaceProvider>,
+        );
+      });
+
+      registered = findDaemonAvailability(baseUrl);
+      expect(registered).toBeDefined();
+      await act(async () => {
+        await registered?.check(true);
+      });
+
+      expect(customFetch).toHaveBeenCalledWith(
+        `${baseUrl}/health`,
+        expect.anything(),
+      );
+      expect(nativeFetch).not.toHaveBeenCalledWith(
+        `${baseUrl}/health`,
+        expect.anything(),
+      );
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      // The failed probe arms a 5s retry timer; drop it with the test.
+      registered?.dispose();
+      vi.unstubAllGlobals();
     }
   });
 });

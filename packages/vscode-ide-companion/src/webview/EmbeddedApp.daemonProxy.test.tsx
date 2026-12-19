@@ -82,6 +82,22 @@ describe('EmbeddedApp host-proxy daemon transport', () => {
   let container: HTMLElement;
   let root: Root;
 
+  const bootstrap = async (data: Record<string, unknown>) => {
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'webShellBootstrap', data },
+        }),
+      );
+    });
+  };
+
+  const expectNoProxyRequest = () => {
+    expect(mocks.vscode.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'daemonProxyRequest' }),
+    );
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.embeddedProps.current = null;
@@ -180,5 +196,46 @@ describe('EmbeddedApp host-proxy daemon transport', () => {
       | undefined;
     expect(typeof secondFetch).toBe('function');
     expect(secondFetch).not.toBe(firstFetch);
+  });
+
+  it('leaves a direct-mode bootstrap on the browser fetch with its token intact', async () => {
+    await act(async () => {
+      root.render(<EmbeddedApp />);
+    });
+    await bootstrap({
+      baseUrl: 'http://127.0.0.1:4101',
+      token: 'direct-token',
+      workspaceCwd: '/local/workspace',
+      hostKind: 'view',
+    });
+
+    expect(mocks.embeddedProps.current?.fetch).toBeUndefined();
+    expect(mocks.embeddedProps.current?.token).toBe('direct-token');
+    expect(mocks.daemonClientOptions.at(-1)?.fetch).toBeUndefined();
+    expectNoProxyRequest();
+  });
+
+  it('rejects an already-aborted request without asking the host to proxy it', async () => {
+    await act(async () => {
+      root.render(<EmbeddedApp />);
+    });
+    await bootstrap({
+      baseUrl: 'http://qwen-daemon.invalid',
+      daemonTransport: 'host-proxy',
+      workspaceCwd: '/remote/workspace',
+      hostKind: 'view',
+    });
+    const proxyFetch = mocks.embeddedProps.current?.fetch as
+      | typeof globalThis.fetch
+      | undefined;
+    const controller = new AbortController();
+    controller.abort(new DOMException('Aborted before send', 'AbortError'));
+
+    await expect(
+      proxyFetch!('http://qwen-daemon.invalid/pre-aborted', {
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('Aborted before send');
+    expectNoProxyRequest();
   });
 });

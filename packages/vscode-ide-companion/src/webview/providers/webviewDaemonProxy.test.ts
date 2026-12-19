@@ -540,4 +540,41 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
       );
     });
   });
+
+  it('rejects a request past the concurrency cap while every slot is in flight', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const upstreamFetch = vi.fn<typeof globalThis.fetch>(async () => {
+      await gate;
+      return new Response(null, { status: 204 });
+    });
+    const proxy = new WebviewDaemonProxy(upstreamFetch);
+    const { client, webviewTarget } = createJsonRoundTripBridge(proxy);
+    cleanups.push(() => {
+      release();
+      client.dispose();
+      proxy.unbindAll();
+    });
+    proxy.bind(webviewTarget, {
+      baseUrl: 'http://127.0.0.1:4101',
+      token: 'secret',
+    });
+
+    const inFlight = Array.from({ length: 128 }, (_, index) =>
+      client.fetch(`${DAEMON_PROXY_BASE_URL}/slow/${index}`),
+    );
+    await vi.waitFor(() => {
+      expect(upstreamFetch).toHaveBeenCalledTimes(128);
+    });
+
+    await expect(
+      client.fetch(`${DAEMON_PROXY_BASE_URL}/over-cap`),
+    ).rejects.toThrow(/concurrent/i);
+    expect(upstreamFetch).toHaveBeenCalledTimes(128);
+
+    release();
+    await Promise.all(inFlight);
+  });
 });
