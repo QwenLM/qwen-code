@@ -174,15 +174,27 @@ describe('standalone-update', () => {
   });
 
   describe('ensureBinWrapper', () => {
-    it('uses an independent launcher wait budget in the deferred Windows swap script', () => {
+    it('bounds each Windows process wait and leaves the deferred swap recoverable on failure', () => {
       const source = fs.readFileSync(
         path.resolve('src/ui/standalone-update.ts'),
         'utf8',
       );
 
-      expect(source).toContain('set /a TRIES=0');
-      expect(source).toContain('set /a LAUNCHER_TRIES=0');
-      expect(source).toContain('goto wait_launcher');
+      const script = source.slice(source.indexOf('function atomicReplace('));
+      expect(source).toContain('WaitForExit(30000)');
+      expect(script).not.toContain('| find');
+      expect(script).toContain('[process.pid]');
+      expect(script).toContain('waitPids.push(launcherPid)');
+      expect(script).toContain('|| goto wait_failed');
+      const failure = script.slice(
+        script.indexOf("':wait_failed'"),
+        script.indexOf("':proceed'"),
+      );
+      expect(failure).toContain('${lockFile}');
+      expect(failure).toContain('exit /b 1');
+      expect(failure).not.toMatch(
+        /\$\{(?:deferredMarker|pendingDir|standaloneDir)\}/,
+      );
     });
 
     // Unix wrapper test relies on POSIX file permissions (mode bits) and
