@@ -14,7 +14,7 @@
  * were not accepted at all (audit G-02). The CLI layer cannot reach into the
  * framework's negotiation, but it CAN decide whether kitty mode is switched
  * on in the first place: this probe mirrors the ink side's
- * `kittyProtocolDetector` approach — query once with a hard 200ms timeout —
+ * `kittyProtocolDetector` approach — query once with a hard 1000ms timeout —
  * and `opentui-entry` passes `useKittyKeyboard: null` when the terminal
  * does not answer, so legacy key input always works in headless/no-reply
  * environments (at the cost of kitty-only distinctions like Shift+Enter
@@ -43,8 +43,9 @@ export interface ProbeStdout {
 }
 
 export interface KittyProbeOptions {
-  /** How long to wait for a terminal reply before giving up (default 200ms,
-   *  matching ink's kittyProtocolDetector threshold). */
+  /** How long to wait for a terminal reply before giving up (default 1000ms,
+   *  matching ink's kittyProtocolDetector threshold, which must cover a remote
+   *  terminal's round trip, #19221). */
   timeoutMs?: number;
   /** Injectable for tests. */
   stdin?: ProbeStdin;
@@ -81,7 +82,7 @@ const BUFFER_TAIL_BYTES = 256;
 export async function probeKittyKeyboardSupport(
   options?: KittyProbeOptions,
 ): Promise<boolean> {
-  const timeoutMs = options?.timeoutMs ?? 200;
+  const timeoutMs = options?.timeoutMs ?? 1000;
   const stdin = options?.stdin ?? process.stdin;
   const stdout = options?.stdout ?? process.stdout;
 
