@@ -25,13 +25,12 @@ import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
 import {
-  THEME_SETTING_KEY,
   LANGUAGE_SETTING_KEY,
-  themeSettingToWebShellTheme,
   useThemePresets,
   type WebShellTheme,
 } from '../../themeContext';
 import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
+import { userLevelEffective } from '../../settings-reset-effects';
 import {
   ModelManagementSection,
   WorkspaceModelSettings,
@@ -98,6 +97,23 @@ interface SettingsMessageProps {
   onOutputLanguageChange: (language: string) => Promise<boolean> | boolean;
   onSubDialog: (settingKey: string, scope: Scope) => void;
   onThemeChange: (theme: WebShellTheme) => void;
+  /**
+   * Invoked after a reset removes `key` from `scope`, with the post-reset
+   * effective value from the reloaded settings. The host applies live side
+   * effects (theme, language, slash commands) for the active workspace here.
+   */
+  onSettingReset?: (
+    key: string,
+    scope: Scope,
+    effective: unknown,
+    isSecondaryWorkspace: boolean,
+    userEffective?: unknown,
+    resetOwner?: { isCurrent: () => boolean },
+  ) => void;
+  /** Snapshots the active session owner when a reset begins. */
+  captureResetOwner?: () => { isCurrent: () => boolean };
+  /** True when the panel edits another workspace through the secondary bridge. */
+  isSecondaryWorkspace?: boolean;
   chatWidthMode: ChatWidthMode;
   onChatWidthModeChange: (mode: ChatWidthMode) => void;
   /** Model list/add/delete/select, rendered inside the Model category. */
@@ -162,6 +178,9 @@ export function SettingsMessage({
   onOutputLanguageChange,
   onSubDialog,
   onThemeChange,
+  onSettingReset,
+  captureResetOwner,
+  isSecondaryWorkspace = false,
   chatWidthMode,
   onChatWidthModeChange,
   modelManagementSectionProps,
@@ -524,6 +543,7 @@ export function SettingsMessage({
       if (!unsetValue || unsetUnsupported) return;
       if (!startKeyWork(key)) return;
       clearFieldError(key);
+      const resetOwner = captureResetOwner?.();
       unsetValue(scope, key)
         .then(async (result) => {
           let refreshed: DaemonWorkspaceSettingsStatus | undefined;
@@ -532,17 +552,21 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the override was already removed
           }
-          if (
-            !localAppearance &&
-            key === THEME_SETTING_KEY &&
-            scope === 'user'
-          ) {
-            const effective = refreshed?.settings.find(
-              (setting) => setting.key === THEME_SETTING_KEY,
-            )?.values.effective;
-            const nextTheme = themeSettingToWebShellTheme(effective);
-            if (nextTheme) onThemeChange(nextTheme);
-          }
+          const resetSetting = refreshed?.settings.find(
+            (setting) => setting.key === key,
+          );
+          const effective = resetSetting?.values.effective;
+          const userEffective = resetSetting
+            ? userLevelEffective(resetSetting)
+            : undefined;
+          onSettingReset?.(
+            key,
+            scope,
+            effective,
+            isSecondaryWorkspace,
+            userEffective,
+            resetOwner,
+          );
           updateRestartPending(key, result);
         })
         .catch((err: unknown) => {
@@ -556,10 +580,11 @@ export function SettingsMessage({
         .finally(() => finishKeyWork(key));
     },
     [
+      captureResetOwner,
       clearFieldError,
       finishKeyWork,
-      localAppearance,
-      onThemeChange,
+      isSecondaryWorkspace,
+      onSettingReset,
       reload,
       scope,
       setFieldError,
