@@ -36,6 +36,11 @@ import {
 } from './indexer.js';
 import { executeSearchMemory } from './search-memory.js';
 import { SearchMemoryTool } from '../tools/search-memory.js';
+import { ReadFileTool } from '../tools/read-file.js';
+import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
+import { FileReadCache } from '../services/fileReadCache.js';
+import { StandardFileSystemService } from '../services/fileSystemService.js';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { MemoryManager } from './manager.js';
 
 let base: string;
@@ -128,7 +133,15 @@ it('does not follow a linked ledger and quarantines malformed, directory, or ove
   expect((await readMemoryUsage(root)).entries.get('dir.md')?.readCount).toBe(
     1,
   );
-  await fs.writeFile(ledger, Buffer.alloc(8 * 1024 * 1024 + 16, 'a'));
+  await fs.writeFile(
+    ledger,
+    JSON.stringify({
+      version: 1,
+      since: 1,
+      entries: {},
+      pad: 'a'.repeat(8 * 1024 * 1024),
+    }),
+  );
   r.beginTurn();
   r.record(config, path.join(root, 'big.md'), 'read');
   await flushMemoryUsage();
@@ -492,4 +505,304 @@ it('re-ranks from usage while the shared directory-listing cache stays warm', as
   expect((await fs.stat(root)).mtimeMs).toBe(dirBefore.mtimeMs);
   expect((await listing()).cacheHit).toBe(true);
   expect((await scan()).docs.some((d) => d.relativePath === target)).toBe(true);
+});
+
+it('records legacy reads of trusted repo-local topics outside the memory base', async () => {
+  // Default mode (QWEN_CODE_MEMORY_LOCAL=0): the configured project root lives
+  // under the memory base, while this trusted repo-local root does not, so the
+  // recorder must use the project-root anchor fallback and read-file must not
+  // gate recording on isAnyAutoMemPath (which omits repo-local roots).
+  const project = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'mem-repo-')),
+  );
+  try {
+    const localRoot = path.join(project, '.qwen', 'memory');
+    await fs.mkdir(localRoot, { recursive: true });
+    const topic = path.join(localRoot, 'legacy-topic.md');
+    await fs.writeFile(topic, body);
+    const recorder = new MemoryUsageRecorder();
+    const cfg = {
+      getFileService: () => new FileDiscoveryService(project),
+      getFileSystemService: () => new StandardFileSystemService(),
+      getTargetDir: () => project,
+      getWorkspaceContext: () => createMockWorkspaceContext(project),
+      storage: {
+        getProjectTempDir: () => path.join(project, '.temp'),
+        getProjectDir: () => path.join(project, '.project'),
+      },
+      getTruncateToolOutputThreshold: () => 2500,
+      getTruncateToolOutputLines: () => 500,
+      getContentGeneratorConfig: () => ({ modalities: {} }),
+      getFileReadCache: () => new FileReadCache(),
+      getFileReadCacheDisabled: () => false,
+      getUsageStatisticsEnabled: () => false,
+      getProjectRoot: () => project,
+      getAutoMemoryPrompt: () => 'enabled',
+      getMemoryRecallMode: () => 'legacy',
+      isTrustedFolder: () => true,
+      getMemoryManager: () => ({ usage: recorder }),
+    } as unknown as Config;
+    await new ReadFileTool(cfg)
+      .build({ file_path: topic })
+      .execute(new AbortController().signal);
+    await flushMemoryUsage();
+    expect(
+      (await readMemoryUsage(localRoot)).entries.get('legacy-topic.md')
+        ?.readCount,
+    ).toBe(1);
+    expect(
+      await fs.readFile(
+        path.join(project, '.qwen', 'memory-usage.json'),
+        'utf8',
+      ),
+    ).toContain('legacy-topic.md');
+  } finally {
+    await fs.rm(project, { recursive: true, force: true });
+  }
+});
+
+it('round-trips the ledger observation epoch instead of sliding it forward', async () => {
+  const ledger = path.join(base, 'user-memory-usage.json');
+  await fs.writeFile(
+    ledger,
+    JSON.stringify({ version: 1, since: 1234, entries: {} }),
+  );
+  const r = new MemoryUsageRecorder();
+  r.record(config, path.join(root, 'epoch.md'), 'read');
+  await flushMemoryUsage();
+  expect(JSON.parse(await fs.readFile(ledger, 'utf8')).since).toBe(1234);
+  expect((await readMemoryUsage(root)).since).toBe(1234);
+});
+
+it('keeps the newest lastReadAt when a contended batch merges into a newer one', async () => {
+  const lockfile = (await import('proper-lockfile')).default;
+  const spy = vi
+    .spyOn(lockfile, 'lock')
+    .mockRejectedValueOnce(
+      Object.assign(new Error('busy'), { code: 'ELOCKED' }),
+    );
+  const clock = vi.spyOn(Date, 'now');
+  const file = path.join(root, 'contended.md');
+  const r = new MemoryUsageRecorder();
+  try {
+    clock.mockReturnValue(1_000_000);
+    r.record(config, file, 'read');
+    const first = flushMemoryUsage();
+    clock.mockReturnValue(2_000_000);
+    r.beginTurn();
+    r.record(config, file, 'read');
+    await first;
+  } finally {
+    spy.mockRestore();
+    clock.mockRestore();
+  }
+  await flushMemoryUsage();
+  await flushMemoryUsage();
+  const entry = (await readMemoryUsage(root)).entries.get('contended.md');
+  expect(entry?.readCount).toBe(2);
+  expect(entry?.lastReadAt).toBe(2_000_000);
+});
+
+it('keeps a read-but-unedited topic in the read bucket and pins score tie-breaks', () => {
+  const day = 86_400_000;
+  const now = Date.UTC(2026, 11, 19);
+  const doc = (relativePath: string, mtimeMs: number) =>
+    ({ relativePath, mtimeMs }) as ScannedAutoMemoryDocument;
+  // Read yesterday, edited three days ago: inside the fresh window but NOT
+  // edited after the read, so it must not consume a fresh-reserve slot.
+  const readNotEdited = doc('read-not-edited.md', now - 3 * day);
+  const hot = doc('hot.md', now - 40 * day);
+  const fresh = Array.from({ length: 30 }, (_, i) =>
+    doc(`unread-${String(i).padStart(2, '0')}.md`, now - i * 1000),
+  );
+  const entries = new Map([
+    [
+      'read-not-edited.md',
+      { readCount: 50, lastReadAt: now - day, lastSurfacedAt: 0 },
+    ],
+    ['hot.md', { readCount: 100, lastReadAt: now - day, lastSurfacedAt: 0 }],
+  ]);
+  const ranked = rankPrivateIndex(
+    [readNotEdited, hot, ...fresh],
+    entries,
+    now,
+  ).map((d) => d.relativePath);
+  // Ranked by decayed score, not parked in the fresh reserve: the 30 unread
+  // topics must all keep their reserve slots inside the interleaved prefix.
+  expect(ranked[0]).toBe('hot.md');
+  // A read-bucket doc is interleaved AFTER the first reserve doc; if the
+  // edited-after-read clause is dropped it becomes reserve[0] and jumps ahead
+  // of it, stealing a slot from the 30 unread topics.
+  expect(ranked.indexOf('read-not-edited.md')).toBeGreaterThan(
+    ranked.indexOf('unread-00.md'),
+  );
+  for (const f of fresh) expect(ranked).toContain(f.relativePath);
+
+  // Equal decayed scores: order must fall back to lastReadAt, then mtime.
+  const older = doc('tie-older.md', now - 40 * day);
+  const newer = doc('tie-newer.md', now - 50 * day);
+  const tied = new Map([
+    [
+      'tie-older.md',
+      { readCount: 2, lastReadAt: now - 30 * day, lastSurfacedAt: 0 },
+    ],
+    [
+      'tie-newer.md',
+      { readCount: 4, lastReadAt: now - 90 * day, lastSurfacedAt: 0 },
+    ],
+  ]);
+  // 2/(1+30/30) = 1 and 4/(1+90/30) = 1 → equal scores; newer lastReadAt wins
+  // even though it is listed second and has the older mtime.
+  expect(
+    rankPrivateIndex([newer, older], tied, now).map((d) => d.relativePath),
+  ).toEqual(['tie-older.md', 'tie-newer.md']);
+});
+
+it('enforces the entry cap and the byte cap without quarantining a valid ledger', async () => {
+  const ledger = path.join(base, 'user-memory-usage.json');
+  const longKey = (i: number) => `${'k'.repeat(1800)}-${i}.md`;
+  const seeded: Record<string, unknown> = {};
+  for (let i = 0; i < 4400; i++)
+    seeded[longKey(i)] = { readCount: 1, lastReadAt: 1, lastSurfacedAt: 0 };
+  const seedRaw = JSON.stringify({ version: 1, since: 1, entries: seeded });
+  expect(Buffer.byteLength(seedRaw, 'utf8')).toBeLessThan(8 * 1024 * 1024);
+  await fs.writeFile(ledger, seedRaw);
+
+  const r = new MemoryUsageRecorder();
+  for (let i = 4400; i < 5200; i++) {
+    r.beginTurn();
+    r.record(config, path.join(root, longKey(i)), 'read');
+  }
+  await flushMemoryUsage();
+
+  const raw = await fs.readFile(ledger, 'utf8');
+  expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(8 * 1024 * 1024);
+  const parsed = JSON.parse(raw);
+  expect(Object.keys(parsed.entries).length).toBeLessThanOrEqual(5000);
+  expect(parsed.entries[longKey(5199)]?.readCount).toBe(1);
+  expect((await fs.readdir(base)).some((n) => n.endsWith('.corrupted'))).toBe(
+    false,
+  );
+});
+
+it('waits for an in-flight flush of the same root before reading usage', async () => {
+  const lockfile = (await import('proper-lockfile')).default;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const realLock = lockfile.lock.bind(lockfile);
+  const spy = vi
+    .spyOn(lockfile, 'lock')
+    .mockImplementationOnce(
+      async (...args: Parameters<typeof lockfile.lock>) => {
+        await gate;
+        return realLock(...args);
+      },
+    );
+  try {
+    const r = new MemoryUsageRecorder();
+    r.record(config, path.join(root, 'inflight.md'), 'read');
+    const flushing = flushMemoryUsage();
+    const reading = readMemoryUsage(root);
+    release();
+    await flushing;
+    expect((await reading).entries.get('inflight.md')?.readCount).toBe(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('records under an owner-bound workspace base rather than the process default', async () => {
+  const otherBase = path.join(base, 'owner-base');
+  const otherCwd = path.join(base, 'owner-cwd');
+  await fs.mkdir(otherBase, { recursive: true });
+  await fs.mkdir(otherCwd, { recursive: true });
+  const owner = { cwd: otherCwd, memoryBaseDir: otherBase };
+  const ownerRoot = getAutoMemoryRoot(otherCwd, owner);
+  await fs.mkdir(ownerRoot, { recursive: true });
+  const cfg = {
+    getProjectRoot: () => otherCwd,
+    getAutoMemoryPrompt: () => 'enabled',
+    getProjectMemoryOwner: () => owner,
+  } as unknown as Config;
+  const r = new MemoryUsageRecorder();
+  r.record(cfg, path.join(ownerRoot, 'owned.md'), 'read');
+  await flushMemoryUsage();
+  expect(
+    (await readMemoryUsage(ownerRoot, owner)).entries.get('owned.md')
+      ?.readCount,
+  ).toBe(1);
+  expect(
+    await fs.readFile(
+      path.join(path.dirname(ownerRoot), 'memory-usage.json'),
+      'utf8',
+    ),
+  ).toContain('owned.md');
+});
+
+it('persists an ELOCKED requeue with no concurrent read under its recorded scope', async () => {
+  vi.unstubAllEnvs();
+  vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+  vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
+  const wsA = path.join(base, 'requeue-a');
+  const wsB = path.join(base, 'requeue-b');
+  await fs.mkdir(path.join(wsA, 'memories'), { recursive: true });
+  await fs.mkdir(path.join(wsB, 'memories'), { recursive: true });
+  const lockfile = (await import('proper-lockfile')).default;
+  const spy = vi
+    .spyOn(lockfile, 'lock')
+    .mockRejectedValueOnce(
+      Object.assign(new Error('busy'), { code: 'ELOCKED' }),
+    );
+  const r = new MemoryUsageRecorder();
+  try {
+    await Storage.runWithResolvedRuntimeBaseDir(wsA, async () => {
+      r.record(
+        {
+          getProjectRoot: () => wsA,
+          getAutoMemoryPrompt: () => 'enabled',
+        } as unknown as Config,
+        path.join(wsA, 'memories', 'requeued.md'),
+        'read',
+      );
+      await flushMemoryUsage();
+    });
+  } finally {
+    spy.mockRestore();
+  }
+  // No further reads: the requeued batch must carry its own scope/anchor even
+  // though the retry timer fires under a different runtime base.
+  await Storage.runWithResolvedRuntimeBaseDir(wsB, async () => {
+    await flushMemoryUsage();
+    await flushMemoryUsage();
+  });
+  const saved = JSON.parse(
+    await fs.readFile(path.join(wsA, 'user-memory-usage.json'), 'utf8'),
+  );
+  expect(saved.entries['requeued.md']?.readCount).toBe(1);
+});
+
+it('caps ledger entries independently of the byte budget', async () => {
+  const ledger = path.join(base, 'user-memory-usage.json');
+  const seeded: Record<string, unknown> = {};
+  for (let i = 0; i < 4990; i++)
+    seeded[`e-${i}.md`] = { readCount: 1, lastReadAt: 1, lastSurfacedAt: 0 };
+  await fs.writeFile(
+    ledger,
+    JSON.stringify({ version: 1, since: 1, entries: seeded }),
+  );
+  const r = new MemoryUsageRecorder();
+  for (let i = 4990; i < 5010; i++) {
+    r.beginTurn();
+    r.record(config, path.join(root, `e-${i}.md`), 'read');
+  }
+  await flushMemoryUsage();
+  const raw = await fs.readFile(ledger, 'utf8');
+  const parsed = JSON.parse(raw);
+  // Well under the byte budget, so only the entry cap can trim this ledger.
+  expect(Buffer.byteLength(raw, 'utf8')).toBeLessThan(8 * 1024 * 1024);
+  expect(Object.keys(parsed.entries)).toHaveLength(5000);
+  expect(parsed.entries['e-5009.md']?.readCount).toBe(1);
+  expect(parsed.entries['e-0.md']).toBeUndefined();
 });

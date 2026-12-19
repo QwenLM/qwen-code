@@ -8083,7 +8083,7 @@ Other open files:
       expect(handle.fastDeliveredRefs).toEqual(new Set(['user:pending.md']));
     });
 
-    it('resets usage per-turn dedup when managed recall is disabled', async () => {
+    it('resets usage dedup per user turn only, even with recall disabled', async () => {
       const usage = { record: vi.fn(), beginTurn: vi.fn() };
       Object.assign(mockMemoryManager, { usage });
       vi.mocked(mockConfig.getManagedAutoMemoryEnabled).mockReturnValue(false);
@@ -8094,6 +8094,12 @@ Other open files:
       const sig = new AbortController().signal;
       for (const id of ['t1', 't2'])
         await collect(client.sendMessageStream([{ text: id }], sig, id));
+      // A tool-result continuation stays in the same logical turn.
+      await collect(
+        client.sendMessageStream([{ text: 'r' }], sig, 't2', {
+          type: SendMessageType.ToolResult,
+        }),
+      );
       expect(usage.beginTurn).toHaveBeenCalledTimes(2);
     });
 
