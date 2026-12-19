@@ -118,12 +118,13 @@ describe('useOtherWorkspaceSessions', () => {
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
   });
 
-  it('lists only non-primary, trusted workspaces (live/active)', async () => {
+  it('lists only trusted secondary projects, excluding internal live workspaces', async () => {
     capabilities = {
       workspaces: [
         ws('/w', true, true), // primary → skipped
         ws('/b', false, true), // listed
         ws('/c', false, false), // untrusted → skipped
+        { ...ws('/live', false, true), kind: 'live' },
       ],
     };
     listWorkspaceSessionsPage.mockImplementation(async (cwd: string) =>
@@ -132,6 +133,7 @@ describe('useOtherWorkspaceSessions', () => {
     render();
     await flush();
     expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+    expect(latest.queriedCwds).toEqual(['/b']);
     expect(listWorkspaceSessionsPage).toHaveBeenCalledWith('/b', {
       pageSize: SESSION_LIST_PAGE_SIZE,
       archiveState: 'active',

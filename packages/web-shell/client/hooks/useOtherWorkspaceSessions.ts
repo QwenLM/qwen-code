@@ -36,7 +36,7 @@ export interface OtherWorkspaceSessionsResult {
   loading: boolean;
   /**
    * The workspaces the fan-out is actually querying (the daemon's listed
-   * non-primary trusted workspaces). Empty while the hook is disabled or the
+   * trusted secondary projects). Empty while the hook is disabled or the
    * daemon lists none. Consumers that prune panes must reason over this set
    * (plus their own primary page) and never over workspaces the daemon no
    * longer advertises: a pane whose workspace is not here is outside the
@@ -75,7 +75,9 @@ export function useOtherWorkspaceSessions(
   const targetsKey = JSON.stringify(
     enabled
       ? (workspace.capabilities?.workspaces ?? [])
-          .filter((entry) => !entry.primary && entry.trusted)
+          .filter(
+            (entry) => !entry.primary && entry.trusted && entry.kind !== 'live',
+          )
           .map((entry) => entry.cwd)
       : [],
   );

@@ -216,6 +216,13 @@ describe('WebShellSidebar liveStarting status dot suppression', () => {
       });
       const voiceRow = findVoiceRow();
       expect(voiceRow).toBeDefined();
+      expect(useSessionCatalogQueries).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.arrayContaining([
+          expect.objectContaining({ workspaceCwd: liveWorkspace.cwd }),
+        ]),
+        expect.anything(),
+      );
       await act(async () => {
         voiceRow!.dispatchEvent(new Event('pointerover', { bubbles: true }));
         await new Promise((resolve) => setTimeout(resolve, 350));
