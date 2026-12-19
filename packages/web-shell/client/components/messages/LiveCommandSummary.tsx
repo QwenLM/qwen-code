@@ -20,16 +20,28 @@ const MAX_DESCRIPTION_CHARS = 120;
 const MAX_TAIL_CHARS = 80;
 
 // A credential name must contain a core credential word (or a known
-// compound such as `accessToken`/`SECRETKEY`) and carry no benign diagnostic
-// word (`token_count`, `secret_name_prod`, `secretKeyName`, ...). `auth` only
-// qualifies as a whole word so `oauth`/`--oauth-provider` stay intact.
+// compound such as `accessToken`/`SECRETKEY`) and carry no benign metadata
+// word (`token_count`, `token_endpoint`, `--password-stdin`, ...). `auth` only
+// qualifies as a whole word so `oauth`/`--oauth-provider` stay intact, and a
+// bare `auth` assignment holding a mode word (`auth=none`) is not a credential.
 const CREDENTIAL_WORD =
-  /^(?:auth|\w*(?:token|secret|password|passwd|passphrase|credential)|(?:api|private|access|signing|secret)key|passwordhash)$/;
+  /^(?:auth|\w*(?:token|secret|password|passwd|passphrase|credentials?)\d*|(?:api|private|access|signing|secret)key|passwordhash)$/;
 const BENIGN_WORD =
-  /^(?:count|limit|type|expiry|policy|name|helper|required|algorithm|status|version|enabled|mode|method|scheme|provider)$/;
+  /^(?:count|limit|type|expiry|policy|name|helper|required|algorithm|status|version|enabled|mode|method|scheme|provider|endpoint|url|uri|file|path|issuer|ttl|length|usage|format|flow|store|stdin|min|max|scopes)$/;
+// `header` is metadata (`api_key_header=X-API-Key`) unless the name also says
+// auth, where it carries the credential (`--auth-header`, `authorizationHeader`).
+const BENIGN_HEADER_WORD = /^header$/;
 const SHORT_CREDENTIAL_FLAG = /^(?:pass|pwd|pat|auth)$/;
+// Short names only qualify as assignment keys (`DB_PASS=`, `GITHUB_PAT=`);
+// as flags they are matched by whole name so `--passive`/`--patch` stay intact.
+const SHORT_ASSIGNMENT_WORD = /^(?:pass|pwd|pat)$/;
+const PATH_VALUE = /["']?(?:\/|~|\.\.?\/|[A-Za-z]:[\\/])/y;
+// A bare `auth` key carries a mode (`auth=none`), not a secret — but only when
+// the value really is a mode word, so `auth=<token>` still masks.
+const AUTH_MODE_VALUE =
+  /(?:none|basic|bearer|digest|negotiate|ntlm|kerberos|oauth|oauth2|pkce|saml|jwt|apikey|api-key|anonymous|token|false|true|off|on|disabled|enabled)(?![\w-])/iy;
 const SCHEME =
-  /(?:Basic|Bearer|Digest|Negotiate|Token|AWS4-HMAC-SHA256)[ \t]+/iy;
+  /(?:Basic|Bearer|Digest|Negotiate|Token|AWS4-HMAC-SHA256)[ \t,]+/iy;
 const UNQUOTED_VALUE = /[^\s,;]+/y;
 const ASSIGNMENT_CANDIDATE = /(?<![\w-])([\w-]+)(?![\w-])(["']?\s*[=:]+\s*)/g;
 const FLAG_CANDIDATE = /(^|[\s"'=(,:;|&])(--?[\w-]+)(?![\w-])([ \t]+)(?![=:])/g;
@@ -56,6 +68,10 @@ function isCredentialIdentifier(identifier: string, isFlag: boolean) {
   if (!words.length || words.some((word) => BENIGN_WORD.test(word))) {
     return false;
   }
+  const saysAuth = words.includes('auth') || words.includes('authorization');
+  if (!saysAuth && words.some((word) => BENIGN_HEADER_WORD.test(word))) {
+    return false;
+  }
   if (
     isFlag &&
     SHORT_CREDENTIAL_FLAG.test(identifier.replace(/^-+/, '').toLowerCase())
@@ -66,6 +82,24 @@ function isCredentialIdentifier(identifier: string, isFlag: boolean) {
     (word, index) =>
       CREDENTIAL_WORD.test(word) ||
       (index > 0 && CREDENTIAL_WORD.test((words[index - 1] ?? '') + word)),
+  );
+}
+
+function isAuthModeAssignment(identifier: string, line: string, start: number) {
+  const words = identifierWords(identifier);
+  return (
+    words.length === 1 &&
+    words[0] === 'auth' &&
+    Boolean(stickyMatch(AUTH_MODE_VALUE, line, start))
+  );
+}
+
+function isShortAssignmentIdentifier(identifier: string) {
+  const words = identifierWords(identifier);
+  const last = words.at(-1) ?? '';
+  return (
+    SHORT_ASSIGNMENT_WORD.test(last) &&
+    !words.some((word) => BENIGN_WORD.test(word))
   );
 }
 
@@ -132,9 +166,17 @@ function redactAssignments(line: string) {
     if (!key) continue;
     const valueStart = ASSIGNMENT_CANDIDATE.lastIndex;
     const authorization = isAuthorizationIdentifier(key);
-    if (!authorization && !isCredentialIdentifier(key, key.startsWith('-'))) {
-      continue;
-    }
+    const credential =
+      !authorization &&
+      isCredentialIdentifier(key, key.startsWith('-')) &&
+      !isAuthModeAssignment(key, line, valueStart);
+    // `PWD=/home/user` is a directory, not a password.
+    const shortAssignment =
+      !authorization &&
+      !credential &&
+      isShortAssignmentIdentifier(key) &&
+      !stickyMatch(PATH_VALUE, line, valueStart);
+    if (!authorization && !credential && !shortAssignment) continue;
     const masked = authorization
       ? authorizationValueMask(line, valueStart)
       : credentialValueMask(line, valueStart);
@@ -173,34 +215,31 @@ function redactFlags(line: string) {
 }
 
 function redactLiveTail(line: string) {
+  const prepared = line
+    .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^"\r\n]+/gi, '$1…')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
+    .replace(
+      /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:?#]*):[^/\s?#]+@/gi,
+      '$1:…@',
+    )
+    .replace(
+      /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))(?!\d+(?::\d+)+(?:[\s,;]|$))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
+      '$1$2…',
+    );
+  // Hoisted once per line: rescanning the prefix per match is quadratic.
+  const sqlClientIndex =
+    /\b(?:mysql|mariadb)[\w-]*/i.exec(prepared)?.index ?? -1;
   return redactFlags(
     redactAssignments(
-      line
-        .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^"\r\n]+/gi, '$1…')
-        .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
-        .replace(
-          /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:?#]*):[^/\s?#]+@/gi,
-          '$1:…@',
-        )
-        .replace(
-          /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))(?!\d+(?::\d+)+(?:[\s,;]|$))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
-          '$1$2…',
-        )
-        // Attached `-p<password>` must be masked before the flag scanner, or
-        // `-psecret` reads as a credential flag name and eats the next word.
-        .replace(
-          /(^|[\s"'=(,:;|&])(-p)(?![\s-])(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s"']+)/g,
-          (
-            match,
-            boundary: string,
-            flag: string,
-            offset: number,
-            subject: string,
-          ) =>
-            /\b(?:mysql|mariadb)[\w-]*/i.test(subject.slice(0, offset))
-              ? `${boundary}${flag}…`
-              : match,
-        ),
+      // Attached `-p<password>` must be masked before the flag scanner, or
+      // `-psecret` reads as a credential flag name and eats the next word.
+      prepared.replace(
+        /(^|[\s"'=(,:;|&])(-p)(?![\s-])(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s"']+)/g,
+        (match, boundary: string, flag: string, offset: number) =>
+          sqlClientIndex >= 0 && sqlClientIndex < offset
+            ? `${boundary}${flag}…`
+            : match,
+      ),
     ),
   )
     .replace(
