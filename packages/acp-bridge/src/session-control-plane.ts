@@ -22,8 +22,9 @@ import {
 } from './session-startup-config.js';
 import { readConfirmedSessionContextStatus } from './session-model-status.js';
 import {
-  hasControlCharacter,
+  applySessionPrUnbind,
   validateSessionDisplayName,
+  validateSessionMetadataPrUpdate,
 } from './session-metadata.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
 import { createSessionChapterTitleHandler } from './session-chapter-title.js';
@@ -87,9 +88,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import {
   SESSION_PR_LIST_LIMIT,
-  SESSION_PR_URL_MAX_LENGTH,
   canonicalSessionPrUrl,
-  isSessionPrRole,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
@@ -137,8 +136,10 @@ import {
   attachPromptTerminalReconciliation,
   createPromptSettledCloseController,
   promptReconciliationRequestMeta,
+  resolveMaxDetachedRetainedSessions,
   takePromptReconciliationResult,
 } from './session-detached-retention.js';
+import { createSessionAttachFastPath } from './session-attach-fast-path.js';
 import { createJournalGrowthPolicy } from './journalGrowthPolicy.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
@@ -261,6 +262,7 @@ import {
   DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY,
   DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
   LOAD_REPLAY_BULK_MODE,
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_MAX_UPDATES,
@@ -3292,6 +3294,10 @@ export function createSessionControlPlane(
   const promptSettledClose = createPromptSettledCloseController<SessionEntry>({
     graceMs: sessionPromptSettledCloseGraceMs,
     maxSessions,
+    maxDetachedRetainedSessions: resolveMaxDetachedRetainedSessions(
+      opts.maxDetachedRetainedSessions,
+      { maxSessions, configuredMaxSessions: opts.maxSessions },
+    ),
     getEntries: () => byId.values(),
     getActiveSlots: activeSessionSlots,
     isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
@@ -3320,6 +3326,13 @@ export function createSessionControlPlane(
     cancelTimer: cancelPromptSettledTimer,
     rearm: rearmPromptSettledClose,
   } = promptSettledClose;
+  const attachFastPath = createSessionAttachFastPath({
+    statusCache,
+    hasLocalTranscriptReader: opts.readLocalTranscriptPage !== undefined,
+    runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+    generatedUiRefreshCacheTtlMs: opts.generatedUiRefreshCacheTtlMs,
+    isEntryLive: (entry: SessionEntry) => byId.get(entry.sessionId) === entry,
+  });
 
   /**
    * Single decision point for "this Session is detached and has nothing left
@@ -8365,19 +8378,22 @@ export function createSessionControlPlane(
             lifecycleReplay.splice(0, lifecycleReplay.length - 1024);
             lifecycleReplayIncomplete = true;
           }
-          return {
-            compactedReplay,
-            liveJournal: liveJournal ?? [],
-            lifecycleReplay,
-            lifecycleReplayIncomplete,
-            lastEventId,
-            eventEpoch,
-            ...(page.partial === true ? { partial: true as const } : {}),
-            ...(page.replayError !== undefined
-              ? { replayError: page.replayError }
-              : {}),
-            ...(page.hasMore ? { historyHasMore: true as const } : {}),
-          };
+          return attachFastPath.markCacheableReplay(
+            {
+              compactedReplay,
+              liveJournal: liveJournal ?? [],
+              lifecycleReplay,
+              lifecycleReplayIncomplete,
+              lastEventId,
+              eventEpoch,
+              ...(page.partial === true ? { partial: true as const } : {}),
+              ...(page.replayError !== undefined
+                ? { replayError: page.replayError }
+                : {}),
+              ...(page.hasMore ? { historyHasMore: true as const } : {}),
+            },
+            page.partial !== true && page.replayError === undefined,
+          );
         }
         // Not transient: only a human answer, a cancel or a timeout clears
         // a pending interaction, so a re-fetched page cannot contain it
@@ -8773,22 +8789,15 @@ export function createSessionControlPlane(
         channelInfoForEntry(existing)?.harness.executionEngine,
       );
       assertAttachableSessionEntry(req.sessionId, existing);
-      const replayFields =
-        historyPageSize !== undefined
-          ? await refreshedReplayFieldsFor(
-              existing,
-              historyPageSize,
-              liveReplayMode,
-            )
-          : replayFieldsFor(existing, action, liveReplayMode);
-      // Backfill a pagination anchor when the snapshot's truncation
-      // marker carries no recordId (live session, in-flight turn capped
-      // the journal before any turn boundary). Best-effort; omitted on
-      // any failure so load never breaks on its account.
-      const historyAnchorRecordId =
-        action === 'load'
-          ? await resolveHistoryAnchorRecordId(existing, replayFields)
-          : undefined;
+      const replay = await attachFastPath.resolveReplay(
+        existing,
+        historyPageSize,
+        liveReplayMode,
+        (size) => refreshedReplayFieldsFor(existing, size, liveReplayMode),
+        () => replayFieldsFor(existing, action, liveReplayMode),
+        (fields) => resolveHistoryAnchorRecordId(existing, fields),
+      );
+      const { replayFields } = replay;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
       const clientId = registerClient(existing, req.clientId);
@@ -8813,8 +8822,16 @@ export function createSessionControlPlane(
         }
       }
       const sourcePersisted = await applyRestoreSourceIfMissing(existing, req);
+      let tail: Awaited<ReturnType<typeof attachFastPath.finishAttachTail>>;
       try {
-        await refreshGeneratedUiStatus(existing);
+        tail = await attachFastPath.finishAttachTail(
+          existing,
+          refreshGeneratedUiStatus,
+          replay.historyAnchorRecordId,
+          !replay.anchorResolved && action === 'load'
+            ? () => resolveHistoryAnchorRecordId(existing, replayFields)
+            : undefined,
+        );
         assertAttachableSessionEntry(req.sessionId, existing);
       } catch (error) {
         if (previousApprovalMode !== undefined) {
@@ -8827,10 +8844,7 @@ export function createSessionControlPlane(
         await rollbackAttachRegistration(existing, clientId);
         throw error;
       }
-      // Warm attach (page reload / second tab on a live session) gets the
-      // same early artifact snapshot as a fresh restore, so the header entry
-      // does not wait for the gated fetch on the most common re-open path.
-      const existingArtifacts = await existing.artifacts.listRestored();
+      const { artifacts: existingArtifacts, historyAnchorRecordId } = tail;
       return {
         sessionId: existing.sessionId,
         workspaceCwd: existing.workspaceCwd,
@@ -9307,6 +9321,18 @@ export function createSessionControlPlane(
       let restoreAskUserQuestionHint = false;
       // Before the restore deadline starts; this never throws.
       await deliverRememberedUserLanguage(restoreChannel);
+      const restoreInitialCwd =
+        engine !== 'managed' ? req.initialCwd : undefined;
+      const initialCwdMeta = restoreInitialCwd
+        ? {
+            [SESSION_INITIAL_CWD_META_KEY]: {
+              path: restoreInitialCwd.path,
+              ...(restoreInitialCwd.allowedRoots !== undefined
+                ? { allowedRoots: restoreInitialCwd.allowedRoots }
+                : {}),
+            },
+          }
+        : undefined;
       try {
         const rawRestore = telemetry.withSpan(
           'session.restore',
@@ -9372,6 +9398,7 @@ export function createSessionControlPlane(
                         [DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY]: true,
                       }
                     : {}),
+                  ...initialCwdMeta,
                 },
               });
               return await restoreChannel.connection.loadSession(request);
@@ -9406,6 +9433,7 @@ export function createSessionControlPlane(
                       [DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY]: true,
                     }
                   : {}),
+                ...initialCwdMeta,
               },
             });
             return await restoreChannel.connection.resumeSession(request);
@@ -9691,6 +9719,10 @@ export function createSessionControlPlane(
         workspaceKey,
         restoreEvents,
         {
+          effectiveCwd: harness.extractAppliedInitialCwd(
+            state,
+            restoreInitialCwd,
+          ),
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
           lastUserPromptAt: restoredTimeline.lastUserPromptAt,
@@ -9851,6 +9883,9 @@ export function createSessionControlPlane(
       const restored = {
         sessionId: entry.sessionId,
         workspaceCwd: entry.workspaceCwd,
+        ...(entry.effectiveCwd !== entry.workspaceCwd
+          ? { currentCwd: entry.effectiveCwd }
+          : {}),
         attached: false,
         clientId,
         createdAt: entry.createdAt,
@@ -14095,6 +14130,7 @@ export function createSessionControlPlane(
             ) {
               return;
             }
+            entry.displayName = displayName;
             entry.events.publish({
               type: 'session_metadata_updated',
               data: { sessionId, displayName, titleSource: 'auto' },
@@ -14123,36 +14159,9 @@ export function createSessionControlPlane(
           ? resolveTrustedClientId(entry, context.clientId)
           : undefined;
       // Validate everything before mutating anything: a combined
-      // displayName+pr request must not partially apply when the pr is
-      // invalid.
-      if (metadata.pr !== undefined) {
-        const pr = metadata.pr as unknown;
-        if (
-          pr === null ||
-          typeof pr !== 'object' ||
-          typeof (pr as SessionPrInfo).number !== 'number' ||
-          !Number.isInteger((pr as SessionPrInfo).number) ||
-          (pr as SessionPrInfo).number <= 0 ||
-          typeof (pr as SessionPrInfo).url !== 'string' ||
-          (pr as SessionPrInfo).url.length > SESSION_PR_URL_MAX_LENGTH ||
-          !/^https?:\/\//i.test((pr as SessionPrInfo).url) ||
-          // The url is interpolated into the stderr audit line — control
-          // characters would let a client forge log lines (the displayName
-          // branch rejects them for the same reason).
-          hasControlCharacter((pr as SessionPrInfo).url) ||
-          ((pr as SessionPrInfo).state !== undefined &&
-            (pr as SessionPrInfo).state !== 'open' &&
-            (pr as SessionPrInfo).state !== 'merged' &&
-            (pr as SessionPrInfo).state !== 'closed') ||
-          ((pr as SessionPrInfo).role !== undefined &&
-            !isSessionPrRole((pr as SessionPrInfo).role))
-        ) {
-          throw new InvalidSessionMetadataError(
-            'pr',
-            `must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, or \`fix\``,
-          );
-        }
-      }
+      // displayName+pr/unbindPr request must not partially apply when the PR
+      // payload is invalid.
+      validateSessionMetadataPrUpdate(metadata);
       if (metadata.displayName !== undefined) {
         if (
           metadata.titleSource !== undefined &&
@@ -14307,9 +14316,51 @@ export function createSessionControlPlane(
           }
         }
       }
+      let removedLivePr: SessionPrInfo | undefined;
+      if (metadata.unbindPr !== undefined) {
+        const { next, removed } = applySessionPrUnbind(
+          entry.prs ?? [],
+          metadata.unbindPr,
+        );
+        if (removed) {
+          removedLivePr = removed;
+          entry.prs = next;
+          markSessionCatalogChanged();
+          writeStderrLine(
+            `qwen serve: updated session metadata ${JSON.stringify(sessionId)} ` +
+              `pr=${removed.number} unbound (${removed.url})` +
+              (context?.clientId
+                ? ` by client ${JSON.stringify(context.clientId)}`
+                : ''),
+          );
+          try {
+            entry.events.publish({
+              type: 'session_metadata_updated',
+              data: {
+                sessionId,
+                ...(entry.displayName !== undefined
+                  ? { displayName: entry.displayName }
+                  : {}),
+                prs: entry.prs,
+              },
+              ...(metadataOriginatorClientId
+                ? { originatorClientId: metadataOriginatorClientId }
+                : {}),
+            });
+          } catch {
+            /* bus already closed */
+          }
+        }
+      }
       return {
         displayName: entry.displayName,
-        ...(entry.prs && entry.prs.length > 0 ? { prs: entry.prs } : {}),
+        ...(entry.prs !== undefined &&
+        (entry.prs.length > 0 || metadata.unbindPr !== undefined)
+          ? { prs: entry.prs }
+          : metadata.unbindPr !== undefined
+            ? { prs: [] }
+            : {}),
+        ...(removedLivePr ? { unboundPr: removedLivePr } : {}),
       };
     },
 
@@ -14319,7 +14370,7 @@ export function createSessionControlPlane(
       entry.prs = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
     },
 
-    setSessionPrs(sessionId, prs) {
+    setSessionPrs(sessionId, prs, options) {
       const entry = byId.get(sessionId);
       if (!entry) return;
       const next = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
@@ -14345,7 +14396,7 @@ export function createSessionControlPlane(
             sameIssueList(p.issues, next[index]!.issues),
         );
       entry.prs = next;
-      if (unchanged) return;
+      if (unchanged && !options?.forceNotify) return;
       // The reconciled list DIVERGES from what the caller's mutation
       // already published: past the cap the positional merge above and the
       // sidecar's provenance-ranked cap evict different entries, so the
@@ -15980,10 +16031,14 @@ export function createSessionControlPlane(
           rememberedUserLanguage?.scope === 'workspace'
             ? rememberedUserLanguage
             : undefined;
+        const remembersWorkspaceOverride =
+          params.scope === 'workspace' && !params.workspaceOverrideRemoved;
         rememberedUserLanguage = {
           language: workspaceOverride?.language ?? params.language,
           syncOutputLanguage: params.syncOutputLanguage,
-          ...(params.scope || workspaceOverride ? { scope: 'workspace' } : {}),
+          ...(remembersWorkspaceOverride || workspaceOverride
+            ? { scope: 'workspace' }
+            : {}),
         };
       }
       // Sessionless: runs on every channel that is already live — one per

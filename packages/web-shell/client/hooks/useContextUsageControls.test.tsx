@@ -904,6 +904,34 @@ describe('useContextUsageControls', () => {
     });
   });
 
+  it('ignores an async cancel request once the compression turn has settled', async () => {
+    const h = mount();
+    let operation!: Promise<unknown>;
+    act(() => {
+      operation = h.controls.compress();
+    });
+    await act(async () => {
+      h.command.resolve({ stopReason: 'end_turn' });
+      await Promise.resolve();
+    });
+    expect(h.controls.compressing).toBe(true);
+    await act(async () => {
+      await h.controls.cancel?.();
+    });
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(h.controls.cancelling).toBe(false);
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage(),
+      afterTokens: 30,
+      contextWindow: 100,
+    });
+  });
+
   it('reports cancellation unavailable while the backend post-compression reading is pending', async () => {
     let resolveCompress!: (value: { outcome: 'compressed' | 'noop' }) => void;
     const compressContext = vi.fn(
