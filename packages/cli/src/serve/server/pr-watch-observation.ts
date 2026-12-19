@@ -218,6 +218,19 @@ export interface PrWatchViewFailureStreak {
   warned: boolean;
   lastSeenAt?: number;
   nextRetryAt?: number;
+  /** Credential scope (rate-limit domain) the streak belongs to. */
+  scope?: string;
+  /** Independent per-credential-scope streaks so one token's success or failure
+   * never clears or overwrites another credential scope's backoff. */
+  byScope?: Record<
+    string,
+    {
+      count: number;
+      warned: boolean;
+      lastSeenAt?: number;
+      nextRetryAt?: number;
+    }
+  >;
 }
 
 const PR_WATCH_VIEW_FAILURE_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -540,9 +553,25 @@ export function detectPrTransitions(
   const summaryCopy = PR_WATCH_SUMMARY_COPY[language ?? 'en'];
   const transitions: DetectedPrTransition[] = [];
   const prevHead = previous?.headSha;
-  // Once a file has a headSha it is baselined; a slim-only file (state and
-  // observedAt only) initialises silently on its first full view.
-  const baselined = previous !== undefined && prevHead !== undefined;
+  // A headSha alone is a registration seed: it can detect a new head, but
+  // "failing"/"conflicting" need a prior full observation to be an edge.
+  const primed = previous !== undefined && prevHead !== undefined;
+  const baselined = primed && previous?.observedAt !== undefined;
+
+  if (primed && prevHead !== observation.headSha) {
+    transitions.push({
+      type: 'head_change',
+      key: transitionKey(
+        identity,
+        'head_change',
+        `${prevHead}→${observation.headSha}`,
+        detectedAt,
+      ),
+      summary: summaryCopy.headChange(prevHead, observation.headSha),
+      detectedAt,
+      headSha: observation.headSha,
+    });
+  }
 
   // UNKNOWN never overwrites the last known mergeability.
   const mergeable = observation.mergeable ?? previous?.mergeable;
@@ -550,21 +579,6 @@ export function detectPrTransitions(
   let ciFired = previous?.ciFired ? [...previous.ciFired] : [];
 
   if (baselined) {
-    if (prevHead !== observation.headSha) {
-      transitions.push({
-        type: 'head_change',
-        key: transitionKey(
-          identity,
-          'head_change',
-          `${prevHead}→${observation.headSha}`,
-          detectedAt,
-        ),
-        summary: summaryCopy.headChange(prevHead, observation.headSha),
-        detectedAt,
-        headSha: observation.headSha,
-      });
-    }
-
     // Once per head: a head already in ciFired never fires again, and a head
     // that was already actionable-failing at the previous observation is not a
     // new edge. A new head resets the comparison (its first failing observation
@@ -633,20 +647,20 @@ export function detectPrTransitions(
         detectedAt,
       });
     }
+  }
 
-    if (previous?.state === 'open' && observation.state !== 'open') {
-      transitions.push({
-        type: 'state_change',
-        key: transitionKey(
-          identity,
-          'state_change',
-          `${previous.state}→${observation.state}`,
-          detectedAt,
-        ),
-        summary: summaryCopy.stateChange(observation.state),
+  if (primed && previous?.state === 'open' && observation.state !== 'open') {
+    transitions.push({
+      type: 'state_change',
+      key: transitionKey(
+        identity,
+        'state_change',
+        `${previous.state}→${observation.state}`,
         detectedAt,
-      });
-    }
+      ),
+      summary: summaryCopy.stateChange(observation.state),
+      detectedAt,
+    });
   }
 
   // Evaluate the pure watch state machine on every full observation so its
@@ -1171,6 +1185,12 @@ interface LinkedObservation {
 }
 
 export interface PrWatchObservationDeps {
+  nativeKeys?: ReadonlySet<string>;
+  onAutofixObservation?: (
+    url: string,
+    observation: PrWatchObservation,
+    startedAt: number,
+  ) => Promise<void>;
   linked?: LinkedObservation;
   /** Daemon-private watch directory; also the view's working directory. */
   watchDir: string;
@@ -1397,6 +1417,46 @@ export async function observeWorkspacePrBindings(
       ? fetchGitHubPullRequestCommentActivitiesBatch
       : undefined);
   const rateLimitedScopes = options.rateLimitedScopes ?? new Set<string>();
+  const failureScope = (target: ViewTarget) =>
+    rateLimitScopeKey(target.identity.host, deps.env);
+  const failureRecord = (target: ViewTarget) => {
+    const record = deps.viewFailures?.get(target.key);
+    if (!record) return undefined;
+    const scope = failureScope(target);
+    if (record.byScope) {
+      return record.byScope[scope];
+    }
+    return record.scope === undefined || record.scope === scope
+      ? record
+      : undefined;
+  };
+  const clearViewFailure = (target: ViewTarget): void => {
+    const record = deps.viewFailures?.get(target.key);
+    if (!record) return;
+    const scope = failureScope(target);
+    if (!record.byScope) {
+      if (record.scope === undefined || record.scope === scope) {
+        deps.viewFailures?.delete(target.key);
+      }
+      return;
+    }
+    delete record.byScope[scope];
+    const remaining = Object.entries(record.byScope);
+    if (remaining.length === 0) {
+      deps.viewFailures?.delete(target.key);
+      return;
+    }
+    const [nextScope, nextEntry] = remaining[0]!;
+    record.scope = nextScope;
+    record.count = nextEntry.count;
+    record.warned = nextEntry.warned;
+    record.lastSeenAt = nextEntry.lastSeenAt;
+    if (nextEntry.nextRetryAt !== undefined) {
+      record.nextRetryAt = nextEntry.nextRetryAt;
+    } else {
+      delete record.nextRetryAt;
+    }
+  };
   const recordViewFailure = (
     target: ViewTarget,
     detail: string,
@@ -1404,28 +1464,51 @@ export async function observeWorkspacePrBindings(
     failureKind: PrWatchViewFailureKind,
   ): void => {
     const failedAt = now();
-    const streak = deps.viewFailures?.get(target.key) ?? {
-      count: 0,
-      warned: false,
-    };
-    streak.count += 1;
+    const scope = failureScope(target);
+    const existing = deps.viewFailures?.get(target.key);
+    const byScope: NonNullable<PrWatchViewFailureStreak['byScope']> =
+      existing?.byScope
+        ? { ...existing.byScope }
+        : existing
+          ? {
+              [existing.scope ?? scope]: {
+                count: existing.count,
+                warned: existing.warned,
+                ...(existing.lastSeenAt !== undefined
+                  ? { lastSeenAt: existing.lastSeenAt }
+                  : {}),
+                ...(existing.nextRetryAt !== undefined
+                  ? { nextRetryAt: existing.nextRetryAt }
+                  : {}),
+              },
+            }
+          : {};
+    const slot = byScope[scope]
+      ? { ...byScope[scope]! }
+      : { count: 0, warned: false };
+    slot.count += 1;
     const backoffMs =
       deps.viewFailures !== undefined
-        ? computeViewBackoffMs(failureKind, streak.count)
+        ? computeViewBackoffMs(failureKind, slot.count)
         : 0;
     if (backoffMs > 0) {
-      streak.nextRetryAt = failedAt + backoffMs;
+      slot.nextRetryAt = failedAt + backoffMs;
     } else {
-      delete streak.nextRetryAt;
+      delete slot.nextRetryAt;
     }
-    if (streak.count >= 2 && !streak.warned) {
-      streak.warned = true;
+    if (slot.count >= 2 && !slot.warned) {
+      slot.warned = true;
       log(
-        `PR watch: ${streak.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
+        `PR watch: ${slot.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
       );
     }
-    streak.lastSeenAt = failedAt;
-    deps.viewFailures?.set(target.key, streak);
+    slot.lastSeenAt = failedAt;
+    byScope[scope] = slot;
+    deps.viewFailures?.set(target.key, {
+      ...slot,
+      scope,
+      byScope,
+    });
     const retryNote =
       backoffMs > 0 ? `; next retry in ${Math.round(backoffMs / 60_000)}m` : '';
     log(`${detail}${retryNote}`);
@@ -1471,9 +1554,11 @@ export async function observeWorkspacePrBindings(
       }
       const effectiveState =
         existing.kind === 'state' ? existing.state.state : entry.state;
-      if (!linked && effectiveState === 'merged') continue;
+      const nativeTracked = deps.nativeKeys?.has(key) ?? false;
+      if (!linked && !nativeTracked && effectiveState === 'merged') continue;
       if (
         !linked &&
+        !nativeTracked &&
         effectiveState === 'closed' &&
         options.listedKeys?.has(key)
       ) {
@@ -1866,7 +1951,7 @@ export async function observeWorkspacePrBindings(
     // A successful view ends the streak here, not after the state write: the
     // warning is about the view, and a read-only or slow-view tick that cannot
     // persist must not leave a warned streak permanently dark.
-    deps.viewFailures?.delete(target.key);
+    clearViewFailure(target);
     const filePath = prWatchFilePath(deps.watchDir, target.identity);
     try {
       await deps.locks.runExclusive(filePath, async () => {
@@ -1899,10 +1984,15 @@ export async function observeWorkspacePrBindings(
           options.suppressTransitionFiles,
           stem,
         );
+        const observation = observationFromView(
+          viewData,
+          commentActivity,
+          verifiedCiFailure,
+        );
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(viewData, commentActivity, verifiedCiFailure),
+          observation,
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
@@ -1975,6 +2065,36 @@ export async function observeWorkspacePrBindings(
         options.viewedThisTick?.add(target.key);
         observed += 1;
         if (
+          !options.signal?.aborted &&
+          lifecyclePrKey(target.url) === lifecyclePrKey(viewData.url)
+        ) {
+          // When fingerprint matching skipped the comment query, forward the
+          // still-current persisted comment state so native watches in another
+          // workspace or freshly registered intents do not miss remarks.
+          const autofixObservation: PrWatchObservation =
+            commentsSkipped === true &&
+            commentActivity === undefined &&
+            detection.state.commentsObservedAt !== undefined
+              ? {
+                  ...observation,
+                  latestComment: detection.state.latestComment ?? null,
+                  unresolvedReviewThreads:
+                    detection.state.unresolvedReviewThreads ?? 0,
+                  ...(detection.state.unresolvedReviewThreadsTruncated
+                    ? { unresolvedReviewThreadsTruncated: true }
+                    : {}),
+                  ...(detection.state.reviewDecision !== undefined
+                    ? { reviewDecision: detection.state.reviewDecision }
+                    : {}),
+                }
+              : observation;
+          await deps
+            .onAutofixObservation?.(target.url, autofixObservation, startedAt)
+            .catch((error) =>
+              log(`Native watch unavailable: ${String(error)}`),
+            );
+        }
+        if (
           !suppressed &&
           !options.signal?.aborted &&
           deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '') &&
@@ -2013,7 +2133,7 @@ export async function observeWorkspacePrBindings(
     startedAt: number,
     detectedAt: string,
   ): Promise<void> => {
-    deps.viewFailures?.delete(target.key);
+    clearViewFailure(target);
     const filePath = prWatchFilePath(deps.watchDir, target.identity);
     try {
       await deps.locks.runExclusive(filePath, async () => {
@@ -2213,9 +2333,10 @@ export async function observeWorkspacePrBindings(
     const probeSelected = new Set<string>();
     for (const target of remaining) {
       if (probeRemaining.size >= PR_WATCH_VIEW_CAP) break;
-      const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
+      const retry = failureRecord(target)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
+          !deps.nativeKeys?.has(target.key) &&
           !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
         (retry !== undefined && now() < retry) ||
         rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
@@ -2301,19 +2422,24 @@ export async function observeWorkspacePrBindings(
         const isLinked = Boolean(
           deps.linked?.keys.has(lifecyclePrKey(target.url) ?? ''),
         );
-        if (!plan.detail && !plan.comments) {
+        // A native watch advances its observedAt and delivers comment signals
+        // only through the full-view observation hook, so its quiet and
+        // comment-only fast paths would stale its health or drop the signal.
+        const detail =
+          plan.detail || (deps.nativeKeys?.has(target.key) ?? false);
+        if (!detail && !plan.comments) {
           remaining.delete(target);
           consumed += 1;
-          deps.viewFailures?.delete(target.key);
+          clearViewFailure(target);
           options.viewedThisTick?.add(target.key);
-        } else if (!plan.detail && plan.comments && !isLinked) {
+        } else if (!detail && plan.comments && !isLinked) {
           remaining.delete(target);
           commentsOnlyQueue.push({
             target,
             scopeKey,
             fingerprint: fpResult.fingerprint,
           });
-        } else if (plan.detail && !plan.comments) {
+        } else if (detail && !plan.comments) {
           skipCommentsForKey.add(target.key);
         }
       }
@@ -2425,9 +2551,10 @@ export async function observeWorkspacePrBindings(
     let chunkKey: string | undefined;
     let slots = PR_WATCH_VIEW_CAP - dispatched;
     for (const target of remaining) {
-      const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
+      const retry = failureRecord(target)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
+          !deps.nativeKeys?.has(target.key) &&
           !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
         (retry !== undefined && now() < retry) ||
         rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
@@ -2618,6 +2745,13 @@ export async function observeWorkspacePrBindings(
 }
 
 export interface PrWatchObservationTickDeps {
+  nativeIntents?: (signal: AbortSignal) => Promise<PrWatchState[]>;
+  observeAutofix?: (
+    runtime: WorkspaceRuntime,
+    url: string,
+    observation: PrWatchObservation,
+    startedAt: number,
+  ) => Promise<void>;
   lifecycle?: (
     runtime: WorkspaceRuntime,
     bindings: SessionPrBindingSummary[],
@@ -2716,6 +2850,14 @@ export async function runPrWatchObservationTick(
   options.onClaimed?.();
   const deadline = options.deadline ?? now() + options.intervalMs / 2;
   const viewedThisTick = new Set<string>();
+  const intents = await deps
+    .nativeIntents?.(options.signal ?? new AbortController().signal)
+    .catch(() => {
+      log(
+        'Native watch inventory unavailable; retaining normal PR observation',
+      );
+      return [];
+    });
   const rateLimitedScopes = new Set<string>();
   const activeStateFiles = new Set<string>();
   let anyPartial = false;
@@ -2759,6 +2901,20 @@ export async function runPrWatchObservationTick(
       bindings,
       {
         linked,
+        nativeKeys: runtime.trusted
+          ? new Set(
+              intents
+                ?.filter(
+                  (s) =>
+                    s.autofix?.workspaceId === runtime.workspaceId &&
+                    !s.autofix.disabled,
+                )
+                .map((s) => prWatchFileKey(s.pr)),
+            )
+          : undefined,
+        onAutofixObservation: runtime.trusted
+          ? deps.observeAutofix?.bind(undefined, runtime)
+          : undefined,
         watchDir: deps.watchDir,
         locks: deps.locks,
         allowedHosts: deps.allowedHosts,
