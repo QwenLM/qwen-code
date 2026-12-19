@@ -21,6 +21,7 @@ import {
   EllipsisVerticalIcon,
   ExternalLinkIcon,
   FolderClosedIcon,
+  FolderGit2Icon,
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
@@ -277,6 +278,24 @@ export function WorkspaceMenuSheet({
       >
         <GitPullRequestIcon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{t('githubPrs.title')}</span>
+      </button>,
+    );
+  }
+  if (actions.openWorktrees) {
+    const openWorktrees = actions.openWorktrees;
+    primary.push(
+      <button
+        key="worktrees"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        data-web-shell-workspace-menu-worktrees
+        onClick={() => runAction(openWorktrees)}
+      >
+        <FolderGit2Icon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          {t('branchPicker.action.worktrees')}
+        </span>
       </button>,
     );
   }

@@ -22,7 +22,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.settings,
   createMinimalSettings: mocks.minimal,
 }));
-vi.mock('../config/sandboxConfig.js', () => ({
+vi.mock('@qwen-code/serve/support/config/sandboxConfig.js', () => ({
   loadSandboxConfig: mocks.legacy,
 }));
 vi.mock('../config/execution-sandbox-config.js', () => ({

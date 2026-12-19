@@ -279,7 +279,7 @@ vi.mock(
   }),
 );
 
-vi.mock('./config/sandboxConfig.js', () => ({
+vi.mock('@qwen-code/serve/support/config/sandboxConfig.js', () => ({
   loadSandboxConfig: vi.fn(),
 }));
 
@@ -4829,6 +4829,17 @@ describe('startInteractiveUI', () => {
     registerCleanup: vi.fn(),
     runExitCleanup: vi.fn(() => Promise.resolve()),
   }));
+
+  // `registerCleanup` is a no-op here, so the real lifecycle helper would leak
+  // core's module-global worker-mode refcount across every interactive test.
+  vi.mock(
+    '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js',
+    () => ({
+      acquireSessionScannerWorkerLifecycle: vi.fn(() =>
+        vi.fn(() => Promise.resolve()),
+      ),
+    }),
+  );
 
   vi.mock('ink', () => ({
     render: vi.fn().mockReturnValue({ unmount: vi.fn() }),

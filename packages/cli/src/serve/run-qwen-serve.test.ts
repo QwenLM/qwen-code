@@ -15969,7 +15969,7 @@ describe('runQwenServe runtime startup failures', () => {
           writerIdleTimeoutMs: 60_000,
           channelIdleTimeoutMs: 0,
           sessionIdleTimeoutMs: 1_800_000,
-          sessionPromptSettledCloseGraceMs: 90_000,
+          sessionPromptSettledCloseGraceMs: 300_000,
           maxSessionsPerChild: 8,
           acpConnectionCap: null,
           memory: expect.objectContaining({ enforced: false }),

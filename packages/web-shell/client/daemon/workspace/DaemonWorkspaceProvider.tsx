@@ -178,6 +178,7 @@ export function DaemonWorkspaceProvider({
   initialCapabilities,
   sessionAdapter,
   transport,
+  fetch,
   children,
 }: DaemonWorkspaceProviderProps) {
   // Render-phase so the breadcrumb exists before any child can throw, and
@@ -189,12 +190,13 @@ export function DaemonWorkspaceProvider({
   const initialCapabilitiesRef = useRef(initialCapabilities);
   initialCapabilitiesRef.current = initialCapabilities;
   const consumedBaseUrlsRef = useRef(new Set<string>());
+  const effectiveRestFetch = fetch ?? transport?.restFetch;
   const availability = useMemo(
     () =>
       autoConnect && !hasSessionAdapter
-        ? new DaemonAvailability(baseUrl, token, transport?.restFetch)
+        ? new DaemonAvailability(baseUrl, token, effectiveRestFetch)
         : undefined,
-    [baseUrl, token, transport, autoConnect, hasSessionAdapter],
+    [baseUrl, token, effectiveRestFetch, autoConnect, hasSessionAdapter],
   );
   const { client, seededCapabilities, normalizedBaseUrl } = useMemo(() => {
     if (!autoConnect) {
@@ -221,6 +223,7 @@ export function DaemonWorkspaceProvider({
     const options = {
       baseUrl,
       token,
+      ...(fetch ? { fetch } : {}),
       transport,
       ...(matchedSeed ? { initialCapabilities: matchedSeed } : {}),
     };
@@ -235,7 +238,15 @@ export function DaemonWorkspaceProvider({
       seededCapabilities: nextClient ? matchedSeed : undefined,
       normalizedBaseUrl: nextNormalizedBaseUrl,
     };
-  }, [autoConnect, baseUrl, token, transport, availability, hasSessionAdapter]);
+  }, [
+    autoConnect,
+    baseUrl,
+    token,
+    fetch,
+    transport,
+    availability,
+    hasSessionAdapter,
+  ]);
   const pendingDisposeRef = useRef(new Set<DaemonClient>());
   const clientRef = useRef<DaemonClient | undefined>(client);
   clientRef.current = client;
@@ -702,8 +713,9 @@ export function DaemonWorkspaceProvider({
         },
         baseUrl,
         token,
+        restFetch: effectiveRestFetch,
       }),
-    [baseUrl, token, fetchBrand, invalidateBrandFetch],
+    [baseUrl, token, effectiveRestFetch, fetchBrand, invalidateBrandFetch],
   );
 
   const contextValue = useMemo<DaemonWorkspaceContextValue | undefined>(() => {
@@ -713,7 +725,7 @@ export function DaemonWorkspaceProvider({
       client,
       token,
       baseUrl,
-      restFetch: transport?.restFetch,
+      restFetch: effectiveRestFetch,
       workspaceCwd: capabilities?.workspaceCwd ?? workspaceCwd,
       status,
       error,
@@ -729,7 +741,7 @@ export function DaemonWorkspaceProvider({
     client,
     token,
     baseUrl,
-    transport,
+    effectiveRestFetch,
     workspaceCwd,
     status,
     error,

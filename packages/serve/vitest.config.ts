@@ -86,8 +86,8 @@ export default defineConfig({
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
       },
-      // SDK subpaths that the session export and the history replay
-      // conformance test import.
+      // SDK subpaths from source, as tsconfig.json maps them. An entry also
+      // matches the paths under it, so a longer path comes before its prefix.
       {
         find: '@qwen-code/sdk/daemon/ui/transcript',
         replacement: path.resolve(
@@ -96,10 +96,24 @@ export default defineConfig({
         ),
       },
       {
+        find: '@qwen-code/sdk/daemon/ui',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/ui/index.ts',
+        ),
+      },
+      {
         find: '@qwen-code/sdk/daemon/transcript',
         replacement: path.resolve(
           __dirname,
           '../sdk-typescript/src/daemon/transcript.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon/types',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/types.ts',
         ),
       },
       {
@@ -200,11 +214,13 @@ export default defineConfig({
         'src/support/acp-integration/session/history-replayer.ts',
         'src/support/acp-integration/session/types.ts',
         'src/support/config/advisor-model.ts',
+        'src/support/config/agent-execution.ts',
         'src/support/config/approval-project-root.ts',
         'src/support/config/hook-approvals.ts',
         'src/support/config/mcpApprovals.ts',
         'src/support/config/mcpServers.ts',
         'src/support/config/normalizeDisabledTools.ts',
+        'src/support/config/sandboxConfig.ts',
         'src/support/external-agents/acp-subagent-executor.ts',
         'src/support/external-agents/codex-subagent-executor.ts',
         'src/support/i18n/index.ts',
@@ -232,6 +248,7 @@ export default defineConfig({
         'src/support/ui/utils/history-gap-notice.ts',
         'src/support/utils/chat-record-tool-call-id.ts',
         'src/support/utils/container-installation.ts',
+        'src/support/utils/container-policy.ts',
         'src/support/utils/json-string-byte-projection.ts',
         'src/support/utils/resolvePath.ts',
         'src/support/utils/runBudget.ts',
