@@ -223,6 +223,44 @@ describe('Hosted Harness model boundary (atomic final output)', () => {
     });
   });
 
+  it('lets guidance queued after a drain join at the next round end', async () => {
+    config([[{ text: 'first' }], [{ text: 'second' }], [{ text: 'third' }]]);
+    const order: string[] = [];
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'early', text: 'early', parts: [{ text: 'early' }] },
+      ])
+      .mockResolvedValueOnce([
+        { id: 'late', text: 'late', parts: [{ text: 'late' }] },
+      ])
+      .mockResolvedValue([]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      userMessages: {
+        claim,
+        commit: vi.fn(async (id: string) => {
+          order.push(`user:${id}`);
+        }),
+        commitAssistant: vi.fn(),
+      },
+      completeFinalOutput: vi.fn(
+        async (done: ManagedMainModelAttempt, _usage: unknown[]) => {
+          order.push(`output:${done.attemptId}`);
+        },
+      ),
+      modelScope: scope(attempt('a1'), attempt('a2'), attempt('a3')),
+    });
+    expect(order).toEqual([
+      'output:a1',
+      'user:early',
+      'output:a2',
+      'user:late',
+      'output:a3',
+    ]);
+  });
+
   it('reports only the returned round as committed', async () => {
     config([
       [{ text: 'first' }],
