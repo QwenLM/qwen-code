@@ -2040,8 +2040,9 @@ describe('SessionService', () => {
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // One fence check per cleanup step: main's goal + artifact-summary +
       // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
-      // (1), telemetry (1), cwd (1), and archivedAt ledger hand-off (1) → 17.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(17);
+      // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
+      // hand-off (1) → 18.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(18);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });

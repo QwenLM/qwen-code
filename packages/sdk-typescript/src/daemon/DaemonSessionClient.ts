@@ -22,6 +22,7 @@ import {
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
 import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
+import type { DaemonFollowupSuggestionData } from './events.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -168,6 +169,8 @@ export interface DaemonSessionClientOptions {
   replayDegraded?: boolean;
   /** Restored artifact snapshot embedded in the load/resume response. */
   restoredArtifacts?: DaemonSessionArtifact[];
+  /** Persisted follow-up suggestion embedded in an idle load response. */
+  restoredFollowupSuggestion?: DaemonFollowupSuggestionData;
   /**
    * Local per-session prompt cap. The counter is shared with the parent
    * `DaemonClient`; other session clients using the same parent instance
@@ -237,6 +240,7 @@ function createStandaloneRestoredClient(
     lastEventId,
     eventEpoch,
     artifacts,
+    followupSuggestion,
     ...session
   } = restored;
   return new DaemonSessionClient({
@@ -247,6 +251,7 @@ function createStandaloneRestoredClient(
     lastEventId: lastEventId ?? 0,
     eventEpoch,
     restoredArtifacts: artifacts,
+    restoredFollowupSuggestion: followupSuggestion,
     ...(includeReplay
       ? {
           replaySnapshot: {
@@ -318,6 +323,8 @@ export class DaemonSessionClient {
   readonly replayDegraded: boolean;
   /** Restored artifact snapshot from the load/resume response, if embedded. */
   readonly restoredArtifacts?: DaemonSessionArtifact[];
+  /** Persisted follow-up suggestion from an idle load response, if embedded. */
+  readonly restoredFollowupSuggestion?: DaemonFollowupSuggestionData;
   private lastSeenEventId: number | undefined;
   /**
    * Epoch token paired with {@link lastSeenEventId}. Seeded from the
@@ -383,6 +390,7 @@ export class DaemonSessionClient {
     this.replayProjectionWatermark = opts.replayProjectionWatermark;
     this.replayDegraded = opts.replayDegraded ?? false;
     this.restoredArtifacts = opts.restoredArtifacts;
+    this.restoredFollowupSuggestion = opts.restoredFollowupSuggestion;
     this.replaySnapshot = opts.replaySnapshot ?? {
       compactedReplay: [],
       liveJournal: [],
@@ -592,6 +600,7 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId,
       eventEpoch,
       artifacts,
+      followupSuggestion,
       ...session
     } = restored;
     const result = new DaemonSessionClient({
@@ -602,6 +611,7 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId ?? 0,
       eventEpoch,
       restoredArtifacts: artifacts,
+      restoredFollowupSuggestion: followupSuggestion,
       replaySnapshot: {
         compactedReplay: compactedReplay ?? [],
         liveJournal: liveJournal ?? [],
