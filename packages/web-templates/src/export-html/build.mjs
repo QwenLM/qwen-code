@@ -5,6 +5,10 @@ import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import { findUnexpectedImportMeta } from './import-meta-guard.mjs';
+import {
+  countSubstringOccurrences,
+  evaluateDocumentRuntimeBudget,
+} from './runtime-budget.mjs';
 import { TRANSCRIPT_CSS_ENTRY_FILTER } from './transcript-css-entry.mjs';
 
 const assetsDir = dirname(fileURLToPath(import.meta.url));
@@ -1279,7 +1283,11 @@ const rendererBuildId = createHash('sha256')
   .digest('hex')
   .slice(0, 16);
 const localRendererVersion = `${exportTranscriptRendererPackageVersion}+${rendererBuildId}`;
-if (!documentJsBundle.text.includes(rendererVersionPlaceholder)) {
+const placeholderCount = countSubstringOccurrences(
+  documentJsBundle.text,
+  rendererVersionPlaceholder,
+);
+if (placeholderCount === 0) {
   throw new Error('Document renderer build identity placeholder is missing.');
 }
 // Delegation changes generated documents, not the identity of this asset.
@@ -1288,21 +1296,32 @@ const documentJs = documentJsBundle.text.replaceAll(
   localRendererVersion,
 );
 const documentRendererJsBytes = Buffer.byteLength(documentJs);
+const runtimeBudget = evaluateDocumentRuntimeBudget({
+  emittedBytes: documentRendererJsBytes,
+  packageVersion: exportTranscriptRendererPackageVersion,
+  placeholderCount,
+  warningBytes: DOCUMENT_RUNTIME_WARNING_BYTES,
+  maxBytes: MAX_DOCUMENT_RUNTIME_BYTES,
+});
 console.log(
   `Document export renderer JS is ${documentRendererJsBytes} bytes; ` +
     `component CSS moved to export-transcript-document.css is ${transcriptCssBytes} bytes`,
 );
-if (documentRendererJsBytes > MAX_DOCUMENT_RUNTIME_BYTES) {
+const prereleaseBudgetDetail =
+  runtimeBudget.prereleaseSuffixBytes > 0
+    ? ` (${runtimeBudget.budgetBytes} bytes excluding ${runtimeBudget.prereleaseSuffixBytes}-byte prerelease version suffix)`
+    : '';
+if (runtimeBudget.exceedsMax) {
   throw new Error(
-    `Document export renderer JS is ${documentRendererJsBytes} bytes; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
+    `Document export renderer JS is ${documentRendererJsBytes} bytes${prereleaseBudgetDetail}; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
       'Every reader of an exported file downloads and compiles this asset before the ' +
       'transcript renders; import only what the transcript needs ' +
       '(see packages/web-shell/client/transcript.ts) or raise the budget deliberately.',
   );
 }
-if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
+if (runtimeBudget.exceedsWarning) {
   console.warn(
-    `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
+    `Document export renderer JS${prereleaseBudgetDetail} exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
 const jsAsset = describeRendererAsset(

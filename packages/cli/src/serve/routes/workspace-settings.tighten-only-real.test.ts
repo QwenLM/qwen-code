@@ -81,6 +81,7 @@ describe('tighten-only clear against the real settings loader', () => {
       boundWorkspace: workspace,
       env: envOverride ?? { QWEN_HOME: join(home, '.qwen') },
       isWorkspaceTrusted: () => true,
+      workspaceRegistry: { primary: {}, list: () => [] } as never,
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},

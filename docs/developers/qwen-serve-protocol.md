@@ -785,6 +785,18 @@ repair concurrency gate (`serve.autofixPr`) and post-fix audit visibility:
   `202` (`started` / `queued`) or `200` (`already_running` / `already_clean`)
   with `{ ok: true, status, auditSessionId?, prKey }`.
 
+**PR watch observation diagnostics (`process-global` scope).**
+`GET /autofix-pr/watch-diagnostics` (`process-global`, `read` rate-limit tier,
+`Cache-Control: no-store`) returns a read-only projection over the daemon's
+native PR watch state store: `{ v: 1, now, watches, unreadableCount,
+invalidCount, truncated, unavailable? }`. Each `watches` entry carries the
+canonical `host/repo#number` key, `observedAt` / `detailObservedAt`, optional
+`state` and `checks`, optional evaluator flags (`awaitingBaseline`,
+`checksPending`, `checksAwaitedSince`, `conflicting`), `ended`, and bounded
+`pendingCount` / `pendingKinds`. The route never creates or mutates the store,
+omits filesystem paths and error details, returns `unavailable: true` when the
+store cannot be listed, and never selects or falls back to a workspace runtime.
+
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
 <!-- conditional-serve-features:start -->
