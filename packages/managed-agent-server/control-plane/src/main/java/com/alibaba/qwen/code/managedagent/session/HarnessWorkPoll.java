@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -116,6 +117,12 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private int ticks;
     private volatile PackagePreparationLinks links;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+    private volatile ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
@@ -643,7 +650,10 @@ public class HarnessWorkPoll implements SmartLifecycle {
     }
 
     private Offers offers(Poll poll, boolean fresh) {
-        boolean acceptsNew = harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
+        ManagedOpsAuditPort audit = this.opsAuditPort;
+        boolean operatorDraining = audit != null && audit.isHarnessDraining(poll.instanceId());
+        boolean acceptsNew = !operatorDraining
+                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
         List<ClaimOffer> offers = new ArrayList<>();
         boolean answer = false;
         // Re-offering an existing reservation is recovery, not new-work admission:

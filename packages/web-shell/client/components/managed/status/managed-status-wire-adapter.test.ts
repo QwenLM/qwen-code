@@ -73,6 +73,30 @@ describe('managed-status-wire-adapter', () => {
           failedDeliveries: 0,
           failedSchedules: 0,
         },
+        {
+          workspaceId: 'ws-ready',
+          displayName: 'ready-workspace',
+          role: 'OWNER',
+          storageKind: 'MANAGED',
+          runtimeState: 'READY',
+          activeSessions: 1,
+          runningTurns: 1,
+          pendingApprovals: 0,
+          failedDeliveries: 0,
+          failedSchedules: 0,
+        },
+        {
+          workspaceId: 'ws-legacy-active',
+          displayName: 'legacy-active-workspace',
+          role: 'READER',
+          storageKind: 'MANAGED',
+          runtimeState: 'ACTIVE',
+          activeSessions: 1,
+          runningTurns: 0,
+          pendingApprovals: 0,
+          failedDeliveries: 0,
+          failedSchedules: 0,
+        },
       ],
       channels: [
         {
@@ -121,6 +145,9 @@ describe('managed-status-wire-adapter', () => {
     expect(adapted.workspaces[0]?.recoverySessionId).toBe('sess-rec-1');
     expect(adapted.workspaces[0]?.recoveryTurnId).toBe('turn-rec-1');
     expect(adapted.workspaces[1]?.canRecheckRecovery).toBe(false);
+    expect(adapted.workspaces[2]?.runtimeState).toBe('READY');
+    expect(adapted.workspaces[3]?.runtimeState).toBe('READY');
+    expect(adapted.quotas.activeRuntimes.used).toBe(3);
     expect(adapted.channels[0]?.canRetryDeliveries).toBe(true);
     expect(adapted.schedulesSummary.enabledCount).toBe(1);
     expect(adapted.schedulesSummary.blockedCount).toBe(1);

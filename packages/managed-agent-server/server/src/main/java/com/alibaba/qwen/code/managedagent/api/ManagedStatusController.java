@@ -135,6 +135,7 @@ public class ManagedStatusController {
                 return okNoStore(empty);
             }
             int accepted = 0;
+            int skipped = 0;
             boolean allReplayed = true;
             ChannelDeliveryRetryResult last = null;
             int idx = 0;
@@ -145,19 +146,27 @@ public class ManagedStatusController {
                                 ? request.idempotencyKey()
                                 : request.idempotencyKey() + ":" + idx;
                 idx++;
-                ChannelDeliveryRetryResult res = statusService.retryChannelDelivery(
-                        tenant, request.channelId(), deliveryId, perItemKey);
-                last = res;
-                accepted++;
-                if (!res.replayed()) {
-                    allReplayed = false;
+                try {
+                    ChannelDeliveryRetryResult res = statusService.retryChannelDelivery(
+                            tenant, request.channelId(), deliveryId, perItemKey);
+                    last = res;
+                    accepted++;
+                    if (!res.replayed()) {
+                        allReplayed = false;
+                    }
+                } catch (com.alibaba.qwen.code.managedagent.exception.ManagedAgentException ex) {
+                    if ("delivery_not_retryable".equals(ex.getCode()) && targetIds.size() > 1) {
+                        skipped++;
+                    } else {
+                        throw ex;
+                    }
                 }
             }
             Map<String, Object> body = last == null
                     ? new LinkedHashMap<>()
                     : projectRetryResult(last);
             body.put("acceptedCount", accepted);
-            body.put("skippedCount", 0);
+            body.put("skippedCount", skipped);
             body.put("replayed", allReplayed && accepted > 0);
             return okNoStore(body);
         }

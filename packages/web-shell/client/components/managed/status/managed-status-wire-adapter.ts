@@ -75,6 +75,8 @@ function normalizeRuntimeState(value: unknown): ManagedLogicalRuntimeState {
     case 'LOST':
     case 'IDLE':
       return upper;
+    case 'ACTIVE':
+      return 'READY';
     case 'DEGRADED':
       return 'RECOVERY_BLOCKED';
     case 'FAILED':

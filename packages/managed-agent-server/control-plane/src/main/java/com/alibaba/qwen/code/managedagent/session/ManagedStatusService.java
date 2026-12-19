@@ -88,6 +88,13 @@ public class ManagedStatusService {
     private final ObjectProvider<ManagedChannelService> channelServiceProvider;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private volatile com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void configureOpsAuditPort(
+            com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
 
     public ManagedStatusService(
             StatusQueryStore queryStore,
@@ -127,9 +134,17 @@ public class ManagedStatusService {
 
         TenantQuota quota = quotaStore.getOrDefault(tenant.tenantId());
         TenantUsageSnapshot usage = queryStore.measureTenantUsage(tenant.tenantId());
+        int effectiveTurnLimit = quota.maxConcurrentTurns();
+        var audit = this.opsAuditPort;
+        if (audit != null) {
+            var throttleCap = audit.findActiveTenantThrottleCap(tenant.tenantId());
+            if (throttleCap.isPresent()) {
+                effectiveTurnLimit = Math.min(effectiveTurnLimit, throttleCap.get());
+            }
+        }
         QuotaSnapshot quotaSnapshot = new QuotaSnapshot(
                 quotaDimension(usage.activeSessions(), quota.maxActiveSessions()),
-                quotaDimension(usage.concurrentTurns(), quota.maxConcurrentTurns()),
+                quotaDimension(usage.concurrentTurns(), effectiveTurnLimit),
                 quotaDimension(usage.workspaces(), quota.maxWorkspaces()),
                 quotaDimension(usage.storageBytes(), quota.maxStorageBytes()));
 
@@ -831,7 +846,7 @@ public class ManagedStatusService {
             return "IDLE";
         }
         return switch (bindingState.toUpperCase(Locale.ROOT)) {
-            case "READY" -> "ACTIVE";
+            case "READY" -> "READY";
             case "PROVISIONING" -> "PROVISIONING";
             case "DRAINING" -> "DRAINING";
             case "RECOVERY_BLOCKED", "OPERATOR_RECOVERY", "LOST" -> "DEGRADED";

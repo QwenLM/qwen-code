@@ -157,6 +157,13 @@ public class ManagedAgentService implements UserMessagePolicy {
     private BooleanSupplier externalUserShellEnabled = () -> false;
     private Predicate<SessionRecord> terminalPlacementCapable = session -> false;
     private Predicate<SessionRecord> externalUserShellPlacementCapable = session -> false;
+    private volatile com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(
+            com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
 
     @Autowired
     void configureSideQueries(ManagedAgentSettings properties) {
@@ -1126,6 +1133,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         inputPolicy.requireVisibleSession(session);
         inputPolicy.requireSubmitterFacts(session, actorId);
         requireReadyWorktree(session);
+        enforceTenantThrottle(tenantId);
         requireHarness();
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
@@ -1143,6 +1151,25 @@ public class ManagedAgentService implements UserMessagePolicy {
         CommandAdmission body = response(tenantId, admission);
         dispatch(tenantId, admission, session.workspace() != null);
         return body;
+    }
+
+    private void enforceTenantThrottle(String tenantId) {
+        var audit = this.opsAuditPort;
+        if (audit == null) {
+            return;
+        }
+        var capOpt = audit.findActiveTenantThrottleCap(tenantId);
+        if (capOpt.isEmpty()) {
+            return;
+        }
+        int cap = capOpt.get();
+        int active = audit.countActiveTurnsForTenant(tenantId);
+        if (active >= cap) {
+            throw new ManagedAgentException(
+                    429,
+                    "tenant_throttled",
+                    "Tenant active Turn admission is temporarily throttled by platform operations.");
+        }
     }
 
     public CommandAdmission cancelTurn(String tenantId, String actorId,

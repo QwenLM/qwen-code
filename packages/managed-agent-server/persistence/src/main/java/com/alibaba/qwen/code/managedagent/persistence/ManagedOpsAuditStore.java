@@ -201,6 +201,50 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
                 limit);
     }
 
+    @Override
+    public boolean isHarnessDraining(String instanceId) {
+        if (instanceId == null || instanceId.isBlank()) {
+            return false;
+        }
+        List<Integer> rows = jdbc.queryForList(
+                "SELECT is_draining FROM ma_ops_harness_drain WHERE instance_id = ?",
+                Integer.class,
+                instanceId);
+        return !rows.isEmpty() && rows.getFirst() != null && rows.getFirst() == 1;
+    }
+
+    @Override
+    public Optional<Integer> findActiveTenantThrottleCap(String tenantId) {
+        if (tenantId == null || tenantId.isBlank()) {
+            return Optional.empty();
+        }
+        long now = databaseNow();
+        List<Integer> rows = jdbc.queryForList(
+                "SELECT max_active_turns FROM ma_ops_tenant_throttle"
+                        + " WHERE tenant_id = ? AND max_active_turns IS NOT NULL"
+                        + " AND (expires_at IS NULL OR expires_at > ?)",
+                Integer.class,
+                tenantId,
+                now);
+        if (rows.isEmpty() || rows.getFirst() == null) {
+            return Optional.empty();
+        }
+        return Optional.of(rows.getFirst());
+    }
+
+    @Override
+    public int countActiveTurnsForTenant(String tenantId) {
+        if (tenantId == null || tenantId.isBlank()) {
+            return 0;
+        }
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ?"
+                        + " AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')",
+                Integer.class,
+                tenantId);
+        return count == null ? 0 : count;
+    }
+
     private Optional<StoredAudit> findAuditByIdempotency(String actionKind, String targetScope,
             String targetId, String idempotencyKey) {
         return jdbc.query(

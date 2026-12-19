@@ -343,6 +343,51 @@ select {
 .ops-bar-fill.warn { background: var(--warn); }
 .ops-bar-fill.err { background: var(--err); }
 
+.ops-progress {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 7px;
+  border: none;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: block;
+}
+
+.ops-progress::-webkit-progress-bar {
+  background: var(--bg-subtle);
+  border-radius: 999px;
+}
+
+.ops-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.ops-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.ops-progress.warn::-webkit-progress-value,
+.ops-progress.warn::-moz-progress-bar {
+  background: var(--warn);
+}
+
+.ops-progress.err::-webkit-progress-value,
+.ops-progress.err::-moz-progress-bar {
+  background: var(--err);
+}
+
+.ops-text-ok { color: var(--ok); }
+.ops-text-warn { color: var(--warn); }
+.ops-text-err { color: var(--err); }
+.ops-text-strong { font-weight: 700; }
+.ops-field-grow { flex: 1; min-width: 190px; }
+.ops-field-sm { width: 110px; }
+.ops-head-gap { margin-top: 6px; }
+
 .ops-table-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);

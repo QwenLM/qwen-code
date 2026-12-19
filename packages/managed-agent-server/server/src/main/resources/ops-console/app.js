@@ -271,7 +271,7 @@
     let payload = null;
     try {
       payload = await res.json();
-    } catch (_) {
+    } catch {
       payload = null;
     }
     if (!res.ok) {
@@ -418,7 +418,7 @@
           <div class="ops-kpi-label">${esc(m.kpiRuntimesAcp)}</div>
         </div>
         <div class="ops-kpi" data-ops-kpi="recovery">
-          <div class="ops-kpi-val mono" style="color:${st.recoveryAttentionCount > 0 ? 'var(--err)' : 'var(--ok)'};">${esc(st.recoveryAttentionCount || 0)}</div>
+          <div class="ops-kpi-val mono ${st.recoveryAttentionCount > 0 ? 'ops-text-err' : 'ops-text-ok'}">${esc(st.recoveryAttentionCount || 0)}</div>
           <div class="ops-kpi-label">${esc(m.kpiRecovery)}</div>
         </div>
         <div class="ops-kpi" data-ops-kpi="ops-dead">
@@ -435,7 +435,7 @@
           </div>
           <div class="ops-row"><span class="ops-row-label">Uptime / CPUs</span><span class="ops-row-val mono">${esc(fmtDurationMs(rep.uptimeMs))} · ${esc(rep.availableProcessors || 0)} cores</span></div>
           <div class="ops-row"><span class="ops-row-label">JVM Heap</span><span class="ops-row-val mono">${esc(fmtBytes(rep.heapUsedBytes))} / ${esc(fmtBytes(rep.heapMaxBytes))} (${heapPct}%)</span></div>
-          <div class="ops-bar-track"><div class="ops-bar-fill ${heapPct >= 85 ? 'err' : (heapPct >= 70 ? 'warn' : '')}" style="width:${heapPct}%"></div></div>
+          <progress class="ops-progress ${heapPct >= 85 ? 'err' : (heapPct >= 70 ? 'warn' : '')}" value="${heapPct}" max="100" aria-label="JVM Heap Usage">${heapPct}%</progress>
           <div class="ops-row"><span class="ops-row-label">Local SSE Sessions</span><span class="ops-row-val mono">${esc(rep.localSubscribedSseSessions || 0)}</span></div>
           <div class="ops-row"><span class="ops-row-label">Runtime Provisioner</span><span class="ops-row-val mono">${esc(rep.runtimeProvisioner || 'none')} · harness=${esc(String(Boolean(rep.harnessEnabled)))}</span></div>
           <div class="ops-row"><span class="ops-row-label">Draining Harnesses / Throttled Tenants</span><span class="ops-row-val mono">${esc(st.drainingHarnesses || 0)} / ${esc(st.activeTenantThrottles || 0)}</span></div>
@@ -499,7 +499,7 @@
             </button>
             ${pending ? `
               <div class="ops-inline-panel" data-confirm-panel="drain">
-                <label class="ops-field" style="flex:1;min-width:200px;">
+                <label class="ops-field ops-field-grow">
                   <span>${esc(m.reasonLabel)}</span>
                   <input type="text" id="drainReasonInput" placeholder="${esc(m.reasonPlaceholder)}" />
                 </label>
@@ -529,7 +529,7 @@
         <div class="ops-kpi"><div class="ops-kpi-val mono">${esc(instances.length)}</div><div class="ops-kpi-label">Harness Instances</div></div>
         <div class="ops-kpi"><div class="ops-kpi-val mono">${esc(q.pending || 0)}</div><div class="ops-kpi-label">${esc(m.relayQueue)} · PENDING</div></div>
         <div class="ops-kpi"><div class="ops-kpi-val mono">${esc(q.delivered || 0)}</div><div class="ops-kpi-label">${esc(m.relayQueue)} · DELIVERED</div></div>
-        <div class="ops-kpi"><div class="ops-kpi-val mono" style="color:${q.expired > 0 ? 'var(--warn)' : 'var(--fg)'};">${esc(q.expired || 0)}</div><div class="ops-kpi-label">${esc(m.relayQueue)} · EXPIRED</div></div>
+        <div class="ops-kpi"><div class="ops-kpi-val mono ${q.expired > 0 ? 'ops-text-warn' : ''}">${esc(q.expired || 0)}</div><div class="ops-kpi-label">${esc(m.relayQueue)} · EXPIRED</div></div>
       </div>
 
       <section class="ops-card">
@@ -670,7 +670,7 @@
           <td class="mono">${esc(t.activeRuntimes)}</td>
           <td class="mono">${esc(t.activeStreams)}</td>
           <td class="mono">${esc(fmtBytes(t.outputCaptureBytes))}</td>
-          <td class="mono" style="${t.dispatchRetries15m >= 20 ? 'color:var(--err);font-weight:700;' : ''}">${esc(t.dispatchRetries15m)}</td>
+          <td class="mono ${t.dispatchRetries15m >= 20 ? 'ops-text-err ops-text-strong' : ''}">${esc(t.dispatchRetries15m)}</td>
           <td>
             <button type="button" class="ops-btn ops-btn-xs ${t.throttled ? '' : 'ops-btn-danger'}" data-ask-throttle="${esc(t.tenantId)}" data-throttle-mode="${t.throttled ? 'lift' : 'apply'}">
               ${esc(t.throttled ? m.unthrottle : m.throttle)}
@@ -678,16 +678,16 @@
             ${pending ? `
               <div class="ops-inline-panel" data-confirm-panel="throttle">
                 ${lifting ? '' : `
-                  <label class="ops-field" style="width:110px;">
+                  <label class="ops-field ops-field-sm">
                     <span>${esc(m.maxTurnsLabel)}</span>
                     <input type="number" id="throttleMaxTurnsInput" min="0" value="5" />
                   </label>
-                  <label class="ops-field" style="width:110px;">
+                  <label class="ops-field ops-field-sm">
                     <span>${esc(m.durationMinLabel)}</span>
                     <input type="number" id="throttleDurationInput" min="1" value="30" />
                   </label>
                 `}
-                <label class="ops-field" style="flex:1;min-width:190px;">
+                <label class="ops-field ops-field-grow">
                   <span>${esc(m.reasonLabel)}</span>
                   <input type="text" id="throttleReasonInput" placeholder="${esc(m.reasonPlaceholder)}" />
                 </label>
@@ -764,10 +764,10 @@
           <div class="ops-row"><span class="ops-row-label">Active / Paused / Blocked</span><span class="ops-row-val mono">${esc(sch.active || 0)} / ${esc(sch.paused || 0)} / ${esc(sch.blocked || 0)}</span></div>
           <div class="ops-row"><span class="ops-row-label">Due / Max Slots Per Tick</span><span class="ops-row-val mono">${esc(sch.due || 0)} / ${esc(sch.maxSlotsPerTick || 0)}</span></div>
           <div class="ops-row"><span class="ops-row-label">Failed Occurrences (24h)</span><span class="ops-row-val mono">${esc(sch.failedOccurrences24h || 0)}</span></div>
-          <div class="ops-card-head" style="margin-top:6px;"><span class="ops-card-title">${esc(m.deliveriesCard)}</span></div>
+          <div class="ops-card-head ops-head-gap"><span class="ops-card-title">${esc(m.deliveriesCard)}</span></div>
           <div class="ops-row"><span class="ops-row-label">Pending / Dead Letter</span><span class="ops-row-val mono">${esc(del.pending || 0)} / ${esc(del.deadLetter || 0)}</span></div>
           ${kvRows(del.deadLetterByKind)}
-          <div class="ops-card-head" style="margin-top:6px;"><span class="ops-card-title">${esc(m.journalCard)}</span></div>
+          <div class="ops-card-head ops-head-gap"><span class="ops-card-title">${esc(m.journalCard)}</span></div>
           <div class="ops-row"><span class="ops-row-label">Pack Lag Sessions / Max Revisions</span><span class="ops-row-val mono">${esc(jnl.packLagSessions || 0)} / ${esc(jnl.maxPackLagRevisions || 0)}</span></div>
         </section>
       </div>

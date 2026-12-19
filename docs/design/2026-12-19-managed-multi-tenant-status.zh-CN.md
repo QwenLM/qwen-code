@@ -128,12 +128,12 @@
 
 ### 持久化 Schema 增量（V1 基线）
 
-按 `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql` 顶部约定（首个正式版发布前就地维护 V1 基线），新增三张有界、按租户分区的表及配套索引：
+按 `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql` 顶部约定（首个正式版发布前就地维护 V1 基线），新增五张有界表及配套索引：
 
-1. **`ma_tenant_quota`**：租户级及可选工作区级配额上限（`tenant_id`、`scope_kind` = `TENANT` | `WORKSPACE`、`workspace_id`、`max_active_turns`、`max_active_runtimes`、`max_output_bytes`、`max_active_worktrees`、`max_sse_streams`、`gmt_create`、`gmt_modified`）。字段为 `NULL` 表示「无上限 / 继承服务端默认」。
-2. **`ma_usage_rollup_hourly`**：按 `(tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key)` 预聚合的小时用量与延迟账本，记录 `model_display_name`、`requests_total`、`requests_success`、`requests_error`、`prompt_tokens`、`output_tokens`、`cached_tokens`、`cache_known_prompt_tokens`、`cache_known_requests`、`total_ttft_ms`、`ttft_count`、`total_generation_ms`、`generation_count`、`throughput_output_tokens`、`backoff_retries`、`failures_429`、`failures_5xx`、`failures_timeout`、`failures_other`。在 Turn 与 Side Query 落定后增量异步更新，使 `status/usage/query` 与 `status/performance/query` 永不扫描 `ma_message` 或 `ma_session_journal_tx`。
-3. **`ma_ops_audit_log`**（供表面 B 写动作使用）：不可变运维审计日志（`audit_id`、`operator_principal`、`action_kind`、`target_scope`、`target_id`、`reason`、`request_digest`、`outcome`、`gmt_create`）。
-4. **读路径索引**：核对/补齐 `ma_turn (tenant_id, status, gmt_modified)` 与 `ma_runtime_binding (tenant_id, workspace_id, binding_state)` 覆盖索引，保证 `status/summary` 与 `status/sessions/query` 走有界索引扫描。
+1. **`ma_tenant_quota`**：租户级配额上限（`tenant_id`、`max_active_sessions`、`max_concurrent_turns`、`max_workspaces`、`max_storage_bytes`、`gmt_create`、`gmt_modified`），无显式租户行时采用服务端默认值。
+2. **`ma_usage_rollup_hourly`**：按 `(tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key)` 预聚合的小时用量与延迟账本，记录 `model_display_name`、`requests_total`、`requests_success`、`requests_error`、`prompt_tokens`、`output_tokens`、`cached_tokens`、`cache_known_prompt_tokens`、`cache_known_requests`、`total_ttft_ms`、`ttft_count`、`total_generation_ms`、`generation_count`、`throughput_output_tokens`、`throughput_ttft_ms`、`throughput_generation_ms`、`backoff_retries`、`failures_429`、`failures_5xx`、`failures_timeout`、`failures_other`、`runtime_provision_ms_sum`、`runtime_provision_count`、`claim_wait_ms_sum`、`claim_wait_count`。由原生模型统计快照落盘时增量更新，使 `status/usage/query` 与 `status/performance/query` 永不扫描 `ma_message` 或 `ma_session_journal_tx`。
+3. **`ma_ops_audit_log`、`ma_ops_harness_drain` 与 `ma_ops_tenant_throttle`**（供表面 B 写动作与控制面执行消费）：不可变运维审计日志（`audit_id`、`operator_principal`、`action_kind`、`target_scope`、`target_id`、`idempotency_key`、`request_digest`、`reason`、`outcome`、`result_json`、`gmt_create`）以及专用状态表，分别由 `HarnessWorkPoll`（排空实例停止认领新 Session）和 `ManagedAgentService` / `ManagedStatusService`（准入拦截超限 Turn 并返回 `429 tenant_throttled`）消费。
+4. **读路径索引**：补齐 `ma_turn (tenant_id, status, gmt_modified)`、`ma_runtime_binding (tenant_id, workspace_id, last_active_at)` 与 `ma_usage_rollup_hourly (tenant_id, [workspace_id,] bucket_hour_ms)` 索引，保证状态接口走有界索引扫描。
 
 ### 前端架构与中立展示原语
 

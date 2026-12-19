@@ -193,7 +193,7 @@ class ManagedStatusApiTest {
             wsById.put(ws.path("workspaceId").asText(), ws);
         }
         assertThat(wsById.keySet()).containsExactlyInAnyOrder(wsActive, wsIdle);
-        assertThat(wsById.get(wsActive).path("runtimeState").asText()).isEqualTo("ACTIVE");
+        assertThat(wsById.get(wsActive).path("runtimeState").asText()).isEqualTo("READY");
         assertThat(wsById.get(wsActive).path("role").asText()).isEqualTo("READER");
         assertThat(wsById.get(wsIdle).path("runtimeState").asText()).isEqualTo("IDLE");
 

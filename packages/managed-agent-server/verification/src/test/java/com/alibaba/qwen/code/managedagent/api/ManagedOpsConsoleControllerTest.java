@@ -113,6 +113,7 @@ class ManagedOpsConsoleControllerTest {
         assertThat(js).contains("/queues/summary");
         assertThat(js).doesNotContain("localStorage");
         assertThat(js).doesNotContain("document.cookie");
+        assertThat(js).doesNotContain("style=\"");
         assertThat(js).doesNotContain(TOKEN);
     }
 }
