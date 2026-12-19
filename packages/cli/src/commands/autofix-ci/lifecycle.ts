@@ -184,19 +184,26 @@ function parseNumstatZ(output: string): {
   return { files, additions, deletions };
 }
 
+function pruneRegisteredWorktrees(root: string): void {
+  try {
+    git('-C', root, 'worktree', 'prune');
+  } catch {
+    // Best-effort prune.
+  }
+}
+
 function removeWorktreeSafely(root: string, worktreePath: string): void {
   const safePath = assertManagedWorktreePath(root, worktreePath);
-  if (!existsSync(safePath)) return;
+  if (!existsSync(safePath)) {
+    pruneRegisteredWorktrees(root);
+    return;
+  }
   try {
     git('-C', root, 'worktree', 'remove', '--force', safePath);
   } catch {
     rmSync(safePath, { recursive: true, force: true });
-    try {
-      git('-C', root, 'worktree', 'prune');
-    } catch {
-      // Best-effort prune.
-    }
   }
+  pruneRegisteredWorktrees(root);
 }
 
 export async function runPrepare(options: {
@@ -282,7 +289,7 @@ export async function runPrepare(options: {
 
     const baseSha = run.headSha;
     // Ensure baseSha exists locally; fetch branch from remote if missing.
-    if (!gitOpt('-C', root, 'cat-file', '-e', `${baseSha}^{commit}`)) {
+    if (gitOpt('-C', root, 'cat-file', '-e', `${baseSha}^{commit}`) === null) {
       try {
         networkGit([
           '-C',
@@ -298,15 +305,11 @@ export async function runPrepare(options: {
         );
       }
     }
-    const resolvedBase = gitOpt(
-      '-C',
-      root,
-      'rev-parse',
-      '--verify',
-      `${baseSha}^{commit}`,
-    )
-      ? baseSha
-      : null;
+    const resolvedBase =
+      gitOpt('-C', root, 'rev-parse', '--verify', `${baseSha}^{commit}`) !==
+      null
+        ? baseSha
+        : null;
     if (!resolvedBase) {
       throw new AutofixCiRefusal(
         'no_failed_job',
@@ -331,9 +334,8 @@ export async function runPrepare(options: {
     }
 
     const worktreePath = worktreePathForSignature(paths, summary.sig12);
-    if (existsSync(worktreePath)) {
-      removeWorktreeSafely(root, worktreePath);
-    }
+    // Prune missing-but-registered worktrees (e.g. deleted externally) before add.
+    removeWorktreeSafely(root, worktreePath);
     mkdirSync(paths.tmpDir, { recursive: true });
     git('-C', root, 'worktree', 'add', '--detach', worktreePath, resolvedBase);
 
@@ -418,36 +420,77 @@ export async function runPrepare(options: {
   });
 }
 
+function parseRemoteRepo(
+  root: string,
+  remoteName: string,
+): { host: string; owner: string; repo: string } | null {
+  const url = gitOpt('-C', root, 'config', '--get', `remote.${remoteName}.url`);
+  return url ? parseGitHubRemoteUrl(url.split('\n')[0] ?? '') : null;
+}
+
 function resolvePushRemote(
   root: string,
   stateRemote: string,
   configured: string,
+  canonical: { owner: string; repo: string },
 ): { remoteName: string; forkOwner: string | null } {
   const remotes = listGitRemotes(root);
+  const requireRemote = (name: string): string => {
+    const safe = assertValidRemoteName(name);
+    if (!remotes.includes(safe)) {
+      throw new AutofixCiRefusal(
+        'push_failed',
+        `Configured push remote "${safe}" does not exist in git remotes (${remotes.join(', ') || 'none'}).`,
+      );
+    }
+    return safe;
+  };
+  if (configured === 'auto') {
+    // Prefer a remote that points at a different owner/repo (the contributor's
+    // fork); never silently push to a canonical upstream remote in a fork clone.
+    const ordered = [
+      ...remotes.filter((name) => name === 'origin'),
+      ...remotes.filter((name) => name === 'fork'),
+      ...remotes.filter((name) => name !== 'origin' && name !== 'fork'),
+    ];
+    for (const name of ordered) {
+      const parsed = parseRemoteRepo(root, name);
+      if (
+        parsed &&
+        (parsed.owner.toLowerCase() !== canonical.owner.toLowerCase() ||
+          parsed.repo.toLowerCase() !== canonical.repo.toLowerCase())
+      ) {
+        return { remoteName: name, forkOwner: parsed.owner };
+      }
+    }
+    const fallback = remotes.includes('origin')
+      ? 'origin'
+      : remotes.includes('upstream')
+        ? 'upstream'
+        : stateRemote;
+    const chosen = requireRemote(fallback);
+    return {
+      remoteName: chosen,
+      forkOwner: parseRemoteRepo(root, chosen)?.owner ?? null,
+    };
+  }
   if (configured === 'fork') {
-    const forkName = remotes.includes('fork') ? 'fork' : null;
-    if (!forkName) {
+    if (!remotes.includes('fork')) {
       throw new AutofixCiRefusal(
         'push_failed',
         'ciGuard.pushRemote is set to "fork" but no git remote named "fork" exists.',
       );
     }
-    const url = gitOpt('-C', root, 'config', '--get', `remote.${forkName}.url`);
-    const parsed = url ? parseGitHubRemoteUrl(url.split('\n')[0] ?? '') : null;
-    return { remoteName: forkName, forkOwner: parsed?.owner ?? null };
+    return {
+      remoteName: 'fork',
+      forkOwner: parseRemoteRepo(root, 'fork')?.owner ?? null,
+    };
   }
-  const chosen = assertValidRemoteName(
-    configured === 'auto' ? stateRemote : configured,
-  );
-  if (!remotes.includes(chosen)) {
-    throw new AutofixCiRefusal(
-      'push_failed',
-      `Configured push remote "${chosen}" does not exist in git remotes (${remotes.join(', ') || 'none'}).`,
-    );
-  }
-  const url = gitOpt('-C', root, 'config', '--get', `remote.${chosen}.url`);
-  const parsed = url ? parseGitHubRemoteUrl(url.split('\n')[0] ?? '') : null;
-  return { remoteName: chosen, forkOwner: parsed?.owner ?? null };
+  const chosen = requireRemote(configured);
+  return {
+    remoteName: chosen,
+    forkOwner: parseRemoteRepo(root, chosen)?.owner ?? null,
+  };
 }
 
 function buildDraftPrBody(input: {
@@ -699,6 +742,7 @@ export async function runPublish(options: {
       root,
       state.remote,
       config.pushRemote,
+      repoInfo,
     );
     const branchName = `${AUTOFIX_CI_BRANCH_PREFIX}${paths.slug}-${active.sig12.slice(0, 8)}-${active.baseSha.slice(0, 7)}`;
 
@@ -1044,6 +1088,7 @@ export async function runCleanup(options: {
         removedWorktree = true;
       }
     }
+    pruneRegisteredWorktrees(root);
     rmSync(paths.briefPath, { force: true });
     rmSync(paths.logPath, { force: true });
     if (options.all) {

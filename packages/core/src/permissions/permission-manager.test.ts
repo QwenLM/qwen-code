@@ -2469,9 +2469,13 @@ describe('PermissionManager', () => {
     it('coreTools allowlist gates autofix_pr, which pushes and replies', async () => {
       pm = makePm({ coreTools: ['read_file'] });
       expect(await enabled('autofix_pr')).toBe(false);
+      expect(await enabled('autofix_ci')).toBe(false);
 
       pm = makePm({ coreTools: ['AutofixPr'] });
       expect(await enabled('autofix_pr')).toBe(true);
+
+      pm = makePm({ coreTools: ['AutofixCi'] });
+      expect(await enabled('autofix_ci')).toBe(true);
     });
 
     it('coreTools allowlist gates sub-session query tools', async () => {

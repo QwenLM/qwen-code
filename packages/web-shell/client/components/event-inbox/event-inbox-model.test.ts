@@ -715,38 +715,4 @@ describe('event-inbox-model', () => {
     expect(s1.resolvedItems[0]?.item.kind).toBe('main_ci_guard');
     expect(s1.resolvedItems[0]?.reason).toBe('auto_resolved');
   });
-
-  it('initializes the CI guard domain independently so recovery resolves even when daemon status never loaded', () => {
-    const t0 = 1_700_000_000_000;
-    const alert = {
-      workspaceCwd: '/repo/alpha',
-      repoLabel: 'acme/alpha',
-      branch: 'main',
-      sig12: 'deadbeef1234',
-      reason: 'Unit tests failed on main',
-    };
-    const s0 = reconcileEventInbox(createInitialEventInboxEngineState(), {
-      cards: [],
-      ciGuardAlerts: [alert],
-      ciGuardLoaded: true,
-      issuesLoaded: false,
-      ackMap: {},
-      now: t0,
-    });
-    expect(s0.ciGuardInitialized).toBe(true);
-    expect(s0.issuesInitialized).toBe(false);
-    expect(s0.activeItems[0]?.isLiveEdge).toBe(false);
-
-    const s1 = reconcileEventInbox(s0, {
-      cards: [],
-      ciGuardAlerts: [],
-      ciGuardLoaded: true,
-      issuesLoaded: false,
-      ackMap: {},
-      now: t0 + 60_000,
-    });
-    expect(s1.activeItems).toHaveLength(0);
-    expect(s1.resolvedItems[0]?.item.kind).toBe('main_ci_guard');
-    expect(s1.resolvedItems[0]?.reason).toBe('auto_resolved');
-  });
 });

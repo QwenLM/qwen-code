@@ -16,7 +16,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CiGuardProvider } from './provider.js';
-import { runCiLog, runProbe, runRerunCi } from './probe.js';
+import {
+  runCiLog,
+  runProbe,
+  runRerunCi,
+  shouldEmitProbeOutput,
+} from './probe.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { formatAutofixCiMarker } from './signature.js';
 import { autofixCiPaths, readCiState, writeCiState } from './state.js';
@@ -705,6 +710,12 @@ describe('autofix-ci probe funnel', () => {
     expect(readFileSync(logged.logPath, 'utf8')).toContain(
       'FAIL src/math.test.ts',
     );
+  });
+
+  it('keeps gate output quiet unless actionable', () => {
+    expect(shouldEmitProbeOutput(true, false)).toBe(false);
+    expect(shouldEmitProbeOutput(true, true)).toBe(true);
+    expect(shouldEmitProbeOutput(false, false)).toBe(true);
   });
 
   it('honors pollIntervalMinutes for scheduled (respectPollInterval) probes unless forced', async () => {

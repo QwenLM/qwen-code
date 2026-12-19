@@ -34,6 +34,13 @@ describe('bundled autofix-ci skill', () => {
     expect(config.allowedTools).toContain('autofix_ci(command:cleanup)');
     expect(config.body).toContain('Fail-before reproduction is mandatory');
     expect(config.body).toContain('Draft PR');
+    expect(config.body).toContain('command:"status", branch: <name>');
+    expect(config.body).toContain(
+      'autofix-ci probe --gate --apply-rerun --branch <resolved-branch>',
+    );
+    expect(config.body).toContain(
+      '/autofix-ci tick --branch <resolved-branch>',
+    );
     // Must remain repository-agnostic.
     expect(content).not.toMatch(/QwenLM\/qwen-code/i);
   });

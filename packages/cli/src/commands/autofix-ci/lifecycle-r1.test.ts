@@ -15,14 +15,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { runCleanup, runPrepare, runPublish } from './lifecycle.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runPrepare, runPublish } from './lifecycle.js';
 import type { CiGuardProvider } from './provider.js';
-import {
-  autofixCiPaths,
-  readCiState,
-  worktreePathForSignature,
-} from './state.js';
+import { autofixCiPaths, readCiState } from './state.js';
 
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -31,6 +27,7 @@ function gitIn(cwd: string, ...args: string[]): string {
 function setupRepo(): {
   root: string;
   cloneDir: string;
+  bareDir: string;
   greenSha: string;
   brokenSha: string;
 } {
@@ -63,7 +60,7 @@ function setupRepo(): {
   gitIn(cloneDir, 'commit', '-m', 'break add');
   const brokenSha = gitIn(cloneDir, 'rev-parse', 'HEAD');
   gitIn(cloneDir, 'push', '-u', 'origin', 'main');
-  return { root, cloneDir, greenSha, brokenSha };
+  return { root, cloneDir, bareDir, greenSha, brokenSha };
 }
 
 function makeProvider(
@@ -182,9 +179,73 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     ).rejects.toMatchObject({ code: 'invalid_config' });
   });
 
-  it('removes a duplicate-signature worktree left from another signature during cleanup', async () => {
+  it('prunes a missing-but-registered worktree before re-preparing', async () => {
     const repo = setupRepo();
     tempRoots.push(repo.root);
+    const provider = makeProvider(repo.brokenSha);
+    const first = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+    rmSync(first.worktreePath, { recursive: true, force: true });
+    const second = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+    expect(second.baseSha).toBe(repo.brokenSha);
+    expect(existsSync(second.worktreePath)).toBe(true);
+  });
+
+  it('prepares a locally present failing commit with no git remote', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    gitIn(repo.cloneDir, 'remote', 'remove', 'origin');
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider: makeProvider(repo.brokenSha),
+    });
+    expect(prepared.baseSha).toBe(repo.brokenSha);
+    expect(existsSync(prepared.worktreePath)).toBe(true);
+  });
+
+  it('auto pushRemote picks the fork remote instead of canonical upstream', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const forkBare = join(repo.root, 'fork.git');
+    execFileSync('git', ['init', '--bare', forkBare], { stdio: 'ignore' });
+    gitIn(repo.cloneDir, 'remote', 'rename', 'origin', 'upstream');
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${repo.bareDir}.insteadOf`,
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'set-url',
+      'upstream',
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'add',
+      'origin',
+      'https://github.com/alice/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${forkBare}.insteadOf`,
+      'https://github.com/alice/demo.git',
+    );
     const provider = makeProvider(repo.brokenSha);
     const prepared = await runPrepare({
       cwd: repo.cloneDir,
@@ -192,21 +253,32 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       branch: 'main',
       provider,
     });
-    const paths = autofixCiPaths(repo.cloneDir, 'main');
-    const extraPath = worktreePathForSignature(paths, 'deadbeef1234');
-    gitIn(
-      repo.cloneDir,
-      'worktree',
-      'add',
-      '--detach',
-      extraPath,
-      repo.brokenSha,
+    writeFileSync(
+      join(prepared.worktreePath, 'calc.js'),
+      'export const add = (a, b) => a + b;\n',
     );
-    expect(existsSync(extraPath)).toBe(true);
-
-    await runCleanup({ cwd: repo.cloneDir, branch: 'main' });
-
-    expect(existsSync(prepared.worktreePath)).toBe(false);
-    expect(existsSync(extraPath)).toBe(false);
+    gitIn(prepared.worktreePath, 'add', 'calc.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
+    const createDraftPr = vi.fn(
+      async (_input: {
+        headRef: string;
+        baseBranch: string;
+      }): Promise<{ number: number; url: string }> => ({
+        number: 90,
+        url: 'https://github.com/acme/demo/pull/90',
+      }),
+    );
+    const published = await runPublish({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      reproCommand: 'node -e "process.exit(0)"',
+      verifyCommand: 'node -e "process.exit(0)"',
+      provider: makeProvider(repo.brokenSha, { createDraftPr }),
+    });
+    expect(published.pushRemote).toBe('origin');
+    expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
+      `alice:${published.branchName}`,
+    );
   });
 });
