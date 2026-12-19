@@ -563,6 +563,26 @@ function hoursSince(lastDreamAt: string | undefined, now: Date): number | null {
   return (now.getTime() - timestamp) / (1000 * 60 * 60);
 }
 
+function projectDreamCooldown(
+  metadata: AutoMemoryMetadata,
+  params: ScheduleDreamParams,
+  now: Date,
+): 'same_session' | 'min_hours' | undefined {
+  const capacity = metadata.lastCapacityDream;
+  if (
+    metadata.lastDreamSessionId === params.sessionId ||
+    capacity?.sessionId === params.sessionId
+  ) {
+    return 'same_session';
+  }
+  const minHours = params.minHoursBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_HOURS;
+  for (const completedAt of [capacity?.completedAt, metadata.lastDreamAt]) {
+    const elapsed = hoursSince(completedAt, now);
+    if (elapsed !== null && elapsed < minHours) return 'min_hours';
+  }
+  return undefined;
+}
+
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 
 async function defaultSessionScanner(
@@ -2231,30 +2251,14 @@ export class MemoryManager {
     }
 
     const now = params.now ?? new Date();
-    const minHours =
-      params.minHoursBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_HOURS;
     const minSessions =
       params.minSessionsBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_SESSIONS;
 
     await ensureAutoMemoryScaffold(params.projectRoot, now, owner);
     const metadata = await readProjectMemoryMetadata(params.projectRoot, owner);
 
-    const previousCapacity = metadata.lastCapacityDream;
-    if (
-      metadata.lastDreamSessionId === params.sessionId ||
-      previousCapacity?.sessionId === params.sessionId
-    ) {
-      return { status: 'skipped', skippedReason: 'same_session' };
-    }
-
-    const capacityHours = hoursSince(previousCapacity?.completedAt, now);
-    if (capacityHours !== null && capacityHours < minHours) {
-      return { status: 'skipped', skippedReason: 'min_hours' };
-    }
-    const elapsedHours = hoursSince(metadata.lastDreamAt, now);
-    if (elapsedHours !== null && elapsedHours < minHours) {
-      return { status: 'skipped', skippedReason: 'min_hours' };
-    }
+    const skippedReason = projectDreamCooldown(metadata, params, now);
+    if (skippedReason) return { status: 'skipped', skippedReason };
 
     // Throttle the expensive session-count filesystem scan.
     // Return a distinct reason so callers can tell the difference between
@@ -2289,7 +2293,8 @@ export class MemoryManager {
       });
       if (
         !capacityPlan?.capacity ||
-        capacityPlan.capacity.fingerprint === previousCapacity?.fingerprint
+        capacityPlan.capacity.fingerprint ===
+          metadata.lastCapacityDream?.fingerprint
       ) {
         return { status: 'skipped', skippedReason: 'min_sessions' };
       }
@@ -2653,6 +2658,23 @@ export class MemoryManager {
             this.update(record, {
               status: 'skipped',
               progressText: 'Skipped stale Dream batch.',
+            });
+            return record;
+          }
+        } else {
+          // A capacity pass can finish during the session scan without
+          // advancing the ordinary transcript watermark.
+          const current = await readProjectMemoryMetadata(
+            params.projectRoot,
+            owner,
+          );
+          abortSignal.throwIfAborted();
+          const skippedReason = projectDreamCooldown(current, params, now);
+          if (skippedReason) {
+            this.update(record, {
+              status: 'skipped',
+              progressText: 'Skipped Dream after another run completed.',
+              metadata: { skippedReason },
             });
             return record;
           }

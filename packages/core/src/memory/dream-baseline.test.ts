@@ -138,6 +138,33 @@ it('drops a stale capacity scan if another Dream finished before lock acquisitio
   expect((await task.promise)?.status).toBe('skipped');
 });
 
+it('rechecks the capacity cooldown after an ordinary Dream scans sessions', async () => {
+  const now = new Date();
+  const plan = mockPlanner();
+  const manager = new MemoryManager(async () => {
+    await updateProjectMemoryMetadata(project, now, (meta) => {
+      meta.lastCapacityDream = {
+        fingerprint: 'other-batch',
+        sessionId: 'other',
+        completedAt: now.toISOString(),
+      };
+    });
+    return ['a'.repeat(32) + '.jsonl'];
+  });
+  const task = await manager.scheduleDream({
+    projectRoot: project,
+    sessionId: 'regular',
+    config: dreamConfig('regular'),
+    minSessionsBetweenDreams: 1,
+    now,
+  });
+  expect(await task.promise).toMatchObject({
+    status: 'skipped',
+    metadata: { skippedReason: 'min_hours' },
+  });
+  expect(plan).not.toHaveBeenCalled();
+});
+
 it('releases the capacity batch on cancellation', async () => {
   await fs.writeFile(
     path.join(getAutoMemoryRoot(project), 'large.md'),
