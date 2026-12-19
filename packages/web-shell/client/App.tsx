@@ -31031,7 +31031,7 @@ export function App({
                             key={logicalSessionKey}
                             connection={connection}
                             models={availableModels.filter((model) => !unavailableModels?.some((row) => row.id === model.id))}
-                            disabled={sessionWriteBlocked || modelActionBusy || modelRefresh.refreshing || Boolean(modelRefresh.error) || connection.catchingUp || connection.status !== 'connected'}
+                            disabled={sessionWriteBlocked || modelActionBusy || modelRefresh.refreshing || Boolean(modelRefresh.error) || connection.status !== 'connected'}
                             onBack={(id) => {
                               if (connectionRef.current === connection) handleModelSelect(id, true);
                             }}

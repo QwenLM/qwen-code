@@ -13,9 +13,19 @@ describe('isSafeModelHistoryName', () => {
     'qwen2.5:7b',
     'model:v1.5',
     'qwen:2.5',
+    'qwen2.5:latest',
+    'llama3:latest',
+    'openai/gpt-4o:latest',
+    'ollama/llama3:8b',
+    'qwen:v1.5-instruct',
     'Qwen3.8-Max',
     'Claude Sonnet 4.5',
     'API Chat',
+    '[DeepSeek] deepseek-chat',
+    '[MiniMax] MiniMax-M3',
+    '[ModelStudio Token Plan] qwen3.8-max',
+    '[OpenRouter] openai/gpt-4o',
+    '[Grok] grok-4',
   ])('accepts display name %s', (name) => {
     expect(isSafeModelHistoryName(name)).toBe(true);
   });
@@ -23,17 +33,26 @@ describe('isSafeModelHistoryName', () => {
   it.each([
     'http://secret.example/v1',
     'webdav:secret',
+    'webdav:latest',
+    'git-ssh:secret',
+    'git-ssh:latest',
+    'http:v1.5',
     'custom+thing:secret',
+    'custom+v1:latest',
     'jar:file:secret',
+    'jar:file:latest',
+    'qwen:model:latest',
     'protox:host.local',
     '//host/share',
     '10.0.0.1',
     '127.1',
+    'model-10.0.0.1',
     '2001:db8::abcd',
     '[2001:db8::abcd]',
     '[2001:db8::abcd]:8080',
     '[::1]',
     'fe80::1%eth0',
+    '100% safe',
     '\\\\server\\share',
     'registry:8080',
     'my.registry.example/v1',
@@ -44,7 +63,13 @@ describe('isSafeModelHistoryName', () => {
     'webdav:localhost',
     'user@host',
     'bad<name>',
+    'bad<name',
+    'bad>name',
     'bad\u0000name',
+    'bad\u007fname',
+    'openai//gpt-4o',
+    '/openai',
+    'openai/',
     'a'.repeat(129),
   ])('rejects address-like or unsafe label %j', (name) => {
     expect(isSafeModelHistoryName(name)).toBe(false);
@@ -57,6 +82,14 @@ describe('isSafeModelHistoryName', () => {
   it('stays linear on scheme-shaped labels', () => {
     const started = performance.now();
     expect(isSafeModelHistoryName(`http${'.a'.repeat(62)}`)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('stays linear on hyphenated numeric tags', () => {
+    const started = performance.now();
+    expect(isSafeModelHistoryName(`qwen:1.0${'-a'.repeat(30)}!`)).toBe(false);
+    expect(isSafeModelHistoryName(`qwen:1.0${'-a'.repeat(30)} `)).toBe(false);
+    expect(isSafeModelHistoryName(`qwen:1.0${'-a'.repeat(59)}!`)).toBe(false);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });

@@ -153,6 +153,7 @@ describe('composer selection receipts', () => {
   it('switches back session-only and rejects when the session disappears', async () => {
     mockConnection.sessionId = 'session-1';
     mockConnection.currentModel = 'qwen';
+    mockConnection.catchingUp = true;
     mockConnection.models = [
       { id: 'qwen-route:prev', label: 'Previous' },
       { id: 'qwen', label: 'Current' },
@@ -184,6 +185,7 @@ describe('composer selection receipts', () => {
     );
     expect(history).not.toBeNull();
     const switchBack = history!.querySelectorAll('button')[1]!;
+    expect(switchBack.disabled).toBe(false);
     const beforeModel = testState.latestChatEditorProps?.currentModel;
     mockConnection.sessionId = undefined;
     await act(async () => {
@@ -201,5 +203,6 @@ describe('composer selection receipts', () => {
       'qwen-route:prev',
       { persistDefault: false },
     );
+    mockConnection.catchingUp = false;
   });
 });

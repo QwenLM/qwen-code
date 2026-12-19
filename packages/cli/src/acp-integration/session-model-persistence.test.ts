@@ -72,11 +72,23 @@ describe('session-model-persistence', () => {
   });
 
   it('shows route and tag separators but strips address-like catalog labels', () => {
-    const modelIds = [
+    const safeNames = [
       'openai/gpt-4o',
       'qwen2.5:7b',
       'model:v1.5',
       'qwen:2.5',
+      'qwen2.5:latest',
+      'llama3:latest',
+      'openai/gpt-4o:latest',
+      'ollama/llama3:8b',
+      '[DeepSeek] deepseek-chat',
+      '[MiniMax] MiniMax-M3',
+      '[ModelStudio Token Plan] qwen3.8-max',
+      '[OpenRouter] openai/gpt-4o',
+      '[Grok] grok-4',
+    ];
+    const modelIds = [
+      ...safeNames,
       'http://secret.example/v1',
       'http:/secret.example/v1',
       'git+https:secret.example/v1',
@@ -123,7 +135,18 @@ describe('session-model-persistence', () => {
       'registry:8080',
       'user@host',
       'bad<name>',
+      'bad<name',
+      'bad>name',
       'bad\u0000name',
+      'bad\u007fname',
+      '100% safe',
+      'openai//gpt-4o',
+      '/openai',
+      'openai/',
+      'model-10.0.0.1',
+      'http:v1.5',
+      'git-ssh:latest',
+      `qwen:1.0${'-a'.repeat(30)}!`,
       'a'.repeat(129),
     ];
     const history = projectModelHistory(
@@ -133,14 +156,14 @@ describe('session-model-persistence', () => {
         model: { id: modelId, authType: 'openai', label: modelId },
       })),
     );
-    expect(history.slice(0, 4).map((row) => row.name)).toEqual([
-      'openai/gpt-4o',
-      'qwen2.5:7b',
-      'model:v1.5',
-      'qwen:2.5',
-    ]);
-    expect(history.slice(4).map((row) => row.name)).toEqual(
-      Array.from({ length: history.length - 4 }, () => undefined),
+    expect(history.slice(0, safeNames.length).map((row) => row.name)).toEqual(
+      safeNames,
+    );
+    expect(history.slice(safeNames.length).map((row) => row.name)).toEqual(
+      Array.from(
+        { length: history.length - safeNames.length },
+        () => undefined,
+      ),
     );
   });
 

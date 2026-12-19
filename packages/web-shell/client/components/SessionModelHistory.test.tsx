@@ -149,6 +149,23 @@ it('shows only unique catalog labels and never renders address-like names', () =
   }
 });
 
+it('keeps preset-generated labels and common tags visible', () => {
+  const models = [
+    { id: 'deepseek', label: '[DeepSeek] deepseek-chat' },
+    { id: 'latest', label: 'qwen2.5:latest' },
+    { id: 'tag', label: 'ollama/llama3:8b' },
+  ];
+  daemon(models, 's', 'tag', false, [
+    { id: 'deepseek' },
+    { id: 'latest' },
+    { id: 'tag' },
+  ]);
+  expect(toggle().textContent).toContain('qwen2.5:latest → ollama/llama3:8b');
+  act(() => toggle().click());
+  expect(container.querySelectorAll('li')).toHaveLength(3);
+  expect(container.textContent).toContain('[DeepSeek] deepseek-chat');
+});
+
 it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {
   const event = (revision: number, modelId: string, sessionId = 's') =>
     projectJavaAgentEvent({

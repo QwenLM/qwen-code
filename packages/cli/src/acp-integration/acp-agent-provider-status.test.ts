@@ -125,7 +125,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         ],
       }),
     } as unknown as Config);
-    const withHistory = builders.buildAvailableModels(mockConfig) as unknown as {
+    const withHistory = builders.buildAvailableModels(
+      mockConfig,
+    ) as unknown as {
       _meta?: { modelHistory?: unknown };
     };
     expect(withHistory._meta?.modelHistory).toEqual([
