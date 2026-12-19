@@ -381,7 +381,6 @@ import {
   DaemonConnectionsSettings,
   DaemonStatusDialog,
   ExtensionsManagerPage,
-  LiveMonitorGrid,
   ManagedMcpManagerPage,
   ManagedSessionsPage,
   McpManagerPage,
@@ -601,8 +600,9 @@ import {
   useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
+  findWatchCronOwners,
   nonEmptyCwd,
-  watchOfTask,
+  resolveConfirmedNativeWatchOwnerCwd,
   type IndexedAutofixPrWatch,
 } from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
@@ -21429,18 +21429,28 @@ export function App({
         return;
       }
       closeMobileDrawer();
-      for (const list of taskLists) {
-        if (!list || !Array.isArray(list.tasks)) continue;
-        const { cwd, tasks } = list;
-        const owning = tasks.find((task) => {
-          const match = watchOfTask(task.prompt, [entry.watch]);
-          return (
-            match && !match.stale && task.sessionId === entry.watch.session
-          );
+      const cronOwners = findWatchCronOwners(taskLists, entry.watch);
+      if (cronOwners.length === 1) {
+        showChat();
+        await loadSidebarSession(
+          cronOwners[0]!.sessionId,
+          cronOwners[0]!.cwd,
+        ).catch((error: unknown) => {
+          reportError(error, 'Failed to open session');
         });
-        if (owning?.sessionId) {
+        return;
+      }
+      if (cronOwners.length === 0) {
+        const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
+          entry.watch,
+          entry.listRoot,
+          sharedAutofixPrWatches.lists,
+          autofixPrOperableWorkspaces,
+          autofixPrWatchesKey,
+        );
+        if (nativeOwnerCwd && entry.watch.session) {
           showChat();
-          await loadSidebarSession(owning.sessionId, cwd).catch(
+          await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
             (error: unknown) => {
               reportError(error, 'Failed to open session');
             },
@@ -21494,6 +21504,14 @@ export function App({
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
+            resolveNativeWatchOwnerCwd: (watch, listRoot) =>
+              resolveConfirmedNativeWatchOwnerCwd(
+                watch,
+                listRoot,
+                sharedAutofixPrWatches.lists,
+                autofixPrOperableWorkspaces,
+                autofixPrWatchesKey,
+              ),
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
@@ -21506,6 +21524,7 @@ export function App({
       autofixLocalStarts.markLocallyStarted,
       autofixPrEnabled,
       autofixPrFleet,
+      autofixPrOperableWorkspaces,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
       getAutofixWatchErrorForWorkspace,
@@ -22674,6 +22693,8 @@ export function App({
           overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           managedMode: managedModeRef.current,
           text: promptText,
+          draftText: metadata?.draftText,
+          draftTags: metadata?.draftTags,
           images: promptImages,
           files: promptFiles,
           getText: () => submittedPromptText,
@@ -27937,14 +27958,6 @@ export function App({
             initialFocusRef={focusRefs.headingRef}
           />
         );
-      case 'monitor':
-        return (
-          <LiveMonitorGrid
-            onOpenSession={handleOpenSessionFromOverview}
-            onOpenSplit={isLargeScreen ? openSplitView : undefined}
-            workspaceCwd={lockedWorkspaceCwd}
-          />
-        );
       case 'event-inbox':
         return (
           <EventInboxPanel
@@ -28813,10 +28826,6 @@ export function App({
                       }
                     : {})}
                   onOpenSessions={openSessionsOverviewFromSidebar}
-                  onOpenLiveMonitor={() => {
-                    closeMobileDrawer();
-                    openPanel('monitor');
-                  }}
                   canOpenSettings={settingsAvailable}
                   canOpenSessionsOverview={canOpenSessionsOverview}
                   onOpenSplitView={openSplitViewFromSidebar}
@@ -28865,6 +28874,21 @@ export function App({
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  fastModelDiagnostic={
+                    projectFeaturesAvailable && !managedMode
+                      ? workspaceSettingsState.status?.fastModelDiagnostic
+                      : undefined
+                  }
+                  onOpenFastModelSettings={
+                    projectFeaturesAvailable
+                      ? () => {
+                          closeMobileDrawer();
+                          setModelSettingScope('workspace');
+                          setModelSettingWorkspaceCwd(undefined);
+                          setModelDialogMode('fast');
+                        }
+                      : undefined
+                  }
                   showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();

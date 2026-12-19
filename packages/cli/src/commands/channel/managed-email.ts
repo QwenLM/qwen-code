@@ -8,14 +8,17 @@ import {
   ManagedEmailAdapter,
   createManagedEmailDeps,
 } from '@qwen-code/channel-email';
-import { createManagedChannelCommand } from './managed-channel-command.js';
+import {
+  createManagedChannelCommand,
+  type ManagedChannelCommandSpec,
+} from './managed-channel-command.js';
 
 // H5b/H5c of #12827: the email reference adapter on the managed path. An
 // experimental, explicitly selected entry: `qwen channel start` never picks
 // it, and it drives no model — it routes inbound mail into bound Sessions
 // through the control plane and sends the receipted replies back.
 
-export const managedEmailCommand = createManagedChannelCommand({
+export const managedEmailSpec: ManagedChannelCommandSpec = {
   command: 'managed-email <name>',
   adapterType: 'email',
   label: 'email',
@@ -33,4 +36,7 @@ export const managedEmailCommand = createManagedChannelCommand({
       controlPlane,
       deps: createManagedEmailDeps(),
     }),
-});
+};
+
+export const managedEmailCommand =
+  createManagedChannelCommand(managedEmailSpec);

@@ -124,6 +124,8 @@ export interface OAuthBrowserSessionView {
   current?: boolean;
 }
 
+export type OAuthSessionRevokeListener = () => void;
+
 export interface AuthenticatedBrowserSession {
   id: string;
   providerId: string;
