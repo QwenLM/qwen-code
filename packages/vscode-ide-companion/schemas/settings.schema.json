@@ -5668,6 +5668,11 @@
           "default": 15,
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "cleanArchived": {
+          "description": "When true and `worktree.maxRetained` is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while `worktree.maxRetained` is 0. Has no effect when `worktree.maxRetained` is greater than 0, where archived worktrees are already reclaimed.",
+          "type": "boolean",
+          "default": false
         }
       }
     },
