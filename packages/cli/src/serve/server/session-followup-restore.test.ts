@@ -406,6 +406,117 @@ describe('session-followup-restore', () => {
     }
   });
 
+  it('binds a prompt-id-less sidecar to the latest turn_result outcome', async () => {
+    const dir = makeDir();
+    const transcriptPath = path.join(dir, 'sess-1.jsonl');
+    const sidecar = {
+      version: 1 as const,
+      sessionId: 'sess-1',
+      promptId: 'sess-1########1',
+      suggestion: 'Next step',
+      suggestions: [],
+      updatedAt: 1,
+    };
+    const turn = (state: string, stopReason: string) => [
+      {
+        type: 'user',
+        promptId: 'sess-1########1',
+        message: { parts: [{ text: 'Fix bug' }] },
+      },
+      { type: 'assistant', message: { parts: [{ text: 'Partial' }] } },
+      {
+        type: 'system',
+        subtype: 'turn_result',
+        systemPayload: { promptId: 'dp-1', state, stopReason },
+      },
+    ];
+
+    for (const [state, stopReason] of [
+      ['cancelled', 'cancelled'],
+      ['completed', 'max_tokens'],
+    ]) {
+      writeTranscript(transcriptPath, turn(state!, stopReason!));
+      expect({
+        stopReason,
+        freshness: await isFollowupSidecarFresh(transcriptPath, sidecar),
+      }).toEqual({ stopReason, freshness: 'stale' });
+    }
+
+    writeTranscript(transcriptPath, [
+      {
+        type: 'user',
+        promptId: 'sess-1########1',
+        message: { parts: [{ text: 'Fix bug' }] },
+      },
+      {
+        type: 'system',
+        subtype: 'turn_result',
+        systemPayload: {
+          promptId: 'dp-1',
+          state: 'completed',
+          stopReason: 'end_turn',
+        },
+      },
+    ]);
+    expect(await isFollowupSidecarFresh(transcriptPath, sidecar)).toBe('fresh');
+  });
+
+  it('drops the record cut by the 256 KiB tail window and keeps the sidecar when nothing else decides', async () => {
+    const dir = makeDir();
+    const transcriptPath = path.join(dir, 'sess-1.jsonl');
+    const sidecarPath = sessionFollowupSidecarPathForTranscript(transcriptPath);
+    const cutRecord = JSON.stringify({
+      type: 'user',
+      message: { parts: [{ text: 'Newer prompt' }] },
+    });
+    // JSON whitespace keeps the cut fragment parseable, so only the
+    // first-line drop stops it from being read as a newer foreground prompt.
+    fs.writeFileSync(
+      transcriptPath,
+      `${' '.repeat(300 * 1024)}${cutRecord}\n`,
+      'utf8',
+    );
+    writeSessionFollowupSidecar(sidecarPath, {
+      sessionId: 'sess-1',
+      promptId: 'sess-1########5',
+      daemonPromptId: 'dp-5',
+      suggestion: 'Run tests',
+      suggestions: [],
+      updatedAt: Date.now(),
+    });
+    const read = () =>
+      readRestoredFollowupSuggestion({
+        sessionService: { getSessionTranscriptPath: () => transcriptPath },
+        sessionId: 'sess-1',
+        storageSessionId: 'sess-1',
+        workspaceCwd: dir,
+        workspaceTrusted: true,
+        environment: {},
+      });
+
+    expect(await read()).toBeUndefined();
+    expect(fs.existsSync(sidecarPath)).toBe(true);
+
+    fs.appendFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'turn_result',
+        systemPayload: {
+          promptId: 'dp-5',
+          state: 'completed',
+          stopReason: 'end_turn',
+        },
+      })}\n`,
+    );
+    expect(await read()).toEqual({
+      sessionId: 'sess-1',
+      promptId: 'sess-1########5',
+      daemonPromptId: 'dp-5',
+      suggestion: 'Run tests',
+    });
+  });
+
   it('keeps the sidecar when the transcript is unreadable instead of treating it as stale', async () => {
     const dir = makeDir();
     const transcriptPath = path.join(dir, 'sess-1.jsonl');

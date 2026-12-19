@@ -172,4 +172,42 @@ describe('Session follow-up sidecar persistence', () => {
     });
     expect(fs.existsSync(sidecarPath)).toBe(false);
   });
+
+  it('removes the follow-up sidecar after deleting message groups', async () => {
+    const recordingId = 'test-session-id';
+    const transcriptPath = installTranscriptPath(recordingId);
+    const sidecarPath = path.join(
+      path.dirname(transcriptPath),
+      `${recordingId}.followup.json`,
+    );
+    fs.writeFileSync(
+      sidecarPath,
+      JSON.stringify({
+        version: 1,
+        sessionId: recordingId,
+        promptId: `${recordingId}########1`,
+        suggestion: 'Stale suggestion',
+        suggestions: [],
+        updatedAt: 1,
+      }),
+    );
+    vi.mocked(mockChat.getHistoryShallow).mockReturnValue([]);
+    mockChatRecordingService.deleteMessageGroups.mockResolvedValue({
+      deletedGroupIds: ['group-1'],
+      deletedPromptIds: ['daemon-1'],
+      removedApiPromptIds: [],
+    });
+    mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue([]);
+
+    await expect(
+      session.deleteMessageGroups({
+        snapshot: 'snapshot',
+        groupIds: ['group-1'],
+      }),
+    ).resolves.toEqual({
+      deletedGroupIds: ['group-1'],
+      deletedPromptIds: ['daemon-1'],
+    });
+    expect(fs.existsSync(sidecarPath)).toBe(false);
+  });
 });

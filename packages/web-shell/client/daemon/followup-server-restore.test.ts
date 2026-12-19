@@ -258,3 +258,55 @@ it('lets a newer authoritative server-restored turn override a stale sessionStor
 
   expect(result.followupSuggestions).toEqual(['Fresh chip for turn 2']);
 });
+
+function publishRestoredChips(): void {
+  act(() => {
+    publishRestoredFollowupSuggestion(
+      {
+        sessionId: 's',
+        promptId: 's########1',
+        daemonPromptId: 'p1',
+        suggestion: '',
+        suggestions: ['Run unit tests', 'Push branch'],
+      },
+      owner,
+    );
+  });
+  expect(result.followupSuggestions).toEqual(['Run unit tests', 'Push branch']);
+}
+
+it.each([
+  { outcome: 'cancelled', stopReason: 'cancelled' },
+  { outcome: 'completed', stopReason: 'max_tokens' },
+] as const)(
+  'clears server-restored chips when their own turn settles as $outcome/$stopReason',
+  ({ outcome, stopReason }) => {
+    render([userTurn1, answerTurn1]);
+    publishRestoredChips();
+
+    act(() => settle({ sessionId: 's', promptId: 'p0', outcome, stopReason }));
+    expect(result.followupSuggestions).toEqual([
+      'Run unit tests',
+      'Push branch',
+    ]);
+
+    act(() => settle({ sessionId: 's', promptId: 'p1', outcome, stopReason }));
+    expect(getRestoredFollowupSuggestion(owner)).toBeUndefined();
+    expect(result.followupSuggestions).toEqual([]);
+  },
+);
+
+it('keeps server-restored chips when a newer completed turn has no settled answer yet', () => {
+  render([userTurn1, answerTurn1]);
+  publishRestoredChips();
+
+  act(() =>
+    settle({
+      sessionId: 's',
+      promptId: 'p2',
+      outcome: 'completed',
+      stopReason: 'end_turn',
+    }),
+  );
+  expect(result.followupSuggestions).toEqual(['Run unit tests', 'Push branch']);
+});

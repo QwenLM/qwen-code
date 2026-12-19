@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_FOLLOWUP_SUGGESTION_TEXT_LENGTH,
   MAX_SESSION_FOLLOWUP_SIDECAR_BYTES,
@@ -32,6 +32,7 @@ describe('session-followup-sidecar', () => {
   }
 
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const dir of dirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -222,5 +223,53 @@ describe('session-followup-sidecar', () => {
 
     removeSessionFollowupSidecar(to);
     expect(fs.existsSync(to)).toBe(false);
+  });
+
+  function exdevMoveFixture() {
+    const dir = makeDir();
+    const from = sessionFollowupSidecarPath(dir, 's1');
+    const to = path.join(dir, 'archived', 's1.followup.json');
+    writeSessionFollowupSidecar(from, {
+      sessionId: 's1',
+      promptId: 's1########1',
+      suggestion: '',
+      suggestions: ['Check logs', 'Open a PR'],
+      updatedAt: 100,
+    });
+    const raw = fs.readFileSync(from, 'utf8');
+    const realRename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((src, dest) => {
+      if (src === from) {
+        throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+      }
+      realRename(src, dest);
+    });
+    return { from, to, raw };
+  }
+
+  it('copies then unlinks the source when rename crosses devices', () => {
+    const { from, to, raw } = exdevMoveFixture();
+
+    moveSessionFollowupSidecar(from, to);
+
+    expect(fs.existsSync(from)).toBe(false);
+    expect(fs.readFileSync(to, 'utf8')).toBe(raw);
+    expect(fs.statSync(to).mode & 0o777).toBe(0o600);
+  });
+
+  it('rolls back the cross-device copy when the source cannot be unlinked', () => {
+    const { from, to, raw } = exdevMoveFixture();
+    const realUnlink = fs.unlinkSync;
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((target) => {
+      if (target === from) {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      realUnlink(target);
+    });
+
+    expect(() => moveSessionFollowupSidecar(from, to)).toThrow('busy');
+
+    expect(fs.existsSync(to)).toBe(false);
+    expect(fs.readFileSync(from, 'utf8')).toBe(raw);
   });
 });

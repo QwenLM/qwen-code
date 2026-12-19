@@ -382,6 +382,45 @@ describe('ChatRecordingService', () => {
   type UserArgs = Parameters<ChatRecordingService['recordUserMessage']>;
   type RestOf<T> = T extends [unknown, ...infer R] ? R : never;
 
+  describe('getActiveTranscriptPath', () => {
+    const chatsTranscript = (id: string) =>
+      `/test/project/root/.gemini/projects/test-project/chats/${id}.jsonl`;
+
+    it('prefers the leased transcript path over the config chats directory', () => {
+      const service = new ChatRecordingService(mockConfig);
+      service.activate({
+        ...mockLease,
+        transcriptPath: '/leased/test-session-id.jsonl',
+      } as SessionWriterLease);
+      expect(service.getActiveTranscriptPath()).toBe(
+        '/leased/test-session-id.jsonl',
+      );
+    });
+
+    it('keeps the cached conversation file after the config session id moves', async () => {
+      const recorder = new ChatRecordingService(mockConfig, undefined, false);
+      expect(recorder.getActiveTranscriptPath()).toBe(
+        chatsTranscript('test-session-id'),
+      );
+      recorder.recordUserMessage([{ text: 'hello' }]);
+      await recorder.flush();
+      vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+      expect(recorder.getActiveTranscriptPath()).toBe(
+        chatsTranscript('test-session-id'),
+      );
+    });
+
+    it('falls back to the current session id in the chats directory and returns undefined without storage', () => {
+      const recorder = new ChatRecordingService(mockConfig, undefined, false);
+      vi.mocked(mockConfig.getSessionId).mockReturnValue('other-session-id');
+      expect(recorder.getActiveTranscriptPath()).toBe(
+        chatsTranscript('other-session-id'),
+      );
+      (mockConfig as unknown as { storage?: unknown }).storage = undefined;
+      expect(recorder.getActiveTranscriptPath()).toBeUndefined();
+    });
+  });
+
   const writes = () =>
     vi.mocked(jsonl.writeLine).mock.calls.map((call) => call[1] as ChatRecord);
   const written = (index = 0) =>
