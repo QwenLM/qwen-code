@@ -69,7 +69,7 @@ import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
-  isSessionScannerWorkerEnabled,
+  hasActiveSessionScannerWorkerOwners,
   shutdownSessionScannerWorkers,
 } from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
 import {
@@ -3853,10 +3853,13 @@ async function runQwenServeImpl(
     bootSettings?.serve?.autofixPr,
     writeStderrLine,
   );
-  const { AutofixConcurrencyGate } = await import(
-    './server/autofix-concurrency-gate.js'
-  );
+  const [{ AutofixConcurrencyGate }, { peekRegisteredAutofixOwner }] =
+    await Promise.all([
+      import('./server/autofix-concurrency-gate.js'),
+      import('./server/autofix-watch-owner-cache.js'),
+    ]);
   const autofixConcurrencyGate = new AutofixConcurrencyGate({
+    registeredOwner: peekRegisteredAutofixOwner,
     maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
     centralDriverEnabled: autofixPrConfig.centralDriver,
     onLeaseExpired: (e) =>
@@ -4514,7 +4517,7 @@ async function runQwenServeImpl(
   });
   serveAppLifecycle.addAppDrain(async () => {
     releaseScannerWorkerMode();
-    if (!isSessionScannerWorkerEnabled()) {
+    if (!hasActiveSessionScannerWorkerOwners()) {
       await shutdownSessionScannerWorkers();
     }
   });
@@ -6204,10 +6207,12 @@ async function runQwenServeImpl(
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
       scheduledTaskRoutes,
+      { createAutofixWatchWiring },
       { createSubSessionWorktreeRestorerFactory },
     ] = await Promise.all([
       import('./create-sub-session.js'),
       import('./routes/scheduled-tasks.js'),
+      import('./autofix-watch-wiring.js'),
       import('./server/session-restore.js'),
     ]);
     // Lets a session's sub-session run in another registered workspace.
@@ -6224,6 +6229,12 @@ async function runQwenServeImpl(
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
+    const watch = createAutofixWatchWiring({
+      hostedHarness: optsIn.profile === 'hosted-harness',
+      runtimeBaseEnv: daemonRuntimeBaseEnv,
+      getWorkspaceRegistry: () => workspaceRegistryForPersistence.current,
+      getArchive: getSubSessionArchiveCoordinator,
+    });
     const createCurrentSessionScheduledTaskHandler =
       (
         workspaceCwd: string,
@@ -6363,6 +6374,10 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        onUpdateAutofixWatch: watch.bind(
+          () => bridgeRef,
+          primaryGenerationGuard,
+        ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             boundWorkspace,
@@ -7015,6 +7030,10 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        onUpdateAutofixWatch: watch.bind(
+          () => secondaryBridgeRef,
+          secondaryGenerationGuard,
+        ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             workspaceInput.cwd,
@@ -7796,6 +7815,7 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
               cwd,
@@ -8753,11 +8773,18 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
+    const { reconciler } = await watch.startReconciler({
+      workspaceRegistry,
+      fleet: autofixConcurrencyGate,
+      getSessionPrRefreshTimer: () => sessionPrRefreshTimer,
+      runtimeReady,
+      addAppDrain: (drain) => serveAppLifecycle.addAppDrain(drain),
+    });
     let autofixFleetAuditHooks:
       | import('./routes/autofix-pr-fleet.js').AutofixPrFleetAuditRouteHooks
       | undefined;
-
     const app = runtime.createServeApp(opts, () => actualPort, {
+      readWatchEvidence: reconciler.evidence,
       ...getHostCapabilities(),
       autofixFleet: autofixConcurrencyGate,
       getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
