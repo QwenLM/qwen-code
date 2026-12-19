@@ -738,6 +738,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,175,830 injected JS bytes on Node 22.23.4 x64 (component CSS
 // 2,017,014). The FORBIDDEN_DOCUMENT_INPUTS guard passes; re-track with the
 // same 713 / 1,713 margins.
+// Keep the higher main 5e4f5f11656 measurement of 2,175,911 JS bytes on
+// Node 22.24.0. The nightly version added 26 bytes, taking #21393 four
+// bytes over the former 2,175,933 ceiling.
 // Merging main 225788e7a341 (through #21392, #21227 turn critical-path
 // timing, #21215 serve perf, #21281 git guard, #20570 manual compression
 // feedback, #21384, #21244, #21375, #21354, #21293, #21310 mock-route RPC
@@ -749,6 +752,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,178,207 injected JS bytes on Node 26.12.1 (component CSS
 // 2,018,186), +207 over the 2,178,000 row above. Re-track with the same
 // 713 / 1,713 margins.
+// Merging main b4871a4bbd98 (1c9c54 autofix-pr merge-commit detection,
+// desktop live-preview origins, CI failure signature; b4871a serve export
+// move #21402 and nightly export-budget refresh #21394) onto the
+// 225788e7a341 row plus this PR keeps 2,178,207 injected JS bytes on Node
+// 26.12.1 (component CSS 2,018,186), +0 over the 2,178,207 row above.
+// Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_207;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
