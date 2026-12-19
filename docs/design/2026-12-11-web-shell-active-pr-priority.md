@@ -52,7 +52,7 @@ Why newest-bound-first inside the active group: when a session with an open PR `
 
 - `SessionDetailsContent` calls `openableSessionPrs(session.prs ?? []).reverse()` and pairs each openable catalog PR with its resolved refresh override (`{ catalogPr, pr }`) before partitioning into `activeEntries` and `terminalEntries` via `isTerminalSessionPr(entry.pr)`. Reversal happens after canonical-URL deduplication, so the newest occurrence of a repeated binding wins.
 - Keeping `{ catalogPr, pr }` paired prevents index misalignment when an active PR moves ahead of a terminal PR and is refreshed in place.
-- Closing-issue deduplication continues to iterate `newestFirstEntries` (newest binding first) so a newer terminal PR's `completed` issue status is not shadowed by an older active PR's stale `open` snapshot, and issues closed by collapsed terminal PRs stay visible.
+- Closing-issue deduplication visits refreshing non-merged bindings before merged bindings' frozen snapshots, preserving newest-binding order within each group. A reopened issue's refreshed `open` state therefore cannot be shadowed by a frozen `completed` copy. A merged snapshot still appears when no non-merged binding carries that issue, and issues closed by collapsed terminal PRs stay visible.
 - `shouldCollapseTerminalPrs = activeEntries.length > 0 && terminalEntries.length > 1`:
   - A single terminal PR alongside active PRs stays inline at the bottom (1 row), avoiding replacing one link row with a one-row toggle button that adds an extra tap without saving vertical space.
   - Two or more terminal PRs alongside active PRs collapse by default behind a toggle button (`aria-expanded`, `min-height: 44px` in `variant="sheet"`), expanding in place without closing the popover/sheet.
@@ -70,7 +70,7 @@ Add `sidebar.sessionPrOtherHeading` and `sidebar.sessionPrCompletedCount` across
   - active-first partitioning, newest-within-group order, draft/stateless handling, all-terminal fallback, and invalid-URL filtering;
   - badge promotion, signal visibility, and autofix watch dot behavior when the latest PR merges vs. when all PRs are terminal;
   - tooltip "Other PRs" listing for 0, 1–2, and 3+ other terminal PRs plus active signal tones;
-  - details ordering, `terminal === 1` inline vs. `terminal >= 2` collapsed toggle, all-terminal non-collapse, reopen/session-switch reset, issue deduplication precedence, and post-reorder single-PR refresh pairing;
+  - details ordering, `terminal === 1` inline vs. `terminal >= 2` collapsed toggle, all-terminal non-collapse, reopen/session-switch reset, issue deduplication precedence across freshness groups and newest order within each group, closed/stateless arms, stable issue-row identity across state-driven reorder, and post-reorder single-PR refresh pairing;
   - five-locale parity and `zh-TW` glyph checks.
 - Typecheck, lint, format check, `ts-file-size-ratchet.mjs`, and full `packages/web-shell` unit + Playwright mobile/desktop verification pass.
 
