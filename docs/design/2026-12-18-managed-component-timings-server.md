@@ -68,7 +68,7 @@ During early dogfooding of Managed Agent Usage & Time diagnostics, engineers nee
 `SessionComponentTimingCollector` stores data strictly keyed by `(tenantId, sessionId)`:
 
 - **Session LRU bound**: at most 256 active session buckets (`ConcurrentHashMap` + monotonic `accessSequence`; eviction runs under an isolated lock only when capacity is exceeded).
-- **Per-session bounds**: ring buffer of 200 raw samples (sets `truncated=true` on overwrite), at most 5 fixed group accumulators, and at most 20 top slow calls ordered by `durationMs DESC, startedAt DESC`. Per-session synchronization eliminates cross-session lock contention.
+- **Per-session bounds**: bounded sample window threshold of 200 observations (sets `truncated=true` beyond 200 without retaining raw sample arrays), at most 5 fixed group accumulators, and at most 20 top slow calls ordered by `durationMs DESC, startedAt DESC`. Per-session synchronization eliminates cross-session lock contention.
 - **5 fixed groups (21 target `managed_agent.*` spans)**:
   - `harness`: `managed_agent.turn.claim_wait`, `managed_agent.harness.exchange`
   - `runtime_worker`: `managed_agent.runtime.provision`, `managed_agent.runtime.worker_call`, `managed_agent.runtime.ssh.resolve_endpoint`, `managed_agent.runtime.observation_pull`, `managed_agent.package.prepare`, `managed_agent.child_workspace.git`

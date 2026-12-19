@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -66,7 +67,7 @@ class ManagedTurnTimelineServiceTest {
         when(records.findModelDiagnostics(TENANT, SESSION))
                 .thenReturn(new ModelDiagnostics(null, null, null, null, null, null, false, List.of()));
         when(records.findActivityStatistics(TENANT, SESSION)).thenReturn(null);
-        when(records.listChildTasks(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_CHILD_TASKS))
+        when(records.listChildRuns(TENANT, SESSION, ManagedTurnTimelineService.MAX_CHILD_TASKS))
                 .thenReturn(new TaskPage(List.of(), false));
         when(eventStore.findTranscriptEvents(TENANT, SESSION, null, ManagedTurnTimelineService.MAX_EVENT_SCAN))
                 .thenReturn(new EventPage(List.of(), false));
@@ -117,7 +118,7 @@ class ManagedTurnTimelineServiceTest {
                 "res-1",
                 "child_run",
                 "rec-1");
-        when(records.listChildTasks(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_CHILD_TASKS))
+        when(records.listChildRuns(TENANT, SESSION, ManagedTurnTimelineService.MAX_CHILD_TASKS))
                 .thenReturn(new TaskPage(List.of(child), false));
 
         String actionId = "tool_approval_" + "b".repeat(32);
@@ -227,10 +228,9 @@ class ManagedTurnTimelineServiceTest {
         JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
 
         assertThat(result.path("availability").asText()).isEqualTo("partial");
-        assertThat(result.path("coverageReasons").findValuesAsText("")).isEmpty();
         List<String> reasons = new ArrayList<>();
         result.path("coverageReasons").forEach(n -> reasons.add(n.asText()));
-        assertThat(reasons).contains("tool_timestamps_unavailable");
+        assertThat(reasons).containsExactly("tool_timestamps_unavailable");
         // No fabricated tool interval.
         assertThat(result.path("spans")).isEmpty();
         // Without observed work spans, workMs and setupWaitMs stay null (never fabricated 0).
@@ -386,7 +386,7 @@ class ManagedTurnTimelineServiceTest {
         when(records.findModelDiagnostics(TENANT, SESSION))
                 .thenReturn(new ModelDiagnostics(null, modelStatistics(false, samples, null, false),
                         null, 100L, 400_000L, 100L, false, List.of()));
-        when(records.listChildTasks(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_CHILD_TASKS))
+        when(records.listChildRuns(TENANT, SESSION, ManagedTurnTimelineService.MAX_CHILD_TASKS))
                 .thenReturn(new TaskPage(tasks, false));
         when(eventStore.findTranscriptEvents(TENANT, SESSION, null, ManagedTurnTimelineService.MAX_EVENT_SCAN))
                 .thenReturn(new EventPage(events, false));
@@ -434,6 +434,112 @@ class ManagedTurnTimelineServiceTest {
         List<String> reasons = new ArrayList<>();
         result.path("coverageReasons").forEach(n -> reasons.add(n.asText()));
         assertThat(reasons).contains("tool_activity_rebuilding", "approval_timestamps_incomplete");
+        assertThat(result.path("turns").get(0).path("approvalWaitMs").isNull()).isTrue();
+    }
+
+    @Test
+    void projectsModelHookAndWorkflowChildRunWithNullLabel() {
+        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "COMPLETED", 10_000L, 16_000L, null);
+        when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
+                .thenReturn(new TurnPage(List.of(turn), false));
+
+        ObjectNode stats = modelStatistics(false, List.of(
+                modelSample("exec-hook", "hook", MODEL_KEY, 12_000L, 1_000L)), "qwen3-coder-plus", false);
+        when(records.findModelDiagnostics(TENANT, SESSION))
+                .thenReturn(new ModelDiagnostics(null, stats, null, 10L, 12_000L, 10L, false, List.of()));
+
+        TaskRow workflowTask = new TaskRow(
+                "task_wf",
+                "workflow",
+                new TaskProjection("completed", null, 1L, 13_000L, 13_000L, 15_000L),
+                "res-wf",
+                "child_run",
+                "wf-1");
+        when(records.listChildRuns(TENANT, SESSION, ManagedTurnTimelineService.MAX_CHILD_TASKS))
+                .thenReturn(new TaskPage(List.of(workflowTask), false));
+
+        JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
+        assertThat(result.path("availability").asText()).isEqualTo("available");
+
+        Map<String, JsonNode> spansById = new LinkedHashMap<>();
+        result.path("spans").forEach(span -> spansById.put(span.path("id").asText(), span));
+
+        JsonNode hookSpan = spansById.get("model:exec-hook");
+        assertThat(hookSpan).isNotNull();
+        assertThat(hookSpan.path("kind").asText()).isEqualTo("model");
+        assertThat(hookSpan.path("category").asText()).isEqualTo("model_hook");
+        assertThat(hookSpan.path("label").asText()).isEqualTo("qwen3-coder-plus");
+
+        JsonNode workflowSpan = spansById.get("agent:task_wf");
+        assertThat(workflowSpan).isNotNull();
+        assertThat(workflowSpan.path("kind").asText()).isEqualTo("agent");
+        assertThat(workflowSpan.path("category").asText()).isEqualTo("workflow");
+        assertThat(workflowSpan.has("label")).isFalse();
+        assertThat(workflowSpan.path("agentId").asText()).isEqualTo("task_wf");
+
+        JsonNode turnSummary = result.path("turns").get(0);
+        assertThat(turnSummary.path("setupWaitMs").asLong()).isEqualTo(1_000L);
+        assertThat(turnSummary.path("workMs").asLong()).isEqualTo(3_000L);
+        assertThat(turnSummary.path("approvalWaitMs").asLong()).isZero();
+    }
+
+    @Test
+    void marksApprovalEventsTruncatedFailClosedWhenEarliestEventTimestampMissing() {
+        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "COMPLETED", 10_000L, 15_000L, null);
+        when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
+                .thenReturn(new TurnPage(List.of(turn), false));
+        when(eventStore.findTranscriptEvents(TENANT, SESSION, null, ManagedTurnTimelineService.MAX_EVENT_SCAN))
+                .thenReturn(new EventPage(List.of(
+                        new EventRecord(TENANT, SESSION, 1L, "ev-bad", null, "action.updated",
+                                Map.of("actionId", "act-1", "state", "requested"), false, "k-bad", -1L)),
+                        true));
+
+        JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
+        assertThat(result.path("availability").asText()).isEqualTo("partial");
+        assertThat(result.path("truncated").asBoolean()).isTrue();
+        List<String> reasons = new ArrayList<>();
+        result.path("coverageReasons").forEach(n -> reasons.add(n.asText()));
+        assertThat(reasons).contains("approval_events_truncated");
+        assertThat(result.path("turns").get(0).path("approvalWaitMs").isNull()).isTrue();
+    }
+
+    @Test
+    void propagatesTimingModelCoverageGapsWithoutFalseDegradingOnStaleOrMissingUsage() {
+        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "COMPLETED", 10_000L, 15_000L, null);
+        when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
+                .thenReturn(new TurnPage(List.of(turn), false));
+
+        // Context-only stale=true and token-only missing_usage must NOT degrade model timeline summaries.
+        ObjectNode freshStats = modelStatistics(false, List.of(
+                modelSample("exec-fresh", "main", MODEL_KEY, 13_000L, 1_500L)), "qwen3-coder-plus", false);
+        freshStats.putObject("coverage").putArray("gaps").add("missing_usage");
+        when(records.findModelDiagnostics(TENANT, SESSION))
+                .thenReturn(new ModelDiagnostics(null, freshStats, null, 10L, 13_000L, 10L, true,
+                        List.of("missing_usage")));
+
+        JsonNode freshResult = service.timeline(TENANT, ACTOR, SESSION);
+        assertThat(freshResult.path("availability").asText()).isEqualTo("available");
+        assertThat(freshResult.path("coverageReasons")).isEmpty();
+        assertThat(freshResult.path("turns").get(0).path("setupWaitMs").asLong()).isEqualTo(1_500L);
+        assertThat(freshResult.path("turns").get(0).path("workMs").asLong()).isEqualTo(1_500L);
+
+        // Actual timing-relevant model coverage gaps must propagate and suppress inferred summaries.
+        ObjectNode gappedStats = modelStatistics(false, List.of(
+                modelSample("exec-1", "main", MODEL_KEY, 13_000L, 1_500L)), "qwen3-coder-plus", false);
+        gappedStats.putObject("coverage").putArray("gaps").add("legacy_model_gap");
+        when(records.findModelDiagnostics(TENANT, SESSION))
+                .thenReturn(new ModelDiagnostics(null, gappedStats, null, 10L, 13_000L, 10L, false,
+                        List.of("model_projection_gap")));
+
+        JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
+        assertThat(result.path("availability").asText()).isEqualTo("partial");
+        List<String> reasons = new ArrayList<>();
+        result.path("coverageReasons").forEach(n -> reasons.add(n.asText()));
+        assertThat(reasons).contains("model_projection_gap", "legacy_model_gap");
+
+        JsonNode turnSummary = result.path("turns").get(0);
+        assertThat(turnSummary.path("setupWaitMs").isNull()).isTrue();
+        assertThat(turnSummary.path("workMs").isNull()).isTrue();
     }
 
     @Test

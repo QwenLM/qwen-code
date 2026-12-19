@@ -372,10 +372,6 @@
   );
 }
 
-.compact .rowItem {
-  padding: 5px 8px;
-}
-
 .refreshButton:focus-visible,
 .retryButton:focus-visible,
 .iconAction:focus-visible {

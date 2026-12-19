@@ -33,7 +33,6 @@ public final class ComponentTimingTracer implements ManagedTracer {
     private static final String ATTR_HTTP_ROUTE = "http.route";
     private static final String ATTR_OUTCOME = "managed_agent.outcome";
     private static final String ATTR_WORKER_OUTCOME = "managed_agent.runtime.worker_call.outcome";
-    private static final String ATTR_SSH_OUTCOME = "managed_agent.runtime.ssh.outcome";
     private static final String ATTR_ERROR_CODE = "managed_agent.error_code";
 
     private static final String SPAN_CLAIM_WAIT = "managed_agent.turn.claim_wait";
@@ -382,7 +381,6 @@ public final class ComponentTimingTracer implements ManagedTracer {
         private volatile String httpRoute;
         private volatile String primaryOutcome;
         private volatile String workerOutcome;
-        private volatile String sshOutcome;
         private volatile boolean errorRecorded;
         private volatile boolean errorCodePresent;
 
@@ -434,11 +432,6 @@ public final class ComponentTimingTracer implements ManagedTracer {
                 case ATTR_WORKER_OUTCOME -> {
                     if (collectable) {
                         this.workerOutcome = trimmed;
-                    }
-                }
-                case ATTR_SSH_OUTCOME -> {
-                    if (collectable) {
-                        this.sshOutcome = trimmed;
                     }
                 }
                 case ATTR_ERROR_CODE -> {
@@ -567,11 +560,7 @@ public final class ComponentTimingTracer implements ManagedTracer {
             if (candidate != null) {
                 return candidate;
             }
-            candidate = sanitizeOutcome(workerOutcome);
-            if (candidate != null) {
-                return candidate;
-            }
-            return sanitizeOutcome(sshOutcome);
+            return sanitizeOutcome(workerOutcome);
         }
     }
 
@@ -678,7 +667,6 @@ public final class ComponentTimingTracer implements ManagedTracer {
                 || ATTR_HTTP_ROUTE.equals(key)
                 || ATTR_OUTCOME.equals(key)
                 || ATTR_WORKER_OUTCOME.equals(key)
-                || ATTR_SSH_OUTCOME.equals(key)
                 || ATTR_ERROR_CODE.equals(key);
     }
 

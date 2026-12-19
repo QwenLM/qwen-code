@@ -185,7 +185,7 @@ export function managedLocalJavaEnvironment(
   );
   const hasExplicitComponentTimingsEnv = Object.entries(environment).some(
     ([key, value]) =>
-      key.toUpperCase() ===
+      key.replace(/[.-]/g, '_').toUpperCase() ===
         'QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED' &&
       typeof value === 'string' &&
       value.trim().length > 0,

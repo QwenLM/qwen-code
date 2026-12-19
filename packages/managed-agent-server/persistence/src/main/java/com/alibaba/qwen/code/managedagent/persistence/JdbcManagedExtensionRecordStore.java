@@ -861,6 +861,12 @@ public class JdbcManagedExtensionRecordStore
                 (result, row) -> taskRow(result, tenantId, sessionId), tenantId, sessionId, limit);
     }
 
+    @Override
+    public TaskPage listChildRuns(String tenantId, String sessionId, int limit) {
+        return ManagedExtensionQueries.childRunTasks(jdbc, tenantId, sessionId, limit,
+                (result, row) -> taskRow(result, tenantId, sessionId));
+    }
+
     public TaskPage listChildTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit) {
         return ManagedExtensionQueries.tasks(jdbc, tenantId, sessionId, beforeCreatedAt, recordKey(beforeTaskId), limit, true,

@@ -472,7 +472,7 @@ function useTimeBreakdown(
     const row: TimeRow = {
       key: `tool:${name}`,
       name: localizeToolDisplayName(displayTarget, t),
-      title: name,
+      title: /^[0-9a-f]{64}$/i.test(name) ? displayTarget : name,
       caption: (
         <>
           {t('tokenUsage.calls', { count: formatCount(tool.count) })}
@@ -1168,7 +1168,7 @@ function ToolSection({ status }: { status: SessionUsagePanelSnapshot }) {
           <UsageRow
             key={name}
             name={localizeToolDisplayName(tool.label ?? name, t)}
-            title={name}
+            title={/^[0-9a-f]{64}$/i.test(name) ? (tool.label ?? name) : name}
             caption={
               <span className={styles.toolsCaption}>
                 {t('tokenUsage.toolAverage', {

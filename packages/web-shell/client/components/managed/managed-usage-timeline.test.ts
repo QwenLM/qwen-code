@@ -177,50 +177,6 @@ describe('projectManagedTurnTimeline', () => {
         endMs: 19_000,
       },
     ]);
-
-    expect(projection.platformWaitSummary).toEqual({
-      availability: 'partial',
-      coverageReasons: ['tool_timestamps_unavailable'],
-      truncated: true,
-      turnCount: 2,
-      completedTurnCount: 1,
-      totalWallMs: 10_000,
-      totalSetupWaitMs: 500,
-      totalApprovalWaitMs: 1_500,
-      totalWorkMs: 5_000,
-      latestTurn: {
-        turnId: 'turn_2',
-        status: 'RUNNING',
-        createdAt: 21_000,
-        completedAt: null,
-        wallMs: null,
-        setupWaitMs: null,
-        approvalWaitMs: null,
-        workMs: null,
-      },
-      turns: [
-        {
-          turnId: 'turn_1',
-          status: 'COMPLETED',
-          createdAt: 10_000,
-          completedAt: 20_000,
-          wallMs: 10_000,
-          setupWaitMs: 500,
-          approvalWaitMs: 1_500,
-          workMs: 5_000,
-        },
-        {
-          turnId: 'turn_2',
-          status: 'RUNNING',
-          createdAt: 21_000,
-          completedAt: null,
-          wallMs: null,
-          setupWaitMs: null,
-          approvalWaitMs: null,
-          workMs: null,
-        },
-      ],
-    });
   });
 
   it('deduplicates IDs and drops inverted, out-of-range, invalid-kind, or control-character spans', () => {
@@ -308,11 +264,6 @@ describe('projectManagedTurnTimeline', () => {
       },
       { id: 'ctrl-label', kind: 'tool', startMs: 3_000, endMs: 4_000 },
     ]);
-    expect(projection.platformWaitSummary.totalWallMs).toBeNull();
-    expect(projection.platformWaitSummary.totalSetupWaitMs).toBeNull();
-    expect(projection.platformWaitSummary.totalApprovalWaitMs).toBeNull();
-    expect(projection.platformWaitSummary.totalWorkMs).toBeNull();
-    expect(projection.platformWaitSummary.turns[0].completedAt).toBeNull();
   });
 
   it('merges projected spans into a matching SessionUsagePanelSnapshot and rejects mismatched sessionId', () => {

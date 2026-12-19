@@ -474,6 +474,29 @@ describe('ManagedComponentTimingsSection', () => {
       'No component timing observations have been recorded',
     );
 
+    const disabledReader = vi.fn().mockResolvedValue(
+      makeSnapshot({
+        sessionId: 'sess-disabled',
+        availability: 'disabled',
+        groups: [],
+        slowCalls: [],
+        recentTurns: [],
+      }),
+    );
+    rerender({
+      enabled: true,
+      sessionId: 'sess-disabled',
+      reader: disabledReader,
+      pollIntervalMs: 0,
+    });
+    await act(async () => {});
+    expect(container.textContent).toContain(
+      'Component timing collection is disabled on this server.',
+    );
+    expect(container.querySelector('summary')?.textContent).toContain(
+      'Component timing collection is disabled on this server.',
+    );
+
     const zeroCountReader = vi.fn().mockResolvedValue(
       makeSnapshot({
         sessionId: 'sess-zero',
@@ -498,11 +521,98 @@ describe('ManagedComponentTimingsSection', () => {
       pollIntervalMs: 0,
     });
     await act(async () => {});
-    const rowText =
-      container.querySelector('[data-testid="component-timing-group-harness"]')
-        ?.textContent ?? '';
+    const row = container.querySelector(
+      '[data-testid="component-timing-group-harness"]',
+    );
+    expect(row).not.toBeNull();
+    const rowText = row!.textContent ?? '';
+    expect(rowText).toContain('250ms');
     expect(rowText).not.toContain('NaN');
     expect(rowText).not.toContain('Infinity');
+  });
+
+  it('updates collapsed summary counts and resets stale summary across session switches', async () => {
+    const readerA = vi.fn().mockResolvedValue(
+      makeSnapshot({
+        sessionId: 'sess-a',
+        groups: [
+          {
+            id: 'harness',
+            count: 3,
+            errorCount: 1,
+            totalMs: 300,
+            maxMs: 120,
+            phases: [],
+          },
+          {
+            id: 'runtime_worker',
+            count: 2,
+            errorCount: 0,
+            totalMs: 100,
+            maxMs: 60,
+            phases: [],
+          },
+        ],
+      }),
+    );
+    const readerB = vi.fn().mockResolvedValue(
+      makeSnapshot({
+        sessionId: 'sess-b',
+        groups: [
+          {
+            id: 'session_store',
+            count: 4,
+            errorCount: 0,
+            totalMs: 80,
+            maxMs: 25,
+            phases: [],
+          },
+        ],
+      }),
+    );
+
+    const { container, rerender } = mountSection({
+      enabled: true,
+      sessionId: 'sess-a',
+      reader: readerA,
+      pollIntervalMs: 0,
+    });
+
+    expect(container.querySelector('summary')?.textContent).toContain(
+      'Expand to inspect process-memory timings',
+    );
+
+    toggleSection(container, true);
+    await act(async () => {});
+    toggleSection(container, false);
+    expect(container.querySelector('summary')?.textContent).toContain(
+      '5 calls · 1 errors',
+    );
+
+    // Switching sessions while collapsed must never show the previous session's summary counts.
+    rerender({
+      enabled: true,
+      sessionId: 'sess-b',
+      reader: readerB,
+      pollIntervalMs: 0,
+    });
+    expect(container.querySelector('summary')?.textContent).toContain(
+      'Expand to inspect process-memory timings',
+    );
+    expect(container.querySelector('summary')?.textContent).not.toContain(
+      '5 calls',
+    );
+    expect(readerB).not.toHaveBeenCalled();
+
+    toggleSection(container, true);
+    await act(async () => {});
+    toggleSection(container, false);
+    expect(container.querySelector('summary')?.textContent).toContain(
+      '4 calls',
+    );
+    expect(container.querySelector('summary')?.textContent).not.toContain(
+      'errors',
+    );
   });
 
   it('keeps existing snapshot visible on background refresh failure and does not refetch on inline clientOptions rerenders', async () => {

@@ -22,13 +22,8 @@ const COPY_FEEDBACK_MS = 2_000;
 
 export interface ManagedTurnTraceListProps {
   turns: readonly ManagedComponentTurnTrace[];
-  /** Custom heading text; pass null to omit the heading when embedded under a parent heading. */
-  title?: string | null;
-  /** Tighter cell padding for compact containers such as ManagedDiagnosticsPanel. */
-  compact?: boolean;
   /** Optional clipboard writer override; defaults to writeClipboardText. */
   copyText?: (text: string) => Promise<void>;
-  className?: string;
 }
 
 export function formatComponentTimingMs(ms: number): string {
@@ -50,7 +45,9 @@ function statusTone(status: string): 'ok' | 'running' | 'error' | 'neutral' {
     return 'ok';
   }
   if (
+    normalized === 'accepted' ||
     normalized === 'running' ||
+    normalized === 'cancelling' ||
     normalized === 'pending' ||
     normalized === 'queued'
   ) {
@@ -88,10 +85,7 @@ function formatTurnDuration(
 
 export function ManagedTurnTraceList({
   turns,
-  title,
-  compact = false,
   copyText = writeClipboardText,
-  className,
 }: ManagedTurnTraceListProps) {
   const { t, statusLabel } = useManagedComponentTimingsText();
   const [copyState, setCopyState] = useState<{
@@ -135,22 +129,15 @@ export function ManagedTurnTraceList({
     }, COPY_FEEDBACK_MS);
   };
 
-  const heading = title === undefined ? t('recentTurnsHeading') : title;
-  const rootClassName = [
-    styles.block,
-    compact ? styles.compact : '',
-    className ?? '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const heading = t('recentTurnsHeading');
 
   return (
     <section
-      className={rootClassName}
+      className={styles.block}
       data-testid="managed-turn-trace-list"
-      aria-label={heading ?? t('recentTurnsHeading')}
+      aria-label={heading}
     >
-      {heading !== null && <h4 className={styles.blockHeading}>{heading}</h4>}
+      <h4 className={styles.blockHeading}>{heading}</h4>
       {turns.length === 0 ? (
         <p className={styles.statusMessage}>{t('emptyTurns')}</p>
       ) : (

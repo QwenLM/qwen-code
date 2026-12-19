@@ -34,8 +34,6 @@ function renderList(
   turns: ManagedComponentTurnTrace[],
   options: {
     language?: WebShellLanguage;
-    title?: string | null;
-    compact?: boolean;
     copyText?: (text: string) => Promise<void>;
   } = {},
 ): HTMLElement {
@@ -46,12 +44,7 @@ function renderList(
   act(() => {
     root.render(
       <I18nProvider language={options.language ?? 'en'}>
-        <ManagedTurnTraceList
-          turns={turns}
-          title={options.title}
-          compact={options.compact}
-          copyText={options.copyText}
-        />
+        <ManagedTurnTraceList turns={turns} copyText={options.copyText} />
       </I18nProvider>,
     );
   });
@@ -225,10 +218,45 @@ describe('ManagedTurnTraceList', () => {
     expect(buttons[0]!.getAttribute('data-copy-state')).toBeNull();
   });
 
-  it('renders empty state, supports hiding heading, and renders localized Chinese and Arabic text', () => {
-    const emptyZh = renderList([], { language: 'zh-CN', title: null });
-    expect(emptyZh.querySelector('h4')).toBeNull();
+  it('renders empty state and localized Chinese (including ACCEPTED/CANCELLING) and Arabic text', () => {
+    const emptyZh = renderList([], { language: 'zh-CN' });
+    expect(emptyZh.querySelector('h4')?.textContent).toBe('最近 Turn 与 Trace');
     expect(emptyZh.textContent).toContain('暂无最近 Turn 记录');
+
+    const activeZh = renderList(
+      [
+        {
+          turnId: 'turn-accepted',
+          status: 'ACCEPTED',
+          createdAt: 1_000,
+          completedAt: null,
+          traceId: null,
+          traceUrl: null,
+        },
+        {
+          turnId: 'turn-cancelling',
+          status: 'CANCELLING',
+          createdAt: 2_000,
+          completedAt: null,
+          traceId: null,
+          traceUrl: null,
+        },
+      ],
+      { language: 'zh-CN' },
+    );
+    const acceptedRow = activeZh.querySelector(
+      '[data-testid="turn-trace-row-turn-accepted"]',
+    )!;
+    expect(acceptedRow.textContent).toContain('已受理');
+    expect(acceptedRow.textContent).toContain('进行中');
+    expect(acceptedRow.querySelector('[data-tone="running"]')).not.toBeNull();
+
+    const cancellingRow = activeZh.querySelector(
+      '[data-testid="turn-trace-row-turn-cancelling"]',
+    )!;
+    expect(cancellingRow.textContent).toContain('取消中');
+    expect(cancellingRow.textContent).toContain('进行中');
+    expect(cancellingRow.querySelector('[data-tone="running"]')).not.toBeNull();
 
     const ar = renderList(
       [
@@ -241,7 +269,7 @@ describe('ManagedTurnTraceList', () => {
           traceUrl: 'https://trace.example.test/ar',
         },
       ],
-      { language: 'ar', compact: true },
+      { language: 'ar' },
     );
     expect(ar.textContent).toContain('الجولات والتتبّعات الأخيرة');
     expect(ar.textContent).toContain('مكتمل');

@@ -19,6 +19,7 @@ import {
 } from './managed-right-panel.test-helpers';
 import type {
   ManagedAgentProvider,
+  ManagedDiagnosticStats,
   ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
 import type { ManagedComponentTimingsSnapshot } from './managed-component-timings-types';
@@ -451,5 +452,228 @@ describe('ManagedUsageTab S1-S4 integration', () => {
     );
     expect(timeline?.spans).toHaveLength(2);
     expect(timeline?.turns[0]?.setupWaitMs).toBe(500);
+  });
+
+  it('skips redundant getTurnTimeline polls while idle, refreshes on stats change or active turn, and resets on session switch', async () => {
+    vi.useFakeTimers();
+    let currentStats = diagnosticStats;
+    let currentTimeline = turnTimelineFixture('s1');
+    const getStatistics = vi.fn(async () => currentStats);
+    const getTurnTimeline = vi.fn(async (sid: string) => ({
+      ...currentTimeline,
+      sessionId: sid,
+    }));
+    const diagnostics = {
+      getStatistics,
+      getTurnTimeline,
+    } as unknown as ManagedDiagnosticsProvider;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s1"
+            clientId="client-a"
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {});
+    expect(getStatistics).toHaveBeenCalledTimes(1);
+    expect(getTurnTimeline).toHaveBeenCalledTimes(1);
+
+    // Two idle polls with unchanged stats/activity reuse the cached timeline.
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getStatistics).toHaveBeenCalledTimes(3);
+    expect(getTurnTimeline).toHaveBeenCalledTimes(1);
+
+    // When session revision advances (e.g. new turn starts before model/activity stats change), timeline is refetched immediately.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s1"
+            clientId="client-a"
+            running={false}
+            revision="0:1:0:idle:turn-new"
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(2);
+
+    // While running=true, polls keep refreshing timeline even if stats/revision stay unchanged.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s1"
+            clientId="client-a"
+            running
+            revision="0:1:0:idle:turn-new"
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(3);
+
+    // When readRevision advances with an in-progress turn, timeline continues refreshing even after running=false.
+    currentStats = { ...diagnosticStats, readRevision: '13' };
+    currentTimeline = {
+      ...turnTimelineFixture('s1'),
+      turns: [
+        {
+          turnId: 'turn-2',
+          status: 'RUNNING',
+          createdAt: 1_766_016_200_000,
+          completedAt: null,
+          wallMs: null,
+          setupWaitMs: null,
+          approvalWaitMs: null,
+          workMs: null,
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s1"
+            clientId="client-a"
+            running={false}
+            revision="0:1:0:idle:turn-new"
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(5);
+
+    // Switching sessions queries the new session immediately.
+    currentStats = { ...diagnosticStats, sessionId: 's2', readRevision: '1' };
+    currentTimeline = turnTimelineFixture('s2');
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s2"
+            clientId="client-a"
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(6);
+    expect(getTurnTimeline).toHaveBeenLastCalledWith('s2', {
+      clientId: 'client-a',
+    });
+  });
+
+  it('does not stamp a post-transition revision onto a timeline prefetched before the revision advanced', async () => {
+    vi.useFakeTimers();
+    let resolveFirstStats!: (value: ManagedDiagnosticStats) => void;
+    const firstStatsPromise = new Promise<ManagedDiagnosticStats>((resolve) => {
+      resolveFirstStats = resolve;
+    });
+    let resolveFirstTimeline!: (value: ManagedTurnTimelineSnapshot) => void;
+    const firstTimelinePromise = new Promise<ManagedTurnTimelineSnapshot>(
+      (resolve) => {
+        resolveFirstTimeline = resolve;
+      },
+    );
+    const getStatistics = vi
+      .fn<ManagedDiagnosticsProvider['getStatistics']>()
+      .mockReturnValueOnce(firstStatsPromise)
+      .mockResolvedValue(diagnosticStats);
+    const getTurnTimeline = vi
+      .fn<NonNullable<ManagedDiagnosticsProvider['getTurnTimeline']>>()
+      .mockReturnValueOnce(firstTimelinePromise)
+      .mockResolvedValue(turnTimelineFixture('s1'));
+    const diagnostics = {
+      getStatistics,
+      getTurnTimeline,
+    } as unknown as ManagedDiagnosticsProvider;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s1"
+            clientId="client-a"
+            running={false}
+            revision="rev-1"
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(getTurnTimeline).toHaveBeenCalledTimes(1);
+
+    // Advance revision while BOTH stats and the prefetched timeline are still in flight.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s1"
+            clientId="client-a"
+            running={false}
+            revision="rev-2"
+          />
+        </I18nProvider>,
+      );
+    });
+
+    await act(async () => {
+      resolveFirstStats(diagnosticStats);
+      resolveFirstTimeline(turnTimelineFixture('s1'));
+    });
+    await act(async () => {});
+
+    // Next poll must observe cached revision (rev-1) !== current revision (rev-2) and refetch.
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(2);
   });
 });

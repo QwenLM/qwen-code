@@ -195,10 +195,33 @@ public class ManagedTurnTimelineService {
 
     private ModelCollection collectModelSpans(String tenantId, String sessionId, Set<String> coverageReasons) {
         ModelDiagnostics diagnostics = records.findModelDiagnostics(tenantId, sessionId);
-        if (diagnostics == null || diagnostics.statistics() == null || !diagnostics.statistics().isObject()) {
-            return new ModelCollection(List.of(), false, null);
+        if (diagnostics == null) {
+            return new ModelCollection(List.of(), false, false, null);
+        }
+        boolean incomplete = false;
+        if (diagnostics.coverageGaps() != null) {
+            for (String gap : diagnostics.coverageGaps()) {
+                String cleaned = sanitizeIdentifier(gap);
+                if (cleaned != null && isTimingRelevantModelGap(cleaned)) {
+                    coverageReasons.add(cleaned);
+                    incomplete = true;
+                }
+            }
+        }
+        if (diagnostics.statistics() == null || !diagnostics.statistics().isObject()) {
+            return new ModelCollection(List.of(), false, incomplete, null);
         }
         JsonNode statistics = diagnostics.statistics();
+        JsonNode coverageGaps = statistics.path("coverage").path("gaps");
+        if (coverageGaps.isArray()) {
+            for (JsonNode gap : coverageGaps) {
+                String cleaned = sanitizeIdentifier(gap.asText(null));
+                if (cleaned != null && isTimingRelevantModelGap(cleaned)) {
+                    coverageReasons.add(cleaned);
+                    incomplete = true;
+                }
+            }
+        }
         boolean samplesTruncated = statistics.path("samplesTruncated").asBoolean(false);
         if (samplesTruncated) {
             coverageReasons.add("model_samples_truncated");
@@ -256,7 +279,7 @@ public class ManagedTurnTimelineService {
                         false));
             }
         }
-        return new ModelCollection(spans, samplesTruncated, earliestStartMs);
+        return new ModelCollection(spans, samplesTruncated, incomplete, earliestStartMs);
     }
 
     private ToolCollection collectToolSpans(String tenantId, String sessionId, Set<String> coverageReasons) {
@@ -327,7 +350,7 @@ public class ManagedTurnTimelineService {
     }
 
     private AgentCollection collectAgentSpans(String tenantId, String sessionId, Set<String> coverageReasons) {
-        TaskPage page = records.listChildTasks(tenantId, sessionId, null, null, MAX_CHILD_TASKS);
+        TaskPage page = records.listChildRuns(tenantId, sessionId, MAX_CHILD_TASKS);
         if (page == null) {
             return new AgentCollection(List.of(), false);
         }
@@ -356,7 +379,7 @@ public class ManagedTurnTimelineService {
                         "agent:" + taskId,
                         "agent",
                         isWorkflow ? "workflow" : "child_agent",
-                        isWorkflow ? "workflow" : null,
+                        null,
                         taskId,
                         null,
                         startedAt,
@@ -373,11 +396,11 @@ public class ManagedTurnTimelineService {
             List<TurnWindow> turns,
             Set<String> coverageReasons) {
         if (eventStore == null) {
-            return new ApprovalCollection(List.of(), Set.of(), List.of(), false, null);
+            return new ApprovalCollection(List.of(), Set.of(), List.of(), false, false, null);
         }
         EventPage page = eventStore.findTranscriptEvents(tenantId, sessionId, null, MAX_EVENT_SCAN);
         if (page == null || page.events() == null) {
-            return new ApprovalCollection(List.of(), Set.of(), List.of(), false, null);
+            return new ApprovalCollection(List.of(), Set.of(), List.of(), false, false, null);
         }
 
         Long earliestEventAt = null;
@@ -480,6 +503,7 @@ public class ManagedTurnTimelineService {
                 turnsWithOpenApproval,
                 unattributedOpenApprovalTimes,
                 eventsTruncated,
+                hasOrphanResolution,
                 earliestEventAt);
     }
 
@@ -518,9 +542,10 @@ public class ManagedTurnTimelineService {
             Long wallMs = turn.completedAt() != null ? turn.completedAt() - turn.createdAt() : null;
             List<SpanEntry> turnSpans = spansByTurn.getOrDefault(turn.turnId(), List.of());
 
-            boolean modelTruncatedForTurn = modelCollection.truncated()
-                    && (modelCollection.earliestStartMs() == null
-                            || turn.createdAt() <= modelCollection.earliestStartMs());
+            boolean modelIncompleteForTurn = modelCollection.incomplete()
+                    || (modelCollection.truncated()
+                            && (modelCollection.earliestStartMs() == null
+                                    || turn.createdAt() <= modelCollection.earliestStartMs()));
             boolean approvalTruncatedForTurn = approvalCollection.truncated()
                     && (approvalCollection.earliestEventAt() == null
                             || turn.createdAt() <= approvalCollection.earliestEventAt());
@@ -551,7 +576,7 @@ public class ManagedTurnTimelineService {
             }
 
             Long setupWaitMs = null;
-            if (!modelTruncatedForTurn && firstObservedStartMs != null) {
+            if (!modelIncompleteForTurn && firstObservedStartMs != null) {
                 long gap = firstObservedStartMs - turn.createdAt();
                 setupWaitMs = gap;
                 if (gap >= SETUP_WAIT_MIN_MS) {
@@ -569,14 +594,14 @@ public class ManagedTurnTimelineService {
             }
 
             Long approvalWaitMs;
-            if (!hasEventSource || openApprovalForTurn || approvalTruncatedForTurn) {
+            if (!hasEventSource || openApprovalForTurn || approvalTruncatedForTurn || approvalCollection.incomplete()) {
                 approvalWaitMs = null;
             } else {
                 approvalWaitMs = unionDuration(approvalIntervals);
             }
 
             Long workMs;
-            if (modelTruncatedForTurn || workIntervals.isEmpty()) {
+            if (modelIncompleteForTurn || workIntervals.isEmpty()) {
                 workMs = null;
             } else {
                 workMs = unionDuration(workIntervals);
@@ -718,6 +743,12 @@ public class ManagedTurnTimelineService {
         }
     }
 
+    private static boolean isTimingRelevantModelGap(String gap) {
+        // missing_usage only marks absent token counters (e.g. failed/retried API calls)
+        // whose request timestamps and durations are still recorded in recent[].
+        return !"missing_usage".equals(gap);
+    }
+
     private static String modelCategory(String source) {
         if ("hook".equals(source)) {
             return "model_hook";
@@ -798,7 +829,7 @@ public class ManagedTurnTimelineService {
 
     private record Interval(long startMs, long endMs) { }
 
-    private record ModelCollection(List<SpanEntry> spans, boolean truncated, Long earliestStartMs) { }
+    private record ModelCollection(List<SpanEntry> spans, boolean truncated, boolean incomplete, Long earliestStartMs) { }
 
     private record ToolCollection(List<SpanEntry> spans, boolean truncated) { }
 
@@ -809,6 +840,7 @@ public class ManagedTurnTimelineService {
             Set<String> turnsWithOpenApproval,
             List<Long> unattributedOpenApprovalTimes,
             boolean truncated,
+            boolean incomplete,
             Long earliestEventAt) { }
 
     private record TurnTimelineSummary(

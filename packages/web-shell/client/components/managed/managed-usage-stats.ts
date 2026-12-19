@@ -587,12 +587,13 @@ function projectActivityRollup(
     }
     const rawName = typeof item.name === 'string' ? item.name : '';
     const rawKey = typeof item.key === 'string' ? item.key : '';
-    const isMcp = MCP_PREFIX_RE.test(rawName) || rawKey.startsWith('mcp:');
     const displayName = stripToolPrefix(rawName || rawKey);
+    const isKnownWrapperKey =
+      rawKey.startsWith('hosted:') || rawKey.startsWith('builtin:');
     candidates.push({
       rawKey,
       displayName,
-      preferRawKey: isMcp && NESTED_WRAPPER_NAMES.has(displayName),
+      preferRawKey: NESTED_WRAPPER_NAMES.has(displayName) && !isKnownWrapperKey,
       metrics,
     });
   };

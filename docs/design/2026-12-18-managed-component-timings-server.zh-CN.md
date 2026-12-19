@@ -1,4 +1,4 @@
-# Managed Agent 会话级组件间调用耗时采集（服务端与 CLI 默认开启）
+# Managed Agent 会话级组件间调用耗时采集（服务端默认关闭，`managed-local` 默认开启）
 
 [English](2026-12-18-managed-component-timings-server.md) | [简体中文](2026-12-18-managed-component-timings-server.zh-CN.md)
 
@@ -68,7 +68,7 @@
 `SessionComponentTimingCollector` 严格按 `(tenantId, sessionId)` 分桶存储：
 
 - **会话桶 LRU 上限**：最多保留 256 个活跃会话（`ConcurrentHashMap` + 单调 `accessSequence`；仅在超过上限时于独立淘汰锁下移除最久未活跃桶）。
-- **单会话内存上限**：最多保留 200 条原始采样环形缓冲（发生淘汰时置 `truncated=true`）、最多 5 个固定分组聚合器以及最多 20 条 Top 慢调用（按 `durationMs DESC, startedAt DESC` 排序）。桶内采用 per-session 细粒度同步，不同会话间零锁竞争。
+- **单会话内存上限**：单会话采样阈值 200 条（超过时置 `truncated=true` 且不在堆内保留原始采样数组）、最多 5 个固定分组聚合器以及最多 20 条 Top 慢调用（按 `durationMs DESC, startedAt DESC` 排序）。桶内采用 per-session 细粒度同步，不同会话间零锁竞争。
 - **固定 5 组（覆盖 21 个 `managed_agent.*` Span）**：
   - `harness`：`managed_agent.turn.claim_wait`、`managed_agent.harness.exchange`
   - `runtime_worker`：`managed_agent.runtime.provision`、`managed_agent.runtime.worker_call`、`managed_agent.runtime.ssh.resolve_endpoint`、`managed_agent.runtime.observation_pull`、`managed_agent.package.prepare`、`managed_agent.child_workspace.git`

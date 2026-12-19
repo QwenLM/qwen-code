@@ -183,6 +183,55 @@ class ComponentTimingTracerTest {
     }
 
     @Test
+    void wrapSupplierAndCallablePropagateContextAndClearWorkerThreadLocal() throws Exception {
+        SessionComponentTimingCollector collector = new SessionComponentTimingCollector();
+        ComponentTimingTracer tracer = new ComponentTimingTracer(ManagedTracer.NOOP, collector);
+        ExecutorService raw = Executors.newSingleThreadExecutor();
+        try {
+            java.util.function.Supplier<String> wrappedSupplier;
+            java.util.concurrent.Callable<String> wrappedCallable;
+            try (var parent = tracer.spanBuilder("managed_agent.turn.dispatch")
+                    .attribute("managed_agent.tenant_id", "tenant-fn")
+                    .attribute("session.id", "session-fn")
+                    .attribute("managed_agent.turn_id", "turn-fn")
+                    .start()) {
+                wrappedSupplier = tracer.wrap((java.util.function.Supplier<String>) () -> {
+                    try (var child = tracer.spanBuilder("managed_agent.runtime.worker_call").start()) {
+                        child.setAttribute("managed_agent.runtime.worker_call.prepare_ms", 2L);
+                    }
+                    return "supplied";
+                });
+                wrappedCallable = tracer.wrap((java.util.concurrent.Callable<String>) () -> {
+                    try (var child = tracer.spanBuilder("managed_agent.client_files.relay").start()) {
+                        child.setAttribute("managed_agent.outcome", "ok");
+                    }
+                    return "called";
+                });
+            }
+
+            assertThat(raw.submit(wrappedSupplier::get).get(5, TimeUnit.SECONDS)).isEqualTo("supplied");
+            assertThat(raw.submit(wrappedCallable).get(5, TimeUnit.SECONDS)).isEqualTo("called");
+
+            // Unwrapped work on the same worker thread must not inherit stale session context.
+            raw.submit(() -> {
+                try (var orphan = tracer.spanBuilder("managed_agent.runtime.worker_call").start()) {
+                    orphan.setAttribute("managed_agent.runtime.worker_call.prepare_ms", 7L);
+                }
+            }).get(5, TimeUnit.SECONDS);
+        } finally {
+            raw.shutdownNow();
+        }
+
+        var snapshot = collector.snapshot("tenant-fn", "session-fn");
+        assertThat(snapshot.groups()).extracting(WebShellComponentTimingGroup::id)
+                .containsExactly("runtime_worker", "client_files", "event_dispatch");
+        var runtimeGroup = snapshot.groups().stream()
+                .filter(g -> "runtime_worker".equals(g.id())).findFirst().orElseThrow();
+        assertThat(runtimeGroup.count()).isEqualTo(1L);
+        assertThat(snapshot.slowCalls()).allSatisfy(call -> assertThat(call.turnId()).isEqualTo("turn-fn"));
+    }
+
+    @Test
     void rootParentAndTenantBoundaryPreventCrossSessionLeakage() {
         SessionComponentTimingCollector collector = new SessionComponentTimingCollector();
         ComponentTimingTracer tracer = new ComponentTimingTracer(ManagedTracer.NOOP, collector);

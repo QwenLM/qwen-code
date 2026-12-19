@@ -110,6 +110,57 @@ class ManagedTurnTimelineControllerTest {
     }
 
     @Test
+    void includesWorkflowAndChildAgentRunsFromPersistedStore() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String actorId = "actor-owner";
+        String sessionId = createPrivateSession(tenant, actorId);
+
+        insertTurn(tenant, sessionId, "turn_1", "COMPLETED", 10_000L, 20_000L);
+        String insertRecord = "INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain,"
+                + " record_id, revision, record_resource_id, task_kind, task_state, gmt_create,"
+                + " started_at, settled_at) VALUES (?, 'workspace-timeline', ?, 'child_run', ?, 1,"
+                + " ?, ?, 'completed', ?, ?, ?)";
+        jdbc.update(insertRecord, tenant, sessionId, "rec-child", "res-child", "child_agent",
+                11_000L, 11_000L, 13_000L);
+        jdbc.update(insertRecord, tenant, sessionId, "rec-workflow", "res-workflow", "workflow",
+                14_000L, 14_000L, 17_000L);
+        jdbc.update(insertRecord, tenant, sessionId, "rec-bg", "res-bg", "background_shell",
+                12_000L, 12_000L, 12_500L);
+
+        String body = mvc.perform(post("/api/agent/web-shell/v1/session-turn-timeline/query")
+                        .principal(actor(tenant, actorId))
+                        .header(TENANT_HEADER, tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"" + sessionId + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode json = objectMapper.readTree(body);
+        assertThat(json.path("availability").asText()).isEqualTo("available");
+        JsonNode spans = json.path("spans");
+        assertThat(spans).hasSize(3);
+        assertThat(spans.get(0).path("category").asText()).isEqualTo("setup_or_queue");
+
+        JsonNode childSpan = spans.get(1);
+        assertThat(childSpan.path("kind").asText()).isEqualTo("agent");
+        assertThat(childSpan.path("category").asText()).isEqualTo("child_agent");
+        assertThat(childSpan.has("label")).isFalse();
+        assertThat(childSpan.path("startMs").asLong()).isEqualTo(11_000L);
+        assertThat(childSpan.path("endMs").asLong()).isEqualTo(13_000L);
+
+        JsonNode workflowSpan = spans.get(2);
+        assertThat(workflowSpan.path("kind").asText()).isEqualTo("agent");
+        assertThat(workflowSpan.path("category").asText()).isEqualTo("workflow");
+        assertThat(workflowSpan.has("label")).isFalse();
+        assertThat(workflowSpan.path("startMs").asLong()).isEqualTo(14_000L);
+        assertThat(workflowSpan.path("endMs").asLong()).isEqualTo(17_000L);
+
+        JsonNode turn = json.path("turns").get(0);
+        assertThat(turn.path("setupWaitMs").asLong()).isEqualTo(1_000L);
+        assertThat(turn.path("workMs").asLong()).isEqualTo(5_000L);
+    }
+
+    @Test
     void rejectsCrossTenantForeignActorAndBlankSessionId() throws Exception {
         String tenantA = UUID.randomUUID().toString();
         String tenantB = UUID.randomUUID().toString();

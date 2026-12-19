@@ -223,19 +223,18 @@ public final class SessionComponentTimingCollector {
     }
 
     private static final class SessionBucket {
-        private final Sample[] ring;
+        private final int maxSamples;
         private final int maxSlowCalls;
         private final Map<String, GroupAccumulator> groups = new LinkedHashMap<>();
         private final List<WebShellComponentTimingSlowCall> slowCalls;
         private volatile long lastAccessSeq;
-        private int writeIndex;
         private int retainedCount;
         private boolean truncated;
         private Long capturedSince;
         private Long updatedAt;
 
         private SessionBucket(int maxSamples, int maxSlowCalls, long initialSeq) {
-            this.ring = new Sample[maxSamples];
+            this.maxSamples = maxSamples;
             this.maxSlowCalls = maxSlowCalls;
             this.slowCalls = new ArrayList<>(maxSlowCalls + 1);
             this.lastAccessSeq = initialSeq;
@@ -251,13 +250,11 @@ public final class SessionComponentTimingCollector {
 
         private synchronized void record(String groupId, Sample sample, long seq) {
             this.lastAccessSeq = seq;
-            if (retainedCount == ring.length) {
+            if (retainedCount == maxSamples) {
                 truncated = true;
             } else {
                 retainedCount++;
             }
-            ring[writeIndex] = sample;
-            writeIndex = (writeIndex + 1) % ring.length;
 
             if (capturedSince == null || sample.startedAt() < capturedSince) {
                 capturedSince = sample.startedAt();

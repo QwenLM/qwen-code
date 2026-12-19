@@ -350,6 +350,8 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
       undefined,
       makeActivity({ sessionId: 'foreign-session' }),
       makeActivity({ schemaVersion: 2 as unknown as 1 }),
+      makeActivity({ availability: 'unsupported' }),
+      makeActivity({ availability: 'not_recorded' }),
       makeActivity({ availability: 'unsupported', statistics: null }),
       makeActivity({ availability: 'not_recorded', statistics: null }),
       unmeasured,
@@ -636,5 +638,73 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
       );
       expect(snapshot.toolTimingPartial).toBe(true);
     }
+  });
+
+  it('marks self-scope tool timing partial when activityStats is partial or has coverageReasons', () => {
+    for (const selfGap of [
+      { availability: 'partial' as const, coverageReasons: [] as string[] },
+      {
+        availability: 'available' as const,
+        coverageReasons: ['activity_projection_rebuilding'],
+      },
+    ]) {
+      const snapshot = managedDiagnosticStatsToPanelSnapshot(
+        diagnosticStats,
+        labels,
+        { activityStats: makeActivity(selfGap) },
+      );
+      expect(snapshot.tools?.totalCalls).toBe(2);
+      expect(snapshot.toolTimingPartial).toBe(true);
+    }
+  });
+
+  it('keeps real server 64-hex rollup keys out of NESTED_RUN_TOOLS keys when name collides with agent', () => {
+    const shaKey = 'f'.repeat(64);
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(
+      diagnosticStats,
+      labels,
+      {
+        activityStats: makeActivity({
+          rollup: {
+            scope: 'subtree',
+            availability: 'available',
+            childSessionsIncluded: 0,
+            childSessionsOmitted: 0,
+            truncated: false,
+            coverageReasons: [],
+            totalCalls: '1',
+            totalSuccess: '1',
+            totalFail: '0',
+            totalDurationMs: '400',
+            totalAttributedMs: '400',
+            totalOverlapMs: '0',
+            tools: [
+              {
+                key: shaKey,
+                name: 'agent',
+                count: '1',
+                success: '1',
+                fail: '0',
+                durationMs: '400',
+                measuredCount: '1',
+                attributedMs: '400',
+                overlapMs: '0',
+                timingComplete: true,
+              },
+            ],
+          },
+        }),
+        includeChildren: true,
+      },
+    );
+    expect(snapshot.tools?.byName?.agent).toBeUndefined();
+    expect(snapshot.tools?.byName?.[shaKey]).toEqual({
+      count: 1,
+      success: 1,
+      fail: 0,
+      durationMs: 400,
+      timing: { attributedMs: 400, overlapMs: 0 },
+      label: 'agent',
+    });
   });
 });

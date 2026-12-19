@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useI18n } from '../../i18n';
 import { TokenUsagePanel } from '../artifacts/TokenUsagePanel';
 import type { UsageStatsReader } from '../artifacts/tokenUsageTotals';
@@ -38,6 +38,8 @@ export function ManagedUsageTab({
   clientId,
   currentModel,
   active = true,
+  running = false,
+  revision,
   componentTimingsEnabled = false,
 }: {
   diagnostics: ManagedDiagnosticsProvider;
@@ -46,14 +48,76 @@ export function ManagedUsageTab({
   currentModel?: string;
   /** False while the keep-alive tab is hidden behind another tab; pauses polling. */
   active?: boolean;
+  /** True while the session currently has an active turn running. */
+  running?: boolean;
+  /** Session revision token (phase, activeTurnId, compaction/model revisions). */
+  revision?: string;
   /** True only when the server advertises capabilities.componentTimings === true. */
   componentTimingsEnabled?: boolean;
 }) {
   const { t } = useI18n();
-  const reader = useMemo<UsageStatsReader>(
-    () => ({
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const revisionRef = useRef(revision);
+  revisionRef.current = revision;
+  const reader = useMemo<UsageStatsReader>(() => {
+    let cachedTimeline: {
+      signature: string;
+      revision: string | null;
+      snapshot: ManagedTurnTimelineSnapshot | null;
+      hasActiveTurn: boolean;
+    } | null = null;
+
+    const fetchTimeline = (): Promise<ManagedTurnTimelineSnapshot | null> => {
+      if (typeof diagnostics.getTurnTimeline !== 'function') {
+        return Promise.resolve(null);
+      }
+      try {
+        return Promise.resolve(
+          diagnostics.getTurnTimeline(sessionId, { clientId }),
+        )
+          .then((value) => value ?? null)
+          .catch(() => null);
+      } catch {
+        return Promise.resolve(null);
+      }
+    };
+
+    const timelineSignature = (
+      stats: ManagedDiagnosticStats,
+      activityStats: ManagedDiagnosticActivityStats | null,
+      sessionRevision: string | null,
+    ): string =>
+      JSON.stringify([
+        sessionRevision,
+        stats.readRevision ?? null,
+        stats.sourceSequence ?? null,
+        stats.availability,
+        stats.statistics?.snapshotRevision ?? null,
+        stats.statistics?.observedAt ?? null,
+        stats.statistics?.totals?.requests?.total ?? null,
+        stats.rollup?.availability ?? null,
+        stats.rollup?.childSessionsIncluded ?? null,
+        stats.rollup?.statistics?.totals?.requests?.total ?? null,
+        activityStats?.readRevision ?? null,
+        activityStats?.coveredThroughSequence ?? null,
+        activityStats?.availability ?? null,
+        activityStats?.statistics?.tools?.requested ?? null,
+        activityStats?.rollup?.totalCalls ?? null,
+      ]);
+
+    const timelineHasActiveWork = (
+      timeline: ManagedTurnTimelineSnapshot,
+    ): boolean =>
+      (Array.isArray(timeline.turns) &&
+        timeline.turns.some((turn) => turn?.completedAt === null)) ||
+      (Array.isArray(timeline.coverageReasons) &&
+        timeline.coverageReasons.includes('approval_wait_in_progress'));
+
+    return {
       async getStats() {
         const request = { clientId, includeChildren: true };
+        const currentRevision = revisionRef.current ?? null;
         const statsPromise = diagnostics.getStatistics(sessionId, request);
         let activityPromise: Promise<ManagedDiagnosticActivityStats | null>;
         if (typeof diagnostics.getActivityStatistics === 'function') {
@@ -69,20 +133,16 @@ export function ManagedUsageTab({
         } else {
           activityPromise = Promise.resolve(null);
         }
-        let timelinePromise: Promise<ManagedTurnTimelineSnapshot | null>;
-        if (typeof diagnostics.getTurnTimeline === 'function') {
-          try {
-            timelinePromise = Promise.resolve(
-              diagnostics.getTurnTimeline(sessionId, { clientId }),
-            )
-              .then((value) => value ?? null)
-              .catch(() => null);
-          } catch {
-            timelinePromise = Promise.resolve(null);
-          }
-        } else {
-          timelinePromise = Promise.resolve(null);
-        }
+
+        const shouldPrefetchTimeline =
+          cachedTimeline === null ||
+          cachedTimeline.snapshot === null ||
+          cachedTimeline.hasActiveTurn ||
+          runningRef.current ||
+          cachedTimeline.revision !== currentRevision;
+        const prefetchedTimelinePromise = shouldPrefetchTimeline
+          ? fetchTimeline()
+          : null;
 
         let stats: ManagedDiagnosticStats;
         try {
@@ -99,10 +159,53 @@ export function ManagedUsageTab({
         if (stats.schemaVersion !== 1 || stats.sessionId !== sessionId) {
           return { sessionId, promptCount: 0, models: {}, unavailable: true };
         }
-        const [activityStats, timeline] = await Promise.all([
-          activityPromise,
-          timelinePromise,
-        ]);
+        const activityStats = await activityPromise;
+        const latestRevision = revisionRef.current ?? null;
+        const signature = timelineSignature(
+          stats,
+          activityStats,
+          latestRevision,
+        );
+
+        let timeline: ManagedTurnTimelineSnapshot | null;
+        if (prefetchedTimelinePromise !== null) {
+          timeline = await prefetchedTimelinePromise;
+          const validTimeline =
+            timeline &&
+            timeline.schemaVersion === 1 &&
+            timeline.sessionId === sessionId
+              ? timeline
+              : null;
+          cachedTimeline = {
+            signature: timelineSignature(stats, activityStats, currentRevision),
+            revision: currentRevision,
+            snapshot: validTimeline,
+            hasActiveTurn:
+              validTimeline !== null && timelineHasActiveWork(validTimeline),
+          };
+        } else if (
+          cachedTimeline !== null &&
+          cachedTimeline.signature === signature
+        ) {
+          timeline = cachedTimeline.snapshot;
+        } else {
+          const fetchRevision = latestRevision;
+          timeline = await fetchTimeline();
+          const validTimeline =
+            timeline &&
+            timeline.schemaVersion === 1 &&
+            timeline.sessionId === sessionId
+              ? timeline
+              : null;
+          cachedTimeline = {
+            signature: timelineSignature(stats, activityStats, fetchRevision),
+            revision: fetchRevision,
+            snapshot: validTimeline,
+            hasActiveTurn:
+              validTimeline !== null && timelineHasActiveWork(validTimeline),
+          };
+        }
+
         const panelSnapshot = managedDiagnosticStatsToPanelSnapshot(
           stats,
           {
@@ -124,9 +227,8 @@ export function ManagedUsageTab({
           workflow: t('tokenUsage.timelineWorkflow'),
         });
       },
-    }),
-    [diagnostics, sessionId, clientId, t],
-  );
+    };
+  }, [diagnostics, sessionId, clientId, t]);
   const componentTimingsFooter =
     componentTimingsEnabled === true &&
     typeof diagnostics.getComponentTimings === 'function' ? (

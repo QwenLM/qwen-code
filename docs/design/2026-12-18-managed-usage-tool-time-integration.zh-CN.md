@@ -70,10 +70,11 @@ Managed Agent 服务端已通过 `POST /api/agent/web-shell/v1/session-activity-
   - 当这两个字段缺省（Daemon）时，DOM 输出与改动前逐字节一致。
 - 在 5 种语言补齐 `tokenUsage.executionOnlyTimeNote`、`tokenUsage.toolTimingPartialNote`、`tokenUsage.otherTools`（`token-usage-messages.ts` 覆盖 `en`/`zh-CN`/`ru`/`ar`，`i18n-zh-tw.ts` 覆盖 `zh-TW`），保持 transcript 导出 stub 隔离。
 
-### 4. `ManagedUsageTab` 并行拉取
+### 4. `ManagedUsageTab` 并行拉取与空闲缓存
 
-- 并行发起 `diagnostics.getStatistics(sessionId, { clientId, includeChildren: true })` 与可选的 `diagnostics.getActivityStatistics(sessionId, { clientId, includeChildren: true })`。
-- 对 `getActivityStatistics` 调用采用同步 `try/catch` + `.catch(() => null)` 包裹，确保方法缺失、返回 `undefined` 的测试桩、同步抛错或异步拒绝均不会阻塞 `getStatistics`，也不产生未处理 Promise 拒绝。
+- 首屏加载（或存在进行中的 Turn / 审批等待时），并行发起 `diagnostics.getStatistics(sessionId, { clientId, includeChildren: true })`、可选的 `diagnostics.getActivityStatistics(sessionId, { clientId, includeChildren: true })` 与可选的 `diagnostics.getTurnTimeline(sessionId, { clientId })`。
+- 当会话空闲且模型与活动统计签名未变化时，复用已校验的时间线缓存，避免每 5 秒重复请求 `getTurnTimeline`；统计变化或切换会话时立即重新查询。
+- 对 `getActivityStatistics` 与 `getTurnTimeline` 调用采用同步 `try/catch` + `.catch(() => null)` 包裹，确保方法缺失、返回 `undefined` 的测试桩、同步抛错或异步拒绝均不会阻塞 `getStatistics`，也不产生未处理 Promise 拒绝。
 
 ## 设计决策与理由
 
@@ -85,7 +86,7 @@ Managed Agent 服务端已通过 `POST /api/agent/web-shell/v1/session-activity-
 
 - **跨口径混用风险：** 若将 self-only 模型统计与子树工具统计混排会导致重叠扣除口径失真；已在 `stats.rollup` 显式不可用时禁止启用 `activityStats.rollup`，并在模型为子树而工具退回 self 时强制标 `toolTimingPartial: true`。
 - **Transcript 导出包隔离：** 新增文案全部落在 `token-usage-messages.ts`（transcript 构建走空 stub）与 `i18n-zh-tw.ts`（transcript 构建不包含），由 `build-artifact.test.ts` 验证。
-- **供 S3/S4 对接的最小接线点：** `ManagedUsageTab` 当前直接渲染 `<TokenUsagePanel />`。后续 S3/S4 若接入时间线/历史序列，可直接通过 `managedDiagnosticStatsToPanelSnapshot` 填充 `SessionUsagePanelSnapshot` 已有的 `executionSpans` / `usageHistory` 字段；若需在面板底部增加 Managed 专属扩展区，可在 `ManagedUsageTab` 中以容器包裹 `<TokenUsagePanel />` 并复用现有 `reader` 与 `active` 轮询生命周期。
+- **与 S2/S3/S4 的集成（已在本 PR 中完成）：** `ManagedUsageTab` 将 `getTurnTimeline` 返回的持久化区间合并进 `SessionUsagePanelSnapshot.executionSpans`（由共享 `UsageTimeline` 渲染），并仅在 `capabilities.componentTimings === true` 时通过 `TokenUsagePanel` 的 `footer` 插槽挂载 `ManagedComponentTimingsSection`。
 
 ## 验证计划与验收标准
 

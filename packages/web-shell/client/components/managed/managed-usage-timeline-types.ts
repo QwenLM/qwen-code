@@ -57,24 +57,9 @@ export interface ManagedTurnTimelineSnapshot {
   readonly turns: readonly ManagedTurnTimelineTurnSummary[];
 }
 
-export interface ManagedPlatformWaitSummary {
-  readonly availability: ManagedTurnTimelineAvailability;
-  readonly coverageReasons: readonly string[];
-  readonly truncated: boolean;
-  readonly turnCount: number;
-  readonly completedTurnCount: number;
-  readonly totalWallMs: number | null;
-  readonly totalSetupWaitMs: number | null;
-  readonly totalApprovalWaitMs: number | null;
-  readonly totalWorkMs: number | null;
-  readonly latestTurn: ManagedTurnTimelineTurnSummary | null;
-  readonly turns: readonly ManagedTurnTimelineTurnSummary[];
-}
-
 export interface ManagedUsageTimelineProjection {
   readonly executionSpans: readonly SessionUsageExecutionSpan[];
   readonly executionSpansTruncated: boolean;
-  readonly platformWaitSummary: ManagedPlatformWaitSummary;
 }
 
 export interface ManagedUsageTimelineLabels {

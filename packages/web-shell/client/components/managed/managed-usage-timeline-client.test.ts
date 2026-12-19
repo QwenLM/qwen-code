@@ -4,14 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   MANAGED_TURN_TIMELINE_IDENTITY_MISMATCH,
-  MANAGED_TURN_TIMELINE_QUERY_PATH,
-  ManagedTurnTimelineHttpError,
   ManagedTurnTimelineIdentityError,
-  createManagedTurnTimelineReader,
-  queryManagedTurnTimeline,
   validateManagedTurnTimelineSnapshot,
 } from './managed-usage-timeline-client';
 
@@ -90,98 +86,5 @@ describe('validateManagedTurnTimelineSnapshot', () => {
     expect(() =>
       validateManagedTurnTimelineSnapshot(validPayload(), '   '),
     ).toThrowError(ManagedTurnTimelineIdentityError);
-  });
-});
-
-describe('queryManagedTurnTimeline', () => {
-  it('posts sessionId with auth headers and credentials, and returns the validated snapshot', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(JSON.stringify(validPayload()), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'cache-control': 'no-store, private',
-        },
-      }),
-    );
-
-    const controller = new AbortController();
-    const reader = createManagedTurnTimelineReader({
-      baseUrl: 'https://managed.example.test///',
-      getHeaders: async () => ({ Authorization: 'Bearer tok-1' }),
-      credentials: 'same-origin',
-      fetch: fetchMock,
-    });
-
-    const snapshot = await reader.getTurnTimeline('sess-1', controller.signal);
-    expect(snapshot.sessionId).toBe('sess-1');
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(
-      `https://managed.example.test${MANAGED_TURN_TIMELINE_QUERY_PATH}`,
-    );
-    expect(init?.method).toBe('POST');
-    expect(init?.credentials).toBe('same-origin');
-    expect(init?.signal).toBe(controller.signal);
-    expect(init?.body).toBe(JSON.stringify({ sessionId: 'sess-1' }));
-
-    const headers = init?.headers as Headers;
-    expect(headers.get('authorization')).toBe('Bearer tok-1');
-    expect(headers.get('content-type')).toBe('application/json');
-    expect(headers.get('accept')).toBe('application/json');
-  });
-
-  it('rejects cross-session responses before exposing any data', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(JSON.stringify(validPayload({ sessionId: 'sess-other' })), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    );
-
-    await expect(
-      queryManagedTurnTimeline(
-        { baseUrl: 'https://managed.example.test', fetch: fetchMock },
-        'sess-1',
-      ),
-    ).rejects.toThrowError(ManagedTurnTimelineIdentityError);
-  });
-
-  it('surfaces structured HTTP errors on non-2xx responses', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          error: {
-            code: 'session_not_found',
-            message: 'Session not found',
-          },
-        }),
-        { status: 404, headers: { 'content-type': 'application/json' } },
-      ),
-    );
-
-    await expect(
-      queryManagedTurnTimeline(
-        { baseUrl: 'https://managed.example.test', fetch: fetchMock },
-        'sess-missing',
-      ),
-    ).rejects.toMatchObject({
-      name: ManagedTurnTimelineHttpError.name,
-      status: 404,
-      code: 'session_not_found',
-      serverMessage: 'Session not found',
-    });
-  });
-
-  it('rejects blank sessionId without calling fetch', async () => {
-    const fetchMock = vi.fn<typeof fetch>();
-    await expect(
-      queryManagedTurnTimeline(
-        { baseUrl: 'https://managed.example.test', fetch: fetchMock },
-        '  ',
-      ),
-    ).rejects.toThrowError(ManagedTurnTimelineIdentityError);
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

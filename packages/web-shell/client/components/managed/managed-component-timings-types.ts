@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { components } from './generated/managed-agent-api';
+
 export const MANAGED_COMPONENT_TIMING_GROUP_IDS = [
   'harness',
   'runtime_worker',
@@ -16,59 +18,22 @@ export type ManagedComponentTimingGroupId =
   (typeof MANAGED_COMPONENT_TIMING_GROUP_IDS)[number];
 
 export type ManagedComponentTimingsAvailability =
-  | 'available'
-  | 'not_recorded'
-  | 'disabled';
+  components['schemas']['WebShellSessionComponentTimings']['availability'];
 
-export interface ManagedComponentTimingPhase {
-  key: string;
-  count: number;
-  totalMs: number;
-  maxMs: number;
-}
+export type ManagedComponentTimingPhase =
+  components['schemas']['WebShellComponentTimingPhase'];
 
-export interface ManagedComponentTimingGroup {
-  id: ManagedComponentTimingGroupId;
-  count: number;
-  errorCount: number;
-  totalMs: number;
-  maxMs: number;
-  phases: ManagedComponentTimingPhase[];
-}
+export type ManagedComponentTimingGroup =
+  components['schemas']['WebShellComponentTimingGroup'];
 
-export interface ManagedComponentSlowCall {
-  spanName: string;
-  groupId: ManagedComponentTimingGroupId;
-  route: string | null;
-  startedAt: number;
-  durationMs: number;
-  outcome: string;
-  traceId: string | null;
-  turnId: string | null;
-  phasesMs: Record<string, number>;
-}
+export type ManagedComponentSlowCall =
+  components['schemas']['WebShellComponentTimingSlowCall'];
 
-export interface ManagedComponentTurnTrace {
-  turnId: string;
-  status: string;
-  createdAt: number;
-  completedAt: number | null;
-  traceId: string | null;
-  traceUrl: string | null;
-}
+export type ManagedComponentTurnTrace =
+  components['schemas']['WebShellComponentTimingTurn'];
 
-export interface ManagedComponentTimingsSnapshot {
-  schemaVersion: 1;
-  sessionId: string;
-  availability: ManagedComponentTimingsAvailability;
-  scope: 'process_memory';
-  capturedSince: number | null;
-  updatedAt: number | null;
-  truncated: boolean;
-  groups: ManagedComponentTimingGroup[];
-  slowCalls: ManagedComponentSlowCall[];
-  recentTurns: ManagedComponentTurnTrace[];
-}
+export type ManagedComponentTimingsSnapshot =
+  components['schemas']['WebShellSessionComponentTimings'];
 
 export interface ManagedComponentTimingsQueryOptions {
   clientId?: string;

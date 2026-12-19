@@ -72,8 +72,9 @@ The Managed Agent backend already exposes durable tool execution timing and boun
 
 ### 4. Parallel Fetch in `ManagedUsageTab`
 
-- Issue `diagnostics.getStatistics(sessionId, { clientId, includeChildren: true })` and optional `diagnostics.getActivityStatistics(sessionId, { clientId, includeChildren: true })` in parallel.
-- Wrap `getActivityStatistics` invocation in synchronous `try/catch` + `.catch(() => null)` so missing methods, `vi.fn()` stubs returning `undefined`, synchronous throws, or rejected promises never block `getStatistics` or trigger unhandled rejections.
+- On initial load (or while a turn/approval is in progress), issue `diagnostics.getStatistics(sessionId, { clientId, includeChildren: true })`, optional `diagnostics.getActivityStatistics(sessionId, { clientId, includeChildren: true })`, and optional `diagnostics.getTurnTimeline(sessionId, { clientId })` in parallel.
+- While the session is idle and model/activity signatures are unchanged, reuse the cached validated timeline snapshot instead of repeating `getTurnTimeline` on every 5-second poll, and refresh immediately when stats/activity change or when switching sessions.
+- Wrap `getActivityStatistics` and `getTurnTimeline` invocations in synchronous `try/catch` + `.catch(() => null)` so missing methods, `vi.fn()` stubs returning `undefined`, synchronous throws, or rejected promises never block `getStatistics` or trigger unhandled rejections.
 
 ## Design Decisions and Rationale
 
@@ -85,7 +86,7 @@ The Managed Agent backend already exposes durable tool execution timing and boun
 
 - **Scope mismatch risk:** Pairing self-only models with subtree tools would misalign wrapper overlap calculations. Guarded by blocking `activityStats.rollup` whenever `stats.rollup` is explicitly present and unusable, and by marking `toolTimingPartial: true` when model rollup has descendants but activity falls back to self-scope.
 - **Transcript bundle isolation:** All new i18n keys live exclusively in `token-usage-messages.ts` (stubbed for `dist/transcript.js`) and `i18n-zh-tw.ts` (excluded from `dist/transcript.js`), verified by `build-artifact.test.ts`.
-- **Integration hooks for S3/S4:** `ManagedUsageTab` currently delegates directly to `<TokenUsagePanel />`. Future slices (S3/S4) that add timeline/history panels or Managed-only footer sections can either feed `executionSpans` / `usageHistory` through `managedDiagnosticStatsToPanelSnapshot` (already supported by `SessionUsagePanelSnapshot`) or wrap `<TokenUsagePanel />` in `ManagedUsageTab` while reusing its `reader` and `active` polling lifecycle.
+- **Integration with S2/S3/S4 (completed in this PR):** `ManagedUsageTab` merges persisted turn timeline spans from `getTurnTimeline` into `SessionUsagePanelSnapshot.executionSpans` (rendered by the shared `UsageTimeline`) and passes the capability-gated `ManagedComponentTimingsSection` through `TokenUsagePanel`'s `footer` slot only when `capabilities.componentTimings === true`.
 
 ## Validation Plan and Acceptance Criteria
 

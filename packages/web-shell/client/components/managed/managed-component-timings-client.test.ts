@@ -208,15 +208,17 @@ describe('validateManagedComponentTimingsSnapshot', () => {
           outcome: '',
           traceId: 't-1',
           turnId: null,
-          phasesMs: {
-            dns_ms: 12,
-            bad_nan: Number.NaN,
-            bad_neg: -3,
-            bad_inf: Number.POSITIVE_INFINITY,
-            bad_huge: 1e308,
-            __proto__: 999,
-            constructor: 888,
-          },
+          phasesMs: Object.assign(
+            JSON.parse(
+              '{"dns_ms":12,"__proto__":999,"constructor":888,"prototype":777}',
+            ) as Record<string, unknown>,
+            {
+              bad_nan: Number.NaN,
+              bad_neg: -3,
+              bad_inf: Number.POSITIVE_INFINITY,
+              bad_huge: 1e308,
+            },
+          ),
         },
         {
           spanName: 'dropped_bad_group',
