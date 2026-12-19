@@ -505,6 +505,12 @@ public class ManagedAgentProperties
                             + " a supported Harness, Session Store and Session-isolated"
                             + " local-process Broker with Workspace mounts or an SSH-only Broker");
         }
+        int localWarmPoolSize = runtimeBroker.getLocalWarmPoolSize();
+        if (localWarmPoolSize < 0
+                || localWarmPoolSize > ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE) {
+            throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "
+                    + ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE);
+        }
         String boundSessionIsolation = runtimeBroker.getBoundSessionIsolationClass();
         if (!"session".equals(boundSessionIsolation) && !"workspace".equals(boundSessionIsolation)) {
             throw new IllegalStateException("Bound-Session isolation must be session or workspace");
@@ -1159,6 +1165,7 @@ public class ManagedAgentProperties
         private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
+        private int localWarmPoolSize;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;
