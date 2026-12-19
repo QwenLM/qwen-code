@@ -702,7 +702,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // this PR's i18n net diff on this merged head measures 2,175,972, again a
 // 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
 // 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_748;
+// Merging main b953622852f2 (24 commits, including #21185's Session Supervisor
+// AI triage view and #21420's Managed detail toggle spec fix) with this PR
+// measures 2,177,884 injected JS bytes on Node 26.12.1 (component CSS
+// 2,018,203); reverse-applying this PR's i18n net diff on this merged head
+// measures 2,176,108, again a 1,776-byte contribution from this PR's keys.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_884;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
