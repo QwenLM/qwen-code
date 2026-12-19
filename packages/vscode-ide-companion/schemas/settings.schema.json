@@ -5700,6 +5700,11 @@
           "minimum": 1,
           "maximum": 100
         },
+        "autoCompressBeforeRound": {
+          "description": "Automatically compress session context before starting a new PR autofix round when the session is idle and context usage reaches autofixPr.autoCompressContextRatio (hot-reloaded without restarting the daemon).",
+          "type": "boolean",
+          "default": false
+        },
         "autoCompressContextRatio": {
           "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
           "type": "number",
