@@ -320,8 +320,6 @@ describe('settings presentation aliases', () => {
       'setting:artifacts': 'experimental.artifact',
       'setting:tool-use-summaries': 'experimental.emitToolUseSummaries',
       'setting:mods': 'experimental.mods',
-      'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
-      'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
       'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',

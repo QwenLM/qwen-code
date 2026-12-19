@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SpawnSyncReturns } from 'node:child_process';
-import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
+import { resetServeHost, setServeHost } from '../../host.js';
 
 const { commandExistsSync, spawnSync, platform } = vi.hoisted(() => ({
   commandExistsSync: vi.fn<(cmd: string) => boolean>(),

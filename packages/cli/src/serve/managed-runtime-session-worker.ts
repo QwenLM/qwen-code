@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -249,8 +250,9 @@ export function currentCliWorkerLaunch(): ManagedRuntimeWorkerLaunch {
   return {
     command: process.execPath,
     args: [
-      ...workerExecArgv(process.execArgv),
-      cliEntry,
+      ...(aotBundleDir()
+        ? []
+        : [...workerExecArgv(process.execArgv), cliEntry]),
       'managed-runtime-worker',
     ],
     env,

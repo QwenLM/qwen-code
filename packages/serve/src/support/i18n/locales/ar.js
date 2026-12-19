@@ -453,7 +453,6 @@ export default {
   Auth: 'المصادقة',
   Model: 'النموذج',
   'Fast Model': 'النموذج السريع',
-  'Agent Loop': 'حلقة الوكيل',
   Sandbox: 'بيئة العزل',
   'Session ID': 'معرّف الجلسة',
   'Base URL': 'عنوان URL الأساسي',

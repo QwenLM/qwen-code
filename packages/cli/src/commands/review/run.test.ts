@@ -1364,6 +1364,60 @@ describe('review run (handler)', () => {
 
       expect(childEnvValue()).toBe(shim);
     });
+
+    /** Report this process as an AOT install rooted at `<dir>/<name>/lib`. */
+    async function asAotInstall(
+      name: string,
+      body: () => Promise<void>,
+    ): Promise<void> {
+      const libDir = join(dir, name, 'lib');
+      mkdirSync(libDir, { recursive: true });
+      const application = join(libDir, 'qwen-aot');
+      writeFileSync(application, '', { mode: 0o755 });
+      const realExecPath = process.execPath;
+      const realBunVersion = process.versions['bun'];
+      process.execPath = application;
+      process.versions['bun'] = '1.5.0';
+      vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+      try {
+        delete process.env['QWEN_CODE_CLI'];
+        armChild(0, { event: 'COMMENT', verdictLine: 'Verdict: Comment' });
+        await body();
+      } finally {
+        process.execPath = realExecPath;
+        if (realBunVersion === undefined) {
+          delete process.versions['bun'];
+        } else {
+          process.versions['bun'] = realBunVersion;
+        }
+        vi.unstubAllGlobals();
+      }
+    }
+
+    it('stamps the AOT launcher when the archive ships one', async () => {
+      await asAotInstall('with-launcher', async () => {
+        const binDir = join(dir, 'with-launcher', 'bin');
+        mkdirSync(binDir, { recursive: true });
+        const launcher = join(binDir, 'qwen');
+        writeFileSync(launcher, '#!/usr/bin/env sh\n', { mode: 0o755 });
+        await runHandler();
+
+        expect(childEnvValue()).toBe(launcher);
+      });
+    });
+
+    it('stamps the compiled application when the archive has no launcher', async () => {
+      // The updater accepts an archive without `bin/qwen`. Stamping that
+      // missing path would break every `${QWEN_CODE_CLI:-qwen}` subcommand
+      // instead of leaving the child an executable entry.
+      await asAotInstall('without-launcher', async () => {
+        await runHandler();
+
+        expect(childEnvValue()).toBe(
+          join(dir, 'without-launcher', 'lib', 'qwen-aot'),
+        );
+      });
+    });
   });
 
   it('treats a composed verdict without a string event as no verdict', async () => {

@@ -182,7 +182,6 @@ describe('runAcpToolBatch', () => {
   let log: Array<[string, unknown]>;
   let host: AcpToolBatchHost;
   let requestPermission: ReturnType<typeof vi.fn>;
-  const isEventBusAgentLoopEnabled = vi.fn();
   const getToolOutputBatchBudget = vi.fn();
   const recordToolResult = vi.fn();
   const recordCompletedToolCall = vi.fn();
@@ -369,7 +368,6 @@ describe('runAcpToolBatch', () => {
           config: host.ctx.config,
           signal: abort.signal,
           deferRecording: true,
-          useEventBus: false,
           onModelEvent: () => {},
         },
       );
@@ -538,7 +536,6 @@ describe('runAcpToolBatch', () => {
     batch.execute = undefined;
     recordToolResult.mockClear();
     recordCompletedToolCall.mockClear();
-    isEventBusAgentLoopEnabled.mockReturnValue(false);
     getToolOutputBatchBudget.mockReturnValue(Number.POSITIVE_INFINITY);
     log = [];
     const record =
@@ -556,7 +553,6 @@ describe('runAcpToolBatch', () => {
       getApprovalMode: () => 'default',
       setApprovalMode: vi.fn(),
       getLlmClient: () => ({ recordCompletedToolCall }),
-      isEventBusAgentLoopEnabled,
       getToolOutputBatchBudget,
     };
     host = {
@@ -603,7 +599,6 @@ describe('runAcpToolBatch', () => {
     requests: ToolCallRequestInfo[],
     signal: AbortSignal,
   ) {
-    isEventBusAgentLoopEnabled.mockReturnValue(true);
     const client = {
       async *sendMessageStream() {
         for (const request of requests) {
@@ -623,7 +618,6 @@ describe('runAcpToolBatch', () => {
         config: host.ctx.config,
         signal,
         deferRecording: false,
-        useEventBus: true,
         onModelEvent: () => {},
       },
     );
@@ -741,12 +735,6 @@ describe('runAcpToolBatch', () => {
       );
       expect(events()).toContainEqual(['error', undefined]);
       expect(recordToolResult).toHaveBeenCalledTimes(1);
-      // This cancellation settles with a recorded response, so it takes the
-      // fallback path that reads the kernel switch for the 'acp' surface; a
-      // wrong-but-valid label there must red this, not pass silently.
-      const kernelCalls = isEventBusAgentLoopEnabled.mock.calls;
-      expect(kernelCalls.length).toBeGreaterThan(0);
-      expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
     } finally {
       confirmation.resolve();
       await running;
