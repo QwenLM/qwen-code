@@ -20,7 +20,7 @@ vi.mock('./runtime.js', () => ({
   loadChannelsConfig: mocks.loadChannelsConfig,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
 }));
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
 }));
 vi.mock('./managed-channel-client.js', () => ({
