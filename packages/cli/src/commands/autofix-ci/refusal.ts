@@ -16,6 +16,7 @@ export const CI_REFUSAL_CODES = [
   'busy',
   'not_git_repo',
   'invalid_config',
+  'settings_unreadable',
   'not_prepared',
   'worktree_untrusted',
   'worktree_dirty',

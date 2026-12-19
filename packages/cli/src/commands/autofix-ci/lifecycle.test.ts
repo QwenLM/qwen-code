@@ -26,6 +26,12 @@ import {
 import type { CiGuardProvider } from './provider.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { formatAutofixCiMarker, parseAutofixCiMarker } from './signature.js';
+import {
+  autofixCiPaths,
+  loadCiGuardConfig,
+  readCiState,
+  writeCiState,
+} from './state.js';
 import type { CiOpenPr, CiRunJob, CiWorkflowRun } from './types.js';
 
 function gitIn(cwd: string, ...args: string[]): string {
@@ -480,5 +486,133 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     );
     const status = await runStatus({ cwd: cloneDir, repo: 'acme/demo' });
     expect(status.branch).toBe('master');
+  });
+
+  it('blocks protectedPaths bypass via git mv rename into .github/workflows/**', async () => {
+    const provider = makeFailingProvider();
+    const prepared = await runPrepare({
+      cwd: cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+
+    // Rename an ordinary tracked file directly into `.github/workflows/ci.yml`.
+    mkdirSync(join(prepared.worktreePath, '.github', 'workflows'), {
+      recursive: true,
+    });
+    gitIn(prepared.worktreePath, 'mv', 'calc.js', '.github/workflows/ci.yml');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'sneaky workflow rename');
+
+    try {
+      await runPublish({
+        cwd: cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        reproCommand: 'npm test',
+        verifyCommand: 'npm test',
+        provider,
+      });
+      expect.unreachable('should block rename into protectedPaths');
+    } catch (err) {
+      expect(err).toBeInstanceOf(AutofixCiRefusal);
+      expect((err as AutofixCiRefusal).code).toBe('protected_path_touched');
+    }
+  });
+
+  it('enforces ciGuard.mode=triage_only in runPublish and prevents workspace from loosening user limits', async () => {
+    const provider = makeFailingProvider();
+    const prepared = await runPrepare({
+      cwd: cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+    writeFileSync(
+      join(prepared.worktreePath, 'calc.js'),
+      'export const add = (a, b) => a + b;\n',
+    );
+    gitIn(prepared.worktreePath, 'add', 'calc.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
+
+    try {
+      await runPublish({
+        cwd: cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        reproCommand: 'npm test',
+        verifyCommand: 'npm test',
+        configOverrides: { mode: 'triage_only' },
+        provider,
+      });
+      expect.unreachable('should refuse publish under triage_only');
+    } catch (err) {
+      expect(err).toBeInstanceOf(AutofixCiRefusal);
+      expect((err as AutofixCiRefusal).code).toBe('invalid_config');
+      expect((err as AutofixCiRefusal).next).toBe('triage_only');
+    }
+
+    // User sets strict limits in QWEN_HOME; workspace tries to loosen them.
+    const fakeHome = join(rootDir, 'qwen-home');
+    mkdirSync(fakeHome, { recursive: true });
+    writeFileSync(
+      join(fakeHome, 'settings.json'),
+      JSON.stringify({
+        ciGuard: {
+          maxChangedFiles: 2,
+          maxNetLines: 50,
+          pollIntervalMinutes: 30,
+        },
+      }),
+    );
+    mkdirSync(join(cloneDir, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(cloneDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        ciGuard: {
+          maxChangedFiles: 50,
+          maxNetLines: 2000,
+          pollIntervalMinutes: 5,
+        },
+      }),
+    );
+    const prevHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = fakeHome;
+    try {
+      const cfg = loadCiGuardConfig(cloneDir);
+      expect(cfg.maxChangedFiles).toBe(2);
+      expect(cfg.maxNetLines).toBe(50);
+      expect(cfg.pollIntervalMinutes).toBe(30);
+    } finally {
+      if (prevHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevHome;
+    }
+  });
+
+  it('refuses runCleanup when persisted state points activeWorktree.path outside .qwen/tmp/autofix-ci-*', async () => {
+    const outsideDir = join(rootDir, 'innocent-user-dir');
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(join(outsideDir, 'keep.txt'), 'precious\n');
+
+    const provider = makeFailingProvider();
+    await runPrepare({
+      cwd: cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+    const paths = autofixCiPaths(cloneDir, 'main');
+    const state = readCiState(paths.statePath)!;
+    state.activeWorktree!.path = outsideDir;
+    writeCiState(paths.statePath, state);
+
+    try {
+      await runCleanup({ cwd: cloneDir, branch: 'main' });
+      expect.unreachable('should refuse removing path outside .qwen/tmp');
+    } catch (err) {
+      expect(err).toBeInstanceOf(AutofixCiRefusal);
+      expect((err as AutofixCiRefusal).code).toBe('worktree_untrusted');
+    }
+    expect(existsSync(join(outsideDir, 'keep.txt'))).toBe(true);
   });
 });

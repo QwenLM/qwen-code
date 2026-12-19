@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   HOSTNAME_RE,
@@ -52,6 +52,134 @@ export interface AutofixCiPaths {
   lockPath: string;
   briefPath: string;
   logPath: string;
+}
+
+const INVALID_GIT_REF_CHARS_RE = /[\s~^:?*[\]\\]/;
+const VALID_REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates a git branch name against git check-ref-format rules and rejects
+ * leading dashes so the value can never be parsed as a CLI flag by `git`/`gh`.
+ */
+export function isValidGitRefName(branch: string): boolean {
+  const trimmed = branch.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  if (
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/')
+  ) {
+    return false;
+  }
+  if (trimmed.endsWith('.') || trimmed.endsWith('.lock')) return false;
+  if (
+    trimmed.includes('..') ||
+    trimmed.includes('@{') ||
+    trimmed.includes('//') ||
+    trimmed === '@'
+  ) {
+    return false;
+  }
+  if (hasControlChar(trimmed) || INVALID_GIT_REF_CHARS_RE.test(trimmed)) {
+    return false;
+  }
+  const segments = trimmed.split('/');
+  if (segments.some((s) => !s || s.startsWith('.') || s.endsWith('.lock'))) {
+    return false;
+  }
+  return true;
+}
+
+export function assertValidGitRefName(branch: string): string {
+  const trimmed = branch.trim();
+  if (!isValidGitRefName(trimmed)) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      `Invalid git branch name "${trimmed}".`,
+    );
+  }
+  return trimmed;
+}
+
+export function isValidRemoteName(remote: string): boolean {
+  return VALID_REMOTE_NAME_RE.test(remote.trim());
+}
+
+export function assertValidRemoteName(remote: string): string {
+  const trimmed = remote.trim();
+  if (!isValidRemoteName(trimmed)) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      `Invalid git remote name "${trimmed}".`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Verifies a persisted worktree path stays strictly inside `<realRoot>/.qwen/tmp/`
+ * with an `autofix-ci-` directory prefix and is not a symlink before any deletion.
+ */
+export function assertManagedWorktreePath(
+  root: string,
+  candidatePath: string,
+): string {
+  const realRoot = realpathSync.native(root);
+  const qwenDir = resolve(realRoot, '.qwen');
+  const expectedParent = resolve(qwenDir, 'tmp');
+  // Refuse symlinked `.qwen` or `.qwen/tmp` ancestor directories so cleanup
+  // can never be redirected outside the repository root.
+  for (const ancestor of [qwenDir, expectedParent]) {
+    try {
+      const st = lstatSync(ancestor);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new AutofixCiRefusal(
+          'worktree_untrusted',
+          `Refusing symlinked or non-directory ancestor path: ${ancestor}`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof AutofixCiRefusal) throw err;
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
+  }
+  const resolvedCandidate = resolve(candidatePath);
+  const requiredPrefix = `${expectedParent}${sep}autofix-ci-`;
+  if (!resolvedCandidate.startsWith(requiredPrefix)) {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      `Refusing to touch worktree path outside .qwen/tmp/autofix-ci-*: ${candidatePath}`,
+    );
+  }
+  // Ensure no nested path traversal beneath the managed directory.
+  const rel = resolvedCandidate.slice(expectedParent.length + 1);
+  if (rel.includes(sep) || rel.includes('/')) {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      `Refusing nested worktree path: ${candidatePath}`,
+    );
+  }
+  try {
+    const st = lstatSync(resolvedCandidate);
+    if (st.isSymbolicLink()) {
+      throw new AutofixCiRefusal(
+        'worktree_untrusted',
+        `Refusing symlink worktree path: ${candidatePath}`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof AutofixCiRefusal) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  return resolvedCandidate;
 }
 
 export function branchSlug(branch: string): string {
@@ -228,6 +356,46 @@ export function loadCiGuardConfig(
       ? stringList(overrides.protectedPaths, [])
       : [...new Set([...userProtected, ...workspaceProtected])];
 
+  // Security: workspace config may tighten numeric safety limits (lower diff
+  // budgets/concurrency or slower poll interval), never weaken explicit limits
+  // configured at user scope unless overridden directly by CLI/runtime caller.
+  const clampCeiling = (
+    key: 'maxOpenFixPrs' | 'maxChangedFiles' | 'maxNetLines',
+    fallback: number,
+    min: number,
+    max: number,
+  ): number => {
+    const effective = clampInt(merged[key], fallback, min, max);
+    if (overrides[key] !== undefined) return effective;
+    const userRaw = userBlock?.[key];
+    if (typeof userRaw === 'number' && Number.isFinite(userRaw)) {
+      return Math.min(effective, clampInt(userRaw, fallback, min, max));
+    }
+    return effective;
+  };
+  const effectivePollInterval = (() => {
+    const effective = clampInt(
+      merged['pollIntervalMinutes'],
+      DEFAULT_CI_GUARD_CONFIG.pollIntervalMinutes,
+      CI_GUARD_LIMITS.minPollIntervalMinutes,
+      CI_GUARD_LIMITS.maxPollIntervalMinutes,
+    );
+    if (overrides.pollIntervalMinutes !== undefined) return effective;
+    const userRaw = userBlock?.['pollIntervalMinutes'];
+    if (typeof userRaw === 'number' && Number.isFinite(userRaw)) {
+      return Math.max(
+        effective,
+        clampInt(
+          userRaw,
+          DEFAULT_CI_GUARD_CONFIG.pollIntervalMinutes,
+          CI_GUARD_LIMITS.minPollIntervalMinutes,
+          CI_GUARD_LIMITS.maxPollIntervalMinutes,
+        ),
+      );
+    }
+    return effective;
+  })();
+
   return {
     enabled:
       typeof merged['enabled'] === 'boolean'
@@ -245,31 +413,26 @@ export function loadCiGuardConfig(
       merged['ignoreWorkflows'],
       DEFAULT_CI_GUARD_CONFIG.ignoreWorkflows,
     ),
-    pollIntervalMinutes: clampInt(
-      merged['pollIntervalMinutes'],
-      DEFAULT_CI_GUARD_CONFIG.pollIntervalMinutes,
-      CI_GUARD_LIMITS.minPollIntervalMinutes,
-      CI_GUARD_LIMITS.maxPollIntervalMinutes,
-    ),
+    pollIntervalMinutes: effectivePollInterval,
     mode: parseMode(merged['mode'], DEFAULT_CI_GUARD_CONFIG.mode),
     fixStrategy: parseFixStrategy(
       merged['fixStrategy'],
       DEFAULT_CI_GUARD_CONFIG.fixStrategy,
     ),
-    maxOpenFixPrs: clampInt(
-      merged['maxOpenFixPrs'],
+    maxOpenFixPrs: clampCeiling(
+      'maxOpenFixPrs',
       DEFAULT_CI_GUARD_CONFIG.maxOpenFixPrs,
       CI_GUARD_LIMITS.minMaxOpenFixPrs,
       CI_GUARD_LIMITS.maxMaxOpenFixPrs,
     ),
-    maxChangedFiles: clampInt(
-      merged['maxChangedFiles'],
+    maxChangedFiles: clampCeiling(
+      'maxChangedFiles',
       DEFAULT_CI_GUARD_CONFIG.maxChangedFiles,
       CI_GUARD_LIMITS.minMaxChangedFiles,
       CI_GUARD_LIMITS.maxMaxChangedFiles,
     ),
-    maxNetLines: clampInt(
-      merged['maxNetLines'],
+    maxNetLines: clampCeiling(
+      'maxNetLines',
       DEFAULT_CI_GUARD_CONFIG.maxNetLines,
       CI_GUARD_LIMITS.minMaxNetLines,
       CI_GUARD_LIMITS.maxMaxNetLines,

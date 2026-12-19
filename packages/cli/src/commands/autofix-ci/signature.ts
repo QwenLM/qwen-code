@@ -84,6 +84,76 @@ const BUILTIN_INFRA_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 
 const MAX_CUSTOM_PATTERN_LENGTH = 200;
 const MAX_CUSTOM_PATTERNS = 20;
+const CUSTOM_PATTERN_SAMPLE_BYTES = 32_768;
+
+/**
+ * Rejects common catastrophic-backtracking (ReDoS) regex constructs before
+ * compiling untrusted user/workspace patterns: nested quantifiers, backreferences,
+ * lookbehinds, and quantified alternation groups.
+ */
+export function isSafeCustomRegex(pattern: string): boolean {
+  const trimmed = pattern.trim();
+  if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) return false;
+  // Disallow backreferences (\1..\9), lookbehinds ((?<...), and huge `{m,n}` bounds (>=100).
+  if (/\\[1-9]|\(\?<|\{\d{3,}|\{\d+,\d{3,}/.test(trimmed)) return false;
+  // Walk parentheses to detect any group that both contains a quantifier or
+  // alternation AND is itself followed by a quantifier, and cap unbounded
+  // quantifiers to block ungrouped polynomial ReDoS (e.g. `.*.*.*.*.*x`).
+  const groupStack: Array<{ hasQuantifierOrAlt: boolean }> = [];
+  let inCharClass = false;
+  let unboundedQuantifiers = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      groupStack.push({ hasQuantifierOrAlt: false });
+      continue;
+    }
+    if (ch === ')') {
+      const closed = groupStack.pop();
+      if (!closed) return false;
+      const next = trimmed[i + 1];
+      const quantified = next === '+' || next === '*' || next === '{';
+      if (quantified && closed.hasQuantifierOrAlt) return false;
+      if (groupStack.length > 0 && (closed.hasQuantifierOrAlt || quantified)) {
+        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '{' || ch === '|') {
+      // Also disallow adjacent quantifiers like `a++` or `a**` or `a+*`.
+      const next = trimmed[i + 1];
+      if ((ch === '+' || ch === '*') && (next === '+' || next === '*')) {
+        return false;
+      }
+      if (ch === '+' || ch === '*') {
+        unboundedQuantifiers++;
+        if (unboundedQuantifiers > 3) return false;
+      }
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
+      }
+    }
+  }
+  if (inCharClass || groupStack.length !== 0) return false;
+  try {
+    new RegExp(trimmed, 'i');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function classifyInfraFailure(
   text: string,
@@ -96,13 +166,17 @@ export function classifyInfraFailure(
       matched.push(label);
     }
   }
+  const customSample =
+    sample.length > CUSTOM_PATTERN_SAMPLE_BYTES
+      ? sample.slice(-CUSTOM_PATTERN_SAMPLE_BYTES)
+      : sample;
   const limitedExtras = extraPatterns.slice(0, MAX_CUSTOM_PATTERNS);
   for (const raw of limitedExtras) {
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) continue;
+    if (!isSafeCustomRegex(trimmed)) continue;
     try {
       const re = new RegExp(trimmed, 'i');
-      if (re.test(sample)) {
+      if (re.test(customSample)) {
         matched.push(`custom:${trimmed}`);
       }
     } catch {
@@ -226,19 +300,33 @@ export function formatAutofixCiMarker(input: {
   return `<!-- qwen-autofix-ci:${AUTOFIX_CI_MARKER_VERSION} branch=${safeBranch} sig=${input.sig12} run=${input.runId} -->`;
 }
 
-const MARKER_RE =
-  /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?\s*-->/i;
+const MARKER_GLOBAL_RE =
+  /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?\s*-->/gi;
 
+export function stripAutofixCiMarkers(text: string): string {
+  return text.replace(/<!--[^>\n]{0,300}qwen-autofix-ci[^>\n]{0,300}-->/gi, '');
+}
+
+/**
+ * Parses the authoritative trailing `qwen-autofix-ci` marker from a PR body.
+ * Matching the last marker prevents untrusted summary text earlier in the body
+ * from spoofing signature or branch identity.
+ */
 export function parseAutofixCiMarker(
   body: string,
 ): ParsedAutofixCiMarker | null {
-  const match = MARKER_RE.exec(body);
-  if (!match) return null;
-  const runId = match[4] ? Number.parseInt(match[4], 10) : null;
+  let last: RegExpExecArray | null = null;
+  MARKER_GLOBAL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MARKER_GLOBAL_RE.exec(body)) !== null) {
+    last = match;
+  }
+  if (!last) return null;
+  const runId = last[4] ? Number.parseInt(last[4], 10) : null;
   return {
-    version: match[1]!,
-    branch: match[2]!,
-    sig12: match[3]!.toLowerCase(),
+    version: last[1]!,
+    branch: last[2]!,
+    sig12: last[3]!.toLowerCase(),
     runId: runId !== null && Number.isSafeInteger(runId) ? runId : null,
   };
 }
@@ -281,8 +369,15 @@ export function prMatchesSignature(
  * Avoids RegExp backtracking on untrusted file paths.
  */
 export function matchGlobPath(filePath: string, pattern: string): boolean {
-  const normFile = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const normPattern = pattern.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  const normFile = filePath
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/|\/)+/, '')
+    .replace(/\/+/g, '/');
+  const normPattern = pattern
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/|\/)+/, '')
+    .replace(/\/+/g, '/');
   if (!normPattern) return false;
 
   const fileParts = normFile.split('/');
@@ -382,7 +477,9 @@ export function evaluateDiffGuardrails(
   input: DiffGuardrailInput,
 ): DiffGuardrailVerdict {
   const touchedProtected = input.files.filter((file) =>
-    input.protectedPaths.some((glob) => matchGlobPath(file, glob)),
+    input.protectedPaths.some((glob) =>
+      matchGlobPath(file.toLowerCase(), glob.toLowerCase()),
+    ),
   );
   if (touchedProtected.length > 0) {
     return {

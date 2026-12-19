@@ -5,10 +5,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import { MainCiGuardSection } from './MainCiGuardSection';
+
+afterEach(cleanup);
 
 function makeStatus(
   overrides: Partial<DaemonAutofixCiStatus> = {},
@@ -150,5 +158,40 @@ describe('MainCiGuardSection', () => {
       { branch: 'main', applyRerun: true },
       'ws-1',
     );
+  });
+
+  it('refuses rendering non-http(s) PR links (blocks javascript: URI)', async () => {
+    const poisoned = makeStatus({
+      health: 'failing',
+      openFixPrs: [
+        {
+          number: 99,
+          url: 'javascript:alert(1)',
+          headRefName: 'autofix-ci/main-deadbeef-1234567',
+          sig12: 'deadbeef1234',
+          runId: 101,
+          baseSha: '1234567890ab',
+          createdAt: '2026-12-19T06:00:00Z',
+          strategy: 'fix',
+        },
+      ],
+    });
+    render(
+      <MainCiGuardSection
+        enabledCapability={true}
+        locale="en"
+        actions={{
+          getAutofixCiStatus: vi.fn().mockResolvedValue(poisoned),
+          probeAutofixCi: vi.fn(),
+          updateAutofixCiConfig: vi.fn(),
+        }}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('main-ci-guard-health').textContent).toBe(
+        'Failing',
+      ),
+    );
+    expect(screen.queryByText('Draft PR #99')).toBeNull();
   });
 });

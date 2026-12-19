@@ -18,8 +18,12 @@ import {
   isAutofixCiPr,
   parseAutofixCiMarker,
   prMatchesSignature,
+  stripAutofixCiMarkers,
 } from './signature.js';
 import {
+  assertManagedWorktreePath,
+  assertValidGitRefName,
+  assertValidRemoteName,
   autofixCiPaths,
   detectLocalDefaultBranch,
   listGitRemotes,
@@ -149,7 +153,12 @@ function buildBriefMarkdown(input: {
   ].join('\n');
 }
 
-function parseNumstat(output: string): {
+/**
+ * Parses `git diff --numstat -z --no-renames` NUL-delimited output so renamed
+ * files are split into delete(old) + add(new) and quoted/special paths cannot
+ * bypass `protectedPaths` glob matching.
+ */
+function parseNumstatZ(output: string): {
   files: string[];
   additions: number;
   deletions: number;
@@ -157,13 +166,17 @@ function parseNumstat(output: string): {
   const files: string[] = [];
   let additions = 0;
   let deletions = 0;
-  for (const line of output.split('\n')) {
-    if (!line.trim()) continue;
-    const parts = line.split('\t');
-    if (parts.length < 3) continue;
-    const add = parts[0] === '-' ? 0 : Number.parseInt(parts[0]!, 10) || 0;
-    const del = parts[1] === '-' ? 0 : Number.parseInt(parts[1]!, 10) || 0;
-    const file = parts.slice(2).join('\t').trim();
+  for (const record of output.split('\0')) {
+    if (!record) continue;
+    const firstTab = record.indexOf('\t');
+    if (firstTab < 0) continue;
+    const secondTab = record.indexOf('\t', firstTab + 1);
+    if (secondTab < 0) continue;
+    const addRaw = record.slice(0, firstTab);
+    const delRaw = record.slice(firstTab + 1, secondTab);
+    const file = record.slice(secondTab + 1);
+    const add = addRaw === '-' ? 0 : Number.parseInt(addRaw, 10) || 0;
+    const del = delRaw === '-' ? 0 : Number.parseInt(delRaw, 10) || 0;
     if (file) files.push(file);
     additions += add;
     deletions += del;
@@ -172,11 +185,12 @@ function parseNumstat(output: string): {
 }
 
 function removeWorktreeSafely(root: string, worktreePath: string): void {
-  if (!existsSync(worktreePath)) return;
+  const safePath = assertManagedWorktreePath(root, worktreePath);
+  if (!existsSync(safePath)) return;
   try {
-    git('-C', root, 'worktree', 'remove', '--force', worktreePath);
+    git('-C', root, 'worktree', 'remove', '--force', safePath);
   } catch {
-    rmSync(worktreePath, { recursive: true, force: true });
+    rmSync(safePath, { recursive: true, force: true });
     try {
       git('-C', root, 'worktree', 'prune');
     } catch {
@@ -392,7 +406,9 @@ function resolvePushRemote(
     const parsed = url ? parseGitHubRemoteUrl(url) : null;
     return { remoteName: forkName, forkOwner: parsed?.owner ?? null };
   }
-  const chosen = configured === 'auto' ? stateRemote : configured;
+  const chosen = assertValidRemoteName(
+    configured === 'auto' ? stateRemote : configured,
+  );
   if (!remotes.includes(chosen)) {
     throw new AutofixCiRefusal(
       'push_failed',
@@ -422,10 +438,11 @@ function buildDraftPrBody(input: {
     sig12: input.sig12,
     runId: input.runId,
   });
+  const sanitizedSummary = stripAutofixCiMarkers(input.summary).trim();
   return [
     '## Summary',
     '',
-    input.summary.trim() ||
+    sanitizedSummary ||
       `Automated ${input.strategy === 'revert' ? 'revert' : 'minimal fix'} for \`${input.branch}\` CI failure in **${input.workflowName}**.`,
     '',
     '## Failure Context',
@@ -484,6 +501,13 @@ export async function runPublish(options: {
   const paths = autofixCiPaths(root, branch);
 
   return withCiGuardLock(paths, async () => {
+    if (config.mode === 'triage_only') {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        'Cannot publish a fix PR when ciGuard.mode is "triage_only".',
+        'triage_only',
+      );
+    }
     const state = readCiState(paths.statePath);
     const active = state?.activeWorktree;
     if (!state || !active) {
@@ -492,6 +516,7 @@ export async function runPublish(options: {
         `No prepared autofix-ci worktree for branch "${branch}". Run "autofix-ci prepare" first.`,
       );
     }
+    const safeWorktreePath = assertManagedWorktreePath(root, active.path);
     const strategy: 'fix' | 'revert' = options.strategy ?? 'fix';
     if (strategy === 'revert' && config.fixStrategy === 'fix_only') {
       throw new AutofixCiRefusal(
@@ -506,12 +531,12 @@ export async function runPublish(options: {
       );
     }
 
-    const gitfileProblem = untrustedGitfile(active.path, root);
+    const gitfileProblem = untrustedGitfile(safeWorktreePath, root);
     if (gitfileProblem) {
       throw new AutofixCiRefusal('worktree_untrusted', gitfileProblem);
     }
 
-    const statusOut = git('-C', active.path, 'status', '--porcelain');
+    const statusOut = git('-C', safeWorktreePath, 'status', '--porcelain');
     if (statusOut.trim().length > 0) {
       throw new AutofixCiRefusal(
         'worktree_dirty',
@@ -521,7 +546,7 @@ export async function runPublish(options: {
 
     const commitCountRaw = git(
       '-C',
-      active.path,
+      safeWorktreePath,
       'rev-list',
       '--count',
       `${active.baseSha}..HEAD`,
@@ -536,17 +561,20 @@ export async function runPublish(options: {
 
     const numstat = git(
       '-C',
-      active.path,
+      safeWorktreePath,
       'diff',
       '--numstat',
+      '-z',
+      '--no-renames',
       `${active.baseSha}..HEAD`,
     );
-    const { files, additions, deletions } = parseNumstat(numstat);
+    const { files, additions, deletions } = parseNumstatZ(numstat);
     const patch = git(
       '-C',
-      active.path,
+      safeWorktreePath,
       'diff',
       '--unified=0',
+      '--no-renames',
       `${active.baseSha}..HEAD`,
     );
     const verdict = evaluateDiffGuardrails({
@@ -586,7 +614,7 @@ export async function runPublish(options: {
         owner: repoInfo.owner,
         repo: repoInfo.repo,
         branch,
-        perPage: 20,
+        perPage: 30,
       }),
       provider.listOpenPrs({
         host: repoInfo.host,
@@ -602,7 +630,9 @@ export async function runPublish(options: {
     if (
       tipWorkflowRun &&
       tipWorkflowRun.status === 'completed' &&
-      tipWorkflowRun.conclusion === 'success'
+      (tipWorkflowRun.conclusion === 'success' ||
+        tipWorkflowRun.conclusion === 'neutral' ||
+        tipWorkflowRun.conclusion === 'skipped')
     ) {
       throw new AutofixCiRefusal(
         'already_green',
@@ -867,13 +897,14 @@ export async function runStatus(options: {
     host: options.host,
   });
   const config = loadCiGuardConfig(root, options.configOverrides);
-  const branch =
+  const rawBranch =
     options.branch?.trim() ||
     config.branch.trim() ||
     detectLocalDefaultBranch(root, repoInfo.remote) ||
     (options.provider
       ? await resolveTargetBranch(root, repoInfo, config, options.provider)
       : 'main');
+  const branch = assertValidGitRefName(rawBranch);
   const paths = autofixCiPaths(root, branch);
   const state = readCiState(paths.statePath);
   const lastProbe = state?.lastProbe ?? null;
@@ -916,15 +947,36 @@ export async function runCleanup(options: {
 }): Promise<{ cleaned: boolean; branch: string; removedWorktree: boolean }> {
   const root = resolveCloneRoot(options.cwd);
   const config = loadCiGuardConfig(root);
-  const branch = options.branch?.trim() || config.branch.trim() || 'main';
+  let defaultLocalBranch: string | null = null;
+  try {
+    const repoInfo = resolveGitHubRepo(root, {
+      repo: options.repo,
+      host: options.host,
+    });
+    defaultLocalBranch = detectLocalDefaultBranch(root, repoInfo.remote);
+  } catch {
+    defaultLocalBranch = detectLocalDefaultBranch(root, 'origin');
+  }
+  const branch = assertValidGitRefName(
+    options.branch?.trim() ||
+      config.branch.trim() ||
+      defaultLocalBranch ||
+      'main',
+  );
   const paths = autofixCiPaths(root, branch);
 
   return withCiGuardLock(paths, () => {
     const state = readCiState(paths.statePath);
     let removedWorktree = false;
-    if (state?.activeWorktree?.path && existsSync(state.activeWorktree.path)) {
-      removeWorktreeSafely(root, state.activeWorktree.path);
-      removedWorktree = true;
+    if (state?.activeWorktree?.path) {
+      const safePath = assertManagedWorktreePath(
+        root,
+        state.activeWorktree.path,
+      );
+      if (existsSync(safePath)) {
+        removeWorktreeSafely(root, safePath);
+        removedWorktree = true;
+      }
     }
     rmSync(paths.briefPath, { force: true });
     rmSync(paths.logPath, { force: true });

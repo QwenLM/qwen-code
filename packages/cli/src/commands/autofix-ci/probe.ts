@@ -20,6 +20,7 @@ import {
   prMatchesSignature,
 } from './signature.js';
 import {
+  assertValidGitRefName,
   autofixCiPaths,
   detectLocalDefaultBranch,
   loadCiGuardConfig,
@@ -117,11 +118,11 @@ export async function resolveTargetBranch(
   provider: CiGuardProvider,
   explicitBranch?: string,
 ): Promise<string> {
-  if (explicitBranch?.trim()) return explicitBranch.trim();
-  if (config.branch.trim()) return config.branch.trim();
+  if (explicitBranch?.trim()) return assertValidGitRefName(explicitBranch);
+  if (config.branch.trim()) return assertValidGitRefName(config.branch);
   const local = detectLocalDefaultBranch(root, repo.remote);
-  if (local) return local;
-  return provider.getDefaultBranch(repo);
+  if (local) return assertValidGitRefName(local);
+  return assertValidGitRefName(await provider.getDefaultBranch(repo));
 }
 
 export async function analyzeFailedRun(input: {
@@ -462,134 +463,79 @@ export async function runProbe(
     }
 
     // Case 2: One or more watched workflows failed on the branch tip.
-    // Pick the newest failed workflow run deterministically.
-    const targetRun = tipFailed[0]!;
-    const { summary } = await analyzeFailedRun({
-      provider,
-      host: repoInfo.host,
-      owner: repoInfo.owner,
-      repo: repoInfo.repo,
-      run: targetRun,
-      infraFailurePatterns: config.infraFailurePatterns,
-    });
-
-    // Stage 3: Infrastructure-only attempt 1 -> rerun without waking LLM or opening a PR.
-    if (
-      summary.allInfra &&
-      config.autoRerunInfra &&
-      targetRun.runAttempt === 1 &&
-      !existingState.rerunRunIds.includes(targetRun.id)
-    ) {
-      let rerunApplied = false;
-      if (options.applyRerun) {
-        try {
-          await provider.rerunFailedJobs({
-            host: repoInfo.host,
-            owner: repoInfo.owner,
-            repo: repoInfo.repo,
-            runId: targetRun.id,
-          });
-          rerunApplied = true;
-          existingState.rerunRunIds.push(targetRun.id);
-          existingState.attempts.push({
-            sig12: summary.sig12,
-            signatureKey: summary.signatureKey,
-            headSha: tipSha,
-            runId: targetRun.id,
-            status: 'rerun_infra',
-            at: checkedAt,
-            reason:
-              'Auto-reran failed jobs after infrastructure signature match',
-          });
-        } catch (err) {
-          throw new AutofixCiRefusal(
-            'rerun_failed',
-            `Failed to re-run infrastructure failure run ${targetRun.id}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-      return persistAndReturn({
-        action: 'rerun_infra',
-        actionable: !rerunApplied,
+    // Inspect failed runs in newest-first order so a deduped/cooldown failure
+    // on one workflow cannot starve an actionable failure on another workflow.
+    let firstDeduped: ProbeResult | null = null;
+    for (const targetRun of tipFailed) {
+      const { summary } = await analyzeFailedRun({
+        provider,
         host: repoInfo.host,
         owner: repoInfo.owner,
         repo: repoInfo.repo,
-        branch,
-        tipSha,
-        lastGreenSha,
-        checkedAt,
-        reason: rerunApplied
-          ? `Run ${targetRun.id} matched infrastructure-only failure patterns on attempt 1 and was re-run.`
-          : `Run ${targetRun.id} matched infrastructure-only failure patterns on attempt 1; rerun recommended instead of opening a fix PR.`,
-        failure: summary,
-        rerunApplied,
+        run: targetRun,
+        infraFailurePatterns: config.infraFailurePatterns,
       });
-    }
 
-    // Stage 4a: Remote open PR deduplication by failure signature.
-    const duplicatePr = managedOpenPrs.find((pr) =>
-      prMatchesSignature(pr, summary.sig12),
-    );
-    if (duplicatePr) {
-      return persistAndReturn({
-        action: 'deduped_remote_pr',
-        actionable: false,
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        branch,
-        tipSha,
-        lastGreenSha,
-        checkedAt,
-        reason: `Open autofix-ci PR #${duplicatePr.number} already targets signature ${summary.sig12}.`,
-        failure: summary,
-        existingPr: {
-          number: duplicatePr.number,
-          url: duplicatePr.url,
-          headRefName: duplicatePr.headRefName,
-          isDraft: duplicatePr.isDraft,
-        },
-      });
-    }
-
-    // Stage 4b: Concurrency cap across open autofix-ci PRs targeting this branch.
-    if (managedOpenPrs.length >= config.maxOpenFixPrs) {
-      return persistAndReturn({
-        action: 'deduped_max_open_prs',
-        actionable: false,
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        branch,
-        tipSha,
-        lastGreenSha,
-        checkedAt,
-        reason: `${managedOpenPrs.length} open autofix-ci PR(s) already exist for ${branch} (limit maxOpenFixPrs=${config.maxOpenFixPrs}).`,
-        failure: summary,
-      });
-    }
-
-    // Stage 4c: Local signature cooldown / retry cap (bypassable with --force).
-    if (!options.force) {
-      const nowMs = now();
-      const recentForSig = existingState.attempts.filter(
-        (attempt) =>
-          attempt.sig12 === summary.sig12 && attempt.status !== 'rerun_infra',
-      );
-      const sameHeadRecent = recentForSig.find(
-        (attempt) =>
-          attempt.headSha === tipSha &&
-          nowMs - Date.parse(attempt.at) < CI_GUARD_LIMITS.signatureCooldownMs,
-      );
-      const within24h = recentForSig.filter(
-        (attempt) => nowMs - Date.parse(attempt.at) < 24 * 60 * 60 * 1000,
-      );
+      // Stage 3: Infrastructure-only attempt 1 -> rerun without waking LLM or opening a PR.
       if (
-        sameHeadRecent ||
-        within24h.length >= CI_GUARD_LIMITS.maxAttemptsPerSignature
+        summary.allInfra &&
+        config.autoRerunInfra &&
+        targetRun.runAttempt === 1 &&
+        !existingState.rerunRunIds.includes(targetRun.id)
       ) {
+        let rerunApplied = false;
+        if (options.applyRerun) {
+          try {
+            await provider.rerunFailedJobs({
+              host: repoInfo.host,
+              owner: repoInfo.owner,
+              repo: repoInfo.repo,
+              runId: targetRun.id,
+            });
+            rerunApplied = true;
+            existingState.rerunRunIds.push(targetRun.id);
+            existingState.attempts.push({
+              sig12: summary.sig12,
+              signatureKey: summary.signatureKey,
+              headSha: tipSha,
+              runId: targetRun.id,
+              status: 'rerun_infra',
+              at: checkedAt,
+              reason:
+                'Auto-reran failed jobs after infrastructure signature match',
+            });
+          } catch (err) {
+            throw new AutofixCiRefusal(
+              'rerun_failed',
+              `Failed to re-run infrastructure failure run ${targetRun.id}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
         return persistAndReturn({
-          action: 'deduped_cooldown',
+          action: 'rerun_infra',
+          actionable: !rerunApplied,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          tipSha,
+          lastGreenSha,
+          checkedAt,
+          reason: rerunApplied
+            ? `Run ${targetRun.id} matched infrastructure-only failure patterns on attempt 1 and was re-run.`
+            : `Run ${targetRun.id} matched infrastructure-only failure patterns on attempt 1; rerun recommended instead of opening a fix PR.`,
+          failure: summary,
+          rerunApplied,
+        });
+      }
+
+      // Stage 4a: Remote open PR deduplication by failure signature.
+      const duplicatePr = managedOpenPrs.find((pr) =>
+        prMatchesSignature(pr, summary.sig12),
+      );
+      if (duplicatePr) {
+        firstDeduped ??= {
+          action: 'deduped_remote_pr',
           actionable: false,
           host: repoInfo.host,
           owner: repoInfo.owner,
@@ -598,27 +544,91 @@ export async function runProbe(
           tipSha,
           lastGreenSha,
           checkedAt,
-          reason: sameHeadRecent
-            ? `Signature ${summary.sig12} on ${tipSha.slice(0, 12)} is in cooldown (last status: ${sameHeadRecent.status}).`
-            : `Signature ${summary.sig12} reached ${within24h.length}/${CI_GUARD_LIMITS.maxAttemptsPerSignature} attempts in the last 24h.`,
+          reason: `Open autofix-ci PR #${duplicatePr.number} already targets signature ${summary.sig12}.`,
           failure: summary,
-        });
+          existingPr: {
+            number: duplicatePr.number,
+            url: duplicatePr.url,
+            headRefName: duplicatePr.headRefName,
+            isDraft: duplicatePr.isDraft,
+          },
+        };
+        continue;
       }
+
+      // Stage 4b: Concurrency cap across open autofix-ci PRs targeting this branch.
+      if (managedOpenPrs.length >= config.maxOpenFixPrs) {
+        firstDeduped ??= {
+          action: 'deduped_max_open_prs',
+          actionable: false,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          tipSha,
+          lastGreenSha,
+          checkedAt,
+          reason: `${managedOpenPrs.length} open autofix-ci PR(s) already exist for ${branch} (limit maxOpenFixPrs=${config.maxOpenFixPrs}).`,
+          failure: summary,
+        };
+        continue;
+      }
+
+      // Stage 4c: Local signature cooldown / retry cap (bypassable with --force).
+      if (!options.force) {
+        const nowMs = now();
+        const recentForSig = existingState.attempts.filter(
+          (attempt) =>
+            attempt.sig12 === summary.sig12 && attempt.status !== 'rerun_infra',
+        );
+        const sameHeadRecent = recentForSig.find(
+          (attempt) =>
+            attempt.headSha === tipSha &&
+            nowMs - Date.parse(attempt.at) <
+              CI_GUARD_LIMITS.signatureCooldownMs,
+        );
+        const within24h = recentForSig.filter(
+          (attempt) => nowMs - Date.parse(attempt.at) < 24 * 60 * 60 * 1000,
+        );
+        if (
+          sameHeadRecent ||
+          within24h.length >= CI_GUARD_LIMITS.maxAttemptsPerSignature
+        ) {
+          firstDeduped ??= {
+            action: 'deduped_cooldown',
+            actionable: false,
+            host: repoInfo.host,
+            owner: repoInfo.owner,
+            repo: repoInfo.repo,
+            branch,
+            tipSha,
+            lastGreenSha,
+            checkedAt,
+            reason: sameHeadRecent
+              ? `Signature ${summary.sig12} on ${tipSha.slice(0, 12)} is in cooldown (last status: ${sameHeadRecent.status}).`
+              : `Signature ${summary.sig12} reached ${within24h.length}/${CI_GUARD_LIMITS.maxAttemptsPerSignature} attempts in the last 24h.`,
+            failure: summary,
+          };
+          continue;
+        }
+      }
+
+      return persistAndReturn({
+        action: 'fix',
+        actionable: true,
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        branch,
+        tipSha,
+        lastGreenSha,
+        checkedAt,
+        reason: `Actionable ${branch} CI failure in "${summary.workflowName}" (run ${summary.runId}, sig ${summary.sig12}).`,
+        failure: summary,
+      });
     }
 
-    return persistAndReturn({
-      action: 'fix',
-      actionable: true,
-      host: repoInfo.host,
-      owner: repoInfo.owner,
-      repo: repoInfo.repo,
-      branch,
-      tipSha,
-      lastGreenSha,
-      checkedAt,
-      reason: `Actionable ${branch} CI failure in "${summary.workflowName}" (run ${summary.runId}, sig ${summary.sig12}).`,
-      failure: summary,
-    });
+    return persistAndReturn(firstDeduped!);
   });
 }
 

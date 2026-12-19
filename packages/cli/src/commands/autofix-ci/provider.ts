@@ -228,16 +228,11 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     const raw = gh(
       'pr',
       'list',
-      '--repo',
-      `${repo.owner}/${repo.repo}`,
-      '--state',
-      'open',
-      '--base',
-      repo.baseBranch,
-      '--limit',
-      '100',
-      '--json',
-      'number,title,url,isDraft,headRefName,baseRefName,headRefOid,body',
+      `--repo=${repo.owner}/${repo.repo}`,
+      '--state=open',
+      `--base=${repo.baseBranch}`,
+      '--limit=100',
+      '--json=number,title,url,isDraft,headRefName,baseRefName,headRefOid,body',
     );
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
@@ -288,17 +283,12 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
       input.body,
       'pr',
       'create',
-      '--repo',
-      `${input.owner}/${input.repo}`,
+      `--repo=${input.owner}/${input.repo}`,
       '--draft',
-      '--base',
-      input.baseBranch,
-      '--head',
-      input.headRef,
-      '--title',
-      input.title,
-      '--body-file',
-      '-',
+      `--base=${input.baseBranch}`,
+      `--head=${input.headRef}`,
+      `--title=${input.title}`,
+      '--body-file=-',
     );
     const url = out
       .split('\n')

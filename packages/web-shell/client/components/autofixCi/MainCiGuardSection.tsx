@@ -114,6 +114,18 @@ const ZH_COPY: Copy = {
   saveFailed: '保存主干 CI 守护配置失败',
 };
 
+function safeExternalHref(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+      ? parsed.toString()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function healthBadgeClass(health: DaemonAutofixCiHealth): string {
   switch (health) {
     case 'healthy':
@@ -231,16 +243,21 @@ export function MainCiGuardSection({
             {copy.health[status.health]}
           </span>
         )}
-        {status?.openFixPrs[0] && (
-          <a
-            href={status.openFixPrs[0].url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-[11px] font-medium text-primary underline-offset-2 hover:underline"
-          >
-            {copy.draftPr} #{status.openFixPrs[0].number}
-          </a>
-        )}
+        {(() => {
+          const openPr = status?.openFixPrs[0];
+          const prHref = safeExternalHref(openPr?.url);
+          if (!openPr || !prHref) return null;
+          return (
+            <a
+              href={prHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] font-medium text-primary underline-offset-2 hover:underline"
+            >
+              {copy.draftPr} #{openPr.number}
+            </a>
+          );
+        })()}
         {status?.available && (
           <div className="ms-auto flex items-center gap-1.5">
             <Button

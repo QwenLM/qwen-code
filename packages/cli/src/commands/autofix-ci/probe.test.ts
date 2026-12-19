@@ -366,4 +366,115 @@ describe('autofix-ci probe funnel', () => {
     expect(capRes.action).toBe('deduped_max_open_prs');
     expect(capRes.actionable).toBe(false);
   });
+
+  it('rejects flag-like or invalid branch names before invoking provider', async () => {
+    await expect(
+      runProbe({
+        cwd: repoDir,
+        branch: '--upload-pack=evil',
+        provider: makeProvider({}),
+      }),
+    ).rejects.toThrow(/Invalid git branch name/);
+    await expect(
+      runProbe({
+        cwd: repoDir,
+        branch: 'main..other',
+        provider: makeProvider({}),
+      }),
+    ).rejects.toThrow(/Invalid git branch name/);
+  });
+
+  it('does not starve a second failing workflow on tipSha when the newest failed workflow is already deduped', async () => {
+    const tipSha = '777777777777777777777777';
+    const runs: CiWorkflowRun[] = [
+      {
+        id: 601,
+        name: 'Lint',
+        headSha: tipSha,
+        headBranch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: 'failure',
+        runAttempt: 1,
+        htmlUrl: 'https://github.com/acme/demo/actions/runs/601',
+        createdAt: '2026-12-19T05:05:00Z',
+        updatedAt: '2026-12-19T05:06:00Z',
+      },
+      {
+        id: 600,
+        name: 'Unit',
+        headSha: tipSha,
+        headBranch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: 'failure',
+        runAttempt: 1,
+        htmlUrl: 'https://github.com/acme/demo/actions/runs/600',
+        createdAt: '2026-12-19T05:00:00Z',
+        updatedAt: '2026-12-19T05:04:00Z',
+      },
+    ];
+    const provider: CiGuardProvider = {
+      ...makeProvider({ tipSha, runs }),
+      listRunJobs: async ({ runId }) => [
+        {
+          id: runId * 10,
+          name: runId === 601 ? 'eslint' : 'vitest',
+          status: 'completed',
+          conclusion: 'failure',
+          htmlUrl: `https://github.com/acme/demo/actions/runs/${runId}/job/${runId * 10}`,
+          steps: [
+            {
+              name: runId === 601 ? 'lint' : 'test',
+              status: 'completed',
+              conclusion: 'failure',
+              number: 1,
+            },
+          ],
+        },
+      ],
+      fetchJobLog: async ({ jobId }) =>
+        jobId === 6010
+          ? 'eslint\tFAIL src/lint.test.ts > lint rule'
+          : 'vitest\tFAIL src/unit.test.ts > math',
+    };
+
+    // Discover Lint signature first.
+    const lintProbe = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider,
+    });
+    expect(lintProbe.failure?.workflowName).toBe('Lint');
+    const lintSig = lintProbe.failure!.sig12;
+
+    // Now Lint already has an open PR, while maxOpenFixPrs=2 -> Unit must NOT be masked.
+    const nextProbe = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      configOverrides: { maxOpenFixPrs: 2 },
+      provider: {
+        ...provider,
+        listOpenPrs: async () => [
+          {
+            number: 99,
+            title: 'fix(ci): lint',
+            url: 'https://github.com/acme/demo/pull/99',
+            isDraft: true,
+            headRefName: `autofix-ci/main-${lintSig.slice(0, 8)}-7777777`,
+            baseRefName: 'main',
+            headRefOid: 'aaa',
+            body: formatAutofixCiMarker({
+              branch: 'main',
+              sig12: lintSig,
+              runId: 601,
+            }),
+          },
+        ],
+      },
+    });
+    expect(nextProbe.action).toBe('fix');
+    expect(nextProbe.actionable).toBe(true);
+    expect(nextProbe.failure?.workflowName).toBe('Unit');
+  });
 });

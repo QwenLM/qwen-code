@@ -251,6 +251,19 @@ export function EventInboxSidePane({
     }
 
     if (item.ciGuardAlert) {
+      const safeHref = (raw?: string): string | undefined => {
+        if (!raw) return undefined;
+        try {
+          const parsed = new URL(raw);
+          return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+            ? parsed.toString()
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const prHref = safeHref(item.ciGuardAlert.prUrl);
+      const runHref = safeHref(item.ciGuardAlert.runUrl);
       return (
         <div
           className={styles.fallbackCard}
@@ -275,24 +288,16 @@ export function EventInboxSidePane({
           </div>
           <p className={styles.fallbackMessage}>{item.ciGuardAlert.reason}</p>
           <div className={styles.fallbackActions}>
-            {item.ciGuardAlert.prUrl ? (
+            {prHref ? (
               <Button type="button" size="sm" asChild>
-                <a
-                  href={item.ciGuardAlert.prUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
+                <a href={prHref} target="_blank" rel="noopener noreferrer">
                   Draft PR #{item.ciGuardAlert.prNumber ?? ''}
                 </a>
               </Button>
             ) : null}
-            {item.ciGuardAlert.runUrl ? (
+            {runHref ? (
               <Button type="button" size="sm" variant="outline" asChild>
-                <a
-                  href={item.ciGuardAlert.runUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
+                <a href={runHref} target="_blank" rel="noopener noreferrer">
                   CI Run
                 </a>
               </Button>

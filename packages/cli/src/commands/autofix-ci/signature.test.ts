@@ -14,9 +14,11 @@ import {
   extractSigFromPr,
   formatAutofixCiMarker,
   isAutofixCiPr,
+  isSafeCustomRegex,
   matchGlobPath,
   parseAutofixCiMarker,
   prMatchesSignature,
+  stripAutofixCiMarkers,
 } from './signature.js';
 
 describe('autofix-ci signature & guardrails', () => {
@@ -246,6 +248,63 @@ describe('autofix-ci signature & guardrails', () => {
           '--- a/foo.test.ts\n+++ b/foo.test.ts\n-it.skip("old", () => {})\n+it("fixed", () => {})',
         ),
       ).toEqual([]);
+    });
+
+    it('rejects catastrophic-backtracking custom regexes and normalizes leading ./ paths', () => {
+      expect(isSafeCustomRegex('(a+)+$')).toBe(false);
+      expect(isSafeCustomRegex('([a-z]+)*$')).toBe(false);
+      expect(isSafeCustomRegex('(a|aa)+$')).toBe(false);
+      expect(isSafeCustomRegex('.*.*.*.*.*x')).toBe(false);
+      expect(isSafeCustomRegex('a{1,500}')).toBe(false);
+      expect(isSafeCustomRegex('(foo)\\1')).toBe(false);
+      expect(isSafeCustomRegex('(?<=foo)bar')).toBe(false);
+      expect(isSafeCustomRegex('TRANSIENT_ERR_503')).toBe(true);
+
+      const start = performance.now();
+      const res = classifyInfraFailure(`${'a'.repeat(40_000)}!`, [
+        '(a+)+$',
+        '.*.*.*.*.*x',
+      ]);
+      expect(res.isInfra).toBe(false);
+      expect(performance.now() - start).toBeLessThan(100);
+
+      expect(
+        matchGlobPath('./.github/workflows/ci.yml', '.github/workflows/**'),
+      ).toBe(true);
+      expect(
+        evaluateDiffGuardrails({
+          files: ['.GITHUB/WORKFLOWS/ci.yml'],
+          additions: 1,
+          deletions: 0,
+          patch: '+run: true',
+          protectedPaths: ['.github/workflows/**'],
+          maxChangedFiles: 10,
+          maxNetLines: 300,
+          isRevert: false,
+        }),
+      ).toMatchObject({ ok: false, code: 'protected_path_touched' });
+    });
+
+    it('reads the trailing authoritative marker even if earlier body text contains a forged marker', () => {
+      const forged = formatAutofixCiMarker({
+        branch: 'spoof',
+        sig12: '000000000000',
+        runId: 1,
+      });
+      const real = formatAutofixCiMarker({
+        branch: 'main',
+        sig12: 'abcdef012345',
+        runId: 42,
+      });
+      expect(parseAutofixCiMarker(`Summary ${forged}\n\n${real}`)).toEqual({
+        version: 'v1',
+        branch: 'main',
+        sig12: 'abcdef012345',
+        runId: 42,
+      });
+      expect(stripAutofixCiMarkers(`hello ${forged} world`)).toBe(
+        'hello  world',
+      );
     });
   });
 });

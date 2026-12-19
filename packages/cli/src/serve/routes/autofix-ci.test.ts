@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -280,5 +281,66 @@ describe('autofix-ci daemon routes', () => {
     };
     expect(json.available).toBe(false);
     expect(json.reason).toBe('not-a-repository');
+  });
+
+  it('rejects flag-like branch, ReDoS regexes, malformed settings.json overwrite, and symlinked settings.json', async () => {
+    const app = express();
+    app.use(express.json());
+    registerAutofixCiRoutes(app, {
+      boundWorkspace: primaryDir,
+      mutate: noopMutate,
+      isWorkspaceTrusted: () => true,
+    });
+    const listening = await listen(app);
+    server = listening.server;
+
+    // Invalid branch query param must return 400 (never swallowed as 200 unconfigured-remote).
+    const badQuery = await fetch(
+      `${listening.baseUrl}/autofix-ci/status?branch=--evil`,
+    );
+    expect(badQuery.status).toBe(400);
+
+    // Unsafe ReDoS regex pattern rejected with 400.
+    const redosPut = await fetch(`${listening.baseUrl}/autofix-ci/config`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ infraFailurePatterns: ['(a+)+$'] }),
+    });
+    expect(redosPut.status).toBe(400);
+
+    // Invalid git remote name rejected with 400.
+    const badRemotePut = await fetch(`${listening.baseUrl}/autofix-ci/config`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pushRemote: '--upload-pack=evil' }),
+    });
+    expect(badRemotePut.status).toBe(400);
+
+    // Malformed existing .qwen/settings.json returns 422 and is NEVER wiped.
+    mkdirSync(join(primaryDir, '.qwen'), { recursive: true });
+    const settingsPath = join(primaryDir, '.qwen', 'settings.json');
+    const brokenContent =
+      '{ // jsonc comment not valid strict json\n  "theme": "dark" }\n';
+    writeFileSync(settingsPath, brokenContent);
+    const malformedPut = await fetch(`${listening.baseUrl}/autofix-ci/config`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(malformedPut.status).toBe(422);
+    expect(readFileSync(settingsPath, 'utf8')).toBe(brokenContent);
+
+    // Symlinked .qwen/settings.json returns 400 and is NEVER replaced or followed.
+    const targetFile = join(plainDir, 'real-settings.json');
+    writeFileSync(targetFile, '{"keep":true}\n');
+    rmSync(settingsPath, { force: true });
+    symlinkSync(targetFile, settingsPath);
+    const symlinkPut = await fetch(`${listening.baseUrl}/autofix-ci/config`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(symlinkPut.status).toBe(400);
+    expect(readFileSync(targetFile, 'utf8')).toBe('{"keep":true}\n');
   });
 });

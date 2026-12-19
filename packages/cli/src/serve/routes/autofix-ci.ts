@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
@@ -20,9 +28,11 @@ import {
 } from '../../commands/autofix-ci/probe.js';
 import { runStatus } from '../../commands/autofix-ci/lifecycle.js';
 import { AutofixCiRefusal } from '../../commands/autofix-ci/refusal.js';
+import { isSafeCustomRegex } from '../../commands/autofix-ci/signature.js';
 import {
+  isValidGitRefName,
+  isValidRemoteName,
   loadCiGuardConfig,
-  readRegularJsonFile,
   resolveCloneRoot,
 } from '../../commands/autofix-ci/state.js';
 import { CI_GUARD_LIMITS } from '../../commands/autofix-ci/types.js';
@@ -34,9 +44,19 @@ import {
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 
+const NO_FOLLOW =
+  typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+
+const gitBranchStringSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine(isValidGitRefName, 'Invalid git branch name');
+
 const probeRequestSchema = z
   .object({
-    branch: z.string().trim().min(1).max(200).optional(),
+    branch: gitBranchStringSchema.optional(),
     applyRerun: z.boolean().optional(),
     force: z.boolean().optional(),
   })
@@ -45,7 +65,15 @@ const probeRequestSchema = z
 const configPatchSchema = z
   .object({
     enabled: z.boolean().optional(),
-    branch: z.string().trim().max(200).optional(),
+    branch: z
+      .string()
+      .trim()
+      .max(200)
+      .refine(
+        (v) => v.length === 0 || isValidGitRefName(v),
+        'Invalid git branch name',
+      )
+      .optional(),
     workflows: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
     ignoreWorkflows: z
       .array(z.string().trim().min(1).max(200))
@@ -81,10 +109,23 @@ const configPatchSchema = z
       .optional(),
     autoRerunInfra: z.boolean().optional(),
     infraFailurePatterns: z
-      .array(z.string().trim().min(1).max(200))
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .refine(isSafeCustomRegex, 'Unsafe or invalid regex pattern'),
+      )
       .max(20)
       .optional(),
-    pushRemote: z.string().trim().min(1).max(100).optional(),
+    pushRemote: z
+      .string()
+      .trim()
+      .min(1)
+      .max(100)
+      .refine(isValidRemoteName, 'Invalid git remote name')
+      .optional(),
     closeStaleDraftOnGreen: z.boolean().optional(),
   })
   .strict();
@@ -113,6 +154,7 @@ function mapRefusalStatus(code: AutofixCiRefusal['code']): number {
     case 'max_open_prs_reached':
       return 409;
     case 'not_git_repo':
+    case 'settings_unreadable':
       return 422;
     default:
       return 500;
@@ -218,17 +260,83 @@ function persistWorkspaceCiGuardPatch(
   workspaceCwd: string,
   patch: z.infer<typeof configPatchSchema>,
 ): void {
-  const settingsPath = join(workspaceCwd, '.qwen', 'settings.json');
-  const existingRaw = readRegularJsonFile(settingsPath);
-  const existingObj =
-    existingRaw &&
-    typeof existingRaw === 'object' &&
-    !Array.isArray(existingRaw)
-      ? ({ ...(existingRaw as Record<string, unknown>) } as Record<
-          string,
-          unknown
-        >)
-      : {};
+  const qwenDir = join(workspaceCwd, '.qwen');
+  try {
+    const dirStat = lstatSync(qwenDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        'Refusing to write inside a symlinked or non-directory .qwen path.',
+      );
+    }
+  } catch (err) {
+    if (err instanceof AutofixCiRefusal) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw new AutofixCiRefusal(
+        'settings_unreadable',
+        'Could not inspect workspace .qwen directory.',
+      );
+    }
+  }
+  const settingsPath = join(qwenDir, 'settings.json');
+  let existingObj: Record<string, unknown> = {};
+  let statExists = false;
+  try {
+    const lst = lstatSync(settingsPath);
+    statExists = true;
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        'Refusing to modify non-regular or symlinked .qwen/settings.json.',
+      );
+    }
+  } catch (err) {
+    if (err instanceof AutofixCiRefusal) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw new AutofixCiRefusal(
+        'settings_unreadable',
+        'Could not inspect existing .qwen/settings.json.',
+      );
+    }
+  }
+
+  if (statExists) {
+    let fd: number;
+    try {
+      fd = openSync(settingsPath, constants.O_RDONLY | NO_FOLLOW);
+    } catch {
+      throw new AutofixCiRefusal(
+        'settings_unreadable',
+        'Could not open existing .qwen/settings.json without following symlinks.',
+      );
+    }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.size > 1024 * 1024) {
+        throw new AutofixCiRefusal(
+          'settings_unreadable',
+          'Existing .qwen/settings.json is not a readable regular file.',
+        );
+      }
+      const parsed = JSON.parse(readFileSync(fd, 'utf8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new AutofixCiRefusal(
+          'settings_unreadable',
+          'Existing .qwen/settings.json must be a JSON object; refusing to overwrite.',
+        );
+      }
+      existingObj = { ...(parsed as Record<string, unknown>) };
+    } catch (err) {
+      if (err instanceof AutofixCiRefusal) throw err;
+      throw new AutofixCiRefusal(
+        'settings_unreadable',
+        'Existing .qwen/settings.json contains invalid JSON; refusing to overwrite existing settings.',
+      );
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   const existingCiGuard =
     existingObj['ciGuard'] &&
     typeof existingObj['ciGuard'] === 'object' &&
@@ -261,6 +369,13 @@ async function handleGetStatus(
     typeof req.query['branch'] === 'string' && req.query['branch'].trim()
       ? req.query['branch'].trim()
       : undefined;
+  if (branch !== undefined && !isValidGitRefName(branch)) {
+    res.status(400).json({
+      code: 'invalid_config',
+      error: `Invalid git branch name "${branch}".`,
+    });
+    return;
+  }
   try {
     const status = await readAutofixCiStatus(
       workspaceCwd,
@@ -398,6 +513,13 @@ async function handlePutConfig(
     res.status(200).json(status);
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
+    if (err instanceof AutofixCiRefusal) {
+      res.status(mapRefusalStatus(err.code)).json({
+        code: err.code,
+        error: err.message,
+      });
+      return;
+    }
     res.status(500).json({
       code: 'autofix_ci_config_failed',
       error: err instanceof Error ? err.message : String(err),
