@@ -44,7 +44,8 @@ import { FileOperation } from '../telemetry/metrics.js';
 import { getProgrammingLanguage } from '../telemetry/telemetry-utils.js';
 import { logFileOperation } from '../telemetry/loggers.js';
 import { FileOperationEvent } from '../telemetry/types.js';
-import { isAnyAutoMemPath } from '../memory/paths.js';
+import { AUTO_MEMORY_DIRNAME, isAnyAutoMemPath } from '../memory/paths.js';
+import { QWEN_DIR } from '../utils/paths.js';
 import { memoryFreshnessNote } from '../memory/memoryAge.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getFileReadDefaultPermission } from './file-read-permission.js';
@@ -403,6 +404,31 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       llmContent = result.llmContent || '';
     }
 
+    // `isAnyAutoMemPath` covers only the configured and user roots, so a
+    // trusted repo-local `.qwen/memory` topic needs its own containment check
+    // here. Keep it path-only: the recorder still decides trust and
+    // archive/index exclusions, and resolving every candidate root per read
+    // would pull git identity work into ordinary markdown reads.
+    const repoLocalRel = path.relative(
+      path.join(projectRoot, QWEN_DIR, AUTO_MEMORY_DIRNAME),
+      absPath,
+    );
+    const isRepoLocalMem =
+      repoLocalRel !== '' &&
+      !repoLocalRel.startsWith('..') &&
+      !path.isAbsolute(repoLocalRel);
+    if (
+      !signal.aborted &&
+      result.llmContent &&
+      !result.emptyTextRange &&
+      (isAutoMem || isRepoLocalMem) &&
+      this.config.getMemoryRecallMode?.() === 'legacy'
+    ) {
+      this.config
+        .getMemoryManager()
+        .usage?.record(this.config, absPath, 'read');
+    }
+
     // For memory files, prepend a per-file staleness caveat so the model knows
     // the content is a point-in-time snapshot and may be stale.
     if (typeof llmContent === 'string' && isAutoMem) {
@@ -411,16 +437,6 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       // (which would leave `stats` undefined).
       try {
         const memStat = stats ?? (await fs.stat(contentPath));
-        if (
-          !signal.aborted &&
-          result.llmContent &&
-          !result.emptyTextRange &&
-          this.config.getMemoryRecallMode?.() === 'legacy'
-        ) {
-          this.config
-            .getMemoryManager()
-            .usage?.record(this.config, absPath, 'read');
-        }
         const note = memoryFreshnessNote(memStat.mtimeMs);
         if (note) {
           llmContent = note + llmContent;
