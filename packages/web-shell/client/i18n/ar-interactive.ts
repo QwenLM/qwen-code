@@ -671,6 +671,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitMode.worktree': 'شجرة عمل (Worktree)',
   'gitMode.worktreeDesc': 'ينشئ نسخة معزولة عند إرسال رسالتك الأولى',
   'gitMode.confirmBranch': 'إنشاء فرع',
+  'gitMode.worktreeBaseRefLabel': 'المرجع الأساسي',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint':
+    'اختياري — اترك المرجع فارغًا لاستخدام HEAD الحالي، واترك الفرع فارغًا للبقاء منفصلًا',
+  'gitMode.confirmWorktree': 'إنشاء worktree',
   'gitMode.resetToCurrent': 'إعادة التعيين إلى الفرع الحالي',
   'gitLog.title': 'السجل',
   'gitLog.subtitle': (v) => `${v?.['count'] ?? 0} إيداعات`,
@@ -776,6 +781,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sessionsOverview.bindPrFailed': 'فشل ربط طلب السحب',
   'sessionsOverview.bindPrUnavailable':
     'مساحة العمل هذه ليست مستودع git، لذا لا يمكن البحث عن أرقام PR. الصق رابط PR الكامل بدلًا من ذلك.',
+  'sessionsOverview.boundPrsLabel': 'طلبات السحب المرتبطة',
+  'sessionsOverview.unbindPrAction': (v) =>
+    `إزالة طلب السحب #${v?.['number'] ?? ''}`,
+  'sessionsOverview.unbindPrFailed': 'فشل إلغاء ربط طلب السحب',
   'workspace.paneLabel': (v) => `مساحة العمل: ${v?.['name'] ?? ''}`,
   'agent.back': 'رجوع',
   'agent.builtInBadge': '(مدمج)',
@@ -2623,6 +2632,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'افتح دردشة أخرى أولًا لحذف الجلسة الحالية التي بلا مساحة عمل',
   'sidebar.deleteConfirmDescription': (v) =>
     `حذف "${v?.['name'] ?? ''}"؟ لا يمكن التراجع عن هذا الإجراء.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'تُحذف مساحات العمل المُدارة النظيفة تلقائيًا، بينما تبقى مساحات العمل التي بها تغييرات غير مُثبتة على القرص.',
   'sidebar.clients': (v) =>
     arPlural(
       v?.['count'],
@@ -3064,11 +3075,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsNoWorkspace': 'لا تتوفر مساحة عمل بعد لعرض طلبات السحب لها.',
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
-  'prCommand.usage': 'الاستخدام: /pr <number | url>',
+  'prCommand.usage':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr <number | url>',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':
@@ -3080,6 +3092,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'prCommand.bindFailed': (v) => `فشل ربط طلب السحب #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `فشل ربط طلب السحب #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbound': (v) =>
+    `تم إلغاء ربط طلب السحب #${v?.number ?? ''} بهذه الجلسة: ${v?.url ?? ''}`,
+  'prCommand.notBound': (v) =>
+    `طلب السحب #${v?.number ?? ''} غير مرتبط بهذه الجلسة.`,
+  'prCommand.urlMismatch': (v) =>
+    `طلب السحب #${v?.number ?? ''} مرتبط برابط مختلف في هذه الجلسة: ${v?.url ?? ''}`,
+  'prCommand.unbindFailed': (v) =>
+    `فشل إلغاء ربط طلب السحب #${v?.number ?? ''}.`,
+  'prCommand.unbindFailedWithMessage': (v) =>
+    `فشل إلغاء ربط طلب السحب #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbindUnsupported':
+    'لا تدعم هذه الخدمة الخلفية إلغاء ربط طلبات السحب.',
   'prCommand.readFailed': 'تعذر قراءة ارتباطات طلبات السحب لهذه الجلسة.',
   'prCommand.attachmentsUnsupported': 'أزل المرفقات قبل استخدام /pr.',
   'local.agents': 'إدارة الوكلاء الفرعيين',

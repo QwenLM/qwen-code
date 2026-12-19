@@ -97,14 +97,16 @@ describe('chats-dir index byte-budget classes', () => {
   const reads = (dir: string) => readdirCalls.get(dir) ?? 0;
 
   it('prunes each byte-budget class independently without evicting the other class', async () => {
-    // 20 shared-class dirs x ~848.7 KiB overflow the 16 MiB shared budget.
+    // 20 shared-class dirs x 848,732 B (~828.8 KiB) overflow the 16 MiB shared
+    // budget.
     const shared: string[] = [];
     for (let i = 0; i < 20; i++) {
       shared.push(makeDir('qwen-s6-cls-shared-', 4000, i));
     }
     for (const dir of shared)
       await expect(lookup(dir)).resolves.toBe(SESSION_A);
-    // Two oversized-class dirs (~17 MiB each) fit the 64 MiB oversized budget.
+    // Two oversized-class dirs (16,960,732 B ~16.2 MiB each) fit the 64 MiB
+    // oversized budget.
     const oversized = [
       makeDir('qwen-s6-cls-over-', 80_000, 100),
       makeDir('qwen-s6-cls-over-', 80_000, 101),
@@ -145,7 +147,7 @@ describe('chats-dir index byte-budget classes', () => {
     await expect(lookup(oversized)).resolves.toBe(SESSION_A);
     expect(reads(oversized)).toBe(1);
 
-    // ~67.9 MiB: above the 64 MiB oversized cap, served uncached.
+    // 67,840,732 B ~64.7 MiB: above the 64 MiB oversized cap, served uncached.
     const huge = makeDir('qwen-s6-cls-huge-', 320_000, 201);
     await expect(lookup(huge)).resolves.toBe(SESSION_A);
     expect(reads(huge)).toBe(1);
