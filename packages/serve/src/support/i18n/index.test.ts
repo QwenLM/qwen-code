@@ -149,6 +149,24 @@ describe('language normalization', () => {
     expect(getCurrentLanguage()).toBe('ar');
     expect(t('show version info')).toBe('عرض معلومات الإصدار');
   });
+
+  it('normalizes Swedish locale variants before loading translations', async () => {
+    const { initializeI18n, getCurrentLanguage, t } = await import(
+      './index.js'
+    );
+    const { resolveSupportedLanguage } = await import(
+      '@qwen-code/settings/i18n/languages.js'
+    );
+
+    expect(resolveSupportedLanguage('sv')).toBe('sv');
+    expect(resolveSupportedLanguage('sv-SE')).toBe('sv');
+    expect(resolveSupportedLanguage('sv_SE.UTF-8')).toBe('sv');
+
+    await initializeI18n('sv_SE.UTF-8');
+
+    expect(getCurrentLanguage()).toBe('sv');
+    expect(t('show version info')).toBe('visa versionsinformation');
+  });
 });
 
 describe('supported language resolution', () => {

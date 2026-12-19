@@ -17,6 +17,7 @@ export type SupportedLanguage =
   | 'fr'
   | 'ca'
   | 'ar'
+  | 'sv'
   | string;
 
 export interface LanguageDefinition {
