@@ -422,7 +422,11 @@ it('pins request-attribution fallback precedence and runtime fallback defaults',
     route('https://c.example/v1', 'KEY_C'),
   ];
   const cases: Array<
-    [ReturnType<typeof request>, Array<ReturnType<typeof route>>, string | undefined]
+    [
+      ReturnType<typeof request>,
+      Array<ReturnType<typeof route>>,
+      string | undefined,
+    ]
   > = [
     [
       request('https://a.example/v1', 'KEY_B'),
