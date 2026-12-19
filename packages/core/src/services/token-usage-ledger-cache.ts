@@ -545,6 +545,7 @@ function isValidDiskSummary(
     if (
       !isObj(dayEntry) ||
       typeof dayEntry['day'] !== 'string' ||
+      !dayEntry['day'].startsWith(`${expected.month}-`) ||
       seenDays.has(dayEntry['day']) ||
       !Array.isArray(dayEntry['models'])
     ) {
@@ -585,7 +586,8 @@ function isValidDiskSummary(
   }
   if (
     value['latestDay'] !== undefined &&
-    typeof value['latestDay'] !== 'string'
+    (typeof value['latestDay'] !== 'string' ||
+      value['latestDay'].slice(0, 7) !== expected.month)
   ) {
     return false;
   }

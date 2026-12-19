@@ -882,6 +882,51 @@ describe('token-usage-ledger-cache (active incremental & completed disk summary)
     const execOutOfMonth = structuredClone(validDisk);
     execOutOfMonth.executionRecords[0].localDate = '2026-12-10';
     await expectRejected(execOutOfMonth);
+
+    // Date coherence: an out-of-month day must be rejected even when
+    // latestDay/latestDayRecords are forged to match it.
+    const forgedForeignDay = structuredClone(validDisk);
+    forgedForeignDay.days = [structuredClone(validDisk.days[0])];
+    forgedForeignDay.days[0].day = '2027-01-10';
+    forgedForeignDay.days[0].models[0].totals.inputTokens = 999;
+    forgedForeignDay.latestDay = '2027-01-10';
+    forgedForeignDay.latestDayRecords = [
+      {
+        ...structuredClone(validDisk.latestDayRecords[0]),
+        localDate: '2027-01-10',
+        localMonth: '2027-01',
+      },
+    ];
+    await expectRejected(forgedForeignDay);
+
+    // Date coherence: an extra out-of-month day with latestDay unchanged.
+    const extraForeignDay = structuredClone(validDisk);
+    const foreignDay = structuredClone(validDisk.days[0]);
+    foreignDay.day = '2027-02-10';
+    foreignDay.models[0].totals.inputTokens = 777;
+    extraForeignDay.days.push(foreignDay);
+    await expectRejected(extraForeignDay);
+
+    // Date coherence: latestDay itself must stay within the summary month
+    // even when every days[] entry is in-month and its evidence matches.
+    const forgedLatestDay = structuredClone(validDisk);
+    forgedLatestDay.latestDay = '2027-01-10';
+    forgedLatestDay.latestDayRecords = [
+      {
+        ...structuredClone(validDisk.latestDayRecords[0]),
+        localDate: '2027-01-10',
+        localMonth: '2027-01',
+      },
+    ];
+    await expectRejected(forgedLatestDay);
+
+    // The untampered summary is still accepted with zero ledger streams.
+    fs.writeFileSync(diskCachePath, JSON.stringify(validDisk), 'utf8');
+    streamSpy.mockClear();
+    const benign = await loadTokenUsageDailyByModel('2026-11-01', new Map());
+    expect(streamSpy).not.toHaveBeenCalled();
+    expect(benign.get('2026-11-10')?.get('model-a')?.inputTokens).toBe(100);
+    expect(benign.get('2026-11-11')?.get('model-b')?.inputTokens).toBe(200);
   });
 
   it('logs a debug trace when the completed-month disk cache fails for a non-ENOENT reason', async () => {

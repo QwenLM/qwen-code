@@ -535,8 +535,9 @@ function acquireUsageRecordLockSync(
  * another reclaimer already removed the stale lock. Residual window: a third
  * appender keeping the lock path occupied, or a filesystem without hard-link
  * support, can exhaust the restore retry; the quarantined fresh lock is then
- * left in place to age out (with a debug trace) rather than deleting the live
- * holder's only lock copy.
+ * left in place as an inert orphan (a 0-byte file with no automatic
+ * reclamation, produced only by this rare exhaustion path) with a debug
+ * trace, rather than deleting the live holder's only lock copy.
  */
 function reclaimStaleLockSync(lockPath: string, stale: fs.BigIntStats): void {
   const quarantined = `${lockPath}.reclaim.${randomUUID()}`;

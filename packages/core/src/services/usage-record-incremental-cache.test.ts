@@ -748,6 +748,80 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     ]);
   });
 
+  it('lock refresh utimes only while the lock identity matches the acquired one', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 18, 10, 0, 0));
+    // Match production's realpathSync resolution so the spy guard fires on
+    // macOS too (/var -> /private/var).
+    const ledger = path.join(fs.realpathSync(root), 'usage_record.jsonl');
+    const lockPath = `${ledger}.lock`;
+
+    let utimesCalls = 0;
+    const origUtimes = fs.utimesSync;
+    vi.spyOn(fs, 'utimesSync').mockImplementation((p, atime, mtime) => {
+      if (String(p) === lockPath) utimesCalls++;
+      return origUtimes(p, atime, mtime);
+    });
+
+    // Each batch's first write spans >1s so the next record triggers a
+    // refresh attempt.
+    const origWriteLine = jsonl.writeLineSync;
+    let writesInBatch = 0;
+    vi.spyOn(jsonl, 'writeLineSync').mockImplementation((file, record) => {
+      const result = origWriteLine(file, record);
+      if (writesInBatch++ === 0) {
+        vi.setSystemTime(new Date(Date.now() + 6_000));
+      }
+      return result;
+    });
+
+    // Identity matches: the refresh must utimes the lock.
+    writesInBatch = 0;
+    appendUsageRecordsLockedSync(ledger, [
+      makeUsageRecord('gate-match-1', 1),
+      makeUsageRecord('gate-match-2', 2),
+    ]);
+    expect(utimesCalls).toBeGreaterThanOrEqual(1);
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    // Identity differs: report a different inode for the lock so the refresh
+    // gate must refuse to touch it.
+    const realLstatSync = fs.lstatSync.bind(fs);
+    let gateReads = 0;
+    vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+      const stats = realLstatSync(target, opts as { bigint: true });
+      if (String(target) === lockPath) {
+        gateReads++;
+        return Object.assign(
+          Object.create(Object.getPrototypeOf(stats)),
+          stats,
+          { ino: stats.ino + 1n },
+        );
+      }
+      return stats;
+    });
+    const utimesBeforeMismatch = utimesCalls;
+    writesInBatch = 0;
+    appendUsageRecordsLockedSync(ledger, [
+      makeUsageRecord('gate-mismatch-1', 3),
+      makeUsageRecord('gate-mismatch-2', 4),
+    ]);
+    expect(gateReads).toBeGreaterThanOrEqual(1);
+    expect(utimesCalls).toBe(utimesBeforeMismatch);
+
+    const lines = fs
+      .readFileSync(ledger, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as UsageSummaryRecord);
+    expect(lines.map((r) => r.sessionId)).toEqual([
+      'gate-match-1',
+      'gate-match-2',
+      'gate-mismatch-1',
+      'gate-mismatch-2',
+    ]);
+  });
+
   it('a fresh-lock contender appends within the bounded wait without deleting the holder lock', async () => {
     const ledger = path.join(root, 'usage_record.jsonl');
     const lockPath = `${ledger}.lock`;
