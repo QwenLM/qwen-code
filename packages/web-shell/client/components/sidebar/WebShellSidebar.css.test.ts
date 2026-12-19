@@ -201,30 +201,50 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
-  it('styles the background-running icon with the background token and breathes its svg without a 1px ring', () => {
+  it('styles status shapes with 14px / 1.7 stroke, a halo-free unread dot, and calm running-only motion', () => {
     expect(sidebarCss).toMatch(
       /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);/,
     );
-    expect(sidebarCss).toMatch(
-      /\.sessionBackgroundRunning\s+svg\s*\{[^}]*animation:\s*sidebarStatusBreathe/,
-    );
+    expect(sidebarCss).not.toMatch(/sidebarStatusBreathe/);
+    expect(sidebarCss).not.toMatch(/\.sessionStatusDotRetrying\s+svg\s*\{/);
     expect(sidebarCss).not.toMatch(/\.sessionConcurrentBackground\b/);
-    expect(sidebarCss).toMatch(
-      /\.sessionStatusShape\.sessionStatusShape\s+svg\s*\{[^}]*color:\s*inherit;/,
-    );
+    expect(declsOf('.sessionStatusDot').get('box-shadow')).toBe('none');
+    expect(declsOf('.sessionStatusDot').get('animation')).toBe('none');
+    const shapeSvg = declsOf('.sessionStatusShape.sessionStatusShape svg');
+    expect(shapeSvg.get('width')).toBe('14px');
+    expect(shapeSvg.get('height')).toBe('14px');
+    expect(shapeSvg.get('stroke-width')).toBe('1.7');
+    expect(shapeSvg.get('color')).toBe('inherit');
   });
 
-  it('shares theme colors across expanded dots, chips and the collapsed rail', () => {
+  it('declares explicit per-theme session status tokens for dark and light themes without muddy foreground mixes', () => {
     const appCss = readFileSync(
       new URL('../../App.module.css', import.meta.url),
       'utf8',
     );
-    const tokens = declsOf('.app', appCss);
-    for (const state of ['approval', 'question', 'background']) {
-      expect(tokens.get(`--session-${state}-color`)).toContain(
-        'var(--foreground)',
-      );
+    const darkTokens = declsOf('.themeDark', appCss);
+    const lightTokens = declsOf('.themeLight', appCss);
+    for (const state of [
+      'approval',
+      'question',
+      'retrying',
+      'error',
+      'running',
+      'background',
+    ]) {
+      const token = `--session-${state}-color`;
+      const darkVal = darkTokens.get(token);
+      const lightVal = lightTokens.get(token);
+      expect(darkVal, `.themeDark ${token}`).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(lightVal, `.themeLight ${token}`).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(lightVal, `${token} differs by theme`).not.toBe(darkVal);
     }
+    expect(darkTokens.get('--session-continuation-color')).toBe(
+      'var(--muted-foreground)',
+    );
+    expect(lightTokens.get('--session-continuation-color')).toBe(
+      'var(--muted-foreground)',
+    );
     for (const [state, chip] of [
       ['Approval', '.sessionAttention'],
       ['Question', '.sessionAttentionUserInput'],
@@ -247,7 +267,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
-  it('aligns the running status icon with the global running blue token', () => {
+  it('aligns running icons and collapsed parent running badges on the session running blue token and softens Recent badges', () => {
     let baseColor: string | undefined;
     let runningColor: string | undefined;
     let baseOrder = -1;
@@ -269,9 +289,43 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       }
     });
 
-    expect(baseColor).toMatch(/^var\(\s*--agent-blue-500(?:\s*,|\s*\))/);
-    expect(runningColor).toMatch(/^var\(\s*--status-running-fg(?:\s*,|\s*\))/);
+    expect(baseColor).toMatch(/^var\(\s*--session-running-color(?:\s*,|\s*\))/);
+    expect(runningColor).toMatch(
+      /^var\(\s*--session-running-color(?:\s*,|\s*\))/,
+    );
     expect(runningOrder).toBeGreaterThan(baseOrder);
+
+    const treeRunning = declsOf(
+      ".sessionTreeToggle[data-child-status='running']",
+    );
+    expect(treeRunning.get('color')).toContain('--session-running-color');
+    expect(treeRunning.get('color')).not.toContain('--success-color');
+    expect(sidebarCss).toMatch(
+      /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s+svg\s*\{[^}]*stroke-width:\s*2\.2;[^}]*animation:\s*sidebarSpin/,
+    );
+    expect(mediaText(/prefers-reduced-motion: reduce/)).toMatch(
+      /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s+svg\s*\{[^}]*animation:\s*none;/,
+    );
+
+    for (const badge of [
+      'sessionAttention',
+      'sessionContinuation',
+      'sessionRetryingBadge',
+      'sessionErrorBadge',
+      'sessionBackgroundBadge',
+    ]) {
+      expect(
+        declsOf(`.sessionSecondaryMeta .${badge}`).get('min-height'),
+        `.sessionSecondaryMeta .${badge} aligns to secondary-meta height`,
+      ).toBe('var(--session-secondary-meta-height)');
+    }
+
+    expect(sidebarCss).toMatch(
+      /\.sidebar\s+\[data-testid='recent-sessions'\]\s+:is\([^)]*\.sessionAttention[^)]*\.sessionContinuation[^)]*\.sessionRetryingBadge[^)]*\.sessionErrorBadge[^)]*\)\s*\{[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\s+\[data-testid='recent-sessions'\]\s+\.sessionRow:not\(\.detailedRow\)\s+:is\([^)]*\.sessionAttention[^)]*\)\s*\{[^}]*padding-inline:\s*2px;/,
+    );
   });
 
   it('hides the trailing markers whenever the overlay is revealed', () => {
@@ -280,6 +334,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       'sessionLoading',
       'sessionAttention',
       'sessionRetryingBadge',
+      'sessionErrorBadge',
       'sessionSourceIcon',
     ]) {
       expect(sidebarCss).toMatch(

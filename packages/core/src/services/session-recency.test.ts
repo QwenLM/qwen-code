@@ -11,6 +11,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeSessionRecency,
+  stageSessionRecency,
+  stageTranscriptRecency,
+  captureTranscriptIdentity,
   readSessionRecency,
   readSessionRecencyAsync,
   readSessionRecencyOutcomeAsync,
@@ -42,6 +45,81 @@ describe('session recency', () => {
     );
     expect(initializeSessionRecency(file, CREATED)).toBe(PROMPT);
     expect(fs.readdirSync(root)).toEqual([`${SESSION_ID}.recency.json`]);
+  });
+
+  it('publishes only after flushing and lets a concurrent turn win', async () => {
+    const result = await stageSessionRecency(file, CREATED, (commit) => {
+      expect(fs.existsSync(file)).toBe(false);
+      recordSessionRecency(file, 'turn', Date.parse(PROMPT));
+      return commit();
+    });
+    expect(result).toBe(PROMPT);
+    expect(readSessionRecency(file)).toBe(PROMPT);
+    expect(fs.readdirSync(root)).toEqual([`${SESSION_ID}.recency.json`]);
+  });
+
+  it('removes a staged stamp if the archive fence rejects publication', async () => {
+    expect(
+      await stageSessionRecency(file, CREATED, () => undefined),
+    ).toBeUndefined();
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('publishes a staged transcript stamp while the transcript only grows', async () => {
+    const transcript = path.join(root, `${SESSION_ID}.jsonl`);
+    fs.writeFileSync(transcript, '{"turn":1}\n');
+    const observed = await captureTranscriptIdentity(transcript);
+    fs.appendFileSync(transcript, '{"turn":2}\n');
+    expect(
+      await stageTranscriptRecency(
+        file,
+        CREATED,
+        transcript,
+        transcript,
+        observed,
+      ),
+    ).toBe(CREATED);
+    expect(readSessionRecency(file)).toBe(CREATED);
+    expect(fs.readdirSync(root).sort()).toEqual([
+      `${SESSION_ID}.jsonl`,
+      `${SESSION_ID}.recency.json`,
+    ]);
+  });
+
+  it('refuses a staged stamp when the transcript was replaced before staging began', async () => {
+    const transcript = path.join(root, `${SESSION_ID}.jsonl`);
+    fs.writeFileSync(transcript, '{"turn":1}\n');
+    const observed = await captureTranscriptIdentity(transcript);
+    // Renamed over the path, the way archive maintenance replaces a
+    // transcript; rm+create can hand back the very inode that was freed.
+    const replacement = path.join(root, 'replacement.jsonl');
+    fs.writeFileSync(replacement, '{"turn":2}\n');
+    fs.renameSync(replacement, transcript);
+    expect(
+      await stageTranscriptRecency(
+        file,
+        CREATED,
+        transcript,
+        transcript,
+        observed,
+      ),
+    ).toBeUndefined();
+    expect(fs.readdirSync(root)).toEqual([`${SESSION_ID}.jsonl`]);
+  });
+
+  it('refuses a staged stamp for a transcript with no captured identity', async () => {
+    const transcript = path.join(root, `${SESSION_ID}.jsonl`);
+    expect(await captureTranscriptIdentity(transcript)).toBeUndefined();
+    expect(
+      await stageTranscriptRecency(
+        file,
+        CREATED,
+        transcript,
+        transcript,
+        undefined,
+      ),
+    ).toBeUndefined();
+    expect(fs.readdirSync(root)).toEqual([]);
   });
 
   it('deduplicates the same turn and advances new turns despite a backwards clock', () => {

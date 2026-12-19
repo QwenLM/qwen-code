@@ -19,6 +19,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { RunningRingIcon } from './SessionStatusIcon';
 import {
   getSessionCatalogStore,
   peekSessionCatalogSummary,
@@ -181,7 +182,9 @@ export function SessionTreeToggleButton({
       }}
     >
       {collapsedStatus ? (
-        <span className={dotClassName} aria-hidden="true" />
+        <span className={dotClassName} aria-hidden="true">
+          {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
+        </span>
       ) : null}
       <span aria-hidden="true">{tree.childCount}</span>
       {tree.expanded ? (
