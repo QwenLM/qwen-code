@@ -2744,7 +2744,11 @@ printf '%s\\n' '{"jobs":[]}'
         { name: REPORTER_STEP, conclusion: 'failure' },
         { name: 'Complete job', conclusion: 'success' },
       ]);
-    const classify = (jobs, annotations) => {
+    const classify = (
+      jobs,
+      annotations,
+      { workflow = 'Managed Agent gate', attempt = '1' } = {},
+    ) => {
       const tmp = mkdtempSync(join(tmpdir(), 'infra-classify-'));
       try {
         const bin = join(tmp, 'bin');
@@ -2774,7 +2778,8 @@ printf '%s\\n' '{"jobs":[]}'
             env: {
               PATH: `${bin}:${process.env.PATH}`,
               RUNNER_TEMP: tmp,
-              RUN_ATTEMPT: '1',
+              RUN_ATTEMPT: attempt,
+              WORKFLOW_NAME: workflow,
               REPO: 'QwenLM/qwen-code',
               GH_TOKEN: 'fake',
               INFRA_FAILURE_SIGNATURES: infraStep.env.INFRA_FAILURE_SIGNATURES,
@@ -2790,6 +2795,48 @@ printf '%s\\n' '{"jobs":[]}'
         rmSync(tmp, { recursive: true, force: true });
       }
     };
+
+    it('classifies only exhausted E2E artifact download timeouts for a first-attempt rerun', () => {
+      const retry = 'Download build artifact (retry)';
+      const timeout = (name) =>
+        `The action '${name}' has timed out after 10 minutes.`;
+      const opts = { workflow: 'E2E Tests' };
+      const job = failedJob(1001, 9001, [
+        { name: 'Download build artifact', conclusion: 'success' },
+        { name: retry, conclusion: 'failure' },
+        { name: 'Run E2E tests', conclusion: 'skipped' },
+      ]);
+      const annotations = { 9001: timeout(retry) };
+      const testFailure = failedJob(1002, 9002, [
+        { name: retry, conclusion: 'success' },
+        { name: 'Run E2E tests', conclusion: 'failure' },
+      ]);
+      expect(classify([job], annotations, opts)).toContain('infra_only=true');
+      expect(classify([job], annotations, { ...opts, attempt: '2' })).toContain(
+        'infra_only=false',
+      );
+      expect(
+        classify([job], { 9001: timeout('Download build artifact') }, opts),
+      ).toContain('infra_only=false');
+      expect(classify([testFailure], { 9002: timeout(retry) }, opts)).toContain(
+        'infra_only=false',
+      );
+      expect(
+        classify(
+          [job, testFailure],
+          { ...annotations, 9002: 'AssertionError' },
+          opts,
+        ),
+      ).toContain('infra_only=false');
+      expect(
+        classify(
+          [job, { ...testFailure, conclusion: 'cancelled' }],
+          annotations,
+          opts,
+        ),
+      ).toContain('infra_only=false');
+      expect(classify([job], annotations)).toContain('infra_only=false');
+    });
 
     it('reruns when the only unannotated failure is the gate reporter', () => {
       // This PR's run 38936748280: the lane died with its runner while the
@@ -3055,7 +3102,9 @@ printf '%s\\n' '{"jobs":[]}'
         /test_markers<<QWEN_TEST_MARKERS_[0-9a-f]+\nQWEN_TEST_MARKERS_[0-9a-f]+\n$/,
       );
       expect(body).toContain('### `Managed Agent gate` failed');
-      expect(body).toContain('GitHub runner infrastructure failed');
+      expect(body).toContain(
+        'CI infrastructure failed; this result does not identify a test regression.',
+      );
       // A certified job list must not carry the degradation sentence.
       expect(body).not.toContain('could not be read in full');
 
