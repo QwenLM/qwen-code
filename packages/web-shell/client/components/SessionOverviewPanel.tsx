@@ -52,6 +52,7 @@ import {
 } from 'lucide-react';
 import {
   type ColumnDef,
+  type HeaderContext,
   type PaginationState,
   type RowSelectionState,
   type SortingState,
@@ -700,7 +701,8 @@ function SessionOverviewPanelInner({
   // Inline rename state — mirrors the sidebar's double-click/rename flow.
   const [editingCard, setEditingCard] = useState<SessionCard | null>(null);
   const [editingName, setEditingName] = useState('');
-  const focusSortAfterRenameRef = useRef(false);
+  const isRenamingRef = useRef(false);
+  isRenamingRef.current = editingCard !== null;
   const editingIdentity = editingCard
     ? getSessionIdentity(editingCard)
     : undefined;
@@ -2047,6 +2049,29 @@ function SessionOverviewPanelInner({
     [filteredCards, rowSelection],
   );
 
+  // Keep the Time button mounted when a catalog refresh rebuilds the columns.
+  const renderTimeHeader = useCallback(
+    ({ column }: HeaderContext<OverviewDisplayRow, unknown>) => (
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="px-0 text-sm"
+        onClick={(event) => {
+          if (isRenamingRef.current) {
+            cancelRename();
+            event.currentTarget.focus();
+          }
+          column.toggleSorting();
+        }}
+      >
+        {t('sessionsOverview.time')}
+        <ArrowUpDownIcon className="size-3" />
+      </Button>
+    ),
+    [cancelRename, t],
+  );
+
   const columns = useMemo<ColumnDef<OverviewDisplayRow>[]>(
     () => [
       {
@@ -2443,31 +2468,7 @@ function SessionOverviewPanelInner({
       {
         id: 'updatedAt',
         accessorFn: (row) => row.card.updatedAt ?? '',
-        header: ({ column }) => (
-          <Button
-            ref={(button) => {
-              // Ending rename recreates the header; focus its new button.
-              if (button && focusSortAfterRenameRef.current) {
-                focusSortAfterRenameRef.current = false;
-                button.focus();
-              }
-            }}
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="px-0 text-sm"
-            onClick={() => {
-              if (editingIdentity) {
-                focusSortAfterRenameRef.current = true;
-                cancelRename();
-              }
-              column.toggleSorting();
-            }}
-          >
-            {t('sessionsOverview.time')}
-            <ArrowUpDownIcon className="size-3" />
-          </Button>
-        ),
+        header: renderTimeHeader,
         cell: ({ row }) => (
           <span className="block max-w-full truncate text-xs text-current">
             {row.original.card.updatedAt
@@ -2716,6 +2717,7 @@ function SessionOverviewPanelInner({
       registeredWorkspaces,
       restoreWorktree,
       restoreWorktreeEnabled,
+      renderTimeHeader,
       restoringIds,
       selectedIdentityCount,
       sessionMetadataEnabled,
