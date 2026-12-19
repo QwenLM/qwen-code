@@ -7,6 +7,7 @@ const {
   mockReadFileSync,
   mockStatSync,
   mockRealpathSync,
+  mockTmpdir,
   mockGetUploadUrl,
   mockUploadToCdn,
   mockSendMessage,
@@ -15,6 +16,7 @@ const {
   mockReadFileSync: vi.fn(),
   mockStatSync: vi.fn(),
   mockRealpathSync: vi.fn((p: string) => p),
+  mockTmpdir: vi.fn(() => '/tmp'),
   mockGetUploadUrl: vi.fn(),
   mockUploadToCdn: vi.fn(),
   mockSendMessage: vi.fn(),
@@ -27,7 +29,7 @@ const PNG_HEADER = Buffer.from([
 ]);
 
 vi.mock('node:os', () => ({
-  tmpdir: () => '/tmp',
+  tmpdir: mockTmpdir,
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -242,8 +244,9 @@ describe('validateImagePath', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     // Restore default mock behaviour: identity pass-through for realpath,
-    // regular file, small size, PNG magic in readSync.
+    // /tmp as tmpdir, regular file, small size, PNG magic in readSync.
     mockRealpathSync.mockImplementation((p: string) => p);
+    mockTmpdir.mockReturnValue('/tmp');
     mockStatSync.mockReturnValue({
       isFile: () => true,
       size: 100,
@@ -306,6 +309,64 @@ describe('validateImagePath', () => {
     });
 
     expect(validateImagePath(imagePath, [workspaceDir])).toBe(imagePath);
+  });
+
+  describe('when an allowed directory does not exist', () => {
+    // On most Windows machines there is no \\tmp, and TEMP can point to a
+    // deleted folder.
+    const workspaceDir = 'D:\\WorkGroup\\QwenCode\\002';
+    const missingWorkspaceDir = 'D:\\Deleted';
+    const realpathWithMissingDirs = (imagePath: string) => (p: string) => {
+      if (p === '/tmp/' || p === '/tmp' || p.includes('Deleted')) {
+        throw new Error(`ENOENT: no such file or directory, lstat '${p}'`);
+      }
+      if (p.includes('hello.png')) return imagePath;
+      if (p.includes('QwenCode\\002')) return workspaceDir;
+      return p;
+    };
+
+    it('still allows an image inside the workspace directory', () => {
+      const imagePath = `${workspaceDir}\\hello.png`;
+      mockRealpathSync.mockImplementation(realpathWithMissingDirs(imagePath));
+
+      expect(
+        validateImagePath(imagePath, [missingWorkspaceDir, workspaceDir]),
+      ).toBe(imagePath);
+    });
+
+    it('still rejects an image outside the allowed directories', () => {
+      const imagePath = 'D:\\Other\\hello.png';
+      mockRealpathSync.mockImplementation(realpathWithMissingDirs(imagePath));
+
+      expect(() =>
+        validateImagePath(imagePath, [missingWorkspaceDir, workspaceDir]),
+      ).toThrow('Image path outside allowed directories');
+    });
+  });
+
+  it('allows images under the real path of /tmp, as on macOS', () => {
+    const imagePath = path.resolve('/tmp/photo.png');
+    const realImagePath = '/private/tmp/photo.png';
+    mockRealpathSync.mockImplementation((p: string) => {
+      if (p === '/tmp/') return '/private/tmp';
+      if (p === imagePath) return realImagePath;
+      return p;
+    });
+
+    expect(validateImagePath(imagePath, [])).toBe(realImagePath);
+  });
+
+  it('allows images under the real path of tmpdir(), as on macOS', () => {
+    const imagePath = path.resolve('/var/folders/xy/photo.png');
+    const realImagePath = '/private/var/folders/xy/photo.png';
+    mockTmpdir.mockReturnValue('/var/folders/xy');
+    mockRealpathSync.mockImplementation((p: string) => {
+      if (p === '/var/folders/xy') return '/private/var/folders/xy';
+      if (p === imagePath) return realImagePath;
+      return p;
+    });
+
+    expect(validateImagePath(imagePath, [])).toBe(realImagePath);
   });
 
   it('rejects Windows paths in a sibling directory with the same prefix', () => {

@@ -113,6 +113,19 @@ export function detectImageMime(data: Buffer): string {
 }
 
 /**
+ * The real path of an allowed directory, or nothing when it doesn't exist:
+ * nothing can be inside it, and it must not block the other directories. On
+ * Windows `/tmp` means `\tmp` on the current drive and is usually missing.
+ */
+function realDir(dir: string): string[] {
+  try {
+    return [realpathSync(dir) + '/'];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Validate and resolve an image path before reading.
  *
  * Security: prevents AI-controlled [IMAGE: ...] markers from reading
@@ -157,10 +170,10 @@ export function validateImagePath(
   // resolve symlinks (e.g. /tmp → /private/tmp on macOS).
   const ALLOWED_DIRS = [
     '/tmp/',
-    realpathSync('/tmp/') + '/',
+    ...realDir('/tmp/'),
     tmpdir() + '/',
-    realpathSync(tmpdir()) + '/',
-    ...workspaceDirs.map((d) => realpathSync(resolve(d)) + '/'),
+    ...realDir(tmpdir()),
+    ...workspaceDirs.flatMap((d) => realDir(resolve(d))),
   ];
 
   if (!ALLOWED_DIRS.some((dir) => isInsideAllowedDir(real, dir))) {
