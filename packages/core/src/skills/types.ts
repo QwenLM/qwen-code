@@ -323,11 +323,14 @@ export function parseAllowedToolsField(
  * Parses the optional `mcp` frontmatter field: MCP server names this skill
  * depends on. Accepts a list of names or a single string (#17317). A list is
  * taken as written, so a comma inside an element stays part of that name. A
- * string is a flow-style list (`[jira, confluence]`, which the simple parser
- * used as a fallback hands over verbatim) or the documented comma-separated
- * shorthand (`mcp: "github, notion"`), and padding never becomes part of a
- * name (#17323 F4, R14-1). Anything else, a malformed list included, is
- * ignored so it never breaks skill loading.
+ * string is the documented comma-separated shorthand (`mcp: "github, notion"`)
+ * or, on one bracketed line, a list the simple parser used as a fallback
+ * hands over as written; padding never becomes part of a name (#17323 F4,
+ * R14-1). From that fallback a mapping, a block scalar's header, an anchor, a
+ * tag, an alias and a value it could not read arrive as text as well, so an
+ * element of the shorthand counts as a name only by its characters (#17323
+ * R23-1). Anything else, a malformed list included, is ignored so it never
+ * breaks skill loading.
  */
 export function parseMcpServersField(
   frontmatter: Record<string, unknown>,
@@ -346,24 +349,23 @@ export function parseMcpServersField(
 }
 
 /**
- * A string `mcp:` value as a list: a flow-style list is parsed as YAML, any
- * other string is the comma-separated shorthand.
+ * A name in the comma-separated shorthand of a string `mcp:` field: the
+ * characters `qwen mcp add` accepts for a server. That rule lives in the
+ * serve package, which depends on this one, so it is written out here.
+ */
+const SHORTHAND_NAME = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * A string `mcp:` value as a list: a bracketed one is a flow list, parsed as
+ * YAML; any other is the comma-separated shorthand.
  */
 function parseMcpList(value: string): unknown[] {
   const text = value.trim();
-  // From the simple parser's fallback a flow mapping, a block scalar header
-  // or a tagged or anchored collection arrives as text too; none of them
-  // names a server. A decoded name may start with the same characters
-  // (`"&ops"`), so only the structure itself is dropped (#17323 R21-8).
-  if (
-    /^\{|^[|>](?:[1-9][+-]|[+-][1-9]|[1-9]|[+-])?\s*(?:#.*)?$|^[!&]\S*\s*[[{]/.test(
-      text,
-    )
-  ) {
-    return [];
-  }
   if (!text.startsWith('[')) {
-    return value.split(',');
+    return value
+      .split(',')
+      .map((name) => name.trim())
+      .filter((name) => SHORTHAND_NAME.test(name));
   }
   try {
     const list: unknown = parseYaml(value, { schema: 'core' });

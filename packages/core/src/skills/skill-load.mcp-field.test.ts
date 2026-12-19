@@ -68,7 +68,6 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
       'jira',
       'confluence',
     ]);
-    expect(mcpServers('mcp: "&ops"\n' + tabIndented)).toEqual(['&ops']);
   });
 
   it('reads a name the simple parser was handed with quotes or a comment', () => {
@@ -97,16 +96,17 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
       'c',
     ]);
   });
-  it('cuts a comment after a plain name that holds an apostrophe', () => {
-    // #17323 R18-1: an apostrophe in a plain name is a character of the
-    // name, not the start of a quoted scalar — after a comma too.
+  it('cuts a comment after a plain value that holds an apostrophe', () => {
+    // #17323 R18-1: an apostrophe in a plain value is a character of the
+    // value, not the start of a quoted scalar — after a comma too — so the
+    // comment is cut where it starts. #17323 R23-1: what is left of the
+    // shorthand is then read by the rule for names.
     const tabIndented = 'x:\n\ty: 1';
-    expect(mcpServers("mcp: o'brien # don't\n" + tabIndented)).toEqual([
-      "o'brien",
-    ]);
     expect(mcpServers("mcp: jira, 'brien # note\n" + tabIndented)).toEqual([
       'jira',
-      "'brien",
+    ]);
+    expect(mcpServers("mcp: o'brien, jira # don't\n" + tabIndented)).toEqual([
+      'jira',
     ]);
   });
   it('reads a flow list the fallback hands over with an anchor in it', () => {
@@ -122,8 +122,9 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     ]);
   });
   it('ignores a value the fallback hands over that names no servers', () => {
-    // #17323 R21-7, R21-8: a flow mapping, a block scalar header, an
-    // anchored node and an unclosed list all arrive as text.
+    // #17323 R21-7, R21-8, R23-1: a flow mapping, a block scalar header, an
+    // anchored, tagged or aliased node, a mapping, a reserved first
+    // character, an unclosed quote and an unclosed list all arrive as text.
     const tabIndented = 'x:\n\ty: 1';
     expect(
       mcpServers('mcp: {jira: {command: npx}}\n' + tabIndented),
@@ -133,9 +134,17 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     expect(mcpServers('mcp: |-\n' + tabIndented)).toBeUndefined();
     expect(mcpServers('mcp: >+\n' + tabIndented)).toBeUndefined();
     expect(mcpServers('mcp: !!seq [jira]\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: !!seq &a [jira]\n' + tabIndented)).toBeUndefined();
+    expect(
+      mcpServers('refs: &ops jira\nmcp: [*ops]\n' + tabIndented),
+    ).toBeUndefined();
     expect(
       mcpServers('mcp: &a {command: npx}\n' + tabIndented),
     ).toBeUndefined();
+    expect(mcpServers('mcp: *ops\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: @ops\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: a: b\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: "jira\n' + tabIndented)).toBeUndefined();
     expect(mcpServers('mcp: [unclosed\n' + tabIndented)).toBeUndefined();
     expect(mcpServers('mcp: []')).toBeUndefined();
     expect(mcpServers('mcp: [jira, 42]')).toEqual(['jira']);
@@ -144,13 +153,36 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     // #17323 R16-1: a `#` or a quote inside a decoded name is data, so the
     // repair for the fallback must not touch it.
     expect(mcpServers('mcp: ["jira #1"]')).toEqual(['jira #1']);
-    expect(mcpServers('mcp: "jira #1"')).toEqual(['jira #1']);
     expect(mcpServers('mcp: ["#ops"]')).toEqual(['#ops']);
-    // #17323 R21-8, round 22: a decoded name may start with a character
-    // that opens YAML structure; the structure alone is what gets dropped.
-    expect(mcpServers('mcp: "&ops"')).toEqual(['&ops']);
-    expect(mcpServers('mcp: "&ops, jira"')).toEqual(['&ops', 'jira']);
-    expect(mcpServers('mcp: "!ops"')).toEqual(['!ops']);
-    expect(mcpServers('mcp: ">ops"')).toEqual(['>ops']);
+    expect(mcpServers('mcp: ["&ops", "jira #1"]')).toEqual(['&ops', 'jira #1']);
+  });
+  it('takes a name from the shorthand only as a server is named when added', () => {
+    // #17323 R23-1: a string is split on commas, and an element counts only
+    // with the characters `qwen mcp add` accepts. A decoded element with
+    // others is dropped like one; the rest of the shorthand stands.
+    expect(mcpServers('mcp: jira, confluence-2')).toEqual([
+      'jira',
+      'confluence-2',
+    ]);
+    expect(mcpServers('mcp: "{ops}, jira"')).toEqual(['jira']);
+    expect(mcpServers('mcp: "&ops, jira"')).toEqual(['jira']);
+    expect(mcpServers('mcp: "jira #1"')).toBeUndefined();
+    expect(mcpServers('mcp: "!ops"')).toBeUndefined();
+    expect(mcpServers('mcp: ">ops"')).toBeUndefined();
+  });
+  it('reads no list that spans lines from frontmatter the YAML parser rejected', () => {
+    // #17323 R23-1: the fallback parser reads a value one line at a time,
+    // for every field alike, so `mcp` is read from such frontmatter in its
+    // one-line forms only. The same list reads correctly — and in full —
+    // from frontmatter the YAML parser accepts.
+    const tabIndented = 'x:\n\ty: 1';
+    expect(
+      mcpServers('mcp: [\n  jira,\n  confluence\n]\n' + tabIndented),
+    ).toBeUndefined();
+    expect(mcpServers('mcp:\n    - jira\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: [\n  jira,\n  confluence\n]')).toEqual([
+      'jira',
+      'confluence',
+    ]);
   });
 });
