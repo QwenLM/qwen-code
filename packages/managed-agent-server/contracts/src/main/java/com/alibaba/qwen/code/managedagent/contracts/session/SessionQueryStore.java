@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.contracts.session;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
@@ -56,6 +57,11 @@ public interface SessionQueryStore {
 
     public SessionPage listSessions(String tenantId, String actorId, Long beforeCreatedAt,
             String beforeSessionId, int limit, String archiveState, String titleQuery);
+
+    public default SessionSearchResult searchSessions(String tenantId, String actorId,
+            String query, String archiveState, String workspaceId, int limit) {
+        throw new UnsupportedOperationException("Session search is unavailable");
+    }
 
     public Map<String, WebShellLifecycleOperation> findLatestLifecycleOperations(String tenantId, List<String> sessionIds);
 

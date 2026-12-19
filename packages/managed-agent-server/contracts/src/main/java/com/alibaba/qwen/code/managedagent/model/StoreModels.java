@@ -374,6 +374,18 @@ public final class StoreModels {
         }
     }
 
+    public record SessionSearchMatch(String field, String snippet,
+            Integer matchStart, Integer matchEnd, String role) {
+    }
+
+    public record SessionSearchHit(SessionRecord session,
+            SessionSearchMatch match) {
+    }
+
+    public record SessionSearchResult(List<SessionSearchHit> hits,
+            boolean truncated, Map<String, SessionWorktreeStore.Descriptor> worktrees) {
+    }
+
     /** The fields of a Turn that its public view shows, without its input. */
     public record TurnSummary(String sessionId, String turnId, String status,
             long createdAt, Long completedAt, String errorCode) {

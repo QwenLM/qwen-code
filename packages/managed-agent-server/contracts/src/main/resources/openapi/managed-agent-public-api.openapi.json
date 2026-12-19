@@ -1684,6 +1684,47 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/sessions/search": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellSearchSessions",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized WebShell sessions matching the query by title or message content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/sessions/get": {
       "post": {
         "tags": ["WebShell"],
@@ -13072,6 +13113,95 @@
             "type": ["string", "null"],
             "maxLength": 512,
             "description": "Case-insensitive literal title substring, with surrounding whitespace stripped. Empty means no title filter; %, _ and backslash are literal. Applied before pagination. Cursors are bound to the stripped query and archiveState; listing is not a snapshot across title or archive changes."
+          }
+        }
+      },
+      "WebShellSessionSearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Case-insensitive literal search query matched against session titles and user/assistant message text."
+          },
+          "archiveState": {
+            "type": ["string", "null"],
+            "enum": ["unarchived", "archived", "all", null],
+            "default": "all",
+            "description": "Filter by session archive state. Omission defaults to all readable, undeleted sessions."
+          },
+          "workspaceId": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "description": "Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results."
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          }
+        }
+      },
+      "WebShellSessionSearchMatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field"],
+        "properties": {
+          "field": {
+            "type": "string",
+            "enum": ["title", "content"]
+          },
+          "snippet": {
+            "type": ["string", "null"],
+            "description": "Plain-text excerpt around the content match, or null for title matches."
+          },
+          "matchStart": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Inclusive UTF-16 char offset of the match start within snippet, or null for title matches."
+          },
+          "matchEnd": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Exclusive UTF-16 char offset of the match end within snippet, or null for title matches."
+          },
+          "role": {
+            "type": ["string", "null"],
+            "enum": ["user", "assistant", null],
+            "description": "Message role for content matches, or null for title matches."
+          }
+        }
+      },
+      "WebShellSessionSearchHit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session", "match"],
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/WebShellSession"
+          },
+          "match": {
+            "$ref": "#/components/schemas/WebShellSessionSearchMatch"
+          }
+        }
+      },
+      "WebShellSessionSearchResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["data", "truncated"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellSessionSearchHit"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },

@@ -135,7 +135,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
+        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.sessionContentSearch(),
+                assembly.eventJournal(),
                 assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
                 assembly.sessionPolicies(), assembly.lifecycleOperations(), assembly.executionOperations());
         this.eventJournal = assembly.eventJournal();
