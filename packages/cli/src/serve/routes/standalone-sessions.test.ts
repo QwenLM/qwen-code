@@ -488,6 +488,59 @@ describe('standalone session routes', () => {
     );
   });
 
+  it('answers 304 on the recomputed path when fetch sends Cache-Control: no-cache alongside a matching If-None-Match', async () => {
+    const { service, mutate } = createHarness();
+    const sessions = Array.from({ length: 8 }, (_, i) => ({
+      sessionId: `session-${i}-0123456789abcdef`,
+      title: `Conversation ${i} with a reasonably long title`,
+      workingDirectory: `/home/user/projects/example-${i}`,
+      createdAt: '2026-12-10T10:00:00.000Z',
+      updatedAt: '2026-12-10T10:05:00.000Z',
+      model: 'qwen3-coder-plus',
+      approvalMode: 'default',
+      state: 'idle',
+    }));
+    // Always return a recomputed result (cold-arm / unwatched path) rather than
+    // the fast-path `result: undefined` shortcut.
+    service.listConditional.mockResolvedValue({
+      etag: 'W/"standalone-recomputed"',
+      result: { sessions },
+    } as never);
+
+    const app = express();
+    app.use(express.json());
+    app.use(gzipJsonResponses());
+    registerStandaloneSessionRoutes(app, {
+      service: service as unknown as StandaloneSessionService,
+      mutate,
+      sendBridgeError,
+      isWorkspaceTrusted: () => true,
+    });
+
+    // WHATWG fetch() (browsers and Node undici) appends Cache-Control: no-cache
+    // whenever a caller supplies If-None-Match, which makes Express's req.fresh
+    // return false even when the recomputed ETag matches.
+    const revalidated = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip')
+      .set('Cache-Control', 'no-cache')
+      .set('If-None-Match', 'W/"standalone-recomputed"');
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
+    expect(revalidated.headers['cache-control']).toBe('private, no-cache');
+    expect(revalidated.headers['etag']).toBe('W/"standalone-recomputed"');
+    expect(revalidated.headers['vary']).toContain('Accept-Encoding');
+
+    const stale = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip')
+      .set('Cache-Control', 'no-cache')
+      .set('If-None-Match', 'W/"standalone-stale"');
+    expect(stale.status).toBe(200);
+    expect(stale.headers['etag']).toBe('W/"standalone-recomputed"');
+    expect(stale.body).toEqual({ sessions });
+  });
+
   it('aborts a standalone catalog scan when the request disconnects', async () => {
     const { app, service } = createHarness();
     let listSignal: AbortSignal | undefined;

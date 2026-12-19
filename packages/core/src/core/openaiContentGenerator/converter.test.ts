@@ -3337,7 +3337,7 @@ describe('OpenAIContentConverter', () => {
       ...(parameters === undefined ? {} : { parameters }),
     });
 
-    it('compiles a stable tool schema only once', async () => {
+    it('reuses cloned tool schemas and revalidates edits under the same name', async () => {
       const tools = toolsOf(
         schemaTool('stable', {
           type: 'object',
@@ -3347,9 +3347,20 @@ describe('OpenAIContentConverter', () => {
       const compileStrict = vi.spyOn(SchemaValidator, 'compileStrict');
 
       try {
-        await converter.convertLlmToolsToOpenAI(tools);
-        await converter.convertLlmToolsToOpenAI(tools);
+        const first = await converter.convertLlmToolsToOpenAI(tools);
+        expect(
+          await converter.convertLlmToolsToOpenAI(structuredClone(tools)),
+        ).toEqual(first);
         expect(compileStrict).toHaveBeenCalledTimes(1);
+        const changed = { type: 'object', propertees: {} };
+        const reloaded = toolsOf(schemaTool('stable', changed));
+        await converter.convertLlmToolsToOpenAI(reloaded);
+        expect(compileStrict).toHaveBeenCalledTimes(2);
+        expect(compileStrict.mock.results.at(-1)?.value).not.toBeNull();
+        Reflect.deleteProperty(changed, 'propertees');
+        await converter.convertLlmToolsToOpenAI(reloaded);
+        expect(compileStrict).toHaveBeenCalledTimes(3);
+        expect(compileStrict.mock.results.at(-1)?.value).toBeNull();
       } finally {
         compileStrict.mockRestore();
       }

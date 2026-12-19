@@ -63,6 +63,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/sessions/recovery/dismiss',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery/dismiss',
+  },
+  {
+    method: 'POST',
     path: '/sessions/catalog',
     attribution: 'handler_resolved',
     route: 'POST /sessions/catalog',
@@ -174,6 +180,30 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/turn-index',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/turn-index',
+  },
+  {
+    method: 'PUT',
+    path: '/session/:id/bookmarks/:turnId',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/bookmarks/:turnId',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/bookmarks/:turnId',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/bookmarks/:turnId',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/compact',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/compact',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/turn-chapter-title',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/turn-chapter-title',
   },
   {
     method: 'GET',
@@ -429,6 +459,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/external-records',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/external-records',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/generate',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/generate',
@@ -450,6 +486,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/cancel',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/cancel',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/retry-now',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/retry-now',
   },
   {
     method: 'DELETE',
@@ -552,6 +594,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/mid-turn-messages/send-now',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/mid-turn-messages/send-now',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mid-turn-messages/reorder',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mid-turn-messages/reorder',
   },
   {
     method: 'DELETE',
@@ -1034,8 +1082,66 @@ function computeDaemonTelemetryRoute(
   ) {
     return { route: 'POST /internal/hosted-harness/v1/instance:drain' };
   }
+  const managedPkgAction = path.match(
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/(prepare|inspect|preview)$/,
+  );
+  if (method === 'POST' && managedPkgAction?.[1]) {
+    return {
+      route: `POST /internal/hosted-harness/v1/managed-packages/${managedPkgAction[1]}`,
+    };
+  }
+  const linkedPkgAction = path.match(
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/linked\/(prepare|inspect|preview)$/,
+  );
+  if (method === 'POST' && linkedPkgAction?.[1]) {
+    return {
+      route: `POST /internal/hosted-harness/v1/managed-packages/linked/${linkedPkgAction[1]}`,
+    };
+  }
+  if (
+    method === 'GET' &&
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/[^/]+\/archive$/.test(
+      path,
+    )
+  ) {
+    return {
+      route: 'GET /internal/hosted-harness/v1/managed-packages/:id/archive',
+    };
+  }
+  if (
+    method === 'DELETE' &&
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/[^/]+$/.test(path)
+  ) {
+    return { route: 'DELETE /internal/hosted-harness/v1/managed-packages/:id' };
+  }
+  if (
+    method === 'POST' &&
+    /^\/workspaces\/[^/]+\/managed-packages\/prepare$/.test(path)
+  ) {
+    return { route: 'POST /workspaces/:workspace/managed-packages/prepare' };
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/[^/]+\/managed-packages\/[^/]+\/archive$/.test(path)
+  ) {
+    return {
+      route: 'GET /workspaces/:workspace/managed-packages/:id/archive',
+    };
+  }
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
+  }
+  if (method === 'GET' && path === '/daemon/model-health') {
+    return { route: 'GET /daemon/model-health' };
+  }
+  if (method === 'POST' && path === '/daemon/model-health/provider') {
+    return { route: 'POST /daemon/model-health/provider' };
+  }
+  if ((method === 'GET' || method === 'POST') && path === '/daemon/cleanup') {
+    return { route: `${method} /daemon/cleanup` };
+  }
+  if (method === 'GET' && path === '/daemon/storage/inventory') {
+    return { route: 'GET /daemon/storage/inventory' };
   }
   if (method === 'GET' && path === '/events/multiplex') {
     // The physical stream is process-global and may carry subscriptions for
@@ -1137,6 +1243,18 @@ function computeDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceTurnIndex[1]),
     };
   }
+  const workspaceTurnBookmarks = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/bookmarks\/[^/]+$/,
+  );
+  if (
+    workspaceTurnBookmarks?.[1] &&
+    (method === 'PUT' || method === 'DELETE')
+  ) {
+    return {
+      route: `${method} /workspaces/:workspace/session/:id/bookmarks/:turnId`,
+      sessionId: decodePathSegment(workspaceTurnBookmarks[1]),
+    };
+  }
   const workspaceTurnHooks = path.match(
     /^\/workspaces\/[^/]+\/session\/([^/]+)\/turns\/[^/]+\/hooks$/,
   );
@@ -1183,9 +1301,31 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/watches$/i.test(path)) {
     return { route: 'POST /autofix-pr/watches' };
   }
+  if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
+    return { route: 'GET /autofix-pr/fleet' };
+  }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics$/i.test(path)) {
+    return { route: 'GET /autofix-pr/watch-diagnostics' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/pause$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/pause' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/resume' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/audit' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
+  const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
+  if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
+    return { route: 'PATCH /workspace/hooks/state' };
+  }
+  if (method === 'DELETE' && normalized === '/workspace/hooks') {
+    return { route: 'DELETE /workspace/hooks' };
+  }
   if (pluralWorkspacePrefix.test(path)) {
-    const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
+    const suffix = normalized;
     if (method === 'POST' && suffix === '/workspace/language') {
       return { route: 'POST /workspaces/:workspace/language' };
     }

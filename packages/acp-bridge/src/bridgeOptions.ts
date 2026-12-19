@@ -17,6 +17,7 @@ import type {
   SubSessionWorkspaceBinding,
 } from '@qwen-code/qwen-code-core';
 import {
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
@@ -33,6 +34,7 @@ import type {
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
 import type { PromptLedgerRecord } from './prompt-ledger.js';
+import type { SharedSessionReaper } from './shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
@@ -351,6 +353,11 @@ export interface BridgeOptions {
    * lifecycle operations.
    */
   sessionLifecycle?: BridgeSessionLifecycle;
+  /**
+   * Optional diagnostic callback invoked when an ACP control-plane status/RPC
+   * call settles or times out. Callback errors are ignored.
+   */
+  onControlRpcOutcome?: (outcome: { timedOut: boolean }) => void;
   /**
    * Per-session SSE replay ring depth. Sets `ringSize` on every
    * `new EventBus(...)` the bridge constructs (both fresh sessions
@@ -684,6 +691,12 @@ export interface BridgeOptions {
    */
   sessionReapIntervalMs?: number;
   /**
+   * Optional daemon-wide shared session reaper scheduler. When provided,
+   * the bridge participates in the shared timer only while it holds one or
+   * more active sessions, avoiding per-workspace idle timers.
+   */
+  sharedSessionReaper?: SharedSessionReaper;
+  /**
    * A session with zero SSE subscribers and no active prompt that has
    * not received a heartbeat for this many milliseconds is reaped.
    * Note: `clientIds.size` is intentionally NOT checked — the reaper
@@ -710,9 +723,8 @@ export interface BridgeOptions {
    * `0` (the default for direct bridge embedders) preserves the original
    * behavior: close fires immediately when the session is idle. Library
    * consumers embedding the bridge directly are unaffected unless they opt in
-   * by setting this value. `qwen serve` defaults this to `90000` (90 s) for
-   * both prompt-settle and last-client-detach retention (at most four
-   * detached-retained entries per workspace runtime); pass
+   * by setting this value. `qwen serve` defaults this to `300000` (5 min) for
+   * both prompt-settle and last-client-detach retention; pass
    * `--session-prompt-settled-close-grace-ms 0` to restore immediate close.
    *
    * The grace hold lives in `entryIsAutoCloseCandidate`, which gates
@@ -722,6 +734,25 @@ export interface BridgeOptions {
    * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum number of detached idle sessions retained hot within the
+   * `sessionPromptSettledCloseGraceMs` window per workspace bridge.
+   *
+   * `0` disables detached retention (immediate close on last detach);
+   * `Infinity` allows retention up to `maxSessions - 1`. When omitted,
+   * bridges configured with an explicit `maxSessions` (and `qwen serve`)
+   * adaptively derive `clamp(Math.floor(maxSessions / 4), 4, 16)`, while
+   * direct bridge embedders that omit both keep the legacy cap of `4`.
+   */
+  maxDetachedRetainedSessions?: number;
+  /**
+   * Short TTL (in ms) for reusing a recently refreshed `generatedUi` receipt
+   * during warm session attaches when no context/MCP/config/workspace
+   * invalidation has occurred. `0` (default for direct bridge embedders)
+   * always re-queries the owner on attach; `qwen serve` enables a short
+   * window (`15000` ms) invalidated immediately on config/MCP/workspace reload.
+   */
+  generatedUiRefreshCacheTtlMs?: number;
   /**
    * Maximum number of concurrent live sessions (including in-flight spawns and
    * cold restores) hosted by a single ACP child process for this workspace.
@@ -783,6 +814,15 @@ export interface BridgeOptions {
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
+  onUpdateAutofixWatch?: (request: {
+    callerSessionId: string;
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+    takeOver?: boolean;
+    assertCallerPromptActive: () => void;
+  }) => Promise<void>;
   /** Handles one child-initiated Channel delivery attempt. The bridge
    * authenticates the session and publishes the sanitized result event. */
   onChannelDelivery?: ChannelDeliveryHandler;
@@ -812,7 +852,11 @@ export type ClientMcpMessageSender = (
 
 /** Ceilings on sub-session arguments arriving over `extMethod`. The child is a
  * separate process, so this trust boundary keeps its own enforcement. */
-export { MAX_SUB_SESSION_PROMPT_CHARS, MAX_SUB_SESSION_WORKSPACE_CHARS };
+export {
+  MAX_SUB_SESSION_DEPENDENCIES,
+  MAX_SUB_SESSION_PROMPT_CHARS,
+  MAX_SUB_SESSION_WORKSPACE_CHARS,
+};
 
 /** Ceiling on the sub-session display name. It is a label — the launcher
  * truncates it to 60 chars for display anyway. */
@@ -824,6 +868,15 @@ export const MAX_SUB_SESSION_NAME_CHARS = 200;
  */
 export interface CreateSubSessionInfo {
   isolation?: 'worktree';
+  /** Stack the new worktree on another session's committed HEAD in the same
+   * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
+  baseSessionId?: string;
+  /** Stack the new worktree on an existing Git ref in the same workspace.
+   * Requires `isolation: 'worktree'`; excludes `baseSessionId`. */
+  baseRef?: string;
+  /** Read-only stack metadata for the session list; never orders execution.
+   * Requires `isolation: 'worktree'`; `baseSessionId` is merged in. */
+  dependsOnSessionIds?: string[];
   /** Prompt to run in the freshly-spawned sub-session. */
   prompt: string;
   /** When the request resolves: `'sent'` = as soon as the prompt is dispatched;

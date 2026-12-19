@@ -5,7 +5,7 @@ import styles from './TokenUsagePanel.module.css';
 export const BOARD_STATE_KEY = 'qwen-code-web-shell-usage-boards';
 
 /** Open until the user says otherwise. */
-export const DEFAULT_OPEN_BOARDS = ['speed', 'tokens', 'history'];
+export const DEFAULT_OPEN_BOARDS = ['speed', 'tokens'];
 
 export function readOpenBoards(): string[] {
   try {
@@ -24,6 +24,7 @@ export function UsageSection({
   title,
   summary,
   lazy,
+  defaultOpen,
   children,
 }: {
   id: string;
@@ -31,9 +32,13 @@ export function UsageSection({
   summary: ReactNode;
   /** Render the body only while open, for content that measures itself. */
   lazy?: boolean;
-  children: ReactNode;
+  defaultOpen?: boolean;
+  children: ReactNode | ((open: boolean) => ReactNode);
 }) {
-  const [open, setOpen] = useState(() => readOpenBoards().includes(id));
+  const [open, setOpen] = useState(
+    () => defaultOpen ?? readOpenBoards().includes(id),
+  );
+  const content = typeof children === 'function' ? children(open) : children;
   return (
     <details
       className={styles.section}
@@ -42,6 +47,7 @@ export function UsageSection({
       onToggle={(event) => {
         if (event.target !== event.currentTarget) return;
         const next = event.currentTarget.open;
+        if (next === open) return;
         setOpen(next);
         try {
           const others = readOpenBoards().filter((board) => board !== id);
@@ -63,7 +69,7 @@ export function UsageSection({
           aria-hidden="true"
         />
       </summary>
-      <div className={styles.sectionBody}>{(open || !lazy) && children}</div>
+      <div className={styles.sectionBody}>{(open || !lazy) && content}</div>
     </details>
   );
 }

@@ -3,11 +3,14 @@
 
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 pub(crate) const DEFAULT_DIR_FINGERPRINT_MAX_FILES: usize = 50_000;
 
 #[cfg(unix)]
 use crate::json::write_json_str;
+#[cfg(unix)]
+use crate::thread_pool::parallel_workers;
 
 /// Byte-level mirror of `isSessionCatalogRelevantFilename`. Runs before UTF-8
 /// validation so an unrelated non-UTF-8 name cannot disable the whole offload.
@@ -50,17 +53,25 @@ fn write_dir_state_simple<W: Write>(
 }
 
 #[cfg(unix)]
-fn fingerprint_dir_to_writer<W: Write>(
+fn fingerprint_dir_to_writer_with_cancel<W: Write>(
     dir_path: &Path,
     threads: usize,
     max_files: usize,
     out: &mut W,
+    cancel: &AtomicBool,
 ) -> io::Result<()> {
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "dir-fingerprint cancelled",
+        ));
+    }
 
     let dir_meta = match fs::metadata(dir_path) {
         Ok(m) if m.is_dir() => m,
@@ -124,52 +135,69 @@ fn fingerprint_dir_to_writer<W: Write>(
     if total > 0 {
         let worker_count = threads.max(1).min(total);
         let chunk_size = total.div_ceil(worker_count).max(1);
-        thread::scope(|s| {
-            let mut handles = Vec::with_capacity(worker_count);
-            for chunk in relevant_names.chunks(chunk_size) {
-                let failed_ref = &failed;
-                let non_finite_ref = &non_finite;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::with_capacity(chunk.len());
-                    for name in chunk {
-                        if failed_ref.load(Ordering::Relaxed)
-                            || non_finite_ref.load(Ordering::Relaxed)
-                        {
-                            return Vec::new();
-                        }
-                        let meta = match fs::symlink_metadata(dir_path.join(name)) {
-                            Ok(m) => m,
-                            Err(_) => {
-                                failed_ref.store(true, Ordering::Relaxed);
-                                return Vec::new();
-                            }
-                        };
-                        let mtime_ms = unix_timespec_to_ms(meta.mtime(), meta.mtime_nsec());
-                        let ctime_ms = unix_timespec_to_ms(meta.ctime(), meta.ctime_nsec());
-                        if !mtime_ms.is_finite() || !ctime_ms.is_finite() {
-                            non_finite_ref.store(true, Ordering::Relaxed);
-                            return Vec::new();
-                        }
-                        local.push(DirFingerprintEntry {
-                            name: name.clone(),
-                            ino: meta.ino(),
-                            size: meta.len(),
-                            mtime_ms,
-                            ctime_ms,
-                        });
-                    }
-                    local
-                }));
+        let chunks: Vec<&[String]> = relevant_names.chunks(chunk_size).collect();
+        let num_chunks = chunks.len();
+        let results: Vec<Mutex<Option<Vec<DirFingerprintEntry>>>> =
+            (0..num_chunks).map(|_| Mutex::new(None)).collect();
+        let next_chunk = AtomicUsize::new(0);
+
+        parallel_workers(worker_count, || loop {
+            if cancel.load(Ordering::Relaxed)
+                || failed.load(Ordering::Relaxed)
+                || non_finite.load(Ordering::Relaxed)
+            {
+                break;
             }
-            for handle in handles {
-                match handle.join() {
-                    Ok(local) => entries.extend(local),
-                    Err(_) => failed.store(true, Ordering::Relaxed),
+            let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+            if ci >= num_chunks {
+                break;
+            }
+            let chunk = chunks[ci];
+            let mut local = Vec::with_capacity(chunk.len());
+            for name in chunk {
+                if cancel.load(Ordering::Relaxed)
+                    || failed.load(Ordering::Relaxed)
+                    || non_finite.load(Ordering::Relaxed)
+                {
+                    return;
                 }
+                let meta = match fs::symlink_metadata(dir_path.join(name)) {
+                    Ok(m) => m,
+                    Err(_) => {
+                        failed.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                };
+                let mtime_ms = unix_timespec_to_ms(meta.mtime(), meta.mtime_nsec());
+                let ctime_ms = unix_timespec_to_ms(meta.ctime(), meta.ctime_nsec());
+                if !mtime_ms.is_finite() || !ctime_ms.is_finite() {
+                    non_finite.store(true, Ordering::Relaxed);
+                    return;
+                }
+                local.push(DirFingerprintEntry {
+                    name: name.clone(),
+                    ino: meta.ino(),
+                    size: meta.len(),
+                    mtime_ms,
+                    ctime_ms,
+                });
             }
+            *results[ci].lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
         });
+
+        for slot in results {
+            if let Some(local) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                entries.extend(local);
+            }
+        }
     }
 
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "dir-fingerprint cancelled",
+        ));
+    }
     if non_finite.load(Ordering::Acquire) {
         return write_dir_state_simple(out, "unsupported", None);
     }
@@ -177,41 +205,69 @@ fn fingerprint_dir_to_writer<W: Write>(
         return write_dir_state_simple(out, "stat_failed", Some((dir_dev, dir_ino)));
     }
 
-    write!(
+    // NDJSON: one header line, then one tuple per line. A single giant JSON
+    // array would force the consumer into one synchronous parse of up to
+    // `max_files` tuples, blocking the daemon event loop for the whole rebuild.
+    writeln!(
         out,
-        "{{\"version\":1,\"kind\":\"fingerprinted\",\"dirDev\":{},\"dirIno\":{},\"dirMtimeMs\":{},\"dirCtimeMs\":{},\"entries\":[",
-        dir_dev, dir_ino, dir_mtime_ms, dir_ctime_ms
+        "{{\"version\":1,\"kind\":\"fingerprinted\",\"dirDev\":{},\"dirIno\":{},\"dirMtimeMs\":{},\"dirCtimeMs\":{},\"entryCount\":{}}}",
+        dir_dev,
+        dir_ino,
+        dir_mtime_ms,
+        dir_ctime_ms,
+        entries.len()
     )?;
-    for (idx, entry) in entries.iter().enumerate() {
-        if idx > 0 {
-            out.write_all(b",")?;
+    for entry in &entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "dir-fingerprint cancelled",
+            ));
         }
         out.write_all(b"[")?;
         write_json_str(out, &entry.name)?;
-        write!(
+        writeln!(
             out,
             ",{},{},{},{}]",
             entry.ino, entry.size, entry.mtime_ms, entry.ctime_ms
         )?;
     }
-    out.write_all(b"]}\n")
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn fingerprint_dir_to_writer<W: Write>(
+fn fingerprint_dir_to_writer_with_cancel<W: Write>(
     _dir_path: &Path,
     _threads: usize,
     _max_files: usize,
     out: &mut W,
+    cancel: &AtomicBool,
 ) -> io::Result<()> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "dir-fingerprint cancelled",
+        ));
+    }
     out.write_all(b"{\"version\":1,\"kind\":\"unsupported\"}\n")
+}
+
+pub(crate) fn cmd_dir_fingerprint_with_io<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    sink: W,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(256 * 1024, sink);
+    fingerprint_dir_to_writer_with_cancel(Path::new(dir), threads, max_files, &mut out, cancel)?;
+    out.flush()
 }
 
 pub(crate) fn cmd_dir_fingerprint(dir: &str, threads: usize, max_files: usize) -> io::Result<()> {
     let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
-    fingerprint_dir_to_writer(Path::new(dir), threads, max_files, &mut out)?;
-    out.flush()
+    let cancel = AtomicBool::new(false);
+    cmd_dir_fingerprint_with_io(dir, threads, max_files, stdout.lock(), &cancel)
 }
 
 #[cfg(test)]
@@ -220,6 +276,16 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn fingerprint_dir_to_writer<W: Write>(
+        dir_path: &Path,
+        threads: usize,
+        max_files: usize,
+        out: &mut W,
+    ) -> io::Result<()> {
+        let cancel = AtomicBool::new(false);
+        fingerprint_dir_to_writer_with_cancel(dir_path, threads, max_files, out, &cancel)
+    }
 
     struct TestDir(PathBuf);
 
@@ -321,6 +387,59 @@ mod tests {
         assert!(over.contains("\"kind\":\"oversized\""), "{over}");
         assert!(over.contains("\"dirDev\":"), "{over}");
         assert!(over.contains("\"dirIno\":"), "{over}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn emits_ndjson_header_plus_one_tuple_line_per_entry() {
+        let dir = TestDir::new("ndjson");
+        for i in 0..5 {
+            fs::write(dir.join(&format!("s-{i}.jsonl")), "{}\n").unwrap();
+        }
+        fs::write(dir.join("s-0.ledger.jsonl"), "{}\n").unwrap();
+        let out = run_fp(&dir.0, 2, 100);
+        let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 6, "expected header + 5 tuple lines: {out}");
+        assert!(lines[0].contains("\"entryCount\":5"), "{}", lines[0]);
+        assert!(!lines[0].contains("\"entries\""), "{}", lines[0]);
+        for line in &lines[1..] {
+            assert!(line.starts_with('[') && line.ends_with(']'), "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ndjson_framing_survives_names_containing_the_delimiter() {
+        let dir = TestDir::new("ndjson-hazard");
+        // A newline in a filename is legal on unix; emitting it raw would split
+        // one entry across two lines and desynchronise the consumer's count.
+        let names = [
+            "plain.jsonl",
+            "new\nline.jsonl",
+            "carriage\rreturn.jsonl",
+            "quote\".jsonl",
+            "back\\slash.jsonl",
+            "u2028\u{2028}sep.jsonl",
+            "ctrl\u{1}one.jsonl",
+        ];
+        for name in names {
+            fs::write(dir.join(name), "{}\n").unwrap();
+        }
+        let out = run_fp(&dir.0, 2, 100);
+        let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(
+            lines.len(),
+            names.len() + 1,
+            "hazardous names broke the one-line-per-entry framing: {out}"
+        );
+        assert!(
+            lines[0].contains(&format!("\"entryCount\":{}", names.len())),
+            "{}",
+            lines[0]
+        );
+        for line in &lines[1..] {
+            assert!(line.starts_with('[') && line.ends_with(']'), "{line}");
+        }
     }
 
     #[cfg(unix)]

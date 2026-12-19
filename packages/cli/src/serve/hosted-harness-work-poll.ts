@@ -6,7 +6,7 @@
 
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Application } from 'express';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   HOSTED_HARNESS_BOOT_ID_HEADER,
   HOSTED_HARNESS_PROTOCOL_HEADER,
@@ -47,6 +47,11 @@ const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
 // resumes in time once the control plane is reachable again.
 const RETRY_CAP_MS = 5_000;
+// Before the first successful poll, the control plane may still be booting
+// alongside this process, so retry quickly during startup before backing off.
+const BOOTSTRAP_RETRY_MS = 100;
+const BOOTSTRAP_RETRY_CAP_MS = 250;
+const BOOTSTRAP_WINDOW_MS = 15_000;
 // Work poll starts during app construction before the runtime replaces the
 // bootstrap listener, so retry local /capabilities quickly before backing off.
 const CAPABILITIES_RETRY_MS = 50;
@@ -94,6 +99,7 @@ type PollOutcome =
   | {
       readonly claims: readonly WorkClaim[];
       readonly requests: readonly WorkRequest[];
+      readonly bootLeaseEpoch?: number;
     }
   | { readonly refused: string }
   | { readonly failed: string };
@@ -201,8 +207,17 @@ export function startHostedHarnessWorkPoll(options: {
   readonly turnSlots?: (delivering: ReadonlySet<string>) => number | undefined;
   /** Whether a Session is resident here or opening. */
   readonly owns: (sessionId: string) => boolean;
-  /** Stops a resident Session's writer renewal, so its lease lapses. */
+  /**
+   * Stops a resident Session's writer renewal, so its lease lapses, until
+   * `renewWriters` resumes it.
+   */
   readonly stopWriterRenewal: (sessionId: string) => void;
+  /**
+   * Asks every writer this process holds to renew, after the control plane
+   * moved this boot's lease to a new epoch: the heads they acquired stay
+   * lapsed until each re-acquires.
+   */
+  readonly renewWriters?: () => void;
   /** Optional non-TCP health reporter updated on poll progress and heartbeats. */
   readonly health?: HostedHarnessHealthReporter;
   /** Optional unacknowledged suspension delta and reopen samples reported on accepted polls. */
@@ -253,6 +268,8 @@ export function startHostedHarnessWorkPoll(options: {
   let failure: string | undefined;
   let lastPoll = Date.now();
   let stalled = false;
+  let pollConfirmed = false;
+  let bootLeaseEpoch: number | undefined;
 
   const pause = (ms: number): Promise<void> =>
     delay(ms, undefined, { signal: stopping.signal }).catch(() => undefined);
@@ -541,6 +558,7 @@ export function startHostedHarnessWorkPoll(options: {
       const body = (typeof raw === 'object' && raw !== null ? raw : {}) as {
         claims?: unknown;
         requests?: unknown;
+        bootLeaseEpoch?: unknown;
         code?: unknown;
         error?: unknown;
       };
@@ -556,14 +574,23 @@ export function startHostedHarnessWorkPoll(options: {
       )
         return { failed: 'invalid reply' };
       pendingSuspension?.ack();
-      return { claims: body.claims, requests };
+      const epoch = body.bootLeaseEpoch;
+      return {
+        claims: body.claims,
+        requests,
+        ...(Number.isSafeInteger(epoch) && (epoch as number) >= 1
+          ? { bootLeaseEpoch: epoch as number }
+          : {}),
+      };
     } catch (cause) {
       return { failed: reason(cause) };
     }
   };
 
   const run = async (): Promise<void> => {
-    let retryMs = pauseMs;
+    const startedAt = Date.now();
+    let connected = false;
+    let retryMs = Math.min(pauseMs, BOOTSTRAP_RETRY_MS);
     let capabilitiesRetryMs = Math.min(pauseMs, CAPABILITIES_RETRY_MS);
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
@@ -588,8 +615,14 @@ export function startHostedHarnessWorkPoll(options: {
         continue;
       }
       const turnSlots = options.turnSlots?.(new Set(delivering.values()));
-      const waitMillis =
-        turnSlots === 0 || loadsFillSlots ? FULL_WAIT_MILLIS : WAIT_MILLIS;
+      // Use a zero-wait handshake poll on initial connect (or after failure,
+      // refusal, or stall) so readiness health flips to "ok" immediately rather
+      // than waiting out a 20-second idle long poll.
+      const waitMillis = !pollConfirmed
+        ? 0
+        : turnSlots === 0 || loadsFillSlots
+          ? FULL_WAIT_MILLIS
+          : WAIT_MILLIS;
       const outcome = await poll(
         freeSlots,
         preparationSlots,
@@ -600,22 +633,38 @@ export function startHostedHarnessWorkPoll(options: {
       if (stopping.signal.aborted) return;
       if ('refused' in outcome) {
         // The Harness and the control plane disagree on the contract.
+        pollConfirmed = false;
         note(outcome.refused);
         options.health?.record('refused');
         await pause(refusedMs);
         continue;
       }
       if ('failed' in outcome) {
+        pollConfirmed = false;
         note(outcome.failed);
         options.health?.record('failed');
         await pause(retryMs);
-        retryMs = Math.min(retryMs * 2, retryCapMs);
+        const cap =
+          !connected && Date.now() - startedAt < BOOTSTRAP_WINDOW_MS
+            ? Math.min(retryCapMs, BOOTSTRAP_RETRY_CAP_MS)
+            : retryCapMs;
+        retryMs = Math.min(retryMs * 2, cap);
         continue;
       }
+      connected = true;
+      pollConfirmed = true;
       note(undefined);
       lastPoll = Date.now();
       stalled = false;
       retryMs = pauseMs;
+      if (outcome.bootLeaseEpoch !== undefined) {
+        if (
+          bootLeaseEpoch !== undefined &&
+          outcome.bootLeaseEpoch !== bootLeaseEpoch
+        )
+          options.renewWriters?.();
+        bootLeaseEpoch = outcome.bootLeaseEpoch;
+      }
       options.health?.record('ok', { polled: true });
       const keys = new Map<string, WorkClaim>();
       let fresh = 0;
@@ -671,6 +720,7 @@ export function startHostedHarnessWorkPoll(options: {
         return;
       }
       stalled = true;
+      pollConfirmed = false;
       const stopped = [...held].filter((id) => options.owns(id));
       held.clear();
       for (const id of stopped) options.stopWriterRenewal(id);
@@ -715,6 +765,7 @@ export function attachHostedHarnessWorkPull(options: {
     ) => number | undefined;
     readonly owns: (sessionId: string) => boolean;
     readonly stopWriterRenewal: (sessionId: string) => void;
+    readonly renewWriters?: () => void;
     readonly peekSuspensionReport: () =>
       | {
           readonly report: HostedSuspensionPollReport;
@@ -758,6 +809,7 @@ export function attachHostedHarnessWorkPull(options: {
     turnSlots: ordinary.freeTurnSlots,
     owns: ordinary.owns,
     stopWriterRenewal: ordinary.stopWriterRenewal,
+    renewWriters: ordinary.renewWriters,
     health,
     peekSuspensionReport: ordinary.peekSuspensionReport,
   });

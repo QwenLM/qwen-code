@@ -28,16 +28,19 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { WorktreeSession } from '@qwen-code/qwen-code-core';
 import {
   GitWorktreeService,
+  writeWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
   readWorktreeSnapshotMeta,
   restoreWorktreeSnapshot,
-  writeWorktreeSessionMarker,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   checkoutChangeDigestForTesting,
   executeWorktreeCleanup,
+  verifyWorktreeCleanupOwnership,
   type WorktreeCleanupPlan,
 } from './worktree-orphan-cleanup.js';
 
@@ -1858,5 +1861,64 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     await executeWorktreeCleanup(plan);
     expect(fs.existsSync(plan.lockKey)).toBe(false);
     expect(archives(sessionId).length).toBeGreaterThan(0);
+  });
+
+  it('publishes the locked sidecar re-read to plan.sidecar and persisted snapshot metadata (R4-1)', async () => {
+    const firstBase = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    const service = new GitWorktreeService(repoRoot);
+    const created = await service.createUserWorktree('locked-reread', 'main', {
+      detached: true,
+    });
+    expect(created.success).toBe(true);
+    const worktreePath = fs.realpathSync(created.worktree!.path);
+    fs.writeFileSync(path.join(worktreePath, 'dirty.txt'), 'dirty-content\n');
+
+    fs.writeFileSync(path.join(repoRoot, 'next.txt'), 'second-commit\n');
+    git(repoRoot, 'add', 'next.txt');
+    git(repoRoot, 'commit', '-qm', 'second base commit', '--no-verify');
+    const secondBase = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    expect(secondBase).not.toBe(firstBase);
+
+    const sessionId = 'session-locked-reread';
+    await writeWorktreeSessionMarker(worktreePath, sessionId);
+    const sidecarPath = path.join(repoParent, `${sessionId}.worktree.json`);
+    const advisorySidecar: WorktreeSession = {
+      slug: 'locked-reread',
+      worktreePath,
+      worktreeBranch: '',
+      originalCwd: repoRoot,
+      workspaceCwd: repoRoot,
+      originalBranch: 'main',
+      originalHeadCommit: firstBase,
+      worktreeBase: firstBase,
+    };
+    const updatedOnDisk: WorktreeSession = {
+      ...advisorySidecar,
+      worktreeBase: secondBase,
+    };
+    fs.writeFileSync(sidecarPath, JSON.stringify(updatedOnDisk));
+
+    const plan: WorktreeCleanupPlan = {
+      sessionId,
+      sidecar: advisorySidecar,
+      sidecarPath,
+      lockKey: worktreePath,
+    };
+    const verified = await verifyWorktreeCleanupOwnership(plan, () => false);
+    expect(verified).toEqual({ ok: true });
+    expect(plan.sidecar.worktreeBase).toBe(secondBase);
+
+    const outcome = await executeWorktreeCleanup(plan);
+    expect(outcome.removed).toBe(true);
+    expect(fs.existsSync(worktreePath)).toBe(false);
+    expect(outcome.snapshot).toBeDefined();
+    const meta = await readWorktreeSnapshotMeta(outcome.snapshot!.metaPath);
+    expect(meta.baseCommit).toBe(secondBase);
   });
 });

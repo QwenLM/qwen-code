@@ -47,8 +47,6 @@ import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 
-import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-
 import type { Content, FunctionCall, Part } from '@google/genai';
 import type { Config, RequestLifecycleEvent } from '@qwen-code/qwen-code-core';
 import { ApprovalMode, AuthType } from '@qwen-code/qwen-code-core';
@@ -62,15 +60,15 @@ import { AsyncHookRegistry } from '@qwen-code/qwen-code-core/hooks/asyncHookRegi
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 
-import { SettingScope } from '../../config/settings.js';
-import * as settingsModule from '../../config/settings.js';
+import { SettingScope } from '@qwen-code/settings/config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 import type {
   AgentSideConnection,
   RequestPermissionResponse,
   SessionNotification,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 import {
   CHANNEL_PROMPT_META_KEY,
@@ -88,30 +86,25 @@ import {
 describe('Session', () => {
   setupSessionTests();
 
-  describe('agent loop diagnostic entry marker', () => {
-    it('logs the acp loop entry marker on a prompt', async () => {
-      const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
-      vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
-        createEmptyStream(),
-      );
-      await session.prompt(
-        {
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text' as const, text: 'hello' }],
-        },
-        { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
-      );
-      expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
-      const [turn] = session.usageHistory.snapshot().usageHistory.turns;
-      expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
-      expect(turn.turnId).not.toBe('dp-1');
-      entrySpy.mockRestore();
-    });
+  it('records the daemon prompt id on the usage turn of a prompt', async () => {
+    vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
+      createEmptyStream(),
+    );
+    await session.prompt(
+      {
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text' as const, text: 'hello' }],
+      },
+      { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
+    );
+    const [turn] = session.usageHistory.snapshot().usageHistory.turns;
+    expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
+    expect(turn.turnId).not.toBe('dp-1');
   });
 
-  describe('async hook output delivery (ACP legacy)', () => {
-    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the real
-    // legacy send wrapper, and the outgoing chat.sendMessageStream request.
+  describe('async hook output delivery', () => {
+    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the
+    // client's send, and the outgoing chat.sendMessageStream request.
     const installAsyncOutput = (additionalContext: string) => {
       const registry = new AsyncHookRegistry();
       registry.register({
@@ -153,7 +146,7 @@ describe('Session', () => {
       );
     });
 
-    it('delivers pending async output in the outgoing legacy request', async () => {
+    it('delivers pending async output in the outgoing request', async () => {
       installAsyncOutput('async delivered context');
       await promptText('hello');
       const parts = lastSentParts();
@@ -3234,11 +3227,23 @@ describe('Session', () => {
       await expect(speakInvocation?.getDefaultPermission()).resolves.toBe(
         'allow',
       );
+      await session.setLiveConversationActive(true);
+      await session.setLiveConversationActive(true);
       await speakInvocation?.execute(new AbortController().signal);
       expect(mockClient.extMethod).toHaveBeenCalledWith(
         'qwen/control/live/speak-to-user',
         { callerSessionId: 'test-session-id', message: '测试语音' },
       );
+      await session.setLiveConversationActive(false);
+      await session.setLiveConversationActive(false);
+      expect(mockConfig.setLiveAppendSystemPrompt).toHaveBeenCalledTimes(2);
+      vi.mocked(mockClient.extMethod).mockClear();
+      await expect(
+        speakInvocation?.execute(new AbortController().signal),
+      ).resolves.toMatchObject({
+        returnDisplay: expect.stringContaining('Voice disconnected'),
+      });
+      expect(mockClient.extMethod).not.toHaveBeenCalled();
       expect(mockLlmClient.setTools).toHaveBeenCalledOnce();
     } finally {
       await fs.unlink(screenshotPath).catch(() => undefined);
@@ -3700,6 +3705,19 @@ describe('Session', () => {
       expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),
     );
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
+  it('publishes summary counts without changing the session title', () => {
+    const notify = mockChatRecordingService.setSummaryCountChangedCallback.mock
+      .calls[0][0] as (count: number) => void;
+    notify(10);
+    expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+      sessionId: session.getId(),
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: { contextSummaryCount: 10 },
+      },
+    });
   });
 
   it('attributes a delayed title notification to the persisted record session', () => {
@@ -4415,6 +4433,19 @@ describe('Session', () => {
       );
     });
 
+    it('skips a completed response cancelled during checkpointing', async () => {
+      mockChatRecordingService.recordBranchCheckpointTransaction.mockImplementationOnce(
+        () => session.cancelPendingPrompt(),
+      );
+      const result = await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'go' }],
+      });
+      expect(result.stopReason).toBe('end_turn');
+      expect(logMock.mock.lastCall?.[1].reason).toBe('aborted');
+      expect(generateMock).not.toHaveBeenCalled();
+    });
+
     it('does not emit when the feature is disabled', async () => {
       (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
         enableFollowupSuggestions: false,
@@ -4557,40 +4588,42 @@ describe('Session', () => {
       expect(capturedSignal!.aborted).toBe(true);
     });
 
-    it('aborts the in-flight generator when cancelPendingPrompt is called', async () => {
-      let capturedSignal: AbortSignal | undefined;
-      generateMock
-        .mockImplementationOnce(
-          async (
-            _config: unknown,
-            _history: unknown,
-            signal: AbortSignal,
-          ): Promise<{ suggestion: string | null }> => {
-            capturedSignal = signal;
-            return new Promise((resolve) => {
-              signal.addEventListener('abort', () =>
-                resolve({ suggestion: null }),
-              );
-            });
-          },
-        )
-        .mockResolvedValue({ suggestion: null });
-
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text', text: 'go' }],
-      });
-      await vi.waitFor(() => expect(capturedSignal).toBeDefined());
-
-      // followupAbort cleanup now runs unconditionally before the
-      // prompt/cron guard — inject a fake pendingPrompt so the call
-      // doesn't throw, but the real assertion is the signal abort.
-      (session as unknown as { pendingPrompt: AbortController }).pendingPrompt =
-        new AbortController();
-
-      await session.cancelPendingPrompt();
-      expect(capturedSignal!.aborted).toBe(true);
-    });
+    it.each(['beginClose', 'dispose', 'cancelPendingPrompt'] as const)(
+      'aborts late suggestions on %s',
+      async (close) => {
+        let finish!: (result: { suggestion: string }) => void;
+        generateMock.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'go' }],
+        });
+        await vi.waitFor(() => expect(generateMock).toHaveBeenCalledOnce());
+        if (close === 'cancelPendingPrompt') {
+          (
+            session as unknown as { pendingPrompt: AbortController }
+          ).pendingPrompt = new AbortController();
+          await session.cancelPendingPrompt();
+        } else {
+          session[close]();
+        }
+        expect(generateMock.mock.calls[0][2].aborted).toBe(true);
+        finish({ suggestion: 'late result' });
+        await vi.waitFor(() =>
+          expect(logMock).toHaveBeenCalledWith(
+            mockConfig,
+            expect.objectContaining({ reason: 'aborted' }),
+          ),
+        );
+        expect(mockClient.extNotification).not.toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.anything(),
+        );
+      },
+    );
 
     it('omits the chip list and skips generating it at the default count', async () => {
       generateMock.mockResolvedValue({ suggestion: 'Run the tests next?' });
@@ -4702,7 +4735,15 @@ describe('Session', () => {
           { ...invocation, promptId: 'disabled-turn' },
         ),
       ).toEqual(expect.objectContaining({ stopReason: 'end_turn' }));
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(logMock).toHaveBeenLastCalledWith(
+        mockConfig,
+        expect.objectContaining({
+          outcome: 'suppressed',
+          reason: 'disabled',
+          generated_count: 0,
+          generation_ms: undefined,
+        }),
+      );
       expect(generateMock).toHaveBeenCalledOnce();
 
       await session.prompt(prompt, { ...invocation, promptId: 'default-turn' });
@@ -4858,14 +4899,14 @@ describe('Session', () => {
       });
 
       await new Promise((r) => setTimeout(r, 10));
-      expect(
-        (
-          mockClient.extNotification as ReturnType<typeof vi.fn>
-        ).mock.calls.find(
-          ([method]) => method === 'qwen/notify/session/prompt-suggestion',
-        ),
-      ).toBeUndefined();
-      expect(logMock).not.toHaveBeenCalled();
+      expect(mockClient.extNotification).not.toHaveBeenCalledWith(
+        'qwen/notify/session/prompt-suggestion',
+        expect.anything(),
+      );
+      expect(logMock).toHaveBeenCalledWith(
+        mockConfig,
+        expect.objectContaining({ reason: 'empty', generated_count: 0 }),
+      );
     });
 
     it('logs the filterReason of a chips-only generation with no usable options', async () => {
@@ -4921,7 +4962,14 @@ describe('Session', () => {
           }),
         ),
       );
-      expect(logMock).not.toHaveBeenCalled();
+      expect(logMock).toHaveBeenCalledWith(
+        mockConfig,
+        expect.objectContaining({
+          outcome: 'generated',
+          generated_count: 1,
+          generation_ms: expect.any(Number),
+        }),
+      );
     });
 
     it('re-reads live UI settings on each turn, including deleting count or disabling', async () => {
@@ -5057,7 +5105,7 @@ describe('Session', () => {
       );
     });
 
-    it('passes retractToolCallsOnRetry on the unified agent loop path', async () => {
+    it('passes retractToolCallsOnRetry on the shared agent loop', async () => {
       const sendSpy = vi.fn(async function* () {
         yield {
           type: core.LlmEventType.Finished,
@@ -5069,7 +5117,6 @@ describe('Session', () => {
         admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
         sendMessageStream: sendSpy,
       });
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
 
       await session.prompt({
         sessionId: 'test-session-id',

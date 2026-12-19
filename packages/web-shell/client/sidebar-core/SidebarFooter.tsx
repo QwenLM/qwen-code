@@ -64,9 +64,12 @@ export interface SidebarFooterProps {
   onSettingsClick: () => void;
   /** Null hides the theme toggle. */
   themeControl: SidebarFooterThemeControl | null;
+  /** Host appearance controls paired with the theme toggle (plain footer and rail More menu). */
+  appearanceActions?: ReactNode;
   /** Host navigation/status buttons between the theme toggle and custom items. */
   actions?: ReactNode;
   customItems: readonly SidebarFooterCustomItem[];
+  pairFileControls?: boolean;
   localFilesSlot?: ReactNode;
   desktopRelaySlot?: ReactNode;
   /** Rendered in the plain layout only; the rail places it in its own footer. */
@@ -90,24 +93,96 @@ export function SidebarFooter({
   settingsVisible,
   onSettingsClick,
   themeControl,
+  appearanceActions,
   actions,
   customItems,
+  pairFileControls,
   localFilesSlot,
   desktopRelaySlot,
   collapseControl,
 }: SidebarFooterProps) {
   const { t } = useI18n();
   const brandName = useBrandName();
+  const renderedCustomItems = customItems.map((item) => (
+    <button
+      key={item.id}
+      className={styles.collapseButton}
+      type="button"
+      title={item.label}
+      aria-label={item.label}
+      aria-current={item.active ? 'page' : undefined}
+      disabled={item.disabled}
+      data-web-shell-sidebar-custom-item={item.id}
+      onClick={item.onClick}
+    >
+      <span className={styles.navIcon}>{item.icon}</span>
+      {railLayout && <span>{item.label}</span>}
+    </button>
+  ));
+
+  if (railLayout) {
+    return (
+      <div data-web-shell-sidebar-footer className={styles.footer}>
+        <div
+          className={styles.footerActions}
+          data-web-shell-more-section="views"
+        >
+          {actions}
+          {renderedCustomItems}
+        </div>
+        {(localFilesSlot || desktopRelaySlot) && (
+          <div
+            className={
+              pairFileControls
+                ? styles.navigationPair
+                : styles.moreBridgeSection
+            }
+            data-web-shell-more-section="bridge"
+          >
+            {localFilesSlot}
+            {desktopRelaySlot}
+          </div>
+        )}
+        {(themeControl || appearanceActions) && (
+          <div
+            className={styles.moreAppearanceSection}
+            data-web-shell-more-section="appearance"
+          >
+            {themeControl && (
+              <SidebarThemeButton
+                control={themeControl}
+                className={styles.collapseButton}
+                showLabel
+              />
+            )}
+            {appearanceActions}
+          </div>
+        )}
+        <div
+          className={styles.footerVersion}
+          data-web-shell-more-section="meta"
+        >
+          {versionLabel && showVersion && (
+            <span
+              className={styles.version}
+              title={`${brandName} ${versionLabel}`}
+            >
+              {versionLabel}
+            </span>
+          )}
+          {updateSlot}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-web-shell-sidebar-footer
-      className={cx(
-        styles.footer,
-        !railLayout && footerCompact && styles.footerCompact,
-      )}
+      className={cx(styles.footer, footerCompact && styles.footerCompact)}
     >
       <div className={styles.footerVersion}>
-        {(railLayout || !collapsed) && versionLabel && showVersion && (
+        {!collapsed && versionLabel && showVersion && (
           <span
             className={styles.version}
             title={`${brandName} ${versionLabel}`}
@@ -118,8 +193,8 @@ export function SidebarFooter({
         {updateSlot}
       </div>
       <div className={styles.footerPrimary}>
-        {!railLayout && primaryExtra}
-        {!railLayout && settingsVisible && (
+        {primaryExtra}
+        {settingsVisible && (
           <button
             className={styles.footerButton}
             type="button"
@@ -143,29 +218,23 @@ export function SidebarFooter({
           <SidebarThemeButton
             control={themeControl}
             className={styles.collapseButton}
-            showLabel={railLayout}
           />
         )}
+        {appearanceActions}
         {actions}
-        {customItems.map((item) => (
-          <button
-            key={item.id}
-            className={styles.collapseButton}
-            type="button"
-            title={item.label}
-            aria-label={item.label}
-            aria-current={item.active ? 'page' : undefined}
-            disabled={item.disabled}
-            data-web-shell-sidebar-custom-item={item.id}
-            onClick={item.onClick}
-          >
-            <span className={styles.navIcon}>{item.icon}</span>
-            {railLayout && <span>{item.label}</span>}
-          </button>
-        ))}
-        {localFilesSlot}
-        {desktopRelaySlot}
-        {!railLayout && collapseControl}
+        {renderedCustomItems}
+        {pairFileControls ? (
+          <div className={styles.navigationPair}>
+            {localFilesSlot}
+            {desktopRelaySlot}
+          </div>
+        ) : (
+          <>
+            {localFilesSlot}
+            {desktopRelaySlot}
+          </>
+        )}
+        {collapseControl}
       </div>
     </div>
   );

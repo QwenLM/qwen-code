@@ -1,15 +1,26 @@
 import { useState, type ReactNode } from 'react';
-import type { DaemonSessionStatsStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { formatDuration } from '../messages/StatsMessage';
 import { Button } from '../ui/button';
+import type { SessionUsagePanelSnapshot } from './tokenUsageTotals';
+import { UsageSection } from './UsageSection';
 
 type Status = Pick<
-  DaemonSessionStatsStatus,
+  SessionUsagePanelSnapshot,
   'sessionId' | 'executionSpans' | 'executionSpansTruncated'
 >;
 type Span = NonNullable<Status['executionSpans']>[number];
 
 type Range = Pick<Span, 'startMs' | 'endMs'>;
+
+const BACKGROUND_MEMORY_RE =
+  /^managed-auto-memory-(?:extractor|dreamer)(?:-|$)/i;
+
+function formatBackgroundAgentName(id: string): string {
+  const match = /^(managed-auto-memory-(?:extractor|dreamer))-(.+)$/i.exec(id);
+  if (!match) return id;
+  return `${match[1]} · ${match[2].slice(0, 8)}`;
+}
 
 function recorded(spans?: readonly Span[]) {
   const seen = new Set<string>();
@@ -67,23 +78,31 @@ export function UsageTimeline({
   fallback?: ReactNode;
 }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(fallback !== null);
   const spans = recorded(status.executionSpans);
   if (!spans.length) return fallback;
+  const fullEnd = spans.reduce((end, s) => Math.max(end, s.endMs), 0);
+  const summary = t('timeline.summary', {
+    spans: spans.length,
+    duration: formatDuration(Math.max(0, fullEnd - spans[0].startMs)),
+  });
   return (
-    <details
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="min-w-0 text-xs tabular-nums [overflow-wrap:anywhere]"
+    <UsageSection
+      id="timeline"
+      title={t('timeline.title')}
+      summary={summary}
+      defaultOpen={fallback !== null ? true : undefined}
     >
-      <summary className="cursor-pointer py-3 font-semibold">
-        {t('timeline.title')}
-      </summary>
-      {status.executionSpansTruncated && (
-        <p className="text-muted-foreground">{t('timeline.truncated')}</p>
+      {(open) => (
+        <>
+          {open && status.executionSpansTruncated && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              {t('timeline.truncated')}
+            </p>
+          )}
+          <Timeline spans={spans} open={open} />
+        </>
       )}
-      <Timeline spans={spans} open={open} />
-    </details>
+    </UsageSection>
   );
 }
 
@@ -103,7 +122,7 @@ function Timeline({ spans, open }: { spans: Span[]; open: boolean }) {
   if (selection && selection !== current) setSelection(undefined);
   if (pin && !reference) setPin(undefined);
   if (!open) return null;
-  const clock = new Intl.DateTimeFormat(language, {
+  const fullClock = new Intl.DateTimeFormat(language, {
     year: 'numeric',
     month: 'numeric',
     day: 'numeric',
@@ -113,12 +132,31 @@ function Timeline({ spans, open }: { spans: Span[]; open: boolean }) {
     fractionalSecondDigits: 3,
     timeZoneName: 'shortOffset',
   });
+  const dayFormat = new Intl.DateTimeFormat(language, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+  });
+  const sameDay =
+    dayFormat.format(full.startMs) === dayFormat.format(full.endMs);
+  const timeZoneLabel =
+    fullClock
+      .formatToParts(full.startMs)
+      .find((part) => part.type === 'timeZoneName')?.value ?? '';
+  const compactClock = new Intl.DateTimeFormat(language, {
+    ...(sameDay ? {} : { month: 'numeric', day: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    fractionalSecondDigits: 3,
+  });
   const ms = new Intl.NumberFormat(language, {
     style: 'unit',
     unit: 'millisecond',
   });
   const times = (r: Range) =>
-    `${clock.format(r.startMs)} – ${clock.format(r.endMs)}`;
+    `${compactClock.format(r.startMs)} – ${compactClock.format(r.endMs)}`;
+  const narrowed = current.startMs > view.startMs || current.endMs < view.endMs;
   function summary(range: Range, title: string) {
     const rows = clip(spans, range);
     let work = 0;
@@ -132,7 +170,7 @@ function Timeline({ spans, open }: { spans: Span[]; open: boolean }) {
     }
     return (
       <div className="rounded-md bg-muted p-2">
-        <strong>{title}</strong> {times(range)}
+        <strong>{title}</strong> <span dir="ltr">{times(range)}</span>
         <div>
           {t('timeline.elapsed')}: {ms.format(duration(range))}
         </div>
@@ -157,25 +195,72 @@ function Timeline({ spans, open }: { spans: Span[]; open: boolean }) {
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id)!.push(span);
   }
+  const groupEntries = [...groups];
+  const foregroundGroups = groupEntries.filter(
+    ([id]) => !BACKGROUND_MEMORY_RE.test(id),
+  );
+  const backgroundGroups = groupEntries.filter(([id]) =>
+    BACKGROUND_MEMORY_RE.test(id),
+  );
   const position = (r: Range) => ({
     left: `${(100 * (r.startMs - view.startMs)) / duration(view)}%`,
     width: `${(100 * duration(r)) / duration(view)}%`,
   });
+  const renderLane = ([id, rows]: [string, Span[]], labelText?: string) => (
+    <section key={id} className="mt-2">
+      <strong>
+        {id
+          ? `${t('timeline.agent')} · ${labelText ?? id}`
+          : t('tokenUsage.mainAgent')}
+      </strong>
+      {rows.map((row) => (
+        <div key={row.id} className="mt-1">
+          <div>
+            {[t(`timeline.${row.kind}`), row.label, ms.format(duration(row))]
+              .filter(Boolean)
+              .join(' · ')}
+          </div>
+          <div
+            className="relative h-3 overflow-hidden rounded-sm bg-muted"
+            aria-hidden="true"
+          >
+            {narrowed && (
+              <div
+                className="absolute inset-y-0 border-x border-foreground bg-foreground/10"
+                style={position(current)}
+              />
+            )}
+            <div
+              className={`absolute top-0.5 h-2 min-w-px ${{ model: 'bg-blue-500', tool: 'bg-teal-600', agent: 'bg-violet-500', wait: 'bg-amber-600' }[row.kind]}`}
+              style={position(row)}
+            />
+          </div>
+          <div
+            className="text-muted-foreground"
+            dir="ltr"
+            title={`${fullClock.format(row.startMs)} – ${fullClock.format(row.endMs)}`}
+          >
+            {times(row)}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
   return (
-    <>
+    <div className="min-w-0 pt-2 text-xs tabular-nums [overflow-wrap:anywhere]">
       <p className="text-muted-foreground">{t('timeline.note')}</p>
       {(['startMs', 'endMs'] as const).map((key) => {
         const start = key === 'startMs';
         const label = t(start ? 'timeline.start' : 'timeline.end');
         return (
-          <label key={key} className="block">
-            {label}: {clock.format(current[key])}
+          <label key={key} className="mt-1 block">
+            {label}: <span dir="ltr">{compactClock.format(current[key])}</span>
             <input
               type="range"
               dir="ltr"
               className="block h-11 w-full min-w-0"
               aria-label={label}
-              aria-valuetext={clock.format(current[key])}
+              aria-valuetext={fullClock.format(current[key])}
               min={start ? 0 : 1}
               max={duration(view) - (start ? 1 : 0)}
               value={current[key] - view.startMs}
@@ -236,43 +321,44 @@ function Timeline({ spans, open }: { spans: Span[]; open: boolean }) {
         {summary(current, t('timeline.selection'))}
         {reference && summary(reference, t('timeline.reference'))}
       </div>
-      <div dir="ltr">{times(view)}</div>
-      {[...groups].map(([id, rows]) => (
-        <section key={id} className="mt-2">
-          <strong>
-            {id ? `${t('timeline.agent')} · ${id}` : t('tokenUsage.mainAgent')}
-          </strong>
-          {rows.map((row) => (
-            <div key={row.id} className="mt-1">
-              <div>
-                {[
-                  t(`timeline.${row.kind}`),
-                  row.label,
-                  ms.format(duration(row)),
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </div>
-              <div
-                className="relative h-3 overflow-hidden rounded-sm bg-muted"
-                aria-hidden="true"
-              >
-                <div
-                  className="absolute inset-y-0 border-x border-foreground bg-foreground/10"
-                  style={position(current)}
-                />
-                <div
-                  className={`absolute top-0.5 h-2 min-w-px ${{ model: 'bg-blue-500', tool: 'bg-teal-600', agent: 'bg-violet-500', wait: 'bg-amber-600' }[row.kind]}`}
-                  style={position(row)}
-                />
-              </div>
-              <div className="text-muted-foreground" dir="ltr">
-                {times(row)}
-              </div>
-            </div>
-          ))}
-        </section>
-      ))}
-    </>
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground"
+        dir="ltr"
+      >
+        <span>
+          {sameDay
+            ? [dayFormat.format(full.startMs), timeZoneLabel]
+                .filter(Boolean)
+                .join(' · ')
+            : timeZoneLabel}
+        </span>
+        <span>{times(view)}</span>
+      </div>
+      {foregroundGroups.length > 0 ? (
+        <>
+          {foregroundGroups.map((entry) => renderLane(entry))}
+          {backgroundGroups.length > 0 && (
+            <details className="mt-2 rounded-md border border-border/60 px-2.5 py-1.5">
+              <summary className="cursor-pointer font-medium text-muted-foreground">
+                {t('timeline.backgroundMemory', {
+                  runs: backgroundGroups.length,
+                  spans: backgroundGroups.reduce(
+                    (sum, [, rows]) => sum + rows.length,
+                    0,
+                  ),
+                })}
+              </summary>
+              {backgroundGroups.map((entry) =>
+                renderLane(entry, formatBackgroundAgentName(entry[0])),
+              )}
+            </details>
+          )}
+        </>
+      ) : (
+        backgroundGroups.map((entry) =>
+          renderLane(entry, formatBackgroundAgentName(entry[0])),
+        )
+      )}
+    </div>
   );
 }

@@ -1,16 +1,19 @@
 import { createContext, useContext } from 'react';
-import type { DaemonSessionStatsStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { formatDuration } from '../messages/StatsMessage';
+import type { SessionUsagePanelSnapshot } from './tokenUsageTotals';
 import { UsageSection } from './UsageSection';
 
 type Status = Pick<
-  DaemonSessionStatsStatus,
+  SessionUsagePanelSnapshot,
   'sessionId' | 'workspaceCwd' | 'usageHistory'
 >;
-export type UsageNavigationResolver = (
+export type UsageNavigationResolver = ((
   status: Status,
   promptId: string,
-) => (() => void) | undefined;
+) => (() => void) | undefined) & {
+  getPromptPreview?: (status: Status, promptId: string) => string | undefined;
+};
 export const UsageNavigation = createContext<
   UsageNavigationResolver | undefined
 >(undefined);
@@ -27,9 +30,36 @@ export function UsageHistory({ status }: { status: Status }) {
   const history = status.usageHistory;
   if (!history || (!history.minutes.length && !history.turns.length))
     return null;
+  const dayKey = new Intl.DateTimeFormat(language, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+  });
+  const shortDay = new Intl.DateTimeFormat(language, {
+    month: 'numeric',
+    day: 'numeric',
+  });
+  const minuteSameDay =
+    history.minutes.length > 0 &&
+    history.minutes.every(
+      (m) =>
+        dayKey.format(m.startMs) === dayKey.format(history.minutes[0].startMs),
+    );
+  const turnSameDay =
+    history.turns.length > 0 &&
+    history.turns.every(
+      (turn) =>
+        dayKey.format(turn.startMs) === dayKey.format(history.turns[0].startMs),
+    );
   const minuteClock = new Intl.DateTimeFormat(language, {
     month: 'numeric',
     day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const compactMinuteClock = new Intl.DateTimeFormat(language, {
+    ...(minuteSameDay ? {} : { month: 'numeric', day: 'numeric' }),
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
@@ -42,16 +72,29 @@ export function UsageHistory({ status }: { status: Status }) {
     second: '2-digit',
     hourCycle: 'h23',
   });
+  const compactTurnClock = new Intl.DateTimeFormat(language, {
+    ...(turnSameDay ? {} : { month: 'numeric', day: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
   const peak = Math.max(1, ...history.minutes.map((m) => m.contextTokens ?? 0));
   return (
     <UsageSection
       id="history"
       title={t('tokenUsage.history.title')}
       summary={history.truncated ? t('tokenUsage.history.truncated') : null}
+      lazy
     >
       {!!history.minutes.length && (
         <div className="max-h-64 overflow-auto py-2 text-xs tabular-nums">
           <table className="w-full text-end whitespace-nowrap">
+            <caption className="caption-top mb-1.5 text-start text-[11px] font-medium text-muted-foreground">
+              {minuteSameDay
+                ? `${t('tokenUsage.history.minutesSection')} · ${shortDay.format(history.minutes[0].startMs)}`
+                : t('tokenUsage.history.minutesSection')}
+            </caption>
             <thead>
               <tr>
                 {[
@@ -64,7 +107,7 @@ export function UsageHistory({ status }: { status: Status }) {
                 ].map((s, i) => (
                   <th
                     key={i}
-                    className="px-1 font-medium text-muted-foreground"
+                    className={`px-1 pb-1 font-medium text-muted-foreground ${i === 0 ? 'text-start' : 'text-end'}`}
                   >
                     {s}
                   </th>
@@ -84,15 +127,22 @@ export function UsageHistory({ status }: { status: Status }) {
                 return (
                   <tbody key={m.startMs}>
                     <tr>
-                      <td>{minuteClock.format(m.startMs)}</td>
-                      <td>{m.requests}</td>
-                      <td>{m.errors}</td>
-                      <td>
+                      <td
+                        className="py-0.5 pr-1 text-start"
+                        title={minuteClock.format(m.startMs)}
+                      >
+                        {compactMinuteClock.format(m.startMs)}
+                      </td>
+                      <td className="px-1 py-0.5">{m.requests}</td>
+                      <td className="px-1 py-0.5">{m.errors}</td>
+                      <td className="px-1 py-0.5">
                         {m.requests
-                          ? Math.round(m.durationMs / m.requests)
+                          ? formatDuration(
+                              Math.round(m.durationMs / m.requests),
+                            )
                           : '—'}
                       </td>
-                      <td>
+                      <td className="px-1 py-0.5">
                         {rate === undefined ? (
                           '—'
                         ) : (
@@ -107,7 +157,7 @@ export function UsageHistory({ status }: { status: Status }) {
                           </>
                         )}
                       </td>
-                      <td>
+                      <td className="pl-1 py-0.5">
                         {m.contextTokens === undefined ? (
                           '—'
                         ) : (
@@ -125,10 +175,17 @@ export function UsageHistory({ status }: { status: Status }) {
                     </tr>
                     {!!events.length && (
                       <tr>
-                        <td colSpan={6} className="text-start text-primary">
-                          {events
-                            .map((k) => `${t(EVENT_KEYS[k])} ×${m[k]}`)
-                            .join(' · ')}
+                        <td colSpan={6} className="pt-0 pb-1.5 pl-2 text-start">
+                          <div className="flex flex-wrap gap-1 border-l-2 border-border pl-2 text-[11px] text-primary">
+                            {events.map((k) => (
+                              <span
+                                key={k}
+                                className="rounded bg-muted px-1.5 py-0.5 font-medium"
+                              >
+                                {t(EVENT_KEYS[k])} ×{m[k]}
+                              </span>
+                            ))}
+                          </div>
                         </td>
                       </tr>
                     )}
@@ -139,15 +196,21 @@ export function UsageHistory({ status }: { status: Status }) {
         </div>
       )}
       {!!history.turns.length && (
-        <div className="max-h-48 overflow-auto pb-3 text-xs tabular-nums">
-          <table className="w-full whitespace-nowrap">
-            <caption className="sr-only">
+        <div className="mt-2 max-h-56 overflow-auto pb-2 text-xs tabular-nums">
+          <table className="w-full text-end whitespace-nowrap">
+            <caption className="caption-top mb-1.5 text-start text-[11px] font-medium text-muted-foreground">
               {t('tokenUsage.history.turns')}
             </caption>
             <thead>
               <tr>
                 {[
-                  '',
+                  turnSameDay &&
+                  (!history.minutes.length ||
+                    !minuteSameDay ||
+                    dayKey.format(history.turns[0].startMs) !==
+                      dayKey.format(history.minutes[0].startMs))
+                    ? shortDay.format(history.turns[0].startMs)
+                    : '',
                   t('tokenUsage.history.requests'),
                   t('tokenUsage.history.errors'),
                   t('tokenUsage.history.tools'),
@@ -155,7 +218,7 @@ export function UsageHistory({ status }: { status: Status }) {
                 ].map((s, i) => (
                   <th
                     key={i}
-                    className="px-1 font-medium text-muted-foreground"
+                    className={`px-1 pb-1 font-medium text-muted-foreground ${i === 0 ? 'text-start' : 'text-end'}`}
                   >
                     {s}
                   </th>
@@ -170,14 +233,37 @@ export function UsageHistory({ status }: { status: Status }) {
                   const jump = turn.daemonPromptId
                     ? navigate?.(status, turn.daemonPromptId)
                     : undefined;
-                  const timeLabel = turnClock.format(turn.startMs);
+                  const promptPreview = turn.daemonPromptId
+                    ? navigate?.getPromptPreview?.(status, turn.daemonPromptId)
+                    : undefined;
+                  const timeLabel = compactTurnClock.format(turn.startMs);
+                  const fullTimeLabel = turnClock.format(turn.startMs);
+                  const durationText = turn.requests
+                    ? formatDuration(turn.slowestMs)
+                    : '—';
                   return (
-                    <tr key={turn.turnId} className="text-center">
-                      <td>{timeLabel}</td>
-                      <td>{turn.requests}</td>
-                      <td>{turn.errors}</td>
-                      <td>{turn.tools}</td>
-                      <td>
+                    <tr
+                      key={turn.turnId}
+                      className="border-t border-border/40 align-top"
+                    >
+                      <td
+                        className="py-1 pr-2 text-start"
+                        title={fullTimeLabel}
+                      >
+                        <div>{timeLabel}</div>
+                        {promptPreview && (
+                          <div
+                            className="max-w-[140px] truncate text-[11px] font-normal text-muted-foreground"
+                            title={promptPreview}
+                          >
+                            {promptPreview}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-1 py-1">{turn.requests}</td>
+                      <td className="px-1 py-1">{turn.errors}</td>
+                      <td className="px-1 py-1">{turn.tools}</td>
+                      <td className="pl-1 py-1 text-end">
                         {!turn.requests ? (
                           '—'
                         ) : jump ? (
@@ -185,13 +271,13 @@ export function UsageHistory({ status }: { status: Status }) {
                             type="button"
                             className="cursor-pointer text-primary underline"
                             title={t('tokenUsage.history.jump')}
-                            aria-label={`${t('tokenUsage.history.jump')} · ${timeLabel}`}
+                            aria-label={`${t('tokenUsage.history.jump')} · ${fullTimeLabel}`}
                             onClick={jump}
                           >
-                            {turn.slowestMs} ↗
+                            {durationText} ↗
                           </button>
                         ) : (
-                          turn.slowestMs
+                          durationText
                         )}
                       </td>
                     </tr>

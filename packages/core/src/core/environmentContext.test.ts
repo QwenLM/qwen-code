@@ -582,6 +582,23 @@ describe('getInitialChatHistory', () => {
     vi.restoreAllMocks();
   });
 
+  it('includes the visible Agent roster as sorted, quoted user-role data', async () => {
+    const [[startup]] = await getInitialChatHistory(
+      mockConfig as Config,
+      undefined,
+      {
+        agents: [
+          { name: 'z', description: 'Last' },
+          { name: 'a', description: 'First\nline' },
+        ],
+      },
+    );
+    expect(startup.role).toBe('user');
+    expect(startup.parts?.map((part) => part.text).join('\n')).toContain(
+      '- "a": "First"\n- "z": "Last"',
+    );
+  });
+
   it('includes startup context when skipStartupContext is false', async () => {
     const [history] = await getInitialChatHistory(mockConfig as Config);
 
@@ -990,6 +1007,20 @@ describe('formatDateForContext', () => {
     expect(formatDateForContext(new Date('2026-01-01T12:00:00Z'))).toBe(
       'Thursday, January 1, 2026',
     );
+  });
+
+  it('matches the en-US long date of Intl for every day of a leap cycle', () => {
+    for (let day = 0; day < 4 * 366; day++) {
+      const date = new Date(2024, 0, 1 + day, 12);
+      expect(formatDateForContext(date)).toBe(
+        date.toLocaleDateString('en-US', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        }),
+      );
+    }
   });
 
   it('should use current date when no date provided', () => {

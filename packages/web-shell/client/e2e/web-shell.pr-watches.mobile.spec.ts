@@ -13,6 +13,7 @@ async function installWatch(page: Page, baseURL: string) {
         'session_source_metadata',
         'scheduled_task_gate',
         'autofix_pr_watches',
+        'workspace_artifact_library',
       ],
     },
   });
@@ -22,6 +23,9 @@ async function installWatch(page: Page, baseURL: string) {
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   await page.route('**/scheduled-tasks', (route) =>
     route.fulfill({ json: { v: 1, tasks: [] } }),
+  );
+  await page.route('**/autofix-pr/fleet', (route) =>
+    route.fulfill({ status: 404, body: 'Cannot GET fleet' }),
   );
   await page.route('**/autofix-pr/watches', (route) =>
     route.fulfill({
@@ -83,6 +87,26 @@ test('pairs short navigation labels at 320px and shows the watch count once @smo
     .toBe(true);
 });
 
+test('keeps PR watches separate from Goals when Scheduled Tasks wraps @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await installWatch(page, String(testInfo.project.use.baseURL));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+  await page.locator('[data-web-shell-navigation-trigger]').tap();
+  const menu = page.locator('[data-web-shell-sidebar-more]');
+  const top = (name: string) =>
+    menu
+      .getByRole('button', { name, exact: true })
+      .evaluate((el: HTMLElement) => el.offsetTop);
+  const watch = await top('PR watches · 1 waiting for you');
+  const goals = await top('Goals');
+  expect(await top('Scheduled Tasks')).toBeLessThan(watch);
+  expect(goals).toBe(await top('Artifacts'));
+  expect(goals).toBeLessThan(await top('Scheduled Tasks'));
+});
+
 test('inspects a watch in a bottom sheet and returns to its trigger @smoke', async ({
   page,
 }, testInfo) => {
@@ -135,6 +159,11 @@ test('inspects a watch in a bottom sheet and returns to its trigger @smoke', asy
   await expect(trigger).toBeHidden();
   await management.getByRole('searchbox').tap({ timeout: 5000 });
   await management.getByRole('searchbox').fill('WIDGETS');
+  const toggle = management.getByTestId('watch-compact-toggle');
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') {
+    await toggle.tap();
+  }
   await expect(management.getByText('Choose a strategy')).toBeVisible();
   await expect(
     management.getByRole('button', { name: 'Stop watch' }),

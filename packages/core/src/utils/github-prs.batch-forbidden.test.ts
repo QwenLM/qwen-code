@@ -5,8 +5,6 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', () => ({
@@ -18,34 +16,20 @@ import {
   fetchGitHubPullRequestCommentActivitiesBatch,
   fetchGitHubPullRequestViewsBatch,
 } from './github-prs.js';
+import {
+  batchPrUrls,
+  emptyCommentNode,
+  fakeGhOnPath,
+  getFieldArg,
+  makeGhBatchTmpDir,
+  type GhExecCallback,
+} from '../test-utils/github-prs-batch-fixtures.js';
 
 const mockExecFile = vi.mocked(execFile);
-
-type ExecCallback = (err: Error | null, stdout: string, stderr: string) => void;
 
 // A real FORBIDDEN diagnostic does not match the "could not resolve" wording,
 // so these fixtures depend on the FORBIDDEN type alone.
 const FORBIDDEN_MESSAGE = 'Resource not accessible by integration';
-
-function makeTmpDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'github-prs-forbidden-test-'));
-}
-
-function fakeGhOnPath(dir: string): Record<string, string> {
-  const bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', {
-    mode: 0o755,
-  });
-  return { PATH: bin };
-}
-
-function prUrls(count: number): string[] {
-  return Array.from(
-    { length: count },
-    (_, i) => `https://github.com/o/r/pull/${i + 1}`,
-  );
-}
 
 function viewNode(number: number) {
   return {
@@ -59,27 +43,13 @@ function viewNode(number: number) {
   };
 }
 
-function commentNode() {
-  return {
-    comments: { nodes: [] },
-    reviews: { nodes: [] },
-    latestOpinionatedReviews: { nodes: [] },
-    reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-  };
-}
-
-function getFieldArg(args: string[], key: string): string | undefined {
-  const field = args.find((arg) => arg.startsWith(`${key}=`));
-  return field?.slice(key.length + 1);
-}
-
 /** Answer a batch with the given repository payload and errors, exiting 1. */
 function replyPartial(
   repository: Record<string, unknown> | null,
   errors: unknown[],
 ): void {
   mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-    (cb as ExecCallback)(
+    (cb as GhExecCallback)(
       Object.assign(new Error('exit 1'), { code: 1 }),
       JSON.stringify({ data: { repository }, errors }),
       `gh: ${FORBIDDEN_MESSAGE}\n`,
@@ -93,7 +63,7 @@ describe('batched PR observation FORBIDDEN classification', () => {
   let baseEnv: Record<string, string>;
 
   beforeEach(() => {
-    tmpDir = makeTmpDir();
+    tmpDir = makeGhBatchTmpDir('github-prs-forbidden-test-');
     baseEnv = fakeGhOnPath(tmpDir);
     mockExecFile.mockReset();
   });
@@ -112,7 +82,7 @@ describe('batched PR observation FORBIDDEN classification', () => {
       },
     ]);
 
-    const urls = prUrls(3);
+    const urls = batchPrUrls(3);
     const results = await fetchGitHubPullRequestViewsBatch(
       urls,
       tmpDir,
@@ -140,7 +110,7 @@ describe('batched PR observation FORBIDDEN classification', () => {
       },
     ]);
 
-    const urls = prUrls(3);
+    const urls = batchPrUrls(3);
     const results = await fetchGitHubPullRequestViewsBatch(
       urls,
       tmpDir,
@@ -172,7 +142,7 @@ describe('batched PR observation FORBIDDEN classification', () => {
       },
     ]);
 
-    const urls = prUrls(3);
+    const urls = batchPrUrls(3);
     const results = await fetchGitHubPullRequestCommentActivitiesBatch(
       urls,
       tmpDir,
@@ -190,15 +160,18 @@ describe('batched PR observation FORBIDDEN classification', () => {
   });
 
   it('isolates an alias-level FORBIDDEN comment read while a sibling stays batched', async () => {
-    replyPartial({ pr0: commentNode(), pr1: null, pr2: commentNode() }, [
-      {
-        type: 'FORBIDDEN',
-        path: ['repository', 'pr1'],
-        message: FORBIDDEN_MESSAGE,
-      },
-    ]);
+    replyPartial(
+      { pr0: emptyCommentNode(), pr1: null, pr2: emptyCommentNode() },
+      [
+        {
+          type: 'FORBIDDEN',
+          path: ['repository', 'pr1'],
+          message: FORBIDDEN_MESSAGE,
+        },
+      ],
+    );
 
-    const urls = prUrls(3);
+    const urls = batchPrUrls(3);
     const results = await fetchGitHubPullRequestCommentActivitiesBatch(
       urls,
       tmpDir,
@@ -226,7 +199,7 @@ describe('batched PR observation FORBIDDEN classification', () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[0] === 'pr' && args[1] === 'view') {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           JSON.stringify({
             url: args[2],
@@ -241,7 +214,7 @@ describe('batched PR observation FORBIDDEN classification', () => {
       }
       const query = getFieldArg(args, 'query')!;
       expect(query).toContain('PrViewFields');
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         Object.assign(new Error('exit 1'), { code: 1 }),
         JSON.stringify({
           data: { repository: { pr0: viewNode(1), pr1: null } },
@@ -258,7 +231,7 @@ describe('batched PR observation FORBIDDEN classification', () => {
       return {} as ReturnType<typeof execFile>;
     });
 
-    const urls = prUrls(2);
+    const urls = batchPrUrls(2);
     const results = await fetchGitHubPullRequestViewsBatch(
       urls,
       tmpDir,
@@ -270,5 +243,58 @@ describe('batched PR observation FORBIDDEN classification', () => {
       kind: 'ok',
       view: { title: 'Fallback', headSha: 'fallback-sha' },
     });
+  });
+
+  it('retries every PR when a repository-level error carries no terminal type', async () => {
+    // Negative control for the repository-level predicate: its path check alone
+    // must not make a transient upstream error terminal for the whole chunk.
+    mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
+      const args = rawArgs as string[];
+      if (args[0] === 'pr' && args[1] === 'view') {
+        (cb as GhExecCallback)(
+          null,
+          JSON.stringify({
+            url: args[2],
+            title: 'Repo Fallback',
+            headRefOid: 'repo-fallback-sha',
+            state: 'OPEN',
+            statusCheckRollup: [],
+          }),
+          '',
+        );
+        return {} as ReturnType<typeof execFile>;
+      }
+      (cb as GhExecCallback)(
+        Object.assign(new Error('exit 1'), { code: 1 }),
+        JSON.stringify({
+          data: { repository: null },
+          errors: [
+            {
+              type: 'INTERNAL',
+              path: ['repository'],
+              message: 'temporary upstream error',
+            },
+          ],
+        }),
+        'gh: temporary upstream error\n',
+      );
+      return {} as ReturnType<typeof execFile>;
+    });
+
+    const urls = batchPrUrls(3);
+    const results = await fetchGitHubPullRequestViewsBatch(
+      urls,
+      tmpDir,
+      baseEnv,
+    );
+
+    // One batch attempt plus one single-PR retry each — not a terminal verdict.
+    expect(mockExecFile).toHaveBeenCalledTimes(4);
+    for (const url of urls) {
+      expect(results.get(url)).toMatchObject({
+        kind: 'ok',
+        view: { title: 'Repo Fallback', headSha: 'repo-fallback-sha' },
+      });
+    }
   });
 });

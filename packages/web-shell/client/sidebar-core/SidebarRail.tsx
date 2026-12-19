@@ -70,7 +70,7 @@ export function SidebarPrimaryNav({
           </span>
           {!collapsed && (
             <>
-              <span>{entry.label}</span>
+              <span>{entry.displayLabel ?? entry.label}</span>
               {entry.trailingBadge}
             </>
           )}
@@ -103,7 +103,11 @@ export interface SidebarRailProps {
   healthStrips?: ReactNode;
   overloadInRail: boolean;
   diskInRail: boolean;
+  /** Exact health-strip count rendered above Home (0–4); falls back to the two legacy booleans. */
+  healthStripCount?: number;
   hasBaseMoreContent: boolean;
+  /** Whether the active page belongs to a footer view inside the More menu. */
+  moreActive?: boolean;
   moreOpen: boolean;
   onMoreOpenChange: (open: boolean) => void;
   settingsVisible: boolean;
@@ -148,17 +152,25 @@ function NavigationItems({ entries }: { entries: readonly SidebarNavEntry[] }) {
   ));
 }
 
-const integrations = new Set([
-  'agents',
-  'plugins',
-  'channels',
-  'channel-events',
-  'live',
-]);
+function NavigationGroup({ rows }: { rows: SidebarNavEntry[][] }) {
+  const visible = rows.filter((row) => row.length);
+  if (!visible.length) return null;
+  return (
+    <div className={styles.navigationGroup}>
+      {visible.map((row) => (
+        <div className={styles.navigationPair} key={row[0]!.key}>
+          <NavigationItems entries={row} />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function SidebarNavigationSheet({
+  daemonStatus,
   versionLabel,
   themeControl,
+  promoteLive = false,
   entries,
   home,
   settingsActive,
@@ -171,25 +183,61 @@ export function SidebarNavigationSheet({
   moreExtras,
   overloadInRail,
   diskInRail,
+  healthStripCount,
   healthStrips,
   collapseControl,
 }: SidebarRailProps & {
+  daemonStatus?: ReactNode;
   versionLabel?: string;
   themeControl?: SidebarFooterThemeControl | null;
+  promoteLive?: boolean;
 }) {
   const { t } = useI18n();
+  const railStripCount =
+    healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const brand = useBrandName();
-  const work: SidebarNavEntry[] = [
-    {
-      key: 'home',
-      label: t('sidebar.home'),
-      icon: <HouseIcon size={18} />,
-      active: home.active,
-      onClick: home.onClick,
-    },
-    ...entries.filter((entry) => !integrations.has(entry.key)),
-  ];
-  const tools = entries.filter((entry) => integrations.has(entry.key));
+  const remaining = new Map(entries.map((entry) => [entry.key, entry]));
+  remaining.set('home', {
+    key: 'home',
+    label: t('sidebar.home'),
+    icon: <HouseIcon size={18} />,
+    active: home.active,
+    onClick: home.onClick,
+  });
+  const take = (...keys: string[]) =>
+    keys.flatMap((key) => {
+      const entry = remaining.get(key);
+      remaining.delete(key);
+      return entry ? [entry] : [];
+    });
+  const livePromoted = Boolean(promoteLive && remaining.has('live'));
+  const work = livePromoted
+    ? [
+        take('home', 'sessions'),
+        take('live', 'event-inbox'),
+        take('goals', 'artifacts'),
+      ]
+    : [
+        take('home', 'sessions'),
+        take('event-inbox'),
+        take('goals', 'artifacts'),
+      ];
+  const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
+  const toolPairs: string[][] = [];
+  if (remaining.has('channel-events')) {
+    toolPairs.push(['channels', 'channel-events']);
+    if (livePromoted) {
+      toolPairs.push(['plugins', 'agents']);
+    } else {
+      toolPairs.push(['live', 'plugins'], ['agents']);
+    }
+  } else if (livePromoted) {
+    toolPairs.push(['channels', 'plugins'], ['agents']);
+  } else {
+    toolPairs.push(['channels', 'live'], ['plugins', 'agents']);
+  }
+  const tools = toolPairs.map((keys) => take(...keys));
+  for (const entry of remaining.values()) work.push([entry]);
   return (
     <>
       <Drawer open={moreOpen} onOpenChange={onMoreOpenChange} modal={false}>
@@ -233,41 +281,39 @@ export function SidebarNavigationSheet({
             className={`${styles.moreMenu} ${styles.navigationSheet}`}
             aria-label={t('sidebar.navigation')}
           >
-            {(overloadInRail || diskInRail) && healthStrips}
-            <div className={styles.navigationGroup}>
-              <NavigationItems entries={work} />
-            </div>
-            {tools.length > 0 && (
-              <div className={styles.navigationGroup}>
-                <NavigationItems entries={tools} />
-              </div>
-            )}
+            {railStripCount > 0 && healthStrips}
+            <NavigationGroup rows={work} />
+            <NavigationGroup rows={automation} />
+            <NavigationGroup rows={tools} />
             <div className={styles.navigationSystem}>
               {hasBaseMoreContent && moreContent}
-              {settingsVisible && (
-                <button
-                  type="button"
-                  className={styles.footerButton}
-                  aria-label={t('sidebar.settings')}
-                  aria-current={settingsActive ? 'page' : undefined}
-                  onClick={onSettingsClick}
-                >
-                  <span className={styles.navIcon}>
-                    <SettingsIcon size={18} />
-                  </span>
-                  <span className={styles.footerButtonLabel}>
-                    {t('sidebar.settings')}
-                  </span>
-                  {versionLabel && (
-                    <span
-                      className={styles.version}
-                      title={`${brand} ${versionLabel}`}
-                    >
-                      {versionLabel}
+              <div className={styles.navigationPair}>
+                {daemonStatus}
+                {settingsVisible && (
+                  <button
+                    type="button"
+                    className={styles.footerButton}
+                    aria-label={t('sidebar.settings')}
+                    aria-current={settingsActive ? 'page' : undefined}
+                    onClick={onSettingsClick}
+                  >
+                    <span className={styles.navIcon}>
+                      <SettingsIcon size={18} />
                     </span>
-                  )}
-                </button>
-              )}
+                    <span className={styles.footerButtonLabel}>
+                      {t('sidebar.settings')}
+                    </span>
+                    {versionLabel && (
+                      <span
+                        className={styles.version}
+                        title={`${brand} ${versionLabel}`}
+                      >
+                        {versionLabel}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
               {collapseControl}
             </div>
           </nav>
@@ -297,7 +343,9 @@ export function SidebarRail({
   healthStrips,
   overloadInRail,
   diskInRail,
+  healthStripCount,
   hasBaseMoreContent,
+  moreActive = false,
   moreOpen,
   onMoreOpenChange,
   settingsVisible,
@@ -307,6 +355,8 @@ export function SidebarRail({
   collapseControl,
 }: SidebarRailProps) {
   const { t, isRtl } = useI18n();
+  const railStripCount =
+    healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const railNavRef = useRef<HTMLElement>(null);
   const [railHeight, setRailHeight] = useState(0);
   useLayoutEffect(() => {
@@ -354,8 +404,7 @@ export function SidebarRail({
   const railNavAvailableWithoutExtraMore =
     railHeight -
     RAIL_ITEM_HEIGHT -
-    (overloadInRail ? 38 : 0) -
-    (diskInRail ? 38 : 0) -
+    railStripCount * 38 -
     (railBaseFooterHeight > 0 ? railBaseFooterHeight + RAIL_SECTION_GAP : 0) -
     RAIL_ITEM_GAP;
   const railNavTotalHeight =
@@ -410,6 +459,10 @@ export function SidebarRail({
             moreOpen ||
             Boolean(button?.hasAttribute('data-web-shell-overload-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-disk-strip')) ||
+            Boolean(button?.hasAttribute('data-web-shell-host-memory-strip')) ||
+            Boolean(
+              button?.hasAttribute('data-web-shell-resource-headroom-strip'),
+            ) ||
             Boolean(
               home.previewAvailable &&
                 button?.hasAttribute('data-web-shell-home-trigger'),
@@ -463,7 +516,7 @@ export function SidebarRail({
         data-web-shell-navigation-rail
       >
         <div className={styles.railPrimary}>
-          {(overloadInRail || diskInRail) && healthStrips}
+          {railStripCount > 0 && healthStrips}
           <button
             type="button"
             className={styles.pluginButton}
@@ -531,7 +584,9 @@ export function SidebarRail({
                     type="button"
                     className={styles.collapseButton}
                     aria-label={t('sidebar.more')}
-                    aria-current={hasActiveOverflowNav ? 'page' : undefined}
+                    aria-current={
+                      hasActiveOverflowNav || moreActive ? 'page' : undefined
+                    }
                     data-web-shell-rail-more-trigger
                     data-has-overflow={
                       overflowRailNavEntries.length > 0 ? 'true' : undefined

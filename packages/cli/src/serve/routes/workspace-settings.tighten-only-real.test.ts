@@ -24,7 +24,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { registerWorkspaceSettingsRoutes } from './workspace-settings.js';
-import { SettingScope, SETTINGS_VERSION } from '../../config/settings.js';
+import {
+  SettingScope,
+  SETTINGS_VERSION,
+} from '@qwen-code/settings/config/settings.js';
 
 describe('tighten-only clear against the real settings loader', () => {
   let root: string;
@@ -78,6 +81,7 @@ describe('tighten-only clear against the real settings loader', () => {
       boundWorkspace: workspace,
       env: envOverride ?? { QWEN_HOME: join(home, '.qwen') },
       isWorkspaceTrusted: () => true,
+      workspaceRegistry: { primary: {}, list: () => [] } as never,
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},

@@ -12,6 +12,16 @@ import {
 } from './session-sources.js';
 import type { GeneratedUiStateRestore } from './generated-ui-state.js';
 import {
+  isValidSessionAutomaticMemoryPayload,
+  type SessionAutomaticMemoryRecordPayload,
+} from '../memory/automatic-memory-policy.js';
+import {
+  SESSION_TRANSCRIPT_CURSOR_VERSION,
+  type SessionTranscriptCursorState,
+  type SessionTranscriptReadPageOptions,
+  type SessionTranscriptRecordPage,
+} from './session-transcript-page-types.js';
+import {
   clearSideRecordUnavailableCache,
   forEachAggregatedRecordFromSegments as forEachAggregatedRecordFromSegmentsInFile,
   getSideRecordUnavailableCacheStatsForTest,
@@ -28,7 +38,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { getHeapStatistics } from 'node:v8';
+import { getHeapSizeLimit } from '../utils/heap-size-limit.js';
 import type { Content } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
@@ -87,6 +97,22 @@ import {
   readSessionAttributionSidecarAsync,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
+import { collectReplayUiTelemetryEvents } from './session-telemetry-sidecar.js';
+import {
+  mergePageTelemetry,
+  mergeReplayTelemetry,
+  readActiveTelemetry,
+  readProjectedHookTurn,
+} from './session-transcript-telemetry.js';
+import {
+  assertTranscriptSnapshotIndexable,
+  withTranscriptAutoCompact,
+} from './session-transcript-compactor.js';
+import {
+  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+  SessionTranscriptTooLargeError,
+  type SessionTranscriptLimitDimension,
+} from './session-transcript-limits.js';
 import {
   ManagedSessionProjectionLimitError,
   readManagedSessionRecordsAndTitle,
@@ -198,10 +224,10 @@ import {
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
   persistedTranscriptTurnProjectionCachePath,
+  persistTranscriptIndex,
   resetPersistedTranscriptIndexCacheConfigForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
-  writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState as IncrementalIndexState,
   type PersistedPhysicalRecordHint as PhysicalRecordHint,
   type PersistedRecordSegment as RecordSegment,
@@ -214,23 +240,33 @@ import {
   buildCompactTurnHookProjectionFromIndex,
   buildHookTurnAggregate,
   clearTurnProjectionCache,
-  getCachedProjectionHookTurn,
+  createTurnIndexPreview,
   getCachedTurnProjection,
   getTurnProjectionCacheStatsForTest,
   isAssistantPreviewCandidate,
   managedNavigationTurns,
   navigationKindForRecord,
-  projectNavigationDetail,
-  projectNavigationLabel,
+  persistTurnHookProjection,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
-  setCachedProjectionHookTurn,
   setTurnProjectionModeHookForTest,
-  writePersistedTurnHookProjection,
   type CachedHookTurnAggregate,
   type CompactTurnHookProjection,
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
+import {
+  configurePersistedTranscriptWriteDebounceMs,
+  flushPersistedTranscriptWrites,
+  getPersistedTranscriptWriteDebounceMs,
+  resetPersistedTranscriptWriteSchedulerForTest,
+  setPersistedTranscriptWriteDebounceMsForTest,
+} from './session-transcript-persist-scheduler.js';
+import { clearSessionTelemetrySidecarCacheForTest } from './session-telemetry-sidecar.js';
+import type { SessionTurnChapter } from './session-turn-chapters.js';
+import {
+  readSessionBookmarksForTranscript,
+  type SessionTranscriptTurnBookmark,
+} from './session-bookmarks-sidecar.js';
 
 import {
   backwardPageBytesFit,
@@ -246,11 +282,18 @@ import {
   tryReadPageWithRustSelect,
   tryReadRestoreProjectionWithRustSelect,
 } from './session-transcript-native-select.js';
+import { readRestoredPageRecords } from './transcript-page-restored-budget.js';
 
 export {
   findBoundaryAtOrBefore,
   isReplayTurnStartType,
   navigationKindForRecord,
+  SESSION_TRANSCRIPT_CURSOR_VERSION,
+};
+export type {
+  SessionTranscriptCursorState,
+  SessionTranscriptReadPageOptions,
+  SessionTranscriptRecordPage,
 };
 
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
@@ -258,9 +301,7 @@ export {
 // `limit` to keep turn and tool-call/result boundaries intact.
 export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
-export const SESSION_TRANSCRIPT_CURSOR_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
-export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES = 256 * 1024 * 1024;
 const SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES = 256 * 1024 * 1024;
@@ -299,45 +340,8 @@ export class SessionTranscriptSnapshotUnavailableError extends Error {
 
 class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
 
-export type SessionTranscriptLimitDimension =
-  | 'snapshot'
-  | 'line'
-  | 'index'
-  | 'replay'
-  | 'artifact_library';
-
-export class SessionTranscriptTooLargeError extends Error {
-  readonly dimension: SessionTranscriptLimitDimension;
-  readonly measuredBytes?: number;
-  readonly retryable?: boolean;
-
-  constructor(
-    readonly sessionId: string,
-    readonly snapshotSize: number,
-    readonly maxBytes: number,
-    details?: {
-      dimension?: SessionTranscriptLimitDimension;
-      measuredBytes?: number;
-      retryable?: boolean;
-    },
-  ) {
-    const dimension = details?.dimension ?? 'snapshot';
-    const measuredBytes = details?.measuredBytes;
-    const message =
-      dimension === 'snapshot'
-        ? `Transcript snapshot for session ${sessionId} is too large to index (${snapshotSize} bytes, max ${maxBytes} bytes)`
-        : `Transcript ${dimension} for session ${sessionId} exceeds limit (${measuredBytes ?? snapshotSize} bytes, max ${maxBytes} bytes; file size ${snapshotSize} bytes)`;
-    super(message);
-    this.name = 'SessionTranscriptTooLargeError';
-    this.dimension = dimension;
-    if (measuredBytes !== undefined) {
-      this.measuredBytes = measuredBytes;
-    }
-    if (details?.retryable !== undefined) {
-      this.retryable = details.retryable;
-    }
-  }
-}
+export { SESSION_TRANSCRIPT_MAX_INDEX_BYTES, SessionTranscriptTooLargeError };
+export type { SessionTranscriptLimitDimension };
 
 export class SessionTranscriptPageTooLargeError extends Error {
   constructor(
@@ -350,20 +354,6 @@ export class SessionTranscriptPageTooLargeError extends Error {
     );
     this.name = 'SessionTranscriptPageTooLargeError';
   }
-}
-
-export interface SessionTranscriptCursorState {
-  v: typeof SESSION_TRANSCRIPT_CURSOR_VERSION;
-  sessionId: string;
-  fileIdentity: SessionTranscriptFileIdentity;
-  snapshotSize: number;
-  position: number;
-  /** Omitted for legacy oldest-to-newest cursors. */
-  direction?: 'backward';
-  leafUuid: string;
-  startTime: string;
-  lastUpdated: string;
-  replay?: unknown;
 }
 
 export interface SessionTranscriptSnapshotState {
@@ -398,6 +388,8 @@ export interface SessionTranscriptReadTurnIndexOptions {
   start?: number;
   limit?: number;
   signal?: AbortSignal;
+  chapterTimeZone?: string;
+  includeBookmarks?: boolean;
 }
 
 export interface SessionTranscriptTurnIndexPage {
@@ -407,39 +399,10 @@ export interface SessionTranscriptTurnIndexPage {
   totalTurns: number;
   start: number;
   turns: SessionTranscriptNavigationTurn[];
+  chapters?: SessionTurnChapter[];
+  bookmarks?: SessionTranscriptTurnBookmark[];
   startTime?: string;
   lastUpdated?: string;
-}
-
-export interface SessionTranscriptReadPageOptions {
-  cursor?: string;
-  /** Start a forward page containing this navigation turn record. */
-  atRecordId?: string;
-  /** Freeze an explicit anchor to a turn-index snapshot. */
-  snapshot?: string;
-  /** Start a newest-to-oldest snapshot immediately before this active record. */
-  beforeRecordId?: string;
-  /** Start at the persisted tail and page newest-to-oldest. */
-  direction?: 'backward';
-  limit?: number;
-  maxBytes?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionTranscriptRecordPage {
-  sessionId: string;
-  filePath: string;
-  records: ChatRecord[];
-  gaps: HistoryGap[];
-  hasMore: boolean;
-  direction?: 'backward';
-  nextCursorState?: SessionTranscriptCursorState;
-  replay?: unknown;
-  startTime: string;
-  lastUpdated: string;
-  branchPointsByAssistantUuid?: Readonly<Record<string, string>>;
-  targetRecordId?: string;
-  hasOlder?: boolean;
 }
 
 export type SessionRestoreReplaySelection =
@@ -478,8 +441,10 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   historyGaps?: HistoryGap[];
   recording: TelemetryDeletionIds & {
     lastCompletedUuid: string;
+    summaryTurns?: number[];
     turnParentUuids: Array<string | null>;
     turnPromptIds?: Array<string | undefined>;
+    rejectedPromptIds?: string[];
     turnDaemonPromptIds?: Array<string | undefined>;
     customTitle?: string;
     titleSource?: TitleSource;
@@ -489,6 +454,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
     sessionModel?: SessionModelRecordPayload;
     sessionApprovalMode?: SessionApprovalModeRecordPayload;
     sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
+    sessionAutomaticMemory?: SessionAutomaticMemoryRecordPayload;
     lastAssistantModel?: string;
     executionEngine?: SessionExecutionEngine;
   };
@@ -624,8 +590,12 @@ function buildManagedSessionRestoreProjection(
     recording: {
       lastCompletedUuid:
         records[records.length - 1]?.uuid ?? input.fallbackLastCompletedUuid,
+      ...apiHistory.getSummaryTurnState(),
       turnParentUuids: turnStateValue.turnParentUuids,
       turnPromptIds: turnStateValue.turnPromptIds,
+      ...(apiHistory.rejectedPromptIds.size && {
+        rejectedPromptIds: [...apiHistory.rejectedPromptIds],
+      }),
       turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,
       ...(input.customTitle !== undefined
         ? { customTitle: input.customTitle }
@@ -1045,6 +1015,8 @@ function trimPromptTimeScopes(): void {
 // key protects cursor integrity across workspaces, not against a local adversary
 // who can already read the key file next to the transcripts it signs.
 const cursorHmacKeys = new Map<string, Buffer>();
+let configuredIndexCacheMaxBytes: number | undefined;
+let configuredIndexCacheOversizedMaxBytes: number | undefined;
 let indexCacheMaxBytesForTest: number | undefined;
 let indexCacheOversizedMaxBytesForTest: number | undefined;
 let maxIndexEstimateBytesForTest: number | undefined;
@@ -1054,7 +1026,7 @@ let maxAllReplayBytesForTest: number | undefined;
 let expandedPageBytesForTest: number | undefined;
 let cooperativeReadByteBudgetForTest: number | undefined;
 let cooperativeReadTimeBudgetMsForTest: number | undefined;
-let cooperativeYieldHookForTest: (() => void) | undefined;
+let cooperativeYieldHookForTest: (() => void | Promise<void>) | undefined;
 let selectedLineReadHookForTest:
   | ((offset: number, length: number) => void | Promise<void>)
   | undefined;
@@ -1091,7 +1063,8 @@ class CooperativeReadScheduler {
       return;
     }
 
-    cooperativeYieldHookForTest?.();
+    const yieldResult = cooperativeYieldHookForTest?.();
+    if (yieldResult) await yieldResult;
     await new Promise<void>((resolve) => setImmediate(resolve));
     signal?.throwIfAborted();
     this.processedBytes = 0;
@@ -1751,12 +1724,45 @@ function sameFileIdentity(
 }
 
 function getIndexCacheMaxBytes(): number {
-  return indexCacheMaxBytesForTest ?? INDEX_CACHE_MAX_BYTES;
+  return (
+    indexCacheMaxBytesForTest ??
+    configuredIndexCacheMaxBytes ??
+    INDEX_CACHE_MAX_BYTES
+  );
 }
 
 function getIndexCacheOversizedMaxBytes(): number {
-  return indexCacheOversizedMaxBytesForTest ?? INDEX_CACHE_OVERSIZED_MAX_BYTES;
+  return (
+    indexCacheOversizedMaxBytesForTest ??
+    configuredIndexCacheOversizedMaxBytes ??
+    INDEX_CACHE_OVERSIZED_MAX_BYTES
+  );
 }
+
+export function configureSessionTranscriptIndexCacheLimits(limits: {
+  maxBytes?: number;
+  oversizedMaxBytes?: number;
+  persistedWriteDebounceMs?: number;
+}): void {
+  if (limits.maxBytes !== undefined && limits.maxBytes > 0) {
+    configuredIndexCacheMaxBytes = limits.maxBytes;
+  }
+  if (limits.oversizedMaxBytes !== undefined && limits.oversizedMaxBytes > 0) {
+    configuredIndexCacheOversizedMaxBytes = limits.oversizedMaxBytes;
+  }
+  if (limits.persistedWriteDebounceMs !== undefined) {
+    configurePersistedTranscriptWriteDebounceMs(
+      limits.persistedWriteDebounceMs,
+    );
+  }
+  pruneCache();
+}
+
+export const getSessionTranscriptIndexCacheLimitsForTest = () => ({
+  maxBytes: getIndexCacheMaxBytes(),
+  oversizedMaxBytes: getIndexCacheOversizedMaxBytes(),
+  persistedWriteDebounceMs: getPersistedTranscriptWriteDebounceMs(),
+});
 
 function getMaxIndexEstimateBytes(): number {
   return (
@@ -1795,6 +1801,7 @@ function estimateUuidIndexEntryBytes(
     estimateStringBytes(uuid) +
     estimateStringBytes(entry.parentUuid) +
     estimateStringBytes(entry.lastUserPromptAt) +
+    estimateStringBytes(entry.navigationTimestamp) +
     estimateStringBytes(entry.type) +
     estimateStringBytes(entry.subtype) +
     estimateStringBytes(entry.navigationKind) +
@@ -1861,6 +1868,7 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
       INDEX_CONTAINER_SLOT_BYTES +
       estimateStringBytes(turn.turnId) +
       estimateStringBytes(turn.kind) +
+      estimateStringBytes(turn.timestamp) +
       estimateStringBytes(turn.promptId) +
       estimateStringBytes(turn.finalAssistantRecordId);
   }
@@ -2458,7 +2466,7 @@ function forEachAggregatedRecordFromSegments(
 async function forEachAggregatedRecord(
   index: TranscriptIndex,
   uuids: string[],
-  onRecord: (record: ChatRecord) => void | Promise<void>,
+  onRecord: (record: ChatRecord) => boolean | void | Promise<boolean | void>,
   context?: AggregatedRecordReadContext,
 ): Promise<void> {
   if (!context) {
@@ -2473,7 +2481,7 @@ async function forEachAggregatedRecord(
     const preloadedRecord = context.preloadedRecords?.get(uuid);
     if (preloadedRecord) {
       context.preloadedRecords?.delete(uuid);
-      await onRecord(preloadedRecord);
+      if ((await onRecord(preloadedRecord)) === false) return;
       continue;
     }
     const physicalRecords: ChatRecord[] = [];
@@ -2489,7 +2497,13 @@ async function forEachAggregatedRecord(
       );
     }
     if (physicalRecords.length > 0) {
-      await onRecord(aggregateTranscriptRecordFragments(physicalRecords));
+      if (
+        (await onRecord(
+          aggregateTranscriptRecordFragments(physicalRecords),
+        )) === false
+      ) {
+        return;
+      }
     }
     await context.scheduler.afterUnit(
       entry.segments.reduce((total, segment) => total + segment.length, 0),
@@ -2598,7 +2612,9 @@ function newIndexEntry(
     uiTelemetryCandidate: isRestoreUiTelemetryCandidate(record),
     goalRecoveryCandidate: isGoalRecoveryCandidate(record),
     turnHint: getSessionTurnRecordHint(record, sessionId),
-    ...(navigationKind ? { navigationKind } : {}),
+    ...(navigationKind
+      ? { navigationKind, navigationTimestamp: record.timestamp ?? '' }
+      : {}),
     ...(typeof record.daemonPromptId === 'string'
       ? { daemonPromptId: record.daemonPromptId }
       : {}),
@@ -2623,7 +2639,7 @@ function computeIndexHeapBudgets(): {
 } {
   const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
   const buildHeapUsedStart = process.memoryUsage().heapUsed;
-  const heapSizeLimit = getHeapStatistics().heap_size_limit;
+  const heapSizeLimit = getHeapSizeLimit();
   const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
   const remainingHeapBudget =
     availableHeapBudgetForTest ??
@@ -2719,17 +2735,7 @@ async function buildIndex(params: {
   const { filePath, fileIdentity, snapshotSize, lastUpdated, signal } = params;
   signal?.throwIfAborted();
   const sessionId = path.basename(filePath, '.jsonl');
-  if (snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES) {
-    debugLogger.warn(
-      `index rejected: snapshot too large session=${sessionId} ` +
-        `snapshotSize=${snapshotSize} max=${SESSION_TRANSCRIPT_MAX_INDEX_BYTES}`,
-    );
-    throw new SessionTranscriptTooLargeError(
-      sessionId,
-      snapshotSize,
-      SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
-    );
-  }
+  assertTranscriptSnapshotIndexable(sessionId, snapshotSize);
 
   let builtIndex: TranscriptIndex;
   let usedBase:
@@ -2846,7 +2852,9 @@ async function buildIndex(params: {
     ) => {
       if (text.length === 0) return;
       let fragmentIndex = 0;
-      for (const { record } of acc.executionEngine.parseLine(text, filePath)) {
+      for (const { record } of acc.executionEngine.parseLine(text, filePath, {
+        restoreToolResultDisplay: false,
+      })) {
         if (!record) {
           acc.sourceReadComplete = false;
           continue;
@@ -2924,6 +2932,13 @@ async function buildIndex(params: {
             INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
           target.sessionIdMatchesFile &&= record.sessionId === sessionId;
           target.navigationKind ??= navigationKindForRecord(fragmentRecord);
+          if (
+            target.navigationTimestamp !== undefined &&
+            typeof record.timestamp === 'string' &&
+            record.timestamp > target.navigationTimestamp
+          ) {
+            target.navigationTimestamp = record.timestamp;
+          }
           target.assistantPreviewCandidate ||=
             isAssistantPreviewCandidate(fragmentRecord);
           target.uiTelemetryCandidate ||= isRestoreUiTelemetryCandidate({
@@ -3189,6 +3204,9 @@ async function buildIndex(params: {
           turnId: uuid,
           replayPosition: position,
           kind: entry.navigationKind,
+          ...(entry.navigationTimestamp !== undefined
+            ? { timestamp: entry.navigationTimestamp }
+            : {}),
           ...(entry.daemonPromptId ? { promptId: entry.daemonPromptId } : {}),
         };
         const ordinal = navigationTurns.length;
@@ -3381,7 +3399,17 @@ function makeNativeSelectErrorFactories() {
   };
 }
 
-async function getCachedIndex(params: {
+async function getCachedIndex(
+  params: Parameters<typeof getCachedIndexOnce>[0],
+  options: { allowAutoCompact?: boolean } = {},
+): Promise<TranscriptIndex> {
+  if (options.allowAutoCompact === false) {
+    return getCachedIndexOnce(params);
+  }
+  return withTranscriptAutoCompact(params, getCachedIndexOnce);
+}
+
+async function getCachedIndexOnce(params: {
   filePath: string;
   fileIdentity: SessionTranscriptFileIdentity;
   snapshotSize: number;
@@ -3674,7 +3702,7 @@ async function getCachedIndex(params: {
         diskEligible &&
         value.projectedRecords === undefined
       ) {
-        await writePersistedTranscriptIndex({
+        await persistTranscriptIndex({
           runtimeBaseDir: params.runtimeBaseDir!,
           index: value,
           incrementalState: incrementalForPersist,
@@ -3686,7 +3714,7 @@ async function getCachedIndex(params: {
             incrementalForPersist,
           );
           putCachedTurnProjection(projection);
-          await writePersistedTurnHookProjection({
+          await persistTurnHookProjection({
             runtimeBaseDir: params.runtimeBaseDir!,
             projection,
           });
@@ -5533,12 +5561,12 @@ export class SessionTranscriptReader {
       index &&
       !indexHasManagedHeader(index) &&
       this.allowPersistedIndexCache &&
-      snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
+      index.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
       !getCachedTurnProjection({
         filePath,
-        fileIdentity,
-        snapshotSize,
-        lastUpdated,
+        fileIdentity: index.fileIdentity,
+        snapshotSize: index.snapshotSize,
+        lastUpdated: index.lastUpdated,
       })
     ) {
       const healed = buildCompactTurnHookProjectionFromIndex(
@@ -5546,7 +5574,7 @@ export class SessionTranscriptReader {
         incrementalIndexStates.get(index),
       );
       putCachedTurnProjection(healed);
-      await writePersistedTurnHookProjection({
+      await persistTurnHookProjection({
         runtimeBaseDir: this.storage.getRuntimeBaseDir(),
         projection: healed,
       });
@@ -5557,11 +5585,11 @@ export class SessionTranscriptReader {
       v: SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
       kind: 'turn_index',
       sessionId,
-      fileIdentity,
-      snapshotSize,
+      fileIdentity: index?.fileIdentity ?? fileIdentity,
+      snapshotSize: index?.snapshotSize ?? snapshotSize,
       leafUuid: index?.leafUuid ?? '',
       startTime,
-      lastUpdated,
+      lastUpdated: index?.lastUpdated ?? lastUpdated,
     };
     return { index, snapshotState };
   }
@@ -5580,113 +5608,63 @@ export class SessionTranscriptReader {
     ) {
       throw new RangeError('Transcript turn index start must be non-negative');
     }
-    const { index, projection, snapshotState } =
-      await this.readTurnIndexSnapshot(
+    const { index, projection, snapshotState, projected, navigationTurns } =
+      await this.readNavigationTurns(
         sessionId,
-        options.snapshot,
         options.signal,
+        options.snapshot,
       );
-    options.signal?.throwIfAborted();
     const { startTime, lastUpdated } = snapshotState;
-    const projected =
-      index !== undefined && indexHasManagedHeader(index)
-        ? await this.readManagedRecords(sessionId, index, {
-            signal: options.signal,
-          })
-        : undefined;
-    options.signal?.throwIfAborted();
-    const navigationTurns = projection
-      ? projection.navigationTurns
-      : projected
-        ? managedNavigationTurns(projected)
-        : (index?.navigationTurns ?? []);
     const totalTurns = navigationTurns.length;
     const start =
       options.start ?? Math.max(0, totalTurns - Math.min(limit, totalTurns));
     if (start > totalTurns) {
       throw new InvalidSessionTranscriptCursorError();
     }
-    const selectedTurns = navigationTurns.slice(start, start + limit);
-    const selectedUuids = selectedTurns.flatMap((turn) => [
-      turn.turnId,
-      ...(turn.finalAssistantRecordId ? [turn.finalAssistantRecordId] : []),
-    ]);
-    const selectedKinds = new Map(
-      selectedTurns.map((turn) => [turn.turnId, turn.kind]),
+    const persistedBookmarks =
+      options.start === undefined && options.includeBookmarks
+        ? readSessionBookmarksForTranscript(
+            this.getSessionFilePath(sessionId),
+            sessionId,
+          )
+        : undefined;
+    const preview = createTurnIndexPreview(
+      navigationTurns,
+      start,
+      limit,
+      options.start === undefined ? options.chapterTimeZone : undefined,
+      options.signal,
+      persistedBookmarks,
     );
-    const selectedAssistantUuids = new Set(
-      selectedTurns.flatMap((turn) =>
-        turn.finalAssistantRecordId ? [turn.finalAssistantRecordId] : [],
-      ),
-    );
-    const labels = new Map<string, { label: string; timestamp?: string }>();
-    const details = new Map<string, string>();
-    const collectPreview = (record: ChatRecord): void => {
-      const kind = selectedKinds.get(record.uuid);
-      if (kind) {
-        labels.set(record.uuid, {
-          label: projectNavigationLabel(record, kind),
-          ...(record.timestamp ? { timestamp: record.timestamp } : {}),
-        });
-      }
-      if (selectedAssistantUuids.has(record.uuid)) {
-        const detail = projectNavigationDetail(record);
-        if (detail) details.set(record.uuid, detail);
-      }
-    };
     options.signal?.throwIfAborted();
     if (projection) {
-      const seen = new Set<string>();
-      const items: Array<{ uuid: string; segments: readonly RecordSegment[] }> =
-        [];
-      for (const turn of projection.navigationTurns.slice(
-        start,
-        start + limit,
-      )) {
-        if (!seen.has(turn.turnId) && turn.turnSegments.length > 0) {
-          seen.add(turn.turnId);
-          items.push({ uuid: turn.turnId, segments: turn.turnSegments });
-        }
-        if (
-          turn.finalAssistantRecordId &&
-          turn.finalAssistantSegments &&
-          !seen.has(turn.finalAssistantRecordId)
-        ) {
-          seen.add(turn.finalAssistantRecordId);
-          items.push({
-            uuid: turn.finalAssistantRecordId,
-            segments: turn.finalAssistantSegments,
-          });
-        }
-      }
       await forEachAggregatedRecordFromSegments(
         projection.filePath,
-        items,
-        collectPreview,
+        preview.projectionSegments(projection),
+        preview.collect,
         options.signal,
       );
     } else if (projected) {
-      const wanted = new Set(selectedUuids);
       for (const record of projected) {
-        if (wanted.has(record.uuid)) collectPreview(record);
+        if (preview.recordIds.has(record.uuid)) preview.collect(record);
       }
     } else if (index) {
       await forEachAggregatedRecord(
         index,
-        [...new Set(selectedUuids)],
-        collectPreview,
+        [...preview.recordIds],
+        preview.collect,
       );
     }
     options.signal?.throwIfAborted();
-    const turns = selectedTurns.map((turn, offset) => {
-      const preview = labels.get(turn.turnId);
+    const turns = preview.selectedTurns.map((turn, offset) => {
+      const label = preview.labels.get(turn.turnId);
       const historyPromptId = projection
         ? projection.navigationTurns[start + offset]?.historyPromptId
         : projected
           ? undefined
           : index?.byUuid.get(turn.turnId)?.turnHint.turnPromptId;
       const detail = turn.finalAssistantRecordId
-        ? details.get(turn.finalAssistantRecordId)
+        ? preview.details.get(turn.finalAssistantRecordId)
         : undefined;
       return {
         ordinal: start + offset,
@@ -5694,9 +5672,9 @@ export class SessionTranscriptReader {
         kind: turn.kind,
         ...(turn.promptId ? { promptId: turn.promptId } : {}),
         ...(historyPromptId ? { historyPromptId } : {}),
-        ...(preview?.timestamp ? { timestamp: preview.timestamp } : {}),
-        label: preview
-          ? preview.label
+        ...(label?.timestamp ? { timestamp: label.timestamp } : {}),
+        label: label
+          ? label.label
           : turn.kind === 'scheduled'
             ? 'Scheduled prompt'
             : turn.kind === 'realtime'
@@ -5713,9 +5691,36 @@ export class SessionTranscriptReader {
       totalTurns,
       start,
       turns,
+      ...preview.chapters(),
+      ...preview.bookmarks(),
       startTime,
       lastUpdated,
     };
+  }
+
+  private async readNavigationTurns(
+    sessionId: string,
+    signal?: AbortSignal,
+    snapshot?: string,
+  ) {
+    const snap = await this.readTurnIndexSnapshot(sessionId, snapshot, signal);
+    signal?.throwIfAborted();
+    const projected =
+      snap.index !== undefined && indexHasManagedHeader(snap.index)
+        ? await this.readManagedRecords(sessionId, snap.index, { signal })
+        : undefined;
+    signal?.throwIfAborted();
+    const navigationTurns = snap.projection
+      ? snap.projection.navigationTurns
+      : projected
+        ? managedNavigationTurns(projected)
+        : (snap.index?.navigationTurns ?? []);
+    return { ...snap, projected, navigationTurns };
+  }
+
+  async readNavigationTurnIds(id: string, signal?: AbortSignal) {
+    const { navigationTurns } = await this.readNavigationTurns(id, signal);
+    return new Set(navigationTurns.map((t) => t.turnId));
   }
 
   async readTurnHooksPage(
@@ -5755,33 +5760,33 @@ export class SessionTranscriptReader {
 
     let turn: CachedHookTurnAggregate | undefined;
     if (projection) {
-      turn = getCachedProjectionHookTurn<CachedHookTurnAggregate>(
+      turn = await readProjectedHookTurn(
+        this.storage,
+        sessionId,
         projection,
         promptId,
+        estimateHookTurnBytes,
+        (onRecord) =>
+          forEachAggregatedRecordFromSegments(
+            projection.filePath,
+            projection.hookRecordsByPromptId.get(promptId) ?? [],
+            onRecord,
+            options.signal,
+          ),
+        () =>
+          getCachedIndex({
+            filePath: projection.filePath,
+            fileIdentity: projection.fileIdentity,
+            snapshotSize: projection.snapshotSize,
+            lastUpdated: projection.lastUpdated,
+            runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+            allowPersistedIndexCache: this.allowPersistedIndexCache,
+            signal: options.signal,
+          }).catch((error) => {
+            if (error instanceof EmptySessionTranscriptError) return undefined;
+            throw error;
+          }),
       );
-      if (!turn) {
-        const hookItems = projection.hookRecordsByPromptId.get(promptId) ?? [];
-        turn = await buildHookTurnAggregate({
-          sessionId,
-          promptId,
-          initialPartial: !projection.sourceReadComplete || projection.hasGaps,
-          hasTurnPromptId: () => projection.turnPromptIds.has(promptId),
-          forEachRecord: (onRecord) =>
-            forEachAggregatedRecordFromSegments(
-              projection.filePath,
-              hookItems,
-              onRecord,
-              options.signal,
-            ),
-        });
-        if (!turn) return undefined;
-        setCachedProjectionHookTurn(
-          projection,
-          promptId,
-          turn,
-          estimateHookTurnBytes(turn),
-        );
-      }
     } else if (index) {
       if (indexHasManagedHeader(index)) {
         return {
@@ -5792,6 +5797,12 @@ export class SessionTranscriptReader {
           coverage: 'unsupported',
         };
       }
+      const { sidecar: sidecarHooks } = await readActiveTelemetry(
+        this.storage,
+        sessionId,
+        index,
+        promptId,
+      );
       const cacheKey = makeCacheKey(
         index.filePath,
         index.fileIdentity,
@@ -5800,7 +5811,9 @@ export class SessionTranscriptReader {
       );
       const cached = indexCache.get(cacheKey);
       turn =
-        cached?.value === index ? cached.hookTurns?.get(promptId) : undefined;
+        sidecarHooks.length === 0 && cached?.value === index
+          ? cached.hookTurns?.get(promptId)
+          : undefined;
       if (!turn) {
         turn = await buildHookTurnAggregate({
           sessionId,
@@ -5821,9 +5834,11 @@ export class SessionTranscriptReader {
               ),
               onRecord,
             ),
+          extraRecords: sidecarHooks,
         });
         if (!turn) return undefined;
         if (
+          sidecarHooks.length === 0 &&
           cached?.value === index &&
           indexCache.get(cacheKey) === cached &&
           !cached.hookTurns?.has(promptId)
@@ -5916,19 +5931,22 @@ export class SessionTranscriptReader {
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
-      index = await getCachedIndex({
-        filePath,
-        fileIdentity,
-        snapshotSize: stats.size,
-        lastUpdated,
-        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-        allowPersistedIndexCache: this.allowPersistedIndexCache,
-        onCacheState: (state) =>
-          addDaemonRequestAttribute(
-            'qwen-code.daemon.session_restore.index_cache_state',
-            state,
-          ),
-      });
+      index = await getCachedIndex(
+        {
+          filePath,
+          fileIdentity,
+          snapshotSize: stats.size,
+          lastUpdated,
+          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          onCacheState: (state) =>
+            addDaemonRequestAttribute(
+              'qwen-code.daemon.session_restore.index_cache_state',
+              state,
+            ),
+        },
+        { allowAutoCompact: false },
+      );
     } catch (error) {
       if (error instanceof EmptySessionTranscriptError) {
         if (
@@ -6015,6 +6033,13 @@ export class SessionTranscriptReader {
       );
     });
     const sessionWorkflowModeSet = new Set(sessionWorkflowModeUuids);
+    const sessionAutomaticMemoryUuids = index.runtimeUuids.filter((uuid) => {
+      const entry = index.byUuid.get(uuid);
+      return (
+        entry?.type === 'system' && entry.subtype === 'session_automatic_memory'
+      );
+    });
+    const sessionAutomaticMemorySet = new Set(sessionAutomaticMemoryUuids);
     // The legacy-model fallback reads the last assistant record's `model`.
     // Without an explicit selection it is only dispatched when it happens to
     // land in the replay/model read sets, so on a resume whose tail is a
@@ -6064,6 +6089,7 @@ export class SessionTranscriptReader {
         ...sessionModelUuids,
         ...sessionApprovalModeUuids,
         ...sessionWorkflowModeUuids,
+        ...sessionAutomaticMemoryUuids,
         lastAssistantUuid,
       ].filter((uuid): uuid is string => uuid !== undefined),
     );
@@ -6096,12 +6122,15 @@ export class SessionTranscriptReader {
     let sessionModel: SessionModelRecordPayload | undefined;
     let sessionApprovalMode: SessionApprovalModeRecordPayload | undefined;
     let sessionWorkflowMode: SessionWorkflowModeRecordPayload | undefined;
+    let sessionAutomaticMemory: SessionAutomaticMemoryRecordPayload | undefined;
     let lastAssistantModel: string | undefined;
     let firstRecordSeen = false;
     const deferredPreReadRecords = new Map<string, ChatRecord>();
     const dispatchRecord = (record: ChatRecord): void => {
       reconciliationRecords?.set(record.uuid, record);
-      if (modelSet.has(record.uuid)) apiHistory.add(record);
+      if (modelSet.has(record.uuid) || record.uuid === sessionSourceUuid) {
+        apiHistory.add(record);
+      }
       if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
       if (uiTelemetrySet.has(record.uuid)) {
         const uiEvent = (
@@ -6136,6 +6165,10 @@ export class SessionTranscriptReader {
       } else if (sessionWorkflowModeSet.has(record.uuid)) {
         if (isValidSessionWorkflowModePayload(record.systemPayload)) {
           sessionWorkflowMode = { enabled: record.systemPayload.enabled };
+        }
+      } else if (sessionAutomaticMemorySet.has(record.uuid)) {
+        if (isValidSessionAutomaticMemoryPayload(record.systemPayload)) {
+          sessionAutomaticMemory = { policy: record.systemPayload.policy };
         }
       } else if (sessionApprovalModeSet.has(record.uuid)) {
         if (isValidSessionApprovalModePayload(record.systemPayload)) {
@@ -6294,6 +6327,8 @@ export class SessionTranscriptReader {
           .map((uuid) => replayRecordsByUuid.get(uuid))
           .filter((record): record is ChatRecord => record !== undefined)
       : [];
+    const { deletedTelemetry, sidecar, anchorRecordId } =
+      await mergeReplayTelemetry(this.storage, sessionId, index, replayRecords);
     const replayGoalRecords = replaySelection
       ? goalRecords.filter((record) => replayGoalSet.has(record.uuid))
       : [];
@@ -6318,8 +6353,8 @@ export class SessionTranscriptReader {
         records: replayRecords,
         gaps: index.gaps,
         hasMore: replaySelection.hasMore,
-        ...(replaySelection.hasMore && replayRecords[0]
-          ? { anchorRecordId: replayRecords[0].uuid }
+        ...(replaySelection.hasMore && anchorRecordId
+          ? { anchorRecordId }
           : {}),
         ...(replayBranchPoints
           ? { branchPointsByAssistantUuid: replayBranchPoints }
@@ -6346,11 +6381,7 @@ export class SessionTranscriptReader {
     const restoredFileHistory = fileHistory.finish();
     const artifactSnapshot = artifacts.finish();
     const completedToolCallIds = apiHistory.getCompletedToolCallIds();
-    const deletedTelemetry: TelemetryDeletionIds = {};
-    for (const field of TELEMETRY_DELETION_FIELDS) {
-      const ids = index.deletedTelemetry?.[field];
-      if (ids) deletedTelemetry[field] = [...ids];
-    }
+    uiTelemetryEvents.push(...collectReplayUiTelemetryEvents(sidecar));
     const runtime: SessionRuntimeResumeState = {
       apiHistory: apiHistory.finish(),
       ...(completedToolCallIds.length > 0 ? { completedToolCallIds } : {}),
@@ -6362,8 +6393,12 @@ export class SessionTranscriptReader {
       ...(index.gaps.length > 0 ? { historyGaps: index.gaps } : {}),
       recording: {
         lastCompletedUuid: index.leafUuid,
+        ...apiHistory.getSummaryTurnState(),
         turnParentUuids: turnStateValue.turnParentUuids,
         turnPromptIds: turnStateValue.turnPromptIds,
+        ...(apiHistory.rejectedPromptIds.size && {
+          rejectedPromptIds: [...apiHistory.rejectedPromptIds],
+        }),
         turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,
         ...deletedTelemetry,
         ...(customTitle !== undefined ? { customTitle } : {}),
@@ -6374,6 +6409,9 @@ export class SessionTranscriptReader {
         ...(sessionModel !== undefined ? { sessionModel } : {}),
         ...(sessionApprovalMode !== undefined ? { sessionApprovalMode } : {}),
         ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
+        ...(sessionAutomaticMemory !== undefined
+          ? { sessionAutomaticMemory }
+          : {}),
         ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
         ...(index.executionEngine.status === 'verified' &&
         index.executionEngine.recorded
@@ -6674,19 +6712,22 @@ export class SessionTranscriptReader {
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
     const indexStartedAt = performance.now();
     try {
-      index = await getCachedIndex({
-        filePath,
-        fileIdentity,
-        snapshotSize: stats.size,
-        lastUpdated,
-        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-        allowPersistedIndexCache: this.allowPersistedIndexCache,
-        onCacheState: (state) =>
-          addDaemonRequestAttribute(
-            'qwen-code.daemon.session_restore.index_cache_state',
-            state,
-          ),
-      });
+      index = await getCachedIndex(
+        {
+          filePath,
+          fileIdentity,
+          snapshotSize: stats.size,
+          lastUpdated,
+          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          onCacheState: (state) =>
+            addDaemonRequestAttribute(
+              'qwen-code.daemon.session_restore.index_cache_state',
+              state,
+            ),
+        },
+        { allowAutoCompact: false },
+      );
     } catch (error) {
       if (error instanceof EmptySessionTranscriptError) {
         if (
@@ -6799,6 +6840,18 @@ export class SessionTranscriptReader {
     }
     recordRestoreSelectionAttributes(index, selectedReadSet, replaySet);
 
+    const anchorRecordId =
+      replayRecords.length > 0
+        ? (
+            await mergeReplayTelemetry(
+              this.storage,
+              sessionId,
+              index,
+              replayRecords,
+            )
+          ).anchorRecordId
+        : undefined;
+
     let replay: SessionRestoreReplayPage | undefined;
     if (replaySelection) {
       const goalState = goalStateUuid
@@ -6809,8 +6862,8 @@ export class SessionTranscriptReader {
         records: replayRecords,
         gaps: index.gaps,
         hasMore: replaySelection.hasMore,
-        ...(replaySelection.hasMore && replayRecords[0]
-          ? { anchorRecordId: replayRecords[0].uuid }
+        ...(replaySelection.hasMore && anchorRecordId
+          ? { anchorRecordId }
           : {}),
         ...(replayBranchPoints
           ? { branchPointsByAssistantUuid: replayBranchPoints }
@@ -7002,7 +7055,9 @@ export class SessionTranscriptReader {
       snapshot?.lastUpdated ??
       new Date(stats.mtimeMs).toISOString();
     if (
-      await canUseColdNativeSelect(
+      !options.validateFirstRecord &&
+      !options.includeCurrentCursor &&
+      (await canUseColdNativeSelect(
         filePath,
         fileIdentity,
         snapshotSize,
@@ -7010,7 +7065,7 @@ export class SessionTranscriptReader {
         this.allowPersistedIndexCache
           ? this.storage.getRuntimeBaseDir()
           : undefined,
-      )
+      ))
     ) {
       const nativeDirection =
         cursor?.direction ??
@@ -7049,6 +7104,14 @@ export class SessionTranscriptReader {
       signal: options.signal,
     });
     options.signal?.throwIfAborted();
+    if (options.validateFirstRecord) {
+      const [first] = await readAggregatedRecords(physicalIndex, [
+        physicalIndex.firstRecordUuid,
+      ]);
+      if (!first || !(await options.validateFirstRecord(first))) {
+        throw makeSessionTranscriptNotFoundError(sessionId);
+      }
+    }
     // The physical lines of a Managed log are the authority's wrapper records,
     // so paging that index would hand a client those envelopes as if they were
     // the conversation. Page the projection instead, the way the restore and
@@ -7129,10 +7192,28 @@ export class SessionTranscriptReader {
       backwardPage?.uuids ??
       anchoredPage?.uuids ??
       selectPageUuids(index, position, limit, maxBytes);
-    const pageStartPosition = anchoredPage?.startPosition ?? position;
-    const nextPosition =
+    let pageStartPosition = anchoredPage?.startPosition ?? position;
+    let nextPosition =
       backwardPage?.nextPosition ?? pageStartPosition + pageUuids.length;
-    const records = await readAggregatedRecords(index, pageUuids);
+    const restoredPage = await readRestoredPageRecords({
+      pageUuids,
+      direction,
+      maxBytes,
+      expandedPageBytes: getExpandedPageBytes(),
+      anchorUuid: options.atRecordId,
+      pageStartPosition,
+      nextPosition,
+      backwardStartPosition: backwardPage?.nextPosition,
+      forEachRecord: (uuids, onRecord) =>
+        forEachAggregatedRecord(index, [...uuids], onRecord),
+    });
+    ({ pageStartPosition, nextPosition } = restoredPage);
+    const records = await mergePageTelemetry(
+      this.storage,
+      sessionId,
+      index,
+      restoredPage.records,
+    );
     const pageBranchPoints = branchPointsForRecords(index, records);
     const backwardGoalState =
       direction === 'backward' || options.atRecordId !== undefined
@@ -7145,21 +7226,17 @@ export class SessionTranscriptReader {
       direction === 'backward'
         ? nextPosition > 0
         : nextPosition < index.replayUuids.length;
-    const nextCursorState: SessionTranscriptCursorState | undefined = hasMore
-      ? {
-          v: SESSION_TRANSCRIPT_CURSOR_VERSION,
-          sessionId,
-          fileIdentity,
-          snapshotSize,
-          position: nextPosition,
-          ...(direction === 'backward'
-            ? { direction: 'backward' as const }
-            : {}),
-          leafUuid: index.leafUuid,
-          startTime: index.startTime,
-          lastUpdated: index.lastUpdated,
-        }
-      : undefined;
+    const cursorState: SessionTranscriptCursorState = {
+      v: SESSION_TRANSCRIPT_CURSOR_VERSION,
+      sessionId,
+      fileIdentity: index.fileIdentity,
+      snapshotSize: index.snapshotSize,
+      position,
+      ...(direction === 'backward' ? { direction } : {}),
+      leafUuid: index.leafUuid,
+      startTime: index.startTime,
+      lastUpdated: index.lastUpdated,
+    };
 
     debugLogger.debug(
       `read page session=${sessionId} position=${position} ` +
@@ -7174,7 +7251,10 @@ export class SessionTranscriptReader {
       gaps: index.gaps,
       hasMore,
       ...(direction === 'backward' ? { direction: 'backward' as const } : {}),
-      ...(nextCursorState ? { nextCursorState } : {}),
+      ...(options.includeCurrentCursor && { currentCursorState: cursorState }),
+      ...(hasMore && {
+        nextCursorState: { ...cursorState, position: nextPosition },
+      }),
       ...(backwardGoalState
         ? {
             replay: {
@@ -7213,6 +7293,8 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
   indexCacheOversizedMaxBytesForTest = undefined;
+  configuredIndexCacheMaxBytes = undefined;
+  configuredIndexCacheOversizedMaxBytes = undefined;
   maxIndexEstimateBytesForTest = undefined;
   availableHeapBudgetForTest = undefined;
   maxLineBytesForTest = undefined;
@@ -7229,10 +7311,14 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   readStreamBytesHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
   resetPersistedTranscriptIndexCacheConfigForTest();
+  resetPersistedTranscriptWriteSchedulerForTest();
+  clearSessionTelemetrySidecarCacheForTest();
   noteAdmission();
 }
 
 export {
+  flushPersistedTranscriptWrites as flushPersistedTranscriptIndexWrites,
+  setPersistedTranscriptWriteDebounceMsForTest as setSessionTranscriptPersistedIndexWriteDebounceMsForTest,
   getSideRecordUnavailableCacheStatsForTest as getSessionTranscriptSideRecordCacheStatsForTest,
   getTurnProjectionCacheStatsForTest as getSessionTranscriptTurnProjectionCacheStatsForTest,
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
@@ -7289,7 +7375,7 @@ export function clearSessionTranscriptIndexCacheEntriesForTest(): void {
 export function setSessionTranscriptCooperativeReadBudgetForTest(
   byteBudget: number,
   timeBudgetMs: number,
-  onYield?: () => void,
+  onYield?: () => void | Promise<void>,
 ): void {
   cooperativeReadByteBudgetForTest = byteBudget;
   cooperativeReadTimeBudgetMsForTest = timeBudgetMs;

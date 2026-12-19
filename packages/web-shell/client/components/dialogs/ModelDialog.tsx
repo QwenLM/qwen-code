@@ -13,6 +13,7 @@ import styles from './ModelDialog.module.css';
 export type ModelDialogMode =
   | 'main'
   | 'fast'
+  | 'compaction'
   | 'voice'
   | 'vision'
   | 'advisor'
@@ -119,6 +120,7 @@ export function ModelDialog({
   const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
   const isFastMode = mode === 'fast';
+  const isCompactionMode = mode === 'compaction';
   const isVoiceMode = mode === 'voice';
   const isVisionMode = mode === 'vision';
   const currentIdx = availableModels.findIndex(
@@ -133,6 +135,7 @@ export function ModelDialog({
     currentIdx >= 0
       ? currentIdx
       : (isFastMode ||
+            isCompactionMode ||
             isVoiceMode ||
             isVisionMode ||
             mode === 'advisor' ||
@@ -201,15 +204,17 @@ export function ModelDialog({
         aria-label={
           isFastMode
             ? t('model.setFast')
-            : isVoiceMode
-              ? t('model.setVoice')
-              : isVisionMode
-                ? t('model.setVision')
-                : mode === 'advisor'
-                  ? t('model.setAdvisor')
-                  : mode === 'image'
-                    ? t('model.setImage')
-                    : t('model.select')
+            : isCompactionMode
+              ? t('model.setCompaction')
+              : isVoiceMode
+                ? t('model.setVoice')
+                : isVisionMode
+                  ? t('model.setVision')
+                  : mode === 'advisor'
+                    ? t('model.setAdvisor')
+                    : mode === 'image'
+                      ? t('model.setImage')
+                      : t('model.select')
         }
         data-web-shell-model-dialog
       >
@@ -266,10 +271,10 @@ export function ModelDialog({
       {/* A disabled row is a pinned stored value the catalogue no longer offers:
           it carries no verified modality or context facts, so claiming "text
           only / unknown" would describe the opposite of what is configured.
-          Image mode also hides them for its empty-id "no image model" row. */}
+          Image and compaction modes also hide them for their empty-id default rows. */}
       {selectedModel &&
       !selectedModel.disabled &&
-      (mode !== 'image' || selectedModel.id) ? (
+      ((mode !== 'image' && mode !== 'compaction') || selectedModel.id) ? (
         <>
           <div className={styles.divider} />
           <div className={styles.detail}>

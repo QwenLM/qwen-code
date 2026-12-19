@@ -12,6 +12,10 @@ import {
 } from './local-control/credentials.js';
 import { listenerIdentityOf } from './local-control/listener-identity.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './server/access-log.js';
+import {
+  isCookieCsrfRequestAllowed,
+  setRequestOAuthSession,
+} from './remote-oauth/csrf.js';
 
 /**
  * Stamp the access-log reject marker so the line is charged to the
@@ -322,9 +326,9 @@ function toMatcher(
  * 403). When no `Origin` header is present (CLI/SDK clients), passes
  * through with no work.
  *
- * Mirrors the `denyBrowserOriginCors` 403 body verbatim so existing
- * clients that parsed the wall's response don't have to special-case the
- * allowlist deployment shape.
+ * The unmatched-origin 403 keeps the `denyBrowserOriginCors` error message
+ * and adds a `code` for programmatic handling, with the rejected origin
+ * echoed so simple (non-preflighted) cross-origin requests can read it.
  *
  * OPTIONS preflight short-circuits with 204 when the browser includes a
  * preflight request header. Plain OPTIONS requests keep flowing downstream
@@ -346,10 +350,10 @@ export function allowOriginCors(
   // (DAEMON-001): it must survive preflight AND be readable from the
   // response, or cross-origin clients silently lose stale-cursor detection.
   const allowedHeaders =
-    'Authorization, Content-Type, Cache-Control, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, X-Qwen-Mux-Stream-Token, If-None-Match';
+    'Authorization, Content-Type, Cache-Control, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, X-Qwen-Mux-Stream-Token, If-None-Match, traceparent, tracestate, X-Request-Id';
   const maxAgeSeconds = '86400';
   const exposedHeaders =
-    'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token';
+    'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id';
   return (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
     if (!origin) {
@@ -416,14 +420,28 @@ export function allowOriginCors(
       next();
       return;
     }
+    if (listener.kind === 'remote-access') {
+      listener.onRejectedOrigin?.(origin);
+    }
     // `Vary: Origin` on the reject path too — the daemon now returns
     // different status codes for the same URL depending on Origin, and
     // an intermediary cache (corporate proxy, CDN) without origin
     // awareness could otherwise serve a stale 403 to a different
     // origin. The match path sets the same header for symmetry.
+    //
+    // Echo the rejected origin so a cross-origin page making a simple
+    // (non-preflighted) request can read this 403 instead of an opaque
+    // network error. Safe to expose: this pre-auth body is a constant with
+    // no credentials or allowlist detail, so it only tells the rejected
+    // origin that it was rejected. Preflight failures remain unreadable in
+    // browsers by CORS spec.
     res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Origin', origin);
     markPreAuthReject(res);
-    res.status(403).json({ error: 'Request denied by CORS policy' });
+    res.status(403).json({
+      error: 'Request denied by CORS policy',
+      code: 'cors_origin_denied',
+    });
   };
 }
 
@@ -556,6 +574,55 @@ export function bearerAuth(
     }
     const header = req.headers.authorization;
     if (!header) {
+      const browserSession = credentials.verifyBrowserSession?.(
+        req.headers.cookie,
+        listener,
+      );
+      if (!browserSession) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      if (
+        !isCookieCsrfRequestAllowed(
+          req,
+          credentials.trustedBrowserOrigin?.(listener),
+        )
+      ) {
+        markPreAuthReject(res);
+        res.status(403).json({ error: 'Cross-site request rejected' });
+        return;
+      }
+      setRequestOAuthSession(req, browserSession);
+      const unregisterSessionConnection =
+        credentials.registerBrowserSessionConnection?.(
+          browserSession.id,
+          () => {
+            // Let a revocation request finish its own response before teardown.
+            queueMicrotask(() => {
+              if (res.writableEnded || res.destroyed) return;
+              const socket = res.socket ?? req.socket;
+              try {
+                res.end();
+              } catch {
+                // Best-effort response finalization before disconnect.
+              }
+              res.destroy();
+              socket?.destroy();
+            });
+          },
+          listener,
+        );
+      if (unregisterSessionConnection) {
+        res.once('close', unregisterSessionConnection);
+        res.once('finish', unregisterSessionConnection);
+      }
+      (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
+        AUTHENTICATED_REQUEST
+      ] = true;
+      next();
+      return;
+    }
+    if (credentials.allowsBearer?.(listener) === false) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -796,4 +863,30 @@ export function createMutationGate(
   };
   return (opts: MutationGateOptions = {}): RequestHandler =>
     opts.strict ? strictDenier : passthrough;
+}
+
+/**
+ * Predicate for process-global daemon control routes (`/daemon/update`,
+ * `/daemon/cleanup`) that require the primary listener and runtime credential
+ * (or an open primary listener when no runtime token is configured).
+ */
+export function createPrimaryRuntimeCredentialGate(
+  runtimeToken: string | undefined,
+): (req: Request) => boolean {
+  const credentials = singleTokenCredentials(runtimeToken);
+  return (req: Request): boolean => {
+    const listener = listenerIdentityOf(req);
+    if (listener.kind !== 'primary') return false;
+    if (credentials.isOpen(listener)) return true;
+    const header = req.headers.authorization ?? '';
+    const separator = header.indexOf(' ');
+    return (
+      separator > 0 &&
+      header.slice(0, separator).toLowerCase() === 'bearer' &&
+      credentials.verify(
+        header.slice(separator + 1).replace(/^[ \t]+/, ''),
+        listener,
+      )
+    );
+  };
 }

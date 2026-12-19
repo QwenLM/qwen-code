@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
 import type { ArtifactWorkspaceActions } from './artifact-workspace-target.js';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import {
   savedWebPreviewFilename,
   triggerBlobDownload,
@@ -14,8 +17,11 @@ import {
 } from './artifactUtils';
 
 function canDownloadWorkspaceArtifact(
-  artifact: DaemonSessionArtifact,
-): artifact is DaemonSessionArtifact & { workspacePath: string } {
+  artifact: WebShellSessionArtifact,
+): artifact is WebShellSessionArtifact & { workspacePath: string } {
+  if (isArtifactContentReadBlocked(artifact)) {
+    return false;
+  }
   return (
     artifact.storage === 'workspace' &&
     (artifact.status === 'available' || artifact.status === 'changed') &&
@@ -28,13 +34,15 @@ export function useArtifactCardDownload({
   sourceSessionId,
   workspaceCwd,
   workspaceActions,
+  onDownloadArtifact,
   t,
   onError,
 }: {
-  artifact: DaemonSessionArtifact;
+  artifact: WebShellSessionArtifact;
   sourceSessionId: string | undefined;
   workspaceCwd: string | undefined;
   workspaceActions: ArtifactWorkspaceActions | undefined;
+  onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onError?: (error: unknown, fallback: string) => void;
 }) {
@@ -71,28 +79,42 @@ export function useArtifactCardDownload({
     Boolean(sourceSessionId) &&
     Boolean(workspaceClient) &&
     typeof workspaceClient?.readSessionArtifactContent === 'function';
+  const canCustomDownload =
+    Boolean(onDownloadArtifact) &&
+    artifact.canReadContent === true &&
+    !isArtifactContentReadBlocked(artifact);
   const snapshotDownloadable =
+    !isArtifactContentReadBlocked(artifact) &&
     artifact.storage === 'published' &&
     artifact.status === 'available' &&
     isWebPreviewSnapshotArtifact(artifact) &&
     canReadSnapshot;
 
   const downloadable =
-    (canDownloadWorkspaceArtifact(artifact) && Boolean(workspaceActions)) ||
-    snapshotDownloadable;
+    !isArtifactContentReadBlocked(artifact) &&
+    (canCustomDownload ||
+      (canDownloadWorkspaceArtifact(artifact) && Boolean(workspaceActions)) ||
+      snapshotDownloadable);
 
   const handleDownload = useCallback(async () => {
-    if (downloadingRef.current) return;
-    if (workspaceActions && canDownloadWorkspaceArtifact(artifact)) {
+    if (downloadingRef.current || !downloadable) return;
+    if (
+      canCustomDownload ||
+      (workspaceActions && canDownloadWorkspaceArtifact(artifact))
+    ) {
       downloadingRef.current = true;
       setDownloading(true);
       try {
-        await downloadWorkspaceFile(
-          workspaceActions,
-          artifact.workspacePath,
-          artifact.mimeType,
-          () => !mountedRef.current,
-        );
+        if (canCustomDownload && onDownloadArtifact) {
+          await onDownloadArtifact(artifact);
+        } else if (workspaceActions && canDownloadWorkspaceArtifact(artifact)) {
+          await downloadWorkspaceFile(
+            workspaceActions,
+            artifact.workspacePath,
+            artifact.mimeType,
+            () => !mountedRef.current,
+          );
+        }
       } catch (error) {
         if (!mountedRef.current) return;
         const message = t('common.downloadFailed', {
@@ -166,6 +188,9 @@ export function useArtifactCardDownload({
     }
   }, [
     artifact,
+    canCustomDownload,
+    downloadable,
+    onDownloadArtifact,
     onError,
     snapshotDownloadable,
     sourceSessionId,

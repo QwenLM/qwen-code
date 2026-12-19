@@ -17,7 +17,9 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -70,17 +72,22 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     }
 
     @Autowired
-    public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        this(jdbc, DEFAULT_STAGED_BYTES_WATERMARK, DEFAULT_STAGED_BYTES_HARD_CAP);
+    public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        this(jdbc, manager, DEFAULT_STAGED_BYTES_WATERMARK, DEFAULT_STAGED_BYTES_HARD_CAP);
     }
 
-    public JdbcRuntimeStageStore(
-            JdbcTemplate jdbc,
-            long stagedBytesWatermark,
-            long stagedBytesHardCap) {
+    public JdbcRuntimeStageStore(JdbcTemplate jdbc) { this(jdbc, null, DEFAULT_STAGED_BYTES_WATERMARK, DEFAULT_STAGED_BYTES_HARD_CAP); }
+
+    public JdbcRuntimeStageStore(JdbcTemplate jdbc, long stagedBytesWatermark, long stagedBytesHardCap) {
+        this(jdbc, null, stagedBytesWatermark, stagedBytesHardCap);
+    }
+
+    private JdbcRuntimeStageStore(JdbcTemplate jdbc, @Nullable PlatformTransactionManager manager,
+            long stagedBytesWatermark, long stagedBytesHardCap) {
         this.jdbc = jdbc;
         this.dataSource = jdbc.getDataSource();
-        this.transactions = new TransactionTemplate(new DataSourceTransactionManager(this.dataSource));
+        this.transactions = new TransactionTemplate(manager != null ? manager : new DataSourceTransactionManager(this.dataSource));
         this.stagedBytesWatermark = stagedBytesWatermark;
         this.stagedBytesHardCap = stagedBytesHardCap;
     }
@@ -106,7 +113,11 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         // background runs only: filtering in the row mapper
                         // let 256 foreground PREPARED rows starve every
                         // background run sorting past the cutoff.
+                        // Exclude terminal holds (terminal-attach:*:process):
+                        // terminals have no shell-publisher outbox and would
+                        // otherwise poll as missing every cooldown tick.
                         + " AND e.execution_call_id LIKE '%:process'"
+                        + " AND e.execution_call_id NOT LIKE 'terminal-attach:%'"
                         + " ORDER BY e.binding_id, e.execution_call_id LIMIT 256",
                 (rs, index) -> {
                     String rawCallId = utf8(rs, "execution_call_id");
@@ -465,8 +476,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                 && "ACTIVE".equals(head.state())
                 && writerId.equals(head.writerId())
                 && writerGeneration == head.writerGeneration()
-                && head.writerLeaseUntil() != null
-                && head.writerLeaseUntil() > nowMs;
+                && HeadLiveness.live(head.writerLeaseUntil(), head.writerBootEpoch(), head.writerBootLeaseUntil(), nowMs);
         if (!valid) {
             throw new RuntimeBrokerException(
                     409,
@@ -512,10 +522,11 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                 tenantId,
                 sessionId);
         if (!sessionRetired.isEmpty() && Boolean.TRUE.equals(sessionRetired.getFirst())) {
-            return new SessionHeadState(false, true, null, null, 0L, null);
+            return new SessionHeadState(false, true, null, null, 0L, null, null, null);
         }
         List<SessionHeadState> heads = jdbc.query(
-                "SELECT state, writer_id, writer_generation, writer_lease_until FROM ma_session_head"
+                "SELECT state, writer_id, writer_generation, writer_lease_until, writer_boot_epoch, "
+                        + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head"
                         + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
                         + lock,
                 (rs, index) -> {
@@ -527,12 +538,13 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     long leaseUntil = rs.getLong("writer_lease_until");
                     Long lease = rs.wasNull() ? null : leaseUntil;
                     return new SessionHeadState(true, "DELETED".equals(headState),
-                            headState, currentWriter, currentGen, lease);
+                            headState, currentWriter, currentGen, lease, rs.getObject("writer_boot_epoch", Long.class),
+                            rs.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class));
                 },
                 tenantId,
                 sessionId);
         if (heads.isEmpty()) {
-            return new SessionHeadState(false, !sessionRetired.isEmpty(), null, null, 0L, null);
+            return new SessionHeadState(false, !sessionRetired.isEmpty(), null, null, 0L, null, null, null);
         }
         return heads.getFirst();
     }
@@ -779,6 +791,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
             String state,
             String writerId,
             long writerGeneration,
-            Long writerLeaseUntil) {
+            Long writerLeaseUntil,
+            Long writerBootEpoch,
+            Long writerBootLeaseUntil) {
     }
 }

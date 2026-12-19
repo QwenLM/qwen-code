@@ -21,6 +21,7 @@ interface UpdateControlProps {
   currentVersion: string;
   onError: (error: unknown, fallback: string) => void;
   onRestarted?: (url: string) => void;
+  onDaemonVersionChanged?: (version: string) => void;
   /** Keep background update/restart polling alive when the menu closes. */
   portalContainer?: HTMLElement | null;
 }
@@ -49,6 +50,7 @@ export function UpdateControl({
   currentVersion,
   onError,
   onRestarted = reloadPage,
+  onDaemonVersionChanged,
   portalContainer,
 }: UpdateControlProps) {
   const { t } = useI18n();
@@ -70,8 +72,25 @@ export function UpdateControl({
   // an acknowledged restart makes a settled state meaningful.
   const restartAcknowledged = useRef(false);
   const clientGeneration = useRef(0);
-  const callbacks = useRef({ onError, onRestarted, t });
-  callbacks.current = { onError, onRestarted, t };
+  const currentVersionRef = useRef(currentVersion);
+  currentVersionRef.current = currentVersion;
+  const lastNotifiedDaemonVersion = useRef<string | undefined>(undefined);
+  const callbacks = useRef({
+    onError,
+    onRestarted,
+    onDaemonVersionChanged,
+    t,
+  });
+  callbacks.current = { onError, onRestarted, onDaemonVersionChanged, t };
+
+  useEffect(() => {
+    if (
+      currentVersion &&
+      lastNotifiedDaemonVersion.current === currentVersion
+    ) {
+      lastNotifiedDaemonVersion.current = undefined;
+    }
+  }, [currentVersion]);
 
   useEffect(() => {
     setStatus(null);
@@ -79,6 +98,7 @@ export function UpdateControl({
     setGaveUp(false);
     restartRequested.current = false;
     restartAcknowledged.current = false;
+    lastNotifiedDaemonVersion.current = undefined;
     return () => {
       clientGeneration.current += 1;
     };
@@ -143,6 +163,16 @@ export function UpdateControl({
         } else if (next.state === 'available' && next.canInstall) {
           next = await client.prepareDaemonUpdate();
           if (cancelled) return;
+        }
+        if (
+          restarting === null &&
+          next.currentVersion &&
+          currentVersionRef.current &&
+          next.currentVersion !== currentVersionRef.current &&
+          lastNotifiedDaemonVersion.current !== next.currentVersion
+        ) {
+          lastNotifiedDaemonVersion.current = next.currentVersion;
+          callbacks.current.onDaemonVersionChanged?.(next.currentVersion);
         }
         setStatus(next);
         if (next.state === 'installing' || restarting !== null) delay = 2000;
