@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -316,6 +316,22 @@ describe('voice-transcriber keyterm echo', () => {
       expect(isKeytermEcho(transcript, globalKeyterms)).toBe(true);
     }
 
+    // Union-in-generic recall trade-off: excluding | and & from the generic
+    // body defuses the union-star exponential but means a union *inside* the
+    // brackets no longer matches. Pin these as explicit negatives so the
+    // trade-off is intentional rather than silent (nested generics and outer
+    // unions above still match).
+    for (const fieldType of [
+      '$1: Map<string|number, Config>;',
+      '$1: Array<Foo|Bar>;',
+      '$1: Box<Foo&Bar>;',
+      '$1: Record<string|number, Config>;',
+    ]) {
+      expect(isKeytermEcho(interfaceVariant(fieldType), globalKeyterms)).toBe(
+        false,
+      );
+    }
+
     const floorKeyset = Array.from({ length: 31 }, (_, i) => `term${i}`).join(
       ' ',
     );
@@ -331,16 +347,17 @@ describe('voice-transcriber keyterm echo', () => {
   });
 
   // ReDoS guards: the echo regexes run on raw ASR content before any ratio
-  // gate, so a code-shaped hallucination (or hostile endpoint) must not be
-  // able to stall the shared serve event loop. Each input below took seconds
-  // to minutes on the pre-fix regexes; the bound separates linear from
-  // catastrophic with a wide margin even on a loaded runner.
+  // gate, so a code-shaped hallucination (or hostile endpoint) must not stall
+  // the shared serve event loop. Pre-fix these shapes were superlinear (~x4 per
+  // doubling; ~0.7-1.5 s warm at the sizes below, far worse cold). Post-fix they
+  // are ~0.1-1 ms, so a 100 ms bound discriminates even on a warm runner while
+  // leaving ~100x headroom for load.
   it('bounds union-star backtracking on a generic pipe chain with no terminator', () => {
     const keyterms = 'foo bar baz qux const x a b';
     const unionChain = '{ f: ' + Array(24).fill('Foo<Bar>').join('|') + ' z';
     const t0 = performance.now();
     const result = isKeytermEcho(unionChain, keyterms);
-    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(performance.now() - t0).toBeLessThan(100);
     expect(result).toBe(true);
     // Nested generics carry no union operator inside the brackets and must
     // still be recognized after the generic body excluded | and &.
@@ -352,12 +369,18 @@ describe('voice-transcriber keyterm echo', () => {
     ).toBe(true);
   });
 
-  it('bounds const-annotation backtracking on a long whitespace run', () => {
+  it('bounds const-annotation backtracking on leading and trailing whitespace runs', () => {
     const keyterms = 'foo bar baz qux const x a b';
-    const wsRun = '{ const x: ' + ' '.repeat(2000) + ' a b';
-    const t0 = performance.now();
-    isKeytermEcho(wsRun, keyterms);
-    expect(performance.now() - t0).toBeLessThan(1000);
+    const leading = '{ const x: ' + ' '.repeat(2000) + ' a b';
+    let t0 = performance.now();
+    isKeytermEcho(leading, keyterms);
+    expect(performance.now() - t0).toBeLessThan(100);
+    // The trailing half (whitespace *inside* the annotation body) was the
+    // surviving quadratic path after a leading-only anchor.
+    const trailing = '{ const x: a' + ' '.repeat(20000) + ' b';
+    t0 = performance.now();
+    isKeytermEcho(trailing, keyterms);
+    expect(performance.now() - t0).toBeLessThan(100);
     // A genuine annotated const arrow is still detected.
     expect(
       isKeytermEcho(
@@ -365,5 +388,21 @@ describe('voice-transcriber keyterm echo', () => {
         'qwen mcp grep regex mapit mapper items const',
       ),
     ).toBe(true);
+  });
+
+  it('bounds the sibling guard arms on long identifier / whitespace / delimiter runs', () => {
+    const keyterms = 'a b c d q x z const foo bar';
+    const payloads = [
+      'a b c d {' + 'a'.repeat(50000) + ' z',
+      '{ const x: a' + 'b'.repeat(200000) + ' c',
+      'q' + ' '.repeat(50000) + 'z a b c',
+      '{ a b c d ' + '('.repeat(50000) + 'x',
+      '[ a b c d ' + '/'.repeat(50000) + 'x',
+    ];
+    for (const text of payloads) {
+      const t0 = performance.now();
+      isKeytermEcho(text, keyterms);
+      expect(performance.now() - t0).toBeLessThan(100);
+    }
   });
 });

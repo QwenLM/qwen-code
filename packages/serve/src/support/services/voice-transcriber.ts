@@ -36,6 +36,10 @@ const MIN_WRAPPED_ECHO_KEYSET_SIZE = 16;
 const MIN_WRAPPED_ECHO_UNIQUE_TOKENS = 12;
 const MIN_WRAPPED_ECHO_UNIQUE_RATIO = 0.45;
 const MIN_WRAPPED_ECHO_TRANSCRIPT_RATIO = 0.55;
+// Defense-in-depth bound on the text the code-shape regexes scan. The guard
+// regexes are kept linear, but a wrapped keyterm echo is a short snippet, so
+// capping the scanned text bounds any residual cost on attacker-sized input.
+const MAX_ECHO_GUARD_CHARS = 64 * 1024;
 const WAV_HEADER_MIN_BYTES = 44;
 const MIN_SILENT_WAV_DATA_BYTES = 16_000;
 const SILENT_WAV_MAX_PEAK = 32;
@@ -775,30 +779,51 @@ export function isKeytermEcho(
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
   const knownTypeAtom =
     '(?:readonly[ \\t]+)?(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|null|undefined)(?:\\[\\])?';
+  // The generic body excludes | and & so a pipe chain cannot be partitioned
+  // ambiguously by the union star below (exponential backtracking). Keeping
+  // <> allowed preserves nested generics (Foo<Bar<Baz>>); the deliberate
+  // trade-off is that a union *inside* the brackets (Map<string|number, Cfg>)
+  // no longer matches — pinned as explicit negatives in the echo corpus.
   const customTypeAtom =
     '(?:readonly[ \\t]+)?[A-Z][A-Za-z0-9_$]*(?:<[^;{}\\n|&]*>)?(?:\\[\\])?';
   const anyTypeAtom = `(?:${knownTypeAtom}|${customTypeAtom})`;
   const fieldRe = (firstType: string) =>
     new RegExp(
-      `(?:^|[\\s;,{])(?:['"\`]([^'"\`\\n]+)['"\`]|([A-Za-z_$][\\w$]*))\\s*\\??\\s*:[ \\t]*${firstType}(?:[ \\t]*[|&][ \\t]*${anyTypeAtom})*(?=\\s*(?:[;},]|$))`,
+      `(?:^|[\\s;,{])(?:['"\`]([^'"\`\\n]+)['"\`]|([A-Za-z_$][\\w$]*))[ \\t]*(?:\\?[ \\t]*)?:[ \\t]*${firstType}(?:[ \\t]*[|&][ \\t]*${anyTypeAtom})*(?=\\s*(?:[;},]|$))`,
       'gm',
     );
   const knownFieldRe = fieldRe(knownTypeAtom);
   const customFieldRe = fieldRe(customTypeAtom);
+  // The code-shape guard only needs a bounded prefix; the ratio checks above
+  // already use the full transcript. See MAX_ECHO_GUARD_CHARS.
+  const guardText =
+    transcript.length > MAX_ECHO_GUARD_CHARS
+      ? transcript.slice(0, MAX_ECHO_GUARD_CHARS)
+      : transcript;
   const braceDepth: number[] = [];
+  const enclosingBrace: number[] = [];
+  const openBraces: number[] = [];
   let depth = 0;
-  for (let i = 0; i < transcript.length; i++) {
+  for (let i = 0; i < guardText.length; i++) {
     braceDepth.push(depth);
-    if (transcript[i] === '{') depth++;
-    else if (transcript[i] === '}') depth = Math.max(0, depth - 1);
+    enclosingBrace.push(
+      openBraces.length ? openBraces[openBraces.length - 1]! : -1,
+    );
+    if (guardText[i] === '{') {
+      openBraces.push(i);
+      depth++;
+    } else if (guardText[i] === '}') {
+      openBraces.pop();
+      depth = Math.max(0, depth - 1);
+    }
   }
   const inBraces = (match: RegExpExecArray) =>
     (braceDepth[(match.index ?? 0) + 1] ?? 0) > 0;
-  const knownFields = Array.from(transcript.matchAll(knownFieldRe)).filter(
+  const knownFields = Array.from(guardText.matchAll(knownFieldRe)).filter(
     inBraces,
   ).length;
   const bareSingleHump = /:[ \t]*(?:readonly[ \t]+)?[A-Z][a-z0-9_$]*\s*$/;
-  const customFields = Array.from(transcript.matchAll(customFieldRe)).filter(
+  const customFields = Array.from(guardText.matchAll(customFieldRe)).filter(
     (match) => {
       if (!inBraces(match)) return false;
       const key = (match[1] ?? match[2] ?? '').toLowerCase();
@@ -806,30 +831,47 @@ export function isKeytermEcho(
       return !(
         bareSingleHump.test(match[0]) &&
         !keyset.has(key) &&
-        /^\s*,/.test(transcript.slice(end))
+        /^\s*,/.test(guardText.slice(end))
       );
     },
   ).length;
   const hasFieldDeclarations = knownFields + customFields >= 2;
-  const objectLiteralPairs =
-    /\{[^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}][^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}]/.test(
-      transcript,
-    );
+  // Two quoted-value assignments inside one brace block read as an object
+  // literal. Count boundary-anchored pairs (linear) grouped by their enclosing
+  // '{' rather than a filler+key regex: the old `[^{}]*` filler could end at
+  // any of N positions and the key then re-scanned the remainder at each split,
+  // which is quadratic on a long identifier run.
+  const objectPairRe =
+    /(?:^|[\s;{,])(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}]/g;
+  const pairsPerBrace = new Map<number, number>();
+  let objectLiteralPairs = false;
+  for (const match of guardText.matchAll(objectPairRe)) {
+    const start = match.index ?? 0;
+    const keyPos = /[\s;{,]/.test(match[0][0] ?? '') ? start + 1 : start;
+    const enc = enclosingBrace[keyPos] ?? -1;
+    if (enc < 0) continue;
+    const count = (pairsPerBrace.get(enc) ?? 0) + 1;
+    if (count >= 2) {
+      objectLiteralPairs = true;
+      break;
+    }
+    pairsPerBrace.set(enc, count);
+  }
   // Counts `key: 'value'` / `key = "value"` assignments: an unquoted key with a
   // quoted value, terminated by ; } or ]. Two or more read as a code manifest.
   const quotedValueAssignments =
-    transcript.match(
+    guardText.match(
       /(?:^|[\s;{,])[A-Za-z_$][\w$]*\s*[:=]\s*['"`][^'"`\n]+['"`]\s*[;}\]]/g,
     )?.length ?? 0;
   const hasCodeSyntax =
-    /[{}[\]]/.test(transcript) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:\s*[^=\n\s][^=\n]*)?\s*=\s*(?:async\s+)?(?:<[^>\n]*>\s*)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\bexport\s+default\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|[=:(,]\s*\([^)\n]*\)\s*=>[^\n;]*;|=>\s*[{[])/.test(
-      transcript,
+    /[{}[\]]/.test(guardText) &&
+    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:\s*[^=\n\s](?:[^=\n]*[^=\n\s])?)?\s*=\s*(?:async\s+)?(?:<[^>\n]*>\s*)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\bexport\s+default\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|[=:(,]\s*\([^()\n]*\)\s*=>[^\n;]*;|=>\s*[{[])/.test(
+      guardText,
     ) ||
       hasFieldDeclarations ||
       objectLiteralPairs ||
       quotedValueAssignments >= 2 ||
-      /(?:^|[^:\w])\/[/*][^\n]*;/.test(transcript));
+      /(?:^|[^:\w/])\/[/*][^\n]*;/.test(guardText));
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
