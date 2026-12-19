@@ -63,3 +63,104 @@ it('adds no notes for an omitted result or a server without status fields', asyn
     notes: [],
   });
 });
+
+it('preserves colons in item ids when stripTurnPrefix is false', async () => {
+  const get = vi.fn(async () => ({
+    input: { path: 'a.ts' },
+    inputStatus: 'available' as const,
+    output: 'ok',
+    error: null,
+    truncated: false,
+    resultStatus: 'available' as const,
+    mediaOmitted: false,
+    shellResult: null,
+  }));
+  const load = managedToolDetailsLoader({ get }, 's1', 'client-1', '[cut]', {
+    stripTurnPrefix: false,
+  });
+  const controller = new AbortController();
+  await load('ns:item-7', controller.signal);
+
+  expect(get).toHaveBeenCalledWith('s1', 'ns:item-7', {
+    clientId: 'client-1',
+    signal: controller.signal,
+  });
+});
+
+it('surfaces recorded tool errors alone or alongside partial output', async () => {
+  const errorOnly = managedToolDetailsLoader(
+    {
+      get: vi.fn(async () => ({
+        input: { file_path: 'missing.ts' },
+        inputStatus: 'available' as const,
+        output: null,
+        error: 'ENOENT: no such file',
+        truncated: true,
+        resultStatus: 'available' as const,
+        mediaOmitted: false,
+        shellResult: null,
+      })),
+    },
+    's1',
+    'client-1',
+    '[truncated]',
+  );
+  expect(await errorOnly('p1:item-err', new AbortController().signal)).toEqual({
+    args: { file_path: 'missing.ts' },
+    rawOutput: 'ENOENT: no such file\n[truncated]',
+    notes: [],
+  });
+
+  const outputAndError = managedToolDetailsLoader(
+    {
+      get: vi.fn(async () => ({
+        input: { command: 'exit 1' },
+        inputStatus: 'available' as const,
+        output: 'partial stdout',
+        error: 'exit code 1',
+        truncated: false,
+        resultStatus: 'available' as const,
+        mediaOmitted: false,
+        shellResult: null,
+      })),
+    },
+    's1',
+    'client-1',
+    '[truncated]',
+  );
+  expect(
+    await outputAndError('p1:item-both', new AbortController().signal),
+  ).toEqual({
+    args: { command: 'exit 1' },
+    rawOutput: 'partial stdout\nexit code 1',
+    notes: [],
+  });
+
+  const emptyOutputWithError = managedToolDetailsLoader(
+    {
+      get: vi.fn(async () => ({
+        input: null,
+        inputStatus: 'available' as const,
+        output: '',
+        error: 'permission denied',
+        truncated: false,
+        resultStatus: 'available' as const,
+        mediaOmitted: false,
+        shellResult: null,
+      })),
+    },
+    's1',
+    'client-1',
+    '[truncated]',
+  );
+  expect(
+    await emptyOutputWithError(
+      'p1:item-empty-out',
+      new AbortController().signal,
+    ),
+  ).toEqual({
+    args: undefined,
+    rawOutput: 'permission denied',
+    notes: [],
+  });
+});
