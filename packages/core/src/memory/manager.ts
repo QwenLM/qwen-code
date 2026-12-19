@@ -34,6 +34,7 @@
 
 import * as fs from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { MemoryUsageRecorder, flushMemoryUsage } from './usage-ledger.js';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Content, Part } from '@google/genai';
@@ -103,7 +104,7 @@ import {
   rejectPendingSkill,
   type PendingSkill,
 } from './pending-skills.js';
-import type { AutoMemoryDocumentCache } from './scan.js';
+import { getSharedAutoMemoryDocumentCache } from './recall-scan-cache.js';
 import type { MemoryBodyCoverage } from './search-memory.js';
 import {
   runMemoryMetadataMigration,
@@ -312,6 +313,7 @@ export type SessionScannerFn = (
   projectRoot: string,
   sinceMs: number,
   excludeSessionId: string,
+  previouslyExcluded?: string,
 ) => Promise<string[]>;
 
 // ─── Drain options ────────────────────────────────────────────────────────────
@@ -561,6 +563,7 @@ async function defaultSessionScanner(
   projectRoot: string,
   sinceMs: number,
   excludeSessionId: string,
+  previouslyExcluded?: string,
 ): Promise<string[]> {
   const chatsDir = path.join(new Storage(projectRoot).getProjectDir(), 'chats');
   let names: string[];
@@ -577,7 +580,12 @@ async function defaultSessionScanner(
       if (sessionId === excludeSessionId) return;
       try {
         const stats = await fs.stat(path.join(chatsDir, name));
-        if (stats.mtimeMs > sinceMs) results.push(sessionId);
+        // The previous run excluded its active transcript even if it predated the watermark.
+        if (
+          stats.isFile() &&
+          (stats.mtimeMs > sinceMs || sessionId === previouslyExcluded)
+        )
+          results.push(sessionId);
       } catch {
         // skip unreadable files
       }
@@ -638,6 +646,7 @@ async function releaseUserDreamLock(): Promise<void> {
  * `config.getMemoryManager()`. Tests pass a fresh `new MemoryManager()`.
  */
 export class MemoryManager {
+  readonly usage = new MemoryUsageRecorder();
   // ── Task records ────────────────────────────────────────────────────────────
   private readonly tasks = new Map<string, MemoryTaskRecord>();
   // ── Subscribers (useSyncExternalStore / custom listeners) ────────────────
@@ -769,7 +778,6 @@ export class MemoryManager {
   >();
   private readonly exhaustedBodyRefsInCurrentTurn = new Set<string>();
   private readonly searchMemoryRequestsInCurrentTurn = new Set<string>();
-  private readonly recallDocumentCache: AutoMemoryDocumentCache = new Map();
 
   constructor(sessionScanner: SessionScannerFn = defaultSessionScanner) {
     this.sessionScanner = sessionScanner;
@@ -879,16 +887,21 @@ export class MemoryManager {
 
   /** Wait for all in-flight tasks to settle, with optional timeout. */
   async drain(options: DrainOptions = {}): Promise<boolean> {
-    const promises = [...this.inFlight.values()];
-    if (promises.length === 0) return true;
+    const promises = [...this.inFlight.values(), flushMemoryUsage()];
     const waitAll = Promise.allSettled(promises).then(() => true);
     if (!options.timeoutMs || options.timeoutMs <= 0) return waitAll;
-    return Promise.race<boolean>([
-      waitAll,
-      new Promise<boolean>((resolve) =>
-        setTimeout(() => resolve(false), options.timeoutMs),
-      ),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race<boolean>([
+        waitAll,
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), options.timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private track<T>(taskId: string, promise: Promise<T>): Promise<T> {
@@ -907,7 +920,10 @@ export class MemoryManager {
     // opted-out corpus must not pay for forked agents that enrich metadata
     // nothing will ever read. Checked before the pressure probe so a disabled
     // feature reports why it is off rather than an incidental skip reason.
-    if (!params.config.getStructuredMemoryRecallEnabled()) {
+    if (
+      params.config.getManagedAutoMemoryEnabled?.() === false ||
+      !params.config.getStructuredMemoryRecallEnabled()
+    ) {
       return { status: 'skipped', skippedReason: 'disabled' };
     }
     if (this.isUnderMemoryPressure(params.config)) {
@@ -1178,6 +1194,16 @@ export class MemoryManager {
   ): Promise<
     ReturnType<typeof runAutoMemoryExtract> extends Promise<infer T> ? T : never
   > {
+    if (params.config?.getManagedAutoMemoryEnabled?.() === false) {
+      return {
+        touchedTopics: [],
+        skippedReason: 'disabled' as const,
+        cursor: {
+          sessionId: params.sessionId,
+          updatedAt: (params.now ?? new Date()).toISOString(),
+        },
+      } as never;
+    }
     const owner =
       params.projectMemoryOwner ?? params.config?.getProjectMemoryOwner?.();
     if (owner) params = { ...params, projectMemoryOwner: owner };
@@ -2227,11 +2253,18 @@ export class MemoryManager {
     const lastDreamMs = metadata.lastDreamAt
       ? Date.parse(metadata.lastDreamAt)
       : 0;
-    const sessionIds = await this.sessionScanner(
-      params.projectRoot,
-      lastDreamMs,
-      params.sessionId,
-    );
+    const sessionIds = metadata.lastDreamSessionId
+      ? await this.sessionScanner(
+          params.projectRoot,
+          lastDreamMs,
+          params.sessionId,
+          metadata.lastDreamSessionId,
+        )
+      : await this.sessionScanner(
+          params.projectRoot,
+          lastDreamMs,
+          params.sessionId,
+        );
     // Record scan time only after we actually performed the filesystem scan.
     this.dreamLastSessionScanAt.set(params.projectRoot, now.getTime());
     if (sessionIds.length < minSessions) {
@@ -2307,6 +2340,7 @@ export class MemoryManager {
         now,
         abortController.signal,
         lockPath,
+        sessionIds,
         owner,
       ),
     );
@@ -2542,6 +2576,7 @@ export class MemoryManager {
     now: Date,
     abortSignal: AbortSignal,
     lockPath: string,
+    sessionIds: string[],
     owner?: ProjectMemoryOwner,
   ): Promise<MemoryTaskRecord> {
     const dreamStartMs = Date.now();
@@ -2567,7 +2602,7 @@ export class MemoryManager {
           now,
           params.config,
           abortSignal,
-          { projectMemoryOwner: owner },
+          { projectMemoryOwner: owner, sessionIds },
         );
         // Defense-in-depth: runForkedAgent maps cancelled fork-agents
         // to a resolved `{status: 'cancelled'}` rather than a rejection.
@@ -2598,6 +2633,15 @@ export class MemoryManager {
             deletedEntries: result.deletedEntries,
             dedupedEntries: result.dedupedEntries,
             splitEntries: result.splitEntries,
+            ...(result.shortenedEntries !== undefined
+              ? { shortenedEntries: result.shortenedEntries }
+              : {}),
+            ...(result.deferredEntries !== undefined
+              ? { deferredEntries: result.deferredEntries }
+              : {}),
+            ...(result.compactionReport !== undefined
+              ? { compactionReport: result.compactionReport }
+              : {}),
             keywordBackfilled: result.keywordBackfilled,
             lastDreamAt: now.toISOString(),
           },
@@ -2643,6 +2687,7 @@ export class MemoryManager {
         // bumped lastDreamAt and may re-fire — same trade as the
         // original best-effort behavior.
         try {
+          await result.commitBaseline?.();
           await updateProjectMemoryMetadata(
             params.projectRoot,
             now,
@@ -2802,6 +2847,15 @@ export class MemoryManager {
           deletedEntries: result.deletedEntries,
           dedupedEntries: result.dedupedEntries,
           splitEntries: result.splitEntries,
+          ...(result.shortenedEntries !== undefined
+            ? { shortenedEntries: result.shortenedEntries }
+            : {}),
+          ...(result.deferredEntries !== undefined
+            ? { deferredEntries: result.deferredEntries }
+            : {}),
+          ...(result.compactionReport !== undefined
+            ? { compactionReport: result.compactionReport }
+            : {}),
           keywordBackfilled: result.keywordBackfilled,
         },
       });
@@ -2912,7 +2966,8 @@ export class MemoryManager {
   ): Promise<RelevantAutoMemoryPromptResult> {
     return resolveRelevantAutoMemoryPromptForQuery(projectRoot, query, {
       ...options,
-      documentCache: this.recallDocumentCache,
+      documentCache:
+        options.documentCache ?? getSharedAutoMemoryDocumentCache(),
     });
   }
 
@@ -2991,7 +3046,6 @@ export class MemoryManager {
   resetMemoryBodyStateForSession(): void {
     this.bodyPresentVersionsInHistory.clear();
     this.bodyCoverageInHistory.clear();
-    this.recallDocumentCache.clear();
     this.resetExhaustedBodyRefsForCurrentTurn();
   }
 

@@ -112,6 +112,35 @@ describe('ManagedToolResultsTab', () => {
     ).toBeTruthy();
   });
 
+  it('renders a JSON approved preview through the shared detail view', async () => {
+    const previewText = JSON.stringify(
+      { status: 'ok', items: [1, 2, 3] },
+      null,
+      2,
+    );
+    vi.mocked(reader.getResult).mockResolvedValue({
+      result: {
+        ...result,
+        preview: {
+          text: previewText,
+          truncated: false,
+          stream_id: 'stdout',
+          source_start: 0,
+          source_end: previewText.length,
+        },
+      },
+      access: { can_read_content: true },
+    });
+    await render('item-1');
+    const preview = document.body.querySelector(
+      'section[aria-label="Approved preview"]',
+    )!;
+    expect(
+      preview.querySelector('[data-selection-code-language="json"]'),
+    ).toBeTruthy();
+    expect(preview.textContent).toContain('"status": "ok"');
+  });
+
   it('appends the next page, deduplicates overlapping artifact ids, and keeps the selection', async () => {
     const second = { ...artifact, id: 'artifact-2', byte_length: 6 };
     vi.mocked(reader.listArtifacts)

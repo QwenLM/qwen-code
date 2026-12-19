@@ -28,6 +28,7 @@ import {
   listWorkspaceSessionsForResponse,
 } from '../server/session-list.js';
 import { registerSessionCatalogRoutes } from './session-catalog.js';
+import type { CatalogSession } from '../server/session-family-sort.js';
 
 const mocks = vi.hoisted(() => ({
   groups: vi.fn<() => Promise<SessionGroupCatalog>>(),
@@ -100,6 +101,45 @@ beforeEach(() => {
 });
 
 describe('POST /sessions/catalog', () => {
+  it('preserves derived groupSortAt in member pages and their ETag', async () => {
+    const h = setup(1);
+    const firstTime = '2026-07-08T01:00:00.000Z';
+    const session = {
+      sessionId: 'parent',
+      workspaceCwd: h.runtimes[0]!.workspaceCwd,
+      createdAt: '2026-07-08T00:00:00.000Z',
+      updatedAt: '2026-07-08T00:00:00.000Z',
+      clientCount: 0,
+      hasActivePrompt: false,
+      groupSortAt: firstTime,
+    } as CatalogSession;
+    const requestCatalog = async (groupSortAt: string) => {
+      list.mockResolvedValueOnce({
+        sessions: [{ ...session, groupSortAt }],
+      });
+      return request(h.app)
+        .post('/sessions/catalog')
+        .send({
+          workspaces: [{ workspace: h.runtimes[0]!.workspaceCwd }],
+          options: { groupByParent: true, size: 1 },
+        })
+        .expect(200);
+    };
+    const first = await requestCatalog(firstTime);
+    expect(first.body.workspaces[0].sessions).toEqual([
+      expect.objectContaining({
+        sessionId: 'parent',
+        groupSortAt: firstTime,
+      }),
+    ]);
+    const secondTime = '2026-07-08T02:00:00.000Z';
+    const second = await requestCatalog(secondTime);
+    expect(second.body.workspaces[0].sessions[0].groupSortAt).toBe(secondTime);
+    expect(second.body.workspaces[0].etag).not.toBe(
+      first.body.workspaces[0].etag,
+    );
+  });
+
   it('returns three ordered, independently owned pages and groups in their runtime storage contexts', async () => {
     const h = setup();
     const catalogs = h.runtimes.map((runtime) => ({
@@ -122,7 +162,11 @@ describe('POST /sessions/catalog', () => {
       expect(new Storage(cwd).getRuntimeBaseDir()).toBe(
         readOptions?.runtimeBaseDir,
       );
-      expect(options).toMatchObject({ size: 1, sourceType: 'default' });
+      expect(options).toMatchObject({
+        size: 1,
+        sourceType: 'default',
+        groupByParent: true,
+      });
       expect(readOptions).toMatchObject({ paginateMerged: true });
       return { sessions: [], nextCursor: `next:${cwd}`, truncated: true };
     });
@@ -139,7 +183,7 @@ describe('POST /sessions/catalog', () => {
       .post('/sessions/catalog')
       .send({
         workspaces: 'all',
-        options: { size: 1, sourceType: 'default' },
+        options: { size: 1, sourceType: 'default', groupByParent: true },
         includeGroups: true,
       });
     expect(res.status).toBe(200);
@@ -544,7 +588,7 @@ describe('POST /sessions/catalog', () => {
     { workspaces: [{ workspace: 'workspace-0', unexpected: true }] },
     { workspaces: 'all', options: { cursor: 'wrong-level' } },
     {
-      workspaces: Array.from({ length: 21 }, () => ({
+      workspaces: Array.from({ length: 65 }, () => ({
         workspace: 'workspace-0',
       })),
     },
@@ -581,8 +625,16 @@ describe('POST /sessions/catalog', () => {
     },
   );
 
-  it('rejects all selections over the workspace bound without silently truncating', async () => {
-    const h = setup(21);
+  it('accepts up to 64 workspaces in one catalog batch and rejects 65 without silently truncating', async () => {
+    const ok = setup(64);
+    const okRes = await request(ok.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.workspaces).toHaveLength(64);
+
+    list.mockClear();
+    const h = setup(65);
     const res = await request(h.app)
       .post('/sessions/catalog')
       .send({ workspaces: 'all' });
@@ -736,5 +788,74 @@ describe('POST /sessions/catalog', () => {
         server.close((error) => (error ? reject(error) : resolve())),
       );
     }
+  });
+
+  it('coalesces concurrent same-parameter batch requests into one in-flight read', async () => {
+    const h = setup(1);
+    const waiters: Array<() => void> = [];
+    const release = () => {
+      for (const resolve of waiters.splice(0)) resolve();
+    };
+    list.mockImplementation(async () => {
+      await new Promise<void>((resolve) => waiters.push(resolve));
+      return { sessions: [] };
+    });
+    const body = { workspaces: 'all', options: { size: 2 } };
+    const p1 = request(h.app).post('/sessions/catalog').send(body);
+    const p2 = request(h.app).post('/sessions/catalog').send(body);
+    const both = Promise.all([p1, p2]);
+    await vi.waitFor(() => {
+      expect(waiters.length).toBeGreaterThanOrEqual(1);
+    });
+    // Give the second request time to join the same in-flight batch.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(list).toHaveBeenCalledTimes(1);
+    release();
+    const [r1, r2] = await both;
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r1.body).toEqual(r2.body);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    list.mockResolvedValue({ sessions: [] });
+    const r3 = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ ...body, options: { size: 3 } });
+    expect(r3.status).toBe(200);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not coalesce a post-mutation request into a pre-mutation in-flight batch when catalogVersion advances', async () => {
+    const h = setup(1);
+    let revision = 1;
+    h.runtimes[0]!.bridge.getSessionCatalogVersion = () => ({
+      generation: 'gen-1',
+      revision,
+    });
+    const waiters: Array<() => void> = [];
+    let callIndex = 0;
+    list.mockImplementation(async () => {
+      const idx = ++callIndex;
+      await new Promise<void>((resolve) => waiters.push(resolve));
+      return { sessions: [], nextCursor: `snapshot-${idx}` };
+    });
+
+    const body = { workspaces: 'all', options: { size: 2 } };
+    const p1 = request(h.app).post('/sessions/catalog').send(body).then();
+    await vi.waitFor(() => expect(waiters).toHaveLength(1));
+
+    // Simulate a concurrent session mutation (rename/archive/delete) bumping
+    // catalogVersion without changing workspaceRegistry.revision.
+    revision = 2;
+    const p2 = request(h.app).post('/sessions/catalog').send(body).then();
+    await vi.waitFor(() => expect(waiters).toHaveLength(2));
+    expect(list).toHaveBeenCalledTimes(2);
+
+    for (const resolve of waiters.splice(0)) resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r1.body.workspaces[0].nextCursor).toBe('snapshot-1');
+    expect(r2.body.workspaces[0].nextCursor).toBe('snapshot-2');
   });
 });

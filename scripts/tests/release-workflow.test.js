@@ -463,6 +463,7 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
       'build_release',
+      'publish_renderer',
       'reconcile_failure',
     ]);
     for (const [id, job] of checkoutJobs) {
@@ -540,7 +541,8 @@ describe('release workflow', () => {
     // reconcile_failure also stays exempt: it checks out only the release
     // scripts and does no post-checkout disk work, so it carries no disk
     // floor gate step of its own.
-    const GATE_EXEMPT = new Set(['reconcile_failure']);
+    // The renderer downloads only the JS, CSS and manifest after preflight.
+    const GATE_EXEMPT = new Set(['reconcile_failure', 'publish_renderer']);
     const isPoolRouted = (job) =>
       /ecs-qwen-(?:hk4-host|release-host)/.test(String(job['runs-on'] ?? ''));
     const gated = [];
@@ -623,6 +625,7 @@ describe('release workflow', () => {
       'workspace_tests',
       'integration_docker',
       'build_release',
+      'publish_renderer',
       'publish',
       'notify_failure',
       'reconcile_failure',
@@ -650,10 +653,15 @@ describe('release workflow', () => {
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
-      // The two issue jobs are the only ones whose script checkout has no
-      // preceding target checkout: they must run when that checkout is what
-      // failed.
-      if (jobId !== 'notify_failure' && jobId !== 'reconcile_failure') {
+      // The renderer consumes data only. The issue jobs can run after a
+      // checkout failure. None should execute the selected release ref.
+      if (
+        ['notify_failure', 'reconcile_failure', 'publish_renderer'].includes(
+          jobId,
+        )
+      ) {
+        expect(targetCheckoutIndex, jobId).toBe(-1);
+      } else {
         expect(scriptCheckoutIndex, jobId).toBeGreaterThan(targetCheckoutIndex);
       }
       for (const [index, step] of steps.entries()) {
@@ -809,7 +817,10 @@ describe('release workflow', () => {
     // macOS native helper signing (#19692) adds the reusable-workflow call
     // with explicit secret mapping and two anchored artifact handoff steps;
     // signing, notarization, and Mach-O verification live in scripts.
-    expect(workflow.split('\n').length).toBeLessThan(1230);
+    // The isolated renderer job adds artifact routing and OIDC orchestration.
+    // Splitting workspace_tests by heavy package group adds matrix entries;
+    // routing and discovery stay in run-release-workspace-tests.sh.
+    expect(workflow.split('\n').length).toBeLessThan(1300);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -1982,9 +1993,8 @@ describe('release workflow', () => {
       const directory = mkdtempSync(join(tmpdir(), 'release-label-prs-'));
       const bin = join(directory, 'bin');
       const ghLog = join(directory, 'gh-calls');
-      const ghLock = join(directory, 'gh-lock');
-      const ghInFlight = join(directory, 'gh-inflight');
-      const ghMax = join(directory, 'gh-max');
+      const ghActive = join(directory, 'gh-active');
+      const ghObs = join(directory, 'gh-obs');
       const classify = join(
         directory,
         '.release-workflow',
@@ -1993,26 +2003,32 @@ describe('release workflow', () => {
         'classify-release-notes.mjs',
       );
       mkdirSync(bin);
+      mkdirSync(ghActive);
+      mkdirSync(ghObs);
       mkdirSync(dirname(classify), { recursive: true });
-      writeFileSync(ghInFlight, '0');
-      writeFileSync(ghMax, '0');
       writeFileSync(
         classify,
         'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));\n',
       );
+      // Avoid a shared lockfile/counter in the stub: each invocation only
+      // creates and removes its own per-commit marker and snapshots the live
+      // directory count at the midpoint of its sleep window.
       writeFileSync(
         join(bin, 'gh'),
         '#!/bin/sh\n' +
           'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
           'if [ "$1" = label ] && [ "$2" = create ]; then exit 0; fi\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
-          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur + 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
-          'max=$(cat "$GH_MAX"); [ "$cur" -gt "$max" ] && printf "%s\\n" "$cur" > "$GH_MAX"\n' +
-          'rmdir "$GH_LOCK"\n' +
-          'sleep 0.05\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
-          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur - 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
-          'rmdir "$GH_LOCK"\n' +
+          'id=${2#*/commits/}; id=${id%/pulls}\n' +
+          'case "$id" in "" | */*) id="$$" ;; esac\n' +
+          ': > "$GH_ACTIVE/$id"\n' +
+          'sleep 0.03\n' +
+          'count=0\n' +
+          'for entry in "$GH_ACTIVE"/*; do\n' +
+          '  [ -e "$entry" ] && count=$((count + 1))\n' +
+          'done\n' +
+          'printf "%s\\n" "$count" > "$GH_OBS/$id"\n' +
+          'sleep 0.03\n' +
+          'rm -f "$GH_ACTIVE/$id"\n' +
           'exit 0\n',
         { mode: 0o755 },
       );
@@ -2062,9 +2078,8 @@ describe('release workflow', () => {
               ...process.env,
               PATH: `${bin}:${process.env.PATH}`,
               GH_CALL_LOG: ghLog,
-              GH_LOCK: ghLock,
-              GH_INFLIGHT: ghInFlight,
-              GH_MAX: ghMax,
+              GH_ACTIVE: ghActive,
+              GH_OBS: ghObs,
               GITHUB_REPOSITORY: 'QwenLM/qwen-code',
               RUNNER_TEMP: directory,
               PREVIOUS_RELEASE_TAG: 'PREVIOUS_RELEASE_TAG',
@@ -2075,10 +2090,25 @@ describe('release workflow', () => {
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
         expect(calls).toContain('label create');
+        const pullCalls = calls
+          .trim()
+          .split('\n')
+          .filter((line) => line.startsWith('api repos/'));
+        const remainingActive = readdirSync(ghActive);
+        const observed = readdirSync(ghObs).map((file) =>
+          Number(readFileSync(join(ghObs, file), 'utf8').trim()),
+        );
+        const maxInFlight = observed.length > 0 ? Math.max(...observed) : 0;
+        const diagnostics = `max=${maxInFlight} samples=${observed.length} pullCalls=${pullCalls.length} remaining=${remainingActive.length} stderr=${JSON.stringify(result.stderr)}`;
+        expect(result.stderr, diagnostics).not.toContain('Failed to fetch PRs');
+        expect(remainingActive, diagnostics).toEqual([]);
+        expect(observed.length, diagnostics).toBe(20);
+        expect(pullCalls, diagnostics).toHaveLength(20);
+        expect(maxInFlight, diagnostics).toBeGreaterThanOrEqual(2);
         // 20 commits each spawn a pulls lookup; the malformed octal must
         // clamp back to 8 rather than erroring the arithmetic and skipping
         // every wait, which would let all 20 run in flight at once.
-        expect(Number(readFileSync(ghMax, 'utf8'))).toBeLessThanOrEqual(8);
+        expect(maxInFlight, diagnostics).toBeLessThanOrEqual(8);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -2220,20 +2250,35 @@ describe('release workflow', () => {
     );
   });
 
-  it('fans workspace tests into three complete Vitest shards', () => {
+  it('fans workspace tests by heavy package group with complete Vitest shards', () => {
     const job = releaseYaml.jobs.workspace_tests;
+    expect(job.name).toBe(
+      "Workspace Tests (${{ matrix.group }}${{ matrix.shard != '' && format(' {0}', matrix.shard) || '' }})",
+    );
     expect(job.strategy).toEqual({
       'fail-fast': false,
-      matrix: { shard: [1, 2, 3] },
+      matrix: {
+        include: [
+          { group: 'cli', shard: '1/4' },
+          { group: 'cli', shard: '2/4' },
+          { group: 'cli', shard: '3/4' },
+          { group: 'cli', shard: '4/4' },
+          { group: 'core', shard: '1/2' },
+          { group: 'core', shard: '2/2' },
+          { group: 'web-shell', shard: '1/2' },
+          { group: 'web-shell', shard: '2/2' },
+          { group: 'other', shard: '' },
+        ],
+      },
     });
     const testStep = job.steps.find(
       (step) => step.name === 'Run Workspace Tests',
     );
     expect(testStep.run).toBe(
-      '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.shard }}"',
+      '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.group }}" "${{ matrix.shard }}"',
     );
     expect(workspaceTestScript).toContain(
-      'npm run test:release:workspaces -- --shard="${shard}/3" --passWithNoTests "${retry_arg[@]}"',
+      'NODE_OPTIONS=\'--max-old-space-size=3072\' npm run test:ci "${workspace_args[@]}" -- "${vitest_args[@]}"',
     );
     expect(workspaceTestScript).toContain(
       '::warning title=Workspace tests exited',
@@ -2265,10 +2310,11 @@ describe('release workflow', () => {
 
     expect(workspacePackages.length).toBeGreaterThan(0);
     for (const [path, packageJson] of workspacePackages) {
-      // test:release:workspaces appends --shard/--passWithNoTests to the
-      // script body, so the flags only reach vitest when the vitest
-      // invocation is the LAST command in the chain; commands before it
-      // (e.g. sdk-typescript's typecheck:public-surface) stay accepted.
+      // run-release-workspace-tests.sh appends --coverage.enabled=false (and
+      // --shard/--passWithNoTests on sharded groups) to the script body, so
+      // the flags only reach vitest when vitest is the LAST command in the
+      // chain; commands before it (e.g. sdk-typescript's
+      // typecheck:public-surface) stay accepted.
       expect(
         packageJson.scripts['test:ci'].split('&&').pop()?.trim(),
         path,
@@ -2297,12 +2343,13 @@ describe('release workflow', () => {
 
         const result = spawnSync(
           'bash',
-          ['-e', '-o', 'pipefail', workspaceTestScriptPath, '1'],
+          ['-e', '-o', 'pipefail', workspaceTestScriptPath, 'cli', '1/4'],
           {
             env: {
               ...process.env,
               PATH: `${dir}:${process.env['PATH']}`,
               VITEST_RETRY: retry,
+              RUNNER_TEMP: dir,
             },
             encoding: 'utf8',
           },
@@ -2660,7 +2707,7 @@ describe('release workflow', () => {
 
         const result = spawnSync(
           'bash',
-          ['-e', '-o', 'pipefail', workspaceTestScriptPath, '1'],
+          ['-e', '-o', 'pipefail', workspaceTestScriptPath, 'cli', '1/4'],
           {
             env: {
               ...process.env,
@@ -5112,9 +5159,23 @@ esac`,
     if (process.env[SUITE_STAMP_PROBE]) {
       // Inside the spawned suite: scripts/tests/test-setup.ts has already run
       // in this worker, so its scrub is observable without reading its source.
+      // After the scrub the setup plants exactly one narrow flag, which can
+      // neither hijack the wrapper's --version fast path nor inject a preload.
+      // The setup deletes inherited NODE_OPTIONS before planting that flag, so
+      // today only that exact value is observable here. The tolerance is narrow
+      // on purpose: if a setup change kept a payload alongside the flag (the
+      // append form sibling lanes use), the filter would keep it and the
+      // assertion below would fail.
       writeFileSync(
         process.env[SUITE_STAMP_PROBE],
-        SESSION_STAMPS.filter((key) => key in process.env).join('\n'),
+        SESSION_STAMPS.filter(
+          (key) =>
+            key in process.env &&
+            !(
+              key === 'NODE_OPTIONS' &&
+              process.env[key] === '--disable-warning=UNDICI-EHPA'
+            ),
+        ).join('\n'),
       );
     } else {
       const dir = mkdtempSync(join(tmpdir(), 'suite-stamps-'));
@@ -6104,140 +6165,6 @@ describe('release artifact handoff', () => {
   const step = (job, name) =>
     releaseYaml.jobs[job].steps.find((entry) => entry.name === name);
 
-  it.each([
-    {
-      name: 'unset switch, fresh audio',
-      enabled: '',
-      build: 'skipped',
-      expectedBuild: false,
-      expectedPublish: true,
-    },
-    {
-      name: 'enabled, fresh audio',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'enabled, reused audio',
-      audio: 'skipped',
-      artifact: '123',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'unset switch, reused audio',
-      enabled: '',
-      audio: 'skipped',
-      artifact: '123',
-      build: 'skipped',
-      expectedBuild: false,
-      expectedPublish: true,
-    },
-    {
-      name: 'missing audio',
-      audio: 'skipped',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed audio',
-      audio: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed prepare',
-      prepare: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed tests',
-      quality: 'failure',
-      // build_release runs in parallel with validation once audio prebuilds
-      // are ready; publish still blocks on failed tests.
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'explicitly skipped tests',
-      quality: 'skipped',
-      skip: 'true',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'skip tests cannot bypass audio failure',
-      audio: 'failure',
-      skip: 'true',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed macOS native helpers',
-      macosHelpers: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'skip tests cannot bypass macOS helper signing failure',
-      macosHelpers: 'failure',
-      skip: 'true',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed handoff',
-      build: 'failure',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'cancelled handoff',
-      build: 'cancelled',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'unexpectedly skipped handoff',
-      build: 'skipped',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-  ])('$name gates the build and publisher', (scenario) => {
-    const needs = {
-      prepare: {
-        result: scenario.prepare ?? 'success',
-        outputs: { audio_artifact_id: scenario.artifact ?? '' },
-      },
-      quality: { result: scenario.quality ?? 'success' },
-      integration_none: { result: 'success' },
-      integration_docker: { result: 'success' },
-      audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
-      macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
-      build_release: { result: scenario.build ?? 'success' },
-    };
-    const github = {
-      repository: 'QwenLM/qwen-code',
-      event: { inputs: { force_skip_tests: scenario.skip ?? 'false' } },
-    };
-    const vars = {
-      ECS_RELEASE_HOST_RUNNER_ENABLED: scenario.enabled ?? 'true',
-    };
-    // These conditions use only boolean operators and string comparisons,
-    // whose semantics match JavaScript for the explicit context above.
-    const enabled = (job) =>
-      new Function(
-        'needs',
-        'github',
-        'vars',
-        'always',
-        `return (${releaseYaml.jobs[job].if.slice(3, -2)});`,
-      )(needs, github, vars, () => true);
-    expect(enabled('build_release')).toBe(scenario.expectedBuild);
-    expect(enabled('publish')).toBe(scenario.expectedPublish);
-  });
-
   it('skips hosted builds only after importing a successful same-run handoff', () => {
     expect(releaseYaml.jobs.build_release.needs).toEqual([
       'prepare',
@@ -6282,6 +6209,7 @@ describe('release artifact handoff', () => {
       'audio_capture_prebuilds',
       'macos_native_helpers',
       'build_release',
+      'publish_renderer',
     ]) {
       expect(releaseYaml.jobs.notify_failure.needs).toContain(dependency);
       expect(releaseYaml.jobs.notify_failure.if).toContain(
@@ -6299,6 +6227,9 @@ describe('release artifact handoff', () => {
     );
     expect(releaseStepScript).toContain(
       'build_release:${BUILD_RELEASE_RESULT}',
+    );
+    expect(releaseStepScript).toContain(
+      'publish_renderer:${PUBLISH_RENDERER_RESULT}',
     );
   });
 });

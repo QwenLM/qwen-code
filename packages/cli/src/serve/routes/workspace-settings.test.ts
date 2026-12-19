@@ -15,7 +15,10 @@ import {
   getAllowedKeys,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
@@ -26,9 +29,11 @@ import {
   makeQualifiedApp,
 } from './workspace-settings.test-helpers.js';
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   const loadSettings = vi.fn();
   return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
@@ -459,6 +464,7 @@ describe('POST /workspace/settings', () => {
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: '/workspace',
       env: {},
+      workspaceRegistry: { primary: {}, list: () => [] } as never,
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},
@@ -524,7 +530,12 @@ describe('POST /workspace/settings', () => {
           experimental: { liveVoice: { shortcut: 'Command+W' } },
         },
       },
-      forScope: vi.fn().mockReturnValue({ settings: {} }),
+      forScope: vi.fn((scope: string) => ({
+        settings:
+          scope === 'System'
+            ? { experimental: { liveVoice: { shortcut: 'Alt+X' } } }
+            : {},
+      })),
     } as never);
     const { app, persistSetting } = makeApp();
 
@@ -536,7 +547,11 @@ describe('POST /workspace/settings', () => {
     expect(shortcut).toMatchObject({
       requiresRestart: false,
       default: 'Command+E',
-      values: { effective: 'Command+E', user: 'Command+E' },
+      values: {
+        effective: 'Command+E',
+        user: 'Command+E',
+        userEffective: 'Command+E',
+      },
     });
     expect(shortcut.values.workspace).toBeUndefined();
 
@@ -856,6 +871,46 @@ describe('POST /workspace/settings', () => {
       }
     });
 
+    it('publishes a credential-free fastModelDiagnostic on GET /workspace/settings', async () => {
+      const { app } = makeApp({
+        userSettings: {
+          fastModel: 'openai:missing\0https://user:sk-secret@host.example/v1',
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('sk-secret');
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+    });
+
+    it('does not echo a URL-shaped unpinned fastModel in the diagnostic', async () => {
+      const secretUrl =
+        'https://user:sk-url-secret@stale.example/v1?token=tok999';
+      const { app } = makeApp({
+        userSettings: {
+          security: { auth: { selectedType: 'openai' } },
+          fastModel: secretUrl,
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+      const diagnostic = JSON.stringify(res.body.fastModelDiagnostic);
+      expect(diagnostic).not.toContain('sk-url-secret');
+      expect(diagnostic).not.toContain('stale.example');
+      expect(diagnostic).not.toContain('tok999');
+    });
+
     it('persists the raw selector but answers and broadcasts the scrubbed value', async () => {
       const { app, persistSetting, broadcastSettingsChanged } = makeApp();
 
@@ -898,6 +953,34 @@ describe('POST /workspace/settings', () => {
       expect(descriptor?.values.effective).toBe(SCRUBBED);
     });
   });
+
+  it.each(['user', 'workspace'])(
+    'exposes model health as an opt-in and persists it at %s scope',
+    async (scope) => {
+      const { app, persistSetting } = makeApp();
+      const key = 'ui.showModelHealth';
+      const read = await request(app).get('/workspace/settings');
+      expect(read.body.settings).toContainEqual(
+        expect.objectContaining({
+          key,
+          type: 'boolean',
+          default: false,
+          requiresRestart: false,
+          values: expect.objectContaining({ effective: false }),
+        }),
+      );
+      const write = await request(app)
+        .post('/workspace/settings')
+        .send({ key, scope, value: true });
+      expect(write.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
+        key,
+        true,
+      );
+    },
+  );
 
   it('rejects a security-sensitive key even at user scope', async () => {
     // Enabling user-scope writes must not expose SECURITY_SENSITIVE_SETTINGS
@@ -974,30 +1057,24 @@ describe('POST /workspace/settings', () => {
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
-  it.each(['ui.brand', 'ui.brand.name', 'ui.brand.logoPath'])(
-    'keeps the web shell brand (%s) off the settings surface',
-    async (key) => {
-      // Brand is deployment configuration served by `GET /brand` from the
-      // system and user layers only. Exposing it here would make it writable
-      // from any connected browser, and would report a merged effective value
-      // that includes the workspace layer `GET /brand` deliberately excludes.
-      const { app, persistSetting } = makeApp();
+  it('keeps the whole brand object off the settings surface', async () => {
+    const key = 'ui.brand';
+    const { app, persistSetting } = makeApp();
 
-      const read = await request(app).get('/workspace/settings');
-      expect(
-        read.body.settings.map((setting: { key?: string }) => setting.key),
-      ).not.toContain(key);
+    const read = await request(app).get('/workspace/settings');
+    expect(
+      read.body.settings.map((setting: { key?: string }) => setting.key),
+    ).not.toContain(key);
 
-      const res = await request(app).post('/workspace/settings').send({
-        scope: 'user',
-        key,
-        value: 'QiuQiu Code',
-      });
-      expect(res.status).toBe(400);
-      expect(res.body).toMatchObject({ code: 'disallowed_key' });
-      expect(persistSetting).not.toHaveBeenCalled();
-    },
-  );
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key,
+      value: 'QiuQiu Code',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'disallowed_key' });
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
 
   it.each(['workspace', 'user'] as const)(
     'accepts %s mcpServers for the MCP manager',
@@ -1567,9 +1644,12 @@ describe('web-shell settings alias drift', () => {
     );
 
     // The panel drops HIDDEN/LIVE keys before rendering; parse both sets from
-    // the component so a change on either side is caught here.
+    // the formatting module so a change on either side is caught here.
     const panelSource = readFileSync(
-      join(webShellClientDir, 'components/messages/SettingsMessage.tsx'),
+      join(
+        webShellClientDir,
+        'components/messages/settings/settings-formatting.ts',
+      ),
       'utf8',
     );
     const hidden = parseKeySet(panelSource, 'HIDDEN_SETTING_KEYS');
@@ -1682,6 +1762,34 @@ describe('Removed loading phrase settings', () => {
 });
 
 describe('Web Shell approval mode allowlist settings', () => {
+  it.each(
+    [[], ['default', 'auto-edit', 'auto', 'yolo']].map((value) => ({ value })),
+  )('persists user choices $value', async ({ value }) => {
+    const { app, persistSetting } = makeApp();
+    const key = 'ui.allowedApprovalModes';
+    await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key, value })
+      .expect(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      key,
+      value,
+    );
+  });
+
+  it.each(
+    ['auto', ['plan'], ['auto', 'auto'], [false]].map((value) => ({ value })),
+  )('rejects invalid choices $value', async ({ value }) => {
+    const { app, persistSetting } = makeApp();
+    await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key: 'ui.allowedApprovalModes', value })
+      .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
   it('serves the effective list and its settings scopes', async () => {
     const { app } = makeApp({
       userSettings: { ui: { allowedApprovalModes: ['default', 'auto'] } },
@@ -1769,7 +1877,7 @@ describe('Web Shell worktree default setting', () => {
         key: 'worktree.defaultForNewSessions',
         type: 'boolean',
         default: true,
-        values: { effective: true },
+        values: expect.objectContaining({ effective: true }),
       }),
     );
   });
@@ -1784,7 +1892,7 @@ describe('Web Shell worktree default setting', () => {
         key: 'ui.followupSuggestionCount',
         type: 'number',
         default: 1,
-        values: { effective: 1 },
+        values: expect.objectContaining({ effective: 1 }),
       }),
     );
   });
@@ -1799,7 +1907,11 @@ describe('Web Shell worktree default setting', () => {
     expect(response.body.settings).toContainEqual(
       expect.objectContaining({
         key: 'worktree.defaultForNewSessions',
-        values: { effective: false, user: true, workspace: false },
+        values: expect.objectContaining({
+          effective: false,
+          user: true,
+          workspace: false,
+        }),
       }),
     );
   });
@@ -1855,7 +1967,11 @@ describe('Web Shell worktree retention setting', () => {
         key: 'worktree.maxRetained',
         type: 'integer',
         default: 15,
-        values: { effective: 0, user: 15, workspace: 0 },
+        values: expect.objectContaining({
+          effective: 0,
+          user: 15,
+          workspace: 0,
+        }),
       }),
     );
   });

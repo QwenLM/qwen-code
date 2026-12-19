@@ -61,12 +61,13 @@ afterEach(() => {
 });
 
 describe('session-scanner sidecarMask & dir-fingerprint', () => {
-  it('parses QWEN_DIR_FINGERPRINT_MIN_FILES with default 64', () => {
+  it('parses QWEN_DIR_FINGERPRINT_MIN_FILES with the measured default', () => {
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '');
     expect(getRustDirFingerprintMinFiles()).toBe(
       RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES,
     );
-    expect(RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES).toBe(64);
+    // Pinned to the measured crossover: at 64 the offload was 3.6x slower.
+    expect(RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES).toBe(2048);
 
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
     expect(getRustDirFingerprintMinFiles()).toBe(0);
@@ -75,10 +76,14 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
     expect(getRustDirFingerprintMinFiles()).toBe(128);
 
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '-5');
-    expect(getRustDirFingerprintMinFiles()).toBe(64);
+    expect(getRustDirFingerprintMinFiles()).toBe(
+      RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES,
+    );
 
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', 'not-a-number');
-    expect(getRustDirFingerprintMinFiles()).toBe(64);
+    expect(getRustDirFingerprintMinFiles()).toBe(
+      RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES,
+    );
   });
 
   it('stays backward compatible when older helper omits or sends invalid sidecarMask', async () => {
@@ -203,6 +208,22 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
     const fp = (extra: Record<string, unknown>) =>
       JSON.stringify({ version: 1, kind: 'fingerprinted', ...extra });
     const identities = { dirDev: 1, dirIno: 2, dirMtimeMs: 3, dirCtimeMs: 4 };
+    // Tuple rows must be NDJSON: a legacy single-object payload is rejected at
+    // the header/entryCount guard and never reaches the tuple validators, so
+    // rows shaped that way would not pin them.
+    const nd = (entryCount: number, ...tuples: string[]) =>
+      fp({ ...identities, entryCount }) + '\n' + tuples.join('\n') + '\n';
+    // One bad header field with every other clause satisfied, so each clause of
+    // the header guard is pinned on its own instead of only as a group.
+    const ndWith = (
+      overrides: Record<string, unknown>,
+      entryCount: number,
+      ...tuples: string[]
+    ) =>
+      fp({ ...identities, entryCount, ...overrides }) +
+      '\n' +
+      tuples.join('\n') +
+      '\n';
     const observed: Array<[string, boolean, boolean]> = [];
 
     for (const [label, stdout] of [
@@ -210,21 +231,41 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
       ['null payload', 'null'],
       ['version 2', JSON.stringify({ version: 2, kind: 'fingerprinted' })],
       ['unknown kind', JSON.stringify({ version: 1, kind: 'mystery' })],
-      ['entries string', fp({ ...identities, entries: 'x' })],
+      ['legacy single-array shape', fp({ ...identities, entries: 'x' })],
       ['missing identities', fp({ entries: [] })],
+      ['dirDev not finite', ndWith({ dirDev: null }, 1, '["a",1,2,3,4]')],
+      ['dirIno not finite', ndWith({ dirIno: null }, 1, '["a",1,2,3,4]')],
       [
-        'non-finite dir clock',
-        fp({ ...identities, dirMtimeMs: null, entries: [] }),
+        'dirMtimeMs not finite',
+        ndWith({ dirMtimeMs: null }, 1, '["a",1,2,3,4]'),
       ],
-      ['arity 4', fp({ ...identities, entries: [['a', 1, 2, 3]] })],
-      ['arity 6', fp({ ...identities, entries: [['a', 1, 2, 3, 4, 5]] })],
-      ['name not string', fp({ ...identities, entries: [[7, 1, 2, 3, 4]] })],
-      ['size as string', fp({ ...identities, entries: [['a', 1, '2', 3, 4]] })],
       [
-        'non-finite mtime',
-        fp({ ...identities, entries: [['a', 1, 2, null, 4]] }),
+        'dirCtimeMs not finite',
+        ndWith({ dirCtimeMs: null }, 1, '["a",1,2,3,4]'),
       ],
-      ['entry not array', fp({ ...identities, entries: [{}] })],
+      [
+        'entryCount not finite',
+        ndWith({ entryCount: '1' }, 1, '["a",1,2,3,4]'),
+      ],
+      [
+        'entryCount not integer',
+        ndWith({ entryCount: 1.5 }, 2, '["a",1,2,3,4]', '["b",1,2,3,4]'),
+      ],
+      ['arity 4', nd(1, '["a",1,2,3]')],
+      ['arity 6', nd(1, '["a",1,2,3,4,5]')],
+      ['name not string', nd(1, '[7,1,2,3,4]')],
+      ['size as string', nd(1, '["a",1,"2",3,4]')],
+      ['ino as string', nd(1, '["a","1",2,3,4]')],
+      ['non-finite mtime', nd(1, '["a",1,2,null,4]')],
+      ['non-finite ctime', nd(1, '["a",1,2,3,null]')],
+      ['entry not array', nd(1, '{}')],
+      // `{}` also fails the length guard, so it cannot pin `!Array.isArray` on
+      // its own. An array-like with a numeric length of 5 passes that guard and
+      // only the array check rejects it.
+      [
+        'array-like with length 5',
+        nd(1, '{"0":"a","1":1,"2":2,"3":3,"4":4,"length":5}'),
+      ],
       [
         'oversized without identity',
         JSON.stringify({ version: 1, kind: 'oversized' }),
@@ -241,7 +282,13 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
         inspectSessionScannerHealth().available,
       ]);
     }
-    expect(observed).toEqual(observed.map(([label]) => [label, true, true]));
+    for (const [label, rejected, available] of observed) {
+      expect(rejected, `payload row "${label}" must be rejected`).toBe(true);
+      expect(
+        available,
+        `payload row "${label}" must not retire the helper`,
+      ).toBe(true);
+    }
   });
 
   it.skipIf(!hasLocalScanner)(

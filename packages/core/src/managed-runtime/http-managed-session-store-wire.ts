@@ -6,10 +6,17 @@
 
 import { createHash } from 'node:crypto';
 import {
+  MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
   assertManagedSessionStableId,
+  parseManagedSessionRecordJson,
+  type ManagedSessionEventInterner,
 } from './managed-session-records.js';
-import type { ManagedSessionActivationLease } from './managed-session-storage.js';
+import {
+  decodeManagedSessionJournalLine,
+  type ManagedSessionActivationLease,
+  type ManagedSessionJournalLine,
+} from './managed-session-storage.js';
 
 export interface WriterGrant {
   readonly activationLeaseRenewal: boolean;
@@ -20,6 +27,10 @@ export interface WriterGrant {
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
   readonly ephemeralTextDeltas: boolean;
+  /** The Store binds recovery images published at seal. */
+  readonly recoveryImages: boolean;
+  /** The writer's boot holds a live boot lease, so the writer may take the longest lease. */
+  readonly bootLease: boolean;
   readonly actionParkIdleMs?: number;
   readonly activationLease?: ManagedSessionActivationLease;
   readonly writerGeneration: number;
@@ -55,6 +66,8 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
+    recoveryImages: record['recoveryImages'] === true,
+    bootLease: record['bootLease'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&
     record['actionParkIdleMs'] > 0
@@ -253,4 +266,85 @@ export function sha256(value: Buffer): string {
 
 export function corrupt(message: string): ManagedSessionRecordError {
   return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
+}
+
+export class ManagedSessionStoreHttpError extends ManagedSessionRecordError {
+  constructor(
+    readonly status: number,
+    readonly remoteCode: string,
+    message: string,
+    readonly contentionExhausted?: boolean,
+    // The envelope's other scalar fields, such as the limit a refusal names.
+    readonly details?: Readonly<Record<string, string | number | boolean>>,
+    // The refusing store route ("POST /writers:renew", "GET /restore", …).
+    // The public message is shared across server predicates (review
+    // #14522), so the route travels in its own field.
+    readonly route?: string,
+  ) {
+    super(message);
+    this.name = 'ManagedSessionStoreHttpError';
+  }
+  // Sanitized writer-vs-store-head pairing captured at the moment of the
+  // refusal (review #14522), when the refusal carried that context.
+  writerRefusalContext?: string;
+}
+
+export class ManagedSessionStoreTransportError extends ManagedSessionRecordError {}
+
+export function decodeRecords(bytes: Buffer): unknown[] {
+  return transactionLines(bytes).map((line) =>
+    parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
+  );
+}
+
+export function decodeLines(
+  bytes: Buffer,
+  intern: ManagedSessionEventInterner,
+): ManagedSessionJournalLine[] {
+  return transactionLines(bytes).map((line) =>
+    decodeManagedSessionJournalLine(line, intern),
+  );
+}
+
+function transactionLines(bytes: Buffer): string[] {
+  const text = bytes.toString('utf8');
+  if (!text.endsWith('\n')) throw corrupt('transaction is not complete JSONL.');
+  return text.slice(0, -1).split('\n');
+}
+
+/** Reads a response body, refusing one longer than `limit` bytes. */
+export async function readBoundedBody(
+  response: Response,
+  limit: number,
+  label: string,
+): Promise<Buffer> {
+  if (!response.body) throw corrupt(`${label} response has no body.`);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof DOMException) {
+          throw new ManagedSessionStoreTransportError(
+            `Managed Session Store response failed: ${error.message}.`,
+          );
+        }
+        throw error;
+      }
+      if (chunk.done) break;
+      length += chunk.value.byteLength;
+      if (length > limit) {
+        await reader.cancel();
+        throw corrupt(`${label} response exceeds its declared length.`);
+      }
+      chunks.push(chunk.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
 }

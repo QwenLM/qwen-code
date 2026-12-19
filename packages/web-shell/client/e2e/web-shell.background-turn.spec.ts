@@ -180,7 +180,9 @@ test('keeps two returned agent results in one user turn with the final answer vi
     await update('background_task_completed', `${label} finished`);
     await update('background_notification_turn_started', label);
     await expect(
-      page.getByText(`Processing ${label} results`, { exact: true }),
+      page
+        .locator('[data-web-shell-streaming-status] span[class*="label"]')
+        .getByText(`Processing ${label} results`, { exact: true }),
     ).toBeVisible();
     await update('background_notification', `${label} raw result`);
     await update('background_notification_response', response);
@@ -388,7 +390,10 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
   const running = page.locator('[data-web-shell-session-running]');
   await expect(running).toBeVisible();
   const activeRow = running.locator('xpath=ancestor::*[@role="button"][1]');
-  await expect(activeRow.locator('[aria-label="Running"]')).toBeVisible();
+  await expect(
+    activeRow.locator('[aria-label="Running · Background tasks running"]'),
+  ).toBeVisible();
+  await expect(activeRow.locator('[class*="sessionLoading"]')).toHaveCount(0);
 
   hasActivePrompt = false;
   hasRunningBackgroundTasks = false;

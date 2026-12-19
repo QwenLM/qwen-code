@@ -22,12 +22,11 @@ use std::fs::File;
 use std::io::Read;
 use std::io::{self, BufRead, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::AtomicUsize;
 #[cfg(unix)]
-use std::thread;
+use std::sync::{Arc, Mutex};
 
 use crate::json::{
     a_decode_json_str, a_decode_json_str_cow_known, a_parse_u64_val, is_js_whitespace,
@@ -45,6 +44,8 @@ use crate::prune::{
     PruneError, PRUNE_READ_BUF_SIZE,
 };
 use crate::sha256::{is_valid_prefix_chunk_size, ChunkHashAccumulator, Sha256};
+#[cfg(unix)]
+use crate::thread_pool::parallel_workers;
 
 const PROJECTION_UUID_BLOOM_MIN_BYTES: usize = 1024;
 const PROJECTION_UUID_BLOOM_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -495,11 +496,11 @@ fn parse_initial_state_json(line: &[u8]) -> io::Result<InitialTurnProjectionStat
     })
 }
 
-fn read_initial_state_from_stdin() -> io::Result<InitialTurnProjectionState> {
-    let stdin = io::stdin();
+fn parse_initial_state_from_reader<R: BufRead>(
+    mut reader: R,
+) -> io::Result<InitialTurnProjectionState> {
     let mut line = String::new();
-    let mut handle = stdin.lock();
-    handle.read_line(&mut line)?;
+    reader.read_line(&mut line)?;
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return Err(io::Error::new(
@@ -508,6 +509,11 @@ fn read_initial_state_from_stdin() -> io::Result<InitialTurnProjectionState> {
         ));
     }
     parse_initial_state_json(trimmed.as_bytes())
+}
+
+fn read_initial_state_from_stdin() -> io::Result<InitialTurnProjectionState> {
+    let stdin = io::stdin();
+    parse_initial_state_from_reader(stdin.lock())
 }
 
 #[inline]
@@ -1961,229 +1967,201 @@ fn run_parallel_turn_projection(
     initial_linear: Option<Sha256>,
     initial_tail: Sha256,
     reducer: &mut TurnProjectionReducer,
+    cancel: &AtomicBool,
 ) -> Result<ParallelReduceOutcome, PruneError> {
-    let cancel = AtomicBool::new(false);
-    let cancel_ref = &cancel;
-    let linear_result: Mutex<Option<Sha256>> = Mutex::new(None);
-    let linear_result_ref = &linear_result;
+    let max_wave_blocks = worker_count
+        .clamp(2, 8)
+        .min(((8 * 1024 * 1024u64) / chunk_size).max(1) as usize)
+        .max(1);
+    let compute_linear = emit_hash && initial_linear.is_some();
+    let linear_mu: Mutex<Option<Sha256>> = Mutex::new(if compute_linear {
+        initial_linear
+    } else {
+        None
+    });
     let mut delta_full_chunks: Vec<[u8; 32]> = Vec::new();
     let mut final_tail_hasher = Sha256::new();
-    let mut stream_err: Option<PruneError> = None;
-    let mut failed_closed = false;
 
-    let queue_bound = (worker_count * 2).clamp(4, 16);
-    let compute_linear = emit_hash && initial_linear.is_some();
+    let mut pos = start_offset;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut carry_offset = start_offset;
+    let mut carry_active = false;
+    let align_to_file_chunks =
+        emit_hash && (initial_tail.total_len > 0 || start_offset % chunk_size == 0);
+    let mut first_tail_opt = Some(initial_tail);
 
-    thread::scope(|s| {
-        let (linear_tx, linear_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(queue_bound);
-        let (order_tx, order_rx) =
-            mpsc::sync_channel::<mpsc::Receiver<Result<TurnChunkOutput, PruneError>>>(queue_bound);
-        let (task_tx, task_rx) = mpsc::sync_channel::<(
-            TurnChunkTask,
-            mpsc::SyncSender<Result<TurnChunkOutput, PruneError>>,
-        )>(queue_bound);
-        let shared_task_rx = Arc::new(Mutex::new(task_rx));
-
-        for _ in 0..worker_count {
-            let rx_ref = Arc::clone(&shared_task_rx);
-            s.spawn(move || loop {
-                if cancel_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                let next = match rx_ref.lock() {
-                    Ok(guard) => guard.recv(),
-                    Err(_) => break,
-                };
-                let Ok((task, res_tx)) = next else {
-                    break;
-                };
-                if cancel_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                let res = execute_turn_chunk_task(task, max_line_bytes, expected_session_id);
-                let _ = res_tx.send(res);
-            });
+    while pos < actual_end {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "turn projection cancelled",
+            )));
         }
-        drop(shared_task_rx);
-
-        if compute_linear {
-            if let Some(initial) = initial_linear {
-                s.spawn(move || {
-                    let mut linear = initial;
-                    for block in linear_rx {
-                        if cancel_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        linear.update(&block);
-                    }
-                    if !cancel_ref.load(Ordering::Relaxed) {
-                        if let Ok(mut guard) = linear_result_ref.lock() {
-                            *guard = Some(linear);
-                        }
-                    }
-                });
-            }
+        let mut wave_tasks: Vec<Mutex<Option<TurnChunkTask>>> =
+            Vec::with_capacity(max_wave_blocks);
+        let mut wave_raws: Vec<Arc<Vec<u8>>> = if compute_linear {
+            Vec::with_capacity(max_wave_blocks)
         } else {
-            drop(linear_rx);
-        }
-        let linear_tx = if compute_linear {
-            Some(linear_tx)
-        } else {
-            None
+            Vec::new()
         };
+        let mut wave_read_err: Option<PruneError> = None;
 
-        s.spawn(move || {
-            let mut pos = start_offset;
-            let mut carry: Vec<u8> = Vec::new();
-            let mut carry_offset = start_offset;
-            let mut carry_active = false;
-            let align_to_file_chunks =
-                emit_hash && (initial_tail.total_len > 0 || start_offset % chunk_size == 0);
-            let mut first_tail_opt = Some(initial_tail);
-
-            while pos < actual_end && !cancel_ref.load(Ordering::Relaxed) {
-                let offset_in_chunk = if align_to_file_chunks {
-                    pos % chunk_size
-                } else {
-                    (pos - start_offset) % chunk_size
-                };
-                let until_chunk_end = chunk_size - offset_in_chunk;
-                let to_read = (actual_end - pos).min(until_chunk_end) as usize;
-                let mut buf = vec![0u8; to_read];
-                let n = match pread_at_unix(file, pos, &mut buf) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        let (rtx, rrx) = mpsc::sync_channel(1);
-                        let _ = rtx.send(Err(PruneError::Io(e)));
-                        let _ = order_tx.send(rrx);
-                        break;
-                    }
-                };
-                if n != to_read {
-                    let (rtx, rrx) = mpsc::sync_channel(1);
-                    let _ = rtx.send(Err(PruneError::Io(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "file truncated during scan",
-                    ))));
-                    let _ = order_tx.send(rrx);
+        while pos < actual_end && wave_tasks.len() < max_wave_blocks {
+            let offset_in_chunk = if align_to_file_chunks {
+                pos % chunk_size
+            } else {
+                (pos - start_offset) % chunk_size
+            };
+            let until_chunk_end = chunk_size - offset_in_chunk;
+            let to_read = (actual_end - pos).min(until_chunk_end) as usize;
+            let mut buf = vec![0u8; to_read];
+            let n = match pread_at_unix(file, pos, &mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    wave_read_err = Some(PruneError::Io(e));
                     break;
                 }
-                let is_last_block = pos + n as u64 == actual_end;
-                let split_res = split_block_lines_on_64k_grid(
-                    &buf,
-                    start_offset,
-                    pos,
-                    is_last_block,
-                    max_line_bytes,
-                    &mut carry,
-                    &mut carry_offset,
-                    &mut carry_active,
-                );
-                let (carry_line, inner_start, inner_end, final_tail) = match split_res {
-                    Ok(v) => v,
-                    Err(err) => {
-                        let (rtx, rrx) = mpsc::sync_channel(1);
-                        let _ = rtx.send(Err(err));
-                        let _ = order_tx.send(rrx);
-                        break;
-                    }
-                };
+            };
+            if n != to_read {
+                wave_read_err = Some(PruneError::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "file truncated during scan",
+                )));
+                break;
+            }
+            let is_last_block = pos + n as u64 == actual_end;
+            let (carry_line, inner_start, inner_end, final_tail) = match split_block_lines_on_64k_grid(
+                &buf,
+                start_offset,
+                pos,
+                is_last_block,
+                max_line_bytes,
+                &mut carry,
+                &mut carry_offset,
+                &mut carry_active,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    wave_read_err = Some(err);
+                    break;
+                }
+            };
 
-                let chunk_role = if !emit_hash {
-                    ChunkHashRole::Skip
-                } else if let Some(initial) = first_tail_opt.take() {
-                    if initial.total_len > 0 {
-                        let completes_chunk = initial.total_len + n as u64 == chunk_size;
-                        ChunkHashRole::FromTail {
-                            initial,
-                            completes_chunk,
-                        }
-                    } else if n as u64 == chunk_size {
-                        ChunkHashRole::FullFresh
-                    } else {
-                        ChunkHashRole::PartialTailFresh
+            let chunk_role = if !emit_hash {
+                ChunkHashRole::Skip
+            } else if let Some(initial) = first_tail_opt.take() {
+                if initial.total_len > 0 {
+                    let completes_chunk = initial.total_len + n as u64 == chunk_size;
+                    ChunkHashRole::FromTail {
+                        initial,
+                        completes_chunk,
                     }
                 } else if n as u64 == chunk_size {
                     ChunkHashRole::FullFresh
                 } else {
                     ChunkHashRole::PartialTailFresh
-                };
+                }
+            } else if n as u64 == chunk_size {
+                ChunkHashRole::FullFresh
+            } else {
+                ChunkHashRole::PartialTailFresh
+            };
 
-                let raw_arc = Arc::new(buf);
-                if let Some(tx) = &linear_tx {
-                    if tx.send(Arc::clone(&raw_arc)).is_err() {
-                        break;
-                    }
-                }
-
-                let task = TurnChunkTask {
-                    raw: raw_arc,
-                    carry_line,
-                    inner_start,
-                    inner_end,
-                    block_file_offset: pos,
-                    final_tail,
-                    chunk_role,
-                };
-                let (rtx, rrx) = mpsc::sync_channel(1);
-                if task_tx.send((task, rtx)).is_err() {
-                    break;
-                }
-                if order_tx.send(rrx).is_err() {
-                    break;
-                }
-                pos += n as u64;
+            let raw_arc = Arc::new(buf);
+            if compute_linear {
+                wave_raws.push(Arc::clone(&raw_arc));
             }
-            drop(linear_tx);
-            drop(task_tx);
-            drop(order_tx);
-        });
+            wave_tasks.push(Mutex::new(Some(TurnChunkTask {
+                raw: raw_arc,
+                carry_line,
+                inner_start,
+                inner_end,
+                block_file_offset: pos,
+                final_tail,
+                chunk_role,
+            })));
+            pos += n as u64;
+        }
 
-        for rrx in order_rx {
-            match rrx.recv() {
-                Ok(Ok(block_out)) => {
-                    for parsed in block_out.lines {
-                        if !reducer.apply(parsed) {
-                            failed_closed = true;
-                            cancel_ref.store(true, Ordering::Relaxed);
-                            break;
+        let task_count = wave_tasks.len();
+        if task_count > 0 {
+            let results: Vec<Mutex<Option<Result<TurnChunkOutput, PruneError>>>> =
+                (0..task_count).map(|_| Mutex::new(None)).collect();
+            let extra_linear = usize::from(compute_linear);
+            let total_jobs = task_count + extra_linear;
+            let next_job = AtomicUsize::new(0);
+            let wave_workers = (worker_count + extra_linear).min(total_jobs);
+
+            parallel_workers(wave_workers, || loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let j = next_job.fetch_add(1, Ordering::Relaxed);
+                if j >= total_jobs {
+                    break;
+                }
+                if compute_linear && j == 0 {
+                    let mut guard = linear_mu.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(ref mut hasher) = *guard {
+                        for block in &wave_raws {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            hasher.update(block);
                         }
                     }
-                    if failed_closed {
-                        break;
-                    }
-                    if let Some(digest) = block_out.full_chunk {
-                        delta_full_chunks.push(digest);
-                        final_tail_hasher = Sha256::new();
-                    } else if let Some(tail) = block_out.tail_midstate {
-                        final_tail_hasher = tail;
+                } else {
+                    let idx = j - extra_linear;
+                    let Some(task) = wave_tasks[idx]
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    else {
+                        continue;
+                    };
+                    let res = execute_turn_chunk_task(task, max_line_bytes, expected_session_id);
+                    *results[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                }
+            });
+
+            if cancel.load(Ordering::Relaxed) {
+                return Err(PruneError::Io(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "turn projection cancelled",
+                )));
+            }
+
+            for slot in results {
+                let block_out = slot
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .ok_or_else(|| {
+                        PruneError::Io(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "turn projection worker terminated unexpectedly",
+                        ))
+                    })??;
+                for parsed in block_out.lines {
+                    if !reducer.apply(parsed) {
+                        return Ok(ParallelReduceOutcome::Fallback);
                     }
                 }
-                Ok(Err(err)) => {
-                    stream_err = Some(err);
-                    cancel_ref.store(true, Ordering::Relaxed);
-                    break;
-                }
-                Err(_) => {
-                    stream_err = Some(PruneError::Io(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "turn projection worker terminated unexpectedly",
-                    )));
-                    cancel_ref.store(true, Ordering::Relaxed);
-                    break;
+                if let Some(digest) = block_out.full_chunk {
+                    delta_full_chunks.push(digest);
+                    final_tail_hasher = Sha256::new();
+                } else if let Some(tail) = block_out.tail_midstate {
+                    final_tail_hasher = tail;
                 }
             }
         }
-    });
 
-    if failed_closed {
-        return Ok(ParallelReduceOutcome::Fallback);
+        if let Some(err) = wave_read_err {
+            return Err(err);
+        }
     }
-    if let Some(err) = stream_err {
-        return Err(err);
-    }
+
     let linear = if compute_linear {
-        Some(linear_result.into_inner().ok().flatten().ok_or_else(|| {
+        Some(linear_mu.into_inner().ok().flatten().ok_or_else(|| {
             PruneError::Io(io::Error::new(
                 io::ErrorKind::Other,
                 "linear SHA-256 worker did not produce a digest",
@@ -2207,6 +2185,7 @@ fn run_sequential_turn_projection(
     expected_session_id: &str,
     reducer: &mut TurnProjectionReducer,
     mut hash_ctx: Option<(Option<&mut Sha256>, &mut ChunkHashAccumulator)>,
+    cancel: &AtomicBool,
 ) -> Result<bool, PruneError> {
     file.seek(SeekFrom::Start(start_offset))?;
     let mut buf = vec![0u8; PRUNE_READ_BUF_SIZE];
@@ -2217,6 +2196,12 @@ fn run_sequential_turn_projection(
     let mut need_timestamp = !reducer.has_raw_start_time && !reducer.start_time_resolved;
 
     while pos < end_offset {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "turn projection cancelled",
+            )));
+        }
         let to_read = (end_offset - pos).min(buf.len() as u64) as usize;
         let n = read_chunk_exact_or_eof(file, &mut buf[..to_read])?;
         if n == 0 {
@@ -2314,14 +2299,31 @@ pub(crate) fn cmd_collapse_turn_projection(
     };
     let stdout = io::stdout();
     let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
-    cmd_collapse_turn_projection_with_writer(file_path, opts, initial_state, &mut out)
+    let cancel = AtomicBool::new(false);
+    cmd_collapse_turn_projection_with_io_and_state(file_path, opts, initial_state, &mut out, &cancel)
 }
 
-fn cmd_collapse_turn_projection_with_writer<W: Write>(
+pub(crate) fn cmd_collapse_turn_projection_with_io<W: Write>(
+    file_path: &str,
+    opts: CollapseTurnProjectionOptions<'_>,
+    stdin_bytes: &[u8],
+    out: &mut W,
+    cancel: &AtomicBool,
+) -> Result<(), PruneError> {
+    let initial_state = if opts.initial_state_stdin {
+        Some(parse_initial_state_from_reader(stdin_bytes)?)
+    } else {
+        None
+    };
+    cmd_collapse_turn_projection_with_io_and_state(file_path, opts, initial_state, out, cancel)
+}
+
+fn cmd_collapse_turn_projection_with_io_and_state<W: Write>(
     file_path: &str,
     opts: CollapseTurnProjectionOptions<'_>,
     initial_state: Option<InitialTurnProjectionState>,
     out: &mut W,
+    cancel: &AtomicBool,
 ) -> Result<(), PruneError> {
     if opts.expected_session_id.is_empty() {
         return Err(PruneError::Io(io::Error::new(
@@ -2492,6 +2494,7 @@ fn cmd_collapse_turn_projection_with_writer<W: Write>(
                 initial_linear,
                 initial_tail,
                 &mut reducer,
+                cancel,
             )? {
                 ParallelReduceOutcome::Fallback => {
                     write_collapsed_fallback(out)?;
@@ -2540,6 +2543,7 @@ fn cmd_collapse_turn_projection_with_writer<W: Write>(
             opts.expected_session_id,
             &mut reducer,
             Some((linear.as_mut(), &mut chunks)),
+            cancel,
         )?
     } else {
         run_sequential_turn_projection(
@@ -2550,6 +2554,7 @@ fn cmd_collapse_turn_projection_with_writer<W: Write>(
             opts.expected_session_id,
             &mut reducer,
             None,
+            cancel,
         )?
     };
     if !ok {
@@ -2585,6 +2590,16 @@ mod tests {
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    fn cmd_collapse_turn_projection_with_writer<W: Write>(
+        file_path: &str,
+        opts: CollapseTurnProjectionOptions<'_>,
+        initial_state: Option<InitialTurnProjectionState>,
+        out: &mut W,
+    ) -> Result<(), PruneError> {
+        let cancel = AtomicBool::new(false);
+        cmd_collapse_turn_projection_with_io_and_state(file_path, opts, initial_state, out, &cancel)
+    }
 
     const SID: &str = "11111111-2222-4333-8444-555555555555";
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);

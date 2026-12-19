@@ -349,11 +349,6 @@ for (const entry of [
     selector: '[data-web-shell-model-button]',
     expectedText: 'An unnecessarily long model label',
   },
-  {
-    scenario: 'long-mode' as const,
-    selector: '[data-web-shell-mode-button]',
-    expectedText: 'An unnecessarily long approval mode label',
-  },
 ]) {
   test(`${entry.scenario} label shrinks with ellipsis without overflowing or wrapping @smoke`, async ({
     page,

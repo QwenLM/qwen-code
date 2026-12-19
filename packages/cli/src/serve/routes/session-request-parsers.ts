@@ -15,8 +15,15 @@ import {
   APPROVAL_MODES,
   type ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  SESSION_AUTOMATIC_MEMORY_POLICIES,
+  isValidSessionAutomaticMemoryPolicy,
+  type SessionAutomaticMemoryPolicy,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
+import { MAX_SUB_SESSION_WORKSPACE_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
@@ -26,7 +33,41 @@ import {
   isReservedStandaloneSessionSource,
 } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import type { ParsedSessionRestoreFields } from './restore-request-fields.js';
+import { DAEMON_LINK_LABEL } from '../daemon-link-grants.js';
 import { parseClientIdHeader } from '../server/request-helpers.js';
+
+export function parseSubSessionWorkspace(
+  body: Record<string, unknown>,
+  res: Response,
+): { daemon?: string; workspace?: string } | null {
+  const daemon = body['daemon'];
+  if (
+    daemon !== undefined &&
+    (typeof daemon !== 'string' || !DAEMON_LINK_LABEL.test(daemon))
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_daemon',
+      error: '`daemon` must be a daemon link name',
+    });
+    return null;
+  }
+  const workspace = body['workspace'];
+  if (daemon === undefined && workspace === undefined) return {};
+  if (
+    typeof workspace !== 'string' ||
+    workspace.trim().length === 0 ||
+    workspace.length > MAX_SUB_SESSION_WORKSPACE_CHARS ||
+    // eslint-disable-next-line no-control-regex -- rejecting C0 control chars
+    /[\x00-\x1f\x7f]/.test(workspace)
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_workspace',
+      error: `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters`,
+    });
+    return null;
+  }
+  return daemon === undefined ? { workspace } : { daemon, workspace };
+}
 
 function parseHistoryPageSize(
   body: Record<string, unknown>,
@@ -128,6 +169,103 @@ export function parseOptionalPlanMode(
     return null;
   }
   return true;
+}
+
+export function parseOptionalAutomaticMemory(
+  body: Record<string, unknown>,
+  sessionScope: 'single' | 'thread' | undefined,
+  res: Response,
+): SessionAutomaticMemoryPolicy | undefined | null {
+  const raw = body['automaticMemory'];
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isValidSessionAutomaticMemoryPolicy(raw)) {
+    res.status(400).json({
+      error: '`automaticMemory` must be "default" or "off" when provided',
+      code: 'invalid_automatic_memory',
+      allowed: SESSION_AUTOMATIC_MEMORY_POLICIES,
+    });
+    return null;
+  }
+  if (raw === 'off' && sessionScope === 'single') {
+    res.status(400).json({
+      error:
+        '`automaticMemory` "off" cannot be combined with sessionScope "single"',
+      code: 'invalid_automatic_memory',
+    });
+    return null;
+  }
+  return raw;
+}
+
+export interface ParsedSessionInitialDisplayName {
+  displayName: string;
+  titleSource: 'manual' | 'auto';
+}
+
+export function parseOptionalSessionDisplayName(
+  body: Record<string, unknown>,
+  res: Response,
+): ParsedSessionInitialDisplayName | undefined | null {
+  const rawDisplayName = body['displayName'];
+  const rawTitleSource = body['titleSource'];
+  if (rawDisplayName === undefined) {
+    if (rawTitleSource !== undefined) {
+      res.status(400).json({
+        error: 'Invalid session metadata: `titleSource` requires `displayName`',
+        code: 'invalid_metadata',
+        field: 'titleSource',
+      });
+      return null;
+    }
+    return undefined;
+  }
+  if (typeof rawDisplayName !== 'string') {
+    res.status(400).json({
+      error: '`displayName` must be a string',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  const displayName = rawDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH);
+  if (displayName.trim() === '') {
+    res.status(400).json({
+      error: 'Invalid session metadata: `displayName` must not be empty',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  if (
+    Array.from(displayName).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 31 || code === 127;
+    })
+  ) {
+    res.status(400).json({
+      error:
+        'Invalid session metadata: `displayName` must not contain control characters',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  let titleSource: 'manual' | 'auto' = 'auto';
+  if (rawTitleSource !== undefined) {
+    if (rawTitleSource !== 'manual' && rawTitleSource !== 'auto') {
+      res.status(400).json({
+        error:
+          'Invalid session metadata: `titleSource` must be either `manual` or `auto`',
+        code: 'invalid_metadata',
+        field: 'titleSource',
+      });
+      return null;
+    }
+    titleSource = rawTitleSource;
+  }
+  return { displayName, titleSource };
 }
 
 export function parseRequestedSessionSource(

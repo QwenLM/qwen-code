@@ -201,7 +201,9 @@ export class SessionStatusReadCache {
             'config_option_update',
             'current_mode_update',
             'current_model_update',
-          ].includes(update?.sessionUpdate ?? '')
+          ].includes(update?.sessionUpdate ?? '') ||
+          (update?.sessionUpdate === 'session_info_update' &&
+            update._meta?.['contextSummaryCount'] !== undefined)
         )
           this.invalidate(key, 'context');
         if (
@@ -248,9 +250,6 @@ export interface SessionStatusReadEntryLike {
   readonly closing: boolean;
   readonly activeWorkCloseInFlight: boolean;
   readonly workspaceChangeFence?: unknown;
-  readonly promptActive: boolean;
-  readonly goalTurnActive?: boolean;
-  readonly backgroundTurn?: unknown;
 }
 export interface SessionStatusReadChannelLike {
   readonly channel: object;
@@ -277,8 +276,20 @@ interface Dependencies<
   isChannelCondemned: (info: C) => boolean;
   isShuttingDown: () => boolean;
   isTrustedOwner?: (sessionId: string) => boolean;
+  /**
+   * Daemon-owned work only: queued or dispatched prompts, goal and background
+   * turns, side requests, agent notifications, MCP app calls and parked
+   * deferred-restore questions. Never the child's hold report, and never the
+   * control plane's health-surface `entryHasActiveWork`, whose
+   * `childWorkIsUnknown` term is true exactly for a child that negotiated
+   * reporting and then went silent — wiring that here would let a wedged idle
+   * session arm its own fallback instead of failing closed. Re-deriving a
+   * narrower prompt-flag set would miss the side work that loads the same pipe.
+   */
+  hasDaemonOwnedWork: (entry: E) => boolean;
   isStandaloneSourceType: (sourceType: string | undefined) => boolean;
   onDiagnostic?: (line: string) => void;
+  onControlRpcOutcome?: (outcome: { timedOut: boolean }) => void;
   cache?: SessionStatusReadCache;
 }
 export function createSessionStatusReadCoordinator<
@@ -334,6 +345,13 @@ export function createSessionStatusReadCoordinator<
     timeoutMs = deps.defaultTimeoutMs,
   ): Promise<T> {
     const { entry } = live(sessionId);
+    const reportOutcome = (timedOut: boolean) => {
+      try {
+        deps.onControlRpcOutcome?.({ timedOut });
+      } catch {
+        // Diagnostic hook failures must never disrupt control-plane RPCs.
+      }
+    };
     const call = () =>
       raceLongLived(
         withTimeout(
@@ -344,7 +362,18 @@ export function createSessionStatusReadCoordinator<
         deps.getTransportClosedReject(entry),
       ) as Promise<T>;
     const kinds = sessionStatusMutationKindsForControlMethod(method);
-    return kinds ? cache.withInvalidation(entry.events, kinds, call) : call();
+    try {
+      const result = await (kinds
+        ? cache.withInvalidation(entry.events, kinds, call)
+        : call());
+      reportOutcome(false);
+      return result;
+    } catch (error) {
+      if (error instanceof BridgeTimeoutError) {
+        reportOutcome(true);
+      }
+      throw error;
+    }
   }
   async function requestSessionSources<T>(
     sessionId: string,
@@ -400,10 +429,7 @@ export function createSessionStatusReadCoordinator<
           return false;
         for (const sid of info.sessionIds) {
           const peer = deps.getEntry(sid);
-          if (
-            peer?.channel === info.channel &&
-            (peer.promptActive || peer.goalTurnActive || peer.backgroundTurn)
-          )
+          if (peer?.channel === info.channel && deps.hasDaemonOwnedWork(peer))
             return true;
         }
         return false;
