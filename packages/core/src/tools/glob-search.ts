@@ -7,7 +7,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { globStream, escape } from 'glob';
+import {
+  globStream,
+  globIterate,
+  escape,
+  type GlobOptionsWithFileTypesTrue,
+} from 'glob';
 import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import type { FileFilteringOptions } from '../utils/file-filtering-options.js';
 import { getErrorMessage } from '../utils/errors.js';
@@ -20,6 +25,7 @@ const debugLogger = createDebugLogger('GLOB');
 export interface GlobPath {
   fullpath(): string;
   mtimeMs?: number;
+  isDirectory?: () => boolean;
 }
 
 export interface GlobDirectorySearch {
@@ -29,6 +35,8 @@ export interface GlobDirectorySearch {
   projectRoot: string;
   fileFilteringOptions: FileFilteringOptions;
   containmentRoot?: string;
+  /** File walkers omit directories by default. GlobTool requests both. */
+  directoryMode?: 'include' | 'only';
 }
 
 export interface GlobDirectoryReply {
@@ -140,15 +148,21 @@ export async function searchGlobDirectory(
 
   const isAllowedByFileFilters = (entry: GlobPath): boolean => {
     const relativePath = path.relative(projectRoot, entry.fullpath());
+    // Same trailing '/' as isTraversalIgnored: a directory-only rule such as
+    // `builddir/` does not match the bare path, and this filter is the one a
+    // fail-open prune falls back on.
+    const ignorePath = entry.isDirectory?.()
+      ? relativePath + '/'
+      : relativePath;
     return (
-      fileService.filterFiles([relativePath], fileFilteringOptions).length > 0
+      fileService.filterFiles([ignorePath], fileFilteringOptions).length > 0
     );
   };
 
-  const stream = globStream(effectivePattern, {
+  const walkOptions: GlobOptionsWithFileTypesTrue = {
     cwd: searchDir,
     withFileTypes: true,
-    nodir: true,
+    nodir: options.directoryMode === undefined,
     stat: true,
     nocase: true,
     dot: true,
@@ -160,7 +174,18 @@ export async function searchGlobDirectory(
       childrenIgnored: (entry) =>
         escapesRoot(entry.fullpath(), true) || isTraversalIgnored(entry),
     },
-  }) as AsyncIterable<GlobPath> & { destroy?: () => void };
+  };
+  // A trailing slash selects directories, including empty directories and
+  // links to directories that a file-only native walk cannot enumerate.
+  const stream: AsyncIterable<GlobPath> & { destroy?: () => void } =
+    options.directoryMode === 'only'
+      ? globIterate(
+          effectivePattern.endsWith('/')
+            ? effectivePattern
+            : effectivePattern + '/',
+          walkOptions,
+        )
+      : globStream(effectivePattern, walkOptions);
 
   const entries: GlobPath[] = [];
   let hitLimit = false;
