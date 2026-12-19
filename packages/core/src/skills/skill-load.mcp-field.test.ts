@@ -68,6 +68,7 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
       'jira',
       'confluence',
     ]);
+    expect(mcpServers('mcp: "&ops"\n' + tabIndented)).toEqual(['&ops']);
   });
 
   it('reads a name the simple parser was handed with quotes or a comment', () => {
@@ -129,6 +130,12 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     ).toBeUndefined();
     expect(mcpServers('mcp: |\n' + tabIndented)).toBeUndefined();
     expect(mcpServers('mcp: &a [jira]\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: |-\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: >+\n' + tabIndented)).toBeUndefined();
+    expect(mcpServers('mcp: !!seq [jira]\n' + tabIndented)).toBeUndefined();
+    expect(
+      mcpServers('mcp: &a {command: npx}\n' + tabIndented),
+    ).toBeUndefined();
     expect(mcpServers('mcp: [unclosed\n' + tabIndented)).toBeUndefined();
     expect(mcpServers('mcp: []')).toBeUndefined();
     expect(mcpServers('mcp: [jira, 42]')).toEqual(['jira']);
@@ -139,5 +146,11 @@ describe('parseSkillContent: the mcp field through the real YAML parser', () => 
     expect(mcpServers('mcp: ["jira #1"]')).toEqual(['jira #1']);
     expect(mcpServers('mcp: "jira #1"')).toEqual(['jira #1']);
     expect(mcpServers('mcp: ["#ops"]')).toEqual(['#ops']);
+    // #17323 R21-8, round 22: a decoded name may start with a character
+    // that opens YAML structure; the structure alone is what gets dropped.
+    expect(mcpServers('mcp: "&ops"')).toEqual(['&ops']);
+    expect(mcpServers('mcp: "&ops, jira"')).toEqual(['&ops', 'jira']);
+    expect(mcpServers('mcp: "!ops"')).toEqual(['!ops']);
+    expect(mcpServers('mcp: ">ops"')).toEqual(['>ops']);
   });
 });

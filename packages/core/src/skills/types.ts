@@ -352,8 +352,16 @@ export function parseMcpServersField(
 function parseMcpList(value: string): unknown[] {
   const text = value.trim();
   // From the simple parser's fallback a flow mapping, a block scalar header
-  // or an anchored node arrives as text too; none of them names a server.
-  if (/^[{|<>!&]/.test(text)) return [];
+  // or a tagged or anchored collection arrives as text too; none of them
+  // names a server. A decoded name may start with the same characters
+  // (`"&ops"`), so only the structure itself is dropped (#17323 R21-8).
+  if (
+    /^\{|^[|>](?:[1-9][+-]|[+-][1-9]|[1-9]|[+-])?\s*(?:#.*)?$|^[!&]\S*\s*[[{]/.test(
+      text,
+    )
+  ) {
+    return [];
+  }
   if (!text.startsWith('[')) {
     return value.split(',');
   }
