@@ -27,6 +27,23 @@ import type {
   SessionPrState,
   SessionPrVerification,
 } from '../services/session-pr-service.js';
+import {
+  buildHeadPrListArgs,
+  headBranchName,
+  matchesPrHeadSpec,
+  parseHeadPullRequests,
+  parsePrHeadSpec,
+  pickBranchPullRequestMatch,
+  type HeadPullRequestsSnapshot,
+  type PullRequestHeadMatch,
+} from './github-prs-head.js';
+
+export {
+  matchesPrHeadSpec,
+  parsePrHeadSpec,
+  type HeadPullRequestsSnapshot,
+  type PullRequestHeadMatch,
+};
 
 export { sanitizeBoundedText };
 
@@ -4010,10 +4027,17 @@ const GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT = `fragment PrCommentActivityFields 
 ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
+const MAX_RECENT_COMMENT_CANDIDATES = 50;
+
 export interface GitHubPullRequestCommentActivity {
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
+  /**
+   * Bounded recent comment metadata (oldest→newest, at most 50) so callers can
+   * select the newest actionable comment when the latest is bot/self noise.
+   */
+  recentComments?: SessionPrCommentActivity[];
   /** Latest sandboxed verification summary parsed from the recent issue-comment window. */
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
@@ -4132,6 +4156,9 @@ function parseGhPrCommentActivityRecord(
         ...(excerpt !== undefined ? { excerpt } : {}),
       }
     : undefined;
+  const recentComments = candidates
+    .slice(-MAX_RECENT_COMMENT_CANDIDATES)
+    .map((candidate) => candidate.comment);
   const verification = parseSandboxedVerificationFromComments(
     issueCommentNodes.filter(
       (node): node is PrCommentInsightInput =>
@@ -4255,6 +4282,7 @@ function parseGhPrCommentActivityRecord(
   return {
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
+    ...(recentComments.length > 0 ? { recentComments } : {}),
     ...(verification ? { verification } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }
@@ -4657,9 +4685,31 @@ export async function fetchCurrentBranchPullRequest(
     // gh exits non-zero both when the branch has no PR and on real
     // failures (timeout, rate limit, auth); only the no-PR message
     // is a proved absence — anything else fails closed as `error`.
-    return /no pull requests found/i.test(stderr)
+    if (!/no pull requests found/i.test(stderr)) return { status: 'error' };
+    // Fork checkouts without a fork upstream (or tracking `origin/main`) get
+    // "no pull requests found" from parameterless `gh pr view`; resolve by the
+    // checked-out branch name before treating the branch as PR-less.
+    const branch = await fetchCurrentBranchName(gitRoot);
+    if (branch === undefined) return { status: 'none' };
+    const headSnapshot = await fetchPullRequestsForHead(
+      gitRoot,
+      branch,
+      undefined,
+      env,
+    );
+    if (headSnapshot.status === 'error') return { status: 'error' };
+    const match = pickBranchPullRequestMatch(headSnapshot.prs, branch);
+    return match === undefined
       ? { status: 'none' }
-      : { status: 'error' };
+      : {
+          status: 'pr',
+          number: match.number,
+          url: match.url,
+          state: match.state,
+          ...(match.headRefName !== undefined
+            ? { headRefName: match.headRefName }
+            : {}),
+        };
   }
   try {
     const parsed = JSON.parse(stdout) as {
@@ -4686,6 +4736,36 @@ export async function fetchCurrentBranchPullRequest(
   } catch {
     return { status: 'error' };
   }
+}
+
+/**
+ * Lists the repo's PRs whose head branch matches `head` (`owner:branch` or
+ * `branch`). `gh pr list --head` matches the branch name (`headRefName`)
+ * without an `owner:` prefix, so only the branch part is passed to gh.
+ */
+export async function fetchPullRequestsForHead(
+  cwd: string,
+  head: string,
+  repo?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<HeadPullRequestsSnapshot> {
+  const branch = headBranchName(head);
+  const gitRoot = findGitRoot(cwd);
+  if (!gitRoot || branch === '') return { status: 'error' };
+  const childEnv = ghEnv(env);
+  const { error, stdout } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, gitRoot),
+    buildHeadPrListArgs(branch, repo),
+    {
+      cwd: gitRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+    },
+  );
+  if (error) return { status: 'error' };
+  const prs = parseHeadPullRequests(stdout);
+  return prs === undefined ? { status: 'error' } : { status: 'ok', prs };
 }
 
 /**

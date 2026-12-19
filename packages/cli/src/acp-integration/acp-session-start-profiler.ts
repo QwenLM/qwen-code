@@ -31,6 +31,12 @@ export interface AcpSessionProfileSpan {
 
 export interface AcpSessionProfilerOptions {
   slowThresholdMs?: number;
+  /**
+   * Optional action tag composed into the slow-summary prefix as
+   * `${attributePrefix}[${summaryLabel}]` (e.g. `session_restore[load]`).
+   * Telemetry attribute keys keep the bare `attributePrefix`.
+   */
+  summaryLabel?: string;
   onSlowSummary?: (summary: string, totalMs: number) => void;
 }
 
@@ -120,7 +126,10 @@ export function createAcpSessionProfiler(
           .join(', ');
         const statusPart = failedStage ? `failed=${failedStage}` : 'status=ok';
         const sidPart = sessionId ? ` sessionId=${sessionId}` : '';
-        const summary = `[ACP] Slow ${attributePrefix} (${totalMs.toFixed(1)}ms, ${statusPart}${sidPart}): ${stages || 'no_stages'}`;
+        const summaryPrefix = options?.summaryLabel
+          ? `${attributePrefix}[${options.summaryLabel}]`
+          : attributePrefix;
+        const summary = `[ACP] Slow ${summaryPrefix} (${totalMs.toFixed(1)}ms, ${statusPart}${sidPart}): ${stages || 'no_stages'}`;
         if (options?.onSlowSummary) {
           options.onSlowSummary(summary, totalMs);
         } else {

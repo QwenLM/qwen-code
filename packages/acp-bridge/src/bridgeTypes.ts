@@ -687,6 +687,8 @@ export const CHANNEL_LIVENESS_META_KEY = 'qwen.daemon.channelLiveness';
 export const CHANNEL_LIVENESS_VERSION = 1 as const;
 export const ACTIVE_WORK_HEARTBEAT_META_KEY = 'qwen.daemon.activeWorkHeartbeat';
 export const ACTIVE_WORK_HEARTBEAT_VERSION = 1 as const;
+/** Advertises that the daemon bridge ingests route-health notifications. */
+export const MODEL_ROUTE_HEALTH_META_KEY = 'qwen.daemon.modelRouteHealth';
 /** Reporting cadence the daemon asks for; the child may choose another value
  *  inside [MIN, MAX] and the daemon clamps whatever comes back. */
 export const ACTIVE_WORK_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -1616,6 +1618,11 @@ export interface SessionPrIssueInfo {
   state?: 'open' | 'completed' | 'not_planned';
 }
 
+export interface SessionPrUnbindTarget {
+  number: number;
+  url?: string;
+}
+
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
@@ -1627,8 +1634,12 @@ export interface SessionMetadataUpdate {
   initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
   pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
+  /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
+  unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */
   prs?: SessionPrInfo[];
+  /** Removed PR binding when `unbindPr` matched a live entry (return value only). */
+  unboundPr?: SessionPrInfo;
 }
 
 export type {
@@ -2152,6 +2163,11 @@ export type BridgeSessionTitleSuggestionReason =
   | 'no_client'
   | 'empty_result'
   | 'aborted'
+  | 'rate_limited'
+  | 'auth_error'
+  | 'network_error'
+  | 'timeout'
+  | 'invalid_response'
   | 'model_error'
   | 'transcript_too_large';
 
@@ -2866,7 +2882,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * unknown (session not live). Callers own sidecar I/O; the bridge stays
    * storage-agnostic. Optional so lightweight fakes may omit it.
    */
-  setSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
+  setSessionPrs?(
+    sessionId: string,
+    prs: SessionPrInfo[],
+    options?: { forceNotify?: boolean },
+  ): void;
 
   getSessionSources(
     sessionId: string,

@@ -1158,6 +1158,14 @@ largeTranscripts, backups, reclaimableSummary }`. Each `worktrees[]` entry
 separates total bytes from `reclaimableBytes` (`node_modules` and `dist`) and
 marks `inUse` (`registered-workspace` / `active-session`).
 
+### `POST /workspaces/:workspaceId/session-supervisor/triage` and `POST /workspaces/:workspaceId/session-supervisor/follow-up`
+
+Both require strict mutation authorization and the primary daemon credential on the primary listener (or open primary mode). They operate only on the selected trusted runtime, never on a fallback. Responses are `no-store`.
+
+Triage accepts `{ modelServiceId: string, registryRouteKey: string, sessionIds: string[], roundId?: string }` (1–24 distinct IDs). Pin the registered endpoint with the `registryRouteKey` shown by the selected workspace's providers response; a changed endpoint requires a new selection. Only on explicit request, complete idle evidence can be sent to the selected compatible model without tools or Inbox history. Returns `{ items: { workspaceId: string, sessionId: string, version: string, category: 'decision' | 'followup' | 'waiting' | 'running' | 'completed' | 'unknown', reason: string, diagnostic?: 'insufficient' | 'uncertain' | 'rateLimited' | 'timeout' | 'unavailable' | 'invalid', excerpted?: true, canFollowUp?: true, followUpIntent?: 'clarify_blocker' | 'check_delivery' }[], roundId?: string }`. Reasons are display data only. Omit `roundId` for a single request; for multi-batch rounds pass `roundId: 'new'` and echo the returned UUID on later batches (15-minute expiry, up to 100 distinct IDs, only retryable failures reopen). Invalid input: 400; unavailable selection: 403; changed evidence or round: 409; overlapping analysis: 429; analysis failure: 502; timeout: 504.
+
+Follow-up accepts `{ sessionId: string, version: string, prompt: string, confirmed: true }` only after explicit human confirmation of the target and user-entered text (1–4000 trimmed UTF-16 units). Require `canFollowUp` and the latest single-use version. A new analysis or daemon restart invalidates it. The target must still be uniquely live, idle, unwatched and unchanged. `{ status: 'sent' }` means ordinary prompt admission, not completion or read-only execution. Existing session permissions apply. Stale, duplicate or ineligible attempts return 409 `stale`; unavailable admission returns 503 `unavailable`. Do not automatically retry.
+
 ### `GET /daemon/inbox/agent` and `POST /daemon/inbox/agent`
 
 Process-global, primary daemon operator only. Both methods require the runtime credential (or trusted primary loopback in open mode). Responses are `no-store`. GET returns `{ models: { id: string, label: string }[], messages: { role: 'user' | 'assistant', text: string }[] }` without contacting a model. Dialogue is volatile and shared by clients of this operator, not workspace session history.
@@ -5073,10 +5081,11 @@ Request:
 }
 ```
 
-| Field         | Required | Notes                                                                                                                                                                                                                                                                                                   |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `displayName` | no       | String. Values longer than 256 UTF-16 code units are truncated, and the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. An empty or whitespace-only value is rejected with `400 invalid_metadata`; omit the field to leave the name unchanged. |
-| `pr`          | no       | Bind one pull request. Requires a positive integer `number`, an HTTP(S) `url` of at most 2,048 characters without control characters, and optional `state`: `open`, `merged`, or `closed`.                                                                                                              |
+| Field         | Required | Notes                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `displayName` | no       | String. Values longer than 256 UTF-16 code units are truncated, and the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. An empty or whitespace-only value is rejected with `400 invalid_metadata`; omit the field to leave the name unchanged.                                                                               |
+| `pr`          | no       | Bind one pull request. Requires a positive integer `number`, an HTTP(S) `url` of at most 2,048 characters without control characters, and optional `state`: `open`, `merged`, or `closed`. Mutually exclusive with `unbindPr`.                                                                                                                                                        |
+| `unbindPr`    | no       | Remove one bound pull request (pre-flight `caps.features.includes('session_pr_unbind')`). Requires a positive integer `number` and optional HTTP(S) `url` (at most 2,048 characters, no control characters; matches canonically when supplied). Mutually exclusive with `pr` (`400 invalid_metadata`). Rejects with `400 invalid_metadata` when the PR sidecar is corrupt/unreadable. |
 
 Response:
 
@@ -5094,11 +5103,16 @@ Response:
 }
 ```
 
-`prs` is the effective bounded binding history and may include refreshed issue
-links. Publishes a `session_metadata_updated` event on the session's SSE stream
-carrying only the field group that changed: a rename emits `displayName` (plus
-`titleSource` when the name is set) and leaves `prs` absent, while a PR binding
-change emits `prs` and echoes the current `displayName` when one is set. Treat a
+`prs` is the effective bounded binding history (including an explicit empty array
+`[]` after removing the final binding) and may include refreshed issue links.
+When `unbindPr` matched and removed a binding, the response also includes
+`unboundPr` carrying that removed entry; when nothing matched, `unboundPr` is
+omitted. Removing the final binding writes an explicit `{"prs": []}` tombstone on
+disk so downstream PR Watch and channel scans observe the unbind. Publishes a
+`session_metadata_updated` event on the session's SSE stream carrying only the
+field group that changed: a rename emits `displayName` (plus `titleSource` when
+the name is set) and leaves `prs` absent, while a PR bind or unbind emits `prs`
+(including `[]`) and echoes the current `displayName` when one is set. Treat a
 field absent from the event as unchanged, not cleared, and re-read the `200` body
 or the session list when you need the full metadata.
 

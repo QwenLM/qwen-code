@@ -18,7 +18,7 @@ import {
 import { readFileSync, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { SessionService } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   appendPromptLedgerRecord,
   readPromptLedgerRecordsAsync,

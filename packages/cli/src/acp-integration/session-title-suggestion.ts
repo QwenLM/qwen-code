@@ -82,10 +82,10 @@ function mapTitleOutcome(
   let reason: BridgeSessionTitleSuggestionReason =
     outcome.reason === 'no_fast_model' ? 'no_model' : outcome.reason;
   // The child's own generation timeout aborts the same controller that carries
-  // caller cancellation; report it as a model failure so consumers surface an
-  // error instead of treating it as a silent user abort.
+  // caller cancellation; report it as a timeout so consumers surface an
+  // actionable error instead of treating it as a silent user abort.
   if (reason === 'aborted' && timedOut) {
-    reason = 'model_error';
+    reason = 'timeout';
   }
   return { sessionId, title: null, reason };
 }

@@ -1193,6 +1193,16 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      showModelHealth: {
+        type: 'boolean',
+        label: 'Show Model Health',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',
@@ -3814,7 +3824,7 @@ const SETTINGS_SCHEMA = {
         minimum: 10000,
         maximum: 3600000,
         description:
-          'Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.',
+          'Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable. Also controls idle reclaim of the bundled generated-ui MCP child (how long it stays resident after its last call); 0 disables both per-call abort and idle reclaim.',
         showInDialog: false,
       },
     },
@@ -5032,6 +5042,21 @@ const SETTINGS_SCHEMA = {
           'without disabling explicit snapshot restore. Roots with ambiguous ' +
           'ownership or unreadable settings are preserved. Does not apply to ' +
           'tool/agent worktrees or delete orphan snapshots.',
+        showInDialog: true,
+      },
+      cleanArchived: {
+        type: 'boolean',
+        label: 'Clean Archived Session Worktrees',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: false,
+        description:
+          'When true and `worktree.maxRetained` is 0, retention sweeps still ' +
+          'evict eligible archived session worktrees. Pinned, cron-bound, ' +
+          'and sessions owning an open non-review PR stay protected. Active ' +
+          'session worktrees remain untouched while `worktree.maxRetained` ' +
+          'is 0. Has no effect when `worktree.maxRetained` is greater than 0, ' +
+          'where archived worktrees are already reclaimed.',
         showInDialog: true,
       },
     },

@@ -62,12 +62,12 @@ import {
 } from './hooks/useMobileComposerCollapse';
 import type { WebShellPage } from './utils/navigationUrl';
 import {
-  buildSettingsModelManagementProps,
   dispatchSettingsSubDialog,
   reconcileNonUrlPanelNavigation,
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -344,6 +344,10 @@ import {
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
+import {
+  buildComposerCompressionStripProps,
+  hasComposerSubmissionAttachments,
+} from './components/composer/composer-compression-strip-policy';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
 import { withModelRetry } from './components/TurnModelSwitch';
 import { buildRecoveryModels } from './components/recoveryModels';
@@ -374,7 +378,6 @@ import {
   DaemonConnectionsSettings,
   DaemonStatusDialog,
   ExtensionsManagerPage,
-  LiveMonitorGrid,
   ManagedMcpManagerPage,
   ManagedSessionsPage,
   McpManagerPage,
@@ -464,6 +467,8 @@ import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
 import { ToolsDialog } from './components/dialogs/ToolsDialog';
 import { GitDialog, type GitDialogView } from './components/dialogs/GitDialog';
+import { resolveDaemonStatusWorktreesWorkspaceCwd } from './components/dialogs/GitWorktreesWorkspaceSwitcher';
+import { buildWorktreeCreateRequest } from './components/dialogs/worktree-create-request';
 import {
   BranchSessionDialog,
   type BranchSessionIsolation,
@@ -594,8 +599,9 @@ import {
   useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
+  findWatchCronOwners,
   nonEmptyCwd,
-  watchOfTask,
+  resolveConfirmedNativeWatchOwnerCwd,
   type IndexedAutofixPrWatch,
 } from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
@@ -718,6 +724,8 @@ import {
 import { loadReadyWorkspaceSkills } from './daemon/workspace/load-ready-skills';
 import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
 import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
+import { useDaemonModelHealth } from './daemon/workspace/hooks/useDaemonModelHealth.js';
+import { ModelHealthEnabledContext } from './ModelHealthEnabledContext.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -4793,6 +4801,10 @@ export function App({
   const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const showModelHealth =
+    !managedMode &&
+    workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
+      .effective === true;
   const showSidebarResourceStrip =
     workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
       ?.values.effective === true;
@@ -11644,9 +11656,10 @@ export function App({
     activeHostMemory,
     activeDiskSpace,
     activeResourceHealth,
-    daemonHealthStatus,
-    daemonIssueCount,
+    sidebarDaemonHealthStatus,
+    sidebarDaemonIssueCount,
     syncDaemonSummary,
+    syncManagedLocalOps,
     setStatusDialogPolling,
     mobileMenuAlert,
   } = useAppDaemonHealth({
@@ -13714,10 +13727,10 @@ export function App({
         const requestsWorktree =
           creationSessionContext?.kind === 'workspace' &&
           gitModeIntentRef.current.mode === 'worktree';
-        const worktreeRequest =
-          requestsWorktree && gitModeIntentRef.current.mode === 'worktree'
-            ? { slug: gitModeIntentRef.current.slug }
-            : undefined;
+        const worktreeRequest = buildWorktreeCreateRequest(
+          requestsWorktree,
+          gitModeIntentRef.current,
+        );
         let sidebarCreation:
           | ReturnType<typeof beginSidebarCreation>
           | undefined;
@@ -15287,17 +15300,32 @@ export function App({
       view: 'commit',
     });
   }, [connection.sessionId, gitDiffWorkspaceCwd, sessionWorktree]);
-  const handleOpenWorktrees = useCallback(() => {
-    if (!gitDiffWorkspaceCwd) return;
-    // The dialog's tab bar reaches Changes and History from here, and both
-    // read `gitCwd`. Omitting it would answer a session running in a worktree
-    // with the workspace root's diff and log.
-    setGitDialog({
-      workspaceCwd: gitDiffWorkspaceCwd,
-      gitCwd: sessionWorktree?.path,
-      view: 'worktrees',
-    });
-  }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
+  const handleOpenWorktrees = useCallback(
+    (targetCwd?: unknown) => {
+      const cwd =
+        typeof targetCwd === 'string' ? targetCwd : gitDiffWorkspaceCwd;
+      if (!cwd) return;
+      // The dialog's tab bar reaches Changes and History from here, and both
+      // read `gitCwd`. Omitting it would answer a session running in a worktree
+      // with the workspace root's diff and log.
+      setGitDialog({
+        workspaceCwd: cwd,
+        gitCwd: cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined,
+        view: 'worktrees',
+      });
+    },
+    [activeWorkspaceCwd, gitDiffWorkspaceCwd, sessionWorktree?.path],
+  );
+  const statusWorktreesCwd = resolveDaemonStatusWorktreesWorkspaceCwd({
+    projectFeaturesAvailable,
+    gitWorktreesSupported,
+    gitDiffWorkspaceCwd,
+    workspaces,
+    lockedWorkspaceCwd,
+    activeWorkspaceCwd,
+    selectedWorkspaceGitStatus,
+    fallbackWorkspaceCwd: workspace.workspaceCwd,
+  });
   const handleOpenLog = useCallback(() => {
     if (!gitDiffWorkspaceCwd) return;
     setGitDialog({
@@ -15345,6 +15373,18 @@ export function App({
     },
     [sessionActions, connection.sessionId],
   );
+  const worktreeBranchAction =
+    sessionWorktree &&
+    !sessionWorktree.branch &&
+    workspace.capabilities?.features?.includes('session_worktree_branch_v1')
+      ? handleCreateWorktreeBranch
+      : undefined;
+  const worktreeHandoffAction =
+    connection.sessionId &&
+    workspaceContextActive &&
+    workspace.capabilities?.features?.includes('session_worktree_handoff_v1')
+      ? handleHandoff
+      : undefined;
   // Every modal the shell itself tracks, plus host-registered interaction
   // blocks. View navigation hotkeys gate on this rather than dialogOpen,
   // because dialogOpen also counts activePanel and the Session Overview is
@@ -16542,6 +16582,15 @@ export function App({
   const providersState = useProviders({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
+  });
+  const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
+    enabled:
+      showModelHealth &&
+      connection.status === 'connected' &&
+      Boolean(workspace?.actions?.loadDaemonModelHealth),
+    models: connection.models,
+    providers: connection.providers ?? providersState.data,
+    loadDaemonModelHealth: workspace?.actions?.loadDaemonModelHealth,
   });
   // Model management adds/deletes in the session workspace, so it keeps the
   // session catalog above. Only a workspace-scope pick may follow the Settings
@@ -18123,7 +18172,7 @@ export function App({
     (options: {
       name?: string;
       atRecordId?: string;
-      worktree?: { slug?: string };
+      worktree?: { slug?: string; baseRef?: string; branch?: string };
     }) => {
       if (!workspaceContextActive) {
         pushToast('info', t('session.workspaceActionUnavailable'));
@@ -21390,18 +21439,28 @@ export function App({
         return;
       }
       closeMobileDrawer();
-      for (const list of taskLists) {
-        if (!list || !Array.isArray(list.tasks)) continue;
-        const { cwd, tasks } = list;
-        const owning = tasks.find((task) => {
-          const match = watchOfTask(task.prompt, [entry.watch]);
-          return (
-            match && !match.stale && task.sessionId === entry.watch.session
-          );
+      const cronOwners = findWatchCronOwners(taskLists, entry.watch);
+      if (cronOwners.length === 1) {
+        showChat();
+        await loadSidebarSession(
+          cronOwners[0]!.sessionId,
+          cronOwners[0]!.cwd,
+        ).catch((error: unknown) => {
+          reportError(error, 'Failed to open session');
         });
-        if (owning?.sessionId) {
+        return;
+      }
+      if (cronOwners.length === 0) {
+        const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
+          entry.watch,
+          entry.listRoot,
+          sharedAutofixPrWatches.lists,
+          autofixPrOperableWorkspaces,
+          autofixPrWatchesKey,
+        );
+        if (nativeOwnerCwd && entry.watch.session) {
           showChat();
-          await loadSidebarSession(owning.sessionId, cwd).catch(
+          await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
             (error: unknown) => {
               reportError(error, 'Failed to open session');
             },
@@ -21455,6 +21514,14 @@ export function App({
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
+            resolveNativeWatchOwnerCwd: (watch, listRoot) =>
+              resolveConfirmedNativeWatchOwnerCwd(
+                watch,
+                listRoot,
+                sharedAutofixPrWatches.lists,
+                autofixPrOperableWorkspaces,
+                autofixPrWatchesKey,
+              ),
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
@@ -21467,6 +21534,7 @@ export function App({
       autofixLocalStarts.markLocallyStarted,
       autofixPrEnabled,
       autofixPrFleet,
+      autofixPrOperableWorkspaces,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
       getAutofixWatchErrorForWorkspace,
@@ -22635,6 +22703,8 @@ export function App({
           overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           managedMode: managedModeRef.current,
           text: promptText,
+          draftText: metadata?.draftText,
+          draftTags: metadata?.draftTags,
           images: promptImages,
           files: promptFiles,
           getText: () => submittedPromptText,
@@ -22906,9 +22976,7 @@ export function App({
               capabilities: workspace.capabilities,
               t,
               onBoundPrs: () => {
-                sessionCatalogController.invalidateWorkspace(
-                  targetWorkspaceCwd,
-                );
+                sessionCatalogController.refreshWorkspace(targetWorkspaceCwd);
               },
               dispatchStatus: (message, localCommandId) => {
                 dispatchReadOnlyStatus(message, undefined, localCommandId);
@@ -23458,12 +23526,23 @@ export function App({
               return true;
             }
           }
-          if (cmd === 'compress' && backendCompressContext) {
-            runBackendCompressSlashCommand(
-              primaryContextControlsRef.current,
-              (key) => pushToast('info', t(key)),
-            );
-            return true;
+          if (cmd === 'compress') {
+            const controls = primaryContextControlsRef.current;
+            if (backendCompressContext || controls?.canCompress) {
+              if (hasComposerSubmissionAttachments(images, files, metadata)) {
+                pushToast(
+                  'error',
+                  t('composerCompression.attachmentsUnsupported'),
+                );
+                return false;
+              }
+              runBackendCompressSlashCommand(
+                controls,
+                (key) => pushToast('info', t(key)),
+                text.slice(match[0].length).trim(),
+              );
+              return true;
+            }
           }
           if (cmd === 'memory') {
             const memoryArg = text.slice(match[0].length).trim().toLowerCase();
@@ -25785,6 +25864,23 @@ export function App({
       if (modelActionTokenRef.current === token) setModelActionBusy(false);
     }
   };
+  const settingsModelProps = useSettingsModelManagementProps({
+    enabled: projectFeaturesAvailable && activePanel === 'settings',
+    secondaryWorkspaceCwd: secondarySettingsWorkspaceCwd,
+    policy: modelManagementPolicy,
+    providersState,
+    modelConfigurations,
+    connection,
+    onUpdateContextWindow: handleModelContextWindowUpdate,
+    currentModel,
+    busy: modelActionBusy,
+    onSelectModel: handleModelSelect,
+    onDeleteModel: handleDeleteModel,
+    allowAddRef: modelManagementRef,
+    settingsPresentation,
+    settingsDialogKeyRef,
+    setShowAuthDialog,
+  });
   const modelDialogModels: Partial<
     Record<ModelDialogMode, ModelDialogModel[]>
   > = {
@@ -27251,6 +27347,16 @@ export function App({
     splitSessionIds,
   });
   primaryContextControlsRef.current = primaryContextControls;
+  const compression = buildComposerCompressionStripProps(
+    connection.sessionId
+      ? contextUsageControls[connection.sessionId]
+      : undefined,
+    observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
+    observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
+    connection.sessionId,
+    contextUsageAvailable ? openCurrentContextUsagePanel : undefined,
+    () => (isCoarsePointerDevice() ? undefined : editorRef.current?.focus()),
+  );
 
   const { trajectoryNavigation, openFromChat, trajectorySession } =
     useAppTrajectoryNavigation({
@@ -27674,22 +27780,7 @@ export function App({
               isDesktopShell() ? <DesktopConversationsSection /> : undefined
             }
             modelPreferencesWorkspaceCwd={modelPreferencesWorkspaceCwd}
-            modelManagementSectionProps={buildSettingsModelManagementProps({
-              enabled: projectFeaturesAvailable,
-              policy: modelManagementPolicy,
-              providersState,
-              modelConfigurations,
-              connection,
-              onUpdateContextWindow: handleModelContextWindowUpdate,
-              currentModel,
-              busy: modelActionBusy,
-              onSelectModel: handleModelSelect,
-              onDeleteModel: handleDeleteModel,
-              allowAddRef: modelManagementRef,
-              settingsPresentation,
-              settingsDialogKeyRef,
-              setShowAuthDialog,
-            })}
+            modelManagementSectionProps={settingsModelProps}
             onSubDialog={(key, scope) =>
               dispatchSettingsSubDialog(key, scope, {
                 presentation: settingsPresentation,
@@ -27731,6 +27822,7 @@ export function App({
               overloadPaused && !managedMode ? overloadHintSource : undefined
             }
             onSummarySync={syncDaemonSummary}
+            onManagedLocalOpsSync={syncManagedLocalOps}
             onPollingActiveChange={setStatusDialogPolling}
             onOpenDaemonSettings={
               canOpenLocalControlSettings
@@ -27739,8 +27831,8 @@ export function App({
             }
             onOpenSession={handleOpenSessionFromOverview}
             onOpenWorktrees={
-              gitDiffWorkspaceCwd && gitWorktreesSupported
-                ? handleOpenWorktrees
+              statusWorktreesCwd
+                ? () => handleOpenWorktrees(statusWorktreesCwd)
                 : undefined
             }
             currentSessionId={connection.sessionId ?? undefined}
@@ -27896,14 +27988,6 @@ export function App({
             initialFocusRef={focusRefs.headingRef}
           />
         );
-      case 'monitor':
-        return (
-          <LiveMonitorGrid
-            onOpenSession={handleOpenSessionFromOverview}
-            onOpenSplit={isLargeScreen ? openSplitView : undefined}
-            workspaceCwd={lockedWorkspaceCwd}
-          />
-        );
       case 'event-inbox':
         return (
           <EventInboxPanel
@@ -28036,6 +28120,7 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -28197,14 +28282,15 @@ export function App({
               gitCwd={gitDialog.gitCwd}
               initialView={gitDialog.view}
               sessionId={gitDialog.gitSessionId ?? connection.sessionId}
+              lockedWorkspaceCwd={lockedWorkspaceCwd}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
-              onOpenSession={(sessionId) => {
-                const { workspaceCwd } = gitDialog;
+              onOpenSession={(sessionId, targetWorkspaceCwd) => {
+                const targetCwd = targetWorkspaceCwd ?? gitDialog.workspaceCwd;
                 setGitDialog(undefined);
-                handleOpenSessionFromOverview(sessionId, workspaceCwd);
+                handleOpenSessionFromOverview(sessionId, targetCwd);
               }}
-              onNewWorktreeSession={() => {
-                const { workspaceCwd } = gitDialog;
+              onNewWorktreeSession={(targetWorkspaceCwd) => {
+                const workspaceCwd = targetWorkspaceCwd ?? gitDialog.workspaceCwd;
                 setGitDialog(undefined);
                 void handleNewWorktreeSession(workspaceCwd);
               }}
@@ -28771,10 +28857,6 @@ export function App({
                       }
                     : {})}
                   onOpenSessions={openSessionsOverviewFromSidebar}
-                  onOpenLiveMonitor={() => {
-                    closeMobileDrawer();
-                    openPanel('monitor');
-                  }}
                   canOpenSettings={settingsAvailable}
                   canOpenSessionsOverview={canOpenSessionsOverview}
                   onOpenSplitView={openSplitViewFromSidebar}
@@ -28808,10 +28890,8 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
-                  daemonHealthStatus={
-                    managedMode ? undefined : daemonHealthStatus
-                  }
-                  daemonIssueCount={managedMode ? 0 : daemonIssueCount}
+                  daemonHealthStatus={sidebarDaemonHealthStatus}
+                  daemonIssueCount={sidebarDaemonIssueCount}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -28823,6 +28903,21 @@ export function App({
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  fastModelDiagnostic={
+                    projectFeaturesAvailable && !managedMode
+                      ? workspaceSettingsState.status?.fastModelDiagnostic
+                      : undefined
+                  }
+                  onOpenFastModelSettings={
+                    projectFeaturesAvailable
+                      ? () => {
+                          closeMobileDrawer();
+                          setModelSettingScope('workspace');
+                          setModelSettingWorkspaceCwd(undefined);
+                          setModelDialogMode('fast');
+                        }
+                      : undefined
+                  }
                   showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();
@@ -29012,6 +29107,11 @@ export function App({
                             gitCwd: sidebarGitCwd(workspaceCwd),
                             view: 'prs',
                           })
+                      : undefined
+                  }
+                  onOpenGitWorktrees={
+                    projectFeaturesAvailable && gitWorktreesSupported
+                      ? handleOpenWorktrees
                       : undefined
                   }
                   onOpenAddWorkspace={
@@ -30864,9 +30964,11 @@ export function App({
                           data-web-shell-composer-status-row=""
                         >
                           {streamingState !== 'idle' ||
-                          sessionHasActivePrompt ? (
+                          sessionHasActivePrompt ||
+                          Boolean(compression.controls?.compressing) ? (
                             suppressFailedPromptRetryStreaming ? null : (
                               <StreamingStatus
+                                compression={compression}
                                 showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                                 startedAt={failedPromptRetry?.startedAt ?? activeTurnStartedAt}
                                 hasActivePrompt={sessionHasActivePrompt}
@@ -30949,8 +31051,10 @@ export function App({
                           )}
                         </div>
                         {(queuedPrompts.length > 0 ||
-                          liveGoalSnapshot?.goal) && (
+                          liveGoalSnapshot?.goal ||
+                          Boolean(compression.controls)) && (
                           <ComposerStatusStack
+                            compression={compression}
                             queued={{
                               prompts: queuedPrompts,
                               t,
@@ -31165,22 +31269,8 @@ export function App({
                             ? handleOpenLog
                             : undefined,
                           onOpenPrs: prsHandler,
-                          onCreateWorktreeBranch:
-                            sessionWorktree &&
-                            !sessionWorktree.branch &&
-                            workspace.capabilities?.features?.includes(
-                              'session_worktree_branch_v1',
-                            )
-                              ? handleCreateWorktreeBranch
-                              : undefined,
-                          onHandoff:
-                            connection.sessionId &&
-                            workspaceContextActive &&
-                            workspace.capabilities?.features?.includes(
-                              'session_worktree_handoff_v1',
-                            )
-                              ? handleHandoff
-                              : undefined,
+                          onCreateWorktreeBranch: worktreeBranchAction,
+                          onHandoff: worktreeHandoffAction,
                           chatWidthMode,
                           showChatWidthToggle: !isChatEmptyState,
                           // Before the session exists the workspace and git
@@ -31195,21 +31285,17 @@ export function App({
                           mobileControlsRow: isChatEmptyState,
                           welcomeComposer,
                           renderFirstTasks,
-                          tokenCount: observedContextUsageAvailable
-                            ? (connection.tokenCount ?? 0)
-                            : 0,
-                          contextWindow: observedContextUsageAvailable
-                            ? (connection.contextWindow ?? 0)
-                            : 0,
+                          tokenCount: compression.tokenCount,
+                          contextWindow: compression.contextWindow,
                           contextUsageAlwaysVisible:
                             supportsContextUsage && contextUsageAlwaysVisible,
-                          contextUsageControls: connection.sessionId
-                            ? contextUsageControls[connection.sessionId]
-                            : undefined,
+                          contextUsageControls: compression.controls,
                           onOpenContextUsage: contextUsageAvailable
                             ? openCurrentContextUsagePanel
                             : undefined,
                           modelRefresh,
+                          modelHealthById,
+                          onRefreshModelHealth: refreshModelHealth,
                           availableModels,
                           onConnectModel:
                             !managedMode && !connection.sessionId && !sessionIsStandalone &&
@@ -31459,6 +31545,8 @@ export function App({
                     : undefined
                 }
                 onOpenGitPrs={workspaceContextActive ? prsHandler : undefined}
+                onCreateWorktreeBranch={worktreeBranchAction}
+                onHandoff={worktreeHandoffAction}
                 onOpenAgent={openEnvironmentAgent}
                 onOpenAgentWorkflow={
                   sessionAgentTraceSupported ? openAgentWorkflow : undefined
@@ -31687,6 +31775,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
+        </ModelHealthEnabledContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>

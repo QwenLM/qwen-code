@@ -394,6 +394,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
     ],
     [
+      './client/components/composer/composer-compression-strip-messages.ts',
+      './client/components/composer/composer-compression-strip-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/composer/context-compression-modes-messages.ts',
       './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
     ],
@@ -456,6 +460,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/workspace-artifact-library-messages.ts',
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/context-compression-ux-messages.ts',
+      './client/components/context-compression-ux-messages.transcript-stub.ts',
     ],
     [
       './client/components/managed/managed-deliverables-messages.ts',
@@ -544,6 +552,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s3-messages.ts',
       './client/components/dialogs/workspace-prs-s3-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s4-messages.ts',
+      './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
     ],
     [
       './client/components/autofixPr/watch-fleet-messages.ts',
