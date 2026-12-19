@@ -68,7 +68,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['board <command>', 'Share work with other agents through a board'],
   ['channel <command>', 'Manage messaging channels (Telegram, Discord, etc.)'],
   ['extensions <command>', 'Manage Qwen Code extensions.'],
-  ['hooks', 'Manage Qwen Code hooks (use /hooks in interactive mode).'],
+  ['hooks <command>', 'List, diagnose, disable, enable and remove hooks.'],
   ['mcp', 'Manage MCP servers'],
   ['memory', 'Preview and import external memories'],
   [
@@ -597,9 +597,12 @@ export async function runCliEntry(
       (rawArgv.length === 2 &&
         ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
   ) {
-    const { runManagedRuntimeBootstrap } = await import(
-      './serve/managed-runtime-bootstrap.js'
-    );
+    const [{ installCliServeHost }, { runManagedRuntimeBootstrap }] =
+      await Promise.all([
+        import('./serve-host.js'),
+        import('./serve/managed-runtime-bootstrap.js'),
+      ]);
+    installCliServeHost();
     await runManagedRuntimeBootstrap(
       rawArgv[1] === '--help',
       rawArgv[1] === '--workspace-file-upload',
@@ -610,9 +613,12 @@ export async function runCliEntry(
     rawArgv.length === 2 &&
     rawArgv[0] === 'managed-runtime-bootstrap-worker'
   ) {
-    const { runManagedRuntimeBootstrapWorker } = await import(
-      './serve/managed-runtime-ssh-worker.js'
-    );
+    const [{ installCliServeHost }, { runManagedRuntimeBootstrapWorker }] =
+      await Promise.all([
+        import('./serve-host.js'),
+        import('./serve/managed-runtime-ssh-worker.js'),
+      ]);
+    installCliServeHost();
     await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
     return;
   }
@@ -663,6 +669,26 @@ export async function runCliEntry(
     return;
   }
 
+  // Publish this process's managed-version lease. Only `qwen serve` acquired one
+  // before, so a live interactive session running an older version had no lease
+  // and the daemon pruner could delete the tree its next lazy import() reads.
+  // The npm wrapper re-stamps the pin before this entry runs; a null version
+  // (plain npm install) must not pay for loading the update module.
+  const managedNpmPin = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (managedNpmPin) {
+    let pinnedVersion: unknown;
+    try {
+      pinnedVersion = JSON.parse(managedNpmPin).version;
+    } catch {
+      pinnedVersion = undefined;
+    }
+    if (typeof pinnedVersion === 'string' && pinnedVersion.length > 0) {
+      void import('./utils/managed-npm-update.js')
+        .then((m) => m.ensureProcessManagedNpmVersionLease())
+        .catch(() => {});
+    }
+  }
+
   if (route === 'serve' || route === 'default') {
     // The bin launcher only enables the cache for its in-process fast paths;
     // direct `node dist/cli.js serve` and default CLI launches pay for
@@ -680,7 +706,12 @@ export async function runCliEntry(
 
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const { tryRunServeFastPath } = await import('./serve/fast-path.js');
+    const [{ installCliServeHost }, { tryRunServeFastPath }] =
+      await Promise.all([
+        import('./serve-host.js'),
+        import('./serve/fast-path.js'),
+      ]);
+    installCliServeHost();
     if (await tryRunServeFastPath(argv)) {
       return;
     }
@@ -691,9 +722,11 @@ export async function runCliEntry(
     await runMcpFastPath(argv);
     return;
   } else if (route === 'managed-runtime-worker') {
-    const containerBoot =
-      argv.length === 3 && argv[1] === '--container-boot' ? argv[2] : undefined;
-    if (argv.length !== 1 && !containerBoot) {
+    const { parseManagedRuntimeWorkerOptions } = await import(
+      './serve/managed-runtime-worker-options.js'
+    );
+    const options = parseManagedRuntimeWorkerOptions(argv.slice(1));
+    if (!options) {
       writeStderrLine('Managed Runtime worker arguments are invalid.');
       process.exitCode = 1;
       return;
@@ -701,7 +734,10 @@ export async function runCliEntry(
     const { runManagedRuntimeAttestationWorker } = await import(
       './serve/managed-runtime-attestation-worker.js'
     );
-    await runManagedRuntimeAttestationWorker(containerBoot);
+    await runManagedRuntimeAttestationWorker(
+      options.bootPath,
+      options.containerPort,
+    );
     return;
   } else if (route === 'session-send-mcp') {
     // Nothing on this path may write to stdout (the MCP stream) or read

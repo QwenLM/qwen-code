@@ -77,7 +77,8 @@ final class HarnessSdkValues {
             return new HarnessGenerationFailure(value.getMessage(), cause, value.getExpectedBootId(), value.getActualBootId(), value.getCode());
         }
         if (error instanceof HarnessSessionRefusedException value) {
-            return new HarnessSessionRefusedFailure(value.getMessage(), cause, value.getStatusCode(), value.getCode());
+            return new HarnessSessionRefusedFailure(value.getMessage(), cause, value.getStatusCode(),
+                    value.getCode(), value.getReason());
         }
         if (error instanceof HostedHarnessCapabilityMismatchException value) {
             return new HarnessCapabilityFailure(value.getMessage(), cause, value.getExpectedDigest(), value.getActualDigest(), value.getCode());

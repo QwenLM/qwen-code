@@ -43,14 +43,15 @@ class JournalLockContractTest {
     private int notifications;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:journal-lock-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:journal-lock-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() {
         trace = new StoreLockTrace(dataSource());
-        ManagedSchema.initialize(trace);
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
         raw = VerificationFixtures.managedSessionStore(jdbc, new JdbcManagedExtensionRecordStore(jdbc),
                 null, null, null, null, null, bytes -> {
@@ -101,8 +102,8 @@ class JournalLockContractTest {
         transactions.execute(status -> raw.lockPublicationWriter(TENANT, "workspace", SESSION, "writer", 1, TOKEN,
                 true, false));
         assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
-                .map(StoreLockTrace.Event::sql)).anyMatch(sql -> sql.contains("runtime_placement"))
-                .noneMatch(sql -> sql.contains("output_publication"));
+                .map(StoreLockTrace.Event::sql)).anyMatch(sql -> sql.contains("guard_domain = 'placement'"))
+                .noneMatch(sql -> sql.contains("guard_domain = 'publication'"));
     }
 
     @ParameterizedTest
@@ -216,6 +217,10 @@ class JournalLockContractTest {
         jdbc.update("UPDATE ma_session_head SET journal_revision = 1, activation_epoch = 2, activation_id = 'current',"
                 + " activation_phase = 'active', activation_event_epoch = 2, activation_expires_at = 1000,"
                 + " activation_head_revision = 1 WHERE tenant_id = ?", TENANT);
+        // A boot-bounded writer: the activation branch advertises the boot lease like a plain renewal.
+        jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch, gmt_create,"
+                + " gmt_modified) VALUES ('writer', 'pod', 4102444800000, 1, 1, 1)");
+        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = 1 WHERE tenant_id = ?", TENANT);
         var renewal = new RenewWriterRequest("workspace", "writer", 1, 60_000L, new ActivationRenewal("current", 2, 2, 60_000L));
         long expiresAt = -1;
         // The second call repeats an applied renewal: it extends only the writer lease.
@@ -232,11 +237,21 @@ class JournalLockContractTest {
                 assertThat(expiresAt).isGreaterThan(1000);
             }
             assertThat(grant.activationLease()).isEqualTo(new ActivationLease("current", 2, 2, expiresAt));
+            assertThat(grant.bootLease()).isTrue();
             assertThat(column("writer_lease_until", "ma_session_head")).isEqualTo(grant.leaseUntil());
             assertThat(column("activation_expires_at", "ma_session_head")).isEqualTo(expiresAt);
             assertThat(column("activation_lease_until", "ma_session_journal_tx")).isEqualTo(expiresAt);
             assertThat(column("activation_renewal_seq", "ma_session_journal_tx")).isEqualTo(2);
         }
+        // A writer without a boot row (older Harness or non-boot writer) must not be advertised a boot lease.
+        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = NULL WHERE tenant_id = ?", TENANT);
+        jdbc.update("DELETE FROM ma_harness_boot WHERE boot_id = 'writer'");
+        var unbounded = proxy.renewWriter(TENANT, SESSION, TOKEN,
+                new RenewWriterRequest("workspace", "writer", 1, 60_000L,
+                        new ActivationRenewal("current", 2, 3, 60_000L)));
+        assertThat(unbounded.activationLease()).isNotNull();
+        assertThat(unbounded.activationLease().renewalSeq()).isEqualTo(3);
+        assertThat(unbounded.bootLease()).isFalse();
     }
 
     private long column(String column, String table) {
@@ -436,6 +451,36 @@ class JournalLockContractTest {
         assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
                 .map(StoreLockTrace.Event::sql))
                 .filteredOn(sql -> sql.contains(" from ma_session ") && sql.contains("for update")).hasSize(1);
+    }
+
+    @Test
+    void emptyClaimCheckReadsOneStatementWithoutATransaction() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        var request = new AuthorizeLifecycleRequest("workspace", "writer", 1);
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES (?, 'other-session', 'other', 1, 1, 'actor', '[]', 'queued')",
+                TENANT);
+        trace.clear();
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isTrue();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .singleElement().satisfies(event -> {
+                    assertThat(event.autoCommit()).isTrue();
+                    assertThat(event.sql()).doesNotContain("for update");
+                });
+
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES (?, ?, 'message', 1, 1, 'actor', '[]', 'queued')",
+                TENANT, SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("UPDATE ma_user_message SET state = 'claimed' WHERE session_id = ?", SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("UPDATE ma_user_message SET state = 'consumed' WHERE session_id = ?", SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isTrue();
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ?", TENANT);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("DELETE FROM ma_session WHERE tenant_id = ?", TENANT);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
     }
 
     @Test
@@ -671,6 +716,9 @@ class JournalLockContractTest {
         assertThatThrownBy(() -> store.approvalSelection(TENANT, SESSION, token, request))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo(code));
+        assertThatThrownBy(() -> store.ordinaryClaimFindsNothing(TENANT, SESSION, token, request))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(code));
     }
 
     private static void ingestRefused(JdbcManagedSessionStore store, String token, String writer, boolean sealed,
@@ -681,7 +729,7 @@ class JournalLockContractTest {
     }
 
     private long roots() {
-        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")
+        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select is_publication_retention_registered from ma_session ")
                 || event.sql().contains("is_publication_retention_registered, retired_at from ma_session ")).count();
     }
 

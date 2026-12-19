@@ -65,6 +65,7 @@ let mockLlmClientInstance: Mocked<LlmClient>;
 const fsService = new StandardFileSystemService();
 const fileReadCache = new FileReadCache();
 const mockFileHistoryService = { trackEdit: vi.fn() };
+let commitAttributionService = new CommitAttributionService();
 const mockConfigInternal = {
   getTargetDir: () => rootDir,
   getProjectRoot: () => rootDir,
@@ -98,6 +99,7 @@ const mockConfigInternal = {
   getFileReadCache: () => fileReadCache,
   getFileReadCacheDisabled: () => false,
   getFileHistoryService: () => mockFileHistoryService,
+  getCommitAttributionService: () => commitAttributionService,
   isRecordArtifactEnabled: vi.fn(() => false),
 };
 const mockConfig = mockConfigInternal as unknown as Config;
@@ -142,6 +144,7 @@ describe('WriteFileTool', () => {
     // it to start each test from an empty cache. CI surfaced the leak on
     // Linux only because file-creation order across tests differs by platform.
     fileReadCache.clear();
+    commitAttributionService = new CommitAttributionService();
     // A unique directory for files created outside the root.
     tempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'write-file-test-external-'),
@@ -439,8 +442,10 @@ describe('WriteFileTool', () => {
       process.env['QWEN_CODE_MEMORY_LOCAL'] = '1';
       clearAutoMemoryRootCache();
       try {
+        const validTopic =
+          '---\nname: Note\ndescription: Short note\ntype: feedback\n---\nBody\n';
         const permissionFor = (filePath: string) =>
-          build(filePath, 'c').getDefaultPermission();
+          build(filePath, validTopic).getDefaultPermission();
         expect(await permissionFor(p('.qwen', 'memory', 'user', 'x.md'))).toBe(
           'allow',
         );
@@ -469,7 +474,10 @@ describe('WriteFileTool', () => {
 
     it('blocks a secret added to team-memory content before execute', async () => {
       const filePath = p('.qwen', 'team-memory', 'feedback.md');
-      const invocation = build(filePath, 'clean content');
+      const invocation = build(
+        filePath,
+        '---\nname: Clean\ndescription: Clean\ntype: feedback\n---\nclean content',
+      );
       invocation.params.content = `token = ghp_${'a'.repeat(36)}`;
 
       const result = await invocation.execute(abortSignal);
@@ -1080,12 +1088,8 @@ describe('WriteFileTool', () => {
   // empty file (`''` old content); these tests pin both shapes so the
   // distinction can't drift silently.
   describe('commit-attribution wiring', () => {
-    beforeEach(() => {
-      CommitAttributionService.resetInstance();
-    });
-
     const attributionFor = (filePath: string) =>
-      CommitAttributionService.getInstance().getFileAttribution(filePath);
+      commitAttributionService.getFileAttribution(filePath);
 
     it('records AI-originated writes in the attribution service', async () => {
       const filePath = p('attr_write.txt');

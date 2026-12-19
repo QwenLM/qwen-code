@@ -89,6 +89,7 @@ interface WorkspaceDetailsTooltipProps {
     workspaceCwd: string;
     onOpenDiff: () => void;
     onOpenCommit?: () => void;
+    onOpenPrs?: () => void;
     onStatusRefreshed: (status: DaemonWorkspaceGitStatus) => void;
     /** A checkout creates no SSE event, so the row must re-read the branch. */
     onBranchChanged: () => void;
@@ -406,6 +407,12 @@ export function WorkspaceDetailsTooltip({
           const pointerType = lastPointerDownTypeRef.current;
           lastPointerDownTypeRef.current = null;
           if (pointerType === 'touch') return;
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.dataset.webShellSuppressTooltipFocus === '1'
+          ) {
+            return;
+          }
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay(false);
           }
@@ -506,10 +513,10 @@ export function WorkspaceDetailsTooltip({
         )}
         {branch &&
           (gitActions ? (
-            // Nested layer: both contents carry the same popover z-index, and
-            // the picker's portal mounts after this popover's, so it paints on
-            // top by document order alone. Portal something between the two
-            // and that order no longer holds.
+            // Nested layer: on desktop both popovers share --web-shell-popover-z-index
+            // and rely on portal mount order; on narrow/touch viewports the branch
+            // picker opens as a Drawer whose z-index explicitly exceeds
+            // --web-shell-popover-z-index so it still paints above this card.
             <BranchPickerPopover
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}
@@ -520,6 +527,7 @@ export function WorkspaceDetailsTooltip({
               onStatusRefreshed={gitActions.onStatusRefreshed}
               onOpenDiff={gitActions.onOpenDiff}
               onOpenCommit={gitActions.onOpenCommit}
+              onOpenPrs={gitActions.onOpenPrs}
             >
               <button
                 type="button"

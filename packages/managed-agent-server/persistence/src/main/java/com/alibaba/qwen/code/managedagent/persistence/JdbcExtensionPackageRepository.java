@@ -27,6 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -122,10 +125,21 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
         return existingOperation(tenant, actor, workspace, operationId, requestDigest, access);
     }
 
+    @Override
     public void prepareSourceImport(String tenant, String actor, String workspace, String operationId,
             String requestDigest, SourceImport command, Access access) {
-        transaction.executeWithoutResult(status -> {
+        prepareSourceImportOrFindSettled(tenant, actor, workspace, operationId, requestDigest, command, access);
+    }
+
+    @Override
+    public Operation prepareSourceImportOrFindSettled(String tenant, String actor, String workspace,
+            String operationId, String requestDigest, SourceImport command, Access access) {
+        return transaction.execute(status -> {
             lockWorkspace(tenant, actor, workspace, access);
+            Operation existingOp = existingOperation(tenant, actor, workspace, operationId, requestDigest, write -> {});
+            if (existingOp != null && "settled".equals(existingOp.state())) {
+                return existingOp;
+            }
             var existing = jdbc.queryForList("SELECT request_digest FROM ma_extension_source_import"
                             + " WHERE tenant_id = ? AND workspace_id = ? AND operation_id = ?",
                     String.class, tenant, workspace, operationId);
@@ -133,11 +147,12 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
                 if (!requestDigest.equals(existing.getFirst())) {
                     throw new ManagedAgentException(409, "idempotency_conflict", "The source import key was used for another request.");
                 }
-                return;
+                return existingOp;
             }
             jdbc.update("INSERT INTO ma_extension_source_import (tenant_id, workspace_id, actor_id, operation_id,"
                             + " request_digest, request_json, gmt_create) VALUES (?, ?, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
                     tenant, workspace, actor, operationId, requestDigest, encode(command));
+            return existingOp;
         });
     }
 
@@ -273,6 +288,57 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
         }
     }
 
+    @Override
+    public Map<String, Map<String, String>> settingsValuesBatch(
+            String tenant, String workspace, List<Pin> pins) {
+        List<Pin> withSettings = pins.stream().filter(pin -> pin.settingsRevision() != null).toList();
+        if (withSettings.isEmpty()) {
+            return Map.of();
+        }
+        if (withSettings.size() == 1) {
+            Pin only = withSettings.getFirst();
+            return Map.of(only.extensionId(),
+                    settingsValues(tenant, workspace, only.extensionId(), only.settingsRevision()));
+        }
+        String predicates = String.join(" OR ", Collections.nCopies(
+                withSettings.size(), "(extension_id = ? AND settings_revision = ?)"));
+        List<Object> args = new ArrayList<>(withSettings.size() * 2 + 2);
+        args.add(tenant);
+        args.add(workspace);
+        for (Pin pin : withSettings) {
+            args.add(pin.extensionId());
+            args.add(pin.settingsRevision());
+        }
+        Map<String, ProtectedSecret> byKey = new HashMap<>();
+        jdbc.query("SELECT extension_id, settings_revision, encryption_key_id, encrypted_values"
+                        + " FROM ma_extension_settings WHERE tenant_id = ? AND workspace_id = ?"
+                        + " AND (" + predicates + ")",
+                row -> {
+                    byKey.put(row.getString(1) + "\0" + row.getLong(2),
+                            new ProtectedSecret(row.getString(3), row.getString(4)));
+                },
+                args.toArray());
+        Map<String, Map<String, String>> result = new LinkedHashMap<>();
+        for (Pin pin : withSettings) {
+            ProtectedSecret secret = byKey.get(pin.extensionId() + "\0" + pin.settingsRevision());
+            if (secret == null) {
+                throw missing();
+            }
+            if (secrets == null) {
+                throw new ManagedAgentException(409, "extension_settings_unavailable",
+                        "Encrypted extension settings are unavailable.");
+            }
+            byte[] plaintext = secrets.unprotect(
+                    settingsContext(tenant, workspace, pin.extensionId(), pin.settingsRevision()), secret);
+            try {
+                result.put(pin.extensionId(), Map.copyOf(json.readValue(plaintext, SETTINGS)));
+            } catch (IOException invalid) {
+                throw new IllegalStateException("Invalid saved extension settings", invalid);
+            }
+        }
+        return result;
+    }
+
     private void lockWorkspace(String tenant, String actor, String workspace, Access access) {
         var states = jdbc.queryForList("SELECT state FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ? FOR UPDATE",
                 String.class, tenant, workspace);
@@ -298,17 +364,26 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
     }
 
     private Operation existingOperation(String tenant, String actor, String workspace, String operationId, String digest, Access access) {
-        var rows = jdbc.queryForList("SELECT request_digest FROM ma_extension_operation"
-                        + " WHERE tenant_id = ? AND workspace_id = ? AND operation_id = ?",
-                String.class, tenant, workspace, operationId);
+        record ExistingRow(String actorId, String requestDigest, Operation operation) { }
+        var rows = jdbc.query("SELECT actor_id, request_digest, extension_id, operation_kind, state, revision, package_digest"
+                        + " FROM ma_extension_operation WHERE tenant_id = ? AND workspace_id = ? AND operation_id = ?",
+                (row, index) -> new ExistingRow(row.getString(1), row.getString(2),
+                        new Operation(operationId, row.getString(3), row.getString(4), row.getString(5),
+                                row.getLong(6), row.getString(7))),
+                tenant, workspace, operationId);
         if (rows.isEmpty()) {
             return null;
         }
-        if (!digest.equals(rows.getFirst())) {
+        ExistingRow existing = rows.getFirst();
+        if (!digest.equals(existing.requestDigest())) {
             throw new ManagedAgentException(409, "idempotency_conflict",
                     "The extension operation key was used for another request.");
         }
-        return operation(tenant, actor, workspace, operationId, access);
+        access.require(false);
+        if (!actor.equals(existing.actorId())) {
+            throw missing();
+        }
+        return existing.operation();
     }
 
     private void insertOperation(String tenant, String actor, String workspace, String operationId, String extensionId,
@@ -386,6 +461,56 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
             throw missing();
         }
         return rows.getFirst();
+    }
+
+    @Override
+    public Map<String, Package> getAll(String tenant, String workspace, List<Pin> pins) {
+        if (pins.isEmpty()) {
+            return Map.of();
+        }
+        if (pins.size() == 1) {
+            Pin only = pins.getFirst();
+            return Map.of(only.extensionId(), get(tenant, workspace, only));
+        }
+        for (Pin pin : pins) {
+            requireId(pin.extensionId());
+            requireDigest(pin.packageDigest());
+            if (pin.packageRevision() < 1 || pin.packageRevision() > 9_007_199_254_740_991L
+                    || pin.settingsRevision() != null
+                            && (pin.settingsRevision() < 1 || pin.settingsRevision() > 9_007_199_254_740_991L)) {
+                throw invalid();
+            }
+        }
+        String predicates = String.join(" OR ", Collections.nCopies(
+                pins.size(), "(extension_id = ? AND package_revision = ? AND package_digest = ?)"));
+        List<Object> args = new ArrayList<>(pins.size() * 3 + 2);
+        args.add(tenant);
+        args.add(workspace);
+        for (Pin pin : pins) {
+            args.add(pin.extensionId());
+            args.add(pin.packageRevision());
+            args.add(pin.packageDigest());
+        }
+        record Row(String manifestJson, long byteLength, String sourceJson) { }
+        Map<String, Row> byKey = new HashMap<>();
+        jdbc.query("SELECT extension_id, package_revision, package_digest, manifest_json, byte_length, source_json"
+                        + " FROM ma_extension_package WHERE tenant_id = ? AND workspace_id = ?"
+                        + " AND state = 'PUBLISHED' AND (" + predicates + ")",
+                row -> {
+                    byKey.put(row.getString(1) + "\0" + row.getLong(2) + "\0" + row.getString(3),
+                            new Row(row.getString(4), row.getLong(5), row.getString(6)));
+                },
+                args.toArray());
+        Map<String, Package> result = new LinkedHashMap<>();
+        for (Pin pin : pins) {
+            Row found = byKey.get(pin.extensionId() + "\0" + pin.packageRevision() + "\0" + pin.packageDigest());
+            if (found == null) {
+                throw missing();
+            }
+            result.put(pin.extensionId(), new Package(pin, decode(found.manifestJson(), Manifest.class),
+                    found.byteLength(), decodeSource(found.sourceJson())));
+        }
+        return result;
     }
 
     public StandaloneSkill standaloneSkill(String tenant, String workspace, Pin pin) {

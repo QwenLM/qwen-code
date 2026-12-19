@@ -9,6 +9,7 @@ import type {
   DaemonStatusReport,
 } from '../../daemon-react-sdk';
 import type { WebShellLanguage } from '../../i18n';
+import { ruPlural } from '../../utils/plural';
 
 export interface OverloadReasonCopy {
   title: string;
@@ -305,7 +306,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     triggerRecover: (trigger, recover) =>
       `Порог ${trigger} · Восстановление ${recover}`,
     sustainSuffix: (samples, seconds) =>
-      `${samples} замера подряд (~${seconds} с)`,
+      `${samples} ${ruPlural(samples, 'замер', 'замера', 'замеров')} подряд (~${seconds} с)`,
     reasons: {
       event_loop_lag: {
         title: 'Блокировка цикла событий демона (event_loop_lag)',

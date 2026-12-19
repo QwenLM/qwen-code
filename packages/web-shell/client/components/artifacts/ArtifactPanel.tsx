@@ -1,4 +1,10 @@
 import { useDaemonTargetOptional } from '../../config/daemon-target';
+import {
+  RightPanelShell,
+  type RightPanelEmptyAction,
+  type RightPanelMenuEntry,
+  type RightPanelTabDescriptor,
+} from '../right-panel/RightPanelShell';
 import { hasReloadSurvivableDaemonToken } from '../../config/daemon';
 import type {
   DaemonSessionArtifact,
@@ -35,7 +41,6 @@ import {
   CirclePlusIcon,
   Code2Icon,
   EyeIcon,
-  ExpandIcon,
   FileDiffIcon,
   GaugeIcon,
   GlobeIcon,
@@ -46,14 +51,10 @@ import {
   ListTreeIcon,
   MessageCirclePlusIcon,
   PackageIcon,
-  PanelRightIcon,
-  PlusIcon,
-  ShrinkIcon,
   SquareActivityIcon,
   SquareTerminalIcon,
   NetworkIcon,
 } from 'lucide-react';
-import { Skeleton } from '../ui/skeleton';
 import { Button } from '../ui/button';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { RootErrorFallback } from '../RootErrorFallback';
@@ -103,7 +104,9 @@ import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
+  delimitedPreviewKind,
   downloadWorkspaceFile,
+  fileExtensionLabel,
   formatArtifactSize,
   getArtifactFreshnessKey,
   getArtifactLocation,
@@ -113,8 +116,11 @@ import {
   isAutomationSnapshotArtifact,
   isCodeReviewArtifact,
   isDownloadOnlyWorkspaceArtifact,
+  isDelimitedTableFile,
   isDocxFile,
   isExcelFile,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   isPdfArtifact,
   isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
@@ -136,9 +142,18 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
+import {
+  getDeliverableDetailFields,
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
+import {
+  useWorkspaceFileDownload,
+  WorkspaceFileDownloadFrame,
+} from './WorkspaceFileDownloadBar';
 import DocxPreview from './DocxPreview';
-import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
+import DelimitedTablePreview from './DelimitedTablePreview';
 import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
@@ -157,13 +172,12 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { TokenUsagePanel } from './TokenUsagePanel';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { ChangeOverviewPanel } from './ChangeOverviewPanel';
-import { TrajectoryPanel } from './TrajectoryPanel';
+import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
+import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
 import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
-import { ContextUsagePanel } from './ContextUsagePanel';
 import {
   useArtifactWorkspaceTarget,
   resolveArtifactWorkspaceOwner,
@@ -375,6 +389,11 @@ export type ArtifactPanelTab =
       sessionId: string;
       workspaceCwd: string;
       remote?: RemoteSessionTarget;
+      /**
+       * Sent a reply to this view's session, as the daemon recorded, so a
+       * view locked to one workspace still shows it when it runs in another.
+       */
+      repliedHere?: boolean;
     }
   | {
       id: string;
@@ -500,6 +519,8 @@ interface ArtifactPanelProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
+  currentSessionId?: string;
+  currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
   error?: string | null;
@@ -541,6 +562,7 @@ interface ArtifactPanelProps {
    * than for any trajectory tab at all.
    */
   trajectoryTabId?: string;
+  trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
@@ -775,6 +797,8 @@ export function ArtifactPanel({
   selectedReviewPath,
   panelWidth,
   workspaceCwd,
+  currentSessionId,
+  currentModel,
   loading,
   restoring = false,
   error,
@@ -790,6 +814,7 @@ export function ArtifactPanel({
   onOpenTerminal,
   onOpenTrajectory,
   trajectoryTabId,
+  trajectoryNavigation,
   onOpenFiles,
   onReferenceFile,
   onOpenWebPreview,
@@ -940,15 +965,6 @@ export function ArtifactPanel({
     changeOverviewAvailable &&
     Boolean(onOpenChangeOverview) &&
     !tabs.some((tab) => tab.id === 'change_overview');
-  const showAddMenu =
-    Boolean(activeTab) &&
-    (showFilesMenuItem ||
-      showReviewMenuItem ||
-      showSideTaskMenuItems ||
-      showTerminalMenuItem ||
-      showWebPreviewMenuItem ||
-      showTrajectoryMenuItem ||
-      showChangeOverviewMenuItem);
   const activeWorkspaceIdentity =
     activeTab && isWorkspaceScopedTab(activeTab)
       ? {
@@ -972,768 +988,560 @@ export function ArtifactPanel({
       ? artifacts.find((item) => item.id === activeTab.artifactId)
       : undefined;
 
-  return (
-    <aside
-      className={`${styles.panel} ${variant === 'drawer' ? styles.panelDrawer : ''} ${fullscreen ? styles.panelFullscreen : ''}`}
-      style={
-        variant === 'docked' && panelWidth && !fullscreen
-          ? { flexBasis: panelWidth, width: panelWidth }
-          : undefined
-      }
-      aria-label={t('common.rightPanel')}
-    >
-      <div className={styles.header}>
-        {tabs.length > 0 && (
-          <div
-            className={styles.tabs}
-            role="tablist"
-            aria-label={t('common.rightPanel')}
-          >
-            {tabs.map((tab) => (
-              <div
-                key={tab.id}
-                className={[
-                  styles.tabItem,
-                  tab.id === activeTab?.id ? styles.tabActive : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab.id === activeTab?.id}
-                  className={styles.tab}
-                  onClick={() => onSelectTab(tab.id)}
-                  onMouseEnter={(event) =>
-                    measureSessionTitleScroll(event.currentTarget)
-                  }
-                  onFocus={(event) =>
-                    measureSessionTitleScroll(event.currentTarget)
-                  }
-                  title={
-                    tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title
-                  }
-                >
-                  {/* Another session's tab is named by its title alone. */}
-                  {tab.kind !== 'session' && (
-                    <span
-                      className={`${styles.tabIcon} ${getArtifactPanelTabKind(tab) === 'artifact' ? styles.tabArtifactIcon : ''}`}
-                      aria-hidden="true"
-                    >
-                      {getArtifactPanelTabKind(tab) === 'review' ? (
-                        <TabReviewIcon />
-                      ) : tab.kind === 'files' ? (
-                        <FilesIcon className={styles.tabIconSvg} />
-                      ) : tab.kind === 'workflow' ? (
-                        <NetworkIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'file' ? (
-                        <FileTypeIcon
-                          name={tab.workspacePath}
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'artifact' ? (
-                        <ArtifactIcon
-                          artifact={artifacts.find(
-                            (artifact) =>
-                              'artifactId' in tab &&
-                              artifact.id === tab.artifactId,
-                          )}
-                          className={styles.tabIconSvg}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'subagent' ? (
-                        <TabSubagentIcon />
-                      ) : getArtifactPanelTabKind(tab) === 'monitor' ? (
-                        <SquareActivityIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'shell' ? (
-                        <SquareTerminalIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'side_task' ? (
-                        <MessageCirclePlusIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'web_preview' ? (
-                        <GlobeIcon className={styles.tabIconSvg} />
-                      ) : tab.kind === 'terminal' ? (
-                        <SquareTerminalIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'image' ? (
-                        <ImageIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'context_usage' ? (
-                        <LayersIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'token_usage' ? (
-                        <GaugeIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'artifacts' ? (
-                        <PackageIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'turn_calls' ? (
-                        <WrenchIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'trajectory' ? (
-                        <ListTreeIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'change_overview' ? (
-                        <FileDiffIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : (
-                        <TabScheduledTaskIcon />
-                      )}
-                    </span>
-                  )}
-                  <span
-                    className={styles.tabTitle}
-                    data-web-shell-session-title
-                  >
-                    <span className={styles.tabTitleInner}>
-                      {tab.kind === 'turn_calls'
-                        ? t('turnCalls.title')
-                        : tab.title}
-                    </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.tabCloseButton}
-                  onClick={() => onCloseTab(tab.id)}
-                  aria-label={t('artifact.closeTab', {
-                    title:
-                      tab.kind === 'turn_calls'
-                        ? t('turnCalls.title')
-                        : tab.title,
-                  })}
-                  title={t('artifact.closeTabTitle')}
-                >
-                  <CloseIcon />
-                </button>
-              </div>
-            ))}
-          </div>
+  const renderTabIcon = (tab: ArtifactPanelTab): ReactNode => {
+    const kind = getArtifactPanelTabKind(tab);
+    return kind === 'review' ? (
+      <TabReviewIcon />
+    ) : tab.kind === 'files' ? (
+      <FilesIcon className={styles.tabIconSvg} />
+    ) : tab.kind === 'workflow' ? (
+      <NetworkIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'file' ? (
+      <FileTypeIcon
+        name={tab.workspacePath}
+        className={styles.tabIconSvg}
+        strokeWidth={1.6}
+      />
+    ) : kind === 'artifact' ? (
+      <ArtifactIcon
+        artifact={artifacts.find(
+          (artifact) => 'artifactId' in tab && artifact.id === tab.artifactId,
         )}
-        <div className={styles.headerActions}>
-          {explainTask && onExplainTask && (
-            <button
-              type="button"
-              className={styles.iconButton}
-              aria-label={t('tasks.explain.aria', {
-                label: explainDisplayLabel(explainTask.label),
-              })}
-              title={t('tasks.explain.tooltip')}
-              data-testid="artifact-panel-explain"
-              onClick={() => onExplainTask(explainTask)}
-            >
-              <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-            </button>
-          )}
-          {showAddMenu && (
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className={`${styles.iconButton} ${styles.addButton}`}
-                  aria-label={t('rightPanel.add')}
-                  title={t('rightPanel.add')}
-                >
-                  <PlusIcon className={styles.toolbarIcon} />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
-                {showFilesMenuItem && (
-                  <DropdownMenuItem onSelect={onOpenFiles}>
-                    <FilesIcon />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('files.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showReviewMenuItem && (
-                  <DropdownMenuItem
-                    disabled={!latestReviewAvailable || !onOpenLatestReview}
-                    onSelect={onOpenLatestReview}
+        className={styles.tabIconSvg}
+      />
+    ) : kind === 'subagent' ? (
+      <TabSubagentIcon />
+    ) : kind === 'monitor' ? (
+      <SquareActivityIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : kind === 'shell' ? (
+      <SquareTerminalIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : kind === 'side_task' ? (
+      <MessageCirclePlusIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'web_preview' ? (
+      <GlobeIcon className={styles.tabIconSvg} />
+    ) : tab.kind === 'terminal' ? (
+      <SquareTerminalIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : kind === 'image' ? (
+      <ImageIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'context_usage' ? (
+      <LayersIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'token_usage' ? (
+      <GaugeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'artifacts' ? (
+      <PackageIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'turn_calls' ? (
+      <WrenchIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'trajectory' ? (
+      <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'change_overview' ? (
+      <FileDiffIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : (
+      <TabScheduledTaskIcon />
+    );
+  };
+  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => ({
+    id: tab.id,
+    title: tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title,
+    icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
+    iconClassName:
+      getArtifactPanelTabKind(tab) === 'artifact'
+        ? styles.tabArtifactIcon
+        : undefined,
+  }));
+  const menuEntries: RightPanelMenuEntry[] = [
+    ...(showFilesMenuItem
+      ? [
+          {
+            key: 'files',
+            icon: <FilesIcon />,
+            label: t('files.title'),
+            onSelect: onOpenFiles,
+          },
+        ]
+      : []),
+    ...(showReviewMenuItem
+      ? [
+          {
+            key: 'review',
+            icon: <TabReviewIcon />,
+            label: t('turnOutputs.review'),
+            disabled: !latestReviewAvailable || !onOpenLatestReview,
+            onSelect: onOpenLatestReview,
+          },
+        ]
+      : []),
+    ...(showChangeOverviewMenuItem
+      ? [
+          {
+            key: 'changeOverview',
+            icon: (
+              <FileDiffIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('changeOverview.title'),
+            onSelect: onOpenChangeOverview,
+          },
+        ]
+      : []),
+    ...((showReviewMenuItem || showChangeOverviewMenuItem) &&
+    showSideTaskMenuItems
+      ? [{ key: 'sep-review-side-task', separator: true as const }]
+      : []),
+    ...(showSideTaskMenuItems
+      ? [
+          {
+            key: 'sideTask',
+            icon: (
+              <MessageCirclePlusIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('sideTask.create'),
+            disabled: sideTasksLoading || overloadPaused,
+            onSelect: onCreateSideTask,
+          },
+        ]
+      : []),
+    ...(showTerminalMenuItem && (showReviewMenuItem || showSideTaskMenuItems)
+      ? [{ key: 'sep-terminal', separator: true as const }]
+      : []),
+    ...(showTerminalMenuItem
+      ? [
+          {
+            key: 'terminal',
+            icon: (
+              <SquareTerminalIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('terminal.title'),
+            onSelect: () => onOpenTerminal?.(),
+          },
+        ]
+      : []),
+    ...(showWebPreviewMenuItem
+      ? [
+          {
+            key: 'webPreview',
+            icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
+            label: t('webPreview.title'),
+            onSelect: onOpenWebPreview,
+          },
+        ]
+      : []),
+    ...(showTrajectoryMenuItem
+      ? [
+          {
+            key: 'trajectory',
+            icon: (
+              <ListTreeIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('trajectory.title'),
+            onSelect: () => onOpenTrajectory?.(),
+          },
+        ]
+      : []),
+  ];
+  const emptyActions: RightPanelEmptyAction[] = [
+    ...(items.includes('files')
+      ? [
+          {
+            key: 'files',
+            icon: <FilesIcon />,
+            title: t('files.title'),
+            hint: t('files.description'),
+            disabled: !onOpenFiles,
+            onSelect: onOpenFiles,
+          },
+        ]
+      : []),
+    ...(items.includes('review')
+      ? [
+          {
+            key: 'review',
+            icon: <TabReviewIcon />,
+            title: t('turnOutputs.review'),
+            hint: t('turnOutputs.reviewLatest'),
+            disabled: !latestReviewAvailable || !onOpenLatestReview,
+            onSelect: onOpenLatestReview,
+          },
+        ]
+      : []),
+    ...(showChangeOverviewMenuItem
+      ? [
+          {
+            key: 'changeOverview',
+            icon: <FileDiffIcon strokeWidth={1.6} />,
+            title: t('changeOverview.title'),
+            hint: t('changeOverview.description'),
+            onSelect: onOpenChangeOverview,
+          },
+        ]
+      : []),
+    ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
+      ? [
+          sideTasks.length === 0 && archivedSideTasks.length === 0
+            ? {
+                key: 'sideTask',
+                icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
+                title: t('sideTask.title'),
+                hint: t('sideTask.description'),
+                disabled: sideTasksLoading || overloadPaused,
+                busy: sideTasksLoading,
+                onSelect: onCreateSideTask,
+              }
+            : {
+                key: 'sideTask',
+                node: (
+                  <DropdownMenu
+                    open={sideTaskMenuOpen}
+                    onOpenChange={setSideTaskMenuOpen}
+                    modal={false}
                   >
-                    <TabReviewIcon />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('turnOutputs.review')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showChangeOverviewMenuItem && (
-                  <DropdownMenuItem onSelect={onOpenChangeOverview}>
-                    <FileDiffIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('changeOverview.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {(showReviewMenuItem || showChangeOverviewMenuItem) &&
-                  showSideTaskMenuItems && <DropdownMenuSeparator />}
-                {showSideTaskMenuItems && (
-                  <DropdownMenuItem
-                    disabled={sideTasksLoading || overloadPaused}
-                    onSelect={onCreateSideTask}
-                  >
-                    <MessageCirclePlusIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('sideTask.create')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showTerminalMenuItem &&
-                  (showReviewMenuItem || showSideTaskMenuItems) && (
-                    <DropdownMenuSeparator />
-                  )}
-                {showTerminalMenuItem && (
-                  <DropdownMenuItem onSelect={() => onOpenTerminal?.()}>
-                    <SquareTerminalIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('terminal.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showWebPreviewMenuItem && (
-                  <DropdownMenuItem onSelect={onOpenWebPreview}>
-                    <GlobeIcon className={styles.sideTaskNewIcon} />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('webPreview.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showTrajectoryMenuItem && (
-                  <DropdownMenuItem onSelect={() => onOpenTrajectory?.()}>
-                    <ListTreeIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('trajectory.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          {onToggleFullscreen && (
-            <button
-              type="button"
-              className={`${styles.iconButton} ${styles.fullscreenButton} ${fullscreen ? styles.iconButtonActive : ''}`}
-              onClick={onToggleFullscreen}
-              aria-label={t(
-                fullscreen ? 'common.exitFullscreen' : 'common.fullscreen',
-              )}
-              aria-pressed={fullscreen}
-              title={t(
-                fullscreen ? 'common.exitFullscreen' : 'common.fullscreen',
-              )}
-            >
-              {fullscreen ? (
-                <ShrinkIcon className={styles.toolbarIcon} aria-hidden />
-              ) : (
-                <ExpandIcon className={styles.toolbarIcon} aria-hidden />
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            className={`${styles.iconButton} ${styles.panelToggleButton}`}
-            onClick={onClose}
-            aria-label={t('chatHeader.toggleRightPanel')}
-            aria-pressed="true"
-            title={t('chatHeader.toggleRightPanel')}
-          >
-            <PanelRightIcon
-              className={`${styles.panelToggleIcon} rtl:-scale-x-100`}
-            />
-          </button>
-        </div>
-      </div>
-      {(fullscreen || variant === 'drawer') && <DaemonConnectionBanner />}
-      {taskExplanation &&
-        explainTask &&
-        taskExplanation.taskId === explainTask.id && (
-          <div
-            className={styles.explainBlock}
-            data-testid="artifact-panel-explanation"
-          >
-            <BtwMessage
-              key={taskExplanation.messageId}
-              question={taskExplanation.question}
-              answer={taskExplanation.answer}
-              isPending={taskExplanation.isPending}
-              hidePrefix
-              hideShortcuts
-            />
-          </div>
-        )}
-      <div
-        className={`${styles.body} ${
-          activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
-            ? styles.bodySideTask
-            : ''
-        }`.trim()}
-      >
-        {tabs
-          .filter((tab) => tab.kind === 'web_preview')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <WebPreviewPanel
-                state={tab}
-                onChange={(state) => onWebPreviewChange?.(tab.id, state)}
-              />
-            </div>
-          ))}
-        {tabs
-          .filter((tab) => tab.kind === 'files')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <WorkspaceFilesPane
-                onClose={() => onCloseTab(tab.id)}
-                tab={tab}
-                workspaceCwd={workspaceCwd}
-                onOpenFilePreview={onOpenFilePreview}
-                onReferenceFile={onReferenceFile}
-              />
-            </div>
-          ))}
-        {tabs
-          .filter((tab) => tab.kind === 'terminal')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className={`${styles.terminalPane} ${
-                tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
-              }`.trim()}
-              aria-hidden={tab.id === activeTab?.id ? undefined : true}
-            >
-              <TerminalPanel
-                terminalId={tab.id}
-                cwd={tab.workspaceCwd ?? workspaceCwd}
-                active={tab.id === activeTab?.id}
-                enabled={tab.initialized !== false}
-              />
-            </div>
-          ))}
-        {canPreviewAttachment && (
-          <button
-            type="button"
-            className={styles.attachmentPreviewButton}
-            onClick={() =>
-              setPreviewAttachmentId(
-                attachmentPreview ? undefined : activeTab?.id,
-              )
-            }
-            aria-label={t(
-              attachmentPreview
-                ? 'attachment.showSource'
-                : 'attachment.showPreview',
-            )}
-            aria-pressed={attachmentPreview}
-          >
-            {attachmentPreview ? (
-              <Code2Icon aria-hidden />
-            ) : (
-              <EyeIcon aria-hidden />
-            )}
-            {t(
-              attachmentPreview
-                ? 'attachment.showSource'
-                : 'attachment.showPreview',
-            )}
-          </button>
-        )}
-        {restoring && !activeTab ? (
-          <div
-            className="flex flex-col gap-4 p-5"
-            data-testid="right-panel-loading-skeleton"
-            role="status"
-            aria-label={t('common.loading')}
-          >
-            <Skeleton className="h-5 w-2/5" />
-            <Skeleton className="h-32 w-full" />
-            <Skeleton className="h-4 w-4/5" />
-            <Skeleton className="h-4 w-3/5" />
-          </div>
-        ) : activeTab?.kind === 'terminal' ||
-          activeTab?.kind === 'web_preview' ||
-          activeTab?.kind === 'files' ? null : !activeTab ? (
-          <div
-            className={styles.emptyActions}
-            data-testid="right-panel-empty-actions"
-          >
-            {items.includes('files') && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                disabled={!onOpenFiles}
-                onClick={onOpenFiles}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <FilesIcon />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('files.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('files.description')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {items.includes('review') && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                disabled={!latestReviewAvailable || !onOpenLatestReview}
-                onClick={onOpenLatestReview}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <TabReviewIcon />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('turnOutputs.review')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('turnOutputs.reviewLatest')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {showChangeOverviewMenuItem && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                onClick={onOpenChangeOverview}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <FileDiffIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('changeOverview.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('changeOverview.description')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {items.includes('sideTask') &&
-              sideTaskAvailable &&
-              onCreateSideTask &&
-              (sideTasks.length === 0 && archivedSideTasks.length === 0 ? (
-                <button
-                  type="button"
-                  className={styles.emptyAction}
-                  disabled={sideTasksLoading || overloadPaused}
-                  aria-busy={sideTasksLoading}
-                  onClick={onCreateSideTask}
-                >
-                  <span className={styles.emptyActionIcon} aria-hidden="true">
-                    <MessageCirclePlusIcon strokeWidth={1.6} />
-                  </span>
-                  <span className={styles.emptyActionTitle}>
-                    {t('sideTask.title')}
-                  </span>
-                  <span className={styles.emptyActionHint}>
-                    {t('sideTask.description')}
-                  </span>
-                  <ChevronRightIcon
-                    className={styles.emptyActionChevron}
-                    strokeWidth={1.6}
-                    aria-hidden="true"
-                  />
-                </button>
-              ) : (
-                <DropdownMenu
-                  open={sideTaskMenuOpen}
-                  onOpenChange={setSideTaskMenuOpen}
-                  modal={false}
-                >
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      className={styles.emptyAction}
-                      aria-expanded={sideTaskMenuOpen}
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className={styles.emptyAction}
+                        aria-expanded={sideTaskMenuOpen}
+                        onMouseEnter={openSideTaskMenu}
+                        onMouseLeave={scheduleSideTaskMenuClose}
+                      >
+                        <span
+                          className={styles.emptyActionIcon}
+                          aria-hidden="true"
+                        >
+                          <MessageCirclePlusIcon strokeWidth={1.6} />
+                        </span>
+                        <span className={styles.emptyActionTitle}>
+                          {t('sideTask.title')}
+                        </span>
+                        <span className={styles.emptyActionHint}>
+                          {t('sideTask.description')}
+                        </span>
+                        <ChevronRightIcon
+                          className={styles.emptyActionChevron}
+                          strokeWidth={1.6}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="end"
+                      className="w-80"
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
-                      <span
-                        className={styles.emptyActionIcon}
-                        aria-hidden="true"
-                      >
-                        <MessageCirclePlusIcon strokeWidth={1.6} />
-                      </span>
-                      <span className={styles.emptyActionTitle}>
-                        {t('sideTask.title')}
-                      </span>
-                      <span className={styles.emptyActionHint}>
-                        {t('sideTask.description')}
-                      </span>
-                      <ChevronRightIcon
-                        className={styles.emptyActionChevron}
-                        strokeWidth={1.6}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="end"
-                    className="w-80"
-                    onMouseEnter={openSideTaskMenu}
-                    onMouseLeave={scheduleSideTaskMenuClose}
-                  >
-                    {sideTasks.map((sideTask) => {
-                      const content = (
-                        <>
-                          <span className={styles.sideTaskListTitle}>
-                            {sideTask.title}
-                          </span>
-                          {sideTask.updatedAt && (
-                            <span className={styles.sideTaskListTime}>
-                              {formatRelativeTime(sideTask.updatedAt, t)}
+                      {sideTasks.map((sideTask) => {
+                        const content = (
+                          <>
+                            <span className={styles.sideTaskListTitle}>
+                              {sideTask.title}
                             </span>
-                          )}
-                        </>
-                      );
-                      if (!onArchiveSideTasks) {
-                        return (
-                          <DropdownMenuItem
-                            key={sideTask.sessionId}
-                            onSelect={() => onOpenSideTask?.(sideTask)}
-                          >
-                            {content}
-                          </DropdownMenuItem>
+                            {sideTask.updatedAt && (
+                              <span className={styles.sideTaskListTime}>
+                                {formatRelativeTime(sideTask.updatedAt, t)}
+                              </span>
+                            )}
+                          </>
                         );
-                      }
-                      return (
-                        <DropdownMenuSub key={sideTask.sessionId}>
-                          <DropdownMenuSubTrigger>
-                            {content}
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent
-                            onMouseEnter={openSideTaskMenu}
-                            onMouseLeave={scheduleSideTaskMenuClose}
-                          >
+                        if (!onArchiveSideTasks) {
+                          return (
                             <DropdownMenuItem
+                              key={sideTask.sessionId}
                               onSelect={() => onOpenSideTask?.(sideTask)}
                             >
-                              <EyeIcon />
-                              {t('common.open')}
+                              {content}
                             </DropdownMenuItem>
-                            <DropdownMenuItem
-                              disabled={sideTask.archivable !== true}
-                              title={
-                                sideTask.archivable === true
-                                  ? undefined
-                                  : t('sideTask.archiveUnavailable')
-                              }
-                              onSelect={() => {
-                                void onArchiveSideTasks([sideTask]);
-                              }}
+                          );
+                        }
+                        return (
+                          <DropdownMenuSub key={sideTask.sessionId}>
+                            <DropdownMenuSubTrigger>
+                              {content}
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent
+                              onMouseEnter={openSideTaskMenu}
+                              onMouseLeave={scheduleSideTaskMenuClose}
                             >
-                              <ArchiveIcon />
-                              {t('sidebar.archive')}
-                            </DropdownMenuItem>
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      );
-                    })}
-                    {onArchiveSideTasks && sideTasks.length > 0 && (
-                      <DropdownMenuSeparator />
-                    )}
-                    {onArchiveSideTasks && sideTasks.length > 0 && (
-                      <DropdownMenuItem
-                        disabled={!hasArchivableSideTasks}
-                        onSelect={() => {
-                          void onArchiveSideTasks(sideTasks);
-                        }}
-                      >
-                        <ArchiveIcon />
-                        <span className={styles.sideTaskListTitle}>
-                          {t('sideTask.archiveCompleted')}
-                        </span>
-                      </DropdownMenuItem>
-                    )}
-                    {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-                      <>
-                        {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <ArchiveRestoreIcon />
-                            <span className={styles.sideTaskListTitle}>
-                              {t('sidebar.archivedTitle')} (
-                              {archivedSideTasks.length})
-                            </span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent
-                            className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-                            onMouseEnter={openSideTaskMenu}
-                            onMouseLeave={scheduleSideTaskMenuClose}
-                          >
-                            {archivedSideTasks.map((sideTask) => (
                               <DropdownMenuItem
-                                key={sideTask.sessionId}
+                                onSelect={() => onOpenSideTask?.(sideTask)}
+                              >
+                                <EyeIcon />
+                                {t('common.open')}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                disabled={sideTask.archivable !== true}
+                                title={
+                                  sideTask.archivable === true
+                                    ? undefined
+                                    : t('sideTask.archiveUnavailable')
+                                }
                                 onSelect={() => {
-                                  void onUnarchiveSideTasks([sideTask]);
+                                  void onArchiveSideTasks([sideTask]);
                                 }}
                               >
-                                <ArchiveRestoreIcon />
-                                <span className={styles.sideTaskListTitle}>
-                                  {sideTask.title}
-                                </span>
-                                <span className={styles.sideTaskListTime}>
-                                  {t('sidebar.unarchive')}
-                                </span>
+                                <ArchiveIcon />
+                                {t('sidebar.archive')}
                               </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    )}
-                    {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                    <DropdownMenuItem
-                      disabled={sideTasksLoading || overloadPaused}
-                      onSelect={onCreateSideTask}
-                    >
-                      <CirclePlusIcon
-                        className={styles.sideTaskNewIcon}
-                        strokeWidth={1.6}
-                        aria-hidden="true"
-                      />
-                      <span className={styles.sideTaskListTitle}>
-                        {t('sideTask.new')}
-                      </span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ))}
-            {showWebPreviewMenuItem && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                data-testid="right-panel-open-web-preview"
-                onClick={onOpenWebPreview}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <GlobeIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('webPreview.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('webPreview.openHint')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {showTrajectoryMenuItem && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                onClick={() => onOpenTrajectory?.()}
-                data-testid="right-panel-open-trajectory"
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <ListTreeIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('trajectory.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('trajectory.description')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {onOpenTerminal && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                onClick={() => onOpenTerminal()}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <SquareTerminalIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('terminal.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('terminal.open')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
+                            </DropdownMenuSubContent>
+                          </DropdownMenuSub>
+                        );
+                      })}
+                      {onArchiveSideTasks && sideTasks.length > 0 && (
+                        <DropdownMenuSeparator />
+                      )}
+                      {onArchiveSideTasks && sideTasks.length > 0 && (
+                        <DropdownMenuItem
+                          disabled={!hasArchivableSideTasks}
+                          onSelect={() => {
+                            void onArchiveSideTasks(sideTasks);
+                          }}
+                        >
+                          <ArchiveIcon />
+                          <span className={styles.sideTaskListTitle}>
+                            {t('sideTask.archiveCompleted')}
+                          </span>
+                        </DropdownMenuItem>
+                      )}
+                      {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
+                        <>
+                          {sideTasks.length > 0 && <DropdownMenuSeparator />}
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>
+                              <ArchiveRestoreIcon />
+                              <span className={styles.sideTaskListTitle}>
+                                {t('sidebar.archivedTitle')} (
+                                {archivedSideTasks.length})
+                              </span>
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent
+                              className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
+                              onMouseEnter={openSideTaskMenu}
+                              onMouseLeave={scheduleSideTaskMenuClose}
+                            >
+                              {archivedSideTasks.map((sideTask) => (
+                                <DropdownMenuItem
+                                  key={sideTask.sessionId}
+                                  onSelect={() => {
+                                    void onUnarchiveSideTasks([sideTask]);
+                                  }}
+                                >
+                                  <ArchiveRestoreIcon />
+                                  <span className={styles.sideTaskListTitle}>
+                                    {sideTask.title}
+                                  </span>
+                                  <span className={styles.sideTaskListTime}>
+                                    {t('sidebar.unarchive')}
+                                  </span>
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuSubContent>
+                          </DropdownMenuSub>
+                        </>
+                      )}
+                      {sideTasks.length > 0 && <DropdownMenuSeparator />}
+                      <DropdownMenuItem
+                        disabled={sideTasksLoading || overloadPaused}
+                        onSelect={onCreateSideTask}
+                      >
+                        <CirclePlusIcon
+                          className={styles.sideTaskNewIcon}
+                          strokeWidth={1.6}
+                          aria-hidden="true"
+                        />
+                        <span className={styles.sideTaskListTitle}>
+                          {t('sideTask.new')}
+                        </span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ),
+              },
+        ]
+      : []),
+    ...(showWebPreviewMenuItem
+      ? [
+          {
+            key: 'webPreview',
+            icon: <GlobeIcon strokeWidth={1.6} />,
+            title: t('webPreview.title'),
+            hint: t('webPreview.openHint'),
+            testId: 'right-panel-open-web-preview',
+            chevronStrokeWidth: 2,
+            onSelect: onOpenWebPreview,
+          },
+        ]
+      : []),
+    ...(showTrajectoryMenuItem
+      ? [
+          {
+            key: 'trajectory',
+            icon: <ListTreeIcon strokeWidth={1.6} />,
+            title: t('trajectory.title'),
+            hint: t('trajectory.description'),
+            testId: 'right-panel-open-trajectory',
+            chevronStrokeWidth: 2,
+            onSelect: () => onOpenTrajectory?.(),
+          },
+        ]
+      : []),
+    ...(onOpenTerminal
+      ? [
+          {
+            key: 'terminal',
+            icon: <SquareTerminalIcon strokeWidth={1.6} />,
+            title: t('terminal.title'),
+            hint: t('terminal.open'),
+            onSelect: () => onOpenTerminal(),
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <RightPanelShell
+      tabs={tabDescriptors}
+      activeTabId={activeTabId}
+      onSelectTab={onSelectTab}
+      onCloseTab={onCloseTab}
+      menuEntries={menuEntries}
+      emptyActions={emptyActions}
+      headerLeading={
+        explainTask && onExplainTask ? (
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={t('tasks.explain.aria', {
+              label: explainDisplayLabel(explainTask.label),
+            })}
+            title={t('tasks.explain.tooltip')}
+            data-testid="artifact-panel-explain"
+            onClick={() => onExplainTask(explainTask)}
+          >
+            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
+          </button>
+        ) : undefined
+      }
+      banner={<DaemonConnectionBanner />}
+      explain={
+        taskExplanation &&
+        explainTask &&
+        taskExplanation.taskId === explainTask.id ? (
+          <BtwMessage
+            key={taskExplanation.messageId}
+            question={taskExplanation.question}
+            answer={taskExplanation.answer}
+            isPending={taskExplanation.isPending}
+            hidePrefix
+            hideShortcuts
+          />
+        ) : undefined
+      }
+      bodyClassName={
+        activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
+          ? styles.bodySideTask
+          : undefined
+      }
+      restoring={restoring}
+      panelWidth={panelWidth}
+      variant={variant}
+      fullscreen={fullscreen}
+      onToggleFullscreen={onToggleFullscreen}
+      onClose={onClose}
+    >
+      {tabs
+        .filter((tab) => tab.kind === 'web_preview')
+        .map((tab) => (
+          <div
+            key={tab.id}
+            className="h-full"
+            hidden={tab.id !== activeTab?.id}
+          >
+            <WebPreviewPanel
+              state={tab}
+              onChange={(state) => onWebPreviewChange?.(tab.id, state)}
+            />
           </div>
-        ) : activeTab.kind === 'pending' ? (
+        ))}
+      {tabs
+        .filter((tab) => tab.kind === 'files')
+        .map((tab) => (
+          <div
+            key={tab.id}
+            className="h-full"
+            hidden={tab.id !== activeTab?.id}
+          >
+            <WorkspaceFilesPane
+              onClose={() => onCloseTab(tab.id)}
+              tab={tab}
+              workspaceCwd={workspaceCwd}
+              onOpenFilePreview={onOpenFilePreview}
+              onReferenceFile={onReferenceFile}
+            />
+          </div>
+        ))}
+      {tabs
+        .filter((tab) => tab.kind === 'terminal')
+        .map((tab) => (
+          <div
+            key={tab.id}
+            className={`${styles.terminalPane} ${
+              tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
+            }`.trim()}
+            aria-hidden={tab.id === activeTab?.id ? undefined : true}
+          >
+            <TerminalPanel
+              terminalId={tab.id}
+              cwd={tab.workspaceCwd ?? workspaceCwd}
+              active={tab.id === activeTab?.id}
+              enabled={tab.initialized !== false}
+            />
+          </div>
+        ))}
+      {canPreviewAttachment && (
+        <button
+          type="button"
+          className={styles.attachmentPreviewButton}
+          onClick={() =>
+            setPreviewAttachmentId(
+              attachmentPreview ? undefined : activeTab?.id,
+            )
+          }
+          aria-label={t(
+            attachmentPreview
+              ? 'attachment.showSource'
+              : 'attachment.showPreview',
+          )}
+          aria-pressed={attachmentPreview}
+        >
+          {attachmentPreview ? (
+            <Code2Icon aria-hidden />
+          ) : (
+            <EyeIcon aria-hidden />
+          )}
+          {t(
+            attachmentPreview
+              ? 'attachment.showSource'
+              : 'attachment.showPreview',
+          )}
+        </button>
+      )}
+      {activeTab &&
+      activeTab.kind !== 'terminal' &&
+      activeTab.kind !== 'web_preview' &&
+      activeTab.kind !== 'files' ? (
+        activeTab.kind === 'pending' ? (
           <div
             className={styles.empty}
             role={activeTab.loadError ? 'alert' : 'status'}
@@ -1850,9 +1658,19 @@ export function ArtifactPanel({
               previewData={activeTab.previewData}
               previewMimeType={activeTab.previewMimeType}
               previewOnly={activeTab.previewOnly}
+              showDownloadBar={
+                Boolean(activeWorkspaceActions) &&
+                !activeTab.previewOnly &&
+                !activeTab.previewData
+              }
               previewKind={
                 sourceHtmlPreview ||
-                (activeTab.previewOnly && !attachmentPreview)
+                (activeTab.previewOnly &&
+                  !attachmentPreview &&
+                  !isDelimitedTableFile(
+                    activeTab.workspacePath,
+                    activeTab.previewMimeType || activeTab.previewData?.type,
+                  ))
                   ? 'source'
                   : undefined
               }
@@ -1960,29 +1778,28 @@ export function ArtifactPanel({
               {activeTab.loadError ?? t('common.loading')}
             </div>
           )
-        ) : activeTab.kind === 'context_usage' ? (
-          <ContextUsagePanel
-            key={activeTab.id}
-            controls={contextUsageControls?.[activeTab.sessionId]}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+        ) : activeTab.kind === 'context_usage' ||
+          activeTab.kind === 'token_usage' ||
+          activeTab.kind === 'trajectory' ? (
+          <SessionAnalyticsTabPanel
+            tab={activeTab}
+            controls={
+              activeTab.kind === 'context_usage'
+                ? contextUsageControls?.[activeTab.sessionId]
+                : undefined
+            }
             onOpenMemoryFile={onOpenMemoryFile}
-          />
-        ) : activeTab.kind === 'trajectory' ? (
-          <TrajectoryPanel
-            key={activeTab.id}
-            loadPage={activeTab.loadPage}
-            historyGapRevision={activeTab.historyGapRevision}
-          />
-        ) : activeTab.kind === 'token_usage' ? (
-          <TokenUsagePanel
-            key={activeTab.id}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+            navigation={trajectoryNavigation}
+            currentModel={
+              activeTab.sessionId && activeTab.sessionId === currentSessionId
+                ? currentModel
+                : undefined
+            }
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
             key={activeTab.id}
+            sessionId={activeTab.sessionId}
             artifacts={sessionArtifacts ?? artifacts}
             loading={loading}
             onOpenArtifact={onOpenArtifact}
@@ -2073,9 +1890,9 @@ export function ArtifactPanel({
             onDurableTaskDeleted={onDurableScheduledTaskDeleted}
             onMutated={onScheduledTasksMutated}
           />
-        )}
-      </div>
-    </aside>
+        )
+      ) : null}
+    </RightPanelShell>
   );
 }
 
@@ -2093,25 +1910,6 @@ function TabSubagentIcon() {
         d="M6.5 19c.7-3.1 2.5-4.7 5.5-4.7s4.8 1.6 5.5 4.7"
         stroke="currentColor"
         strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <svg
-      className={styles.tabCloseIcon}
-      viewBox="0 0 16 16"
-      fill="none"
-      focusable="false"
-      aria-hidden="true"
-    >
-      <path
-        d="m4.5 4.5 7 7M11.5 4.5l-7 7"
-        stroke="currentColor"
-        strokeWidth="1.7"
         strokeLinecap="round"
       />
     </svg>
@@ -4085,25 +3883,6 @@ function fileName(value: string) {
   return parts.at(-1) ?? value;
 }
 
-function fileExtensionLabel(value: string) {
-  const name = fileName(value);
-  const extension = name.includes('.')
-    ? name.split('.').pop()?.toLowerCase()
-    : '';
-  if (!extension) return 'FILE';
-  const labels: Record<string, string> = {
-    css: 'CSS',
-    html: 'HTML',
-    js: 'JS',
-    json: 'JSON',
-    jsx: 'JSX',
-    md: 'MD',
-    ts: 'TS',
-    tsx: 'TSX',
-  };
-  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
-}
-
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
@@ -4123,7 +3902,9 @@ export function ArtifactDetail({
   const safeUrl = isSafeHref(artifact.url) ? artifact.url : undefined;
   const isAutomationSnapshot = isAutomationSnapshotArtifact(artifact);
   const isCodeReview = isCodeReviewArtifact(artifact);
-  const canPreviewWorkspaceFile = canPreviewWorkspaceArtifact(artifact);
+  const canPreviewWorkspaceFile =
+    !isArtifactContentReadBlocked(artifact as WebShellSessionArtifact) &&
+    canPreviewWorkspaceArtifact(artifact);
   const imageMimeType = getArtifactImageMimeType(artifact);
 
   if (isWebPreviewSnapshotArtifact(artifact)) {
@@ -4157,6 +3938,7 @@ export function ArtifactDetail({
       isDownloadOnlyWorkspaceArtifact(artifact) ||
       ((isDocxFile(artifact.workspacePath, artifact.mimeType) ||
         isExcelFile(artifact.workspacePath, artifact.mimeType) ||
+        isDelimitedTableFile(artifact.workspacePath, artifact.mimeType) ||
         isPdfArtifact(artifact)) &&
         artifact.status !== 'available' &&
         artifact.status !== 'changed')
@@ -4179,6 +3961,10 @@ export function ArtifactDetail({
           isPdfArtifact(artifact) ? 'application/pdf' : artifact.mimeType
         }
         imageMimeType={imageMimeType}
+        showDownloadBar={
+          Boolean(workspaceActions) &&
+          (artifact.status === 'available' || artifact.status === 'changed')
+        }
         previewKind={
           isHtmlArtifact(artifact)
             ? 'html'
@@ -4186,7 +3972,10 @@ export function ArtifactDetail({
               ? 'markdown'
               : imageMimeType
                 ? 'image'
-                : 'source'
+                : delimitedPreviewKind(
+                    artifact.workspacePath,
+                    artifact.mimeType,
+                  )
         }
       />
     );
@@ -4244,6 +4033,12 @@ export function ArtifactDetail({
               value={artifact.toolCallId}
             />
           )}
+          {getDeliverableDetailFields(
+            artifact as WebShellSessionArtifact,
+            t,
+          ).map((field) => (
+            <Field key={field.key} label={field.label} value={field.value} />
+          ))}
         </div>
       </div>
 
@@ -4353,27 +4148,6 @@ function CodeReviewWorkspaceRequired() {
   );
 }
 
-function isHtmlArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    artifact.kind === 'html' ||
-    path.endsWith('.html') ||
-    path.endsWith('.htm') ||
-    mimeType === 'text/html'
-  );
-}
-
-function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    path.endsWith('.md') ||
-    path.endsWith('.markdown') ||
-    mimeType === 'text/markdown'
-  );
-}
-
 function DownloadableWorkspaceArtifact({
   artifact,
   workspaceActions,
@@ -4385,38 +4159,15 @@ function DownloadableWorkspaceArtifact({
   workspaceActions: ArtifactWorkspaceActions;
 }) {
   const { t } = useI18n();
-  const [error, setError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
-  const mountedRef = useRef(true);
+  const [error, setError] = useState<string | undefined>();
   const location = artifact.workspacePath;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const download = async () => {
-    if (!artifact.workspacePath) return;
-    setDownloading(true);
-    setError(null);
-    try {
-      await downloadWorkspaceFile(
-        workspaceActions,
-        artifact.workspacePath,
-        artifact.mimeType,
-        () => !mountedRef.current,
-      );
-    } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (mountedRef.current) {
-        setDownloading(false);
-      }
-    }
-  };
+  const { downloading, startDownload } = useWorkspaceFileDownload({
+    workspacePath: artifact.workspacePath,
+    workspaceActions,
+    mimeType: artifact.mimeType,
+    formatError: (err) => (err instanceof Error ? err.message : String(err)),
+    onError: setError,
+  });
 
   return (
     <div className={styles.detail}>
@@ -4453,9 +4204,7 @@ function DownloadableWorkspaceArtifact({
           <button
             type="button"
             className={styles.downloadButton}
-            onClick={() => {
-              void download();
-            }}
+            onClick={startDownload}
             disabled={
               downloading ||
               (artifact.status !== 'available' && artifact.status !== 'changed')
@@ -4733,6 +4482,7 @@ function WorkspaceFilePreview({
   imageMimeType,
   previewKind,
   previewOnly,
+  showDownloadBar,
   onLoadError,
   sourceRenderer,
   downloadName,
@@ -4747,8 +4497,9 @@ function WorkspaceFilePreview({
   previewData?: Blob;
   previewMimeType?: string;
   imageMimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
+  showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4848,33 +4599,7 @@ function WorkspaceFilePreview({
         ? 'markdown'
         : resolvedImageMimeType
           ? 'image'
-          : 'source');
-  if (resolvedPreviewKind === 'html') {
-    return (
-      <HtmlArtifactPreview
-        workspacePath={workspacePath}
-        artifactVersion={artifactVersion}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-        previewSizeBytes={previewSizeBytes}
-        previewOnly={previewOnly}
-        onLoadError={onLoadError}
-      />
-    );
-  }
-  if (resolvedPreviewKind === 'markdown') {
-    return (
-      <MarkdownArtifactPreview
-        workspacePath={workspacePath}
-        artifactVersion={artifactVersion}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-        previewSizeBytes={previewSizeBytes}
-        previewOnly={previewOnly}
-        onLoadError={onLoadError}
-      />
-    );
-  }
+          : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
       <ImageArtifactPreview
@@ -4886,17 +4611,54 @@ function WorkspaceFilePreview({
       />
     );
   }
-  return (
-    <FileArtifactPreview
-      sourceRenderer={sourceRenderer}
-      workspacePath={workspacePath}
-      artifactVersion={artifactVersion}
-      workspaceActions={workspaceActions}
-      previewContent={previewContent}
-      previewOnly={previewOnly}
-      onLoadError={onLoadError}
-    />
-  );
+  const commonProps = {
+    workspacePath,
+    artifactVersion,
+    workspaceActions,
+    previewContent,
+    previewOnly,
+    onLoadError,
+  };
+  const preview =
+    resolvedPreviewKind === 'html' ? (
+      <HtmlArtifactPreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+      />
+    ) : resolvedPreviewKind === 'markdown' ? (
+      <MarkdownArtifactPreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+      />
+    ) : resolvedPreviewKind === 'delimited' ? (
+      <DelimitedTablePreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+        mimeType={previewMimeType}
+        renderSource={(rawContent) => (
+          <FileArtifactPreview
+            {...commonProps}
+            previewContent={rawContent}
+            previewOnly
+            sourceRenderer={sourceRenderer}
+          />
+        )}
+      />
+    ) : (
+      <FileArtifactPreview {...commonProps} sourceRenderer={sourceRenderer} />
+    );
+  if (showDownloadBar && !previewOnly) {
+    return (
+      <WorkspaceFileDownloadFrame
+        workspacePath={workspacePath}
+        workspaceActions={workspaceActions}
+        mimeType={previewMimeType}
+      >
+        {preview}
+      </WorkspaceFileDownloadFrame>
+    );
+  }
+  return preview;
 }
 
 function AttachmentBlobPreview({
@@ -4911,7 +4673,7 @@ function AttachmentBlobPreview({
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
   mimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -4941,6 +4703,7 @@ function AttachmentBlobPreview({
       workspacePath={workspacePath}
       workspaceActions={workspaceActions}
       data={data}
+      mimeType={resolvedMimeType}
       previewKind={previewKind}
       onLoadError={onLoadError}
     />
@@ -4951,13 +4714,15 @@ function TextAttachmentPreview({
   workspacePath,
   workspaceActions,
   data,
+  mimeType,
   previewKind,
   onLoadError,
 }: {
   workspacePath: string;
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  mimeType?: string;
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4988,6 +4753,7 @@ function TextAttachmentPreview({
       workspaceActions={workspaceActions}
       previewContent={content}
       previewSizeBytes={data.size}
+      previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
     />

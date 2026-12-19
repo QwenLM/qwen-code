@@ -1,10 +1,10 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import javax.sql.DataSource;
 
@@ -17,33 +17,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Uses only the disposable database selected for this integration invocation. */
 class ManagedContextCompressionMySqlIT extends ManagedContextCompressionOperationTest {
+    private IsolatedManagedSchemaMySqlTestDatabase isolatedDatabase;
+
     @Override
     protected DataSource testDataSource() {
-        String url = System.getProperty("mysql.url");
-        assertThat(url).as("Pass -Dmysql.url for a disposable MySQL 8.4 database").isNotBlank();
-        var source = new DriverManagerDataSource(url, System.getProperty("mysql.user", "root"),
-                System.getProperty("mysql.password", ""));
-        var database = new JdbcTemplate(source);
-        List<String> tables = database.queryForList("SELECT table_name FROM information_schema.tables"
-                + " WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name LIKE 'ma_%'",
-                String.class);
-        database.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
-            try (var statement = connection.createStatement()) {
-                statement.execute("SET FOREIGN_KEY_CHECKS = 0");
-                try {
-                    for (String table : tables) {
-                        if (!table.matches("ma_[a-z_]+")) {
-                            throw new IllegalStateException("Unexpected Managed table name");
-                        }
-                        statement.executeUpdate("DELETE FROM " + table);
-                    }
-                } finally {
-                    statement.execute("SET FOREIGN_KEY_CHECKS = 1");
-                }
-            }
-            return null;
-        });
-        return source;
+        isolatedDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        return isolatedDatabase.source();
+    }
+
+    @AfterEach
+    void tearDownIsolatedDatabase() {
+        if (isolatedDatabase != null) {
+            isolatedDatabase.close();
+            isolatedDatabase = null;
+        }
     }
 
     @Test

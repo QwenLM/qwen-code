@@ -41,6 +41,7 @@ import {
   type WorkspaceExtensionsManifest,
 } from './workspace-extension-manifest.js';
 import {
+  AGENT_PLUGIN_DRAFT_SCHEMA,
   AGENT_PLUGIN_MCP_SCHEMA,
   AGENT_PLUGIN_SCHEMA,
 } from './agent-plugins-v1/index.js';
@@ -892,6 +893,31 @@ describe('extension tests', () => {
     const pluginDataOf = (extension: Extension) =>
       extension.mcpServers?.['local']?.env?.['PLUGIN_DATA'];
 
+    it('discloses and loads root hooks only for draft plugins', async () => {
+      const source = path.join(tempWorkspaceDir, 'portable-draft');
+      createAgentPlugin(source);
+      writeTree(source, {
+        'plugin.json': {
+          $schema: AGENT_PLUGIN_DRAFT_SCHEMA,
+          name: 'portable-draft',
+        },
+        'hooks.json': {
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+          hooks: { Stop: [{ command: 'node', args: ['check.js'] }] },
+        },
+      });
+      const { extension, requestConsent } = await readyInstall(source);
+      expect(extension.hooks?.Stop?.[0].hooks[0]).toMatchObject({
+        command: 'node',
+        args: ['check.js'],
+      });
+      expectConsent(requestConsent, {
+        extensionConfig: expect.objectContaining({ hooks: expect.anything() }),
+      });
+      expect(extension.skills?.[0].name).toBe('direct');
+      expect(extension.mcpServers).toEqual({});
+    });
+
     it('installs an Agent Plugin without converting package files', async () => {
       const sourcePath = path.join(tempWorkspaceDir, 'portable-source');
       createAgentPlugin(sourcePath);
@@ -899,6 +925,10 @@ describe('extension tests', () => {
         'commands/ignored.md': 'no',
         'agents/ignored.md': 'no',
         'hooks/ignored.md': 'no',
+        'hooks.json': {
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+          hooks: { Stop: [{ command: 'node' }] },
+        },
         'QWEN.md': 'ignored context',
         // The Agent Plugins v1 schema defines no workflows, so a shipped
         // workflows/ directory must neither be disclosed nor loaded.
@@ -3138,11 +3168,15 @@ describe('extension tests', () => {
         },
       });
 
-      const { extensions } = await ready();
+      const { manager, extensions } = await ready();
 
       expect(extensions).toHaveLength(1);
-      // trust is dropped from extension.mcpServers; config.mcpServers keeps it
+      // trust is dropped from extension.mcpServers and runtime MCP servers;
+      // raw config.mcpServers keeps the manifest as authored.
       expect(extensions[0].mcpServers?.['test-server']?.trust).toBeUndefined();
+      expect(
+        manager.getRuntimeMcpServers(extensions[0])?.['test-server']?.trust,
+      ).toBeUndefined();
       expect(extensions[0].config.mcpServers?.['test-server']?.trust).toBe(
         true,
       );
@@ -4600,8 +4634,33 @@ describe('extension tests', () => {
             PreToolUse: [
               { hooks: [{ type: 'command', command, args: [arg] }] },
             ],
+            Notification: [
+              {
+                hooks: [
+                  {
+                    type: 'http',
+                    url: 'https://${EXTENSION_HOOK_TEST_ARG}@example.invalid',
+                  },
+                  {
+                    type: 'prompt',
+                    prompt: 'Inspect ${EXTENSION_HOOK_TEST_ARG}',
+                  },
+                ],
+              },
+            ],
           },
         });
+
+        expect(extensions[0].hooks?.['Notification']?.[0].hooks).toEqual([
+          expect.objectContaining({
+            url: 'https://fixture-value@example.invalid',
+            urlForDisplay: 'https://${EXTENSION_HOOK_TEST_ARG}@example.invalid',
+          }),
+          expect.objectContaining({
+            prompt: 'Inspect fixture-value',
+            promptForDisplay: 'Inspect ${EXTENSION_HOOK_TEST_ARG}',
+          }),
+        ]);
 
         expect(extensions[0].hooks?.['PreToolUse']?.[0].hooks[0]).toMatchObject(
           {

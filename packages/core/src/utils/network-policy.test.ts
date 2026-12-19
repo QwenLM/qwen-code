@@ -51,6 +51,19 @@ it('loads shared network policy only when a live public request needs it', async
   expect(checked.lookup).toBeTypeOf('function');
   expect(checked.curlResolve).toBe('8.8.8.8:8443:8.8.8.8');
 
+  const privateTarget = await resolveNetworkTarget(
+    'http://127.0.0.1/archive',
+    'allow-private',
+    signal,
+  );
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(delegate).toHaveBeenLastCalledWith(
+    new URL('http://127.0.0.1/archive'),
+    'allow-private',
+    signal,
+  );
+  expect(privateTarget.lookup).toBeTypeOf('function');
+
   await expect(
     resolveNetworkTarget('https://127.0.0.1/archive', 'public'),
   ).rejects.toThrow('resolved to a blocked address');
