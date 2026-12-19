@@ -5,6 +5,7 @@
  */
 
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
@@ -81,6 +82,7 @@ function makeHarness(opts?: {
   secondaryEnv?: Record<string, string>;
   secondaryClosed?: boolean;
   allowPrivateAuthBaseUrl?: boolean;
+  probeHangsUntilAbort?: boolean;
   probeResult?: {
     ok: boolean;
     code: 'ok' | 'auth_failed' | 'missing_credential';
@@ -177,6 +179,20 @@ function makeHarness(opts?: {
         return opts.probeResult!;
       })
     : undefined;
+  const probeSignals: AbortSignal[] = [];
+  const probeStarted = opts?.probeHangsUntilAbort
+    ? vi.fn(async (_loaded, _key, probeOpts) => {
+        const signal = (probeOpts as { signal?: AbortSignal }).signal;
+        if (signal) probeSignals.push(signal);
+        return new Promise((resolve) => {
+          signal?.addEventListener(
+            'abort',
+            () => resolve({ ok: false, code: 'timeout' }),
+            { once: true },
+          );
+        });
+      })
+    : undefined;
 
   const app = express();
   app.use(express.json());
@@ -197,6 +213,7 @@ function makeHarness(opts?: {
     syncModelProvidersRuntime,
     allowPrivateAuthBaseUrl: opts?.allowPrivateAuthBaseUrl === true,
     ...(probeSpy ? { probeModelConnection: probeSpy } : {}),
+    ...(probeStarted ? { probeModelConnection: probeStarted } : {}),
   });
 
   return {
@@ -208,6 +225,7 @@ function makeHarness(opts?: {
     secondaryReload,
     syncModelProvidersRuntime,
     probeSpy,
+    probeSignals,
   };
 }
 
@@ -565,5 +583,46 @@ describe('POST /workspace/models/test and /workspaces/:workspace/models/test', (
       .send({ key: 'c'.repeat(64) })
       .expect(404);
     expect(res.body.code).toBe('model_not_found');
+  });
+
+  // A client that walks away mid-probe must abort the probe, otherwise the
+  // upstream request keeps running for a response nobody will read.
+  it('aborts the in-flight probe when the client disconnects', async () => {
+    writeSettings(path.join(primaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'p-model', baseUrl: 'https://api.example.com/v1' }],
+      },
+    });
+    const { app, probeSignals } = makeHarness({ probeHangsUntilAbort: true });
+    const listed = await request(app).get('/workspace/models').expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const address = server.address() as { port: number };
+    try {
+      const payload = JSON.stringify({ key });
+      const req = http.request({
+        host: '127.0.0.1',
+        port: address.port,
+        path: '/workspace/models/test',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(payload),
+        },
+      });
+      req.on('error', () => {});
+      req.end(payload);
+
+      await vi.waitFor(() => expect(probeSignals).toHaveLength(1));
+      expect(probeSignals[0].aborted).toBe(false);
+      req.destroy();
+      await vi.waitFor(() => expect(probeSignals[0].aborted).toBe(true));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

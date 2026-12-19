@@ -605,6 +605,71 @@ describe('PATCH /workspaces/:workspace/models', () => {
     expect(h.secondaryReload).not.toHaveBeenCalled();
   });
 
+  // The plan writes the User scope too (preference migration), so a concurrent
+  // edit there must invalidate the snapshot even though the model's own scope
+  // is untouched.
+  it('rejects a concurrent write to a non-owning scope the patch also writes', async () => {
+    const oldUrl = 'https://old.example/v1';
+    writeSettings(path.join(homeDir, '.qwen'), {
+      model: {
+        preferences: {
+          [getModelPreferenceKey('openai', 'ws-model', oldUrl)]: {
+            contextWindow: 65536,
+          },
+        },
+      },
+    });
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: { openai: [{ id: 'ws-model', baseUrl: oldUrl }] },
+    });
+    const h = makeQualifiedHarness({
+      persistSettings: async (_ws, _writes, assertOpen) => {
+        writeSettings(path.join(homeDir, '.qwen'), {
+          model: { preferences: { 'openai/other': { contextWindow: 1024 } } },
+        });
+        assertOpen?.();
+        return { ok: true } as never;
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, baseUrl: 'https://new.example/v1' })
+      .expect(409);
+    expect(res.body.code).toBe('stale_or_ambiguous');
+    expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
+  // A partial persist whose cause is a closed generation must surface the
+  // runtime-unavailable response, not a generic 500.
+  it('maps a wrapped generation-closed cause in partial persist to 503', async () => {
+    const h = makeQualifiedHarness({
+      persistSettings: async () => {
+        throw new WorkspaceSettingsPartialPersistError('partial', [], {
+          code: 'workspace_generation_closed',
+        });
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, contextWindowSize: 65536 })
+      .expect(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
   it('broadcasts every committed write to the target workspace bridge and returns 500 on partial persist', async () => {
     const oldUrl = 'https://old.example/v1';
     const newUrl = 'https://new.example/v1';
