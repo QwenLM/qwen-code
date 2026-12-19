@@ -66,12 +66,12 @@ class ManagedAgentSessionCapabilitiesTest {
         when(store.sessionsWithExecutionRegistryFacts(eq("tenant"), any())).thenReturn(Set.of("session"));
         when(store.findApprovalOwners("tenant", "actor", List.of("session")))
                 .thenReturn(owner ? Set.of("session") : Set.of());
-        when(store.supportsPlanMode(session)).thenReturn(true);
+        when(store.planModeSupportedSessions(List.of(session))).thenReturn(Set.of("session"));
         when(store.requireSession("tenant", "session")).thenReturn(session);
         when(store.listSessions("tenant", "actor", null, null, 10, "all"))
                 .thenReturn(new SessionPage(List.of(session), false));
-        when(store.findChildLineage("tenant", "session"))
-                .thenReturn(child ? new SessionLineage("parent", "parent", "run", 1) : null);
+        when(store.findChildLineages("tenant", List.of("session")))
+                .thenReturn(child ? Map.of("session", new SessionLineage("parent", "parent", "run", 1)) : Map.of());
 
         var views = List.of(service.getWebShellSession("tenant", "actor", "session"),
                 service.listWebShellSessions("tenant", "actor", null, 10).data().getFirst());
@@ -184,8 +184,14 @@ class ManagedAgentSessionCapabilitiesTest {
                 .thenReturn(Set.of("supported", "excluded"));
         when(store.findApprovalOwners(eq("tenant"), eq("actor"), anyList()))
                 .thenAnswer(call -> new HashSet<String>(call.getArgument(2)));
-        when(store.supportsPlanMode(any()))
-                .thenAnswer(call -> WorkspaceToolProfiles.supportsApprovalSelection(call.getArgument(0)));
+        when(store.planModeSupportedSessions(anyList()))
+                .thenAnswer(call -> {
+                    List<SessionRecord> candidates = call.getArgument(0);
+                    return candidates.stream()
+                            .filter(WorkspaceToolProfiles::supportsApprovalSelection)
+                            .map(SessionRecord::sessionId)
+                            .collect(java.util.stream.Collectors.toSet());
+                });
         when(store.requireSession("tenant", "excluded")).thenReturn(excluded);
         when(store.listSessions("tenant", "actor", null, null, 10, "all"))
                 .thenReturn(new SessionPage(List.of(supported, excluded), false));

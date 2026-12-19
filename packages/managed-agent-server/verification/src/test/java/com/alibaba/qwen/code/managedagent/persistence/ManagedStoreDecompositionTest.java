@@ -108,8 +108,8 @@ class ManagedStoreDecompositionTest {
                 insertWorkspaceSessionCommand/1::REQUIRED:DEFAULT:false insertInternalTeamLeadSessionCommand/6::REQUIRED:DEFAULT:false findWorkspaceCreateReplay/4:-
                 replayWorkspaceSessionCommand/4::REQUIRED:DEFAULT:false
                 insertChildSessionCommand/8::REQUIRED:DEFAULT:false insertChildSessionCommand/9::REQUIRED:DEFAULT:false findChildWorkspaceCwd/3:-
-                insertPublicChildSessionCommand/9::REQUIRED:DEFAULT:false replayChildSessionCommand/4::REQUIRED:DEFAULT:false findChildLineage/2:-
-                workspaceSessionOptions/2::REQUIRED:DEFAULT:false supportsPlanMode/1:- hasMcpServers/1:-
+                insertPublicChildSessionCommand/9::REQUIRED:DEFAULT:false replayChildSessionCommand/4::REQUIRED:DEFAULT:false findChildLineage/2:- findChildLineages/2:-
+                workspaceSessionOptions/2::REQUIRED:DEFAULT:false supportsPlanMode/1:- planModeSupportedSessions/1:- hasMcpServers/1:-
                 externalPackageChildMcpServers/3:-
                 requireMcpManagement/4::REQUIRED:DEFAULT:false requireIdleForUserShell/3::REQUIRED:DEFAULT:false requireMcpSettingsCommit/3::MANDATORY:DEFAULT:false requireExtensionManagement/5::REQUIRED:DEFAULT:false canApplyExtensions/1:-
                 requireConfigurationCommit/4::MANDATORY:DEFAULT:false insertTurnCommand/7::REQUIRED:DEFAULT:false insertTurnCommand/8::REQUIRED:DEFAULT:false
@@ -133,7 +133,7 @@ class ManagedStoreDecompositionTest {
                 completeOperation/6::REQUIRED:DEFAULT:false failOperation/6::REQUIRED:DEFAULT:false renewLifecycleOperation/6::REQUIRED:DEFAULT:false
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
-                findCommand/3:- hasExternalPackageChildAdmission/2:- findSession/2:- findSessionById/1:-
+                findCommand/3:- hasExternalPackageChildAdmission/2:- externalPackageChildAdmissions/2:- findSession/2:- findSessionById/1:-
                 listSessions/5:- listSessions/6:- listSessions/7:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findModelContexts/2:- modelOptions/0:-
@@ -212,9 +212,10 @@ class ManagedStoreDecompositionTest {
                     AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
-                "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-", "findSession/2:-", "findSessionById/1:-",
+                "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-",
+                "externalPackageChildAdmissions/2:-", "findSession/2:-", "findSessionById/1:-",
                 "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
-                "findChildLineage/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
+                "findChildLineage/2:-", "findChildLineages/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
                 "listSessions/5:-", "listSessions/6:-", "listSessions/7:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
                 "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-",
@@ -228,7 +229,7 @@ class ManagedStoreDecompositionTest {
                 "findDispatchable/1:-", "findRuntimeRecoveryParked/1:-", "findPullHeldCancels/1:-", "databaseNow/0:-",
                 "isHarnessSettledPrompt/3:-",
                 "findLeasedTurn/3:-", "actionParkingMetrics/0:-",
-                "supportsPlanMode/1:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
+                "supportsPlanMode/1:-", "planModeSupportedSessions/1:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
                 "workspaceFilesEnabled/0:-", "workspaceShellEnabled/0:-",
                 "contextCompressionState/2:-", "contextCompressionStates/2:-",
                 "contextCompressionRequest/3:-", "findContextCompressions/1:-",

@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +43,17 @@ public interface SessionPolicyStore {
             String tenantId, List<String> sessionIds) { return Map.of(); }
 
     public default boolean supportsPlanMode(SessionRecord session) { return false; }
+
+    /** Sessions from the given list that support Plan mode. */
+    public default Set<String> planModeSupportedSessions(List<SessionRecord> sessions) {
+        Set<String> supported = new HashSet<>();
+        for (SessionRecord session : sessions) {
+            if (supportsPlanMode(session)) {
+                supported.add(session.sessionId());
+            }
+        }
+        return Set.copyOf(supported);
+    }
 
     public default boolean hasMcpServers(SessionRecord session) { return false; }
 
