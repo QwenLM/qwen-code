@@ -82,6 +82,7 @@ interface ProcessTable {
 interface OwnershipSnapshot {
   groups: Set<number>;
   rootIsGroupLeader: boolean;
+  rootIsTerminal: boolean;
   rootSeen: boolean;
   truncated: boolean;
 }
@@ -555,11 +556,13 @@ class TrackedChild implements TrackedChildProcess {
     snapshot: OwnershipSnapshot,
     atEscalation: boolean,
   ): void {
-    // New groups can appear during grace. A timeout can only recover from
-    // a complete snapshot taken for the asynchronous or synchronous kill.
+    // New groups can appear during grace. A terminal root can still lead
+    // its group in ps after its descendants have been reparented.
     if (atEscalation) {
       this.hasEscalationSnapshot =
-        snapshot.rootIsGroupLeader && !snapshot.truncated;
+        snapshot.rootIsGroupLeader &&
+        !snapshot.rootIsTerminal &&
+        !snapshot.truncated;
     }
     if (!snapshot.rootIsGroupLeader) {
       const rootPid = this.rootPid;
@@ -755,6 +758,7 @@ function collectOwnership(
   return {
     groups,
     rootIsGroupLeader: root?.pgid === rootPid,
+    rootIsTerminal: root?.terminal ?? false,
     rootSeen: root !== undefined,
     truncated,
   };

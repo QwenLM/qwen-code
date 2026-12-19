@@ -592,6 +592,8 @@ describe('ProcessRegistry', () => {
     ['unavailable sync refresh', '', false],
     ['truncated sync refresh', buildChain(33), false],
     ['non-leader sync refresh', '1000 1 999 S 1', false],
+    ['zombie root at sync refresh', '1000 1 1000 Z 1\n1001 1 1001 S 1', false],
+    ['dead root at sync refresh', '1000 1 1000 X 1\n1001 1 1001 S 1', false],
     ['complete sync refresh', buildChain(1), true],
   ] as const)(
     'classifies timeout recovery after a valid initial snapshot with %s',
