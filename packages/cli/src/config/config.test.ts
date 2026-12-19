@@ -54,6 +54,7 @@ import {
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
+import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
@@ -8796,12 +8797,17 @@ describe('sandbox image resolution precedence', () => {
     // in-place backend that carries no image. Pin a container backend — the
     // probe is answered by the spawnSync mock above (`docker version` → 0).
     vi.stubEnv('QWEN_SANDBOX', 'docker');
+    setServeHost({
+      getVersion: async () => 'test-version',
+      getDefaultSandboxImage: async () => 'pkg-default-image',
+    });
   });
 
   afterEach(() => {
     process.argv = originalArgv;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    resetServeHost();
     delete process.env['QWEN_SANDBOX_IMAGE'];
   });
 
