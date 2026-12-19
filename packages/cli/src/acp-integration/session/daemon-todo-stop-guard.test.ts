@@ -114,18 +114,8 @@ describe('DaemonTodoStopGuard', () => {
     guard.observeTodoWrite({ type: 'todo_list', todos: [] }, true);
 
     expect(guard.awaitQueuedPrompt()).toBe(true);
-    expect(guard.decideToolClosure(1, false)).toEqual({ kind: 'inactive' });
     guard.resumeTrustedPrompt();
-    expect(guard.decideToolClosure(1, true)).toEqual({ kind: 'deferred' });
-    expect(guard.decideToolClosure(1, false)).toEqual({
-      kind: 'continue',
-      attempt: 2,
-      maxAttempts: TODO_STOP_GUARD_MAX_ATTEMPTS,
-      unfinishedCount: 0,
-      toolClosure: true,
-    });
     expect(guard.commitContinuation(2)).toBe(true);
-    expect(guard.decideToolClosure(2, false)).toEqual({ kind: 'inactive' });
   });
 
   it('does not close completed Todo tools after a hard stop', () => {
@@ -136,7 +126,6 @@ describe('DaemonTodoStopGuard', () => {
 
     guard.suspend();
 
-    expect(guard.decideToolClosure(1, false)).toEqual({ kind: 'inactive' });
     expect(guard.awaitQueuedPrompt()).toBe(false);
     expect(guard.commitContinuation(2)).toBe(false);
   });

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +31,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -444,10 +447,25 @@ class ManagedExtensionTransportTest {
         AtomicInteger posts = new AtomicInteger();
         var currentEpoch = new java.util.concurrent.atomic.AtomicLong(1L);
         var evictedEpochs = new java.util.concurrent.CopyOnWriteArrayList<Long>();
+        var initialPosts = new CountDownLatch(2);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var executor = Executors.newFixedThreadPool(2, Thread.ofPlatform().name("extension-409-test-", 0).factory());
+        server.setExecutor(executor);
         server.createContext("/", exchange -> {
             exchange.getRequestBody().readAllBytes();
             int attempt = posts.incrementAndGet();
+            if (attempt <= 2) {
+                // Both callers must capture epoch 1 before either conflict can trigger a retry.
+                initialPosts.countDown();
+                try {
+                    if (!initialPosts.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("Timed out waiting for both initial extension POSTs");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted while waiting for both initial extension POSTs", e);
+                }
+            }
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             int status = attempt <= 2 ? 409 : 200;
@@ -515,6 +533,7 @@ class ManagedExtensionTransportTest {
             assertEquals(List.of(1L, 1L), evictedEpochs);
         } finally {
             server.stop(0);
+            executor.shutdownNow();
         }
     }
 }
