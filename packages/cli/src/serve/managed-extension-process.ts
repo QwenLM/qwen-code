@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
@@ -208,6 +209,11 @@ export class ManagedExtensionProcessOwners {
       input.configRevision < 1
     )
       throw new Error('Invalid extension process owner.');
+    // A missing AOT interpreter must fail before we journal an owner with no pid.
+    const useCgroup = this.mode === 'linux-cgroup';
+    const developerCommand = useCgroup
+      ? undefined
+      : getJsInterpreterCommand(import.meta.url).command;
     const ownerId = `extension-${randomUUID()}`;
     const startedAt = Date.now();
     const uptimeMs = os.uptime() * 1000;
@@ -218,13 +224,12 @@ export class ManagedExtensionProcessOwners {
       startedAt,
       uptimeMs,
     });
-    const unit =
-      this.mode === 'linux-cgroup'
-        ? HookCommandCgroup.create(this.options.cgroupRoot, ownerId)
-        : undefined;
+    const unit = useCgroup
+      ? HookCommandCgroup.create(this.options.cgroupRoot, ownerId)
+      : undefined;
     const launch = unit?.launch(input.executable, [...input.args], input.env);
     const child = spawn(
-      launch?.executable ?? process.execPath,
+      launch?.executable ?? developerCommand!,
       launch?.args ?? ['--input-type=commonjs', '--eval', DEVELOPER_LAUNCHER],
       {
         cwd: input.cwd,
