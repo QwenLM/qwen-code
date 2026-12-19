@@ -150,7 +150,8 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
         ['conflict', 409, 'session_conflict'],
         ['missing', 404, 'session_not_found'],
         ['snapshot', 409, 'transcript_snapshot_unavailable'],
-      ] as const)('maps reader ENOENT for %s', async (state, status, code) => {
+        ['denied', 500, 'EACCES'],
+      ] as const)('maps reader errors for %s', async (state, status, code) => {
         const sessionId = '22222222-2222-4222-8222-222222222224';
         const primary = makeRuntime({
           workspaceId: 'primary',
@@ -182,7 +183,6 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
           query.snapshot = first.body.snapshot;
         }
 
-        // Move the file after route admission so the real reader hits ENOENT.
         const original = SessionTranscriptReader.prototype.readTurnIndexPage;
         const read = vi
           .spyOn(SessionTranscriptReader.prototype, 'readTurnIndexPage')
@@ -190,6 +190,12 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
             this: SessionTranscriptReader,
             ...args
           ) {
+            if (state === 'denied') {
+              throw Object.assign(new Error('permission denied'), {
+                code: 'EACCES',
+              });
+            }
+            // Move the file after route admission so the real reader hits ENOENT.
             const archivedDir = service.getChatsDirForArchiveState('archived');
             const archived = path.join(archivedDir, path.basename(file));
             if (state === 'missing') {
@@ -208,12 +214,15 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
 
         try {
           const res = await request(app).get(url).query(query).expect(status);
-          expect(res.body).toMatchObject({ code, sessionId });
+          expect(res.body).toMatchObject(
+            state === 'denied' ? { code } : { code, sessionId },
+          );
           expect(read).toHaveBeenCalledTimes(1);
-          await expect(read.mock.results[0].value).rejects.toMatchObject({
-            code: 'ENOENT',
-            path: file,
-          });
+          await expect(read.mock.results[0].value).rejects.toMatchObject(
+            state === 'denied'
+              ? { code: 'EACCES' }
+              : { code: 'ENOENT', path: file },
+          );
           for (const { bridge } of [primary, owner]) {
             expect(bridge.flushSessionTranscript).not.toHaveBeenCalled();
             expect(bridge.getSessionTurnIndexPage).not.toHaveBeenCalled();
