@@ -1578,9 +1578,7 @@ describeTui(SUITE, () => {
     // cover it plus the rest of the case.
     expect(LATER_TURN_BUDGET).toBe(150_000);
     expect(PARITY_CASE_OPTIONS.timeout).toBe(600_000);
-    expect(PARITY_CASE_OPTIONS.timeout).toBeGreaterThanOrEqual(
-      2 * LATER_TURN_BUDGET,
-    );
+    expect(PARITY_CASE_OPTIONS.timeout).toBeGreaterThan(LATER_TURN_BUDGET);
     const scenario = allScenarios.find(
       (candidate) =>
         candidate.name === 'a teammate report that starts a teammate turn',

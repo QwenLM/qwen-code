@@ -1010,8 +1010,8 @@ function emitDuplicate(
 
 /**
  * Start a model round on the shared agent loop for an ACP session, configuring
- * event-bus kernel opt-in, streaming read-only tool dispatch, and cancellation
- * settlement policy for local vs managed runtimes.
+ * streaming read-only tool dispatch and the cancellation settlement policy for
+ * local vs managed runtimes.
  */
 export function startAcpSharedLoopRound(options: {
   config: Config;

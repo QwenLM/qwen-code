@@ -32,12 +32,6 @@ const debugLogger = createDebugLogger('STATUS');
  */
 type SystemInfoContext = {
   services: Partial<Pick<CommandContext['services'], 'config' | 'settings'>>;
-  /**
-   * Present for command invocations; absent for the Settings dialog, which
-   * has no execution mode and therefore omits the agent-loop line rather
-   * than guessing a surface.
-   */
-  executionMode?: CommandContext['executionMode'];
 };
 
 /**

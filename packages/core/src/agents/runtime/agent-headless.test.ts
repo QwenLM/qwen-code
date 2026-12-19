@@ -3226,7 +3226,6 @@ describe('subagent.ts', () => {
             await writeDone;
             await run;
             vi.useRealTimers();
-            vi.unstubAllEnvs();
             runtimeConfig.cleanup();
             await rm(directory, { recursive: true, force: true });
           }

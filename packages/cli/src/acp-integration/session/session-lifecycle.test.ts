@@ -5105,7 +5105,7 @@ describe('Session', () => {
       );
     });
 
-    it('passes retractToolCallsOnRetry on the unified agent loop path', async () => {
+    it('passes retractToolCallsOnRetry on the shared agent loop', async () => {
       const sendSpy = vi.fn(async function* () {
         yield {
           type: core.LlmEventType.Finished,

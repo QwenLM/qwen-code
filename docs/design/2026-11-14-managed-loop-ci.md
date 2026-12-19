@@ -4,7 +4,7 @@
 
 ## Scope
 
-Implements the CI row of block M in #17045. Two packaged-process scenarios prove that Managed entry points which reuse other surfaces still execute with the shared loop enabled. The Hosted Harness's own loop evaluation remains separate.
+Implements the CI row of block M in #17045. Two packaged-process scenarios prove that Managed entry points which reuse other surfaces still execute on the shared loop. The Hosted Harness's own loop evaluation remains separate.
 
 ## Paths and evidence
 
