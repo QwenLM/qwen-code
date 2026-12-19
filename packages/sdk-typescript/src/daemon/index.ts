@@ -596,6 +596,8 @@ export type {
   DaemonSkillInstallOptions,
   DaemonSkillMutationResult,
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonPermissionRuleSet,
   DaemonPermissionRuleType,
   DaemonPermissionScope,

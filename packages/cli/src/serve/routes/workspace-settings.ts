@@ -56,7 +56,11 @@ import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
 } from '@qwen-code/serve/support/utils/aux-model-selector.js';
-import type { DaemonSettingUpdateResult } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonFastModelDiagnostic,
+  DaemonSettingUpdateResult,
+} from '@qwen-code/sdk/daemon';
+import { diagnoseFastModelSetting } from '../fast-model-diagnostic.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -204,6 +208,7 @@ interface SettingsResponse {
     recovered: boolean;
   }>;
   settings: SettingDescriptor[];
+  fastModelDiagnostic?: DaemonFastModelDiagnostic;
 }
 
 const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
@@ -518,9 +523,16 @@ function buildSettingsResponse(
     });
   }
 
+  const fastModelDiagnostic = diagnoseFastModelSetting({
+    fastModel: (loaded.merged as Record<string, unknown>)['fastModel'],
+    settings: loaded.merged,
+    environment,
+  });
+
   return {
     v: 1,
     settings,
+    ...(fastModelDiagnostic ? { fastModelDiagnostic } : {}),
   };
 }
 

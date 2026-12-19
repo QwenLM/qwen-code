@@ -862,6 +862,46 @@ describe('POST /workspace/settings', () => {
       }
     });
 
+    it('publishes a credential-free fastModelDiagnostic on GET /workspace/settings', async () => {
+      const { app } = makeApp({
+        userSettings: {
+          fastModel: 'openai:missing\0https://user:sk-secret@host.example/v1',
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('sk-secret');
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+    });
+
+    it('does not echo a URL-shaped unpinned fastModel in the diagnostic', async () => {
+      const secretUrl =
+        'https://user:sk-url-secret@stale.example/v1?token=tok999';
+      const { app } = makeApp({
+        userSettings: {
+          security: { auth: { selectedType: 'openai' } },
+          fastModel: secretUrl,
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+      const diagnostic = JSON.stringify(res.body.fastModelDiagnostic);
+      expect(diagnostic).not.toContain('sk-url-secret');
+      expect(diagnostic).not.toContain('stale.example');
+      expect(diagnostic).not.toContain('tok999');
+    });
+
     it('persists the raw selector but answers and broadcasts the scrubbed value', async () => {
       const { app, persistSetting, broadcastSettingsChanged } = makeApp();
 
