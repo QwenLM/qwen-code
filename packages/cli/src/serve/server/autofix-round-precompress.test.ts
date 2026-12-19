@@ -767,6 +767,62 @@ describe('createCentralDriverPrecompressHook', () => {
     expect(admittedPrKeys).toEqual(['github.com/org/repo#10']);
   });
 
+  it('keeps the first caller context when two calls overlap without yielding', async () => {
+    let releaseFirst: (() => void) | undefined;
+    const admittedPrKeys: string[] = [];
+    const hook = createCentralDriverPrecompressHook({
+      readUserAutofixPrConfig: () => ({
+        autoCompressBeforeRound: true,
+        autoCompressContextRatio: 0.65,
+      }),
+      admitCompressPrompt: async ({ prKey }) => {
+        admittedPrKeys.push(prKey);
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      },
+    });
+    const runtime = {
+      bridge: {
+        getSessionSummary: () => ({
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        }),
+        getSessionContextUsageStatus: async () => ({
+          usage: { totalTokens: 160_000, contextWindowSize: 200_000 },
+        }),
+      },
+    };
+
+    // No await between the two calls: both are in flight before either
+    // registers its context, so the later caller must not adopt or replace it.
+    const first = hook({
+      runtime,
+      sessionId: 'sess-immediate',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#A',
+    });
+    const second = hook({
+      runtime,
+      sessionId: 'sess-immediate',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#B',
+    });
+
+    for (let i = 0; i < 100 && releaseFirst === undefined; i++) {
+      await Promise.resolve();
+    }
+    expect(releaseFirst).toBeTypeOf('function');
+    releaseFirst!();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect([firstResult.action, secondResult.action].sort()).toEqual([
+      'compressed',
+      'skipped',
+    ]);
+    expect(admittedPrKeys).toEqual(['github.com/org/repo#A']);
+  });
+
   it('fails open as session_busy when bridge.getSessionSummary throws synchronously', async () => {
     const admitCompressPrompt = vi.fn(async () => {});
     const hook = createCentralDriverPrecompressHook({

@@ -157,6 +157,27 @@ describe('autofix-pr-settings-model', () => {
     expect(removeFallbackModel(['a', 'b', 'c'], 1)).toEqual(['a', 'c']);
   });
 
+  it('rejects whitespace-padded fallbacks and model IDs over the raw length cap', () => {
+    const padded = `${' '.repeat(300)}m(p)`;
+    const draft = createDefaultAutofixPrSettingsDraft();
+    draft.serve.repair.fallbackModelServiceIds = [padded];
+    expect(validateAutofixPrSettingsDraft(draft)).toMatchObject({
+      repairFallbackModelServiceIds: 'modelIdInvalid',
+    });
+
+    const auditDraft = createDefaultAutofixPrSettingsDraft();
+    auditDraft.serve.audit.fallbackModelServiceIds = [padded];
+    expect(validateAutofixPrSettingsDraft(auditDraft)).toMatchObject({
+      auditFallbackModelServiceIds: 'modelIdInvalid',
+    });
+
+    const primaryDraft = createDefaultAutofixPrSettingsDraft();
+    primaryDraft.serve.repair.modelServiceId = padded;
+    expect(validateAutofixPrSettingsDraft(primaryDraft)).toMatchObject({
+      repairModelServiceId: 'modelIdInvalid',
+    });
+  });
+
   it('validates all bounds, control characters, and max lengths', () => {
     const valid = createDefaultAutofixPrSettingsDraft();
     expect(validateAutofixPrSettingsDraft(valid)).toEqual({});

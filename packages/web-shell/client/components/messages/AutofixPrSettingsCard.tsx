@@ -430,7 +430,6 @@ export function AutofixPrSettingsCard({
 
   const handleDiscard = () => {
     if (controlsDisabled) return;
-    saveGenerationRef.current += 1;
     const target = deferredServerDraftRef.current ?? baseline;
     deferredServerDraftRef.current = null;
     setBaseline(target);
@@ -454,15 +453,18 @@ export function AutofixPrSettingsCard({
     let needsRestart = false;
 
     try {
+      // Both writes are part of one explicit Save: a scope switch mid-flight
+      // may only suppress the UI completion, never drop the second write.
       if (savePlan.roundChanged && savePlan.roundPayload) {
         const res = await onSaveSetting(
           AUTOFIX_PR_SETTING_KEY,
           savePlan.roundPayload,
         );
-        if (saveGenerationRef.current !== generation) return;
-        if (res?.requiresRestart) needsRestart = true;
-        nextBaseline = { ...nextBaseline, round: draft.round };
-        setBaseline(nextBaseline);
+        if (saveGenerationRef.current === generation) {
+          if (res?.requiresRestart) needsRestart = true;
+          nextBaseline = { ...nextBaseline, round: draft.round };
+          setBaseline(nextBaseline);
+        }
       }
 
       if (savePlan.serveChanged && savePlan.servePayload) {
@@ -470,12 +472,14 @@ export function AutofixPrSettingsCard({
           SERVE_AUTOFIX_PR_SETTING_KEY,
           savePlan.servePayload,
         );
-        if (saveGenerationRef.current !== generation) return;
-        if (res?.requiresRestart !== false) needsRestart = true;
-        nextBaseline = { ...nextBaseline, serve: draft.serve };
-        setBaseline(nextBaseline);
+        if (saveGenerationRef.current === generation) {
+          if (res?.requiresRestart !== false) needsRestart = true;
+          nextBaseline = { ...nextBaseline, serve: draft.serve };
+          setBaseline(nextBaseline);
+        }
       }
 
+      if (saveGenerationRef.current !== generation) return;
       deferredServerDraftRef.current = null;
       setSavedStatus(needsRestart ? 'restart' : 'hot');
     } catch (error) {
@@ -694,6 +698,12 @@ export function AutofixPrSettingsCard({
             <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               {messages.repairGroupTitle}
             </h4>
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="autofix-pr-repair-pending-runtime"
+            >
+              {messages.repairPendingRuntimeNotice}
+            </p>
 
             <Field className="gap-2">
               <FieldContent>

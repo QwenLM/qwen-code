@@ -452,6 +452,195 @@ describe('AutofixPrSettingsCard', () => {
     expect(maxPushesInput.disabled).toBe(true);
   });
 
+  it('still issues the serve write when scope switches during a combined save', async () => {
+    const resolvers: Array<(res: { requiresRestart: boolean }) => void> = [];
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const render = (scope: 'user' | 'workspace') => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <AutofixPrSettingsCard
+              settings={makeSettings()}
+              scope={scope}
+              onSaveSetting={onSaveSetting}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render('user');
+    // Edit one round field and one serve field so the save spans both sections.
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '35',
+    );
+    act(() =>
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).click(),
+    );
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+
+    act(() => saveBtn.click());
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(onSaveSetting.mock.calls[0]![0]).toBe(AUTOFIX_PR_SETTING_KEY);
+
+    // Scope flips while the first POST is still in flight.
+    render('workspace');
+    await act(async () => {
+      resolvers[0]!({ requiresRestart: false });
+    });
+
+    // The explicit Save must not be truncated to half: serve write still runs.
+    expect(onSaveSetting).toHaveBeenCalledTimes(2);
+    expect(onSaveSetting.mock.calls[1]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+    expect(onSaveSetting.mock.calls[1]![1]).toMatchObject({
+      centralDriver: true,
+    });
+
+    await act(async () => {
+      resolvers[1]!({ requiresRestart: true });
+    });
+    expect(container.textContent).not.toContain('Restart the daemon');
+    expect(container.textContent).not.toContain(
+      'Saved and applied immediately',
+    );
+  });
+
+  it('discards a serve-only save completion after scope switches to workspace', async () => {
+    let resolveSave!: (res: { requiresRestart: boolean }) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const render = (scope: 'user' | 'workspace') => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <AutofixPrSettingsCard
+              settings={makeSettings()}
+              scope={scope}
+              onSaveSetting={onSaveSetting}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render('user');
+    const driverSwitch = findControlByLabel<HTMLButtonElement>(
+      container,
+      'Central Autofix Driver',
+    );
+    act(() => driverSwitch.click());
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+    act(() => saveBtn.click());
+    expect(onSaveSetting.mock.calls[0]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+
+    render('workspace');
+    await act(async () => {
+      resolveSave({ requiresRestart: true });
+    });
+
+    expect(container.textContent).not.toContain('Restart the daemon');
+    expect(driverSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(driverSwitch.disabled).toBe(true);
+
+    // A stale completion must not poison the baseline either: back on User the
+    // card has to read as clean, not as carrying unsaved edits.
+    render('user');
+    expect(container.textContent).not.toContain('Unsaved changes');
+    expect(
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.includes('Save changes'),
+      )!.disabled,
+    ).toBe(true);
+  });
+
+  it('discards a save rejection after scope switches to workspace', async () => {
+    let rejectSave!: (err: Error) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((_resolve, reject) => {
+          rejectSave = reject;
+        }),
+    );
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const render = (scope: 'user' | 'workspace') => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <AutofixPrSettingsCard
+              settings={makeSettings()}
+              scope={scope}
+              onSaveSetting={onSaveSetting}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render('user');
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '35',
+    );
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+    act(() => saveBtn.click());
+
+    render('workspace');
+    await act(async () => {
+      rejectSave(new Error('network timeout'));
+    });
+
+    expect(container.textContent).not.toContain('network timeout');
+    expect(container.textContent).not.toContain('Failed to save');
+  });
+
+  it('marks the repair pool as saved-but-not-yet-applied', () => {
+    const container = renderCard(
+      {
+        settings: makeSettings(),
+        scope: 'user',
+        onSaveSetting: vi.fn(),
+      },
+      'en',
+    );
+    const notice = container.querySelector(
+      '[data-testid="autofix-pr-repair-pending-runtime"]',
+    );
+    expect(notice?.textContent).toContain('not yet applied');
+  });
+
   it('mounts inside SettingsMessage Daemon category with workspace read-only guard and saves under user scope', async () => {
     const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
     const container = renderPanel(

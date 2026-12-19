@@ -4439,6 +4439,44 @@ describe('Settings Loading and Merging', () => {
         ),
       ).toBe(true);
     });
+
+    it('keeps root autofixPr operator-only in merged settings', () => {
+      (mockFsExistsSync as Mock).mockReturnValue(true);
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          if (p === USER_SETTINGS_PATH)
+            return JSON.stringify({
+              autofixPr: {
+                defaultInstructions: 'user instructions',
+                autoCompressBeforeRound: true,
+                maxPushes: 15,
+              },
+            });
+          if (p === MOCK_WORKSPACE_SETTINGS_PATH)
+            return JSON.stringify({
+              autofixPr: {
+                defaultInstructions: 'workspace instructions',
+                autoCompressBeforeRound: false,
+                maxPushes: 99,
+              },
+            });
+          return '{}';
+        },
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+
+      expect(settings.merged.autofixPr).toEqual({
+        defaultInstructions: 'user instructions',
+        autoCompressBeforeRound: true,
+        maxPushes: 15,
+      });
+      expect(
+        getSettingsWarnings(settings).some((warning) =>
+          warning.includes('autofixPr'),
+        ),
+      ).toBe(true);
+    });
   });
 
   it.each([true, false])(
