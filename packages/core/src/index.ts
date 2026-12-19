@@ -640,6 +640,7 @@ export * from './utils/toolResultDisplayCompaction.js';
 export * from './memory/manager.js';
 export * from './memory/automatic-memory-policy.js';
 export { getExtractNoopSkipTurns } from './memory/extract-cadence.js';
+export { isStableExtractionWindowEnabled } from './memory/extract-window.js';
 
 // Foundational utilities (paths, storage scaffold, type definitions, constants)
 // that are legitimately needed by UI code (MemoryDialog, commands, etc.)

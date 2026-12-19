@@ -403,12 +403,25 @@ function uncoveredParkedPrefix(
   return skippedHistory;
 }
 
+/**
+ * Opt-in stable extractor input (#15493): the parent's CURATED history and the
+ * index this run's input starts at. The start index is pinned per extraction
+ * epoch, so consecutive runs send a byte-identical prefix before the task
+ * prompt and the provider's implicit prefix cache can be reused. See
+ * `extract-window.ts` for the epoch rules.
+ */
+export interface AutoMemoryExtractionHistoryWindow {
+  curatedHistory: Content[];
+  windowStart: number;
+}
+
 export async function runAutoMemoryExtractionByAgent(
   config: Config,
   projectRoot: string,
   skippedHistory: Content[] = [],
   abortSignal?: AbortSignal,
   owner = config.getProjectMemoryOwner?.(),
+  historyWindow?: AutoMemoryExtractionHistoryWindow,
 ): Promise<AutoMemoryExtractionExecutionResult> {
   abortSignal?.throwIfAborted();
   const cacheSafe = getCacheSafeParams(config.getSessionId());
@@ -421,15 +434,41 @@ export async function runAutoMemoryExtractionByAgent(
   // Render the parked slice as the capture rendered the tail: the same
   // placeholders keep stripped media from shipping again, and let media
   // entries prove coverage.
-  const parked = slimCompactionInput(
-    skippedHistory,
-    config.getEffectiveInputModalities(),
-  ).slimmedHistory;
-  const tail = cacheSafe.history.slice(-EXTRACT_TAIL_ENTRIES);
-  const extraHistory = buildAgentHistory([
-    ...uncoveredParkedPrefix(parked, tail),
-    ...tail,
-  ]);
+  const parked =
+    skippedHistory.length === 0
+      ? []
+      : slimCompactionInput(
+          skippedHistory,
+          config.getEffectiveInputModalities(),
+        ).slimmedHistory;
+  let extraHistory: Content[];
+  if (historyWindow) {
+    // With a coverage cursor the window seed is never later than the last
+    // covered curated index, so a parked #13004 slice normally sits inside it.
+    // A first or rebased epoch has no coverage yet and seeds at the last-40
+    // tail, which can sit after the parked turns — so prove coverage with the
+    // existing content proof instead of trusting the window. The unproven
+    // residue is the older prefix of the parked slice, so it stays BEFORE the
+    // window entries, matching main's [residue, tail] order: the model reads
+    // history in order, and appending older turns after newer ones (an old
+    // instruction after its correction) can invert precedence. On a
+    // coverage-less or evicted-pin run the prefix cache is being established
+    // anyway; steady-state runs keep byte-identical pinned prefixes.
+    const windowEntries = slimCompactionInput(
+      historyWindow.curatedHistory.slice(historyWindow.windowStart),
+      config.getEffectiveInputModalities(),
+    ).slimmedHistory;
+    extraHistory = buildAgentHistory([
+      ...uncoveredParkedPrefix(parked, windowEntries),
+      ...windowEntries,
+    ]);
+  } else {
+    const tail = cacheSafe.history.slice(-EXTRACT_TAIL_ENTRIES);
+    extraHistory = buildAgentHistory([
+      ...uncoveredParkedPrefix(parked, tail),
+      ...tail,
+    ]);
+  }
 
   const { topicSummaries, keywordVocabularySnapshot } =
     await buildExistingMemoryContext(projectRoot, owner);
