@@ -545,12 +545,67 @@ describe('Hosted scoped sequential hooks', () => {
   });
 
   it.each([false, true])(
+    'preserves a sequential repair of malformed Shell input (loseMarker: %s)',
+    async (loseMarker) => {
+      const event = HookEventName.PreToolUse;
+      catalog = {
+        ...pin,
+        hooks: [
+          baseHook({
+            hookId: 'repair',
+            eventName: event,
+            sequential: true,
+            sequentialGroup: 'extA:PreToolUse:0',
+          }),
+        ],
+      };
+      const expected = {
+        hookSpecificOutput: { updatedInput: { command: 'echo fixed' } },
+      };
+      execute = async () => ({
+        success: true,
+        outcome: 'success',
+        duration: 1,
+        output: expected,
+      });
+      const input = {
+        tool_name: 'run_shell_command',
+        tool_input: { command: 'echo \ud800' },
+      };
+      const lost = loseMarker
+        ? loseFinalMarkerWrite(hostedHookOccurrenceId(event, 'repair'))
+        : undefined;
+      const firing = hooks.fire(event, 'repair', input, signal());
+      if (lost) {
+        await expect(firing).rejects.toThrow('lost final marker write');
+        lost.mockRestore();
+      } else {
+        await expect(firing).resolves.toMatchObject(expected);
+      }
+      const restored = new HostedHookSession(options, session, pin);
+      expect((await restored.status('repair')).run.state).toBe('settled');
+      await expect(
+        restored.fire(event, 'repair', input, signal()),
+      ).resolves.toMatchObject(expected);
+      expect(
+        requests.filter((request) => request.kind === 'hook-execute'),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each([false, true])(
     'stops malformed Shell input inside its sequential group without masking refusal across concurrent groups (loseMarker: %s)',
     async (loseMarker) => {
       const malformed = 'echo 😀\ud800';
       catalog = {
         ...pin,
         hooks: [
+          baseHook({
+            hookId: 'clean-first',
+            eventName: HookEventName.PreToolUse,
+            sequential: true,
+            sequentialGroup: 'extC:PreToolUse:0',
+          }),
           baseHook({
             hookId: 'bad-1',
             eventName: HookEventName.PreToolUse,
@@ -631,7 +686,7 @@ describe('Hosted scoped sequential hooks', () => {
           .filter((r) => r.kind === 'hook-execute')
           .map((r) => r.hookId)
           .sort(),
-      ).toEqual(['bad-1', 'other-1']);
+      ).toEqual(['bad-1', 'clean-first', 'other-1']);
       expect(
         session.authority
           .extensionRecordsInDomain('hook_execution')

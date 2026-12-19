@@ -863,7 +863,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'unless released early by hard/critical memory pressure, ' +
           'maxSessions admission eviction, worktree reset, condemned-channel ' +
           'drain, or explicit teardown. 0 = disabled (immediate close). ' +
-          'Default: 90000.',
+          'Default: 300000.',
       })
       .option('max-sessions-per-child', {
         type: 'number',

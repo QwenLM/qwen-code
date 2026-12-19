@@ -1569,6 +1569,7 @@ export class HostedHookSession {
             : 0;
         const orderedResults: Array<HookExecutionResult | undefined> =
           new Array(plan.hooks.length);
+        let firstGroupInput = planInput;
         const groupOutcomes: Array<{
           inputLimitExceeded: boolean;
           malformedInput?: HookInput;
@@ -1617,6 +1618,7 @@ export class HostedHookSession {
                 break;
               }
             }
+            if (groupIndex === 0) firstGroupInput = groupInput;
             groupOutcomes[groupIndex] = {
               inputLimitExceeded: groupInputLimitExceeded,
               malformedInput: groupMalformedInput,
@@ -1635,7 +1637,7 @@ export class HostedHookSession {
         }
         effectiveInput =
           groupOutcomes.find((outcome) => outcome.malformedInput !== undefined)
-            ?.malformedInput ?? planInput;
+            ?.malformedInput ?? firstGroupInput;
       } else if (plan.sequential) {
         let inputModified = false;
         const reservedBytes = await this.messagesByteLength(plan.messagesRef);
@@ -2406,6 +2408,7 @@ export class HostedHookSession {
         if (!execution) return record;
         orderedResults[index] = execution;
       }
+      let firstGroupInput: HookInput | undefined;
       let refusalInput: HookInput | undefined;
       for (const group of sequentialGroups) {
         let groupInput: HookInput = { ...structuredClone(planInput) };
@@ -2423,11 +2426,12 @@ export class HostedHookSession {
             break;
           }
         }
+        firstGroupInput ??= groupInput;
       }
       for (const result of orderedResults) {
         if (result) results.push(result);
       }
-      effectiveInput = refusalInput ?? planInput;
+      effectiveInput = refusalInput ?? firstGroupInput ?? planInput;
     } else {
       const reservedBytes = plan.sequential
         ? await this.messagesByteLength(plan.messagesRef)
