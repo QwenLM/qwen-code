@@ -15,7 +15,7 @@
    - 指示 Dream 去除重复解释与附带排查日志，保留当前结论、适用范围、例外、证据与待验证冲突，绝不单纯因年代或长度丢弃事实。
    - 对齐 Claude Code 的删除模型，继续使用现有经过运行时目标校验的 `.dream-operations.json`（`delete` / `dedupe` / `split`），不再由 Dream 自动创建或写入 `archive/`（同时保留 #20362 对用户手工 `archive/` 的只读隔离语义）。
 3. **改写安全保护**：拦截 Dream 对 `pinned/` 的修改或删除；当改写产生非法文档时，在确认磁盘字节仍等于失败快照的前提下恢复原文件（或清理新建的非法文件），并在失败运行连同 `pinned/` 目录一起删除时重建该目录，保证其原始文件仍被恢复。回滚字节或删除新建文件都必须具备代理自报的写入集合：字节等于失败快照只能证明快照之后未被改动，无法证明是谁写入的，因此无归因的改动（并发编辑或尚未写完的新建主题，无论是否位于 `pinned/`）会保留在磁盘上、本次运行直接失败，而不会被覆盖。中途异常时代理不会给出写入集合，因此该路径只恢复被删除的受保护文件——它只在路径为空处写入，不需要归因。
-4. **仅聚合计数的结果上报**：返回结构化的 `DreamCompactionReport` 与确定性的 `systemMessage`（`topics X->Y, body A->B chars, index C->D chars, omitted E->F (shortened S, merged M, deleted D, deferred R).`），不暴露任何文件名或记忆正文；`deferred` 只统计运行后仍未进入受限批次的关注候选数，不把已处理但仍然超长或被索引省略的文件计入。扫描失败时上报指标不可用，绝不伪造零计数。
+4. **仅聚合计数的结果上报**：返回结构化的 `DreamCompactionReport` 与确定性的 `systemMessage`（`topics X->Y, body A->B chars, index C->D chars, omitted E->F (shortened S, merged M, deleted D, deferred R).`），不暴露任何文件名或记忆正文；`deferred` 统计本次运行受限批次之外未能处理的关注候选数，与优先级提示中延后到后续运行的数字一致，不把仅因已处理文件仍然超长或被索引省略而剩余的候选计入。扫描失败时上报指标不可用，绝不伪造零计数。
 
 ### 范围外
 

@@ -193,8 +193,8 @@ describe('dream-compaction', () => {
         hardOversizedTopics: 1,
       },
       candidates: [],
-      totalCandidates: 3,
-      deferredCandidateCount: 0,
+      totalCandidates: 13,
+      deferredCandidateCount: 1,
     };
     const afterPlan: DreamCompactionPlan = {
       metrics: {
@@ -206,8 +206,8 @@ describe('dream-compaction', () => {
         hardOversizedTopics: 0,
       },
       candidates: [],
-      totalCandidates: 13,
-      deferredCandidateCount: 1,
+      totalCandidates: 7,
+      deferredCandidateCount: 0,
     };
     const report = buildDreamCompactionReport({
       beforePlan,
@@ -227,12 +227,12 @@ describe('dream-compaction', () => {
     // a remaining candidate, not work this batch deferred.
     expect(
       buildDreamCompactionReport({
-        beforePlan,
-        afterPlan: {
-          ...afterPlan,
+        beforePlan: {
+          ...beforePlan,
           totalCandidates: 1,
           deferredCandidateCount: 0,
         },
+        afterPlan,
         shortenedEntries: 1,
         mergedEntries: 0,
         deletedEntries: 0,

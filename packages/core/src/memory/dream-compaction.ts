@@ -293,7 +293,9 @@ export function buildDreamCompactionReport(params: {
     shortenedEntries: params.shortenedEntries,
     mergedEntries: params.mergedEntries,
     deletedEntries: params.deletedEntries,
-    deferredEntries: params.afterPlan.deferredCandidateCount,
+    // The batch this run was given, not what remains afterwards: the priority
+    // prompt reports the same pre-run count as "deferred for later runs".
+    deferredEntries: params.beforePlan.deferredCandidateCount,
   };
 }
 
