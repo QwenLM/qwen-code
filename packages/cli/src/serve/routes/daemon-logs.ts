@@ -230,19 +230,27 @@ function redactEscapedJsonPairs(line: string): string {
   while (index < tokens.length - 1) {
     const keyOpen = tokens[index]!;
     const keyClose = tokens[index + 1]!;
-    if (!closesEscapedValue(keyOpen, keyClose)) {
+    ESCAPED_COLON_RE.lastIndex = keyClose.end;
+    const colon = ESCAPED_COLON_RE.exec(line);
+    if (!colon) {
+      index += 1;
+      continue;
+    }
+    // A writer that escapes quotes without doubling backslashes spells a
+    // backslash-terminated key's close one level deeper; the separator right
+    // after it proves it closes the key rather than being an inner quote.
+    const closesKey =
+      closesEscapedValue(keyOpen, keyClose) ||
+      (keyClose.unicode === keyOpen.unicode &&
+        keyClose.char === keyOpen.char &&
+        keyClose.run > keyOpen.run);
+    if (!closesKey) {
       index += 1;
       continue;
     }
     // A key may itself end in escaped backslashes; they are not part of its name.
     const key = line.slice(keyOpen.end, keyClose.start).replace(/\\+$/, '');
     if (!key || key.includes(':') || !ESCAPED_KEY_SUFFIX_RE.test(key)) {
-      index += 1;
-      continue;
-    }
-    ESCAPED_COLON_RE.lastIndex = keyClose.end;
-    const colon = ESCAPED_COLON_RE.exec(line);
-    if (!colon) {
       index += 1;
       continue;
     }

@@ -885,6 +885,7 @@ describe('registerDaemonLogsRoutes', () => {
       `2026-12-19T00:01:12.000Z [WARN] [DAEMON] payload={"api key":"spaceKeySecret","user":"BENIGN_SPACE_ALICE"}`,
       `2026-12-19T00:01:13.000Z [WARN] [DAEMON] x api key=spaceHeaderSecret status=200`,
       String.raw`2026-12-19T00:01:14.000Z [WARN] [DAEMON] {\"password\":C:\dir\bsPathSecret}`,
+      String.raw`2026-12-19T00:01:15.000Z [WARN] [DAEMON] {\"password\\\":\"keyBsSecret\"}`,
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
@@ -910,6 +911,7 @@ describe('registerDaemonLogsRoutes', () => {
       'spaceKeySecret',
       'spaceHeaderSecret',
       'bsPathSecret',
+      'keyBsSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probeRes = await fetch(
