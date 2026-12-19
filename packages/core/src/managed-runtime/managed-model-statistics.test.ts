@@ -338,6 +338,17 @@ describe('bounded Managed model statistics', () => {
       'totalOutputSpeedTokens',
       'totalOutputSpeedDurationMs',
     ] as const;
+    const V2_SAMPLE_FIELDS = [
+      'startedAt',
+      'model',
+      'turnId',
+      'attemptId',
+      'firstVisibleOffsetMs',
+      'inputTokens',
+      'cachedTokens',
+      'thoughtsTokens',
+      'totalTokens',
+    ];
     const speedSums = (timing: Timing) => ({
       totalTimedGenerationMs: timing.totalTimedGenerationMs,
       totalOutputSpeedTokens: timing.totalOutputSpeedTokens,
@@ -362,7 +373,13 @@ describe('bounded Managed model statistics', () => {
       for (const { timing } of buckets)
         for (const field of SPEED_FIELDS) delete timing[field];
       statistics.version = 1;
-      statistics.recent = statistics.recent.slice(-recentLimit);
+      statistics.recent = statistics.recent
+        .slice(-recentLimit)
+        .map((sample) => {
+          const v1Sample: Record<string, unknown> = { ...sample };
+          for (const key of V2_SAMPLE_FIELDS) delete v1Sample[key];
+          return v1Sample as unknown as typeof sample;
+        });
       return { statistics, recorded };
     };
     const call = (
@@ -397,6 +414,38 @@ describe('bounded Managed model statistics', () => {
       );
       expect(speedSums(statistics.models[0]!.metrics.timing)).toEqual(
         speedSums(recorded.models[0]!.metrics.timing),
+      );
+    });
+
+    it('rebuilds each source, model and overflow bucket from its own samples', () => {
+      // Sources and models differ in generation windows; 17 models push the
+      // last one, a short reply, into the overflow bucket while every sample is
+      // still retained.
+      const calls: Array<Partial<ModelInvocationObservation>> = [
+        { ...call(700, 200), source: 'main', model: 'model-0' },
+        { ...call(60, 100), source: 'hook', model: 'model-0' },
+        { ...call(300, 50), source: 'compression', model: 'model-1' },
+        ...Array.from({ length: 15 }, (_, index) => ({
+          ...call(index === 14 ? 60 : 120 + index * 10, 40),
+          source: 'main' as const,
+          model: `model-${index + 2}`,
+        })),
+      ];
+      const { statistics, recorded } = legacy(calls);
+      expect(recorded.overflow.requests.total).toBe(1);
+      upgradeManagedModelStatisticsToV2(statistics);
+      for (const source of ['main', 'hook', 'compression'] as const)
+        expect(speedSums(statistics.sources[source].timing)).toEqual(
+          speedSums(recorded.sources[source].timing),
+        );
+      expect(speedSums(statistics.overflow.timing)).toEqual(
+        speedSums(recorded.overflow.timing),
+      );
+      expect(statistics.models).toHaveLength(16);
+      statistics.models.forEach((model, index) =>
+        expect(speedSums(model.metrics.timing)).toEqual(
+          speedSums(recorded.models[index]!.metrics.timing),
+        ),
       );
     });
 
