@@ -750,4 +750,122 @@ describe('useVoiceCapture parallel connect', () => {
     });
     expect(track.stop).toHaveBeenCalledOnce();
   });
+
+  it('does not rebuild audio after stop tears down a pending audio startup', async () => {
+    vi.useFakeTimers();
+    let resolveResume: () => void = () => undefined;
+    const resume = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        }),
+    );
+    class SuspendedAudioContext extends MockAudioContext {
+      override state = 'suspended';
+      override resume = resume;
+    }
+    Object.defineProperty(window, 'AudioContext', {
+      value: SuspendedAudioContext,
+      configurable: true,
+    });
+    const result = await renderHookHost();
+    act(() => {
+      result.start();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const ws = MockWebSocket.latest;
+    const context = MockAudioContext.latest;
+    if (!ws || !context) throw new Error('capture resources were not created');
+    expect(resume).toHaveBeenCalledOnce();
+    expect(track.stop).not.toHaveBeenCalled();
+
+    act(() => {
+      result.stop();
+    });
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(context.close).toHaveBeenCalledOnce();
+    expect(capture?.status).toBe('connecting');
+
+    await act(async () => {
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('connecting');
+    expect(MockAudioContext.latestProcessor).toBeUndefined();
+    expect(ws.sent).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(onError).toHaveBeenCalledWith(
+      'Voice capture timed out while starting.',
+    );
+    expect(capture?.status).toBe('error');
+    expect(ws.readyState).toBe(3);
+  });
+
+  it('does not rebuild audio after stop tears down a pending post-mic resume', async () => {
+    vi.useFakeTimers();
+    let resolveResume: () => void = () => undefined;
+    const resume = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        }),
+    );
+    const getUserMedia = vi.fn(async () => {
+      const context = MockAudioContext.latest!;
+      context.state = 'interrupted';
+      context.resume = resume;
+      return { getTracks: () => [track] };
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+    const result = await renderHookHost();
+    act(() => {
+      result.start();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const ws = MockWebSocket.latest;
+    const context = MockAudioContext.latest;
+    if (!ws || !context) throw new Error('capture resources were not created');
+    expect(resume).toHaveBeenCalledOnce();
+    expect(track.stop).not.toHaveBeenCalled();
+
+    act(() => {
+      result.stop();
+    });
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(context.close).toHaveBeenCalledOnce();
+    expect(capture?.status).toBe('connecting');
+
+    await act(async () => {
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('connecting');
+    expect(MockAudioContext.latestProcessor).toBeUndefined();
+    expect(ws.sent).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(onError).toHaveBeenCalledWith(
+      'Voice capture timed out while starting.',
+    );
+    expect(capture?.status).toBe('error');
+    expect(ws.readyState).toBe(3);
+  });
 });

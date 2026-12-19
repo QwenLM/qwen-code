@@ -284,6 +284,7 @@ describe('useVoiceCapture', () => {
 
       expect(capture?.status).toBe('idle');
       expect(close).toHaveBeenCalledOnce();
+      expect(track.stop).toHaveBeenCalledOnce();
       const ws = MockWebSocket.latest;
       expect(ws?.readyState).toBe(3);
       expect(ws?.sent).not.toContain(JSON.stringify({ type: 'start' }));

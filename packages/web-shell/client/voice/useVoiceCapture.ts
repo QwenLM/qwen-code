@@ -542,14 +542,24 @@ export function useVoiceCapture({
             },
           );
         const [stream] = await Promise.all([streamPromise, contextReady]);
-        if (!snapshotIsCurrent(snapshot)) return;
+        if (
+          !snapshotIsCurrent(snapshot) ||
+          resourcesRef.current.context !== context
+        ) {
+          return;
+        }
 
         availability?.assertAvailable();
         // iOS Safari can interrupt or suspend the context while getUserMedia
         // switches AVAudioSession to PlayAndRecord.
         if (context.state !== 'running') {
           await resumeAudioContextAfterMic(context);
-          if (!snapshotIsCurrent(snapshot)) return;
+          if (
+            !snapshotIsCurrent(snapshot) ||
+            resourcesRef.current.context !== context
+          ) {
+            return;
+          }
         }
 
         const source = context.createMediaStreamSource(stream);
@@ -568,7 +578,7 @@ export function useVoiceCapture({
             event.inputBuffer.getChannelData(0),
           );
           setAudioLevel(level);
-          if (wsOpen) {
+          if (started) {
             if (ws.readyState === WebSocket.OPEN) ws.send(pcm);
           } else {
             if (bufferedPcmBytes + pcm.byteLength > MAX_BUFFERED_PCM_BYTES) {
