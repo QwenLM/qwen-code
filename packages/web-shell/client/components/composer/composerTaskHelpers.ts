@@ -11,15 +11,78 @@ import { formatRuntime } from '../../utils/formatRuntime';
 
 const SHELL_BOILERPLATE_LINE_RE =
   /^(?:export\s+\S|set\s+[-+]|shopt\s+[-+]|unset\s+\S|umask\s+\S)/;
-const LEADING_ENV_ASSIGNMENT_RE =
-  /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)\s+)+/;
 const LEADING_BOILERPLATE_SEGMENT_RE =
   /^(?:export\s+.+|set\s+[-+].+|shopt\s+[-+].+|unset\s+.+|umask\s+.+|cd\s+.+)$/;
-// The unquoted alternative excludes quote characters so it cannot consume the
-// same span as the quoted ones: overlapping alternatives give each assignment
-// two parses, and the `$` anchor then explores 2^k of them on a failing chain.
-const PURE_ENV_ASSIGNMENT_SEGMENT_RE =
-  /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"']+)(?:\s+|$))+$/;
+
+/**
+ * End of the shell word starting at `start`, or -1 when it is unterminated.
+ * Assignments are scanned instead of matched with a regex: an unquoted value
+ * can itself hold whitespace (`FOO=$(echo hi)`, `FOO=bar\ baz`), and regex
+ * alternatives covering that overlap, giving each assignment two parses that
+ * a `$` anchor explores 2^k of on a failing chain.
+ */
+function shellWordEnd(text: string, start: number): number {
+  let quote: '"' | "'" | '`' | null = null;
+  let depth = 0;
+  let expectExpansion = false;
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (quote) {
+      if (quote === '"' && ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 2;
+      expectExpansion = false;
+      continue;
+    }
+    if (depth === 0 && (/\s/.test(ch) || '|&;'.includes(ch))) break;
+    if (ch === '$') {
+      expectExpansion = true;
+    } else if ((ch === '(' || ch === '{') && (expectExpansion || depth > 0)) {
+      depth += 1;
+      expectExpansion = false;
+    } else if ((ch === ')' || ch === '}') && depth > 0) {
+      depth -= 1;
+      expectExpansion = false;
+    } else {
+      expectExpansion = false;
+      if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    }
+    i += 1;
+  }
+  if (quote || depth !== 0) return -1;
+  return Math.min(i, text.length);
+}
+
+/**
+ * Length of the leading `NAME=value ` run. An assignment counts only when its
+ * value ends at whitespace or the end of the segment, so `A=1|x` keeps its
+ * operator rather than being stripped down to `|x`.
+ */
+function leadingEnvAssignmentsEnd(segment: string): number {
+  const nameRe = /[A-Za-z_][A-Za-z0-9_]*=/y;
+  let end = 0;
+  let i = 0;
+  while (i < segment.length) {
+    nameRe.lastIndex = i;
+    const name = nameRe.exec(segment);
+    if (!name) break;
+    const valueEnd = shellWordEnd(segment, i + name[0].length);
+    if (valueEnd < 0) break;
+    if (valueEnd < segment.length && !/\s/.test(segment[valueEnd]!)) break;
+    end = valueEnd;
+    i = valueEnd;
+    while (i < segment.length && /\s/.test(segment[i]!)) i += 1;
+  }
+  return end;
+}
 
 function splitChainedSegments(line: string): string[] {
   const segments: string[] = [];
@@ -358,7 +421,7 @@ export function formatShellTaskSummary(
       (segment) =>
         hasUnquotedPipeOrBackground(segment) ||
         (!LEADING_BOILERPLATE_SEGMENT_RE.test(segment) &&
-          !PURE_ENV_ASSIGNMENT_SEGMENT_RE.test(segment)),
+          leadingEnvAssignmentsEnd(segment) !== segment.length),
     );
     if (!meaningful) continue;
     if (
@@ -368,7 +431,9 @@ export function formatShellTaskSummary(
     ) {
       continue;
     }
-    const stripped = meaningful.replace(LEADING_ENV_ASSIGNMENT_RE, '').trim();
+    const stripped = meaningful
+      .slice(leadingEnvAssignmentsEnd(meaningful))
+      .trim();
     if (stripped) return collapseSpaces(stripped);
   }
 

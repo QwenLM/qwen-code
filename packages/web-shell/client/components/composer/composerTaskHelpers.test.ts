@@ -296,4 +296,20 @@ describe('composerTaskHelpers', () => {
     );
     expect(formatShellTaskSummary('A=foo"bar')).toBe('A=foo"bar');
   });
+
+  it('keeps an unquoted value that holds whitespace inside one assignment', () => {
+    // Cutting at the first space turned the value's tail into the summary.
+    expect(formatShellTaskSummary('FOO=$(echo hi) && npm test')).toBe(
+      'npm test',
+    );
+    expect(formatShellTaskSummary('FOO=bar\\ baz && npm test')).toBe(
+      'npm test',
+    );
+    expect(formatShellTaskSummary('FOO=${A:-x y} && npm test')).toBe(
+      'npm test',
+    );
+    // An operator still ends the word, so the segment is not a pure assignment.
+    expect(formatShellTaskSummary('A=1|x')).toBe('A=1|x');
+    expect(formatShellTaskSummary('A=1>out npm test')).toBe('npm test');
+  });
 });
