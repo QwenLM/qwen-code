@@ -2265,6 +2265,26 @@ describe('idle suspension', () => {
     return clientId;
   }
 
+  // A failed attempt must not leak a resident session into the next retry.
+  async function discardResidentSession(server: Server, clientId?: string) {
+    const removed = await headers(
+      supertest(server).delete(`/session/${SESSION_ID}`),
+    );
+    if (removed.status !== 409 || !clientId) return;
+    await headers(supertest(server).post(`/session/${SESSION_ID}/cancel`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({});
+    await vi.waitFor(
+      async () => {
+        const { status, body } = await statusOf(server, clientId);
+        const idle = status === 404 || body?.['hasActivePrompt'] === false;
+        expect(idle).toBe(true);
+      },
+      { timeout: shellRecoveryTransitionTimeoutMs },
+    );
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+  }
+
   async function savedShellCall(
     saved: Awaited<ReturnType<typeof mockPublicShellApproval>>['saved'],
     shellLane = false,
@@ -2973,33 +2993,8 @@ describe('idle suspension', () => {
             { timeout: shellRecoveryTransitionTimeoutMs },
           );
       } finally {
-        if (activeServer) {
-          const removed = await headers(
-            supertest(activeServer).delete(`/session/${SESSION_ID}`),
-          );
-          if (removed.status === 409 && activeClientId) {
-            const serverToClose = activeServer;
-            const clientToClose = activeClientId;
-            await headers(
-              supertest(serverToClose).post(`/session/${SESSION_ID}/cancel`),
-            )
-              .set('X-Qwen-Client-Id', clientToClose)
-              .send({});
-            await vi.waitFor(
-              async () => {
-                const current = await statusOf(serverToClose, clientToClose);
-                expect(
-                  current.status === 404 ||
-                    current.body?.['hasActivePrompt'] === false,
-                ).toBe(true);
-              },
-              { timeout: shellRecoveryTransitionTimeoutMs },
-            );
-            await headers(
-              supertest(serverToClose).delete(`/session/${SESSION_ID}`),
-            );
-          }
-        }
+        if (activeServer)
+          await discardResidentSession(activeServer, activeClientId);
         wait?.mockRestore();
         saved.mockRestore();
         state.wakeDispatch = false;
