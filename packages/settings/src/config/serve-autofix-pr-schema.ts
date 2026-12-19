@@ -197,5 +197,83 @@ export const SERVE_AUTOFIX_PR_SETTING = {
         },
       },
     },
+    repair: {
+      type: 'object',
+      label: 'PR Repair Model Pool',
+      category: 'Advanced',
+      requiresRestart: true,
+      default: {},
+      description:
+        'Repair model pool with multi-channel failover, cooldowns, and automatic escalation after consecutive PR repair failures. Configured in user or system settings; repository workspace overrides are ignored for trust safety.',
+      showInDialog: false,
+      properties: {
+        modelServiceId: {
+          type: 'string',
+          label: 'Repair Model Service ID',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: '' as string,
+          description:
+            'Preferred ACP modelServiceId for PR repair rounds (for example "<model>(<provider>)" or a bare model ID). Leave empty to keep the session current model.',
+          showInDialog: false,
+        },
+        fallbackModelServiceIds: {
+          type: 'array',
+          label: 'Fallback Repair Model Service IDs',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: [] as string[],
+          items: {
+            type: 'string',
+          },
+          jsonSchemaOverride: {
+            type: 'array',
+            items: {
+              type: 'string',
+              maxLength: 256,
+            },
+            maxItems: 8,
+            default: [],
+          },
+          description:
+            'Ordered fallback ACP modelServiceIds (up to 8) tried when a repair channel hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, transient 5xx/overload errors, or is not registered.',
+          showInDialog: false,
+        },
+        escalationModelServiceId: {
+          type: 'string',
+          label: 'Escalation Repair Model Service ID',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: '' as string,
+          description:
+            'Optional stronger ACP modelServiceId automatically prioritized after consecutive failed repair rounds for a pull request.',
+          showInDialog: false,
+        },
+        escalateAfterConsecutiveFailures: {
+          type: 'integer',
+          label: 'Escalate After Consecutive Failures',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: 2 as number,
+          minimum: 1,
+          maximum: 10,
+          description:
+            'Number of consecutive failed repair rounds for a pull request before automatically escalating to escalationModelServiceId (integer 1-10, default 2).',
+          showInDialog: false,
+        },
+        cooldownMs: {
+          type: 'integer',
+          label: 'Repair Channel Cooldown (ms)',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: 120_000 as number,
+          minimum: 5_000,
+          maximum: 3_600_000,
+          description:
+            'Cooldown duration in milliseconds after a repair model channel hits a failover-eligible error (integer 5000-3600000, default 120000).',
+          showInDialog: false,
+        },
+      },
+    },
   },
 } as const satisfies SettingDefinition;

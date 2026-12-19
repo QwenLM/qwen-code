@@ -1361,7 +1361,8 @@ async function runPreparedHostedHarnessTextTurn(
       }
       if (maxRounds > 0 && round >= maxRounds)
         throw new HostedModelRoundLimitError();
-      await drainUserMessages(true);
+      // The end-of-round claim just ran; the next one follows this request.
+      if (!guidanceRequest) await drainUserMessages(true);
       seededResumeTokens = false;
       const declarations =
         (await input.toolTurn?.declarations(input.signal)) ?? [];

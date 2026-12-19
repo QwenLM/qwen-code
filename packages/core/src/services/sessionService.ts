@@ -45,6 +45,7 @@ import {
   type SessionCreationMetadata,
 } from './session-creation-metadata.js';
 import {
+  readSessionRecencyHead,
   readSessionReferenceHead,
   readSessionReferencePageRecords,
 } from './session-reference-service.js';
@@ -3792,7 +3793,19 @@ export class SessionService {
     const observed = staged
       ? await captureTranscriptIdentity(transcript)
       : undefined;
-    const item = await this.getSessionListItem(sessionId, state, false);
+    const head =
+      staged && observed
+        ? await readSessionRecencyHead(
+            transcript,
+            sessionId,
+            MAX_PROMPT_SCAN_LINES,
+            signal,
+            (cwd) =>
+              this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+          )
+        : undefined;
+    const item =
+      head ?? (await this.getSessionListItem(sessionId, state, false));
     signal?.throwIfAborted();
     if (!item) return undefined;
     const opts = { signal, allowSidecarWrite };
