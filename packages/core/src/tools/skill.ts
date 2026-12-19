@@ -45,6 +45,8 @@ export { buildSkillLlmContent } from './skill-utils.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  isBundledAutofixCi,
+  AutofixCiActivationError,
   AutofixPrActivationError,
   ReviewWorkflowActivationError,
   collectAvailableSkillEntries,
@@ -109,6 +111,10 @@ const SKILL_RESTORE_BLOCK_REASONS = {
  * does not register `/autofix-pr` either, so name that blocker instead of
  * pointing at an unregistered command.
  */
+const AUTOFIX_CI_INACTIVE_HINT =
+  'Skill "autofix-ci" is offered only while this session has activated ' +
+  '/autofix-ci. Start one with /autofix-ci.';
+
 const AUTOFIX_PR_NO_WATCH_HINT =
   'Skill "autofix-pr" is offered only while this session holds an ' +
   '/autofix-pr watch. Start one with /autofix-pr <pr>, or resume one with ' +
@@ -404,9 +410,11 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
         }
         if (!this.skillManager.isSkillActive(skill)) {
-          return isBundledAutofixPr(skill)
-            ? autofixPrInactiveHint(this.config)
-            : `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
+          if (isBundledAutofixPr(skill)) {
+            return autofixPrInactiveHint(this.config);
+          }
+          if (isBundledAutofixCi(skill)) return AUTOFIX_CI_INACTIVE_HINT;
+          return `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
         }
         return null;
       }
@@ -448,6 +456,22 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         return null;
       }
       return autofixPrInactiveHint(this.config);
+    }
+    if (
+      isBundledAutofixCi(knownSkill) &&
+      this.config.isSkillEnabled(knownSkill!)
+    ) {
+      if (
+        skillModelInvocationBlock(
+          this.config,
+          this.skillManager,
+          knownSkill!,
+          true,
+        ) === undefined
+      ) {
+        return null;
+      }
+      return AUTOFIX_CI_INACTIVE_HINT;
     }
 
     // Check file-based skills
@@ -904,6 +928,13 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       if (error instanceof AutofixPrActivationError) {
         debugLogger.warn(
           `autofix_pr tool activation failed while restoring skill "${skill.name}" on resume:`,
+          error,
+        );
+        return;
+      }
+      if (error instanceof AutofixCiActivationError) {
+        debugLogger.warn(
+          `autofix_ci tool activation failed while restoring skill "${skill.name}" on resume:`,
           error,
         );
         return;
@@ -1402,6 +1433,11 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           this.isSkillLoaded(this.skillName)
         ) {
           activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
+        } else if (
+          error instanceof AutofixCiActivationError &&
+          this.isSkillLoaded(this.skillName)
+        ) {
+          activationWarning = ` Warning: autofix_ci tool activation failed (${error.message}); autofix_ci tool may be unavailable.`;
         } else {
           throw error;
         }

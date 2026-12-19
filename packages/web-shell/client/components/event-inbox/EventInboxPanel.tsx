@@ -47,6 +47,7 @@ import {
 import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session-event-stream.js';
 import { useI18n } from '../../i18n';
 import { useWebShellPortalRoot } from '../../portalRoot';
+import { useCiGuardInboxAlerts } from '../autofixCi/use-ci-guard-inbox-alerts';
 import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_ORGANIZATION_FEATURE,
@@ -511,6 +512,30 @@ export function EventInboxPanel({
     [statusReport?.issues],
   );
 
+  const ciGuardEnabled =
+    (connection.capabilities?.features?.includes('autofix_ci_guard') ??
+      workspace.capabilities?.features?.includes('autofix_ci_guard')) === true;
+  const ciGuardTargets = useMemo(() => {
+    if (visibleWorkspaces && visibleWorkspaces.length > 0) {
+      return visibleWorkspaces
+        .filter((entry) => (entry.primary || entry.trusted) && entry.cwd)
+        .map((entry) => ({
+          id: entry.primary ? undefined : entry.id,
+          cwd: entry.cwd,
+        }));
+    }
+    const fallbackCwd = workspaceCwd || primaryCwd;
+    return fallbackCwd ? [{ cwd: fallbackCwd }] : [];
+  }, [primaryCwd, visibleWorkspaces, workspaceCwd]);
+  const { alerts: ciGuardAlerts, loaded: ciGuardLoaded } =
+    useCiGuardInboxAlerts({
+      enabled: ciGuardEnabled,
+      targets: ciGuardTargets,
+      baseUrl: workspace.baseUrl,
+      token: workspace.token,
+      restFetch: workspace.restFetch,
+    });
+
   const statusReportLoaded = statusReport !== undefined;
 
   useEffect(() => {
@@ -518,15 +543,19 @@ export function EventInboxPanel({
       reconcileEventInbox(prev, {
         cards,
         daemonIssues,
+        ciGuardAlerts,
         ackMap,
         now: Date.now(),
         cardsLoaded: !loading,
         issuesLoaded: statusReportLoaded,
+        ciGuardLoaded,
       }),
     );
   }, [
     ackMap,
     cards,
+    ciGuardAlerts,
+    ciGuardLoaded,
     daemonIssues,
     loading,
     statusReportLoaded,
@@ -1325,7 +1354,9 @@ export function EventInboxPanel({
                     <span className={styles.cardSessionTitle}>
                       {card
                         ? card.label
-                        : (item.daemonIssue?.message ?? item.entityKey)}
+                        : (item.ciGuardAlert?.reason ??
+                          item.daemonIssue?.message ??
+                          item.entityKey)}
                     </span>
                     {card && (
                       <InboxParent

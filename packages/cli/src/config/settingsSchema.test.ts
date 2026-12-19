@@ -35,6 +35,10 @@ import {
   MAX_CONCURRENT_SUB_SESSIONS_TOTAL,
   MAX_TRACKED_SPAWNED_SESSIONS,
 } from '../serve/create-sub-session.js';
+import {
+  CI_GUARD_LIMITS,
+  DEFAULT_CI_GUARD_CONFIG,
+} from '../commands/autofix-ci/types.js';
 
 describe('SettingsSchema', () => {
   it('bounds dialog numeric settings that previously lacked schema limits', () => {
@@ -332,6 +336,55 @@ describe('SettingsSchema', () => {
           trustedBotReportMarkers: { type: 'array' },
         },
       });
+    });
+
+    it('keeps the ciGuard schema defaults and bounds aligned with CLI constants', () => {
+      const props = getSettingsSchema().ciGuard.properties;
+      expect(props.enabled.default).toBe(DEFAULT_CI_GUARD_CONFIG.enabled);
+      expect(props.branch.default).toBe(DEFAULT_CI_GUARD_CONFIG.branch);
+      expect(props.workflows.default).toEqual(
+        DEFAULT_CI_GUARD_CONFIG.workflows,
+      );
+      expect(props.ignoreWorkflows.default).toEqual(
+        DEFAULT_CI_GUARD_CONFIG.ignoreWorkflows,
+      );
+      expect(props.pollIntervalMinutes).toMatchObject({
+        default: DEFAULT_CI_GUARD_CONFIG.pollIntervalMinutes,
+        minimum: CI_GUARD_LIMITS.minPollIntervalMinutes,
+        maximum: CI_GUARD_LIMITS.maxPollIntervalMinutes,
+      });
+      expect(props.mode.default).toBe(DEFAULT_CI_GUARD_CONFIG.mode);
+      expect(props.fixStrategy.default).toBe(
+        DEFAULT_CI_GUARD_CONFIG.fixStrategy,
+      );
+      expect(props.maxOpenFixPrs).toMatchObject({
+        default: DEFAULT_CI_GUARD_CONFIG.maxOpenFixPrs,
+        minimum: CI_GUARD_LIMITS.minMaxOpenFixPrs,
+        maximum: CI_GUARD_LIMITS.maxMaxOpenFixPrs,
+      });
+      expect(props.maxChangedFiles).toMatchObject({
+        default: DEFAULT_CI_GUARD_CONFIG.maxChangedFiles,
+        minimum: CI_GUARD_LIMITS.minMaxChangedFiles,
+        maximum: CI_GUARD_LIMITS.maxMaxChangedFiles,
+      });
+      expect(props.maxNetLines).toMatchObject({
+        default: DEFAULT_CI_GUARD_CONFIG.maxNetLines,
+        minimum: CI_GUARD_LIMITS.minMaxNetLines,
+        maximum: CI_GUARD_LIMITS.maxMaxNetLines,
+      });
+      expect(props.protectedPaths.default).toEqual(
+        DEFAULT_CI_GUARD_CONFIG.protectedPaths,
+      );
+      expect(props.autoRerunInfra.default).toBe(
+        DEFAULT_CI_GUARD_CONFIG.autoRerunInfra,
+      );
+      expect(props.infraFailurePatterns.default).toEqual(
+        DEFAULT_CI_GUARD_CONFIG.infraFailurePatterns,
+      );
+      expect(props.pushRemote.default).toBe(DEFAULT_CI_GUARD_CONFIG.pushRemote);
+      expect(props.closeStaleDraftOnGreen.default).toBe(
+        DEFAULT_CI_GUARD_CONFIG.closeStaleDraftOnGreen,
+      );
     });
 
     it('should have correct nested setting structure', () => {

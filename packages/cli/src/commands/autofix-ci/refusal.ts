@@ -1,0 +1,136 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { stripVTControlCharacters } from 'node:util';
+import type { ArgumentsCamelCase, CommandModule } from 'yargs';
+import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  GH_NOT_AUTHENTICATED_MESSAGE,
+  isGhAuthError,
+} from '../review/lib/gh.js';
+
+export const CI_REFUSAL_CODES = [
+  'busy',
+  'not_git_repo',
+  'invalid_config',
+  'settings_unreadable',
+  'not_prepared',
+  'worktree_untrusted',
+  'worktree_dirty',
+  'no_commits',
+  'diff_budget_exceeded',
+  'protected_path_touched',
+  'test_skip_detected',
+  'already_green',
+  'duplicate_remote_pr',
+  'max_open_prs_reached',
+  'no_failed_job',
+  'rerun_failed',
+  'push_failed',
+  'pr_create_failed',
+  'failed',
+] as const;
+
+export type CiRefusalCode = (typeof CI_REFUSAL_CODES)[number];
+
+export type CiRefusalNext =
+  | 'retry'
+  | 'triage_only'
+  | 'reconcile'
+  | 'cleanup'
+  | 'report';
+
+export function ciNextStep(code: CiRefusalCode): CiRefusalNext {
+  switch (code) {
+    case 'busy':
+      return 'retry';
+    case 'diff_budget_exceeded':
+    case 'protected_path_touched':
+    case 'test_skip_detected':
+    case 'max_open_prs_reached':
+      return 'triage_only';
+    case 'already_green':
+      return 'reconcile';
+    case 'worktree_dirty':
+    case 'worktree_untrusted':
+      return 'cleanup';
+    default:
+      return 'report';
+  }
+}
+
+export class AutofixCiRefusal extends Error {
+  readonly code: CiRefusalCode;
+  readonly next: CiRefusalNext;
+
+  constructor(code: CiRefusalCode, message: string, next?: CiRefusalNext) {
+    super(message);
+    this.name = 'AutofixCiRefusal';
+    this.code = code;
+    this.next = next ?? ciNextStep(code);
+  }
+}
+
+/** Keeps the serialized refusal line well inside the tool's stderr tail cap. */
+export const MAX_REFUSAL_MESSAGE = 8000;
+
+/* eslint-disable no-control-regex */
+const UNSAFE =
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
+/* eslint-enable no-control-regex */
+
+function errorMessage(err: unknown): string {
+  const raw = isGhAuthError(err)
+    ? GH_NOT_AUTHENTICATED_MESSAGE
+    : err instanceof Error
+      ? err.message
+      : String(err);
+  return stripVTControlCharacters(raw).replace(UNSAFE, '');
+}
+
+function boundMessage(whole: string): string {
+  const collapsed = whole.replace(/\s+/g, ' ').trim();
+  let message = collapsed;
+  for (
+    let half = MAX_REFUSAL_MESSAGE / 2;
+    JSON.stringify(message).length > MAX_REFUSAL_MESSAGE && half >= 1;
+    half = Math.floor(half / 2)
+  ) {
+    message = `${collapsed.slice(0, half)} … ${collapsed.slice(-half)}`;
+  }
+  return message;
+}
+
+export interface CiRefusalLine {
+  refused: CiRefusalCode;
+  next: CiRefusalNext;
+  message: string;
+}
+
+export function ciRefusalLine(err: unknown): CiRefusalLine {
+  const code: CiRefusalCode =
+    err instanceof AutofixCiRefusal ? err.code : 'failed';
+  const next: CiRefusalNext =
+    err instanceof AutofixCiRefusal ? err.next : ciNextStep(code);
+  return { refused: code, next, message: boundMessage(errorMessage(err)) };
+}
+
+export function reportCiRefusal(err: unknown): void {
+  writeStderrLine(JSON.stringify(ciRefusalLine(err)));
+  process.exitCode = 1;
+}
+
+export function withCiRefusalHandler<T>(
+  handler: (argv: ArgumentsCamelCase<T>) => void | Promise<void>,
+): NonNullable<CommandModule<object, T>['handler']> {
+  return async (argv) => {
+    try {
+      await handler(argv);
+    } catch (err) {
+      reportCiRefusal(err);
+    }
+  };
+}

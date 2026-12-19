@@ -279,6 +279,7 @@ export default {
   'toolDisplayName.CronList': '定时任务列表',
   'toolDisplayName.CronDelete': '删除定时任务',
   'toolDisplayName.AutofixPr': 'PR 自动修复',
+  'toolDisplayName.AutofixCi': 'CI 自动修复',
   'toolDisplayName.LoopWakeup': '循环唤醒',
   'toolDisplayName.CreateSubSession': '创建子会话',
   'toolDisplayName.ListSubSessions': '列出子会话',

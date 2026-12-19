@@ -53,6 +53,12 @@ export const SESSION_SKILL_MANAGER: unique symbol = Symbol.for(
  * withheld agent still resolves that route to `inline` and still gets no
  * listing.
  */
+export function isBundledAutofixCi(
+  skill: { level?: string; name: string } | undefined,
+): boolean {
+  return skill?.level === 'bundled' && skill.name === 'autofix-ci';
+}
+
 export function sessionSkillManager(config: Config): SkillManager | null {
   const recorded = (config as unknown as Record<symbol, unknown>)[
     SESSION_SKILL_MANAGER
@@ -700,6 +706,12 @@ export class AutofixPrActivationError extends Error {
   }
 }
 
+export class AutofixCiActivationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Applies every side effect a skill declares — `allowedTools` session allow
  * rules and frontmatter `hooks:` — behind the single folder-trust gate.
@@ -725,7 +737,8 @@ export async function applySkillSideEffects(
           | 'enableReviewWorkflow'
           | 'enableAutofixPrTool'
           | 'isWorkspaceAgentSession'
-        >)
+        > &
+        Partial<Pick<Config, 'enableAutofixCiTool'>>)
     | null
     | undefined,
   skill: SkillConfig,
@@ -777,6 +790,13 @@ export async function applySkillSideEffects(
       await config.enableAutofixPrTool();
     } catch (error) {
       throw new AutofixPrActivationError(error);
+    }
+  }
+  if (isBundledAutofixCi(skill)) {
+    try {
+      await config.enableAutofixCiTool?.();
+    } catch (error) {
+      throw new AutofixCiActivationError(error);
     }
   }
 }

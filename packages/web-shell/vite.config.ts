@@ -379,6 +379,9 @@ export default defineConfig(({ command }) => ({
       // above. The workspace-qualified form is already reached by the
       // `/workspace` prefix; only the primary's unqualified route needs this.
       '/autofix-pr': daemonProxy,
+      // Branch CI guard (`GET /autofix-ci/status`, `POST /autofix-ci/probe`,
+      // `PUT /autofix-ci/config`). Workspace-qualified forms use `/workspaces`.
+      '/autofix-ci': daemonProxy,
       // Token-usage dashboard (Daemon Status "统计" tab). Same reason as the
       // routes above — without it the SPA fallback returns index.html in dev and
       // the tab fails JSON parsing on `GET /usage/dashboard`.

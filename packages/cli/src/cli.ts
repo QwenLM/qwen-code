@@ -62,6 +62,10 @@ export const TOP_LEVEL_COMMANDS = [
     'autofix-pr <command>',
     'Internal helpers used by the /autofix-pr skill (PR worktree setup, change snapshot and its gate probe, CI logs, guarded push, replies, re-runs, the scheduled task, status, cleanup)',
   ],
+  [
+    'autofix-ci <command>',
+    'Internal helpers used by the /autofix-ci skill (branch CI guard probe, CI logs, infrastructure rerun, isolated worktree prepare, guardrail-checked Draft PR publish, reconcile, status, cleanup)',
+  ],
   ['auth', 'Configure authentication (removed)'],
   [
     'batch <command>',

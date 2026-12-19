@@ -483,6 +483,7 @@ describe('qwen serve — capabilities envelope', () => {
       'scheduled_task_gate',
       'autofix_pr_watches',
       'autofix_pr_watches_batch',
+      'autofix_ci_guard',
       'session_monitor_tool_correlation',
       'session_stats',
       'session_lsp',

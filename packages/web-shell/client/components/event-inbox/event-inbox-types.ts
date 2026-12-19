@@ -39,6 +39,7 @@ export type EventInboxKind =
   | 'sub_session_failed'
   | 'turn_errored'
   | 'daemon_issue'
+  | 'main_ci_guard'
   | 'pr_attention'
   | 'sub_session_completed'
   | 'turn_completed'
@@ -46,6 +47,18 @@ export type EventInboxKind =
   | 'pr_ready_to_merge'
   | 'background_running'
   | 'session_idle_resident';
+
+export interface EventInboxCiGuardAlert {
+  workspaceCwd: string;
+  repoLabel: string;
+  branch: string;
+  sig12?: string;
+  reason: string;
+  runUrl?: string;
+  prNumber?: number;
+  prUrl?: string;
+  severity?: 'p0' | 'p1';
+}
 
 export type EventInboxTab = 'inbox' | 'all' | 'resolved';
 
@@ -85,6 +98,8 @@ export interface EventInboxItem {
   parentLabel?: string;
   /** Backing issue payload for daemon-level health events. */
   daemonIssue?: DaemonStatusReportIssue;
+  /** Backing payload for branch CI guard alerts. */
+  ciGuardAlert?: EventInboxCiGuardAlert;
 }
 
 export type EventInboxResolutionReason = 'auto_resolved' | 'acked';
