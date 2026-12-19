@@ -49,7 +49,10 @@ import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
-import { ensureManagedLocalAssetManifestPaths } from './managed-local-assets-bridge.js';
+import {
+  ensureManagedLocalAssetManifestPaths,
+  readManagedLocalAssetManifestActivity,
+} from './managed-local-assets-bridge.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -594,8 +597,7 @@ export async function runManagedLocalServe(
               approvalMode,
               modelCount: models.length,
               ...(defaultModelId ? { defaultModelId } : {}),
-              mcpManifestActive: Boolean(assetManifestPaths.mcpManifestPath),
-              hookManifestActive: Boolean(assetManifestPaths.hookManifestPath),
+              ...readManagedLocalAssetManifestActivity(assetManifestPaths),
             },
           },
         },

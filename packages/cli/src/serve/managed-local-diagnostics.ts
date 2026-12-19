@@ -80,6 +80,7 @@ export interface ManagedLocalDiagnosticsDeps {
   processAlive?: (pid: number) => boolean;
   readLinuxProcStat?: (pid: number) => Promise<string | null>;
   readLinuxBootId?: () => Promise<string | null>;
+  readLinuxBootTimeSeconds?: () => Promise<number | null>;
   readProcessRssBytes?: (
     pids: readonly number[],
   ) => Promise<ReadonlyMap<number, number>>;
@@ -369,6 +370,22 @@ async function defaultReadLinuxBootId(): Promise<string | null> {
   }
 }
 
+async function defaultReadLinuxBootTimeSeconds(): Promise<number | null> {
+  if (process.platform !== 'linux') return null;
+  try {
+    return parseLinuxBootTimeSeconds(await readFile('/proc/stat', 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function parseLinuxBootTimeSeconds(statText: string): number | null {
+  const match = /^btime ([0-9]+)$/mu.exec(statText);
+  if (!match) return null;
+  const seconds = Number(match[1]);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
 function parseLinuxStartTicksAndState(
   statText: string,
 ): { state: string; ticks: string } | null {
@@ -656,6 +673,35 @@ function parseHarnessSuspension(
 
 const ISO_TIMESTAMP_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+// `/proc/<pid>/stat` starttime counts USER_HZ ticks since boot. USER_HZ is a
+// fixed 100 in the procfs ABI, independent of the kernel's CONFIG_HZ.
+const LINUX_USER_HZ = 100;
+
+export function resolveWorkerStartedAt(
+  started: string,
+  bootTimeSeconds: number | null,
+): string | null {
+  const trimmed = started.trim();
+  const instant = trimmed.startsWith('instant:')
+    ? trimmed.slice('instant:'.length)
+    : trimmed;
+  if (ISO_TIMESTAMP_RE.test(instant)) return toIsoTimestamp(instant);
+  const tickMatch = /^ticks:([0-9]+)$/u.exec(trimmed);
+  if (
+    !tickMatch ||
+    bootTimeSeconds === null ||
+    !Number.isSafeInteger(bootTimeSeconds) ||
+    bootTimeSeconds <= 0
+  ) {
+    return null;
+  }
+  const ticks = Number(tickMatch[1]);
+  if (!Number.isSafeInteger(ticks)) return null;
+  return toIsoTimestamp(
+    Math.round((bootTimeSeconds + ticks / LINUX_USER_HZ) * 1000),
+  );
+}
 
 function toIsoTimestamp(value: unknown): string | null {
   let ms: number;
@@ -1111,6 +1157,7 @@ async function readRuntimeWorkersSummary(
   processAlive: (pid: number) => boolean,
   readProcStat: (pid: number) => Promise<string | null>,
   readBootId: () => Promise<string | null>,
+  readBootTimeSeconds: () => Promise<number | null>,
 ): Promise<RuntimeWorkersScanResult> {
   if (!dataDirectory) {
     return {
@@ -1149,9 +1196,10 @@ async function readRuntimeWorkersSummary(
   }
 
   try {
-    const [names, currentBootId] = await Promise.all([
+    const [names, currentBootId, bootTimeSeconds] = await Promise.all([
       readdir(runtimeDir),
       readBootId(),
+      readBootTimeSeconds(),
     ]);
     const jsonNames = names.filter((name) => name.endsWith('.json'));
     const truncated = jsonNames.length > MAX_RUNTIME_WORKER_FILES;
@@ -1204,13 +1252,7 @@ async function readRuntimeWorkersSummary(
           : null;
       const started =
         typeof record['started'] === 'string' ? record['started'] : '';
-      const startedTrimmed = started.trim();
-      const startedInstant = startedTrimmed.startsWith('instant:')
-        ? startedTrimmed.slice('instant:'.length)
-        : startedTrimmed;
-      const startedAt = ISO_TIMESTAMP_RE.test(startedInstant)
-        ? toIsoTimestamp(startedInstant)
-        : null;
+      const startedAt = resolveWorkerStartedAt(started, bootTimeSeconds);
       const version =
         typeof record['version'] === 'number' &&
         Number.isInteger(record['version'])
@@ -1362,6 +1404,8 @@ export async function collectManagedLocalOpsStatus(
   const processAlive = deps.processAlive ?? isProcessAlive;
   const readProcStat = deps.readLinuxProcStat ?? defaultReadLinuxProcStat;
   const readBootId = deps.readLinuxBootId ?? defaultReadLinuxBootId;
+  const readBootTimeSeconds =
+    deps.readLinuxBootTimeSeconds ?? defaultReadLinuxBootTimeSeconds;
   const readRss = deps.readProcessRssBytes ?? readProcessRssBytes;
   const writerLeaseDurationMs =
     deps.writerLeaseDurationMs ?? DEFAULT_SQL_WRITER_LEASE_DURATION_MS;
@@ -1394,6 +1438,7 @@ export async function collectManagedLocalOpsStatus(
       processAlive,
       readProcStat,
       readBootId,
+      readBootTimeSeconds,
     ),
     readLogsAvailability(dataDirectory),
   ]);

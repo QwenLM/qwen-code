@@ -13,7 +13,11 @@ import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
-import { collectManagedLocalOpsStatus } from './managed-local-diagnostics.js';
+import {
+  collectManagedLocalOpsStatus,
+  parseLinuxBootTimeSeconds,
+  resolveWorkerStartedAt,
+} from './managed-local-diagnostics.js';
 import { readManagedLocalRuntimeMetadata } from './managed-local-runtime.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 
@@ -247,7 +251,20 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
   });
 
   it('deduplicates shared PIDs when summing totalManagedRssBytes and ignores malformed suspension or symlinked storage-meta', async () => {
-    await symlink('/etc/hosts', path.join(dataDir, 'storage-meta.json'));
+    // Point the symlink at *valid JSON* outside the data dir: a non-JSON target
+    // would be rejected as invalid_json even without O_NOFOLLOW, letting a
+    // guard-removal mutant survive.
+    const externalMeta = path.join(rootDir, 'external-storage-meta.json');
+    await writeFile(
+      externalMeta,
+      JSON.stringify({
+        schemaVersion: 1,
+        lastSuccessfulCliVersion: '9.9.9',
+        lastBackupAt: '2026-12-14T12:00:00.000Z',
+        lastBackupReason: 'version-upgrade',
+      }),
+    );
+    await symlink(externalMeta, path.join(dataDir, 'storage-meta.json'));
     await writeFile(
       path.join(dataDir, 'harness', HOSTED_HARNESS_HEALTH_FILENAME),
       JSON.stringify({
@@ -285,6 +302,79 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
     expect(status.harness.suspension).toBeUndefined();
     expect(status.storage.backupMeta).toEqual({ backupCount: 1 });
     expect(status.runtime?.totalManagedRssBytes).toBe(256 * 1024 * 1024);
+  });
+
+  it('derives startedAt for real Linux ticks:<n> worker records from boot time and fails closed without it', async () => {
+    const ticks = 12345;
+    const bootTimeSeconds = 1_766_000_000;
+    // Real `/proc/<pid>/stat` shape: starttime is field 22, i.e. index 19 after ')'.
+    const statText = `51001 (node) ${['S', ...Array(18).fill('0'), String(ticks)].join(' ')}\n`;
+    await writeFile(
+      path.join(dataDir, 'runtime', 'w-ticks.json'),
+      JSON.stringify({
+        state: 'READY',
+        pid: 51001,
+        started: `ticks:${ticks}`,
+        version: 2,
+        handle: JSON.stringify({
+          resourceId: 'worker-ticks-abcdef123456',
+          bootId: 'boot-1',
+        }),
+      }),
+    );
+
+    const deps = {
+      now: () => Date.parse('2026-12-15T00:00:20.000Z'),
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ status: 'UP', components: {} }), {
+          status: 200,
+        }),
+      processAlive: () => true,
+      readLinuxProcStat: async () => statText,
+      readLinuxBootId: async () => 'boot-1',
+      readProcessRssBytes: async () => new Map([[51001, 64 * 1024 * 1024]]),
+    } as const;
+
+    const withBootTime = await collectManagedLocalOpsStatus(makeOptions(), {
+      ...deps,
+      readLinuxBootTimeSeconds: async () => bootTimeSeconds,
+    });
+    expect(withBootTime.workers.items[0]).toMatchObject({
+      pid: 51001,
+      alive: true,
+      startedAt: '2025-12-17T19:35:23.450Z',
+    });
+
+    const withoutBootTime = await collectManagedLocalOpsStatus(makeOptions(), {
+      ...deps,
+      readLinuxBootTimeSeconds: async () => null,
+    });
+    expect(withoutBootTime.workers.items[0]?.startedAt).toBeUndefined();
+  });
+
+  it('parses btime and resolves worker start identities across ticks/instant/ISO forms', () => {
+    expect(
+      parseLinuxBootTimeSeconds('cpu  1 2 3\nbtime 1766000000\nprocesses 9\n'),
+    ).toBe(1_766_000_000);
+    expect(parseLinuxBootTimeSeconds('cpu  1 2 3\n')).toBeNull();
+    expect(parseLinuxBootTimeSeconds('btime 0\n')).toBeNull();
+    expect(parseLinuxBootTimeSeconds('btime not-a-number\n')).toBeNull();
+
+    expect(resolveWorkerStartedAt('ticks:0', 1_766_000_000)).toBe(
+      '2025-12-17T19:33:20.000Z',
+    );
+    expect(resolveWorkerStartedAt('ticks:12345', null)).toBeNull();
+    expect(resolveWorkerStartedAt('ticks:12345', 0)).toBeNull();
+    expect(resolveWorkerStartedAt('ticks:12345', -1)).toBeNull();
+    expect(resolveWorkerStartedAt('ticks:12345', 1.5)).toBeNull();
+    expect(resolveWorkerStartedAt('ticks:abc', 1_766_000_000)).toBeNull();
+    expect(
+      resolveWorkerStartedAt('instant:2026-12-15T00:00:05.000Z', null),
+    ).toBe('2026-12-15T00:00:05.000Z');
+    expect(resolveWorkerStartedAt('2026-12-15T00:00:05.000Z', null)).toBe(
+      '2026-12-15T00:00:05.000Z',
+    );
+    expect(resolveWorkerStartedAt('', 1_766_000_000)).toBeNull();
   });
 
   it('reads runtime metadata from manifest.json and jre/release without failing on missing files', async () => {
