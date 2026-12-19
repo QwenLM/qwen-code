@@ -651,6 +651,9 @@ function SessionOverviewPanelInner({
   const [sorting, setSorting] = useState<SortingState>([]);
   const [overviewViewState, setOverviewViewState] =
     useState<(typeof overviewViews)[number]>('sessions');
+  const [pendingTabFocus, setPendingTabFocus] = useState<
+    (typeof overviewViews)[number] | null
+  >(null);
   const [overviewRefreshVersion, setOverviewRefreshVersion] = useState(0);
   const [grouping, setGrouping] = useState<OverviewGrouping>(() =>
     readOverviewGroupingPreference(),
@@ -828,6 +831,13 @@ function SessionOverviewPanelInner({
   useEffect(() => {
     if (managed.providerFilter === 'managed') setOverviewViewState('sessions');
   }, [managed.providerFilter]);
+  useEffect(() => {
+    if (!pendingTabFocus) return;
+    document
+      .getElementById(`sessions-overview-tab-${pendingTabFocus}`)
+      ?.focus();
+    setPendingTabFocus(null);
+  }, [pendingTabFocus, overviewView]);
   const activeCardsView =
     effectiveViewMode === 'cards' && overviewView === 'sessions';
   // Status filter pills only render in the Sessions list view; while cards
@@ -3011,11 +3021,7 @@ function SessionOverviewPanelInner({
             : (overviewViews.indexOf(overviewView) + delta + count) % count
       ]!;
     setOverviewViewState(next);
-    event.currentTarget.parentElement
-      ?.querySelector<HTMLButtonElement>(
-        `[data-web-shell-overview-view="${next}"]`,
-      )
-      ?.focus();
+    setPendingTabFocus(next);
   };
 
   const overviewContent = (
@@ -3167,7 +3173,10 @@ function SessionOverviewPanelInner({
                 tabIndex={overviewView === view ? 0 : -1}
                 data-web-shell-overview-view={view}
                 onKeyDown={handleOverviewTabKeyDown}
-                onClick={() => setOverviewViewState(view)}
+                onClick={() => {
+                  setOverviewViewState(view);
+                  setPendingTabFocus(view);
+                }}
               >
                 {t(`sessionsOverview.view.${view}`)}
               </Button>
