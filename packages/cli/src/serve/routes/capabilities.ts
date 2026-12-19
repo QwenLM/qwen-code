@@ -56,7 +56,9 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
-  agentCollaborationEnabledFor?: (workspaceCwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
+    forPass?: () => (workspaceCwd: string) => boolean;
+  };
   hostedHarness?: HostedHarnessCapabilities;
 }
 
@@ -125,6 +127,11 @@ export function registerCapabilitiesRoutes(
     );
     const permissionPolicy =
       activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy;
+    const agentCollaborationEnabledFor =
+      agentCollaborationFeature && deps.agentCollaborationEnabledFor
+        ? (deps.agentCollaborationEnabledFor.forPass?.() ??
+          deps.agentCollaborationEnabledFor)
+        : undefined;
     const workspaceSnapshots = entries.map((entry) => {
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
@@ -136,7 +143,7 @@ export function registerCapabilitiesRoutes(
         workspaceGeneration: activeRuntime?.generationGuard?.id,
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
-            deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
+            agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
           : undefined,
         workflowsEnabled: workflowsEnabledForRuntime(
           activeRuntime,
