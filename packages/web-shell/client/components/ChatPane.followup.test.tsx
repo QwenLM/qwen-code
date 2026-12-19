@@ -339,43 +339,57 @@ describe('ChatPane follow-up wiring', () => {
     expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
   });
 
-  it('prevents Escape from dismissing a follow-up group while tailDisabled is true', () => {
+  it('dismisses a follow-up group on Escape while tailDisabled is true without clearing the draft', () => {
     renderRealChatEditor = true;
     mountGroup('blocked-escape-turn', ['Show totals', 'Compare costs']);
     expect(chipTexts()).toEqual(['Compare costs']);
     expect(latestChatEditorProps.onDismissFollowup).toBeTypeOf('function');
 
     act(() => latestChatEditorProps.onSubmitBlockedChange?.(true));
-    expect(latestChatEditorProps.onDismissFollowup).toBeUndefined();
+    expect(latestChatEditorProps.onDismissFollowup).toBeTypeOf('function');
     expect(chips().every((chip) => chip.disabled)).toBe(true);
 
     const editor = container!.querySelector<HTMLElement>(
       '[data-web-shell-composer-editor] .cm-content',
     )!;
     act(() => {
-      editor.focus();
-      editor.dispatchEvent(
+      editor.blur();
+      document.body.dispatchEvent(
         new KeyboardEvent('keydown', {
-          key: 'Escape',
+          key: 'd',
           bubbles: true,
           cancelable: true,
         }),
       );
     });
-    expect(chipTexts()).toEqual(['Compare costs']);
-    expect(followupGroup(connectionState.sessionId)).toBeDefined();
+    const draftBefore = editor.textContent;
+    expect(draftBefore).toBe('d');
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      editor.focus();
+      editor.dispatchEvent(escape);
+    });
+    expect(escape.defaultPrevented).toBe(true);
+    expect(chips()).toHaveLength(0);
+    expect(followupGroup(connectionState.sessionId)).toBeUndefined();
+    expect(editor.textContent).toBe(draftBefore);
 
     act(() => latestChatEditorProps.onSubmitBlockedChange?.(false));
     expect(latestChatEditorProps.onDismissFollowup).toBeTypeOf('function');
-    act(() => {
-      editor.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+  });
+
+  it('dismisses the split-pane follow-up group from the list x control', () => {
+    mountGroup('list-dismiss-turn');
+    expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
+    const dismiss = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-dismiss]',
+    );
+    expect(dismiss).not.toBeNull();
+    act(() => dismiss!.click());
     expect(chips()).toHaveLength(0);
     expect(followupGroup(connectionState.sessionId)).toBeUndefined();
   });

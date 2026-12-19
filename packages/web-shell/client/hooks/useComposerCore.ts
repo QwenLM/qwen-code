@@ -5775,6 +5775,12 @@ export function useComposerCore(
       // parked wrappers are then siblings, so the attribute alone would let
       // one shell capture the keystrokes aimed at the other.
       const activeRegion = getShadowAwareActiveElement(editor);
+      const editorRoot = editor?.getRootNode();
+      const focusScope =
+        activeRegion ??
+        (editorRoot instanceof Document || editorRoot instanceof ShadowRoot
+          ? editorRoot
+          : null);
       const isBodyFocused =
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
@@ -5793,8 +5799,9 @@ export function useComposerCore(
           isEditableTarget(event.target) ||
           slashMenuRef.current ||
           (!isWithinContainer &&
-            (!activeRegion?.contains(editor) ||
-              activeRegion.querySelectorAll('[data-web-shell-composer-editor]')
+            (!focusScope ||
+              !focusScope.contains(editor) ||
+              focusScope.querySelectorAll('[data-web-shell-composer-editor]')
                 .length !== 1))
         )
           return;

@@ -83,13 +83,14 @@ function Editor({
 async function mount({
   multiple = false,
   touch = false,
+  shadow = false,
   group = true,
   allowEmptyMenu = false,
   disabled = false,
   allowDismiss = true,
 } = {}) {
   mockComposerPointerDevice(touch);
-  const { root } = createComposerMount();
+  const { root } = createComposerMount(shadow);
   await act(async () => {
     root.render(
       <I18nProvider language="en">
@@ -148,6 +149,44 @@ it.each(['Tab', 'ArrowRight'])(
     expect(latest.getText()).toBe(suggestions[0]);
   },
 );
+
+it('keeps body Tab, ArrowRight, and Escape available for a lone shadow-root composer', async () => {
+  const doc = document as Document & {
+    execCommand?: (command: string) => boolean;
+  };
+  const hadExecCommand = 'execCommand' in doc;
+  const originalExecCommand = doc.execCommand;
+  doc.execCommand = vi.fn(() => false);
+  try {
+    const view = await mount({ shadow: true });
+    act(() => view.contentDOM.blur());
+    expect(document.activeElement).toBe(document.body);
+
+    press(document.body, 'Tab');
+    expect(accept).toHaveBeenCalledOnce();
+    expect(latest.getText()).toBe(suggestions[0]);
+    act(() => {
+      latest.setText('');
+      view.contentDOM.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    press(document.body, 'ArrowRight');
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(latest.getText()).toBe(suggestions[0]);
+    act(() => {
+      latest.setText('');
+      view.contentDOM.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    press(document.body, 'Escape');
+    expect(dismiss).toHaveBeenCalledOnce();
+  } finally {
+    if (hadExecCommand) doc.execCommand = originalExecCommand;
+    else delete doc.execCommand;
+  }
+});
 
 it('keeps body Escape available to a lone composer', async () => {
   const view = await mount();

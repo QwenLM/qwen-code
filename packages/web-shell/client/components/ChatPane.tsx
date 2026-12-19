@@ -3152,9 +3152,7 @@ export function ChatPane({
                         ? undefined
                         : followupState,
                       onAcceptFollowup,
-                      onDismissFollowup: tailDisabled
-                        ? undefined
-                        : onDismissFollowup,
+                      onDismissFollowup,
                       ...followupList.composerProps,
                       onInputTextChange: followupList.syncDraft,
                       onShellModeChange: setComposerShellMode,

@@ -230,7 +230,7 @@ describe('App automatic recap', () => {
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the primary chip until the inline ghost is visible and gates dismiss on tailDisabled', async () => {
+  it('keeps the primary chip until the inline ghost is visible and keeps dismiss wired on tailDisabled', async () => {
     mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
     mockFollowup.inline = null;
     const { container, rerender } = renderApp();
@@ -246,7 +246,7 @@ describe('App automatic recap', () => {
     expect(chipTexts()).toEqual(['Review changes']);
     expect(props().onDismissFollowup).toBeTypeOf('function');
     act(() => props().onSubmitBlockedChange?.(true));
-    expect(props().onDismissFollowup).toBeUndefined();
+    expect(props().onDismissFollowup).toBeTypeOf('function');
     act(() => props().onSubmitBlockedChange?.(false));
     expect(props().onDismissFollowup).toBeTypeOf('function');
     act(() => props().onShellModeChange?.(true));

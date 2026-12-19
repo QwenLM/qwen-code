@@ -31361,9 +31361,7 @@ export function App({
                             interactionBlocked || approvalOverlayActive,
                           followupState,
                           onAcceptFollowup,
-                          onDismissFollowup: tailDisabled
-                            ? undefined
-                            : onDismissFollowup,
+                          onDismissFollowup,
                           ...followup.composerProps,
                           onShellModeChange: setComposerShellMode,
                           composerInput,

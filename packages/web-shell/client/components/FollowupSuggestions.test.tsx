@@ -44,6 +44,7 @@ function mockCoarsePointer() {
 
 function renderSuggestions(props: {
   suggestions: readonly string[] | readonly { label: string; prompt: string }[];
+  groupSource?: readonly string[];
   disabled?: boolean;
   onSelect?: (text: string, edited?: string) => boolean | void;
 }) {
@@ -54,12 +55,14 @@ function renderSuggestions(props: {
     suggestions:
       | readonly string[]
       | readonly { label: string; prompt: string }[],
+    groupSource = props.groupSource,
   ) =>
     act(() => {
       root!.render(
         <I18nProvider language="en">
           <FollowupSuggestions
             suggestions={suggestions}
+            groupSource={groupSource}
             disabled={props.disabled}
             onSelect={props.onSelect ?? vi.fn()}
           />
@@ -68,8 +71,11 @@ function renderSuggestions(props: {
     });
   draw(props.suggestions);
   return Object.assign(container, {
-    rerender(suggestions: typeof props.suggestions) {
-      draw(suggestions);
+    rerender(
+      suggestions: typeof props.suggestions,
+      groupSource = props.groupSource,
+    ) {
+      draw(suggestions, groupSource);
     },
   });
 }
@@ -235,6 +241,30 @@ describe('FollowupSuggestions', () => {
     expect(chips()).toHaveLength(2);
     act(() => el.rerender(['First', 'Second']));
     expect(chips()).toHaveLength(1);
+  });
+
+  it('keeps touch expansion while groupSource is unchanged and collapses when groupSource changes', () => {
+    mockCoarsePointer();
+    const groupSource = ['First', 'Second', 'Third'];
+    const el = renderSuggestions({
+      suggestions: ['First', 'Second', 'Third'],
+      groupSource,
+    });
+    const chips = () =>
+      el.querySelectorAll<HTMLButtonElement>('[data-web-shell-followup-chip]');
+    const expand = () =>
+      el.querySelector<HTMLButtonElement>('[data-web-shell-followup-expand]')!;
+    expect(chips()).toHaveLength(1);
+    act(() => expand().click());
+    expect(chips()).toHaveLength(3);
+    act(() => el.rerender(['First', 'Second', 'Third'], groupSource));
+    expect(chips()).toHaveLength(3);
+    expect(expand().getAttribute('aria-expanded')).toBe('true');
+    act(() =>
+      el.rerender(['First', 'Second', 'Third'], ['First', 'Second', 'Third']),
+    );
+    expect(chips()).toHaveLength(1);
+    expect(expand().getAttribute('aria-expanded')).toBe('false');
   });
 
   it('keeps PR action suggestions fully visible on touch', () => {
