@@ -9508,6 +9508,7 @@ export function WebShellSidebar({
           activeManagedWorkspaceId={searchManagedSnapshot?.activeWorkspaceId}
           managedLoading={searchManagedSnapshot?.searchLoading}
           managedFailed={searchManagedSnapshot?.searchFailed}
+          managedTruncated={searchManagedSnapshot?.searchTruncated}
           onRetryManaged={searchManagedSnapshot?.onRetrySearch}
           additionalContent={
             managedWorkspaces && !sectionView && !managedSidebarSnapshot ? (

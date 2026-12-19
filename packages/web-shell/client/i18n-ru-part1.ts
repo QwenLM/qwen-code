@@ -250,6 +250,8 @@ export const RU_PART1: Record<
   'managed.more': 'Загрузить ещё',
   'managed.titleSearch': 'Поиск по заголовкам сессий',
   'managed.titleSearchPlaceholder': 'Фильтр по заголовку…',
+  'managed.searchTruncated':
+    'Показаны первые совпадения. Уточните запрос, чтобы увидеть больше.',
   'managed.prompt': 'Сообщение управляемому агенту',
   'managed.queue.title': 'Сообщения в очереди',
   'managed.queue.paused': 'Пауза',

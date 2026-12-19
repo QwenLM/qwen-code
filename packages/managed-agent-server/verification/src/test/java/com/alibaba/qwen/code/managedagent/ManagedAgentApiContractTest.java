@@ -313,6 +313,14 @@ class ManagedAgentApiContractTest {
                     entry(PublicItemList.class, List.of("PublicItemList")),
                     entry(WebShellListRequest.class,
                             List.of("WebShellListRequest")),
+                    entry(ApiModels.WebShellSessionSearchRequest.class,
+                            List.of("WebShellSessionSearchRequest")),
+                    entry(ApiModels.WebShellSessionSearchMatch.class,
+                            List.of("WebShellSessionSearchMatch")),
+                    entry(ApiModels.WebShellSessionSearchHit.class,
+                            List.of("WebShellSessionSearchHit")),
+                    entry(ApiModels.WebShellSessionSearchResponse.class,
+                            List.of("WebShellSessionSearchResponse")),
                     entry(WebShellSessionRequest.class,
                             List.of("WebShellSessionRequest")),
                     entry(ApiModels.WebShellTerminalTicketRequest.class,
@@ -1419,6 +1427,16 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellListSessions", 403,
                 post(WEB_SHELL + "/sessions/query").header(TENANT, tenant)
                         .principal(actor(otherTenant)), "{}");
+        exchange(drift, "webShellSearchSessions", 200,
+                post(WEB_SHELL + "/sessions/search").header(TENANT, tenant),
+                "{\"query\":\"contract\",\"limit\":20}");
+        exchange(drift, "webShellSearchSessions", 400,
+                post(WEB_SHELL + "/sessions/search").header(TENANT, tenant),
+                "{\"query\":\"   \"}");
+        exchange(drift, "webShellSearchSessions", 403,
+                post(WEB_SHELL + "/sessions/search").header(TENANT, tenant)
+                        .principal(actor(otherTenant)),
+                "{\"query\":\"contract\"}");
         exchange(drift, "webShellCreateSession", 401,
                 post(WEB_SHELL + "/sessions/create").header(TENANT, tenant),
                 """

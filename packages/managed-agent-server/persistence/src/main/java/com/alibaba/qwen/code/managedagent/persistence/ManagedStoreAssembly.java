@@ -30,6 +30,7 @@ final class ManagedStoreAssembly {
     private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
+    private final AgentSessionContentSearch sessionContentSearch;
     private final AgentMessageProjection messageProjection;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
@@ -78,6 +79,7 @@ final class ManagedStoreAssembly {
         this.storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer, actionParkingMetrics);
         this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher, deltaMaterializeDelayMs);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
+        this.sessionContentSearch = new AgentSessionContentSearch(storeRows, worktreeFiles, jdbc, objectMapper, clock);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
         this.sessionPolicies = new AgentSessionPolicies(eventJournal, sessionQueries, storeRows, worktreeFiles, harnessRules, configRecords, jdbc, objectMapper, clock, approvalMode, workspaces, agentRevision, definitionToolProfiles, definitionModels, modelCatalog, definitions, creationSkills, workspaceFilesEnabled, workspaceShellEnabled);
         this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, workspaceShellEnabled);
@@ -106,6 +108,10 @@ final class ManagedStoreAssembly {
 
     AgentSessionQueries sessionQueries() {
         return sessionQueries;
+    }
+
+    AgentSessionContentSearch sessionContentSearch() {
+        return sessionContentSearch;
     }
 
     AgentMessageProjection messageProjection() {

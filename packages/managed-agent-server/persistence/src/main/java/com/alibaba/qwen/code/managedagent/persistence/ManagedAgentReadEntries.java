@@ -25,6 +25,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
@@ -43,6 +44,7 @@ import java.util.Set;
 class ManagedAgentReadEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
+    private final AgentSessionContentSearch sessionContentSearch;
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
     private final AgentTurnExecution turnExecution;
@@ -54,6 +56,7 @@ class ManagedAgentReadEntries {
     private final AgentExecutionOperations executionOperations;
 
     ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
+            AgentSessionContentSearch sessionContentSearch,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
             AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows,
             AgentTurnPhaseTimings turnPhaseTimings,
@@ -61,6 +64,7 @@ class ManagedAgentReadEntries {
             AgentExecutionOperations executionOperations) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
+        this.sessionContentSearch = sessionContentSearch;
         this.eventJournal = eventJournal;
         this.messageProjection = messageProjection;
         this.turnExecution = turnExecution;
@@ -140,6 +144,11 @@ class ManagedAgentReadEntries {
     public SessionPage listSessions(String tenantId, String actorId,
             Long beforeCreatedAt, String beforeSessionId, int limit, String archiveState, String titleQuery) {
         return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId, limit, archiveState, titleQuery);
+    }
+
+    public SessionSearchResult searchSessions(String tenantId, String actorId,
+            String query, String archiveState, String workspaceId, int limit) {
+        return sessionContentSearch.searchSessions(tenantId, actorId, query, archiveState, workspaceId, limit);
     }
 
     public Map<String, WebShellLifecycleOperation>

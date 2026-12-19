@@ -240,6 +240,9 @@ public class SurfaceAdmissionAcceptanceTest {
         // Exercise both an owned Session and a historical shared Session.
         strangerOwned = createSession(tenant, STRANGER, false);
         actorless = createLegacySession(tenant);
+        jdbc.update("UPDATE ma_session SET title = 'surface-search-probe'"
+                + " WHERE tenant_id = ? AND session_id IN (?, ?, ?, ?)",
+                tenant, bound, legacy, strangerOwned, actorless);
         pendingAction = insertAction(tenant, bound);
         // An accepted answer consumes its Action, and the accepted probe
         // parks an ACTION_RESPONSE operation nothing else may shadow: the
@@ -498,7 +501,8 @@ public class SurfaceAdmissionAcceptanceTest {
                     expect(entry, STRANGER, 404, "automation_not_found");
                     expect(entry, null, 404, "automation_not_found");
                     expectAdmitted(entry, READER);
-                } else if (entry.capabilities().contains(Capability.SESSION_LIST)) {
+                } else if (entry.capabilities().contains(Capability.SESSION_LIST)
+                        || entry.capabilities().contains(Capability.SESSION_SEARCH)) {
                     MvcResult strangers = expect(entry, STRANGER, 200, null);
                     MvcResult anonymous = expect(entry, null, 200, null);
                     assertThat(strangers.getResponse().getContentAsString())
@@ -527,6 +531,15 @@ public class SurfaceAdmissionAcceptanceTest {
                             .as("%s drops the tenant-wide legacy row anonymously",
                                     entry.routeKey())
                             .contains(actorless);
+                    if (entry.capabilities().contains(Capability.SESSION_SEARCH)) {
+                        MvcResult reader = expect(entry, READER, 200, null);
+                        assertThat(reader.getResponse().getContentAsString())
+                                .as("%s drops the workspace-granted Session for reader",
+                                        entry.routeKey())
+                                .contains(bound)
+                                .doesNotContain(legacy)
+                                .doesNotContain(strangerOwned);
+                    }
                 } else {
                     // Every other reader family entry hides a bound
                     // Session below the grant and admits the reader. The
@@ -2109,6 +2122,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\""
                             + nextKey() + "\",\"expectedCompactionRevision\":0}";
             case SESSION_LIST -> "{}";
+            case SESSION_SEARCH -> "{\"query\":\"surface-search-probe\"}";
             case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";
             case USER_MESSAGE_QUERY -> "{\"sessionId\":\"" + session + "\"}";
             case USER_MESSAGE_COMMAND -> publicSurface

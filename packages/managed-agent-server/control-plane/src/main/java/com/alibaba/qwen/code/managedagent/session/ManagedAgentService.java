@@ -46,6 +46,9 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApprova
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchHit;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchMatch;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
@@ -61,6 +64,9 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationComma
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchHit;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchMatch;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
@@ -85,6 +91,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1455,6 +1462,35 @@ public class ManagedAgentService implements UserMessagePolicy {
                 nextSessionCursor(page, archiveState, titleQuery), page.hasMore());
     }
 
+    public WebShellSessionSearchResponse searchWebShellSessions(
+            String tenantId, String actorId, String requestedQuery,
+            String requestedArchiveState, String requestedWorkspaceId,
+            int requestedLimit) {
+        String query = searchQuery(requestedQuery);
+        String archiveState = archiveState(requestedArchiveState);
+        String workspaceId = searchWorkspaceId(requestedWorkspaceId);
+        int limit = searchLimit(requestedLimit);
+        SessionSearchResult result = store.searchSessions(
+                tenantId, actorId, query, archiveState, workspaceId, limit);
+        if (result.hits().isEmpty()) {
+            return new WebShellSessionSearchResponse(List.of(), result.truncated());
+        }
+        List<SessionRecord> records = result.hits().stream()
+                .map(SessionSearchHit::session)
+                .toList();
+        List<WebShellSession> sessions = webShellSessions(records, actorId, result.worktrees());
+        List<WebShellSessionSearchHit> hits = new ArrayList<>(sessions.size());
+        for (int i = 0; i < sessions.size(); i++) {
+            SessionSearchMatch match = result.hits().get(i).match();
+            hits.add(new WebShellSessionSearchHit(
+                    sessions.get(i),
+                    new WebShellSessionSearchMatch(
+                            match.field(), match.snippet(),
+                            match.matchStart(), match.matchEnd(), match.role())));
+        }
+        return new WebShellSessionSearchResponse(List.copyOf(hits), result.truncated());
+    }
+
     private SessionPage filteredSessions(String tenantId, String actorId, SessionCursor cursor,
             int limit, String archiveState, String titleQuery) {
         Long createdAt = cursor == null ? null : cursor.createdAt();
@@ -1478,6 +1514,47 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(400,
                     "invalid_title_query", "Title query must not exceed 512 characters.");
         }
+        return trimTitleWhitespace(requested);
+    }
+
+    private static String searchQuery(String requested) {
+        if (requested == null) {
+            throw new ManagedAgentException(400,
+                    "invalid_search_query", "Search query must not be blank.");
+        }
+        if (requested.codePointCount(0, requested.length()) > 512) {
+            throw new ManagedAgentException(400,
+                    "invalid_search_query", "Search query must not exceed 512 characters.");
+        }
+        String trimmed = trimTitleWhitespace(requested);
+        if (trimmed.isEmpty()) {
+            throw new ManagedAgentException(400,
+                    "invalid_search_query", "Search query must not be blank.");
+        }
+        return trimmed;
+    }
+
+    private static String searchWorkspaceId(String requested) {
+        if (requested == null) {
+            return null;
+        }
+        if (requested.codePointCount(0, requested.length()) > 512) {
+            throw new ManagedAgentException(400,
+                    "invalid_workspace_id", "Workspace id must not exceed 512 characters.");
+        }
+        String trimmed = requested.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static int searchLimit(int requested) {
+        if (requested < 1 || requested > 50) {
+            throw new ManagedAgentException(400,
+                    "invalid_limit", "Search limit must be between 1 and 50.");
+        }
+        return requested;
+    }
+
+    private static String trimTitleWhitespace(String requested) {
         if (requested == null) {
             return "";
         }

@@ -27,6 +27,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModelsR
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptionsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellStreamRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSubmitRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTask;
@@ -134,6 +136,14 @@ public class WebShellAgentController {
         return service.listWebShellSessions(tenant.tenantId(),
                 tenant.actorId(), request.cursor(), request.limit() == null ? 20
                         : request.limit(), request.archiveState(), request.titleQuery());
+    }
+
+    @PostMapping("/sessions/search")
+    public WebShellSessionSearchResponse search(TenantContext tenant,
+            @RequestBody WebShellSessionSearchRequest request) {
+        return service.searchWebShellSessions(tenant.tenantId(),
+                tenant.actorId(), request.query(), request.archiveState(),
+                request.workspaceId(), request.limit() == null ? 20 : request.limit());
     }
 
     @PostMapping("/sessions/export/query")
