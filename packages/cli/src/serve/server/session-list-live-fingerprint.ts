@@ -12,6 +12,7 @@ import type {
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import { isBridgeSessionRetirementFenced } from './session-list.js';
+import type { CatalogSession } from './session-family-sort.js';
 
 // Exhaustive over BridgeSessionSummary so adding a new public list field forces
 // an explicit decision here instead of silently producing stale 304 responses.
@@ -27,6 +28,7 @@ const LIST_SUMMARY_FIELD_SET: Record<keyof BridgeSessionSummary, true> = {
   parentSessionId: true,
   sourceType: true,
   sourceId: true,
+  scheduledTaskPending: true,
   clientCount: true,
   hasActivePrompt: true,
   pendingPromptCount: true,
@@ -39,8 +41,10 @@ const LIST_SUMMARY_FIELD_SET: Record<keyof BridgeSessionSummary, true> = {
   hasTurnError: true,
   needsContinuation: true,
   turnError: true,
+  retryStatus: true,
   pendingInteractions: true,
   isArchived: true,
+  archivedAt: true,
   isPinned: true,
   pinnedAt: true,
   groupId: true,
@@ -58,16 +62,25 @@ const LIST_SUMMARY_FIELD_SET: Record<keyof BridgeSessionSummary, true> = {
 const LIST_SUMMARY_FIELDS = Object.keys(LIST_SUMMARY_FIELD_SET) as Array<
   keyof BridgeSessionSummary
 >;
+type CatalogExtraField = Exclude<
+  keyof CatalogSession,
+  keyof BridgeSessionSummary
+>;
+const CATALOG_SUMMARY_FIELD_SET: Record<CatalogExtraField, true> = {
+  groupSortAt: true,
+};
+const CATALOG_FIELDS: Array<keyof CatalogSession> = [
+  ...LIST_SUMMARY_FIELDS,
+  ...(Object.keys(CATALOG_SUMMARY_FIELD_SET) as CatalogExtraField[]),
+];
 
-export function projectListSummary(
-  summary: BridgeSessionSummary,
-): BridgeSessionSummary {
+export function projectListSummary(summary: CatalogSession): CatalogSession {
   return Object.fromEntries(
-    LIST_SUMMARY_FIELDS.filter((field) => field in summary).map((field) => [
+    CATALOG_FIELDS.filter((field) => field in summary).map((field) => [
       field,
       summary[field],
     ]),
-  ) as unknown as BridgeSessionSummary;
+  ) as unknown as CatalogSession;
 }
 
 export function hashLiveSessions(

@@ -235,6 +235,82 @@ it.each(['1', '0'])(
   },
 );
 
+it('times a queued message joining a hosted turn up to the first text of the next reply', async () => {
+  vi.stubEnv('QWEN_SERVE_DEBUG', '1');
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const store = async (call: string) => {
+    const response = await hostedTurnStoreFetch(
+      `${process.env['OPENAI_BASE_URL']}/sessions/s${call}`,
+      { method: 'POST', body: '{}' },
+    );
+    await response.arrayBuffer();
+  };
+  let claims = 0;
+  let claimedAt = 0;
+  await runHostedTurnTiming('s', 'p', undefined, () =>
+    runHostedHarnessTextTurn({
+      sessionId: randomUUID(),
+      cwd: root,
+      history: [],
+      prompt: 'CURRENT_PROMPT',
+      promptId: randomUUID(),
+      signal: AbortSignal.timeout(15_000),
+      prepareModel: async () => {
+        await store('/transactions');
+        return undefined;
+      },
+      userMessages: {
+        claim: async () => {
+          // The second claim ends the first reply.
+          if (++claims === 2) claimedAt = Date.now();
+          await store('/user-messages:claim');
+          return claims === 2
+            ? [{ id: 'umsg_1:1', parts: [{ text: 'QUEUED' }], text: 'QUEUED' }]
+            : [];
+        },
+        commit: () => store('/guidance'),
+        commitAssistant: () => store('/assistant'),
+      },
+    }),
+  );
+  expect(claims).toBe(4);
+  // The fixture server also answers the store calls.
+  const models = requests.filter((request) => request.messages);
+  expect(models).toHaveLength(2);
+  expect(JSON.stringify(models[1]!.messages)).toContain('QUEUED');
+  const prefix = 'qwen serve debug: Hosted guidance timing ';
+  const lines = stderr.mock.calls
+    .map(([line]) => String(line))
+    .filter((line) => line.startsWith(prefix));
+  expect(lines).toHaveLength(1);
+  const timing = JSON.parse(lines[0]!.slice(prefix.length));
+  expect(timing.receivedAt).toBeLessThanOrEqual(claimedAt);
+  expect(Object.keys(timing.marks)).toEqual([
+    'claimed',
+    'assistantCommitted',
+    'guidanceCommitted',
+    'requestPrepared',
+    'modelStarted',
+    'firstEvent',
+    'firstText',
+  ]);
+  const times = Object.values<number>(timing.marks);
+  expect(times).toEqual([...times].sort((a, b) => a - b));
+  expect(timing.store).toEqual(
+    [
+      '/user-messages:claim',
+      '/assistant',
+      '/guidance',
+      '/user-messages:claim',
+      '/transactions',
+    ].map((call) => ({
+      call: `POST ${call}`,
+      at: expect.any(Number),
+      ms: expect.any(Number),
+    })),
+  );
+});
+
 it('uses the real compression engine and restores its journal snapshot in the next provider request after reopening', async () => {
   const sessionKey = {
     tenantId: 'tenant',
@@ -458,6 +534,35 @@ it('retains real provider reasoning Parts for the next no-tool request', async (
     content: 'HOSTED_TEXT_OK',
     reasoning_content: 'HOSTED_REASONING_OK',
   });
+});
+
+it('streams real provider reasoning chunks before answer text via textDeltas', async () => {
+  const events: Array<{ kind: 'thought' | 'text'; value: string }> = [];
+  const textDeltas = {
+    thought: vi.fn(async (value: string) => {
+      events.push({ kind: 'thought', value });
+    }),
+    delta: vi.fn(async (value: string) => {
+      events.push({ kind: 'text', value });
+    }),
+    flush: vi.fn(async () => undefined),
+    retract: vi.fn(async () => undefined),
+  };
+  await expect(
+    runHostedHarnessTextTurn({
+      sessionId: randomUUID(),
+      cwd: root,
+      history: [],
+      prompt: 'CURRENT_PROMPT',
+      promptId: randomUUID(),
+      signal: AbortSignal.timeout(15_000),
+      textDeltas,
+    }),
+  ).resolves.toMatchObject({ text: 'HOSTED_TEXT_OK' });
+  expect(events).toEqual([
+    { kind: 'thought', value: 'HOSTED_REASONING_OK' },
+    { kind: 'text', value: 'HOSTED_TEXT_OK' },
+  ]);
 });
 
 it.each([

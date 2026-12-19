@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -11,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.BindingContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -122,6 +124,7 @@ final class RuntimeSessionRelease {
             bindingRegistry.requireReadySessionRecord(context);
             return executionRecovery.settleUnprovenBackgroundRows(context, true, () -> mounts.verify(op))
                     .thenApply(ignored -> {
+                        mounts.verify(op);
                         context.lock();
                         try {
                             bindingRegistry.requireReadySessionRecord(context);
@@ -143,8 +146,14 @@ final class RuntimeSessionRelease {
                 .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id())));
     }
 
-    CompletionStage<Boolean> releaseSession(
-            SessionContext context, boolean drain) {
+    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain) {
+        return releaseSession(context, drain, null);
+    }
+
+    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed) {
+        if (drainClosed != null && drainClosed.isDone()) {
+            return failed(unavailable("runtime_close_claim_pending", "Parent drain has ended"));
+        }
         RuntimeSessionRecord persisted = sessionRepository.findById(context.session().getScope(),
                 context.session().getRuntimeSessionId());
         if (persisted != null && persisted.getState() == RuntimeSessionRecord.State.RELEASED) {
@@ -175,11 +184,25 @@ final class RuntimeSessionRelease {
                 }
                 return releaseUnusableSession(context);
             }
-            return executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op))
-                        .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op.id()));
+            if (drainClosed != null && drainClosed.isDone()) {
+                return failed(unavailable("runtime_close_claim_pending", "Parent drain has ended"));
+            }
+            var release = executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op))
+                    .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op));
+            if (drainClosed == null) {
+                return release;
+            }
+            // End the child lease before the coordinator returns its binding claim.
+            var bounded = release.toCompletableFuture().copy();
+            drainClosed.thenRun(() -> bounded.completeExceptionally(
+                    unavailable("runtime_close_claim_pending", "Parent drain has ended")));
+            return bounded;
         });
         run.whenComplete((result, error) -> {
             if (error != null) {
+                if (drainClosed != null && drainClosed.isDone()) {
+                    context.release(null);
+                }
                 context.releaseAttempt(null);
                 attempt.completeExceptionally(unwrap(error));
             } else {
@@ -195,8 +218,9 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> releaseSessionAfterSweep(
-            SessionContext context, boolean drain, String operation) {
+            SessionContext context, boolean drain, RuntimeMountOperation operation) {
         boolean backgroundBusy;
+        mounts.verify(operation);
         context.lock();
         try {
             if (context.release() != null) {
@@ -235,7 +259,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> completeSessionRelease(
-            SessionContext context, String operation) {
+            SessionContext context, RuntimeMountOperation operation) {
         CompletableFuture<Boolean> result;
         RuntimeSessionRecord releasing;
         context.lock();
@@ -250,7 +274,7 @@ final class RuntimeSessionRelease {
                 throw conflict("runtime_session_busy",
                         "Runtime Session has an active operation");
             }
-            releasing = transitionSessionToReleasing(context, operation);
+            releasing = transitionSessionToReleasing(context, operation.id()).withMountOperation(operation.id());
             if (releasing.getState()
                     == RuntimeSessionRecord.State.RELEASED) {
                 bindingRegistry.removeSession(context.session().getRuntimeSessionId());
@@ -262,14 +286,14 @@ final class RuntimeSessionRelease {
             context.unlock();
         }
         mapFailure(safeStage(() -> transport.release(context.lease(),
-                context.session())), "runtime_session_release_failed",
+                context.session().withMountOperation(operation.id()))), "runtime_session_release_failed",
                 "Runtime Session release failed")
                 .whenComplete((released, error) -> {
                     if (error != null) {
-                        context.release(null);
+                        context.clearRelease(result);
                         result.completeExceptionally(unwrap(error));
                     } else if (!Boolean.TRUE.equals(released)) {
-                        context.release(null);
+                        context.clearRelease(result);
                         result.complete(false);
                     } else {
                         try {
@@ -278,7 +302,7 @@ final class RuntimeSessionRelease {
                                     .getRuntimeSessionId());
                             result.complete(true);
                         } catch (RuntimeException exception) {
-                            context.release(null);
+                            context.clearRelease(result);
                             result.completeExceptionally(exception);
                         }
                     }
@@ -354,6 +378,32 @@ final class RuntimeSessionRelease {
                 "Runtime Session changed while releasing");
     }
 
+    /**
+     * A Broker that died mid-acquire or mid-release leaves the Session ACQUIRING or RELEASING;
+     * both pin a LOST generation, and neither can ever be confirmed by a Runtime that is proven gone.
+     */
+    boolean tryFinishLostSessionRelease(RuntimeSessionRecord record, RuntimeBindingRecord binding, Instant now) {
+        if (!record.isActive() || binding == null
+                || binding.getState() != RuntimeBindingRecord.State.LOST
+                || binding.getGeneration() != record.getRuntimeGeneration()
+                || !binding.hasStoppedWriters()
+                || binding.getRequest().isManagedContext()
+                || executionRepository.hasActiveByRuntimeSession(
+                        record.getBindingId(), record.getRuntimeGeneration(), record.getRuntimeSessionId())) {
+            return false;
+        }
+        RuntimeSessionRecord releasing = record;
+        if (releasing.getState() != RuntimeSessionRecord.State.RELEASING) {
+            releasing = sessionRepository.compareAndSet(
+                    releasing, releasing.withState(RuntimeSessionRecord.State.RELEASING, now));
+        }
+        if (releasing == null) {
+            return false;
+        }
+        finishSessionRelease(releasing);
+        return true;
+    }
+
     void finishSessionRelease(RuntimeSessionRecord releasing) {
         finishSessionRelease(releasing, null);
     }
@@ -384,6 +434,7 @@ final class RuntimeSessionRelease {
                 throw conflict("runtime_session_state_conflict",
                         "Runtime Session changed after release");
             }
+            current = current.withMountOperation(releasing.getSession().getMountOperationId());
         }
         throw conflict("runtime_session_state_conflict",
                 "Runtime Session changed after release");

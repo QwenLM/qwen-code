@@ -6,7 +6,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
-import { InputFormat } from '@qwen-code/qwen-code-core';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import { createMinimalSettings } from '../../../config/settings.js';
 import { getAvailableCommands } from '../../../nonInteractiveCliCommands.js';
 import { CommandKind } from '../../../ui/commands/types.js';
@@ -24,8 +24,7 @@ const { mockDebugLogger } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => mockDebugLogger,
 }));
 

@@ -34,6 +34,7 @@ import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtecto
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeBrokerTestAccess;
 import com.alibaba.qwen.code.runtimebroker.provisioning.staticruntime.StaticRuntimeProvisioner;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.h2.jdbcx.JdbcDataSource;
@@ -252,6 +253,52 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void pinnedReplayRejectsAReadyReplacementWhenTheOriginalMemberIsCached() {
+        try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
+            var bindings = new DelegatingBindingRepository(fixture.bindingRepository) {
+                RuntimeBindingRecord replacement;
+
+                @Override
+                public RuntimeBindingRecord findById(String id) {
+                    return "replacement".equals(id) ? replacement : super.findById(id);
+                }
+            };
+            try (var broker = new RuntimeBrokerService(fixture.resolver, fixture.provisioner, fixture.transport,
+                    bindings, fixture.sessionRepository, fixture.executionRepository, "broker",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+                var original = join(broker.warm("harness"));
+                var member = join(broker.acquirePinned("harness", "prompt", "bootstrap", null, "first",
+                        original.getBindingId(), original.getGeneration()));
+                bindings.replacement = new RuntimeBindingRecord("replacement", original.getRequest(), 2,
+                        RuntimeBindingRecord.State.READY, original.getLease(), false, null, null, 0, 1, START, START);
+                assertSame(bindings.replacement, join(broker.selectedBinding("harness", "replacement", 2, null)));
+                assertEquals("runtime_binding_changed", failure(broker.acquirePinned("harness", "prompt",
+                        "bootstrap", null, "retry", "replacement", 2)).getCode());
+                assertUnchanged(member, join(broker.acquirePinned("harness", "prompt", "bootstrap", null,
+                        "retry", original.getBindingId(), original.getGeneration())));
+                assertEquals(1, fixture.transport.acquireCalls.get());
+            }
+        }
+    }
+
+    @Test
+    void pinnedChildAcquisitionReplaysOnlyOnTheSelectedGeneration() {
+        try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
+            var binding = join(fixture.service.warm("harness-a"));
+            var member = join(fixture.service.acquirePinned("harness-a", "prompt", "bootstrap", null, "claim-1",
+                    binding.getBindingId(), binding.getGeneration()));
+            assertEquals(binding.getBindingId(), member.getBindingId());
+            assertUnchanged(member, join(fixture.service.acquirePinned("harness-a", "prompt", "bootstrap", null, "claim-2",
+                    binding.getBindingId(), binding.getGeneration())));
+            assertEquals("runtime_binding_changed", failure(fixture.service.acquirePinned("harness-a", "prompt", "bootstrap",
+                    null, "claim-3", binding.getBindingId(), binding.getGeneration() + 1)).getCode());
+            assertEquals("runtime_binding_changed", failure(fixture.service.acquirePinned("harness-b", "prompt", "bootstrap",
+                    null, "claim-4", binding.getBindingId(), binding.getGeneration())).getCode());
+            assertEquals(1, fixture.transport.acquireCalls.get());
+        }
+    }
+
+    @Test
     void hookRecoveryUsesTheOriginalBindingAndNeverAcquiresAReplacement() {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             RuntimeSessionRecord original = join(fixture.service.acquire("harness-a", "runtime-a", "bootstrap"));
@@ -273,6 +320,43 @@ class RuntimeBrokerServiceTest {
             assertEquals(reclaims, fixture.transport.reclaimMountCalls.get());
             assertEquals(1, fixture.transport.reclaimRecoveryMountCalls.get());
             assertEquals(provisions, fixture.provisioner.calls.get());
+        }
+    }
+
+    @Test
+    void acquireRecoveryAndCachedAcquirePropagateLifecycleAuthorityToReclaimMount() {
+        try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
+            var authority = new RuntimeLifecycleAuthority("close-op", 2);
+            var repository = (RuntimeBindingRepository) Proxy.newProxyInstance(
+                    RuntimeBindingRepository.class.getClassLoader(), new Class<?>[] {RuntimeBindingRepository.class},
+                    (proxy, method, args) -> {
+                        if ("requireHarnessRecovery".equals(method.getName())) {
+                            if (authority.equals(args[args.length - 1])) {
+                                return true;
+                            }
+                            throw new RuntimeBrokerException(409, "runtime_admission_closed", "Claim required", false);
+                        }
+                        if ("requireHarnessAdmission".equals(method.getName())
+                                && authority.equals(args[args.length - 1])) {
+                            return null;
+                        }
+                        try { return method.invoke(fixture.bindingRepository, args); }
+                        catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
+                    });
+            try (var broker = new RuntimeBrokerService(fixture.resolver, fixture.provisioner, fixture.transport,
+                    repository, fixture.sessionRepository, fixture.executionRepository, "reclaim-authority-test",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+                RuntimeSessionRecord original = join(broker.acquire("harness-a", "runtime-a", "bootstrap"));
+                fixture.transport.lastSession = null;
+
+                assertUnchanged(original, join(broker.acquireRecovery("harness-a", "runtime-a",
+                        original.getBindingId(), original.getRuntimeGeneration(), authority)));
+                assertEquals(authority, fixture.transport.lastSession.getScope().getLifecycleAuthority());
+
+                fixture.transport.lastSession = null;
+                assertUnchanged(original, join(broker.acquire("harness-a", "runtime-a", "bootstrap", authority)));
+                assertEquals(authority, fixture.transport.lastSession.getScope().getLifecycleAuthority());
+            }
         }
     }
 
@@ -7934,14 +8018,7 @@ class RuntimeBrokerServiceTest {
         return source;
     }
 
-    /**
-     * Serves the repository's database clock from the fake clock: JDBC lease
-     * stamping reads databaseNowPrecise's UNIX_TIMESTAMP() query, so rewriting
-     * exactly that statement to literal fake-clock readings lets renewal loops
-     * and slow-recovery steps drive lease ends from the MutableClock. The
-     * match is exact because SQL_NOW inlines UNIX_TIMESTAMP() into INSERTs,
-     * which must pass through unchanged (their row timestamps stay real time).
-     */
+    /** Serves database clock reads and mount lease comparisons from the mutable fixture clock. */
     private static DataSource fakeClockDataSource(DataSource delegate, Clock clock) {
         return (DataSource) Proxy.newProxyInstance(
                 DataSource.class.getClassLoader(),
@@ -7954,15 +8031,13 @@ class RuntimeBrokerServiceTest {
                 return Proxy.newProxyInstance(Connection.class.getClassLoader(),
                         new Class<?>[] {Connection.class}, (cp, cm, ca) -> {
                     try {
-                        if (cm.getName().equals("prepareStatement")
-                                && ca[0] instanceof String sql
-                                && sql.equals("SELECT UNIX_TIMESTAMP(),"
-                                        + " EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))")) {
-                            Instant now = clock.instant();
-                            Object[] rewritten = ca.clone();
-                            rewritten[0] = "SELECT " + now.getEpochSecond()
-                                    + ", " + now.getNano() / 1000;
-                            return cm.invoke(connection, rewritten);
+                        if (cm.getName().equals("prepareStatement") && ca[0] instanceof String sql) {
+                            String replacement = RuntimeBrokerTestAccess.substituteRepositoryClock(sql, clock.instant());
+                            if (!replacement.equals(sql)) {
+                                Object[] rewritten = ca.clone();
+                                rewritten[0] = replacement;
+                                return cm.invoke(connection, rewritten);
+                            }
                         }
                         return cm.invoke(connection, ca);
                     } catch (java.lang.reflect.InvocationTargetException error) {
@@ -8625,12 +8700,16 @@ class RuntimeBrokerServiceTest {
         public CompletionStage<Void> reclaimMount(RuntimeLease lease,
                 RuntimeSession session) {
             reclaimMountCalls.incrementAndGet();
+            lastLease = lease;
+            lastSession = session;
             return CompletableFuture.completedFuture(null);
         }
 
         @Override
         public CompletionStage<Void> reclaimRecoveryMount(RuntimeLease lease, RuntimeSession session) {
             reclaimRecoveryMountCalls.incrementAndGet();
+            lastLease = lease;
+            lastSession = session;
             return CompletableFuture.completedFuture(null);
         }
 

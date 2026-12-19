@@ -12,11 +12,9 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
-import {
-  SessionService,
-  Storage,
-  type SessionListItem,
-} from '@qwen-code/qwen-code-core';
+import type { SessionListItem } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   clearPersistedSessionListCacheForTest,
@@ -393,8 +391,9 @@ describe('catalog recency prefill wiring', () => {
         [sDown, isoMinute(40)],
         [sDeleted, isoMinute(30)],
       ]);
-      expect(readRecency).toHaveBeenCalledTimes(1);
-      expect(readRecency.mock.calls[0]?.[0]).toBe(sLive);
+      // sLive carries authoritative in-memory recencyAt from the live bridge,
+      // so zero disk getSessionRecencyAt calls are needed on warm prefill.
+      expect(readRecency).not.toHaveBeenCalled();
 
       // Rewrite sDown.recency.json to an earlier timestamp: must not stay pinned at 40:00.
       await writeRecencySidecar(sDown, isoMinute(5));
@@ -413,12 +412,7 @@ describe('catalog recency prefill wiring', () => {
           [sDown, isoMinute(5)],
         ],
       );
-      expect(
-        readRecency.mock.calls
-          .slice(1)
-          .map(([id]) => id)
-          .sort(),
-      ).toEqual([sDown, sLive].sort());
+      expect(readRecency.mock.calls.map(([id]) => id)).toEqual([sDown]);
 
       // Delete sDeleted.recency.json -> must fall back to createdAt (02:00).
       await fs.unlink(deletedSidecar);

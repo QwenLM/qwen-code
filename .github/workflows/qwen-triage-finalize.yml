@@ -32,7 +32,7 @@ on:
     # Every firing re-reads current state, so multiple triggers are idempotent.
     workflows:
       - 'Qwen Code CI'
-      - 'Qwen Autofix'
+      - 'Qwen Autofix PR'
       - 'Managed Agent gate'
       - 'Managed Agent loop verification'
       - 'SDK Python'

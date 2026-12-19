@@ -4,20 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import {
   IMMUTABLE_CACHE_CONTROL,
+  UPLOAD_ATTEMPT_TIMEOUT_MS,
   parseArgs,
   probeRemoteAsset,
   publishOrVerifyExportRenderer,
@@ -384,6 +388,30 @@ process.exit(n < 2 ? 1 : 0);
       readFileSync('.github/workflows/release.yml', 'utf8'),
     );
     const publishSteps = releaseYml.jobs.publish.steps;
+    const renderer = releaseYml.jobs.publish_renderer;
+    expect(renderer['runs-on']).toContain('ecs-qwen-release-host');
+    expect(renderer.if).toContain(
+      "vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true'",
+    );
+    expect(renderer.if).toContain(
+      "needs.prepare.outputs.is_dry_run == 'false'",
+    );
+    expect(renderer.environment.name).toBe('production-release');
+    // 30 minutes has to cover both the 1800s STS session and the ~26-minute
+    // worst upload path (download, probes, three retries, verification).
+    expect(renderer['timeout-minutes']).toBe(30);
+    expect(renderer.permissions).toEqual({
+      contents: 'read',
+      actions: 'read',
+      'id-token': 'write',
+    });
+    expect(
+      renderer.steps.find((s) => s.name === 'Download export renderer').with[
+        'artifact-ids'
+      ],
+    ).toBe('${{ needs.build_release.outputs.renderer_id }}');
+    expect(releaseYml.jobs.publish.needs).toContain('publish_renderer');
+    expect(releaseYml.jobs.publish['runs-on']).toBe('ubuntu-latest');
     const authIdx = publishSteps.findIndex(
       (step) =>
         step.name === 'Authenticate to Aliyun via OIDC for export renderer',
@@ -399,6 +427,14 @@ process.exit(n < 2 ? 1 : 0);
     );
     expect(authIdx).toBeGreaterThan(-1);
     expect(uploadIdx).toBe(authIdx + 1);
+    expect(renderer.steps.slice(-2)).toEqual([
+      publishSteps[authIdx],
+      publishSteps[uploadIdx],
+    ]);
+    expect(publishSteps[authIdx].if).toContain(
+      "needs.build_release.result == 'skipped'",
+    );
+    expect(publishSteps[npmPublishIdx - 1].run).toContain('--verify-only');
     expect(npmPublishIdx).toBeGreaterThan(uploadIdx);
     expect(ghReleaseIdx).toBeGreaterThan(npmPublishIdx);
     expect(publishSteps[authIdx].if).toContain(
@@ -421,4 +457,208 @@ process.exit(n < 2 ? 1 : 0);
     );
     expect(verifyStep.run).toContain('https://unpkg.com/');
   });
+
+  it('gates each renderer step per job and pins the widened budgets', () => {
+    const releaseYml = parse(
+      readFileSync('.github/workflows/release.yml', 'utf8'),
+    );
+    // The attempt timeout and the STS session are the whole point of the
+    // budget widening: a silent revert reintroduces the v0.30.2 failure.
+    expect(UPLOAD_ATTEMPT_TIMEOUT_MS).toBe(180_000);
+    // The exported constant is not the budget: a call site reverted to a
+    // literal keeps it green while restoring the 60s race this PR removes.
+    expect(
+      readFileSync('scripts/publish-export-renderer-oss.js', 'utf8'),
+    ).toContain('attemptTimeoutMs: UPLOAD_ATTEMPT_TIMEOUT_MS');
+    const authStep = releaseYml.jobs.publish.steps.find(
+      (step) =>
+        step.name === 'Authenticate to Aliyun via OIDC for export renderer',
+    );
+    expect(authStep.with['role-session-expiration']).toBe('1800');
+    expect(releaseYml.jobs.build_release.outputs.renderer_id).toBe(
+      '${{ steps.renderer.outputs.artifact-id }}',
+    );
+
+    const stageStep = releaseYml.jobs.build_release.steps.find(
+      (step) => step.name === 'Stage export renderer',
+    );
+    // The handoff output above resolves this step id, so renaming the step
+    // empties renderer_id and silently skips the ECS publisher.
+    expect(stageStep.id).toBe('renderer');
+    const uploadStep = releaseYml.jobs.publish_renderer.steps.find(
+      (step) => step.name === 'Publish export renderer to Aliyun OSS',
+    );
+    const reverifyStep = releaseYml.jobs.publish.steps.find(
+      (step) => step.name === 'Verify export renderer before npm',
+    );
+    const enabled = (
+      step,
+      { job, build = 'success', dryRun = 'false', hasPublisher = true },
+    ) =>
+      new Function(
+        'needs',
+        'github',
+        'hashFiles',
+        `return (${step.if.slice(3, -2)});`,
+      )(
+        {
+          prepare: { outputs: { is_dry_run: dryRun } },
+          build_release: { result: build },
+        },
+        { job },
+        () => (hasPublisher ? 'present' : ''),
+      );
+
+    // One anchored condition serves both jobs: the ECS job always uploads,
+    // while the hosted job uploads only when the switch left build_release
+    // skipped and stays out of the way after a handoff.
+    expect(enabled(uploadStep, { job: 'publish_renderer' })).toBe(true);
+    expect(enabled(uploadStep, { job: 'publish' })).toBe(false);
+    expect(enabled(uploadStep, { job: 'publish', build: 'skipped' })).toBe(
+      true,
+    );
+    expect(enabled(reverifyStep, { job: 'publish' })).toBe(true);
+    expect(enabled(reverifyStep, { job: 'publish', build: 'skipped' })).toBe(
+      false,
+    );
+    expect(enabled(stageStep, { job: 'build_release' })).toBe(true);
+    expect(enabled(stageStep, { job: 'build_release', dryRun: 'true' })).toBe(
+      false,
+    );
+    // A legacy ref without the publisher and a dry run must both skip every
+    // publication path, in either job.
+    expect(
+      enabled(stageStep, { job: 'build_release', hasPublisher: false }),
+    ).toBe(false);
+    expect(
+      enabled(uploadStep, {
+        job: 'publish',
+        build: 'skipped',
+        hasPublisher: false,
+      }),
+    ).toBe(false);
+    expect(enabled(reverifyStep, { job: 'publish', hasPublisher: false })).toBe(
+      false,
+    );
+    expect(
+      enabled(uploadStep, {
+        job: 'publish',
+        build: 'skipped',
+        dryRun: 'true',
+      }),
+    ).toBe(false);
+    expect(enabled(reverifyStep, { job: 'publish', dryRun: 'true' })).toBe(
+      false,
+    );
+  });
 });
+
+// The release runners are Linux. `install --version` doubles as the probe for
+// the GNU userland this step installs the verified binary with, so the step
+// stays unexecuted where that userland is absent rather than failing there.
+const canRunReleaseStep =
+  process.platform !== 'win32' &&
+  ['curl', 'install', 'sha256sum'].every(
+    (tool) => spawnSync(tool, ['--version'], { stdio: 'ignore' }).status === 0,
+  );
+
+describe.skipIf(!canRunReleaseStep)(
+  'publish-export-renderer ossutil trust boundary',
+  () => {
+    const ARCHIVE_BYTES = 'pinned-ossutil-archive';
+
+    // Runs the real shell step against a planted runner-local `ossutil`, as an
+    // earlier job on a shared pool would leave behind, and a stand-in `unzip`
+    // that fabricates the downloaded binary. The fabricated binary logs its
+    // argv and exits 7, so the step stops at `ossutil config` instead of
+    // reaching the publisher's network calls.
+    const runUploadStep = ({ ambientOssutil, sha256 }) => {
+      const dir = mkdtempSync(join(tmpdir(), 'renderer-ossutil-'));
+      tempDirs.push(dir);
+      const home = join(dir, 'home');
+      const runnerTemp = join(dir, 'runner-temp');
+      const ambientBin = join(dir, 'ambient-bin');
+      const archive = join(dir, 'ossutil.zip');
+      const ambientLog = join(dir, 'ambient-ossutil.log');
+      const pinnedLog = join(dir, 'pinned-ossutil.log');
+      mkdirSync(home);
+      mkdirSync(runnerTemp);
+      mkdirSync(ambientBin);
+      writeFileSync(archive, ARCHIVE_BYTES);
+      writeFileSync(
+        join(ambientBin, 'unzip'),
+        [
+          '#!/usr/bin/env bash',
+          'dest="$4" # invoked as: unzip -q <archive> -d <dest>',
+          'mkdir -p "$dest/ossutil-v1.7.19-linux-amd64"',
+          'binary="$dest/ossutil-v1.7.19-linux-amd64/ossutil"',
+          'cat > "$binary" <<\'FABRICATED\'',
+          '#!/usr/bin/env bash',
+          'printf \'%s\\n\' "$@" >> "$PINNED_OSSUTIL_LOG"',
+          'exit 7',
+          'FABRICATED',
+          'chmod +x "$binary"',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(join(ambientBin, 'unzip'), 0o755);
+      if (ambientOssutil) {
+        writeFileSync(
+          join(ambientBin, 'ossutil'),
+          [
+            '#!/usr/bin/env bash',
+            'printf \'%s\\n\' "$@" >> "$AMBIENT_OSSUTIL_LOG"',
+            'exit 9',
+            '',
+          ].join('\n'),
+        );
+        chmodSync(join(ambientBin, 'ossutil'), 0o755);
+      }
+      const result = spawnSync(
+        'bash',
+        ['.github/scripts/run-release-step.sh', 'publish-export-renderer'],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${ambientBin}${delimiter}${process.env.PATH}`,
+            HOME: home,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_ENV: join(dir, 'github-env'),
+            ALIBABA_CLOUD_ACCESS_KEY_ID: 'test-key-id',
+            ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'test-key-secret',
+            ALIBABA_CLOUD_SECURITY_TOKEN: 'test-sts-token',
+            OSSUTIL_URL: `file://${archive}`,
+            OSSUTIL_SHA256: sha256,
+            AMBIENT_OSSUTIL_LOG: ambientLog,
+            PINNED_OSSUTIL_LOG: pinnedLog,
+          },
+        },
+      );
+      return { ...result, home, ambientLog, pinnedLog };
+    };
+
+    it('gives STS credentials only to the verified download, not an ambient ossutil', () => {
+      const run = runUploadStep({
+        ambientOssutil: true,
+        sha256: createHash('sha256').update(ARCHIVE_BYTES).digest('hex'),
+      });
+      // 7 is the fabricated binary's own exit code: the step reached
+      // `ossutil config` with the downloaded binary and stopped there.
+      expect(run.status).toBe(7);
+      expect(existsSync(run.ambientLog)).toBe(false);
+      expect(readFileSync(run.pinnedLog, 'utf8')).toContain('test-sts-token');
+      expect(existsSync(join(run.home, '.local', 'bin'))).toBe(false);
+    });
+
+    it('aborts before any ossutil runs when the pinned checksum does not match', () => {
+      const run = runUploadStep({
+        ambientOssutil: true,
+        sha256: '0'.repeat(64),
+      });
+      expect(run.status).not.toBe(0);
+      expect(existsSync(run.ambientLog)).toBe(false);
+      expect(existsSync(run.pinnedLog)).toBe(false);
+    });
+  },
+);

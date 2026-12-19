@@ -28,6 +28,10 @@
       "en": "Registering a Managed Web Shell user's client directory into a Session through the control-plane MCP relay: the feature switch and relay endpoint, the binding and request lifetimes, and the queue depth and payload caps.",
       "zh": "通过控制面 MCP relay 把 Managed Web Shell 用户的客户端目录注册进 Session：功能开关与 relay 端点、绑定与请求的生命周期，以及队列深度与 payload 上限。"
     },
+    "qwen.managed-agent.deliverables": {
+      "en": "Session-scoped deliverable artifacts independent from stdout/stderr tool-output captures: maximum binary upload size, object-storage key prefix, and streaming content download limits.",
+      "zh": "独立于 stdout/stderr 工具输出捕获的会话级交付产物配置：二进制上传单文件上限、对象存储键前缀以及流式内容下载限制。"
+    },
     "qwen.managed-agent.dispatch": {
       "en": "Leases, retry backoff and retry budgets for the work the control plane hands to the Hosted Harness, such as Turns, Session lifecycle operations and Action responses.",
       "zh": "控制面交给 Hosted Harness 执行的工作（如 Turn、Session 生命周期操作和 Action 应答）所用的租约、重试退避与重试预算。"
@@ -100,12 +104,24 @@
       "en": "Externalization of oversized private Session resources and cold storage of closed Session journals into immutable object storage, with independent default-off controls for resource writes, pack building, and SQL body eviction.",
       "zh": "将超大的私有 Session 资源与已关闭 Session 的日志冷藏到不可变对象存储；资源写入、pack 构建与 SQL 正文腾空由各自独立、默认关闭的开关控制。"
     },
+    "qwen.managed-agent.schema": {
+      "en": "Admission of the dedicated Managed database catalog, including whether embedding may initialize its baseline or must only validate an existing deployment-managed structure.",
+      "zh": "Managed 专用数据库 catalog 的准入，包括嵌入场景是否允许初始化基线，或是否只能校验部署流程已准备的结构。"
+    },
     "qwen.managed-agent.telemetry": {
       "en": "Optional built-in OpenTelemetry distributed tracing and OTLP metrics export for the Managed Agent control plane, Session Store and Runtime Broker.",
       "zh": "Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenTelemetry 分布式追踪与 OTLP 指标导出。"
     }
   },
   "properties": {
+    "qwen.managed-agent.enabled": {
+      "en": "Whether the official Spring Boot Starter imports the embedded control plane. Defaults to false. The standalone application and an explicit ManagedAgentConfiguration import do not consult this property; neither mode mounts public or internal controllers through the starter.",
+      "zh": "官方 Spring Boot Starter 是否导入嵌入式控制面，默认 false。独立应用和显式导入 ManagedAgentConfiguration 不读取此属性；Starter 两种方式下都不会挂载公共或内部 Controller。"
+    },
+    "qwen.managed-agent.schema.initialize-enabled": {
+      "en": "Whether embedded persistence initializes a fresh Managed catalog. Defaults to true to preserve existing imports and standalone behavior. Set false for deployment-managed schemas to validate the existing baseline instead of executing DDL. Missing, partial and foreign catalogs are refused.",
+      "zh": "嵌入式持久层是否初始化新的 Managed catalog。默认 true，保持显式导入和独立服务原行为。部署托管 schema 时应设置 false，只校验既有基线而不执行 DDL。缺失、部分结构或外部 catalog 都会被拒绝。"
+    },
     "qwen.managed-agent.acp.agent-id": {
       "en": "The Managed Agent ID selected when an ACP client creates a Session with `session/new`.",
       "zh": "ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。",
@@ -312,6 +328,26 @@
       "en": "The hosted tool profiles a stored AgentDefinition may select in `tools`, as a comma-separated list (such as `hosted-workspace-files/1`, `hosted-workspace-files/4`, `hosted-workspace-shell/1`, `hosted-workspace-shell/4` or `hosted-workspace-mcp/1`); a Session whose definition selects another profile is refused at admission. The internal `hosted-workspace-team-lead/1` and `hosted-workspace-team-lead/2` profiles, Shell profiles other than `hosted-workspace-shell/1`, `hosted-workspace-shell/3` and `hosted-workspace-shell/4`, and a Shell profile whose approval mode is `yolo` are always refused. Preflight checks that the Harness supports each listed profile.",
       "zh": "存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 以外的 Shell 配置，以及审批模式为 `yolo` 的 Shell 配置始终被拒绝。预检会确认 Harness 支持所列的每个配置。"
     },
+    "qwen.managed-agent.deliverables.max-concurrent-reads": {
+      "en": "How many deliverable content downloads this server process serves at once; a download beyond that gets HTTP 429 `deliverable_read_limit` with `Retry-After: 1`.",
+      "zh": "本服务进程可同时提供的交付产物内容下载数；超出的下载返回 HTTP 429 `deliverable_read_limit` 并带 `Retry-After: 1`。"
+    },
+    "qwen.managed-agent.deliverables.max-content-bytes": {
+      "en": "Maximum byte size accepted by the server-proxied deliverable content upload endpoint; larger uploads are rejected with HTTP 413 `deliverable_content_too_large`.",
+      "zh": "服务端代理交付产物二进制上传接口允许的单文件最大字节数；超出上限时返回 HTTP 413 `deliverable_content_too_large`。"
+    },
+    "qwen.managed-agent.deliverables.oss-key-prefix": {
+      "en": "Object-storage key prefix used to isolate deliverable artifact binary objects from tool-output capture keys inside `ToolPublicationObjectStore`.",
+      "zh": "在 `ToolPublicationObjectStore` 中用于将交付产物二进制对象与工具输出捕获键隔离的对象存储键前缀。"
+    },
+    "qwen.managed-agent.deliverables.read-revalidation-interval": {
+      "en": "How often an in-flight deliverable content download re-checks the caller's Session read grant; `PT0S` checks before every chunk. A bare number is seconds.",
+      "zh": "进行中的交付产物内容下载重新校验调用方 Session 读取权限的间隔；`PT0S` 表示每个数据块前都校验。不带单位的数字按秒解析。"
+    },
+    "qwen.managed-agent.deliverables.read-timeout": {
+      "en": "Maximum total duration for one deliverable content download; a download exceeding it returns `503 deliverable_content_unavailable` before headers commit or stops mid-stream. A bare number is seconds.",
+      "zh": "单次交付产物内容下载允许的总时长；响应头提交前超出返回 `503 deliverable_content_unavailable`，流式传输中超出则中止。不带单位的数字按秒解析。"
+    },
     "qwen.managed-agent.dispatch.lease-duration": {
       "en": "How long a node's lease on dispatched work (a Turn, Session lifecycle operation, Action response, task cancel, rename or context compression) lasts before another node may take it over; Turn, lifecycle operation, Action response and task cancel holders renew it while working, but a rename or context compression does not. Startup refuses a value below twice `qwen.managed-agent.dispatch.lease-renew-interval`. A plain number is seconds.",
       "zh": "节点对已派发工作（Turn、Session 生命周期操作、Action 应答、任务取消、重命名或上下文压缩）所持租约的时长，过期后其他节点可接管；Turn、生命周期操作、Action 应答与任务取消的持有者在工作期间会续租，重命名与上下文压缩则不续租。小于 `qwen.managed-agent.dispatch.lease-renew-interval` 两倍的值启动时拒绝。不带单位的数字按秒计。"
@@ -373,6 +409,10 @@
       "en": "How often a node re-aligns its owner-group subscriptions with the Sessions it holds, subscribing to newly held ones and dropping released ones. A plain number is seconds.",
       "zh": "节点将其在 owner 消费组中的订阅与自己持有的 Session 对齐的频率：订阅新持有的 Session，退订已释放的 Session。不带单位的数字按秒计。"
     },
+    "qwen.managed-agent.event-transport.producer-retry-buffer-capacity": {
+      "en": "Maximum number of pending EventTransport sends (`authoritative_journal` and `public_event` combined, including in-flight retries) retained in memory for asynchronous retry while the broker is degraded or rejecting sends transiently (`0` to `65536`, default `1024`); a `wake.requested` envelope routed to both its Session LiteTopic and a wake-bootstrap shard occupies two entries. When full, newest sends are dropped while SQL scans remain authoritative, and `droppedEnvelopes` in Actuator health counts all envelopes abandoned without delivery (overflow, permanent refusal or build failure, capacity `0` drops, and shutdown discards). Setting `0` disables buffering and drops failed sends immediately; values outside `0..65536` fail startup.",
+      "zh": "当 broker 处于降级状态或发送出现瞬态失败时，在内存中保留用于异步重试的待发 EventTransport 发送上限（`authoritative_journal` 与 `public_event` 合计，含在途重试；范围 `0` 到 `65536`，默认 `1024`）；同时路由到 Session LiteTopic 与唤醒引导分片的 `wake.requested` 信封占用 2 个条目。缓冲满时丢弃最新发送，SQL 扫描始终作为权威兜底；Actuator 健康详情中的 `droppedEnvelopes` 统计所有未送达即放弃的信封总数（含缓冲溢出、永久拒绝或构造失败、容量 `0` 丢弃及停机释放）。设为 `0` 时关闭缓冲并在发送失败后立即丢弃；超出 `0..65536` 范围时启动失败。"
+    },
     "qwen.managed-agent.event-transport.secret-key": {
       "en": "Optional RocketMQ ACL secret key paired with `qwen.managed-agent.event-transport.access-key`. Must be set whenever `access-key` is set and left blank whenever `access-key` is blank; setting only one fails startup. Never exposed in health details or logs.",
       "zh": "可选的 RocketMQ ACL secret key，须与 `qwen.managed-agent.event-transport.access-key` 成对配置。配置了 `access-key` 时必须同时设置，未配置时必须留空；只设置其中一项会在启动时失败。不会暴露在健康检查详情或日志中。"
@@ -386,12 +426,16 @@
       "zh": "父级 RocketMQ 主题，每个 Session 的 LiteTopic 与唤醒引导 LiteTopic 都位于其下。`qwen.managed-agent.event-transport.enabled` 为 true 时必填。需预先创建为 LITE 主题（`message.type=LITE`）；该主题拒收 LiteTopic 消息时启动失败。"
     },
     "qwen.managed-agent.event-transport.wake-bootstrap-group": {
-      "en": "The RocketMQ consumer group, shared by every node, that consumes `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`, one member at a time. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when a reachable broker refuses the subscription, whereas an unreachable broker starts degraded and reconnects in the background.",
-      "zh": "所有节点共用的 RocketMQ 消费组，用于消费 `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`，同一时刻由一个成员接收。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；可达的 broker 拒绝订阅时启动失败，broker 不可达时软降级启动并在后台重连。"
+      "en": "The RocketMQ consumer group, shared by every node, that consumes the wake bootstrap LiteTopic shards derived from `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic` and `qwen.managed-agent.event-transport.wake-bootstrap-shards`, one member per shard at a time. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when a reachable broker refuses a subscription, whereas an unreachable broker starts degraded and reconnects in the background.",
+      "zh": "所有节点共用的 RocketMQ 消费组，用于消费由 `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic` 与 `qwen.managed-agent.event-transport.wake-bootstrap-shards` 派生的唤醒引导 LiteTopic 分片，每个分片同一时刻由一个成员接收。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；可达的 broker 拒绝订阅时启动失败，broker 不可达时软降级启动并在后台重连。"
     },
     "qwen.managed-agent.event-transport.wake-bootstrap-lite-topic": {
-      "en": "The LiteTopic under `qwen.managed-agent.event-transport.topic` that every `wake.requested` envelope is also sent to, so any node can learn of a wake that no node owns yet. Choose a name that cannot equal a Session id (a UUID).",
-      "zh": "位于 `qwen.managed-agent.event-transport.topic` 之下的 LiteTopic，每个 `wake.requested` 信封都会同时发往这里，使任何节点都能得知尚无所有者的唤醒。名称不能与 Session id（UUID）相同。"
+      "en": "The base LiteTopic name under `qwen.managed-agent.event-transport.topic` that every `wake.requested` envelope is also routed to, so any node can learn of a wake that no node owns yet. Used directly when `qwen.managed-agent.event-transport.wake-bootstrap-shards` is `1`, or as `<base>-0` .. `<base>-(N-1)` when greater than `1`. The longest derived LiteTopic name (`<base>` at `1` shard, or `<base>-(N-1)` when sharded) must not exceed 64 characters. Choose a base name that cannot collide with a Session id (a UUID).",
+      "zh": "位于 `qwen.managed-agent.event-transport.topic` 之下的唤醒引导 LiteTopic 基础名称，每个 `wake.requested` 信封都会同时路由到这里，使任何节点都能得知尚无所有者的唤醒。当 `qwen.managed-agent.event-transport.wake-bootstrap-shards` 为 `1` 时直接使用该名称，大于 `1` 时使用 `<base>-0` .. `<base>-(N-1)`。派生出的最长 LiteTopic 名称（1 分片时为 `<base>`，多分片时为 `<base>-(N-1)`）不得超过 64 个字符。请选择不会与 Session id（UUID）冲突的名称。"
+    },
+    "qwen.managed-agent.event-transport.wake-bootstrap-shards": {
+      "en": "Number of LiteTopic shards used for the shared wake bootstrap lane (`1` to `256`, default `16`). Sharding partitions `wake.requested` notices by Session id across `<wake-bootstrap-lite-topic>-0` .. `-(N-1)` so a node crashing while holding an unacknowledged wake only delays its own shard until broker client expiry instead of stalling the entire cluster. Setting `1` uses `wake-bootstrap-lite-topic` directly without a suffix. Values outside `1..256`, or combinations whose longest derived shard name `<base>-(N-1)` exceeds 64 characters, fail startup.",
+      "zh": "共享唤醒引导通道使用的 LiteTopic 分片数（`1` 到 `256`，默认 `16`）。分片按 Session id 将 `wake.requested` 通知分散到 `<wake-bootstrap-lite-topic>-0` .. `-(N-1)`，使某个节点在持有未确认唤醒期间崩溃时仅延迟对应分片至 broker 客户端过期，而不再阻塞全集群唤醒。设为 `1` 时直接使用 `wake-bootstrap-lite-topic` 不带后缀。超出 `1..256` 范围，或最长派生分片名 `<base>-(N-1)` 超过 64 个字符时启动失败。"
     },
     "qwen.managed-agent.events.batch-interval": {
       "en": "How long streamed text output from the Hosted Harness is buffered before it is written to the Session's events as one batch; a batch is written sooner on reaching `qwen.managed-agent.events.batch-max-events` or `qwen.managed-agent.events.batch-max-bytes`. Startup refuses a zero or negative value. A plain number is milliseconds.",
@@ -539,8 +583,8 @@
       "zh": "控制面是否在纯 Pull 模式的 Hosted Harness 上运行 Session。为 false 时不创建 Harness 连接器，Session 执行以 Harness 已禁用为由失败。为 true 时，启动要求 `qwen.managed-agent.session-store.enabled`、`qwen.managed-agent.session-store.binding-key`，以及 Harness token 和 `sha256:` 格式的能力摘要（直接配置或通过 `qwen.managed-agent.harness.credentials-file`）。每个 Harness 主动轮询 `/internal/managed-harness-work/v1/poll`，认领未放置或已释放的 Session、执行 holder-channel 请求并通过 ingest 推送 Turn 事件。功能约定取自第一个能力协商成功的 poller；在此之前 `harnessContract` 健康检查项报告 down。打包配置让 `qwen.managed-agent.session-store.enabled` 跟随此项。"
     },
     "qwen.managed-agent.harness.heartbeat-interval": {
-      "en": "How often the control plane sends a keepalive heartbeat for each attached Harness Session. Off by default (`0`): each heartbeat is a holder-channel exchange, and the control plane already drops an attachment once its placement is released or moves. Negative values are refused. A number without a unit is read as seconds.",
-      "zh": "控制面为每个已挂接的 Harness Session 发送保活心跳的间隔。默认关闭（`0`）：每次心跳都是一次 holder channel 交换，而 placement 被释放或迁移后，控制面已会丢弃对应的挂接。负值会被拒绝。不带单位的数字按秒解析。"
+      "en": "No longer honored: pull-mode Harness channels never send a per-Session keepalive heartbeat, whatever this is set to. Each heartbeat was a holder-channel exchange that renewed nothing, while the control plane already drops an attachment once its placement is released or moves and evicts it on the next failed request. Setting a positive interval therefore has no effect. Negative values are still refused. A number without a unit is read as seconds.",
+      "zh": "已不再生效：无论此项设为何值，纯 Pull 模式的 Harness 通道都不再发送每会话保活心跳。每次心跳都是一次 holder channel 交换且不续期任何租约，而 placement 被释放或迁移后控制面已会丢弃对应挂接，并在下一次请求失败时驱逐它。因此设置正值不再有任何效果。负值仍会被拒绝。不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.harness.load-timeout": {
       "en": "How long a takeover load of a Harness Session may take, since it can settle parked Runtime executions; ordinary attach loads use `qwen.managed-agent.harness.request-timeout`. Must be positive while `qwen.managed-agent.harness.enabled` is true; a number without a unit is read as seconds.",
@@ -561,6 +605,10 @@
     "qwen.managed-agent.harness.workspace-child-agents-enabled": {
       "en": "Whether qualified Workspace Shell Sessions created while it is on may delegate work to public child agents: built-in `qwen-code` Sessions, and AgentDefinition Sessions too while managed extension execution is on. It takes effect only with `qwen.managed-agent.harness.workspace-shell-enabled`, `qwen.managed-agent.runtime-broker.bound-session-isolation-class=session`, a durable `local-process` Broker (`qwen.managed-agent.runtime-broker.durable-local-process`) or an SSH Broker (`qwen.managed-agent.runtime-broker.provisioner=ssh-process` with configured nodes and `session` isolation), and a single or pooled Harness that advertises the capability; otherwise it stays off without an error. Resident/CSI Workspaces never qualify. Setting it false stops further child launches.",
       "zh": "是否允许在其开启期间创建的、符合条件的 Workspace Shell Session 将工作委派给公共子 agent：内置 `qwen-code` Session，以及开启托管扩展执行时的 AgentDefinition Session。仅在启用 `qwen.managed-agent.harness.workspace-shell-enabled`、`qwen.managed-agent.runtime-broker.bound-session-isolation-class=session`、持久 `local-process` Broker（`qwen.managed-agent.runtime-broker.durable-local-process`）或 SSH Broker（`qwen.managed-agent.runtime-broker.provisioner=ssh-process`、已配置节点且 `session` 隔离），且单个或池化 Harness 广告该能力时生效，否则不报错、保持关闭。常驻/CSI Workspace 始终不符合条件。设为 false 会停止后续的子 agent 启动。"
+    },
+    "qwen.managed-agent.harness.external-workspace-package-child-agents-enabled": {
+      "en": "Allow new pinned AgentDefinition Sessions on registered Workspace-shared external developer-process-group workers to launch one level of named package agents. Requires the Workspace child-agent switch, the shell/1 profile, an initial package selection and negotiated Harness support. Disabling it stops new launches while existing child Sessions retain their pinned execution scope.",
+      "zh": "允许新建的固定版本 AgentDefinition 会话在已注册的 Workspace 共享外部 developer-process-group Worker 上启动一层具名套件子 Agent。须启用 Workspace 子 Agent 开关，使用 shell/1 profile，选择初始扩展包，并协商 Harness 能力。关闭后停止新委派，已有子会话保留其固定的执行范围。"
     },
     "qwen.managed-agent.harness.external-workspace-shell-enabled": {
       "en": "Whether Sessions on an external-workspace Runtime may be created with the `hosted-workspace-external-shell/1` profile: the registered external file tools plus a foreground Shell whose captured output travels through tool publication. Off by default. This switch selects the external foreground-Shell profile. The extension execution profile uses `qwen.managed-agent.harness.workspace-shell-enabled` with its own prerequisites. Startup requires eligible external-workspace files configuration, `qwen.managed-agent.tool-publication.enabled`, `qwen.managed-agent.runtime-broker.bound-session-isolation-class=session` and approval mode `default` or `auto-edit`; background commands and monitors are never part of this profile. Without it, new Sessions requesting the profile are refused.",
@@ -1000,13 +1048,13 @@
       "zh": "是否让新解析的普通 Workspace binding 选择经过 attestation 的 managed-workspace-execution/2 profile 和 Tool v4 数值执行/文件测量。默认 false；已有 binding 和 extension/MCP owner 保留原契约。先部署兼容 Worker/Broker reader。测量提交复用现有 activity evidence，并要求 storage grant 支持 version 5；不引入独立 collector 开关。参见[执行诊断设计](../design/2026-11-07-managed-execution-diagnostics.zh-CN.md)。"
     },
     "management.tracing.enabled": {
-      "en": "Spring Boot Micrometer Tracing switch for HTTP and JDBC auto-instrumentation. Follows `qwen.managed-agent.telemetry.enabled` by default so tracing stays completely off unless explicitly enabled.",
-      "zh": "Spring Boot Micrometer Tracing 开关，用于控制 HTTP 与 JDBC 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。",
+      "en": "Spring Boot Micrometer Tracing switch for HTTP auto-instrumentation. Follows `qwen.managed-agent.telemetry.enabled` by default so tracing stays completely off unless explicitly enabled. The Managed Agent pool's JDBC spans follow `qwen.managed-agent.telemetry.enabled`, not this switch.",
+      "zh": "Spring Boot Micrometer Tracing 开关，用于控制 HTTP 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。Managed Agent 连接池的 JDBC span 由 `qwen.managed-agent.telemetry.enabled` 控制，不受本开关影响。",
       "type": "boolean"
     },
     "qwen.managed-agent.telemetry.enabled": {
-      "en": "Enables built-in OpenTelemetry trace export and Micrometer Tracing auto-instrumentation. Defaults to false (zero-overhead no-op tracer). Requires optional `micrometer-tracing-bridge-otel` and `opentelemetry-exporter-otlp` dependencies on the classpath.",
-      "zh": "开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。"
+      "en": "Enables built-in OpenTelemetry trace export and Micrometer Tracing auto-instrumentation, and records client spans for the `managedAgentDataSource` Druid pool's connection waits, statements and commits under an active span, with the operation and table but never the SQL text or parameters. Defaults to false (zero-overhead no-op tracer). Requires optional `micrometer-tracing-bridge-otel` and `opentelemetry-exporter-otlp` dependencies on the classpath.",
+      "zh": "开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩，并在存在活动 span 时为 `managedAgentDataSource` Druid 连接池的连接等待、语句执行和提交记录 client span，只带操作与表名，从不记录 SQL 文本或参数。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。"
     },
     "qwen.managed-agent.telemetry.metrics-export-enabled": {
       "en": "Enables built-in OTLP/HTTP protobuf metrics export via Micrometer (`micrometer-registry-otlp`), pushing claim-demand gauges, low-cardinality operational meters, and standard Spring Boot HTTP/JDBC/JVM meters. Defaults to false (zero exported metrics). Independent of `qwen.managed-agent.telemetry.enabled`.",

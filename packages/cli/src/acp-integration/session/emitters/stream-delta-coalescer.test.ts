@@ -6,7 +6,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
-import { backgroundTurnContext, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { backgroundTurnContext } from '@qwen-code/qwen-code-core/utils/background-turn-context.js';
 import type { SessionContext, SubagentMeta } from '../types.js';
 import { emitHookBlock } from '../pre-tool-use-ask.js';
 import { MessageEmitter } from './MessageEmitter.js';

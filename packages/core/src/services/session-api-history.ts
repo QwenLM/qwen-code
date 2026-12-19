@@ -6,11 +6,13 @@
 
 import type { Content, Part } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
+import { getSummaryTurns } from './chat-summary-state.js';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
   BackgroundNotificationDeliveryRecordPayload,
   ChatCompressionRecordPayload,
   ChatRecord,
+  ChatRecordingService,
   GoalTurnEndRecordPayload,
   MicrocompactionRecordPayload,
   NotificationRecordPayload,
@@ -38,11 +40,17 @@ import {
   clearApiHistoryDirectoryContext,
   getApiHistoryPromptId,
   isApiHistoryDirectoryContext,
+  markApiHistoryDeliveredNotificationTurn,
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
 } from '../utils/api-history-metadata.js';
 import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
+import { getFunctionResponseParts } from './compactionInputSlimming.js';
+import {
+  getToolOutputRecovery,
+  setToolOutputRecovery,
+} from '../tools/tool-output-recovery.js';
 
 export {
   cloneApiHistory,
@@ -52,9 +60,39 @@ export {
 
 const LEGACY_RECORD_REWIND_PREFIX = 'legacy-record:';
 
+export function copyContentContainer(content: Content): Content {
+  return {
+    ...content,
+    ...(content.parts ? { parts: content.parts.map(copyPartContainer) } : {}),
+  };
+}
+
+function copyPartContainer(part: Part): Part {
+  const nested = getFunctionResponseParts(part);
+  const copy = nested
+    ? {
+        ...part,
+        functionResponse: {
+          ...part.functionResponse,
+          parts: nested.map((inner) => ({ ...inner })),
+        },
+      }
+    : { ...part };
+  const recovery = getToolOutputRecovery(part);
+  if (recovery) {
+    setToolOutputRecovery(copy, recovery);
+  }
+  return copy;
+}
+
 export function buildChatCompressionRecordPayload(
   payload: ChatCompressionRecordPayload,
-  previous: ChatCompressionRecordPayload | undefined,
+  previous:
+    | Pick<
+        ChatCompressionRecordPayload,
+        'summaryPrefixLength' | 'compressedHistory'
+      >
+    | undefined,
 ): ChatCompressionRecordPayload {
   // Own the containers before hook rescue replaces parts on live entries;
   // spread preserves the symbol metadata used to derive prompt identities.
@@ -112,6 +150,43 @@ function isPromptEntry(content: Content): boolean {
     content.role === 'user' &&
     !content.parts?.some((part) => part.functionResponse)
   );
+}
+
+export function isTrailingUserPrompt(
+  history: readonly Content[],
+  promptId: string,
+): boolean {
+  const last = history.at(-1);
+  return (
+    !!last && isPromptEntry(last) && getApiHistoryPromptId(last) === promptId
+  );
+}
+
+/** A rejected prompt occupies no model entries. On resume the next recorded
+ * prompt identifies its cut without persisting a model history offset. */
+export function findRewindCutPoint(
+  history: readonly Content[],
+  promptId: string,
+  startIndex: number,
+  recorder?: Pick<ChatRecordingService, 'getRejectedPromptSuccessor'>,
+  liveCut?: number,
+): number {
+  const successor = recorder?.getRejectedPromptSuccessor?.(promptId);
+  if (liveCut === undefined && successor === undefined) {
+    return findApiHistoryPromptIndex(history, promptId, startIndex);
+  }
+  if (
+    history.some(
+      (content) =>
+        isPromptEntry(content) && getApiHistoryPromptId(content) === promptId,
+    )
+  ) {
+    return findApiHistoryPromptIndex(history, promptId, startIndex);
+  }
+  if (liveCut !== undefined)
+    return liveCut >= startIndex && liveCut <= history.length ? liveCut : -1;
+  if (successor === null) return history.length;
+  return findApiHistoryPromptIndex(history, successor ?? promptId, startIndex);
 }
 
 /** Returns the unique matching prompt entry at or after `startIndex`, or -1. */
@@ -320,12 +395,27 @@ export function isCompletedLocalSlashCommandInput(
   );
 }
 
+function isExternalRecordExcludedFromModelContext(record: ChatRecord): boolean {
+  return (
+    (record.subtype === 'agent_mention' ||
+      record.subtype === 'agent_message') &&
+    (record.systemPayload as { includeInModelContext?: unknown } | undefined)
+      ?.includeInModelContext === false
+  );
+}
+
 function appendApiHistoryRecord(
   history: Content[],
   record: ChatRecord,
   completedToolCallIds: ReadonlySet<string>,
 ): void {
-  if (!record.message || record.subtype === 'realtime_message') return;
+  if (
+    !record.message ||
+    record.subtype === 'realtime_message' ||
+    isExternalRecordExcludedFromModelContext(record)
+  ) {
+    return;
+  }
 
   const message = copyContentForApiHistory(record.message);
   if (record.type === 'user' && !record.subtype) {
@@ -461,6 +551,7 @@ export function selectApiHistoryRecordUuids({
         entry?.subtype === 'microcompaction' ||
         entry?.subtype === 'memory_catalog_snapshot' ||
         entry?.subtype === 'permission_context_snapshot' ||
+        entry?.subtype === 'input_rejected' ||
         entry?.subtype === 'goal_turn_end' ||
         entry?.subtype === 'background_notification_delivery' ||
         entry?.subtype === 'slash_command') &&
@@ -475,6 +566,7 @@ export function selectApiHistoryRecordUuids({
 
 export class SessionApiHistoryAccumulator {
   private history: Content[] = [];
+  readonly rejectedPromptIds = new Set<string>();
   /**
    * Per-entry companion to {@link history}: `true` when the entry was appended
    * from a record the recorder stamped as a cold system-injected notification
@@ -486,8 +578,10 @@ export class SessionApiHistoryAccumulator {
    * can never drift out of alignment.
    */
   private systemNotificationFlags: boolean[] = [];
+  private notificationIndexByTaskId = new Map<string, number>();
   private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
+  private summaryTurns: number[] = [];
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
 
@@ -512,7 +606,26 @@ export class SessionApiHistoryAccumulator {
       }
       if (record.subtype === 'background_notification_delivery') {
         const taskId = getBackgroundNotificationReplayTaskId(record);
-        if (taskId) this.pendingBackgroundNotifications.delete(taskId);
+        if (taskId) {
+          this.pendingBackgroundNotifications.delete(taskId);
+          const payload = record.systemPayload as
+            | BackgroundNotificationDeliveryRecordPayload
+            | undefined;
+          if (payload?.deliveredTurn === true) {
+            const entryIndex = this.notificationIndexByTaskId.get(taskId);
+            if (
+              entryIndex !== undefined &&
+              entryIndex < this.history.length &&
+              entryIndex < this.systemNotificationFlags.length
+            ) {
+              this.systemNotificationFlags[entryIndex] = false;
+              markApiHistoryDeliveredNotificationTurn(
+                this.history[entryIndex]!,
+              );
+            }
+            this.notificationIndexByTaskId.delete(taskId);
+          }
+        }
         return;
       }
       if (record.subtype === 'permission_context_snapshot') {
@@ -546,6 +659,18 @@ export class SessionApiHistoryAccumulator {
           if (this.history.length > length) {
             this.systemNotificationFlags.push(false);
           }
+        }
+        return;
+      }
+      if (record.subtype === 'input_rejected') {
+        if (
+          record.promptId &&
+          isTrailingUserPrompt(this.history, record.promptId)
+        ) {
+          this.rejectedPromptIds.add(record.promptId);
+          this.history.pop();
+          this.systemNotificationFlags.pop();
+          this.lastMaterialRecord = undefined;
         }
         return;
       }
@@ -587,8 +712,10 @@ export class SessionApiHistoryAccumulator {
         return;
       }
       if (!isApiHistoryCompressionCandidate(record)) return;
+      this.rejectedPromptIds.clear();
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
+      this.summaryTurns = getSummaryTurns(record);
       const directoryContextIndices = new Set(
         Array.isArray(payload.directoryContextIndices)
           ? payload.directoryContextIndices
@@ -608,6 +735,7 @@ export class SessionApiHistoryAccumulator {
       // Compressed history is raw `Content[]` with no source record behind it,
       // so no entry can claim the authoritative notification stamp.
       this.systemNotificationFlags = this.history.map(() => false);
+      this.notificationIndexByTaskId.clear();
       this.completedToolCallIds = new Set(
         Array.isArray(payload.completedToolCallIds)
           ? payload.completedToolCallIds.filter((toolCallId) =>
@@ -619,15 +747,23 @@ export class SessionApiHistoryAccumulator {
       // omits them. Reopening must recover them because the live queue is gone.
       if (!this.options.recoverPendingNotifications)
         this.pendingBackgroundNotifications.clear();
-      for (const notification of this.pendingBackgroundNotifications.values()) {
+      for (const [
+        taskId,
+        notification,
+      ] of this.pendingBackgroundNotifications.entries()) {
+        const lengthBeforeReplay = this.history.length;
         appendApiHistoryRecord(
           this.history,
           notification,
           this.completedToolCallIds,
         );
-        this.systemNotificationFlags.push(
-          isSystemNotificationRecord(notification),
-        );
+        if (this.history.length > lengthBeforeReplay) {
+          const isCold = isSystemNotificationRecord(notification);
+          this.systemNotificationFlags.push(isCold);
+          if (isCold) {
+            this.notificationIndexByTaskId.set(taskId, this.history.length - 1);
+          }
+        }
       }
       this.lastMaterialRecord = undefined;
       return;
@@ -639,7 +775,13 @@ export class SessionApiHistoryAccumulator {
     ) {
       return;
     }
-    if (!record.message || record.subtype === 'realtime_message') return;
+    if (
+      !record.message ||
+      record.subtype === 'realtime_message' ||
+      isExternalRecordExcludedFromModelContext(record)
+    ) {
+      return;
+    }
     if (record.notificationAwaitingDelivery) {
       const taskId = getBackgroundNotificationReplayTaskId(record);
       if (taskId) this.pendingBackgroundNotifications.set(taskId, record);
@@ -669,9 +811,30 @@ export class SessionApiHistoryAccumulator {
     // A `mid_turn_user_message` merges into the previous entry instead of
     // pushing; only a real append gets a flag, so the two arrays stay aligned.
     if (this.history.length > lengthBeforeAppend) {
-      this.systemNotificationFlags.push(isSystemNotificationRecord(record));
+      const isColdNotification = isSystemNotificationRecord(record);
+      this.systemNotificationFlags.push(isColdNotification);
+      if (isColdNotification) {
+        const taskId = (
+          record.systemPayload as NotificationRecordPayload | undefined
+        )?.backgroundTask?.taskId;
+        if (typeof taskId === 'string' && taskId) {
+          this.notificationIndexByTaskId.set(taskId, this.history.length - 1);
+        }
+      } else if (
+        record.provenance === 'system' &&
+        record.subtype === 'notification' &&
+        record.deliveredTurn === true
+      ) {
+        markApiHistoryDeliveredNotificationTurn(
+          this.history[this.history.length - 1]!,
+        );
+      }
     }
     this.lastMaterialRecord = record;
+  }
+
+  getSummaryTurnState(): { summaryTurns?: number[] } {
+    return this.summaryTurns.length ? { summaryTurns: this.summaryTurns } : {};
   }
 
   getCompletedToolCallIds(): string[] {

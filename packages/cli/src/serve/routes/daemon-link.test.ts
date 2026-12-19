@@ -435,6 +435,7 @@ describe('POST /daemon-link/sub-sessions', () => {
     ['too_many', 429],
     ['parent_not_persisted', 503],
     ['approval_mode_incompatible', 400],
+    ['model_policy_rejected', 400],
   ] as const)(
     'answers a launcher refusal %s with %i before the stream opens',
     async (code, status) => {
@@ -448,6 +449,17 @@ describe('POST /daemon-link/sub-sessions', () => {
       expect(res.body).toEqual({ code, error: 'refused' });
     },
   );
+
+  it('does not map disk_space_critical for daemon-link launches', async () => {
+    const { launch } = setup({
+      launch: async () => {
+        throw new SubSessionLaunchRefusal('disk_space_critical', 'refused');
+      },
+    });
+    const res = await launch(launchBody());
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ code: 'disk_space_critical', error: 'refused' });
+  });
 
   it('reports a failure after acceptance as an error event', async () => {
     const { launch } = setup({

@@ -18,6 +18,13 @@ authentication and writer credentials" below.
 设计说明：[English](../../docs/design/2026-09-19-managed-agent-spring-server.md) |
 [简体中文](../../docs/design/2026-09-19-managed-agent-spring-server.zh-CN.md)
 
+## Section map
+
+- **Setup & architecture**: [Local embedded profile](#local-embedded-profile) · [Maven modules and Java packages](#maven-modules-and-java-packages) · [Integration status](#integration-status) · [API contract](#api-contract) · [Experimental reference distribution](#experimental-reference-distribution) · [Prerequisites](#prerequisites)
+- **Sessions, storage & development**: [Personal memory](#personal-memory-opt-in) · [Workspace and user instructions](#workspace-and-user-instructions) · [Public Session lifecycle](#public-session-lifecycle) · [Private Managed Session store](#private-managed-session-store) · [Managed automation (H6)](#managed-automation-h6) · [Full WebShell dual-path development entry](#full-webshell-dual-path-development-entry)
+- **Runtime Broker & extensions**: [Embedded Runtime Broker](#embedded-runtime-broker) · [Managed tool results (O3)](#managed-tool-results-o3) · [Managed extension packages](#managed-extension-packages) · [Managed-only Skill and MCP installation](#managed-only-skill-and-mcp-installation)
+- **Verification & operations**: [Managed Session Store verification](#managed-session-store-verification) · [Disposable MySQL safety](#disposable-mysql-safety) · [Real-model end-to-end check](#real-model-end-to-end-check)
+
 ## Local embedded profile
 
 The installed CLI starts local Managed mode with `qwen serve --managed --open`.
@@ -96,21 +103,22 @@ remain closed to execution; startup does not re-register or repair them.
 
 ## Maven modules and Java packages
 
-| Module             | Responsibility                                                                          | Internal dependencies                          |
-| ------------------ | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `contracts`        | Service and repository interfaces, shared values, settings views and protocol rules     | None                                           |
-| `control-plane`    | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration | `contracts`                                    |
-| `runtime-broker`   | Runtime execution, routing, binding, leases, cancellation and recovery coordination     | `contracts`                                    |
-| `persistence`      | JDBC/memory repositories, schema and atomic database operations                         | `contracts`                                    |
-| `runtime-http`     | Shared Runtime HTTP transport                                                           | `contracts`                                    |
-| `runtime-host`     | Native identity, bounded host processes and private state files                         | `contracts`                                    |
-| `runtime-local`    | Local process provider and factory                                                      | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-external` | External scratch/workspace providers and factory                                        | `contracts`, `runtime-http`                    |
-| `runtime-ssh`      | SSH provider, connection manager and factory                                            | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-static`   | Pre-attested static Runtime provider and factory                                        | `contracts`                                    |
-| `adapters`         | Harness SDK, OSS, MQ, Git and filesystem operations                                     | `contracts`, `runtime-http`, `runtime-host`    |
-| `server`           | HTTP endpoints, Spring assembly, startup and maintenance entry points                   | Shared modules; optional runtime provider JARs |
-| `verification`     | Unit, integration, architecture and packaging tests; not published                      | All twelve production modules                  |
+| Module                                   | Responsibility                                                                          | Internal dependencies                          |
+| ---------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules     | None                                           |
+| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration | `contracts`                                    |
+| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination     | `contracts`                                    |
+| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                         | `contracts`                                    |
+| `runtime-http`                           | Shared Runtime HTTP transport                                                           | `contracts`                                    |
+| `runtime-host`                           | Native identity, bounded host processes and private state files                         | `contracts`                                    |
+| `runtime-local`                          | Local process provider and factory                                                      | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-external`                       | External scratch/workspace providers and factory                                        | `contracts`, `runtime-http`                    |
+| `runtime-ssh`                            | SSH provider, connection manager and factory                                            | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-static`                         | Pre-attested static Runtime provider and factory                                        | `contracts`                                    |
+| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                     | `contracts`, `runtime-http`, `runtime-host`    |
+| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                   | Shared modules; optional runtime provider JARs |
+| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                     | `server`                                       |
+| `verification`                           | Unit, integration, architecture and packaging tests; not published                      | All production modules                         |
 
 The parent coordinate is `com.alibaba:qwen-managed-agent-parent`. All modules share its version; the server keeps `com.alibaba:qwen-managed-agent-server`. Each production Java package belongs to one module. Orchestration and persistence collaborate through contracts; provider implementations share the narrow HTTP and host-I/O modules. The server compiles without any backend implementation classes. Backend modules do not depend on each other; routing stays in `runtime-broker`. SQL helpers sharing a connection remain in `managedagent.persistence` or `runtimebroker.persistence`. The Broker service lives in `runtimebroker.service`; physical clients and providers live in their owning adapter or provider modules. Maintenance applications retain their separate component scan.
 
@@ -121,7 +129,10 @@ mvn -pl server -am -DskipTests install
 mvn -f server/pom.xml spring-boot:run
 ```
 
-Embedding imports `ManagedAgentConfiguration`; internal callbacks additionally import `ManagedAgentInternalConfiguration`. The standalone application also enables the public web configuration. Add the ordinary server artifact as the dependency; Maven resolves the shared modules transitively. All four backend providers are optional runtime dependencies: an embedding host must explicitly add its chosen `com.alibaba:qwen-managed-agent-runtime-{local,ssh,external,static}` coordinates at the same version. Maven still resolves all four when building the standalone server, but does not propagate them to library consumers. The verification module is never installed or deployed. The standalone application YAML is excluded from the ordinary library JAR.
+For ordinary Spring Boot embedding, add `qwen-managed-agent-spring-boot-starter` and set `qwen.managed-agent.enabled=true`; no `@Import` or Qwen package scan is needed. Its default is disabled, so adding the dependency alone creates no Managed resources or controllers. `ManagedAgentConfiguration` remains available for explicit import; internal callbacks additionally import `ManagedAgentInternalConfiguration`. The standalone application also enables the public web configuration. Maven resolves the shared modules transitively. All four backend providers are optional runtime dependencies: an embedding host must explicitly add its chosen `com.alibaba:qwen-managed-agent-runtime-{local,ssh,external,static}` coordinates at the same version. Maven still resolves all four when building the standalone server, but does not propagate them to library consumers. The verification module is never installed or deployed. The standalone application YAML is excluded from the ordinary library JAR.
+
+Set `qwen.managed-agent.schema.initialize-enabled=false` to validate an existing deployment-managed catalog without executing DDL. Missing, partial and foreign catalogs still fail Managed initialization. Explicit imports and standalone deployments retain initialization by default. The embedded host can supply a `managedAgentDataSource` bean or configure `qwen.managed-agent.datasource.*`. The starter deliberately mounts neither the public/WebShell surface nor the internal callbacks. See the [starter design](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.md) ([简体中文](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.zh-CN.md)).
+For external-family providers, an embedded host can supply one `ExternalRuntimeClient` for same-process placement and one `WorkspacePhysicalTransport` through `RuntimeProviderDependencies`. They reach Workspace execution, publication and drain rather than only the provisioner's attestation calls. The transport is not selected by local-process, static or SSH providers, which retain their existing routing. Neither addition authorizes Workspace access, replaces a durable binding, or silently selects another provider.
 
 Runtime factories are discovered through `META-INF/services/com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory`. The default executable and operator artifacts include all four backend JARs. A library host can omit all backends when its Broker is disabled, or select a single provider. `runtime-broker.provisioner` supports `local-process`, `ssh-process`, `external-scratch`, `external-workspace` and `static`; existing built-in settings and persisted identities are unchanged. Only the selected factory validates its configuration and creates resources. Missing providers and duplicate kinds fail explicitly.
 
@@ -137,14 +148,19 @@ See the complete Maven boundary design: [English](../../docs/design/2026-10-29-m
 
 ## Integration status
 
-The Hosted path supports durable no-tool Sessions and private Workspace tool
-profiles. G0 adds opt-in public creation with an initial Workspace Turn (file tools, or mandatory-approval foreground Shell under the Shell opt-in) through
-the production Broker. This is not complete Workspace lifecycle, in-flight
-recovery or distributed provisioning support. See the G0 section below for its
-exact deployment and admission boundary, and the historical
+The control plane supports pull-only Hosted Harness scheduling with work-poll
+boot-lease writer bounds, multi-replica coordination over SQL and
+`EventTransport`, durable Session/Turn/trajectory stores, Workspace lifecycle
+and worktrees, and Runtime Broker tool execution across `local-process`,
+`ssh-process`, `external-scratch`, `external-workspace`, and `static` backends.
+Public, WebShell, and ACP surfaces cover stored AgentDefinitions, child agents
+and teams, Managed extension packages (Skills, MCP, Hooks), Channels, and
+Managed automation. Kubernetes Runtime and Resident Workspace CSI Java sources
+are archived outside the reactor under
+`packages/sdk-java/managed-kubernetes-archive/`; see the sections below for each
+feature's exact admission and deployment boundary, and the historical
 [review corrections](../../docs/design/2026-09-25-managed-agent-review-corrections.md)
-for the original split's merge gates; earlier preview timing and recovery
-results below do not establish completion of later slices.
+for the original split's merge gates.
 
 ## API contract
 
@@ -207,9 +223,9 @@ AgentDefinition revisions: [English](../../docs/design/2026-10-01-managed-agent-
 
 ## On-demand tool details
 
-Managed ReadFile and Shell cards read saved arguments, output and errors only
-when expanded, through `/api/agent/web-shell/v1/tool-details/get`, without a
-feature switch. Each request requires a trusted actor and current
+Managed Web Shell tool cards read saved arguments, output and errors only when
+expanded, through `/api/agent/web-shell/v1/tool-details/get`, without a feature
+switch. Each request requires a trusted actor and current
 Session/Workspace read access, rechecked before returning. It does not require
 Artifact publication or download permissions and never executes a tool or starts
 a Harness.
@@ -227,6 +243,10 @@ parts the route never returns. A call without a recorded result is answered
 without scanning older history. See
 [English](../../docs/design/2026-12-12-managed-tool-details-coverage.md) |
 [简体中文](../../docs/design/2026-12-12-managed-tool-details-coverage.zh-CN.md).
+Web Shell loads these details for every expanded card that lacks them and notes
+too-large input, a missing result and omitted media; see
+[English](../../docs/design/2026-12-13-managed-web-shell-tool-details.md) |
+[简体中文](../../docs/design/2026-12-13-managed-web-shell-tool-details.zh-CN.md).
 Saved version-1 Shell display records also supply structured execution details to
 the shared daemon card. Their text fields share a separate 8 KiB/200-line budget,
 and directory/output-file paths share an 8 KiB budget. Unsupported or malformed
@@ -285,6 +305,13 @@ Design: [English](../../docs/design/2026-09-29-managed-tool-result-public-projec
 revalidation window: [English](../../docs/design/2026-10-02-managed-agent-query-amplification.md) |
 [简体中文](../../docs/design/2026-10-02-managed-agent-query-amplification.zh-CN.md).
 
+## Hosted session deliverable artifacts
+
+The Hosted Harness automatically publishes `PostToolUse` / `PostToolUseFailure` hook `artifacts[]` and `write_file` / `edit` workspace deliverables to the Session Store without interrupting tool execution or touching legacy stdout/stderr captures (`ma_artifact`). Two process environment variables control Hosted Harness deliverable publication:
+
+- `QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED` (default `false`): set to `true` to expose the opt-in `record_artifact` tool on mutable workspace profiles while keeping frozen default profiles and read-only `hosted-workspace-read/1` unchanged.
+- `QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES` (default `33554432`, i.e., 32 MiB; clamped to the 128 MiB chunk protocol ceiling `134217728`): maximum regular-file size streamed from the Managed Runtime Worker to the Session Store; larger files remain recorded as metadata rows with `content_status: "oversized"`.
+
 ## Asynchronous tool publication verification
 
 Every producer operation (segment, resource, seal, prefix and finish) is
@@ -339,18 +366,22 @@ Existing dialect handling remains in place; this change does not reject
 MariaDB solely by product name or introduce a catalog migration.
 
 MySQL and MariaDB require `STRICT_TRANS_TABLES` or `STRICT_ALL_TABLES` in each
-application connection's session `sql_mode`. Schema admission and validation
-reject non-strict connections before schema writes. Every managed pool —
-standalone, embedded and maintenance — adds `STRICT_TRANS_TABLES` when creating
-every physical connection, preserving the other session modes. A non-strict
-global default is accepted.
+application connection's session `sql_mode`, and `READ COMMITTED` as each
+connection's default session transaction isolation level. Schema admission and
+validation reject non-strict or non-`READ COMMITTED` connections before schema
+writes. Every managed pool — standalone, embedded and maintenance — and
+standalone `--check` preflight add `STRICT_TRANS_TABLES` (preserving other
+session modes) and set `READ COMMITTED` when creating every physical connection.
+Non-strict or `REPEATABLE READ` global defaults are accepted; read-only snapshot
+paths and gap-dependent collectors explicitly pin `REPEATABLE READ` per
+transaction.
 Strict mode prevents ordinary writes to unsigned counters from silently clamping
 negative values to zero; `IGNORE` writes can downgrade these errors to warnings.
 A custom DataSource must configure every application connection to retain strict
-mode throughout operation; a startup check does not police later administrative
-or connection-mode changes. The application does not change the server's global
-SQL mode. MariaDB CHECK enforcement still requires both global and session
-settings to be enabled.
+mode and `READ COMMITTED` throughout operation; a startup check does not police
+later administrative or connection-mode changes. The application does not change
+the server's global SQL mode or transaction isolation. MariaDB CHECK enforcement
+still requires both global and session settings to be enabled.
 
 Run the packaged CLI with `qwen serve --profile hosted-harness` as a separate
 process (the credentialed launch is spelled out in the Full WebShell
@@ -406,6 +437,43 @@ examples below use the same `default` tenant.
 The returned `id` is an RFC UUID and is the canonical identity used by
 the public API, Hosted Harness transcript, and Runtime Broker. The server does
 not maintain a separate public-to-Harness Session mapping.
+
+### Private service connections
+
+A Hosted Harness running in its own Pod connects outbound to the control plane
+in pull mode (`QWEN_HOSTED_HARNESS_WORK_URL` and
+`QWEN_HOSTED_HARNESS_INSTANCE_ID`) without exposing an inbound HTTP listener.
+For a private network where the operator accepts plaintext HTTP between
+workloads, the following container arguments allow the Harness to call the
+Runtime Broker over HTTP:
+
+```yaml
+command: ['qwen']
+args:
+  - serve
+  - --profile=hosted-harness
+  - --no-web
+  - --managed-runtime-broker-url=http://managed-agent-internal:4181
+  - --managed-runtime-broker-require-tls=false
+```
+
+Supply `QWEN_SERVER_TOKEN`, `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST`,
+`QWEN_HOSTED_HARNESS_WORK_URL`, `QWEN_HOSTED_HARNESS_INSTANCE_ID`, and
+`QWEN_MANAGED_RUNTIME_BROKER_TOKEN` through the deployment's usual secret and
+environment configuration. `--managed-runtime-broker-require-tls` defaults to
+`true`; setting it to `false` permits HTTP only for the configured Broker
+origin.
+
+The Runtime Broker, pull-mode work endpoints, and Session Store share the
+Managed Agent Spring internal connector. Configure
+`qwen.managed-agent.internal-server.port=4181`, set
+`qwen.managed-agent.internal-server.address` to the Managed Agent Pod IP, and
+provision `qwen.managed-agent.session-store.binding-key`. Point the internal
+Service at that connector and set `session-store.base-url` to
+`http://managed-agent-internal:4181` (with
+`session-store.allow-insecure-http=true` when reaching the Session Store over
+remote HTTP). Restrict the Service to the intended workloads. Callers with its
+Broker bearer can use the Broker across tenants. [Configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentsession-store)
 
 ## Personal memory (opt-in)
 
@@ -479,6 +547,17 @@ delete; the WebShell adapter offers the same routes. The public control plane
 owns lifecycle state and tenant/idempotency checks, the public SQL row is the
 Session title's display authority, and the Runtime Broker owns execution
 bindings.
+
+For embedded Java callers, `SessionLifecycleService.getPublicCloseProof(tenantId,
+actorId, sessionId, operationId)` reads the authorized original operation and, once a close
+or delete has completed, returns its matching `RuntimeDrainReceipt` items. For
+session-isolated bindings, every binding must be RELEASED and every receipt must
+match its original binding; it never selects a latest binding and a
+`hasStoppedWriters()` flag alone is not sufficient. Pending or incomplete proof
+is not a stopped proof. A caller that permits exactly one binding must assert one
+matching receipt and reject every other count; a caller with multiple permitted
+bindings must reconcile all of them against the original operation. This Java
+read does not add an HTTP route or expose boot credentials.
 
 Turn input and cancellation are recorded in the same table as `submit_input`
 and `cancel` operations. Each is saved with its command, the same route reads
@@ -1599,17 +1678,28 @@ This standalone reference keeps the one configured directory for legacy unbound
 Sessions. Persisted bound Sessions use the private Workspace execution path
 below.
 
-Managed Server and Runtime Broker share the single 38-table baseline in
+Managed Server and Runtime Broker share the single V1 baseline in
 [`persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
-Until the first formal Managed Agent release, schema changes update this V1 baseline
-in place. Do not add V2+ migrations or increment the database schema version before
-that release. Recreate development catalogs when the baseline changes; pre-release
-database upgrades are not maintained.
-The Server loads it through Flyway; Broker initialization reads the same resource.
-Both refuse a legacy, partial, foreign, or history-only catalog before schema writes.
-An already initialized complete baseline is structurally validated; a Broker-created
-baseline may be registered by Flyway only after that validation. Schema initialization
-does not repair or backfill old data.
+Its SHA-256 digest is pinned by `ManagedSchema.FROZEN_V1_SHA256` and checked at
+migration discovery before fresh initialization or Flyway baseline. Until the
+first formal Managed Agent release, schema changes edit V1 in place and re-pin
+that digest in the same change; development catalogs created from an earlier V1,
+including local H2 dogfooding catalogs, must be recreated. The shared schema
+loader still folds any ordered `V2__<description>.sql` migrations under
+`db/managed-schema/` into the canonical structural model, so Flyway and
+structural validation keep one source of truth. The Server loads it through Flyway; Broker
+initialization reads the same resource. Both refuse a legacy, partial, foreign,
+history-only, tampered-V1, or unsupported newer-version catalog before schema writes.
+An already initialized complete catalog is structurally validated before pending
+migrations, every executed migration validates against the applied version prefix
+first, and migration ends with full-target structural validation. Schema
+initialization does not repair or backfill old data. Local `qwen serve --managed`
+dogfooding snapshots the local H2 database under `<dataDir>/backups/` before an
+upgrade and reports controlled recovery guidance on schema mismatch; see the
+[local H2 migration design](../../docs/design/2026-12-15-managed-local-h2-migration.md).
+The historical pre-release comment at the top of `V1__managed_schema.sql` is
+intentionally left untouched because Flyway checksums cover the entire file,
+including comments; this section and `AGENTS.md` are the current policy.
 
 Use a new MySQL 8.4/InnoDB database for the new environment. Quiesce old admissions
 and settle in-flight work before cutover; retain the old environment/database for
@@ -1750,7 +1840,7 @@ for record capacity and rewind semantics.
 
 ### Verified original-mount recovery (W1a)
 
-The current fresh 38-table baseline requires this physical mount guard for LOCAL tool and child Git execution in a trusted, single-host OpenJDK 21 `local-process` deployment on Linux or macOS with a persistent, unambiguous root birth time. Enable `QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED=true` and complete offline registration before admitting that work. Text-only Turns can run without registration; LOCAL tool acquisition fails with `409 workspace_unavailable` when the physical mapping is absent. Taking the next tool Turn after a Broker restart also requires `durable-local-process=true`. macOS supports same-boot adoption and, with trusted reboot recovery, whole-host reboot recovery on the same hardware; when a reboot changes the numeric device of a legacy registration, upgrade it with the offline `workspace-identity-reattest` maintenance flow described in the macOS storage identity section above. Linux whole-host restart succeeds only while the registered physical identity still matches. The shared V1 baseline stores registration, independent `mount_birth_time` and mount fence in `ma_storage` and `ma_storage_owner`. An unregistered mount is never registered from the directory found at startup.
+The current fresh V1 baseline requires this physical mount guard for LOCAL tool and child Git execution in a trusted, single-host OpenJDK 21 `local-process` deployment on Linux or macOS with a persistent, unambiguous root birth time. Enable `QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED=true` and complete offline registration before admitting that work. Text-only Turns can run without registration; LOCAL tool acquisition fails with `409 workspace_unavailable` when the physical mapping is absent. Taking the next tool Turn after a Broker restart also requires `durable-local-process=true`. macOS supports same-boot adoption and, with trusted reboot recovery, whole-host reboot recovery on the same hardware; when a reboot changes the numeric device of a legacy registration, upgrade it with the offline `workspace-identity-reattest` maintenance flow described in the macOS storage identity section above. Linux whole-host restart succeeds only while the registered physical identity still matches. The shared V1 baseline stores registration, independent `mount_birth_time` and mount fence in `ma_storage` and `ma_storage_owner`. An unregistered mount is never registered from the directory found at startup.
 
 Marker v2 stores birth time as a canonical `Instant` string. Linux reads creation time, mtime, device and inode in one JDK `unix` attribute snapshot and rejects creation time at/before epoch or equal to mtime, which OpenJDK 21 may return when birth time is unsupported. A real Linux birth time equal to mtime is also conservatively refused; prepare the project layout or update the root's mtime offline before retrying. macOS reads native nanosecond birth time with `stat` and cross-checks its device/inode against the JDK canonical-directory snapshot, because JDK 21 truncates macOS birth time to seconds. A positive native macOS birth time is independent even when it equals mtime; fresh empty roots keep their original birth time. Mtime is not an identity field, and ordinary mtime changes do not invalidate an unchanged birth time. The marker contains an application-specific HMAC-SHA256 host ID with `Qwen-Code/verified-workspace/v2` as input. Its key is the trimmed machine-id UTF-8 bytes on Linux or the original `IOPlatformUUID` UTF-8 bytes on macOS; neither raw identity is stored in the marker.
 
@@ -1938,6 +2028,7 @@ stop; these rules are for instances started by hand:
 
    ```bash
    (ulimit -f 8388608; exec mysqld --no-defaults --datadir="$DATADIR" \
+     --transaction-isolation=READ-COMMITTED \
      --socket="$SOCKET" --pid-file="$DATADIR/mysql.pid" \
      --log-error="$DATADIR/mysql.log") &
    PID=$!
@@ -2040,7 +2131,7 @@ The source adapter implements `id()`, `resolve(Context, Reference)` and `open(Co
 
 A source can also implement `ManagedSkillCatalogSource.catalog(Context)`. Each entry supplies an authorized exact Skill reference, compilation target, display name, description and `preinstall` flag. A Workspace Session with omitted or empty static skills and omitted `extensionPins` imports the defaults under the caller's existing extension permissions. Supplying `extensionPins: []` disables defaults. Failed default resolution refuses creation. Replaying an admitted request preserves its original pins. Only explicit package publication updates the Workspace catalog. The slash-command catalog shows the initial pins throughout first installation and follows the installed bundle after activation. See the [Skill defaults design](../../docs/design/2026-11-18-managed-skill-defaults.md).
 
-`ExtensionArchiveStorage` implements `validateConfiguration()`, `putIfAbsent(Key, byteLength, InputStream)` and `open(Key)`. Bind it to a private deployment-specific prefix separate from raw business packages. Include the tenant, Workspace and digest in object identity. Writes must be atomic, immutable and readable on success; identical writes may be replayed. A timeout has an unknown outcome, so adapters must not blindly retry writes. Return streams rather than signed URLs or local paths. Managed stages and verifies packages with bounded temporary files, and retains their leases through actual HTTP streaming or asynchronous Runtime upload completion. Existing execution packages remain retained; no automatic GC is added.
+`ExtensionArchiveStorage` implements `validateConfiguration()`, `putIfAbsent(Key, byteLength, InputStream)`, `stat(Key)` and `open(Key)`. Bind it to a private deployment-specific prefix separate from raw business packages. Include the tenant, Workspace and digest in object identity. Writes must be atomic, immutable and readable on success; identical writes may be replayed. A timeout has an unknown outcome, so adapters must not blindly retry writes. Return streams rather than signed URLs or local paths. `stat` reports the saved byte length for signed extension download verification and does not replace the existing whole-content verification on application; no background garbage collection is introduced. Managed stages and verifies packages with bounded temporary files, and retains their leases through actual HTTP streaming or asynchronous Runtime upload completion. Existing execution packages remain retained; no automatic GC is added.
 
 After enabling existing extension/self-service permissions and preparation capability, a trusted business service can import its selected resource:
 
@@ -2055,6 +2146,10 @@ Content-Type: application/json
 The signed request uses the existing Managed tenant/Actor authentication. `extension` covers expert-suite archives. Dynamic versions and business default/forced selection rules are resolved in the business entry point. The response contains the original `operation`, `source` and `pin` after publication; publication does not install it. Supply the returned Pin to Session `extensionPins` or explicit apply. Query an import by `GET .../source-imports/{operationId}` or by `GET .../source-imports` with the original `Idempotency-Key` header. Intents are saved before source I/O: a pending intent has `operationId`, `state`, `reference`, and no Pin until publication. The Java SDK exposes `importSource`, `sourceImportReceipt` and `lookupSourceImport`.
 
 New selection, details, independent archive access, inspection and settings recheck business access. Revocation blocks these paths. Already admitted Session recovery, original Session-creation replay, admitted apply replay/continuation and import receipt queries retain original operation semantics and existing Workspace/Actor checks; they do not resolve the business source again. Missing providers or invalid provenance fail new access without becoming ordinary uploads. `source_json` and source-import intents belong to the Managed schema. Business asset tables and original objects are not copied or migrated. See the [English design](../../docs/design/2026-11-10-managed-extension-sources.md) and [Chinese design](../../docs/design/2026-11-10-managed-extension-sources.zh-CN.md).
+
+### Embedded Definition preparation
+
+The embedded Java API `ManagedAgentDefinitionPreparation.prepare(Command)` accepts an `AgentDefinitionRequest`, verifies Workspace OPERATOR access, records an idempotent `SOURCE_DEFINITION_PREPARATION` receipt in `ma_request_receipt`, and persists an immutable native `AgentDefinition` revision through `ManagedAgentDefinitionService`. No preparation HTTP route is added, and preparation does not admit a Session or activate a Runtime. Settled replays return the recorded `AgentDefinition` without creating another revision.
 
 ## Linux extension process acceptance
 

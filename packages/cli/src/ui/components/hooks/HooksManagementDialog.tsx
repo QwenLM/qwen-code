@@ -17,14 +17,16 @@ import { keyMatchers, Command } from '../../keyMatchers.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
 import { SettingScope } from '../../../config/settings.js';
+import type {
+  HookDefinition,
+  HookConfig,
+  SessionHookEntry,
+} from '@qwen-code/qwen-code-core';
 import {
   HooksConfigSource,
-  type HookDefinition,
-  type HookConfig,
-  type SessionHookEntry,
-  createDebugLogger,
   HOOKS_CONFIG_FIELDS,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type {
   HooksManagementDialogProps,
   HookEventDisplayInfo,

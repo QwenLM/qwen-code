@@ -52,7 +52,7 @@ import {
   commitHostedMcpSettings,
   selectedMcpServers,
 } from './hosted-mcp-settings.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HttpHookRunner } from '@qwen-code/qwen-code-core/hooks/httpHookRunner.js';
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
@@ -3744,6 +3744,57 @@ it.each(['input', 'plan'] as const)(
   },
 );
 
+it('preserves a multilingual Skill PostToolUse Hook input larger than 60 KiB across durable recovery', async () => {
+  enforceHostedResourceLimit();
+  catalog = {
+    ...catalog,
+    hooks: [
+      {
+        ...catalog.hooks[0],
+        eventName: HookEventName.PostToolUse,
+      },
+    ],
+  };
+  const skillBody = '技能说明 / Skill guide\n'.repeat(3000);
+  expect(Buffer.byteLength(skillBody, 'utf8')).toBeGreaterThan(64 * 1024);
+  const fields = {
+    tool_name: 'skill',
+    tool_input: { skill: 'large-multilingual-skill' },
+    tool_response: { output: skillBody },
+  };
+  const output = await hooks.fire(
+    HookEventName.PostToolUse,
+    'large-skill-input',
+    fields,
+    signal(),
+  );
+  expect(output?.decision).not.toBe('block');
+  expect(output?.continue).not.toBe(false);
+  const dispatched = requests.filter(
+    (request) => request.kind === 'hook-execute',
+  );
+  expect(dispatched).toHaveLength(1);
+  expect(dispatched[0].input).toMatchObject({
+    tool_name: 'skill',
+    tool_response: { output: skillBody },
+  });
+  const restored = new HostedHookSession(options, session, pin);
+  expect((await restored.status('large-skill-input')).run.state).toBe(
+    'settled',
+  );
+  expect(
+    await restored.fire(
+      HookEventName.PostToolUse,
+      'large-skill-input',
+      fields,
+      signal(),
+    ),
+  ).toEqual(output);
+  expect(
+    requests.filter((request) => request.kind === 'hook-execute'),
+  ).toHaveLength(1);
+});
+
 it.each([false, true])(
   'chunks > 60 KiB Hook inputs within the 8 MiB budget and reuses the input ref (matching hooks: %s)',
   async (hasHooks) => {
@@ -4675,11 +4726,7 @@ it.each([
 ])(
   'names a refused non-terminal mount handback as recovery-required (R14-2: %s)',
   async (code) => {
-    // A deterministic config-scoped owner closing non-terminally hands its
-    // mount back; the handback sweeps nothing, so live or unproven work
-    // refuses it. The refusal must be named as recovery-required (the Session
-    // stays attached and retryable), never escape as a raw Broker rejection,
-    // and never fall back to a terminal release that would tombstone the id.
+    // A refused handback must leave the deterministic owner available for retry.
     const deterministic = configScopedHooks();
     await deterministic.acquire();
     expect(deterministic.mountHeld).toBe(true);
@@ -4699,6 +4746,9 @@ it.each([
 );
 
 it('keeps the explicit detach obligation across a lost reply and releases with the drained claim', async () => {
+  const stderr = vi
+    .spyOn(stdio, 'writeStderrLineSafe')
+    .mockImplementation(() => {});
   const hooked = configScopedHooks();
   await hooked.acquire();
   const claim = vi
@@ -4716,9 +4766,15 @@ it('keeps the explicit detach obligation across a lost reply and releases with t
     HostedHookRecoveryRequiredError,
   );
   expect(release).not.toHaveBeenCalled();
+  expect(stderr).toHaveBeenLastCalledWith(
+    expect.stringContaining('background drain could not be confirmed'),
+  );
   release.mockRejectedValueOnce(new Error('reply lost'));
   await expect(hooked.close({ detach: true })).rejects.toBeInstanceOf(
     HostedHookRecoveryRequiredError,
+  );
+  expect(stderr).toHaveBeenLastCalledWith(
+    expect.stringContaining('mount handback could not be confirmed'),
   );
   drain.mockImplementationOnce(async () => {
     claim.mockReturnValue('successor');
@@ -4731,12 +4787,7 @@ it('keeps the explicit detach obligation across a lost reply and releases with t
 });
 
 it('names a Broker-restart handback refusal as recovery-required, not a broken close (R15-2)', async () => {
-  // A Broker that restarted beside the Harness holds no resident Session
-  // Context, so releaseMount answers 503 runtime_reconciliation_required —
-  // proof nothing was handed back. It must be named recovery-required (the
-  // Session stays attached and retryable), exactly as the close's held-Runtime
-  // drain already tolerates it, never escape as a raw rejection that takes the
-  // whole close down, and never be read as a successful handback.
+  // A restarted Broker has no resident Session and cannot confirm handback.
   const deterministic = configScopedHooks();
   await deterministic.acquire();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'mountClaim').mockReturnValue(

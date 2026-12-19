@@ -1,5 +1,7 @@
 # 带后台 Shell 的 Hosted 会话如何断开并重新加载（#16579）
 
+[English](2026-12-12-hosted-v1-detach-drain.md) | [简体中文](2026-12-12-hosted-v1-detach-drain.zh-CN.md)
+
 ## 背景
 
 v1 `POST /session/:id/detach` 用于暂时卸载会话，归还工作区挂载，供其他会话使用。以用户要求在后台启动开发服务器为例，Shell 工具和扩展 Hook 共用同一个 Tool Runtime 会话。它的逻辑标识 `runtimeSessionId`（下称 owner）由会话标识和扩展配置版本决定。重新加载同一会话和配置时，Hook 会用这个 ID 再次领取挂载。
