@@ -60,10 +60,14 @@ describe('createMemoryScopedAgentConfig', () => {
   function scopedPm(
     options?: MemoryScopedAgentConfigOptions,
     base?: Partial<PermissionManager>,
+    hostDenies: readonly string[] = [],
   ): PermissionManager {
-    const config = base
-      ? ({ getPermissionManager: () => base as PermissionManager } as Config)
-      : ({} as Config);
+    const config = {
+      ...(base
+        ? { getPermissionManager: () => base as PermissionManager }
+        : {}),
+      getImplicitExcludeTools: () => hostDenies,
+    } as Config;
     const pm = createMemoryScopedAgentConfig(
       config,
       projectRoot,
@@ -107,6 +111,7 @@ describe('createMemoryScopedAgentConfig', () => {
     hasMatchingAskRule: vi.fn().mockReturnValue(askRule),
     findMatchingDenyRule: vi.fn().mockReturnValue(denyRule),
     evaluate: vi.fn().mockResolvedValue(decision),
+    listRules: vi.fn().mockReturnValue([]),
     isToolEnabled: vi.fn().mockResolvedValue(true),
   });
 
@@ -403,6 +408,84 @@ describe('createMemoryScopedAgentConfig', () => {
       basePm(false, 'base deny', 'deny'),
     );
     await evalIs(pm, WRITE_FILE, userMem('user', 'a.md'), 'deny');
+  });
+
+  // A one-shot run denies the write tools because it cannot prompt. That
+  // deny is the host's own, and for a write inside the memory roots it is
+  // as good as absent (#15597).
+  describe('a deny the host added itself', () => {
+    const overHostDeny = (
+      matchingRule: string,
+      options?: MemoryScopedAgentConfigOptions,
+    ) =>
+      scopedPm(options, basePm(false, matchingRule, 'deny'), [
+        EDIT,
+        WRITE_FILE,
+      ]);
+
+    it('does not stop a write inside the memory roots', async () => {
+      const writer = overHostDeny(WRITE_FILE);
+      await evalIs(writer, WRITE_FILE, projMem('project', 'a.md'), 'allow');
+      await evalIs(writer, WRITE_FILE, userMem('user', 'a.md'), 'allow');
+
+      const editor = overHostDeny(EDIT);
+      await evalIs(editor, EDIT, projMem('project', 'a.md'), 'allow');
+    });
+
+    it('stays a deny when a rule the user configured is the one that matches', async () => {
+      const pm = overHostDeny('WriteFile');
+      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+    });
+
+    it('stays a deny when the host recorded nothing', async () => {
+      const pm = scopedPm(undefined, basePm(false, WRITE_FILE, 'deny'));
+      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+    });
+
+    it('still asks when a rule the user configured asks', async () => {
+      const pm = scopedPm(undefined, basePm(true, WRITE_FILE, 'deny'), [
+        WRITE_FILE,
+      ]);
+      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'ask');
+    });
+
+    it('stays a deny when a hook denied the tool for the session', async () => {
+      const base = basePm(false, WRITE_FILE, 'deny');
+      base.listRules = vi.fn().mockReturnValue([
+        {
+          rule: { raw: WRITE_FILE, toolName: WRITE_FILE },
+          type: 'deny',
+          scope: 'session',
+        },
+      ]);
+      const pm = scopedPm(undefined, base, [WRITE_FILE]);
+      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+    });
+
+    it('does not widen the destination', async () => {
+      const pm = overHostDeny(WRITE_FILE, {
+        includeUserMemory: false,
+        protectPinnedMemory: true,
+      });
+      await evalIs(
+        pm,
+        WRITE_FILE,
+        path.join(projectRoot, 'src', 'a.ts'),
+        'deny',
+      );
+      await evalIs(pm, WRITE_FILE, userMem('user', 'a.md'), 'deny');
+      await evalIs(pm, WRITE_FILE, projMem(PINNED, 'a.md'), 'deny');
+      denyRuleIs(pm, WRITE_FILE, projMem(PINNED, 'a.md'), readOnly(WRITE_FILE));
+    });
+
+    it('does not reach a tool other than the write tools', async () => {
+      const pm = scopedPm({ allowShell: true }, basePm(false, SHELL, 'deny'), [
+        SHELL,
+      ]);
+      await expect(
+        pm.evaluate({ toolName: SHELL, command: 'ls' }),
+      ).resolves.toBe('deny');
+    });
   });
 
   describe('registration-gate shim delegation (#10075)', () => {
