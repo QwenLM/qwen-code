@@ -9029,6 +9029,7 @@ export class DaemonClient {
           const body = (await res.json()) as {
             displayName?: unknown;
             prs?: unknown;
+            unboundPr?: unknown;
           };
           const result: SessionMetadataResult = {};
           if (typeof body.displayName === 'string') {
@@ -9037,9 +9038,13 @@ export class DaemonClient {
           if (Array.isArray(body.prs)) {
             // Per-entry gate: a buggy or hostile daemon response cannot
             // surface a non-http(s) url or malformed number downstream (the
-            // tooltip renders these as links). Valid entries survive.
+            // tooltip renders these as links). Valid entries survive; an
+            // explicit empty array (last binding removed) is preserved.
             const valid = body.prs.filter(isDaemonSessionPrInfo);
-            if (valid.length > 0) result.prs = valid;
+            if (valid.length > 0 || body.prs.length === 0) result.prs = valid;
+          }
+          if (isDaemonSessionPrInfo(body.unboundPr)) {
+            result.unboundPr = body.unboundPr;
           }
           return result;
         }

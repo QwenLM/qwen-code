@@ -2058,8 +2058,17 @@ const PR_COMMAND_MESSAGE_KEYS = [
   'prCommand.alreadyBound',
   'prCommand.bindFailed',
   'prCommand.bindFailedWithMessage',
+  'prCommand.unbound',
+  'prCommand.notBound',
+  'prCommand.urlMismatch',
+  'prCommand.unbindFailed',
+  'prCommand.unbindFailedWithMessage',
+  'prCommand.unbindUnsupported',
   'prCommand.readFailed',
   'prCommand.attachmentsUnsupported',
+  'sessionsOverview.boundPrsLabel',
+  'sessionsOverview.unbindPrAction',
+  'sessionsOverview.unbindPrFailed',
 ] as const;
 
 describe('direct /pr command catalog parity', () => {

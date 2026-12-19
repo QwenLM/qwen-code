@@ -391,3 +391,42 @@ it('skips unsupported animation and cancels when motion is reduced', () => {
   for (const result of animate.mock.results)
     expect(result.value.cancel).toHaveBeenCalledOnce();
 });
+
+it('disables CSS scroll anchoring and forwards refs across React versions', () => {
+  const hostEl = document.createElement('div');
+  const root = createRoot(hostEl.attachShadow({ mode: 'open' }));
+  unmount = () => act(() => root.unmount());
+  const objectRef = { current: null as HTMLDivElement | null };
+  let callbackNode: HTMLDivElement | null = null;
+
+  act(() =>
+    root.render(
+      <StrictMode>
+        <SessionList ref={objectRef} style={{ gap: '4px' }}>
+          <div className={styles.sessionRow}>a</div>
+        </SessionList>
+      </StrictMode>,
+    ),
+  );
+  expect(objectRef.current).toBeInstanceOf(HTMLDivElement);
+  expect(objectRef.current?.style.overflowAnchor).toBe('none');
+  expect(objectRef.current?.style.gap).toBe('4px');
+
+  act(() =>
+    root.render(
+      <StrictMode>
+        <SessionList
+          ref={(node) => {
+            callbackNode = node;
+          }}
+        >
+          <div className={styles.sessionRow}>a</div>
+        </SessionList>
+      </StrictMode>,
+    ),
+  );
+  expect(callbackNode).toBeInstanceOf(HTMLDivElement);
+  expect((callbackNode as HTMLDivElement | null)?.style.overflowAnchor).toBe(
+    'none',
+  );
+});
