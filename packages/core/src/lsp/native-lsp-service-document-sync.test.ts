@@ -5,7 +5,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as crypto from 'node:crypto';
@@ -18,22 +17,29 @@ import {
   DEFAULT_LSP_WORKSPACE_SYMBOL_WARMUP_DELAY_MS,
 } from './constants.js';
 import { sortJsonValue } from './sort-json-value.js';
-import { LspJsonRpcError } from './LspConnectionFactory.js';
-import { NativeLspService } from './native-lsp-service.js';
+import type { NativeLspService } from './native-lsp-service.js';
 import { NativeLspClient } from './NativeLspClient.js';
 import { LspTool, type LspToolParams } from '../tools/lsp.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import type { LspServerManager } from './lsp-server-manager.js';
 import type { Config } from '../config/config.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
-import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
-import type { IdeContextStore } from '../ide/ideContext.js';
 import type {
   LspCallHierarchyItem,
   LspServerHandle,
   JsonRpcMessage,
   LspTextDocumentSync,
 } from './types.js';
+import {
+  createConnection,
+  createLspTestEnvironment,
+  createRefusingConnection,
+  createServerOn,
+  destroyLspTestEnvironment,
+  installServerMap,
+  mockDiagnosticsResponses as mockDiagnosticsResponsesFor,
+  testRange as range,
+} from './native-lsp-service.test-helper.js';
 
 const logger = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
 vi.mock('../utils/debugLogger.js', () => ({ createDebugLogger: () => logger }));
@@ -46,67 +52,6 @@ vi.mock('node:crypto', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:crypto')>()),
 }));
 
-const range = {
-  start: { line: 0, character: 0 },
-  end: { line: 0, character: 3 },
-};
-
-function createConnection() {
-  let text = '';
-  const events: string[] = [];
-  const requests: Array<{ method: string; params: unknown }> = [];
-  return {
-    events,
-    requests,
-    listen: vi.fn(),
-    onNotification: vi.fn(),
-    onRequest: vi.fn(),
-    initialize: vi.fn(),
-    shutdown: vi.fn().mockResolvedValue(undefined),
-    end: vi.fn(),
-    send: vi.fn((message: JsonRpcMessage) => {
-      events.push(message.method!);
-      const params = message.params as {
-        textDocument: { text?: string };
-        contentChanges?: Array<{ text: string }>;
-      };
-      if (message.method === 'textDocument/didOpen') {
-        text = params.textDocument.text!;
-      } else if (message.method === 'textDocument/didChange') {
-        text = params.contentChanges![0]!.text;
-      }
-    }),
-    request: vi.fn(
-      async (method: string, params: unknown): Promise<unknown> => {
-        events.push(method);
-        requests.push({ method, params });
-        if (method === 'textDocument/prepareCallHierarchy') {
-          return [
-            {
-              name: 'fn',
-              kind: 12,
-              uri: (params as { textDocument: { uri: string } }).textDocument
-                .uri,
-              range,
-              selectionRange: range,
-            },
-          ];
-        }
-        // Diagnostics pulls answer a well-formed empty report by default: a
-        // bare `[]` is an unusable report shape the service must reject, not
-        // the clean answer most tests in this file want as their baseline.
-        if (method === 'textDocument/diagnostic') {
-          return { kind: 'full', items: [] };
-        }
-        if (method === 'workspace/diagnostic') {
-          return { items: [] };
-        }
-        return method === 'textDocument/hover' ? { contents: text } : [];
-      },
-    ),
-  };
-}
-
 describe('NativeLspService disk document synchronization', () => {
   let directory: string;
   let file: string;
@@ -117,47 +62,12 @@ describe('NativeLspService disk document synchronization', () => {
   let manager: LspServerManager;
 
   beforeEach(() => {
-    vi.useFakeTimers();
-    vi.clearAllMocks();
-    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-document-sync-'));
-    file = path.join(directory, 'main.ts');
-    uri = pathToFileURL(file).toString();
-    fs.writeFileSync(file, 'old');
-    service = new NativeLspService(
-      {
-        getProjectRoot: () => directory,
-        isTrustedFolder: () => true,
-        isExplicitlyTrustedFolder: () => true,
-      } as unknown as Config,
-      { getDirectories: () => [directory] } as unknown as WorkspaceContext,
-      new EventEmitter(),
-      { shouldIgnoreFile: () => false } as unknown as FileDiscoveryService,
-      {} as IdeContextStore,
-    );
-    manager = (service as unknown as { serverManager: LspServerManager })
-      .serverManager;
-    connection = createConnection();
-    handle = {
-      config: {
-        name: 'test',
-        languages: ['typescript'],
-        transport: 'stdio',
-        rootUri: pathToFileURL(directory).toString(),
-      },
-      status: 'READY',
-      connection,
-      textDocumentSync: 1,
-    };
-    (service as unknown as { serverManager: unknown }).serverManager = {
-      getHandles: () => new Map([['test', handle]]),
-      warmupTypescriptServer: vi.fn(),
-      isTypescriptServer: () => false,
-    };
+    ({ directory, file, uri, service, connection, handle, manager } =
+      createLspTestEnvironment());
   });
 
   afterEach(() => {
-    vi.useRealTimers();
-    fs.rmSync(directory, { recursive: true, force: true });
+    destroyLspTestEnvironment(directory);
   });
 
   async function run<T>(promise: Promise<T>): Promise<T> {
@@ -1822,6 +1732,8 @@ describe('NativeLspService disk document synchronization', () => {
       service as unknown as { workspaceContext: WorkspaceContext }
     ).workspaceContext = {
       getDirectories: () => [secondRoot],
+      isPathWithinWorkspace: (candidate: string) =>
+        candidate === secondRoot || candidate.startsWith(secondRoot + path.sep),
     } as unknown as WorkspaceContext;
     discovery.mockClear();
     await run(service.workspaceSymbols('fn'));
@@ -2370,11 +2282,7 @@ describe('NativeLspService disk document synchronization', () => {
 
     /** Swap in an explicit server map so a test can drive two servers. */
     function withServers(servers: Array<[string, LspServerHandle]>) {
-      (service as unknown as { serverManager: unknown }).serverManager = {
-        getHandles: () => new Map(servers),
-        warmupTypescriptServer: vi.fn(),
-        isTypescriptServer: () => false,
-      };
+      installServerMap(service, servers);
     }
 
     /**
@@ -2385,11 +2293,7 @@ describe('NativeLspService disk document synchronization', () => {
       target: ReturnType<typeof createConnection>,
       items: unknown[] = [],
     ) {
-      target.request.mockImplementation(async (method: string) =>
-        method === 'workspace/diagnostic'
-          ? { items: items.length ? [{ uri, kind: 'full', items }] : [] }
-          : { kind: 'full', items },
-      );
+      mockDiagnosticsResponsesFor(target, uri, items);
     }
 
     /** A READY server that answers every pull with a valid empty report. */
@@ -2942,11 +2846,7 @@ describe('NativeLspService disk document synchronization', () => {
       target: ReturnType<typeof createConnection>,
       extra?: Partial<LspServerHandle['config']>,
     ): LspServerHandle {
-      return {
-        ...handle,
-        config: { ...handle.config, name, languages, ...extra },
-        connection: target,
-      };
+      return createServerOn(handle, name, languages, target, extra);
     }
 
     /** A connection that refuses every request with JSON-RPC error `code`. */
@@ -2954,11 +2854,7 @@ describe('NativeLspService disk document synchronization', () => {
       code: number,
       method = 'textDocument/diagnostic',
     ): ReturnType<typeof createConnection> {
-      const target = createConnection();
-      target.request.mockRejectedValue(
-        new LspJsonRpcError(`Unhandled method ${method}`, code),
-      );
-      return target;
+      return createRefusingConnection(code, method);
     }
 
     it('keeps a clean Go file a push-only TypeScript sibling answers -32601 for', async () => {
