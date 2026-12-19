@@ -18,6 +18,7 @@
     "allow-change-zoom",
     "allow-choose-conversations-dir",
     "allow-conversations-dir-state",
-    "allow-reset-conversations-dir"
+    "allow-reset-conversations-dir",
+    "allow-set-web-preview-origin"
   ]
 }
