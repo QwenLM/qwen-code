@@ -43,7 +43,7 @@ The CLI passes this preference through Config to the local reader and container 
 
 ## Constraints
 
-- The full-read placeholder behavior is unchanged: same flags, same order, same exclusions (auto-memory, nested code-mode reads, disabled-cache escape hatch).
+- Full reads retain the existing placeholder behavior when `tools.readFile.dedupUnchangedReads` is omitted or `true`. The placeholder is skipped for auto-memory files, nested code-mode reads, a disabled read cache, or an explicit `false` setting.
 - The ranged half must never widen what a no-args Read may quote; it only adds quote-back for views the model actually received.
 - `priorReadEnforcement.ts` must not start consulting the new fields: read-before-write needs only "the model saw text" plus a current fingerprint.
 

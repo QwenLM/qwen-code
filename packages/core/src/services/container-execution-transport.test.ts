@@ -61,11 +61,12 @@ describe.skipIf(process.platform === 'win32')(
     const reply = (id: string, value: unknown, target = child) =>
       target.stdout.write(`${JSON.stringify({ id, result: value })}\n`);
 
-    const newOwner = () =>
+    const newOwner = (dedupUnchangedReads?: boolean) =>
       new Config({
         targetDir: workspace,
         cwd: workspace,
         debugMode: false,
+        dedupUnchangedReads,
         deferTelemetryInitialization: true,
       });
     const createEnvironment = (owner?: Config) =>
@@ -217,6 +218,23 @@ describe.skipIf(process.platform === 'win32')(
       if (kind === 'file') await writeFile(entry, 'gitdir: ../metadata');
       else if (kind === 'directory') await mkdir(entry);
     }
+
+    it.each([false, true])(
+      'forwards dedupUnchangedReads=%s to both container workers',
+      async (dedupUnchangedReads) => {
+        await environment.dispose();
+        clearRuntime();
+        environment = await createEnvironment(newOwner(dedupUnchangedReads));
+        await prepareInstall();
+        const creates = createCalls();
+        expect(creates).toHaveLength(2);
+        for (const args of creates) {
+          expect(JSON.parse(args.at(-1)!)).toMatchObject({
+            dedupUnchangedReads,
+          });
+        }
+      },
+    );
 
     it.each([
       [{ Labels: ['name=rootless'] }, false],

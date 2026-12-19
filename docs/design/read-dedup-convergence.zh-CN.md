@@ -43,7 +43,7 @@ CLI 通过 Config 将偏好传给本地读取工具和容器工作进程。该�
 
 ## 约束
 
-- 整读占位行为不变：同样的标志、同样的顺序、同样的排除项（auto-memory、code_mode 嵌套读、会话级缓存禁用逃生口）。
+- 省略 `tools.readFile.dedupUnchangedReads` 或设为 `true` 时，整文件读取保留原有占位提示行为。读取自动记忆文件、在 `code_mode` 中嵌套读取、禁用读取缓存或显式设为 `false` 时，均跳过占位提示。
 - 区间半区不得加宽无参数 Read 的回引范围；它只为模型确实收到过的视图增加回引。
 - `priorReadEnforcement.ts` 不得开始读取新字段：写前读只需要"模型看过文本"加当前指纹。
 

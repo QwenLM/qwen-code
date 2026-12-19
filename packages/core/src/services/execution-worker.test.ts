@@ -35,6 +35,50 @@ async function run(
 }
 
 describe('execution worker protocol', () => {
+  it.each([{}, { dedupUnchangedReads: true }])(
+    'returns placeholders for repeated full and ranged reads with %j',
+    async (options) => {
+      const workspace = await mkdtemp(join(tmpdir(), 'execution-reads-'));
+      const environment = createExecutionWorkerEnvironment({
+        workspace,
+        sessionId: 'read-test',
+        truncateToolOutputLines: 100,
+        fileReadCacheDisabled: false,
+        ...options,
+      });
+      try {
+        for (const [name, range] of [
+          ['full', {}],
+          ['range', { offset: 1, limit: 1 }],
+        ] as const) {
+          const file = join(workspace, `${name}.txt`);
+          await writeFile(file, 'first\nsecond\nthird');
+          const params = { file_path: file, ...range };
+          const first = await run(
+            environment,
+            'first',
+            ToolNames.READ_FILE,
+            params,
+          );
+          expect(first.llmContent).toContain('second');
+          const repeat = await run(
+            environment,
+            'repeat',
+            ToolNames.READ_FILE,
+            params,
+          );
+          expect(repeat.llmContent).toContain(
+            'unchanged since it was last read',
+          );
+          expect(repeat.llmContent).not.toContain('second');
+        }
+      } finally {
+        await environment.dispose();
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('can repeat full and ranged reads without bypassing write checks', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'execution-reads-'));
     const environment = createExecutionWorkerEnvironment({
