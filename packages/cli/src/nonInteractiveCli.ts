@@ -2426,7 +2426,8 @@ export async function runNonInteractive(
               }
               if (
                 event.type === LlmEventType.ChatCompressed &&
-                event.value?.triggerReason === 'repetitive_tool_calls' &&
+                (event.value?.triggerReason === 'repetitive_tool_calls' ||
+                  event.value?.triggerReason === 'stalled_tool_calls') &&
                 outputFormat === OutputFormat.TEXT
               ) {
                 const orig = event.value.originalTokenCountIsEstimated
@@ -2436,7 +2437,9 @@ export async function runNonInteractive(
                   ? `~${event.value.newTokenCount}`
                   : String(event.value.newTokenCount);
                 process.stderr.write(
-                  `Session was rejected for repetitive tool calls and was automatically compacted to recover (${orig} to ${next} tokens).\n`,
+                  event.value.triggerReason === 'stalled_tool_calls'
+                    ? `Repeated tool calls made no progress. Session automatically compacted (${orig} to ${next} tokens).\n`
+                    : `Session was rejected for repetitive tool calls and was automatically compacted to recover (${orig} to ${next} tokens).\n`,
                 );
               }
               if (

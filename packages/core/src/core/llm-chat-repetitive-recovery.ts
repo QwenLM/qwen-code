@@ -6,7 +6,6 @@
 
 import type { Content, Part } from '@google/genai';
 import { createUserContent } from './genai-compat.js';
-import { clampOutputTokensToWindow } from './tokenLimits.js';
 import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
@@ -185,34 +184,6 @@ export function canAttemptReactiveCompaction(params: {
     !params.reactiveCompressionAttempted &&
     (!params.isRepetitiveToolCalls ||
       (!params.recoveryBlocked && params.safeRepetitiveRetry))
-  );
-}
-
-/**
- * Re-derives the `prompt + max_tokens <= window` clamp (#5950) for the retry
- * that follows a repetitive-tool-call compaction. Unlike the 413 and
- * context-overflow reactive paths, this trigger admits a summary that merely
- * fits the main model's window rather than one that shrinks the history, so
- * the rebuilt prompt can be larger than the rejected one and the clamp sized
- * for that prompt can overflow. Shifting the first-send estimate by the
- * compaction delta keeps the system/tool overhead it already accounted for
- * instead of re-estimating it from a bare history walk.
- */
-export function recompressedRetryOutputTokens(
-  outputCeiling: number,
-  contextWindow: number,
-  firstSendPromptEstimate: number,
-  compression: ChatCompressionInfo,
-): number {
-  return clampOutputTokensToWindow(
-    outputCeiling,
-    contextWindow,
-    Math.max(
-      0,
-      firstSendPromptEstimate -
-        compression.originalTokenCount +
-        compression.newTokenCount,
-    ),
   );
 }
 

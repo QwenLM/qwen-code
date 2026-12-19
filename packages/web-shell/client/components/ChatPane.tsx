@@ -1468,7 +1468,7 @@ export function ChatPane({
           capabilities: workspace.capabilities,
           t,
           onBoundPrs: () => {
-            sessionCatalogController.invalidateWorkspace(
+            sessionCatalogController.refreshWorkspace(
               catalogOwnerCwd ?? targetWorkspaceCwd,
             );
           },
