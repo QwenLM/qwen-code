@@ -108,6 +108,7 @@ import {
   buildWorkingDirectoryChangedContent,
   ClientGitStatusState,
 } from '../utils/git-status-cache.js';
+import { StartupGitStatusCoordinator } from './startup-git-status.js';
 import {
   assembleSystemPrompt,
   getArenaSystemReminder,
@@ -799,6 +800,9 @@ export class LlmClient {
   private toolCallCount = 0;
   private skillsModifiedInSession = false;
   private readonly gitStatusState = new ClientGitStatusState();
+  private readonly startupGitStatus = new StartupGitStatusCoordinator(
+    this.gitStatusState,
+  );
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
   private readonly settledSteerInputs = new WeakSet<SteerInput>();
@@ -2338,7 +2342,7 @@ export class LlmClient {
 
     this.initializedSessionId = undefined;
     this.surfacedRelevantAutoMemoryPaths.clear();
-    this.gitStatusState.invalidate();
+    this.startupGitStatus.invalidate();
     this.lastApiCompletionTimestamp = null;
     this.lastHookMicrocompactionTimestamp = null;
     this.recentCompletedToolNames = [];
@@ -2409,7 +2413,7 @@ export class LlmClient {
     this.surfacedRelevantAutoMemoryPaths.clear();
     this.lastDeliveredMemoryTreeRevision = undefined;
     this.config.getMemoryManager().resetMemoryBodyStateForSession();
-    this.gitStatusState.invalidate();
+    this.startupGitStatus.invalidate();
     await this.refreshSystemInstruction();
     const gitStatus = await this.gitStatusState.getAsync(this.config, true);
     const context: Content = buildWorkingDirectoryChangedContent(
@@ -2447,6 +2451,12 @@ export class LlmClient {
 
   private getCachedGitStatus(): string | null {
     return this.gitStatusState.getSync(this.config, getRecentGitStatus);
+  }
+
+  private refreshGitStatus(): Promise<string | null> {
+    return this.startupGitStatus.resolveForRefresh(this.chat, () =>
+      this.getCachedGitStatus(),
+    );
   }
 
   // Bound outside startChat() so its V8 Context never pins local `history`.
@@ -2529,7 +2539,7 @@ export class LlmClient {
       undefined,
       {
         agents,
-        gitStatus: this.getCachedGitStatus(),
+        gitStatus: await this.refreshGitStatus(),
         announcedDate:
           remaining.length > 0
             ? (findLastAnnouncedDate(currentHistory.slice(0, startupLength)) ??
@@ -2577,7 +2587,7 @@ export class LlmClient {
     const [[startupContext], snapshotEntries] = await getInitialChatHistory(
       this.config,
       undefined,
-      { agents, gitStatus: this.getCachedGitStatus(), announcedDate: null },
+      { agents, gitStatus: await this.refreshGitStatus(), announcedDate: null },
     );
     this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
     this.rememberAgents(agents);
@@ -3154,6 +3164,7 @@ export class LlmClient {
     this.forceFullIdeContext = true;
     // Clear stale cache params on session reset to prevent cross-session leakage
     clearCacheSafeParams();
+    const startupGitProbe = this.startupGitStatus.begin(this.config);
 
     const profiler = createSessionStartProfiler(sessionStartSource, {
       sessionId: this.config.getSessionId(),
@@ -3247,7 +3258,7 @@ export class LlmClient {
         async () =>
           getInitialChatHistory(this.config, extraHistory, {
             agents,
-            gitStatus: await this.gitStatusState.getAsync(this.config),
+            gitStatus: this.startupGitStatus.takeImmediate(startupGitProbe),
           }),
       );
       this.config
@@ -3288,6 +3299,8 @@ export class LlmClient {
         this.compressionObserverOptions,
       );
       this.chat = chat;
+      const hasPrelude = history.length > (extraHistory?.length ?? 0);
+      this.startupGitStatus.bindChat(chat, startupGitProbe, hasPrelude);
 
       // Repair any dangling `model[functionCall]` whose `functionResponse`
       // never made it back into the transcript before we wrote the JSONL.
@@ -3342,6 +3355,7 @@ export class LlmClient {
       if (sessionStartSource !== SessionStartSource.Compact) {
         this.imageReminder.reset(this.config);
       }
+      this.startupGitStatus.applyIfSettled(chat);
 
       finishProfile(true);
       return this.chat;
@@ -5224,6 +5238,10 @@ export class LlmClient {
           );
           return new Turn(this.getChat(), prompt_id);
         }
+      }
+
+      if (!options?.isConcurrentSideQuery) {
+        await this.startupGitStatus.ensureApplied(this.getChat(), signal);
       }
 
       // Prevent context updates from being sent while a tool call is

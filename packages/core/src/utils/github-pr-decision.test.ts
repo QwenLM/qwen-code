@@ -1418,15 +1418,19 @@ describe('github-pr-decision', () => {
       mockExecOnce({
         error: Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }),
       });
-      expect(
-        await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
-          env: { PATH: tmpDir, HOME: tmpDir },
-        }),
-      ).toEqual({
+      const unavailable = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+        env: { PATH: tmpDir, HOME: tmpDir },
+      });
+      // A host with a fallback gh install attaches the resolved binary as
+      // diagnostics, so only the classification is contractual here.
+      expect(unavailable).toMatchObject({
         kind: 'error',
         reason: 'cli_unavailable',
         message: 'GitHub CLI (`gh`) is not available on this host.',
       });
+      if ('binary' in unavailable) {
+        expect(unavailable.binary).toEqual(expect.any(String));
+      }
 
       mockExecOnce({
         error: Object.assign(new Error('killed'), { killed: true }),
@@ -1446,7 +1450,7 @@ describe('github-pr-decision', () => {
         await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
           env: { PATH: tmpDir, HOME: tmpDir },
         }),
-      ).toEqual({
+      ).toMatchObject({
         kind: 'error',
         reason: 'rate_limited',
         message: 'API rate limit exceeded for user',
@@ -1457,7 +1461,7 @@ describe('github-pr-decision', () => {
         await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
           env: { PATH: tmpDir, HOME: tmpDir },
         }),
-      ).toEqual({
+      ).toMatchObject({
         kind: 'error',
         reason: 'failed',
         message: 'Unexpected response from GitHub GraphQL API.',

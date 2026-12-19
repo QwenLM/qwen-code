@@ -16,13 +16,19 @@ import {
   HARNESS_MODEL_START_PHASES,
   HARNESS_TURN_COMPLETE_BOUNDARY,
 } from './managed-harness-checkpoint.js';
-import { ManagedSessionMessageProjection } from './managed-session-message-projection.js';
+import {
+  ManagedSessionMessageProjection,
+  type ProjectedManagedTurnRecords,
+} from './managed-session-message-projection.js';
 import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 import {
   MANAGED_MESSAGE_INLINE_BYTES,
   publishManagedMessageBody,
 } from './managed-message-chunks.js';
-import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import type {
+  ManagedSessionDurableRef,
+  ManagedSessionEvent,
+} from './managed-session-records.js';
 import type { ManagedSessionResourceStore } from './managed-session-storage.js';
 import { getManagedSessionDiagnostics } from './managed-session-diagnostics.js';
 import type { ManagedInvocationObservation } from './managed-execution-diagnostics.js';
@@ -526,6 +532,13 @@ export class ManagedSessionRecordSink {
 
   projectModelRecords(throughSequence?: number): Promise<ChatRecord[]> {
     return this.projection.projectModelRecords(throughSequence);
+  }
+
+  projectTurnRecords(
+    throughSequence?: number,
+    events?: readonly ManagedSessionEvent[],
+  ): Promise<ProjectedManagedTurnRecords> {
+    return this.projection.projectTurnRecords(throughSequence, events);
   }
 
   async projectModelHistory(
