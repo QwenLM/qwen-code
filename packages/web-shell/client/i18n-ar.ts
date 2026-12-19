@@ -12,6 +12,7 @@ import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-mess
 import { TURN_BOOKMARKS_MESSAGES_AR } from './components/turn-bookmarks-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_AR } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_AR } from './components/composer/context-compression-modes-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_AR } from './trajectory/execution-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_AR } from './trajectory/filter-messages.js';
@@ -63,6 +64,7 @@ export const AR: Messages = {
   ...TURN_BOOKMARKS_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_AR,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
   ...TRAJECTORY_EXECUTION_MESSAGES_AR,
   ...TRAJECTORY_FILTER_MESSAGES_AR,

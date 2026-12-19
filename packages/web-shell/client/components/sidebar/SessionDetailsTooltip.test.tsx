@@ -220,47 +220,58 @@ describe('SessionDetailsTooltip', () => {
   );
 
   it.each([
-    [{ hasActivePrompt: true }, false, 'Running', 'sessionStatusDotRunning'],
+    [
+      { hasActivePrompt: true },
+      false,
+      'Running',
+      'running',
+      'sessionStatusDotRunning',
+    ],
     [
       { hasRunningBackgroundTasks: true },
       false,
       'Background tasks running',
+      'background',
       'sessionBackgroundRunning',
     ],
-    // A turn in flight hides the row's background dot, so the combined
-    // label still carries the green running dot, not the amber one.
+    // A turn in flight takes precedence over the background-only glyph, so the
+    // combined label carries the running spinner while naming background work.
     [
       { hasActivePrompt: true, hasRunningBackgroundTasks: true },
       false,
       'Running · Background tasks running',
+      'running',
       'sessionStatusDotRunning',
     ],
     [
       { hasActivePrompt: true, isWaitingForPermission: true },
       false,
       'Needs approval',
-      null,
+      'approval',
+      'sessionApprovalDot',
     ],
     [
       { hasRunningBackgroundTasks: true, isWaitingForUserQuestion: true },
       false,
       'User input needed · Background tasks running',
-      null,
+      'question',
+      'sessionQuestionDot',
     ],
-    [{}, false, 'Idle', null],
-    // The unread dot outranks the running dot on the row; the popover keeps
-    // the tower there instead of claiming a running turn.
-    [{ hasActivePrompt: true }, true, 'Finished', null],
-    // The background dot outranks the unread dot, in the popover as on the row.
+    [{ hasTurnError: true }, false, 'Error', 'error', 'sessionErrorDot'],
+    [{}, false, 'Idle', null, null],
+    // The unread dot outranks a stale running cue and echoes the static blue dot.
+    [{ hasActivePrompt: true }, true, 'Finished', 'unread', 'sessionStatusDot'],
+    // The background icon outranks the unread dot, in the popover as on the row.
     [
       { hasRunningBackgroundTasks: true },
       true,
       'Background tasks running',
+      'background',
       'sessionBackgroundRunning',
     ],
   ])(
-    'mirrors the sidebar row status dot: %s',
-    async (flags, unread, expected, dotClass) => {
+    'mirrors the sidebar row status icon: %s',
+    async (flags, unread, expected, expectedKind, expectedClass) => {
       vi.useFakeTimers();
       const container = document.createElement('div');
       document.body.appendChild(container);
@@ -287,22 +298,30 @@ describe('SessionDetailsTooltip', () => {
         await openDetails(container);
         const details = document.querySelector('[role="dialog"]');
         expect(details?.textContent).toContain(expected);
-        const dot = details?.querySelector(
+        const slot = details?.querySelector(
           '[class*="sessionDetailsStatusDot"]',
         );
-        if (dotClass) {
-          expect(dot).not.toBeNull();
-          expect(dot?.querySelector(`[class*="${dotClass}"]`)).not.toBeNull();
-          // The two dot colors are mutually exclusive: a mutant emitting both
-          // classes must fail here, not only in the browser capture.
-          const otherClass =
-            dotClass === 'sessionStatusDotRunning'
-              ? 'sessionBackgroundRunning'
-              : 'sessionStatusDotRunning';
-          expect(dot?.querySelector(`[class*="${otherClass}"]`)).toBeNull();
+        if (expectedKind && expectedClass) {
+          expect(slot).not.toBeNull();
+          const icon = slot?.querySelector(
+            `[data-web-shell-session-status-icon="${expectedKind}"]`,
+          );
+          expect(icon).not.toBeNull();
+          expect(
+            slot?.querySelector(`[class*="${expectedClass}"]`),
+          ).not.toBeNull();
+          if (expectedKind === 'running') {
+            expect(
+              slot?.querySelector('[class*="sessionBackgroundRunning"]'),
+            ).toBeNull();
+          } else if (expectedKind === 'background') {
+            expect(
+              slot?.querySelector('[class*="sessionStatusDotRunning"]'),
+            ).toBeNull();
+          }
           expect(details?.querySelector('svg.lucide-radio-tower')).toBeNull();
         } else {
-          expect(dot).toBeNull();
+          expect(slot).toBeNull();
           expect(
             details?.querySelector('svg.lucide-radio-tower'),
           ).not.toBeNull();
