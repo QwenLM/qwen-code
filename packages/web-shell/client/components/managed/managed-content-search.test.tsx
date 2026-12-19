@@ -203,64 +203,67 @@ describe('Managed full-text content search (B2-S2)', () => {
     });
   });
 
-  it('falls back to /sessions/query on 404/405/501 and caches unsupported state per provider', async () => {
-    const calledPaths: string[] = [];
-    const fetchMock = vi.fn(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(
-          typeof input === 'string' ? input : input.toString(),
-        );
-        calledPaths.push(url.pathname);
-        if (url.pathname.endsWith('/sessions/search')) {
-          return jsonResponse(
-            { error: { code: 'not_found', message: 'No route' } },
-            404,
+  it.each([404, 405, 501])(
+    'falls back to /sessions/query on %i and caches unsupported state per provider',
+    async (status) => {
+      const calledPaths: string[] = [];
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(
+            typeof input === 'string' ? input : input.toString(),
           );
-        }
-        const body = init?.body ? JSON.parse(String(init.body)) : {};
-        expect(body.titleQuery).toBe('billing');
-        return jsonResponse({
-          data: [
-            javaSession('ms-1', 'Billing retry', 'ws-a'),
-            javaSession('ms-2', 'Billing audit', 'ws-b'),
-          ],
-          hasMore: true,
-          nextCursor: 'next-1',
-        });
-      },
-    );
+          calledPaths.push(url.pathname);
+          if (url.pathname.endsWith('/sessions/search')) {
+            return jsonResponse(
+              { error: { code: 'not_found', message: 'No route' } },
+              status,
+            );
+          }
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          expect(body.titleQuery).toBe('billing');
+          return jsonResponse({
+            data: [
+              javaSession('ms-1', 'Billing retry', 'ws-a'),
+              javaSession('ms-2', 'Billing audit', 'ws-b'),
+            ],
+            hasMore: true,
+            nextCursor: 'next-1',
+          });
+        },
+      );
 
-    const provider = createJavaManagedAgentProvider({
-      baseUrl: 'http://old-server.test',
-      fetch: fetchMock as typeof fetch,
-    });
+      const provider = createJavaManagedAgentProvider({
+        baseUrl: 'http://old-server.test',
+        fetch: fetchMock as typeof fetch,
+      });
 
-    const first = await provider.searchSessions!({
-      clientId: 'client-1',
-      query: 'billing',
-      workspaceId: 'ws-b',
-      limit: 20,
-    });
-    expect(first.truncated).toBe(true);
-    expect(first.hits.map((h) => h.session.sessionId)).toEqual(['ms-2']);
-    expect(first.hits[0]!.match).toEqual({ field: 'title' });
+      const first = await provider.searchSessions!({
+        clientId: 'client-1',
+        query: 'billing',
+        workspaceId: 'ws-b',
+        limit: 20,
+      });
+      expect(first.truncated).toBe(true);
+      expect(first.hits.map((h) => h.session.sessionId)).toEqual(['ms-2']);
+      expect(first.hits[0]!.match).toEqual({ field: 'title' });
 
-    const second = await provider.searchSessions!({
-      clientId: 'client-1',
-      query: 'billing',
-      limit: 20,
-    });
-    expect(second.hits.map((h) => h.session.sessionId)).toEqual([
-      'ms-1',
-      'ms-2',
-    ]);
-    // Second call skips /sessions/search completely after 404 was cached.
-    expect(calledPaths).toEqual([
-      '/api/agent/web-shell/v1/sessions/search',
-      '/api/agent/web-shell/v1/sessions/query',
-      '/api/agent/web-shell/v1/sessions/query',
-    ]);
-  });
+      const second = await provider.searchSessions!({
+        clientId: 'client-1',
+        query: 'billing',
+        limit: 20,
+      });
+      expect(second.hits.map((h) => h.session.sessionId)).toEqual([
+        'ms-1',
+        'ms-2',
+      ]);
+      // Second call skips /sessions/search completely after unsupported status was cached.
+      expect(calledPaths).toEqual([
+        '/api/agent/web-shell/v1/sessions/search',
+        '/api/agent/web-shell/v1/sessions/query',
+        '/api/agent/web-shell/v1/sessions/query',
+      ]);
+    },
+  );
 
   it('rethrows non-fallback HTTP 500 errors without disabling future content searches', async () => {
     let attempts = 0;
