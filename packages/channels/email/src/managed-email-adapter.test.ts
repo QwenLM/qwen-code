@@ -342,6 +342,41 @@ describe('managed email inbound', () => {
     expect(state(adapter).lastUid).toBe(good);
   });
 
+  it('skips no-reply senders at admission even under an open sender policy and drops stale pending no-reply claims on restart', async () => {
+    const adapter = make({ privatePolicy: 'open', allowedUsers: [] });
+    await adapter.connect();
+    append(raw('noreply-1', 'automated alert', [], 'noreply@example.com'));
+    append(
+      raw('noreply-2', 'automated bounce', [], 'no-reply+alerts@example.com'),
+    );
+    const human = append(raw('human', 'please check', [], 'carol@example.com'));
+    await adapter.tick();
+    expect(plane.events.map((event) => event.platformEventId)).toEqual([
+      `1:${human}`,
+    ]);
+    expect(state(adapter).lastUid).toBe(human);
+
+    await adapter.disconnect();
+    // Simulate a pre-upgrade pending claim for a no-reply UID still on disk.
+    const staleUid = append(
+      raw('stale-noreply', 'legacy claim', [], 'no_reply@example.com'),
+    );
+    const saved = state(adapter);
+    saved.pending.push({ uid: staleUid, eventId: `1:${staleUid}` });
+    saved.lastUid = staleUid;
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(adapter.stateFile, JSON.stringify(saved));
+
+    const restarted = make({ privatePolicy: 'open', allowedUsers: [] });
+    await restarted.connect();
+    await restarted.tick();
+    await restarted.tick();
+    expect(state(restarted).pending).toEqual([]);
+    expect(plane.events.map((event) => event.platformEventId)).toEqual([
+      `1:${human}`,
+    ]);
+  });
+
   it('keeps a lost admission answer as an in-flight claim and re-drives it, once', async () => {
     const adapter = make();
     await adapter.connect();
