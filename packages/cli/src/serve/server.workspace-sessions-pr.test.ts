@@ -14,14 +14,14 @@ import {
   invalidateWorkspaceSessionListCache,
   listLiveWorkspaceSessionsForResponse,
 } from './server/session-list.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   SESSION_PR_LIST_LIMIT,
-  SessionService,
-  Storage,
   updateSessionPrStates,
   writeSessionPrs,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   useSessionRuntime,
   writeStoredSession,

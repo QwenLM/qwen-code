@@ -117,9 +117,9 @@ describe('Subagents (E2E)', () => {
   it('delegates a file read to a tool-restricted subagent', async () => {
     // `agent` is natively deferred, and a deferred tool stays out of the
     // advertised declaration list even after `tool_search` selects it, so this
-    // case pins the `tools.visible` contract instead: the subagent catalogue
-    // has to ride in the first request for the assertion below to mean
-    // anything.
+    // case pins the `tools.visible` contract instead. The subagent catalogue
+    // rides in the startup context rather than the tool description, so assert
+    // both the stable declaration and the roster message before delegation.
     testWorkDir = await helper.setup('subagent-tests', {
       settings: { tools: { visible: ['agent'] } },
     });
@@ -197,16 +197,26 @@ describe('Subagents (E2E)', () => {
         }
       }
 
-      expect(
-        fakeServer.requests.find(({ body }) => body['stream'] === true)?.body[
-          'tools'
-        ],
-      ).toEqual(
+      const firstStreamingRequest = fakeServer.requests.find(
+        ({ body }) => body['stream'] === true,
+      );
+      const firstMessages = JSON.stringify(
+        firstStreamingRequest?.body['messages'] ?? [],
+      );
+      expect(firstMessages).toContain(
+        'Agent roster: available subagent_type values.',
+      );
+      expect(firstMessages).toContain(
+        'Reads a requested file and reports its exact contents.',
+      );
+      expect(firstStreamingRequest?.body['tools']).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             function: expect.objectContaining({
               name: 'agent',
-              description: expect.stringContaining('file-reader'),
+              description: expect.stringContaining(
+                'current Agent roster in system reminders',
+              ),
             }),
           }),
         ]),

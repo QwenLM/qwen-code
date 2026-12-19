@@ -173,6 +173,7 @@ import {
 import { applyInitialSessionDisplayName } from './session-initial-display-name.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
+import type { WorktreeStandbyPoolManager } from '../worktree-standby-pool.js';
 import {
   BtwStreamError,
   BtwStreamRequests,
@@ -452,6 +453,7 @@ interface RegisterSessionRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
@@ -614,6 +616,7 @@ export function registerSessionRoutes(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot,
+    worktreeStandbyPools,
     daemonLog,
     promptDeadlineMs,
     sessionShellCommandEnabled,
@@ -2959,6 +2962,8 @@ export function registerSessionRoutes(
             .json({ error: slugError, code: 'worktree_invalid_slug' });
           return;
         }
+        await runtime.waitForBranchWorktreeRecovery?.();
+        assertRuntimeGenerationOpen?.();
         const [baseBranch, headCommit] = await Promise.all([
           wtService.getCurrentBranch().catch(() => undefined),
           getHeadCommit(workspaceCwd),
@@ -2986,10 +2991,26 @@ export function registerSessionRoutes(
           );
         }
         coldPreheatHandle = wtInit.startColdWorktreePreheat(runtime.bridge);
-        const wtResult = await wtService.createUserWorktree(slug, baseBranch, {
-          carryDirtyState: true,
-          detached: true,
-        });
+        const canUseStandby =
+          worktreeStandbyPools !== undefined &&
+          worktreeStandbyPools.size > 0 &&
+          runtime.trusted;
+        const claimed = canUseStandby
+          ? await worktreeStandbyPools.claimForWorkspace(workspaceCwd, {
+              worktreeRoot: worktreeRootParsed.normalized,
+              slug,
+              baseBranch,
+              baseCommit: worktreeBaseCommit,
+              detached: true,
+              carryDirtyState: true,
+            })
+          : null;
+        const wtResult = claimed
+          ? { success: true as const, ...claimed }
+          : await wtService.createUserWorktree(slug, baseBranch, {
+              carryDirtyState: true,
+              detached: true,
+            });
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
           if (
@@ -3011,6 +3032,12 @@ export function registerSessionRoutes(
           });
           res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
+        }
+        if (canUseStandby && !claimed) {
+          void worktreeStandbyPools.warmForWorkspace(workspaceCwd, {
+            worktreeRoot: worktreeRootParsed.normalized,
+            env: runtime.env?.effectiveEnv,
+          });
         }
         worktreeMeta = {
           slug,
@@ -4160,6 +4187,8 @@ export function registerSessionRoutes(
             return;
           }
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
+          await runtime.waitForBranchWorktreeRecovery?.();
+          runtime.generationGuard?.assertOpen();
           if (runtime.bridge.getSessionSummary(sessionId).hasActivePrompt) {
             throw new BranchWhilePromptActiveError(sessionId);
           }
@@ -4996,6 +5025,7 @@ export function registerSessionRoutes(
         }
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        await runtime.waitForBranchWorktreeRecovery?.();
         runtime.generationGuard?.assertOpen();
         const result = await runtime.bridge.changeSessionCwd(
           sessionId,
@@ -6965,7 +6995,7 @@ export function registerSessionRoutes(
         res.once('finish', onResFinish);
 
         let admission: SessionPromptAdmission;
-        let historyRecorded: Promise<void> | undefined;
+        let historyRecorded = false;
         const recordInputHistory = () => {
           if (
             historyRecorded ||
@@ -6980,22 +7010,21 @@ export function registerSessionRoutes(
             classification.submittedPrompt,
           );
           if (!historyText) return;
-          historyRecorded = runWithWorkspaceRuntimeStorage(runtime, () =>
+          historyRecorded = true;
+          void runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(
               runtime.workspaceCwd,
               'prompt',
               historyText,
-            )
-              .then(() => undefined)
-              .catch((err) => {
-                daemonLog?.warn('failed to record workspace input history', {
-                  sessionId,
-                  kind: 'prompt' satisfies WorkspaceInputHistoryKind,
-                  workspaceCwd: runtime.workspaceCwd,
-                  error: err instanceof Error ? err.message : String(err),
-                });
-              }),
-          );
+            ),
+          ).catch((err) => {
+            daemonLog?.warn('failed to record workspace input history', {
+              sessionId,
+              kind: 'prompt' satisfies WorkspaceInputHistoryKind,
+              workspaceCwd: runtime.workspaceCwd,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
         };
         let turnSkillLease: string | undefined;
         let skillDigest: string | undefined;
@@ -7284,7 +7313,6 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
-        await historyRecorded;
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
