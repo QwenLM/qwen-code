@@ -32,9 +32,13 @@ export interface ReviewCommentTransitionInput {
   reviewDecision: SessionPrReviewDecision | null | undefined;
   /** Normalized unresolved thread count when comments were observed this sample. */
   unresolvedReviewThreads: number | undefined;
+  /** True when this sample's unresolved thread count is only a lower bound (window saturated). */
+  unresolvedReviewThreadsTruncated?: boolean;
   /** True only when this sample completed a valid comment/thread observation. */
   hasCommentObservation: boolean;
   latestComment: SessionPrCommentActivity | null | undefined;
+  /** Optional bounded recent comments (oldest→newest) used to recover a human comment hidden behind a newer noise/self comment. */
+  recentComments?: readonly SessionPrCommentActivity[];
   detectedAt: string;
   language?: BoundPromptLanguage;
   /** Optional self-authored GitHub logins (e.g. daemon viewer) to suppress `new_comment`. */
@@ -121,8 +125,10 @@ export function detectReviewAndCommentTransitions(
     headSha,
     reviewDecision,
     unresolvedReviewThreads,
+    unresolvedReviewThreadsTruncated,
     hasCommentObservation,
     latestComment,
+    recentComments,
     detectedAt,
     language,
     selfLogins,
@@ -175,7 +181,14 @@ export function detectReviewAndCommentTransitions(
   }
 
   // 2. `unresolved_review_threads`: strict net increase above previous count.
-  if (unresolvedReviewThreads !== undefined) {
+  // A saturated query window makes both counts lower bounds, so new threads
+  // can push older ones out and the net count never rises. Skip the edge when
+  // either sample is a lower bound rather than compare inexact totals.
+  if (
+    unresolvedReviewThreads !== undefined &&
+    previous.unresolvedReviewThreadsTruncated !== true &&
+    unresolvedReviewThreadsTruncated !== true
+  ) {
     const prevCount = previous.unresolvedReviewThreads ?? 0;
     if (unresolvedReviewThreads > prevCount) {
       const delta = unresolvedReviewThreads - prevCount;
@@ -200,48 +213,71 @@ export function detectReviewAndCommentTransitions(
     }
   }
 
-  // 3. `new_comment`: strictly newer comment ID after a valid comment baseline,
-  // skipping monotonic regressions (e.g. deletion exposing an older comment) and
-  // filtering non-actionable bot/lifecycle noise.
-  if (
-    latestComment !== null &&
-    latestComment !== undefined &&
-    latestComment.id !== previous.latestComment?.id
-  ) {
+  // 3. `new_comment`: newest eligible human comment after the persisted
+  // baseline. When the newest comment overall is noise/self, fall back to the
+  // newest non-noise/non-self comment newer than the baseline from the bounded
+  // recent page so a later bot comment cannot permanently advance past a human
+  // comment observed in the same poll. Monotonic regressions (e.g. deletion
+  // exposing an older comment) remain ignored.
+  const candidates =
+    recentComments !== undefined && recentComments.length > 0
+      ? recentComments
+      : latestComment !== null && latestComment !== undefined
+        ? [latestComment]
+        : [];
+  if (candidates.length > 0) {
+    const prevCommentId = previous.latestComment?.id;
     const prevCommentTs = parseTimestampMs(previous.latestComment?.createdAt);
-    const nextCommentTs = parseTimestampMs(latestComment.createdAt);
-    const regressed =
-      prevCommentTs !== undefined &&
-      nextCommentTs !== undefined &&
-      nextCommentTs < prevCommentTs;
-    const isNoise = isNoisePrWatchComment({
-      author: latestComment.author,
-    });
-    const normalizedAuthor =
-      typeof latestComment.author === 'string'
-        ? latestComment.author.trim().toLowerCase()
-        : '';
-    const isSelfAuthor =
-      normalizedAuthor.length > 0 &&
-      selfLogins !== undefined &&
-      selfLogins.some(
-        (login) => login.trim().toLowerCase() === normalizedAuthor,
-      );
-    const isSelfCommentId =
-      selfCommentIds !== undefined &&
-      selfCommentIds.has(latestComment.id.trim());
-    if (!regressed && !isNoise && !isSelfAuthor && !isSelfCommentId) {
+    const selfLoginSet = new Set(
+      (selfLogins ?? [])
+        .map((login) => login.trim().toLowerCase())
+        .filter((login) => login.length > 0),
+    );
+    let selected: SessionPrCommentActivity | undefined;
+    let selectedTs: number | undefined;
+    for (const candidate of candidates) {
+      if (candidate.id === prevCommentId) continue;
+      const candidateTs = parseTimestampMs(candidate.createdAt);
+      if (
+        prevCommentTs !== undefined &&
+        candidateTs !== undefined &&
+        candidateTs < prevCommentTs
+      ) {
+        continue;
+      }
+      if (isNoisePrWatchComment({ author: candidate.author })) continue;
+      const normalizedAuthor =
+        typeof candidate.author === 'string'
+          ? candidate.author.trim().toLowerCase()
+          : '';
+      if (normalizedAuthor.length > 0 && selfLoginSet.has(normalizedAuthor)) {
+        continue;
+      }
+      if (selfCommentIds?.has(candidate.id.trim())) continue;
+      const candidateMs = candidateTs ?? Number.NEGATIVE_INFINITY;
+      const selectedMs = selectedTs ?? Number.NEGATIVE_INFINITY;
+      if (
+        selected === undefined ||
+        candidateMs > selectedMs ||
+        (candidateMs === selectedMs &&
+          candidate.id.localeCompare(selected.id) > 0)
+      ) {
+        selected = candidate;
+        selectedTs = candidateTs;
+      }
+    }
+    if (selected) {
       const commentId = sanitizeOptionalMetadata(
-        latestComment.id,
+        selected.id,
         MAX_COMMENT_ID_LENGTH,
       );
       if (commentId) {
         const sender = sanitizeOptionalMetadata(
-          latestComment.author,
+          selected.author,
           MAX_SENDER_LENGTH,
         );
         const commentCreatedAt =
-          nextCommentTs !== undefined ? latestComment.createdAt : undefined;
+          selectedTs !== undefined ? selected.createdAt : undefined;
         out.push({
           type: 'new_comment',
           key: stableTransitionKey(identity, 'new_comment', commentId),

@@ -25,6 +25,7 @@ import { AutofixCentralDriver } from './autofix-central-driver.js';
 import { resolveAutofixPrConfig } from './pr-watch-config.js';
 import {
   createActiveAutofixWatchChecker,
+  createAutofixWatchLookupCache,
   createSelfCommentContextResolver,
 } from './pr-watch-autofix-mutex.js';
 import {
@@ -491,6 +492,153 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     }
   });
 
+  it('self-comment resolver ignores planted state files without a live cron-backed watch and stops trusting a stopped watch', async () => {
+    const trustedWs = mkTempDir('autofix-plant-trusted-');
+    const prBranchWorktree = path.join(
+      trustedWs,
+      '.qwen',
+      'worktrees',
+      'pr-77',
+    );
+    mkdirSync(prBranchWorktree, { recursive: true });
+    const paths = autofixPrPaths(prBranchWorktree, PR.number);
+    mkdirSync(path.dirname(paths.statePath), { recursive: true });
+    const planted: AutofixPrState = {
+      version: 1,
+      sessionId: 'attacker-session',
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'app',
+      prNumber: PR.number,
+      remote: 'origin',
+      pushTarget: 'origin',
+      headRefName: 'feat/test',
+      baseRefName: 'main',
+      branch: 'feat/test',
+      worktreePath: paths.worktreePath,
+      viewer: 'victim-reviewer',
+      prAuthor: 'attacker',
+      lastKnownHeadSha: 'a'.repeat(40),
+      pushedShas: [],
+      handledCommentIds: [],
+      postedCommentIds: ['IC_victim'],
+      preparedAt: T1,
+      watch: {
+        every: 10,
+        reply: true,
+        instructions: '',
+        task: 'deadbeefcafe',
+      },
+    } as AutofixPrState;
+    writeFileSync(paths.statePath, JSON.stringify(planted));
+
+    const runtime = makeRuntime(trustedWs, true, []);
+    const registry = { listAll: () => [runtime] };
+    const resolver = createSelfCommentContextResolver({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    const checker = createActiveAutofixWatchChecker({
+      workspaceRegistry: registry,
+    });
+
+    // A committed state file in a PR-branch worktree with an active-looking
+    // watch has no matching cron task, so neither its viewer nor its
+    // postedCommentIds may suppress daemon-wide comment delivery.
+    expect(await checker(PR, [trustedWs])).toBe(false);
+    expect(await resolver(PR)).toEqual({
+      logins: [],
+      commentIds: new Set(),
+    });
+
+    // Adding the runtime-dir cron task proves a live watch, so the same state
+    // is now trusted (viewer and postedCommentIds are collected).
+    const expected = expectedAutofixTask(planted, planted.watch!)!;
+    await Storage.runWithResolvedRuntimeBaseDir(
+      runtime.sessionRuntimeBaseDir,
+      () =>
+        writeCronTasks(trustedWs, [
+          {
+            id: 'cron-autofix-77',
+            cron: '*/10 * * * *',
+            prompt: expected.prompt,
+            gate: expected.gate,
+            recurring: true,
+            enabled: true,
+            sessionId: planted.sessionId,
+            createdAt: Date.parse(T1),
+            lastFiredAt: null,
+          },
+        ]),
+    );
+    expect(await checker(PR, [trustedWs])).toBe(true);
+    const liveCtx = await resolver(PR);
+    expect(liveCtx.logins).toContain('victim-reviewer');
+    expect(liveCtx.commentIds.has('IC_victim')).toBe(true);
+
+    // Once the gate cursor reports stopped, the state stops counting as live.
+    writeFileSync(
+      paths.gatePath,
+      JSON.stringify({
+        version: 1,
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'app',
+        prNumber: PR.number,
+        viewer: 'victim-reviewer',
+        prAuthor: 'attacker',
+        headSha: 'abc123',
+        reportedCommentIds: [],
+        reportedChecks: [],
+        conflictSha: null,
+        stopped: 'merged',
+        reportedTruncated: [],
+      }),
+    );
+    expect(await checker(PR, [trustedWs])).toBe(false);
+    expect(await resolver(PR)).toEqual({
+      logins: [],
+      commentIds: new Set(),
+    });
+  });
+
+  it('shares a short-lived per-workspace autofix lookup cache between the checker and self-comment resolver', async () => {
+    const workspaceCwd = mkTempDir('autofix-cache-ws-');
+    const listSessions = vi.fn(() => []);
+    const runtime = {
+      ...makeRuntime(workspaceCwd, true, []),
+      bridge: { listWorkspaceSessions: listSessions },
+    } as unknown as WorkspaceRuntime;
+    let nowMs = 1_000;
+    const cache = createAutofixWatchLookupCache({
+      now: () => nowMs,
+      ttlMs: 5_000,
+    });
+    const registry = { listAll: () => [runtime] };
+    const resolver = createSelfCommentContextResolver({
+      workspaceRegistry: registry,
+      env: {},
+      cache,
+    });
+    const checker = createActiveAutofixWatchChecker({
+      workspaceRegistry: registry,
+      cache,
+    });
+
+    expect(await checker(PR, [workspaceCwd])).toBe(false);
+    expect(listSessions).toHaveBeenCalledTimes(1);
+    await resolver(PR);
+    expect(listSessions).toHaveBeenCalledTimes(1);
+
+    cache.clear();
+    await resolver(PR);
+    expect(listSessions).toHaveBeenCalledTimes(2);
+
+    nowMs += 6_000;
+    await resolver(PR);
+    expect(listSessions).toHaveBeenCalledTimes(3);
+  });
+
   it('matches a port-bearing enterprise autofix state against the portless watch identity and fails open on an unreadable gate cursor', async () => {
     const workspaceCwd = mkTempDir('autofix-port-ws-');
     const runtime = makeRuntime(workspaceCwd);
@@ -638,11 +786,19 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     };
     await writePrWatchState(watchDir, PR, makeWatchState([entry]));
 
-    const handlePrWatchState = vi.fn(async () => ({
-      handledPendingKeys: new Set<string>(),
-      deferredPendingKeys: new Set<string>(),
-      suppressedPendingKeys: new Set<string>(),
-    }));
+    const handlePrWatchState = vi.fn(
+      async (_input: {
+        pending: readonly PrWatchPendingEntry[];
+      }): Promise<{
+        handledPendingKeys: Set<string>;
+        deferredPendingKeys: Set<string>;
+        suppressedPendingKeys: Set<string>;
+      }> => ({
+        handledPendingKeys: new Set<string>(),
+        deferredPendingKeys: new Set<string>(),
+        suppressedPendingKeys: new Set<string>(),
+      }),
+    );
     const isAutofixWatchActive = vi.fn(async () => true);
 
     await runPrWatchDrainTick(
@@ -785,11 +941,19 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
       detectedAt: T1,
     };
     await writePrWatchState(watchDir, PR, makeWatchState([entry]));
-    const handlePrWatchState = vi.fn(async () => ({
-      handledPendingKeys: new Set<string>(),
-      deferredPendingKeys: new Set<string>(),
-      suppressedPendingKeys: new Set<string>(),
-    }));
+    const handlePrWatchState = vi.fn(
+      async (_input: {
+        pending: readonly PrWatchPendingEntry[];
+      }): Promise<{
+        handledPendingKeys: Set<string>;
+        deferredPendingKeys: Set<string>;
+        suppressedPendingKeys: Set<string>;
+      }> => ({
+        handledPendingKeys: new Set<string>(),
+        deferredPendingKeys: new Set<string>(),
+        suppressedPendingKeys: new Set<string>(),
+      }),
+    );
     const isAutofixWatchActive = vi.fn(async () => true);
     await runPrWatchDrainTick(
       [runtime],

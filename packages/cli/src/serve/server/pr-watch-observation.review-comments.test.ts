@@ -8,8 +8,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { autofixPrPaths } from '../../commands/autofix-pr/state.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { writeCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  autofixPrPaths,
+  type AutofixPrState,
+} from '../../commands/autofix-pr/state.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { createSelfCommentContextResolver } from './pr-watch-autofix-mutex.js';
@@ -329,6 +335,123 @@ describe('review and comment PR watch transitions', () => {
     expect(repeat.transitions).toEqual([]);
   });
 
+  it('skips unresolved_review_threads comparisons when either sample is window-truncated', () => {
+    const events = new Set<PrTransitionType>(['unresolved_review_threads']);
+    const truncatedBaseline = detectPrTransitions(
+      PR,
+      undefined,
+      baseObservation({
+        unresolvedReviewThreads: 100,
+        unresolvedReviewThreadsTruncated: true,
+      }),
+      T1,
+      events,
+    ).state;
+    expect(truncatedBaseline.unresolvedReviewThreadsTruncated).toBe(true);
+
+    const bothTruncated = detectPrTransitions(
+      PR,
+      truncatedBaseline,
+      baseObservation({
+        unresolvedReviewThreads: 101,
+        unresolvedReviewThreadsTruncated: true,
+      }),
+      T2,
+      events,
+    );
+    expect(bothTruncated.transitions).toEqual([]);
+
+    const untruncatedAfterTruncated = detectPrTransitions(
+      PR,
+      truncatedBaseline,
+      baseObservation({ unresolvedReviewThreads: 2 }),
+      T2,
+      events,
+    );
+    expect(untruncatedAfterTruncated.transitions).toEqual([]);
+
+    const cleanBaseline = detectPrTransitions(
+      PR,
+      undefined,
+      baseObservation({ unresolvedReviewThreads: 2 }),
+      T1,
+      events,
+    ).state;
+    const truncatedCurrent = detectPrTransitions(
+      PR,
+      cleanBaseline,
+      baseObservation({
+        unresolvedReviewThreads: 3,
+        unresolvedReviewThreadsTruncated: true,
+      }),
+      T2,
+      events,
+    );
+    expect(truncatedCurrent.transitions).toEqual([]);
+  });
+
+  it('falls back to the newest human comment hidden behind a later noise/self comment in the same poll window', () => {
+    const events = new Set<PrTransitionType>(['new_comment']);
+    const baselineComment = {
+      id: 'IC_1',
+      createdAt: '2026-12-17T09:50:00.000Z',
+      author: 'alice',
+    };
+    const baseline = detectPrTransitions(
+      PR,
+      undefined,
+      baseObservation({ latestComment: baselineComment }),
+      T1,
+      events,
+    ).state;
+    const human = {
+      id: 'IC_human',
+      createdAt: '2026-12-17T10:03:00.000Z',
+      author: 'reviewer-bob',
+    };
+    const bot = {
+      id: 'IC_bot',
+      createdAt: '2026-12-17T10:04:00.000Z',
+      author: 'github-actions[bot]',
+    };
+    const self = {
+      id: 'IC_self',
+      createdAt: '2026-12-17T10:05:00.000Z',
+      author: 'OperatorMe',
+    };
+    const recentComments = [baselineComment, human, bot, self];
+    const tick = detectPrTransitions(
+      PR,
+      baseline,
+      baseObservation({
+        latestComment: self,
+        recentComments,
+        selfLogins: ['operatorme'],
+      }),
+      T2,
+      events,
+    );
+    expect(tick.transitions).toHaveLength(1);
+    expect(tick.transitions[0]).toMatchObject({
+      type: 'new_comment',
+      sender: 'reviewer-bob',
+      commentId: 'IC_human',
+      commentCreatedAt: '2026-12-17T10:03:00.000Z',
+    });
+    // The persisted baseline still advances to the newest overall comment;
+    // the human fallback is recorded in pending/delivered by its own id and
+    // does not re-fire on the next tick.
+    expect(tick.state.latestComment?.id).toBe('IC_self');
+    const repeat = detectPrTransitions(
+      PR,
+      tick.state,
+      baseObservation({ latestComment: self, recentComments }),
+      T3,
+      events,
+    );
+    expect(repeat.transitions).toEqual([]);
+  });
+
   it('classifies bot logins via pr-watch-signal-filter (filters bot suffixes and known noise accounts while allowing human reviewers)', () => {
     expect(isNoisePrWatchComment({ author: 'qwen-bot[bot]' })).toBe(true);
     expect(isNoisePrWatchComment({ author: 'github-actions' })).toBe(true);
@@ -444,6 +567,127 @@ describe('review and comment PR watch transitions', () => {
       sender: 'reviewer-carol',
       commentId: 'IC_2',
     });
+  });
+
+  it('passes truncated-thread and recent-comment fallback flags through the comment-only observation path', async () => {
+    const watchDir = mkdtempSync(
+      path.join(tmpdir(), 'pr-watch-comment-only-fallback-'),
+    );
+    tempDirs.push(watchDir);
+    const baselineComment = {
+      id: 'IC_1',
+      createdAt: '2026-12-17T09:50:00.000Z',
+      author: 'alice',
+    };
+    await writePrWatchState(watchDir, PR, {
+      pr: PR,
+      observedAt: T1,
+      detailObservedAt: T1,
+      commentsObservedAt: T1,
+      state: 'open',
+      title: 'Comment-only fallback PR',
+      headSha: 'aaa111',
+      checks: 'passing',
+      mergeable: 'mergeable',
+      reviewDecision: 'review_required',
+      unresolvedReviewThreads: 100,
+      unresolvedReviewThreadsTruncated: true,
+      latestComment: baselineComment,
+      evalState: {
+        startedAt: T1,
+        headSha: 'aaa111',
+        failedChecks: [],
+        passedChecks: ['ci'],
+        passed: true,
+        conflicting: false,
+        checksPending: false,
+      },
+      watchFingerprint: {
+        status: 'status-v1',
+        remarks: 'remarks-v1',
+        observedAt: T1,
+        inFlight: false,
+        remarksComplete: true,
+      },
+    });
+    const bindings: SessionPrBindingSummary[] = [
+      {
+        sessionId: 'sess-1',
+        workspaceCwd: '/repo',
+        updatedAt: T2,
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/acme/app/pull/42',
+            state: 'open',
+          },
+        ],
+      },
+    ];
+    await observeWorkspacePrBindings(bindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      events: new Set<PrTransitionType>([
+        'unresolved_review_threads',
+        'new_comment',
+      ]),
+      viewPullRequest: vi.fn(() => {
+        throw new Error('detail view must not run on comment-only path');
+      }),
+      viewWatchFingerprintsBatch: async (urls) =>
+        new Map(
+          urls.map((url) => [
+            url,
+            {
+              kind: 'ok' as const,
+              fingerprint: {
+                state: 'open' as const,
+                headSha: 'aaa111',
+                status: 'status-v1',
+                remarks: 'remarks-v2',
+                inFlight: false,
+              },
+            },
+          ]),
+        ),
+      viewCommentActivity: async () => ({
+        kind: 'ok' as const,
+        unresolvedReviewThreads: 101,
+        unresolvedReviewThreadsTruncated: true as const,
+        latestComment: {
+          id: 'IC_bot',
+          createdAt: '2026-12-17T10:04:00.000Z',
+          author: 'github-actions[bot]',
+        },
+        recentComments: [
+          baselineComment,
+          {
+            id: 'IC_human',
+            createdAt: '2026-12-17T10:03:00.000Z',
+            author: 'reviewer-bob',
+          },
+          {
+            id: 'IC_bot',
+            createdAt: '2026-12-17T10:04:00.000Z',
+            author: 'github-actions[bot]',
+          },
+        ],
+      }),
+      now: () => Date.parse(T2),
+    });
+    const reread = await readPrWatchState(watchDir, PR);
+    expect(reread.kind).toBe('state');
+    if (reread.kind !== 'state') return;
+    expect(reread.state.pending?.map((entry) => entry.type)).toEqual([
+      'new_comment',
+    ]);
+    expect(reread.state.pending?.[0]).toMatchObject({
+      type: 'new_comment',
+      sender: 'reviewer-bob',
+      commentId: 'IC_human',
+    });
+    expect(reread.state.unresolvedReviewThreadsTruncated).toBe(true);
   });
 
   it('keeps pr-watch-store parsing backward compatible with legacy files and validates new optional pending fields', () => {
@@ -598,41 +842,70 @@ describe('review and comment PR watch transitions', () => {
     );
     const autofixPaths = autofixPrPaths(wsDir, PR.number);
     mkdirSync(path.dirname(autofixPaths.statePath), { recursive: true });
+    const autofixState: AutofixPrState = {
+      version: 1,
+      sessionId: 'sess-1',
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'app',
+      prNumber: PR.number,
+      remote: 'origin',
+      pushTarget: 'origin',
+      headRefName: 'feat',
+      baseRefName: 'main',
+      branch: 'feat',
+      worktreePath: autofixPaths.worktreePath,
+      viewer: 'state-viewer',
+      prAuthor: 'state-viewer',
+      lastKnownHeadSha: 'a'.repeat(40),
+      pushedShas: [],
+      handledCommentIds: [],
+      postedCommentIds: ['IC_local_posted'],
+      preparedAt: T1,
+      watch: {
+        every: 10,
+        reply: true,
+        instructions: '',
+        task: 'a1b2c3d4e5f6',
+      },
+    } as AutofixPrState;
     writeFileSync(
       autofixPaths.statePath,
-      JSON.stringify({
-        version: 1,
-        sessionId: 'sess-1',
-        host: 'github.com',
-        owner: 'acme',
-        repo: 'app',
-        prNumber: PR.number,
-        remote: 'origin',
-        pushTarget: 'origin',
-        headRefName: 'feat',
-        baseRefName: 'main',
-        branch: 'feat',
-        worktreePath: autofixPaths.worktreePath,
-        viewer: 'state-viewer',
-        prAuthor: 'state-viewer',
-        lastKnownHeadSha: 'a'.repeat(40),
-        pushedShas: [],
-        handledCommentIds: [],
-        postedCommentIds: ['IC_local_posted'],
-      }),
+      JSON.stringify(autofixState),
       'utf-8',
+    );
+    const selfRuntime = {
+      workspaceCwd: wsDir,
+      sessionRuntimeBaseDir: path.join(wsDir, '.qwen-runtime'),
+      trusted: true,
+      primary: true,
+      bridge: { listWorkspaceSessions: () => [] },
+    } as unknown as WorkspaceRuntime;
+    const expectedTask = expectedAutofixTask(
+      autofixState,
+      autofixState.watch!,
+    )!;
+    await Storage.runWithResolvedRuntimeBaseDir(
+      selfRuntime.sessionRuntimeBaseDir,
+      () =>
+        writeCronTasks(wsDir, [
+          {
+            id: 'cron-autofix-42',
+            cron: '*/10 * * * *',
+            prompt: expectedTask.prompt,
+            gate: expectedTask.gate,
+            recurring: true,
+            enabled: true,
+            sessionId: autofixState.sessionId,
+            createdAt: Date.parse(T1),
+            lastFiredAt: null,
+          },
+        ]),
     );
 
     const resolveSelfComments = createSelfCommentContextResolver({
       workspaceRegistry: {
-        listAll: () => [
-          {
-            workspaceCwd: wsDir,
-            trusted: true,
-            primary: true,
-            bridge: { listWorkspaceSessions: () => [] },
-          } as unknown as WorkspaceRuntime,
-        ],
+        listAll: () => [selfRuntime],
       },
       env: { GH_CONFIG_DIR: ghConfigDir },
     });
@@ -737,6 +1010,143 @@ describe('review and comment PR watch transitions', () => {
       expect(reread.state.observedAt).toBe(T2);
       expect(reread.state.commentsObservedAt).toBe(T2);
       expect(reread.state.pending).toBeUndefined();
+    }
+  });
+
+  it('suppresses self comments on the full-view path while enqueueing a human comment there', async () => {
+    const watchDir = mkdtempSync(path.join(tmpdir(), 'pr-watch-self-full-'));
+    tempDirs.push(watchDir);
+    const initial: PrWatchState = {
+      pr: PR,
+      observedAt: T1,
+      detailObservedAt: T1,
+      commentsObservedAt: T1,
+      state: 'open',
+      title: 'Self comment full view',
+      headSha: 'aaa111',
+      checks: 'passing',
+      mergeable: 'mergeable',
+      reviewDecision: 'review_required',
+      latestComment: {
+        id: 'IC_1',
+        createdAt: '2026-12-17T09:50:00.000Z',
+        author: 'alice',
+      },
+      evalState: {
+        startedAt: T1,
+        headSha: 'aaa111',
+        failedChecks: [],
+        passedChecks: ['ci'],
+        passed: true,
+        conflicting: false,
+        checksPending: false,
+      },
+      watchFingerprint: {
+        status: 'status-v1',
+        remarks: 'remarks-v1',
+        observedAt: T1,
+        inFlight: false,
+        remarksComplete: true,
+      },
+    };
+    await writePrWatchState(watchDir, PR, initial);
+
+    const bindings: SessionPrBindingSummary[] = [
+      {
+        sessionId: 'sess-1',
+        workspaceCwd: '/repo',
+        updatedAt: T1,
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/acme/app/pull/42',
+            state: 'open',
+          },
+        ],
+      },
+    ];
+    let fpStatus = 'status-v2';
+    let latestComment = {
+      id: 'IC_self_full',
+      createdAt: '2026-12-17T10:04:00.000Z',
+      author: 'gh-viewer',
+    };
+    const viewPullRequest = vi.fn(async () => ({
+      kind: 'ok' as const,
+      view: {
+        url: 'https://github.com/acme/app/pull/42',
+        title: 'Self comment full view',
+        headSha: 'aaa111',
+        state: 'open' as const,
+        checks: 'passing' as const,
+        mergeable: 'mergeable' as const,
+        failingChecks: [],
+        pendingChecks: [],
+      },
+    }));
+    const runTick = async (nowIso: string): Promise<void> => {
+      await observeWorkspacePrBindings(bindings, {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        events: new Set<PrTransitionType>(['new_comment']),
+        resolveSelfComments: async () => ({
+          logins: ['gh-viewer'],
+          commentIds: new Set<string>(),
+        }),
+        viewPullRequest,
+        viewWatchFingerprintsBatch: async (urls) =>
+          new Map(
+            urls.map((url) => [
+              url,
+              {
+                kind: 'ok' as const,
+                fingerprint: {
+                  state: 'open' as const,
+                  headSha: 'aaa111',
+                  status: fpStatus,
+                  remarks: `remarks-${fpStatus}`,
+                  inFlight: false,
+                },
+              },
+            ]),
+          ),
+        viewCommentActivity: async () => ({
+          kind: 'ok' as const,
+          unresolvedReviewThreads: 0,
+          latestComment,
+        }),
+        now: () => Date.parse(nowIso),
+      });
+    };
+
+    await runTick(T2);
+    expect(viewPullRequest).toHaveBeenCalledTimes(1);
+    const afterSelf = await readPrWatchState(watchDir, PR);
+    expect(afterSelf.kind).toBe('state');
+    if (afterSelf.kind === 'state') {
+      expect(afterSelf.state.pending).toBeUndefined();
+      expect(afterSelf.state.latestComment?.id).toBe('IC_self_full');
+    }
+
+    fpStatus = 'status-v3';
+    latestComment = {
+      id: 'IC_human_full',
+      createdAt: '2026-12-17T10:08:00.000Z',
+      author: 'reviewer-dana',
+    };
+    await runTick(T3);
+    expect(viewPullRequest).toHaveBeenCalledTimes(2);
+    const afterHuman = await readPrWatchState(watchDir, PR);
+    expect(afterHuman.kind).toBe('state');
+    if (afterHuman.kind === 'state') {
+      expect(afterHuman.state.pending).toHaveLength(1);
+      expect(afterHuman.state.pending?.[0]).toMatchObject({
+        type: 'new_comment',
+        sender: 'reviewer-dana',
+        commentId: 'IC_human_full',
+        commentCreatedAt: '2026-12-17T10:08:00.000Z',
+      });
     }
   });
 });

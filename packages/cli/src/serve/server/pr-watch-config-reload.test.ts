@@ -369,6 +369,20 @@ describe('pr-watch-config hot reload', () => {
       }),
       'utf-8',
     );
+    writeFileSync(
+      sysSettings,
+      JSON.stringify({
+        serve: {
+          sessionPrWatch: {
+            actions: {
+              default: 'System override %url%',
+              head_change: 'System head %url%',
+            },
+          },
+        },
+      }),
+      'utf-8',
+    );
 
     const savedEnv = {
       QWEN_HOME: process.env['QWEN_HOME'],
@@ -391,10 +405,11 @@ describe('pr-watch-config hot reload', () => {
         {},
       );
       expect(bootConfig.wakeDormant).toBe(false);
-      expect(bootConfig.actions?.get('default')).toBe('Sys default %url%');
+      expect(bootConfig.actions?.get('default')).toBe('System override %url%');
       expect(bootConfig.actions?.get('ci_failure')).toBe(
         'Use HelloFromHomeEnv for %pr%',
       );
+      expect(bootConfig.actions?.get('head_change')).toBe('System head %url%');
 
       const reloader = createSessionPrWatchConfigReloader({
         initialConfig: bootConfig,
@@ -403,6 +418,12 @@ describe('pr-watch-config hot reload', () => {
         settingsPath: userSettings,
         systemSettingsPath: sysSettings,
       });
+      expect(reloader.getCurrent().config.actions?.get('default')).toBe(
+        'System override %url%',
+      );
+      expect(reloader.getCurrent().config.actions?.get('ci_failure')).toBe(
+        'Use HelloFromHomeEnv for %pr%',
+      );
 
       // Semantically neutral whitespace rewrite must NOT diverge from boot.
       writeUpdated(
@@ -443,6 +464,45 @@ describe('pr-watch-config hot reload', () => {
       );
       expect(afterEdit.config.actions?.get('new_comment')).toBe(
         'Comment HelloFromHomeEnv on %pr%',
+      );
+
+      // Editing only the system scope is detected by the stat cache and the
+      // hot-reloaded config still matches a fresh boot merge.
+      writeUpdated(
+        sysSettings,
+        JSON.stringify({
+          serve: {
+            sessionPrWatch: {
+              actions: {
+                default: 'System edited %url%',
+                head_change: 'System edited head %url%',
+              },
+            },
+          },
+        }),
+        5,
+      );
+      const afterSystemEdit = reloader.getCurrent();
+      expect(afterSystemEdit.changed).toBe(true);
+      expect(afterSystemEdit.config.actions?.get('default')).toBe(
+        'System edited %url%',
+      );
+      expect(afterSystemEdit.config.actions?.get('head_change')).toBe(
+        'System edited head %url%',
+      );
+      const rebooted = loadServeFastPathSettings(wsDir);
+      const rebootedConfig = resolveSessionPrWatchConfig(
+        rebooted.serve?.sessionPrWatch,
+        {},
+      );
+      expect(rebootedConfig.actions?.get('default')).toBe(
+        'System edited %url%',
+      );
+      expect(rebootedConfig.actions?.get('head_change')).toBe(
+        'System edited head %url%',
+      );
+      expect(rebootedConfig.actions?.get('ci_failure')).toBe(
+        'Use HelloFromHomeEnv for %pr%',
       );
     } finally {
       for (const [key, value] of Object.entries(savedEnv)) {

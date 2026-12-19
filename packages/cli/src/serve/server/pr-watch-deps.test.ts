@@ -297,19 +297,39 @@ describe('createPrWatchDeps', () => {
       readGhConfiguredUsersMock.mockReturnValue(
         new Map([['github.com', 'gh-viewer']]),
       );
+      const sessionRuntimeBaseDir = path.join(workspaceCwd, '.qwen-runtime');
+      const autofixState = state({
+        viewer: 'state-viewer',
+        postedCommentIds: ['IC_local_posted'],
+        preparedAt: '2026-12-17T10:00:00.000Z',
+        watch: {
+          every: 10,
+          reply: true,
+          instructions: '',
+          task: 'a1b2c3d4e5f6',
+        },
+      });
       const paths = autofixPrPaths(workspaceCwd, 42);
       await fs.mkdir(path.dirname(paths.statePath), { recursive: true });
-      await fs.writeFile(
-        paths.statePath,
-        JSON.stringify(
-          state({
-            viewer: 'state-viewer',
-            postedCommentIds: ['IC_local_posted'],
-          }),
-        ),
+      await fs.writeFile(paths.statePath, JSON.stringify(autofixState));
+      const expected = expectedAutofixTask(autofixState, autofixState.watch!)!;
+      await Storage.runWithResolvedRuntimeBaseDir(sessionRuntimeBaseDir, () =>
+        writeCronTasks(workspaceCwd, [
+          {
+            id: 'cron-autofix-42',
+            cron: '*/10 * * * *',
+            prompt: expected.prompt,
+            gate: expected.gate,
+            recurring: true,
+            enabled: true,
+            sessionId: autofixState.sessionId,
+            createdAt: Date.parse('2026-12-17T10:00:00.000Z'),
+            lastFiredAt: null,
+          },
+        ]),
       );
       const deps = build({
-        runtimes: [runtime({ workspaceCwd })],
+        runtimes: [runtime({ workspaceCwd, sessionRuntimeBaseDir })],
       });
       const ctx = await deps.watch.resolveSelfComments?.({
         host: 'github.com',

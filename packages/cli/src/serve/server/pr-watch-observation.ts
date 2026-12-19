@@ -80,7 +80,10 @@ import {
   type ObservedUnresolvedThreads,
   type ThreadFreshnessOptions,
 } from './pr-watch-signal-filter.js';
-import type { PrWatchSelfCommentContext } from './pr-watch-autofix-mutex.js';
+import type {
+  AutofixWatchLookupCache,
+  PrWatchSelfCommentContext,
+} from './pr-watch-autofix-mutex.js';
 import {
   appendDeduplicatedPendingEntries,
   applyReviewAndCommentTransitions,
@@ -175,6 +178,7 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  recentComments?: readonly SessionPrCommentActivity[];
   selfLogins?: readonly string[];
   selfCommentIds?: ReadonlySet<string>;
   /** Undefined means the comment query did not run or failed; null means none. */
@@ -789,8 +793,11 @@ export function detectPrTransitions(
         headSha: observation.headSha,
         reviewDecision: observation.reviewDecision,
         unresolvedReviewThreads: normalizedUnresolvedThreads,
+        unresolvedReviewThreadsTruncated:
+          observation.unresolvedReviewThreadsTruncated === true,
         hasCommentObservation,
         latestComment: observation.latestComment,
+        recentComments: observation.recentComments,
         detectedAt,
         language,
         selfLogins: observation.selfLogins,
@@ -1302,6 +1309,7 @@ interface ViewTarget {
 
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
+  recentComments?: SessionPrCommentActivity[];
   verification: SessionPrVerification | null;
   reviewDecision?: SessionPrReviewDecision | null;
   unresolvedReviewThreads?: number;
@@ -1342,6 +1350,9 @@ function observationFromView(
     ...(commentActivity !== undefined
       ? {
           latestComment: commentActivity.latestComment,
+          ...(commentActivity.recentComments
+            ? { recentComments: commentActivity.recentComments }
+            : {}),
           verification: commentActivity.verification,
           ...(commentActivity.reviewDecision !== undefined
             ? { reviewDecision: commentActivity.reviewDecision }
@@ -1581,6 +1592,9 @@ export async function observeWorkspacePrBindings(
       }
       return {
         latestComment: commentResult.latestComment ?? null,
+        ...(commentResult.recentComments
+          ? { recentComments: commentResult.recentComments }
+          : {}),
         verification: commentResult.verification ?? null,
         ...(commentResult.reviewDecision !== undefined
           ? { reviewDecision: commentResult.reviewDecision }
@@ -2161,8 +2175,11 @@ export async function observeWorkspacePrBindings(
             headSha: previous.headSha,
             reviewDecision: commentActivity.reviewDecision,
             unresolvedReviewThreads: normalizedThreads,
+            unresolvedReviewThreadsTruncated:
+              commentActivity.unresolvedReviewThreadsTruncated === true,
             hasCommentObservation: normalizedThreads !== undefined,
             latestComment: commentActivity.latestComment,
+            recentComments: commentActivity.recentComments,
             detectedAt,
             language: deps.language,
             ...(selfComments
@@ -2744,6 +2761,8 @@ export interface PrWatchObservationTickDeps {
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
   resolveSelfComments?: PrWatchObservationDeps['resolveSelfComments'];
+  /** Cleared at tick start so autofix lookups are shared per tick, not across ticks. */
+  autofixLookupCache?: Pick<AutofixWatchLookupCache, 'clear'>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -2809,6 +2828,7 @@ export async function runPrWatchObservationTick(
 ): Promise<{ claimed: boolean; observed: number }> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
+  deps.autofixLookupCache?.clear();
   const claim = await claimPrWatchOwnership(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     // A non-owner views, writes, drains and deletes nothing.

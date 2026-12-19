@@ -9000,7 +9000,7 @@ async function runQwenServeImpl(
           let prWatchSources:
             | Omit<
                 import('./server/pr-watch-deps.js').PrWatchDepsSources,
-                'hostedGithubChannels' | 'subscription'
+                'hostedGithubChannels' | 'subscription' | 'wakeDormant'
               >
             | undefined;
           let createPrWatchDeps:
@@ -9119,7 +9119,6 @@ async function runQwenServeImpl(
                 workspaceRegistry,
                 strictVerifier: opts.strictVerifier,
                 strictVerifierEnv: daemonRuntimeBaseEnv,
-                wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
                 ...(deps.managedLocalWeb
                   ? {

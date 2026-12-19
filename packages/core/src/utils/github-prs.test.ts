@@ -3306,6 +3306,36 @@ describe('GitHub PR comment activity', () => {
     );
   });
 
+  it('exposes bounded recent comment metadata (without excerpts) alongside latestComment', () => {
+    const result = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [
+            {
+              ...comment('IC_1', '2026-12-01T08:00:00Z', 'alice'),
+              body: 'first body',
+            },
+            {
+              ...comment('IC_2', '2026-12-01T09:00:00Z', 'bob'),
+              body: 'second body',
+            },
+          ],
+          [],
+        ),
+      ),
+    );
+    expect(result.latestComment).toEqual({
+      id: 'IC_2',
+      createdAt: '2026-12-01T09:00:00Z',
+      author: 'bob',
+      excerpt: 'second body',
+    });
+    expect(result.recentComments).toEqual([
+      { id: 'IC_1', createdAt: '2026-12-01T08:00:00Z', author: 'alice' },
+      { id: 'IC_2', createdAt: '2026-12-01T09:00:00Z', author: 'bob' },
+    ]);
+  });
+
   it('rejects GraphQL errors and missing pull request data', () => {
     expect(() =>
       parseGhPrCommentActivity(JSON.stringify({ errors: [{ message: 'x' }] })),
@@ -3357,6 +3387,13 @@ describe('GitHub PR comment activity', () => {
         createdAt: '2026-12-01T08:00:00Z',
         author: 'octocat',
       },
+      recentComments: [
+        {
+          id: 'conversation',
+          createdAt: '2026-12-01T08:00:00Z',
+          author: 'octocat',
+        },
+      ],
     });
     const args = mockExecFile.mock.calls[0]?.[1] as string[];
     const spawnOpts = mockExecFile.mock.calls[0]?.[2] as
@@ -3437,6 +3474,7 @@ describe('GitHub PR comment activity', () => {
       ),
     ).toEqual({
       latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
+      recentComments: [{ id: 'good', createdAt: '2026-12-01T09:00:00Z' }],
     });
   });
 

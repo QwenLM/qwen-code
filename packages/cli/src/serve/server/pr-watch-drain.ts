@@ -30,6 +30,7 @@ import {
 import {
   AUTOFIX_MUTEX_TRANSITION_TYPES,
   shouldSuppressForActiveAutofixWatch,
+  type AutofixWatchLookupCache,
 } from './pr-watch-autofix-mutex.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
@@ -179,6 +180,8 @@ export interface PrWatchDrainDeps {
     pr: PrWatchIdentity,
     candidateWorkspaceCwds?: readonly string[],
   ) => boolean | Promise<boolean>;
+  /** Cleared after the tick so autofix lookups do not outlive the observation+drain pair. */
+  autofixLookupCache?: Pick<AutofixWatchLookupCache, 'clear'>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -653,6 +656,7 @@ export async function runPrWatchDrainTick(
   try {
     return await drainTick(workspaces, deps, state, coveragePartial, onClaimed);
   } finally {
+    deps.autofixLookupCache?.clear();
     liveness.activeTicks -= 1;
     settleIfIdle(state);
   }
@@ -960,6 +964,16 @@ async function drainOnePr(
             centralBinders.map((b) => b.summary.workspaceCwd),
           ));
         if (suppressedByLocalAutofix) {
+          // The mutex owns every pending entry while a local autofix watch
+          // owns the open PR. Routing non-mutex entries through
+          // handlePrWatchState instead would also run its review-cursor delta
+          // and re-emit review rounds the local watch already owns. Dropping
+          // them here is currently safe because: state_change only fires on
+          // terminal merged/closed states (this branch requires
+          // current.state === 'open'), and informational checks_passed /
+          // checks_awaiting_approval / no_checks are discarded by the central
+          // driver itself (autofix-central-driver.ts). A future non-mutex edge
+          // that can land on an open PR must be routed explicitly instead.
           for (const entry of freshPending) {
             if (AUTOFIX_MUTEX_TRANSITION_TYPES.has(entry.type)) {
               log(

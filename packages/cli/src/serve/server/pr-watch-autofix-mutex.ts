@@ -7,7 +7,10 @@
 import { lstat, readdir } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  readCronTasks,
+  type DurableCronTask,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   autofixPrPaths,
   readGateCursorAsync,
@@ -178,61 +181,81 @@ function gateHasTaskToken(gate: string | undefined, taskId: string): boolean {
   return false;
 }
 
+async function readCronTasksSafe(
+  runtime: WorkspaceRuntime,
+  scopeCwd: string,
+): Promise<DurableCronTask[]> {
+  try {
+    return await Storage.runWithResolvedRuntimeBaseDir(
+      runtime.sessionRuntimeBaseDir,
+      () => readCronTasks(scopeCwd),
+    );
+  } catch {
+    // Fail open on unreadable cron task storage for this scope.
+    return [];
+  }
+}
+
 async function hasActiveCronSchedule(
   runtime: WorkspaceRuntime,
   root: string,
   state: AutofixPrState,
+  workspaceTasks?: DurableCronTask[],
 ): Promise<boolean> {
   const watch = state.watch;
   const taskId = watch?.task;
   if (!watch || !taskId) return false;
   const expected = expectedAutofixTask(state, watch);
-  const taskScopes =
-    path.resolve(root) === path.resolve(runtime.workspaceCwd)
-      ? [runtime.workspaceCwd]
-      : [runtime.workspaceCwd, root];
-  for (const scopeCwd of taskScopes) {
-    try {
-      const tasks = await Storage.runWithResolvedRuntimeBaseDir(
-        runtime.sessionRuntimeBaseDir,
-        () => readCronTasks(scopeCwd),
-      );
-      const matching = tasks.filter(
+  const scopeTaskLists: DurableCronTask[][] = [
+    workspaceTasks ?? (await readCronTasksSafe(runtime, runtime.workspaceCwd)),
+  ];
+  if (path.resolve(root) !== path.resolve(runtime.workspaceCwd)) {
+    scopeTaskLists.push(await readCronTasksSafe(runtime, root));
+  }
+  for (const tasks of scopeTaskLists) {
+    const matching = tasks.filter(
+      (task) =>
+        (expected !== undefined &&
+          task.gate === expected.gate &&
+          task.prompt === expected.prompt) ||
+        gateHasTaskToken(task.gate, taskId),
+    );
+    if (
+      matching.some(
         (task) =>
-          (expected !== undefined &&
-            task.gate === expected.gate &&
-            task.prompt === expected.prompt) ||
-          gateHasTaskToken(task.gate, taskId),
-      );
-      if (
-        matching.some(
-          (task) =>
-            task.enabled !== false &&
-            task.disabledByArchive !== true &&
-            (task.prLink === undefined || task.prLink.state === 'active'),
-        )
-      ) {
-        return true;
-      }
-    } catch {
-      // Fail open on unreadable cron task storage for this scope.
+          task.enabled !== false &&
+          task.disabledByArchive !== true &&
+          (task.prLink === undefined || task.prLink.state === 'active'),
+      )
+    ) {
+      return true;
     }
   }
   return false;
 }
 
-async function isAutofixWatchRootActive(
+/**
+ * Reads an `/autofix-pr` state file only when it proves a live watch:
+ * not ended, carrying a watch task, current gate cursor not stopped, and a
+ * matching enabled cron schedule in trusted runtime storage. A committed state
+ * file in a PR-branch checkout cannot satisfy the cron proof (the cron file
+ * lives in the user runtime dir, never in the working tree), so untrusted
+ * branch content can neither suppress deliveries nor lend its `viewer` /
+ * `postedCommentIds` to daemon-wide self-comment filtering.
+ */
+async function readActiveAutofixRootState(
   runtime: WorkspaceRuntime,
   root: string,
   pr: PrWatchIdentity,
   repoParts: { owner: string; repo: string },
-): Promise<boolean> {
+  workspaceTasks?: DurableCronTask[],
+): Promise<AutofixPrState | null> {
   const paths = autofixPrPaths(root, pr.number);
   let state: AutofixPrState | null;
   try {
     state = await readStateAsync(paths.statePath);
   } catch {
-    return false;
+    return null;
   }
   if (
     !state ||
@@ -241,27 +264,151 @@ async function isAutofixWatchRootActive(
     state.prNumber !== pr.number ||
     !sameAutofixWatchRepository(state, pr, repoParts)
   ) {
-    return false;
+    return null;
   }
   if (await isGateStoppedForCurrentWatch(paths.gatePath, state)) {
-    return false;
+    return null;
   }
-  return hasActiveCronSchedule(runtime, root, state);
+  if (!(await hasActiveCronSchedule(runtime, root, state, workspaceTasks))) {
+    return null;
+  }
+  return state;
 }
 
-async function isWorkspaceAutofixWatchActive(
+const DEFAULT_AUTOFIX_LOOKUP_CACHE_TTL_MS = 2_000;
+
+export interface AutofixWatchLookupCache {
+  getRoots(runtime: WorkspaceRuntime): Promise<string[]> | undefined;
+  setRoots(runtime: WorkspaceRuntime, roots: Promise<string[]>): void;
+  getActiveStates(
+    runtime: WorkspaceRuntime,
+    prKey: string,
+  ): Promise<AutofixPrState[]> | undefined;
+  setActiveStates(
+    runtime: WorkspaceRuntime,
+    prKey: string,
+    states: Promise<AutofixPrState[]>,
+  ): void;
+  clear(): void;
+}
+
+interface TimedAutofixCacheEntry<T> {
+  value: Promise<T>;
+  expiresAt: number;
+  generationId?: string;
+}
+
+/**
+ * Short-lived cache of autofix root scans and active-watch states, keyed by
+ * workspace runtime object + generation guard id so a replacement generation
+ * starts cold. Shared by the self-comment resolver and the active-watch
+ * checker so both consumers reuse one workspace/root sweep within a tick.
+ */
+export function createAutofixWatchLookupCache(
+  options: { now?: () => number; ttlMs?: number } = {},
+): AutofixWatchLookupCache {
+  const now = options.now ?? Date.now;
+  const ttlMs = options.ttlMs ?? DEFAULT_AUTOFIX_LOOKUP_CACHE_TTL_MS;
+  let roots = new WeakMap<WorkspaceRuntime, TimedAutofixCacheEntry<string[]>>();
+  let activeStates = new WeakMap<
+    WorkspaceRuntime,
+    Map<string, TimedAutofixCacheEntry<AutofixPrState[]>>
+  >();
+  const isLive = <T>(
+    runtime: WorkspaceRuntime,
+    entry: TimedAutofixCacheEntry<T> | undefined,
+  ): entry is TimedAutofixCacheEntry<T> =>
+    entry !== undefined &&
+    entry.expiresAt > now() &&
+    entry.generationId === runtime.generationGuard?.id;
+  return {
+    getRoots(runtime) {
+      const entry = roots.get(runtime);
+      return isLive(runtime, entry) ? entry.value : undefined;
+    },
+    setRoots(runtime, value) {
+      const entry: TimedAutofixCacheEntry<string[]> = {
+        value,
+        expiresAt: now() + ttlMs,
+        generationId: runtime.generationGuard?.id,
+      };
+      roots.set(runtime, entry);
+      void value.catch(() => {
+        if (roots.get(runtime) === entry) roots.delete(runtime);
+      });
+    },
+    getActiveStates(runtime, prKey) {
+      const entry = activeStates.get(runtime)?.get(prKey);
+      return isLive(runtime, entry) ? entry.value : undefined;
+    },
+    setActiveStates(runtime, prKey, value) {
+      let byPr = activeStates.get(runtime);
+      if (!byPr) {
+        byPr = new Map();
+        activeStates.set(runtime, byPr);
+      }
+      const entry: TimedAutofixCacheEntry<AutofixPrState[]> = {
+        value,
+        expiresAt: now() + ttlMs,
+        generationId: runtime.generationGuard?.id,
+      };
+      byPr.set(prKey, entry);
+      void value.catch(() => {
+        if (byPr!.get(prKey) === entry) byPr!.delete(prKey);
+      });
+    },
+    clear() {
+      roots = new WeakMap();
+      activeStates = new WeakMap();
+    },
+  };
+}
+
+async function collectWorkspaceAutofixRootsCached(
+  runtime: WorkspaceRuntime,
+  cache?: AutofixWatchLookupCache,
+): Promise<string[]> {
+  const cached = cache?.getRoots(runtime);
+  if (cached) return cached;
+  const pending = collectWorkspaceAutofixRoots(runtime);
+  cache?.setRoots(runtime, pending);
+  return pending;
+}
+
+function autofixPrCacheKey(pr: PrWatchIdentity): string {
+  return `${normalizeWatchHost(pr.host.trim().replace(/:\d+$/, ''))}/${pr.repo.toLowerCase()}#${pr.number}`;
+}
+
+async function collectWorkspaceActiveAutofixStates(
   runtime: WorkspaceRuntime,
   pr: PrWatchIdentity,
   repoParts: { owner: string; repo: string },
-): Promise<boolean> {
-  if (!runtime.trusted) return false;
-  const roots = await collectWorkspaceAutofixRoots(runtime);
-  for (const root of roots) {
-    if (await isAutofixWatchRootActive(runtime, root, pr, repoParts)) {
-      return true;
+  cache?: AutofixWatchLookupCache,
+): Promise<AutofixPrState[]> {
+  const prKey = autofixPrCacheKey(pr);
+  const cached = cache?.getActiveStates(runtime, prKey);
+  if (cached) return cached;
+  const pending = (async () => {
+    const roots = await collectWorkspaceAutofixRootsCached(runtime, cache);
+    const workspaceTasks = await readCronTasksSafe(
+      runtime,
+      runtime.workspaceCwd,
+    );
+    const active: AutofixPrState[] = [];
+    for (const root of roots) {
+      const state = await readActiveAutofixRootState(
+        runtime,
+        root,
+        pr,
+        repoParts,
+        workspaceTasks,
+      );
+      if (state) active.push(state);
     }
-  }
-  return false;
+    return active;
+  })();
+  cache?.setActiveStates(runtime, prKey, pending);
+  return pending;
 }
 
 export interface PrWatchSelfCommentContext {
@@ -272,13 +419,15 @@ export interface PrWatchSelfCommentContext {
 /**
  * Local file-only resolver collecting the daemon's own GitHub identity
  * (`gh` `hosts.yml` `user` per host, plus `viewer` and `postedCommentIds`
- * recorded in local `/autofix-pr` state files across trusted workspaces and
- * their linked worktrees) so self-authored comments do not trigger `new_comment`.
+ * from liveness-proven local `/autofix-pr` state files across trusted
+ * workspaces and their linked worktrees) so self-authored comments do not
+ * trigger `new_comment`.
  */
 export function createSelfCommentContextResolver(deps: {
   workspaceRegistry: Pick<WorkspaceRegistry, 'listAll'>;
   env?: Readonly<Record<string, string | undefined>>;
   log?: (message: string) => void;
+  cache?: AutofixWatchLookupCache;
 }): (pr: PrWatchIdentity) => Promise<PrWatchSelfCommentContext> {
   return async (pr) => {
     const logins = new Set<string>();
@@ -300,23 +449,13 @@ export function createSelfCommentContextResolver(deps: {
           .listAll()
           .filter((runtime) => runtime.trusted);
         for (const runtime of trustedRuntimes) {
-          const roots = await collectWorkspaceAutofixRoots(runtime);
-          for (const root of roots) {
-            let state: AutofixPrState | null;
-            try {
-              state = await readStateAsync(
-                autofixPrPaths(root, pr.number).statePath,
-              );
-            } catch {
-              continue;
-            }
-            if (
-              !state ||
-              state.prNumber !== pr.number ||
-              !sameAutofixWatchRepository(state, pr, repoParts)
-            ) {
-              continue;
-            }
+          const activeStates = await collectWorkspaceActiveAutofixStates(
+            runtime,
+            pr,
+            repoParts,
+            deps.cache,
+          );
+          for (const state of activeStates) {
             if (typeof state.viewer === 'string' && state.viewer.trim()) {
               logins.add(state.viewer.trim().toLowerCase());
             }
@@ -351,6 +490,7 @@ export function createSelfCommentContextResolver(deps: {
 export function createActiveAutofixWatchChecker(deps: {
   workspaceRegistry: Pick<WorkspaceRegistry, 'listAll'>;
   log?: (message: string) => void;
+  cache?: AutofixWatchLookupCache;
 }): (
   pr: PrWatchIdentity,
   candidateWorkspaceCwds?: readonly string[],
@@ -372,7 +512,13 @@ export function createActiveAutofixWatchChecker(deps: {
         ...trustedRuntimes.filter((r) => !preferredCwds.has(r.workspaceCwd)),
       ];
       for (const runtime of ordered) {
-        if (await isWorkspaceAutofixWatchActive(runtime, pr, repoParts)) {
+        const activeStates = await collectWorkspaceActiveAutofixStates(
+          runtime,
+          pr,
+          repoParts,
+          deps.cache,
+        );
+        if (activeStates.length > 0) {
           return true;
         }
       }

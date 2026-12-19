@@ -139,10 +139,12 @@ function readRawSessionPrWatchFromFile(
 /**
  * Lightweight stat-cached runtime reloader for operator `serve.sessionPrWatch`.
  *
- * Uses `mtimeMs` + `size` to skip disk reads when unchanged. On any parse error,
- * unreadable file, or `InvalidSessionPrWatchConfigError`, logs a warning and
- * preserves the last valid configuration so a mid-edit save never crashes the
- * daemon or silently disables PR watching.
+ * Uses an `ino:mtimeMs:ctimeMs:size` stat key per file to skip disk reads when
+ * unchanged (`ino` catches atomic-rename saves, `ctimeMs` catches same-size
+ * in-place edits). On any parse error, unreadable file, or
+ * `InvalidSessionPrWatchConfigError`, logs a warning and preserves the last
+ * valid configuration so a mid-edit save never crashes the daemon or silently
+ * disables PR watching.
  */
 export function createSessionPrWatchConfigReloader(
   options: SessionPrWatchConfigReloaderOptions,

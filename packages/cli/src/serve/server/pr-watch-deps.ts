@@ -20,6 +20,7 @@ import {
 import { resolvePrRecipients } from './pr-watch-drain.js';
 import {
   createActiveAutofixWatchChecker,
+  createAutofixWatchLookupCache,
   createSelfCommentContextResolver,
 } from './pr-watch-autofix-mutex.js';
 import { strictWatchCheckout } from './strict-watch-owner.js';
@@ -316,6 +317,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     ? defaultPrWatchDir()
     : defaultPrWatchUiDir(primaryWorkspaceKey, sources.uiWatchDirOptions);
   const locks = sources.locks ?? new PathMutexRegistry();
+  const autofixWatchLookupCache = createAutofixWatchLookupCache();
   const daemonGhEnv = process.env;
   const allowedHosts = new Set<string>(['github.com']);
   for (const host of readGhConfiguredHosts(daemonGhEnv, log)) {
@@ -380,6 +382,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     locks,
     allowedHosts,
     drainEnabled: effectiveDrainEnabled,
+    autofixLookupCache: autofixWatchLookupCache,
     lifecycle: async (runtime, bindings, coveragePartial) => {
       const links = await linkedTasks(runtime);
       if (!links.length) return;
@@ -496,6 +499,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       workspaceRegistry: sources.workspaceRegistry,
       env: daemonGhEnv,
       log,
+      cache: autofixWatchLookupCache,
     }),
     ...(sources.language ? { language: sources.language } : {}),
     log,
@@ -659,6 +663,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
   const drain: PrWatchDrainDeps = {
     watchDir,
     locks,
+    autofixLookupCache: autofixWatchLookupCache,
     // The explicit setting keeps the legacy single winner when it carries no
     // template; the alias returns a per-type map, possibly empty, to stay
     // role-aware. Both were declared-and-read seams with no setter until the
@@ -802,6 +807,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     isAutofixWatchActive: createActiveAutofixWatchChecker({
       workspaceRegistry: sources.workspaceRegistry,
       log,
+      cache: autofixWatchLookupCache,
     }),
     log,
   };

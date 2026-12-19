@@ -4010,10 +4010,17 @@ const GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT = `fragment PrCommentActivityFields 
 ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
+const MAX_RECENT_COMMENT_CANDIDATES = 50;
+
 export interface GitHubPullRequestCommentActivity {
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
+  /**
+   * Bounded recent comment metadata (oldest→newest, at most 50) so callers can
+   * select the newest actionable comment when the latest is bot/self noise.
+   */
+  recentComments?: SessionPrCommentActivity[];
   /** Latest sandboxed verification summary parsed from the recent issue-comment window. */
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
@@ -4132,6 +4139,9 @@ function parseGhPrCommentActivityRecord(
         ...(excerpt !== undefined ? { excerpt } : {}),
       }
     : undefined;
+  const recentComments = candidates
+    .slice(-MAX_RECENT_COMMENT_CANDIDATES)
+    .map((candidate) => candidate.comment);
   const verification = parseSandboxedVerificationFromComments(
     issueCommentNodes.filter(
       (node): node is PrCommentInsightInput =>
@@ -4255,6 +4265,7 @@ function parseGhPrCommentActivityRecord(
   return {
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
+    ...(recentComments.length > 0 ? { recentComments } : {}),
     ...(verification ? { verification } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }
