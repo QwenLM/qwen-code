@@ -7,24 +7,57 @@
 import { useCallback, useRef, useState } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 
+type StandaloneSource = 'recent' | 'standalone';
+
+const EMPTY_SESSIONS: readonly DaemonSessionSummary[] = [];
+
 /**
- * Standalone summaries reported upward by the Recent list's existing fetch,
- * fed to the Event Inbox attention badge so standalone blockers count too.
- * The JSON-key dedup skips state updates when the Recent list re-reports an
- * unchanged set, so the badge does not recompute on unrelated re-renders.
+ * Standalone summaries reported upward by the sidebar's existing standalone
+ * fetchers (`StandaloneRecents` and `RecentSessions`), fed to the Event Inbox
+ * attention badge without adding any fetch or poll. Last completed report wins;
+ * when one source resets or unmounts (`null`), the other active source stays
+ * live so the badge does not flicker or drop out when `RecentSessions` is
+ * unmounted (e.g. without `workspace_qualified_rest_core`).
  */
 export function useStandaloneAttentionSessions() {
   const [standaloneAttentionSessions, setStandaloneAttentionSessions] =
-    useState<readonly DaemonSessionSummary[]>([]);
-  const standaloneAttentionKeyRef = useRef('[]');
-  const handleStandaloneAttentionSessions = useCallback(
-    (sessions: readonly DaemonSessionSummary[]) => {
-      const key = JSON.stringify(sessions);
-      if (key === standaloneAttentionKeyRef.current) return;
-      standaloneAttentionKeyRef.current = key;
-      setStandaloneAttentionSessions(sessions);
+    useState<readonly DaemonSessionSummary[]>(EMPTY_SESSIONS);
+  const keyRef = useRef('[]');
+  const bySourceRef = useRef<
+    Record<StandaloneSource, readonly DaemonSessionSummary[] | null>
+  >({ recent: null, standalone: null });
+
+  const report = useCallback(
+    (
+      source: StandaloneSource,
+      sessions: readonly DaemonSessionSummary[] | null,
+    ) => {
+      bySourceRef.current[source] = sessions;
+      const other: StandaloneSource =
+        source === 'recent' ? 'standalone' : 'recent';
+      const next = sessions ?? bySourceRef.current[other] ?? EMPTY_SESSIONS;
+      const key = JSON.stringify(next);
+      if (key === keyRef.current) return;
+      keyRef.current = key;
+      setStandaloneAttentionSessions(next);
     },
     [],
   );
-  return { standaloneAttentionSessions, handleStandaloneAttentionSessions };
+
+  const onRecent = useCallback(
+    (sessions: readonly DaemonSessionSummary[] | null) =>
+      report('recent', sessions),
+    [report],
+  );
+  const onStandalone = useCallback(
+    (sessions: readonly DaemonSessionSummary[] | null) =>
+      report('standalone', sessions),
+    [report],
+  );
+
+  return {
+    sessions: standaloneAttentionSessions,
+    onRecent,
+    onStandalone,
+  };
 }

@@ -231,7 +231,10 @@ import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
-import { useEventInboxAttentionCount } from '../event-inbox/event-inbox-attention';
+import {
+  selectEventInboxWorkspaceCwds,
+  useEventInboxAttentionCount,
+} from '../event-inbox/event-inbox-attention';
 import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
 import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
@@ -1955,13 +1958,7 @@ export function WebShellSidebar({
     [liveStateWorkspaceCwds],
   );
   const eventInboxWorkspaceCwds = useMemo(
-    () =>
-      sidebarWorkspaces
-        .filter(
-          (entry) =>
-            entry.kind !== 'live' && entry.trusted && isAbsolutePath(entry.cwd),
-        )
-        .map((entry) => entry.cwd),
+    () => selectEventInboxWorkspaceCwds(sidebarWorkspaces, isAbsolutePath),
     [sidebarWorkspaces],
   );
   const workspaceSessionLiveStateEnabled =
@@ -2232,8 +2229,7 @@ export function WebShellSidebar({
   const [standaloneSessionIds, setStandaloneSessionIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
-  const { standaloneAttentionSessions, handleStandaloneAttentionSessions } =
-    useStandaloneAttentionSessions();
+  const standaloneAttention = useStandaloneAttentionSessions();
   const [creatingSession, setCreatingSession] = useState(false);
   const creatingSessionRef = useRef(false);
   // The workspace whose header menu is open: its action wrapper must stay
@@ -4060,7 +4056,7 @@ export function WebShellSidebar({
     enabled: eventInboxNavigationEnabled,
     workspaceCwds: eventInboxWorkspaceCwds,
     sessions: statusSessions,
-    standaloneSessions: standaloneAttentionSessions,
+    standaloneSessions: standaloneAttention.sessions,
     daemonIssues: daemonIssues ?? [],
     prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
   });
@@ -8320,7 +8316,7 @@ export function WebShellSidebar({
         groupByParent={groupByParent}
         client={workspace.client}
         onVisibleRowsChange={setVisibleRecentRows}
-        onStandaloneSessionsChange={handleStandaloneAttentionSessions}
+        onStandaloneSessionsChange={standaloneAttention.onRecent}
         onNewSession={() => handleNewSession(undefined, true)}
         newSessionDisabled={newSessionDisabled}
         refreshPaused={sessionTransitioning}
@@ -11468,6 +11464,7 @@ export function WebShellSidebar({
                   }
                   onMutated={handleStandaloneMutation}
                   onSessionIdsChange={setStandaloneSessionIds}
+                  onSessionsChange={standaloneAttention.onStandalone}
                   onError={onError}
                   onNotice={onStandaloneNotice}
                   renderRecent={renderRecent}

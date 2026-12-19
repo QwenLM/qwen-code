@@ -15,29 +15,43 @@ afterEach(cleanup);
 const summary = (sessionId: string): DaemonSessionSummary =>
   ({ sessionId }) as DaemonSessionSummary;
 
-it('reports standalone summaries and dedups unchanged re-reports', () => {
+it('dedups unchanged re-reports and keeps callback identities stable', () => {
   const { result } = renderHook(() => useStandaloneAttentionSessions());
-  expect(result.current.standaloneAttentionSessions).toEqual([]);
-  const callback = result.current.handleStandaloneAttentionSessions;
+  expect(result.current.sessions).toEqual([]);
+  const recentCb = result.current.onRecent;
+  const standaloneCb = result.current.onStandalone;
 
   const first = [summary('a')];
-  act(() => callback(first));
-  expect(result.current.standaloneAttentionSessions).toBe(first);
+  act(() => recentCb(first));
+  expect(result.current.sessions).toBe(first);
 
-  // An equal-but-new array must not replace the stored reference, or the
-  // badge would recompute on every unrelated Recent-list re-render.
-  act(() => callback([summary('a')]));
-  expect(result.current.standaloneAttentionSessions).toBe(first);
+  act(() => recentCb([summary('a')]));
+  expect(result.current.sessions).toBe(first);
 
   const second = [summary('a'), summary('b')];
-  act(() => callback(second));
-  expect(result.current.standaloneAttentionSessions).toBe(second);
+  act(() => standaloneCb(second));
+  expect(result.current.sessions).toBe(second);
 
-  // Resetting to an empty set clears the feed.
-  act(() => callback([]));
-  expect(result.current.standaloneAttentionSessions).toEqual([]);
+  expect(result.current.onRecent).toBe(recentCb);
+  expect(result.current.onStandalone).toBe(standaloneCb);
+});
 
-  // The callback identity stays stable so the Recent list's load effect is
-  // not torn down and restarted by a changing prop.
-  expect(result.current.handleStandaloneAttentionSessions).toBe(callback);
+it('falls back to the remaining active source when one resets or unmounts, and clears when both are null', () => {
+  const { result } = renderHook(() => useStandaloneAttentionSessions());
+  const fromStandalone = [summary('s1')];
+  const fromRecent = [summary('s1'), summary('s2')];
+
+  act(() => result.current.onStandalone(fromStandalone));
+  expect(result.current.sessions).toBe(fromStandalone);
+
+  act(() => result.current.onRecent(fromRecent));
+  expect(result.current.sessions).toBe(fromRecent);
+
+  // Recent resets/unmounts -> falls back to StandaloneRecents instead of flickering to [].
+  act(() => result.current.onRecent(null));
+  expect(result.current.sessions).toBe(fromStandalone);
+
+  // StandaloneRecents unmounts too -> clears to [].
+  act(() => result.current.onStandalone(null));
+  expect(result.current.sessions).toEqual([]);
 });

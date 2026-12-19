@@ -38,7 +38,7 @@ export const MAX_INBOX_SPLIT_RATIO = 0.6;
 export const INBOX_WIDE_BREAKPOINT_PX = 960;
 
 const SPLIT_RATIO_STORAGE_KEY = 'qwen-web-shell-event-inbox-split-ratio';
-const ACK_STORAGE_KEY = 'qwen-web-shell-event-inbox-acks-v1';
+export const ACK_STORAGE_KEY = 'qwen-web-shell-event-inbox-acks-v1';
 export const INBOX_ACKS_CHANGED_EVENT = 'qwen:event-inbox-acks-changed';
 
 export interface StoredAckEntry {

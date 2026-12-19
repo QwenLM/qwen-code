@@ -77,8 +77,22 @@ const warningDiskSpace = {
 
 describe('App daemon health wiring', () => {
   it('forwards daemon health summary to WebShellSidebar, wires syncSummary, and suspends outer polling only while DaemonStatusDialog is actively polling', async () => {
+    const issues = [
+      {
+        code: 'channel_restore_failed',
+        severity: 'error' as const,
+        message: 'GitHub rate limit exceeded',
+        section: 'channels' as const,
+      },
+      {
+        code: 'disk_low',
+        severity: 'warning' as const,
+        message: 'Low disk space',
+      },
+    ];
     overloadPauseStub.healthStatus = 'warning';
     overloadPauseStub.issueCount = 2;
+    overloadPauseStub.issues = issues;
     const { container } = renderApp();
     await flush();
 
@@ -89,6 +103,9 @@ describe('App daemon health wiring', () => {
     expect(statusButton).not.toBeNull();
     expect(statusButton!.getAttribute('data-daemon-health')).toBe('warning');
     expect(statusButton!.getAttribute('data-daemon-issue-count')).toBe('2');
+    expect(statusButton!.getAttribute('data-daemon-issues')).toBe(
+      JSON.stringify(issues),
+    );
 
     act(() => {
       statusButton!.click();
@@ -185,6 +202,7 @@ describe('App daemon health wiring', () => {
     expect(statusButton).not.toBeNull();
     expect(statusButton!.getAttribute('data-daemon-health')).toBe('');
     expect(statusButton!.getAttribute('data-daemon-issue-count')).toBe('0');
+    expect(statusButton!.getAttribute('data-daemon-issues')).toBe('[]');
   });
 
   it('re-arms dialog-aware suspension after pause -> close -> reopen so reopening never doubles the poll', async () => {
@@ -405,8 +423,15 @@ describe('App daemon health wiring', () => {
   });
 
   it('clears sidebar daemon health props when the daemon is unavailable', async () => {
+    const issue = {
+      code: 'channel_restore_failed',
+      severity: 'error' as const,
+      message: 'GitHub rate limit exceeded',
+      section: 'channels' as const,
+    };
     overloadPauseStub.healthStatus = 'warning';
     overloadPauseStub.issueCount = 2;
+    overloadPauseStub.issues = [issue];
     const { availability } = offlineDaemon();
     const { container } = renderApp({}, undefined, false, false, availability);
     await flush();
@@ -416,10 +441,14 @@ describe('App daemon health wiring', () => {
     );
     expect(statusButton).not.toBeNull();
     expect(statusButton!.getAttribute('data-daemon-health')).toBe('warning');
+    expect(statusButton!.getAttribute('data-daemon-issues')).toBe(
+      JSON.stringify([issue]),
+    );
 
     await act(async () => availability.check(true));
     await flush();
     expect(statusButton!.getAttribute('data-daemon-health')).toBe('');
     expect(statusButton!.getAttribute('data-daemon-issue-count')).toBe('0');
+    expect(statusButton!.getAttribute('data-daemon-issues')).toBe('[]');
   });
 });

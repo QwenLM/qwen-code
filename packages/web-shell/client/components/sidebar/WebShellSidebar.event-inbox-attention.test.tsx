@@ -573,4 +573,130 @@ describe('WebShellSidebar Event Inbox attention badge', () => {
       container.querySelector('[data-event-inbox-attention-badge]'),
     ).toBeNull();
   });
+
+  it('preserves parentSessionId through attentionSession so failed sub-sessions clear only on sub_session_failed ack', () => {
+    const child = makeSidebarSession('child-failed', {
+      parentSessionId: 'parent-1',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    setSessions([child]);
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask', 'eventInbox'] },
+      onOpenEventInbox: vi.fn(),
+    });
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox · 1 needing attention"]',
+      ),
+    ).not.toBeNull();
+
+    const identity = getSessionIdentity({
+      sessionId: child.sessionId,
+      workspaceCwd: child.workspaceCwd,
+    });
+    act(() => {
+      writeInboxAckMap({
+        [makeEventInboxId(identity, 'turn_errored')]: {
+          fingerprint: `err:${child.updatedAt}`,
+          ackedAt: 1,
+        },
+      });
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).not.toBeNull();
+
+    act(() => {
+      writeInboxAckMap({
+        [makeEventInboxId(identity, 'sub_session_failed')]: {
+          fingerprint: `err:${child.updatedAt}`,
+          ackedAt: 2,
+        },
+      });
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
+  });
+
+  it('counts standalone permission and sub-session blockers via StandaloneRecents even without workspace_qualified_rest_core', async () => {
+    setSessions([]);
+    const parentBlocker = makeSidebarSession('sa-perm', {
+      workspaceCwd: '/home/user/.qwen/standalone/sa-perm',
+      sourceType: 'standalone',
+      isWaitingForPermission: true,
+    });
+    const childError = makeSidebarSession('sa-child-err', {
+      workspaceCwd: '/home/user/.qwen/standalone/sa-child-err',
+      sourceType: 'standalone',
+      parentSessionId: 'sa-perm',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T11:00:00.000Z',
+    });
+    mocks.workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [parentBlocker, childError],
+    });
+    mocks.connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_organization'],
+    };
+    mocks.workspace.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['standalone_sessions_v1'],
+    };
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const props: ComponentProps<typeof WebShellSidebar> = {
+      collapsed: false,
+      layout: 'single',
+      activePage: 'home',
+      onOpenHome: vi.fn(),
+      onCollapsedChange: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onOpenPlugins: vi.fn(),
+      onOpenChannels: vi.fn(),
+      onOpenDaemonStatus: vi.fn(),
+      onOpenScheduledTasks: vi.fn(),
+      onOpenWorkflows: vi.fn(),
+      onOpenGoals: vi.fn(),
+      onOpenSessions: vi.fn(),
+      onOpenSplitView: vi.fn(),
+      onNewSession: vi.fn(() => false),
+      onLoadSession: vi.fn(),
+      onError: vi.fn(),
+      theme: 'dark',
+      onThemeChange: vi.fn(),
+      primaryNav: { items: ['newTask', 'eventInbox'] },
+      onOpenEventInbox: vi.fn(),
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    };
+    await act(async () => {
+      root.render(sidebarElement(props));
+      for (let i = 0; i < 30; i += 1) await Promise.resolve();
+    });
+    mounted.push({ root, container });
+
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox · 2 needing attention"]',
+      ),
+    ).not.toBeNull();
+
+    act(() => {
+      writeInboxAckMap({
+        [makeEventInboxId('\0sa-child-err', 'sub_session_failed')]: {
+          fingerprint: `err:${childError.updatedAt}`,
+          ackedAt: 1,
+        },
+      });
+    });
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox · 1 needing attention"]',
+      ),
+    ).not.toBeNull();
+  });
 });

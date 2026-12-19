@@ -547,10 +547,10 @@ interface RecentSessionsProps {
   onVisibleRowsChange?: (keys: string) => void;
   /** Reports the standalone summaries this list already fetches, so the
    * sidebar can count them for the Event Inbox badge without a new fetch.
-   * Emits the last-known set on each completed load, and an empty set when
-   * the list resets or unmounts. */
+   * Emits the last-known set on each completed load while `includeStandalone`
+   * is true, and `null` when disabled, reset, or unmounted. */
   onStandaloneSessionsChange?: (
-    sessions: readonly DaemonSessionSummary[],
+    sessions: readonly DaemonSessionSummary[] | null,
   ) => void;
 }
 
@@ -629,7 +629,7 @@ export function RecentSessions({
     setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
-    onStandaloneSessionsChangeRef.current?.([]);
+    onStandaloneSessionsChangeRef.current?.(null);
   }, [
     client,
     workspaceKey,
@@ -642,7 +642,7 @@ export function RecentSessions({
 
   useEffect(
     () => () => {
-      onStandaloneSessionsChangeRef.current?.([]);
+      onStandaloneSessionsChangeRef.current?.(null);
     },
     [],
   );
@@ -916,7 +916,9 @@ export function RecentSessions({
         setFailed(anyFailed);
         setLoading(false);
         onStandaloneSessionsChangeRef.current?.(
-          standaloneEntriesCache.map((entry) => entry.session),
+          includeStandalone
+            ? standaloneEntriesCache.map((entry) => entry.session)
+            : null,
         );
       } finally {
         inFlight = undefined;

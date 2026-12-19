@@ -1,25 +1,35 @@
+// @vitest-environment jsdom
 /**
  * @license
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
-import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonStatusReportIssue,
+} from '@qwen-code/sdk/daemon';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
   getSessionIdentity,
   type SessionCard,
 } from '../overview/overview-model';
 import {
   deriveEventInboxAttentionCount,
+  useEventInboxAttentionCount,
   type EventInboxAttentionSession,
 } from './event-inbox-attention';
 import {
+  ACK_STORAGE_KEY,
   applyAckToEngineState,
   createInitialEventInboxEngineState,
   makeEventInboxId,
   reconcileEventInbox,
   selectTabItems,
+  writeInboxAckMap,
 } from './event-inbox-model';
 
 function issue(
@@ -294,5 +304,70 @@ describe('deriveEventInboxAttentionCount', () => {
         ackMap: {},
       }),
     ).toBe(1);
+  });
+});
+
+describe('useEventInboxAttentionCount storage event filtering', () => {
+  afterEach(() => {
+    cleanup();
+    writeInboxAckMap({});
+    window.localStorage.clear();
+  });
+
+  it('ignores unrelated storage keys and refreshes on ACK_STORAGE_KEY', () => {
+    const client = {} as DaemonClient;
+    const failed = {
+      sessionId: 'cross-tab',
+      workspaceCwd: '/tmp/project',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    } as DaemonSessionSummary;
+    const workspaceCwds = ['/tmp/project'];
+    const sessions = [failed];
+    const daemonIssues: readonly DaemonStatusReportIssue[] = [];
+    const { result } = renderHook(() =>
+      useEventInboxAttentionCount({
+        client,
+        enabled: true,
+        workspaceCwds,
+        sessions,
+        daemonIssues,
+        prWatchNeedsHumanCount: 0,
+      }),
+    );
+    expect(result.current).toBe(1);
+
+    const store = getSessionCatalogStore(client);
+    const peekSpy = vi.spyOn(store, 'peekWorkspaceSessions');
+    try {
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: 'unrelated-pref-key' }),
+        );
+      });
+      expect(peekSpy).not.toHaveBeenCalled();
+
+      window.localStorage.setItem(
+        ACK_STORAGE_KEY,
+        JSON.stringify({
+          [makeEventInboxId(
+            getSessionIdentity({
+              sessionId: failed.sessionId,
+              workspaceCwd: failed.workspaceCwd,
+            }),
+            'turn_errored',
+          )]: { fingerprint: `err:${failed.updatedAt}`, ackedAt: 1 },
+        }),
+      );
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: ACK_STORAGE_KEY }),
+        );
+      });
+      expect(peekSpy).toHaveBeenCalledTimes(1);
+      expect(result.current).toBe(0);
+    } finally {
+      peekSpy.mockRestore();
+    }
   });
 });

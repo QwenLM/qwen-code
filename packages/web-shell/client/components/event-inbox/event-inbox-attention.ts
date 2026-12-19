@@ -13,6 +13,7 @@ import type {
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
 import { getSessionIdentity } from '../overview/overview-model.js';
 import {
+  ACK_STORAGE_KEY,
   INBOX_ACKS_CHANGED_EVENT,
   daemonIssueInboxKey,
   isEventAcked,
@@ -22,6 +23,19 @@ import {
 } from './event-inbox-model.js';
 
 const EMPTY_DAEMON_ISSUES: readonly DaemonStatusReportIssue[] = [];
+const EMPTY_STANDALONE_SESSIONS: readonly DaemonSessionSummary[] = [];
+
+export function selectEventInboxWorkspaceCwds(
+  workspaces: readonly { kind?: string; trusted: boolean; cwd: string }[],
+  isAbsolute: (cwd: string) => boolean,
+): string[] {
+  return workspaces
+    .filter(
+      (entry) =>
+        entry.kind !== 'live' && entry.trusted && isAbsolute(entry.cwd),
+    )
+    .map((entry) => entry.cwd);
+}
 
 export interface EventInboxAttentionSession {
   sessionId: string;
@@ -101,7 +115,7 @@ export function useEventInboxAttentionCount({
   enabled,
   workspaceCwds,
   sessions,
-  standaloneSessions = [],
+  standaloneSessions = EMPTY_STANDALONE_SESSIONS,
   daemonIssues,
   prWatchNeedsHumanCount,
 }: {
@@ -109,8 +123,8 @@ export function useEventInboxAttentionCount({
   enabled: boolean;
   workspaceCwds: readonly string[];
   sessions: readonly DaemonSessionSummary[];
-  /** Standalone summaries already fetched by the sidebar's Recent list;
-   * reusing them adds no fetch or poll of its own. */
+  /** Standalone summaries already fetched by the sidebar's standalone/Recent
+   * lists; reusing them adds no fetch or poll of its own. */
   standaloneSessions?: readonly DaemonSessionSummary[];
   daemonIssues: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount: number;
@@ -135,12 +149,16 @@ export function useEventInboxAttentionCount({
       store.subscribeCatalog(bump),
       ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, bump)),
     ];
-    const onStorage = () => bump();
-    window.addEventListener(INBOX_ACKS_CHANGED_EVENT, onStorage);
+    const onAckChange = () => bump();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== ACK_STORAGE_KEY) return;
+      bump();
+    };
+    window.addEventListener(INBOX_ACKS_CHANGED_EVENT, onAckChange);
     window.addEventListener('storage', onStorage);
     return () => {
       for (const unsubscribe of unsubscribers) unsubscribe();
-      window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, onStorage);
+      window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, onAckChange);
       window.removeEventListener('storage', onStorage);
     };
   }, [enabled, store, cwds]);
