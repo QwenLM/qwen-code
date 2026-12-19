@@ -547,7 +547,9 @@ describe('WriteFileTool', () => {
     }
 
     function expectRecordedHint(result: ToolResult, workspacePath: string) {
-      expect(result.llmContent).toContain('automatically recorded');
+      expect(result.llmContent).toContain(
+        'submitted to be automatically recorded',
+      );
       expect(result.llmContent).toContain(`workspacePath "${workspacePath}"`);
     }
 
@@ -734,6 +736,34 @@ describe('WriteFileTool', () => {
         html('Summary'),
       );
       expectNotRecorded(result, true);
+    });
+
+    it('registers a text file only when explicitly requested', async () => {
+      const ordinary = await writeArtifact(p('draft.txt'), 'Draft');
+      expectUpdateOnly(ordinary, 'draft.txt');
+
+      const result = await writeArtifact(p('sms.txt'), 'Welcome', {
+        record_as_artifact: true,
+      });
+      expectRecordedHint(result, 'sms.txt');
+      expect(result.artifacts).toMatchObject([
+        { workspacePath: 'sms.txt', storage: 'workspace', kind: 'file' },
+      ]);
+      expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
+    });
+
+    it('keeps registration exclusions even when explicitly requested', async () => {
+      const options = { record_as_artifact: true };
+      const skipped = await writeArtifact(
+        p('.qwen', 'tmp', 'draft.txt'),
+        'Draft',
+        options,
+      );
+      expectNotRecorded(skipped, true);
+
+      mockConfigInternal.isRecordArtifactEnabled.mockReturnValue(false);
+      const disabled = await run(p('sms.txt'), 'Welcome', options);
+      expectNotRecorded(disabled, true);
     });
 
     it('only refreshes ordinary source files that are already artifacts', async () => {

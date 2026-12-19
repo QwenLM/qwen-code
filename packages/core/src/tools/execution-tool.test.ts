@@ -183,6 +183,13 @@ describe('execution tool facade', () => {
       expect(facade.description).toContain(
         'Automatic session artifact registration is unavailable',
       );
+      for (const tool of [
+        facade,
+        wrap(new EditTool(config)),
+        wrap(new NotebookEditTool(config)),
+      ]) {
+        expect(tool.schema.description).toContain('Omit record_as_artifact');
+      }
       expect(facade.description).toContain('prior-read enforcement');
       expect(facade.schema.description).toBe(facade.description);
       expect(facade.schema.parametersJsonSchema).toEqual(
