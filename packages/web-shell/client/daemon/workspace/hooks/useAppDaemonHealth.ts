@@ -4,19 +4,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DaemonStatusReportLevel } from '@qwen-code/sdk/daemon';
+import { getDaemonToken } from '../../../config/daemon';
+import { createDaemonRestRequest } from '../../rest-request.js';
+import { useOptionalDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
 import { getDaemonDiskCopy } from '../../../components/dialogs/daemon-disk-copy';
+import {
+  combineDaemonStatusWithManagedOps,
+  deriveManagedLocalOpsIssues,
+  fetchManagedLocalOpsStatus,
+  managedOpsHealthLevel,
+  type ManagedLocalOpsSyncUpdate,
+} from '../../../components/managed/managed-local-ops-diagnostics';
 import { resolveMobileMenuAlert } from '../../../components/sidebar/SidebarHealthStrips';
 import type { WebShellLanguage } from '../../../i18n-language';
+import { hasManagedAppMarker } from '../../../utils/managed-app-marker';
 import {
   useDaemonOverloadPause,
   type OverloadRefusal,
 } from './useDaemonOverloadPause.js';
 
+const MANAGED_LOCAL_OPS_SIDEBAR_POLL_MS = 15_000;
+
 export interface UseAppDaemonHealthOptions {
   daemonAvailable: boolean;
   statusPanelOpen: boolean;
   managedMode: boolean;
+  managedLocalOpsEnabled?: boolean;
   mobileDrawerOpen: boolean;
   selectedLanguage: WebShellLanguage;
   overloadRefusal: OverloadRefusal | null;
@@ -34,6 +49,7 @@ export function useAppDaemonHealth({
   daemonAvailable,
   statusPanelOpen,
   managedMode,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
   mobileDrawerOpen,
   selectedLanguage,
   overloadRefusal,
@@ -46,6 +62,141 @@ export function useAppDaemonHealth({
   useEffect(() => {
     if (!statusPanelOpen) setStatusDialogPolling(true);
   }, [statusPanelOpen]);
+
+  const workspace = useOptionalDaemonWorkspace();
+  const workspaceBaseUrl = workspace?.baseUrl;
+  const workspaceToken = workspace?.token;
+  const workspaceClient = workspace?.client;
+  const [managedOpsState, setManagedOpsState] =
+    useState<ManagedLocalOpsSyncUpdate>({
+      status: null,
+      error: null,
+      hidden: false,
+    });
+  const managedOpsHiddenRef = useRef(false);
+  managedOpsHiddenRef.current = managedOpsState.hidden;
+
+  const syncManagedLocalOps = useCallback(
+    (update: ManagedLocalOpsSyncUpdate) => {
+      managedOpsHiddenRef.current = update.hidden;
+      setManagedOpsState(update);
+    },
+    [],
+  );
+
+  const prevManagedBaseUrlRef = useRef(workspaceBaseUrl);
+  const managedOpsPollActive =
+    managedLocalOpsEnabled &&
+    daemonAvailable &&
+    !(statusPanelOpen && statusDialogPolling);
+
+  useEffect(() => {
+    if (prevManagedBaseUrlRef.current !== workspaceBaseUrl) {
+      prevManagedBaseUrlRef.current = workspaceBaseUrl;
+      managedOpsHiddenRef.current = false;
+      setManagedOpsState({ status: null, error: null, hidden: false });
+    }
+    if (!managedLocalOpsEnabled || !daemonAvailable) {
+      managedOpsHiddenRef.current = false;
+      setManagedOpsState({ status: null, error: null, hidden: false });
+      return undefined;
+    }
+    if (
+      !managedOpsPollActive ||
+      workspaceBaseUrl === undefined ||
+      managedOpsHiddenRef.current
+    ) {
+      return undefined;
+    }
+
+    const requester = createDaemonRestRequest(
+      workspaceBaseUrl,
+      workspaceToken || getDaemonToken(),
+      workspaceClient,
+    );
+    let cancelled = false;
+    let inFlight = false;
+    let abortController: AbortController | null = null;
+    let timer: number | undefined;
+
+    const pollOnce = async () => {
+      if (
+        cancelled ||
+        inFlight ||
+        managedOpsHiddenRef.current ||
+        document.hidden
+      ) {
+        return;
+      }
+      inFlight = true;
+      abortController?.abort();
+      const controller = new AbortController();
+      abortController = controller;
+      try {
+        const result = await fetchManagedLocalOpsStatus(
+          requester,
+          controller.signal,
+        );
+        if (cancelled || controller.signal.aborted) return;
+        if (result.kind === 'not_found') {
+          managedOpsHiddenRef.current = true;
+          if (timer !== undefined) {
+            window.clearInterval(timer);
+            timer = undefined;
+          }
+          setManagedOpsState({ status: null, error: null, hidden: true });
+        } else if (result.kind === 'ok') {
+          managedOpsHiddenRef.current = false;
+          setManagedOpsState({
+            status: result.data,
+            error: null,
+            hidden: false,
+          });
+        } else {
+          managedOpsHiddenRef.current = false;
+          setManagedOpsState((prev) => ({
+            status: prev.status,
+            error: result.message,
+            hidden: false,
+          }));
+        }
+      } catch (err) {
+        if (cancelled || controller.signal.aborted) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setManagedOpsState((prev) => ({
+          status: prev.status,
+          error: message,
+          hidden: false,
+        }));
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void pollOnce();
+    timer = window.setInterval(() => {
+      void pollOnce();
+    }, MANAGED_LOCAL_OPS_SIDEBAR_POLL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) void pollOnce();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+      }
+      document.removeEventListener('visibilitychange', onVisibility);
+      abortController?.abort();
+    };
+  }, [
+    managedLocalOpsEnabled,
+    daemonAvailable,
+    managedOpsPollActive,
+    workspaceBaseUrl,
+    workspaceToken,
+    workspaceClient,
+  ]);
 
   const {
     paused: overloadPaused,
@@ -63,6 +214,53 @@ export function useAppDaemonHealth({
     refusal: overloadRefusal,
     onRefusalExpired: onOverloadRefusalExpired,
   });
+
+  const managedOpsIssues = useMemo(
+    () =>
+      managedLocalOpsEnabled
+        ? deriveManagedLocalOpsIssues(
+            managedOpsState.status,
+            managedOpsState.error,
+            managedOpsState.hidden,
+          )
+        : [],
+    [
+      managedLocalOpsEnabled,
+      managedOpsState.status,
+      managedOpsState.error,
+      managedOpsState.hidden,
+    ],
+  );
+  const managedOpsIssuesCount = managedOpsIssues.length;
+  const managedOpsLevel = managedLocalOpsEnabled
+    ? managedOpsHealthLevel(
+        managedOpsState.status,
+        managedOpsState.error,
+        managedOpsState.hidden,
+        managedOpsIssues,
+      )
+    : undefined;
+  const sidebarDaemonHealthStatus: DaemonStatusReportLevel | undefined =
+    !daemonAvailable
+      ? undefined
+      : managedMode
+        ? managedOpsLevel
+        : daemonHealthStatus
+          ? managedLocalOpsEnabled
+            ? combineDaemonStatusWithManagedOps(
+                daemonHealthStatus,
+                managedOpsState.status,
+                managedOpsState.error,
+                managedOpsState.hidden,
+                managedOpsIssues,
+              )
+            : daemonHealthStatus
+          : managedOpsLevel;
+  const sidebarDaemonIssueCount = !daemonAvailable
+    ? 0
+    : managedMode
+      ? managedOpsIssuesCount
+      : daemonIssueCount + managedOpsIssuesCount;
 
   const activeLoadAdmission = managedMode ? undefined : pollLoadAdmission;
   const activeHostMemory = managedMode ? undefined : pollHostMemory;
@@ -129,7 +327,10 @@ export function useAppDaemonHealth({
     activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
+    sidebarDaemonHealthStatus,
+    sidebarDaemonIssueCount,
     syncDaemonSummary,
+    syncManagedLocalOps,
     setStatusDialogPolling,
     mobileMenuAlert,
   };

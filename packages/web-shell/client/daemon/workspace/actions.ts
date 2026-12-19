@@ -23,6 +23,8 @@ import { createDaemonRestRequest } from '../rest-request.js';
 import type {
   DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
+  DaemonPrWatchDiagnosticEntry,
+  DaemonPrWatchDiagnosticsSnapshot,
   DaemonChannelObservedContacts,
   DaemonDirectoryListing,
   DaemonFileStat,
@@ -81,6 +83,103 @@ function normalizeAutofixPrWatchList(raw: unknown): DaemonAutofixPrWatchList {
     ...(typeof data.now === 'string' ? { now: data.now } : {}),
     watches: Array.isArray(data.watches) ? data.watches : [],
     ...(Array.isArray(data.unreadable) ? { unreadable: data.unreadable } : {}),
+  };
+}
+
+function asNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : undefined;
+}
+
+function normalizePrWatchDiagnosticEntry(
+  raw: unknown,
+): DaemonPrWatchDiagnosticEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const key = typeof rec['key'] === 'string' ? rec['key'].trim() : '';
+  if (!key) return null;
+  const stateRaw = rec['state'];
+  const checksRaw = rec['checks'];
+  let evalOut: DaemonPrWatchDiagnosticEntry['eval'];
+  const evalRaw = rec['eval'];
+  if (evalRaw && typeof evalRaw === 'object' && !Array.isArray(evalRaw)) {
+    const e = evalRaw as Record<string, unknown>;
+    const awaiting =
+      e['awaitingBaseline'] === 'all' || e['awaitingBaseline'] === 'checks'
+        ? e['awaitingBaseline']
+        : undefined;
+    const checksPending =
+      typeof e['checksPending'] === 'boolean' ? e['checksPending'] : undefined;
+    const since =
+      e['checksAwaitedSince'] === null ||
+      typeof e['checksAwaitedSince'] === 'string'
+        ? (e['checksAwaitedSince'] as string | null)
+        : undefined;
+    const conflicting =
+      typeof e['conflicting'] === 'boolean' ? e['conflicting'] : undefined;
+    if (
+      awaiting !== undefined ||
+      checksPending !== undefined ||
+      since !== undefined ||
+      conflicting !== undefined
+    ) {
+      evalOut = {
+        ...(awaiting !== undefined ? { awaitingBaseline: awaiting } : {}),
+        ...(checksPending !== undefined ? { checksPending } : {}),
+        ...(since !== undefined ? { checksAwaitedSince: since } : {}),
+        ...(conflicting !== undefined ? { conflicting } : {}),
+      };
+    }
+  }
+  return {
+    key,
+    ...(typeof rec['observedAt'] === 'string'
+      ? { observedAt: rec['observedAt'] }
+      : {}),
+    ...(typeof rec['detailObservedAt'] === 'string'
+      ? { detailObservedAt: rec['detailObservedAt'] }
+      : {}),
+    ...(stateRaw === 'open' || stateRaw === 'merged' || stateRaw === 'closed'
+      ? { state: stateRaw }
+      : {}),
+    ...(checksRaw === 'passing' ||
+    checksRaw === 'failing' ||
+    checksRaw === 'pending' ||
+    checksRaw === 'none'
+      ? { checks: checksRaw }
+      : {}),
+    ...(evalOut ? { eval: evalOut } : {}),
+    ended: rec['ended'] === true,
+    pendingCount: asNonNegativeInt(rec['pendingCount']) ?? 0,
+    pendingKinds: Array.isArray(rec['pendingKinds'])
+      ? rec['pendingKinds'].filter(
+          (kind): kind is string => typeof kind === 'string',
+        )
+      : [],
+  };
+}
+
+function normalizePrWatchDiagnostics(
+  raw: unknown,
+): DaemonPrWatchDiagnosticsSnapshot {
+  const data =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const watches: DaemonPrWatchDiagnosticEntry[] = [];
+  if (Array.isArray(data['watches'])) {
+    for (const item of data['watches']) {
+      const entry = normalizePrWatchDiagnosticEntry(item);
+      if (entry) watches.push(entry);
+    }
+  }
+  return {
+    v: 1,
+    now: typeof data['now'] === 'string' ? data['now'] : '',
+    watches,
+    unreadableCount: asNonNegativeInt(data['unreadableCount']) ?? 0,
+    invalidCount: asNonNegativeInt(data['invalidCount']) ?? 0,
+    truncated: data['truncated'] === true,
+    ...(data['unavailable'] === true ? { unavailable: true as const } : {}),
   };
 }
 
@@ -1185,6 +1284,22 @@ export function createDaemonWorkspaceActions({
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
       return normalizeAutofixPrWatchList(await res.json());
+    },
+
+    async getPrWatchDiagnostics() {
+      requireClient(getClient, 'Load PR watch diagnostics failed');
+      const path = '/autofix-pr/watch-diagnostics';
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          headers: createDaemonHeaders(token),
+        }),
+        'Load PR watch diagnostics timed out',
+      );
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `GET ${path}`));
+      }
+      return normalizePrWatchDiagnostics(await res.json());
     },
 
     async listPrLinks(cwd) {

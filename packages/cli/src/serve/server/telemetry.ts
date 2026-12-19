@@ -1304,6 +1304,9 @@ function computeDaemonTelemetryRoute(
   if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
     return { route: 'GET /autofix-pr/fleet' };
   }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics$/i.test(path)) {
+    return { route: 'GET /autofix-pr/watch-diagnostics' };
+  }
   if (method === 'POST' && /^\/autofix-pr\/fleet\/pause$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/pause' };
   }
