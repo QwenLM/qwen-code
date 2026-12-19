@@ -23,6 +23,7 @@ import {
   createTransport,
 } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { connectWithLegacyFallback } from '@qwen-code/qwen-code-core/tools/mcp-legacy-fallback.js';
 import {
   getMCPServerLastError,
   recordMCPServerLastError,
@@ -76,6 +77,9 @@ vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
 vi.mock('@qwen-code/qwen-code-core/tools/mcp-client.js', () => ({
   createTransport: vi.fn(),
   createMcpClient: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/tools/mcp-legacy-fallback.js', () => ({
+  connectWithLegacyFallback: vi.fn(),
 }));
 vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
   ExtensionManager: vi.fn(),
@@ -153,6 +157,7 @@ const mockedLoadMcpApprovals = loadMcpApprovals as Mock;
 const mockedIsWorkspaceTrusted = isWorkspaceTrusted as Mock;
 const mockedCreateTransport = createTransport as Mock;
 const mockedCreateMcpClient = createMcpClient as Mock;
+const mockedConnectWithLegacyFallback = connectWithLegacyFallback as Mock;
 const MockedExtensionManager = ExtensionManager as Mock;
 const mockedRecordMCPServerLastError = recordMCPServerLastError as Mock;
 const mockedGetStderrTail = getStderrTail as Mock;
@@ -198,6 +203,11 @@ describe('mcp list command', () => {
 
     mockedCreateMcpClient.mockReturnValue(mockClient);
     mockedCreateTransport.mockResolvedValue(mockTransport);
+    // No fallback unless a test asks for one.
+    mockedConnectWithLegacyFallback.mockImplementation(
+      (client: MockClient, transport: MockTransport, options: unknown) =>
+        client.connect(transport, options),
+    );
     MockedExtensionManager.mockImplementation(() => mockExtensionManager);
     mockedIsWorkspaceTrusted.mockReturnValue({
       isTrusted: true,
@@ -397,6 +407,55 @@ describe('mcp list command', () => {
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       expect.stringContaining(
         'test-server: /test/server  (stdio) - Disconnected',
+      ),
+    );
+  });
+
+  it('closes the fallback transport when the 2025 handshake fails too', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'remote-server': {
+            httpUrl: 'https://example.com/mcp',
+            versionNegotiation: 'auto',
+          },
+        },
+      },
+    });
+    const fallbackTransport = { close: vi.fn() };
+    mockedCreateTransport
+      .mockResolvedValueOnce(mockTransport)
+      .mockResolvedValueOnce(fallbackTransport);
+    mockedConnectWithLegacyFallback.mockImplementation(
+      async (
+        _client: MockClient,
+        _transport: MockTransport,
+        _options: unknown,
+        freshTransport: (probeError: unknown) => Promise<unknown>,
+      ) => {
+        await freshTransport(new Error('probe timed out'));
+        throw new Error('initialize failed');
+      },
+    );
+
+    await listMcpServers();
+
+    expect(mockedConnectWithLegacyFallback).toHaveBeenCalledWith(
+      mockClient,
+      mockTransport,
+      { timeout: 10_000 },
+      expect.any(Function),
+    );
+    expect(mockedCreateTransport).toHaveBeenCalledTimes(2);
+    expect(fallbackTransport.close).toHaveBeenCalled();
+    expect(mockTransport.close).not.toHaveBeenCalled();
+    expect(mockedRecordMCPServerLastError).toHaveBeenCalledWith(
+      'remote-server',
+      'initialize failed',
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'remote-server: https://example.com/mcp (http) - Disconnected',
       ),
     );
   });
