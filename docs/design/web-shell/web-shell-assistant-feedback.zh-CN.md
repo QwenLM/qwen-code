@@ -70,8 +70,13 @@
   `{ v: 1, <sessionId>: { <promptId>: 'up' | 'down' } }`。
 - 键用的是该轮**准入时的 prompt id**，不是 transcript 块 id。原因与"拿不到时怎么办"见
   下面的"轮次身份"。
-- 最多保留 `MAX_ASSISTANT_FEEDBACK_SESSIONS`（10）个会话，最先丢弃最旧的；编辑某个会话
-  会把它移到最新位置，避免"正在使用的会话被邻居挤掉"。
+- 本地存储保留最近编辑的 `MAX_ASSISTANT_FEEDBACK_SESSIONS`（10）个会话。页面内所有窗格
+  共享一个最多容纳 10 个会话的缓存。
+  - 若会话被挤出，再次编辑该会话时可恢复标记。若存储中重新出现该会话，则以新会话
+    的完整内容为准，旧快照中未出现在新会话里的标记也会被丢弃。
+  - 若写入失败，下次编辑时只重试存储值仍与原值一致的修改。其他标签页对某轮的编辑
+    会取消该轮的重试。本地新的点击优先于重试。
+  - 其他标签页清空存储或删除反馈键时，两类快照都会失效。刷新页面也会清空缓存。
 - 清掉某会话的最后一个标记时，该会话的条目一并删除。
 
 存储是尽力而为。隐私模式或嵌入环境可能完全拒绝 `localStorage`，手改过或未来版本的载荷
@@ -155,9 +160,10 @@ customization.assistantFeedback?: {
 
 - 标记以会话 + 轮次为键，两者都必须有。没有会话 id 的 transcript 不提供标记，而不是接受
   一次存不下来的点击。
-- 两个标签页、或分屏的两个 pane，不会实时同步，而且每次写入都会替换整份存储：各自按挂载
-  时读到的存储渲染，一个实例里的标记可能被另一个实例的写入抹掉。
-- 会话被删除、回退或分叉后，它的标记会留到被"10 个会话"上限挤掉为止，且绝不会显示在
+- 两个标签页、或分屏的两个 pane，不会实时同步。每次写入都会把该 pane 待落盘的标记与取消
+  合并到最新读取的持久化存储上，因此两者都能在另一个 pane 写入后保留。跨标签页的
+  读-改-写仍可能竞争；写入失败后，该 pane 会在下一次打标记时重试。
+- 会话被删除、回退或分叉后，它的标记可能仍保留在本地存储或页面快照中，但绝不会显示在
   别的会话里。
 
 ## 风险
@@ -172,8 +178,8 @@ customization.assistantFeedback?: {
 | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `packages/web-shell/client/adapters/messageTypes.ts`                        | 声明渲染用消息上的 `promptId` 字段。                                                |
 | `packages/web-shell/client/adapters/transcriptToMessages.ts`                | 一趟后处理：把贡献块的 id 复制到由它们构建出的消息上。                              |
-| `packages/web-shell/client/utils/assistantFeedback.ts`                      | 存储形态、裁剪、容错读取、尽力写入、是否提供标记的判定、prompt 摘要、宿主通知封装。 |
-| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | 持有一个会话的标记并持久化。                                                        |
+| `packages/web-shell/client/utils/assistantFeedback.ts`                      | 存储标记、跨窗格写入重试、会话淘汰、跨标签页同步、标记条件、prompt 摘要和宿主通知。 |
+| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | 显示本会话的标记，提交编辑，写入失败时保留本地标记。                                |
 | `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | 在回答操作行渲染两个标记。                                                          |
 | `packages/web-shell/client/components/messages/AssistantMessage.module.css` | 标记图标的按方向着色，以及与相邻图标对齐的字形尺寸。                                |
 | `packages/web-shell/client/components/MessageItem.tsx`                      | 把某一行绑定到它的轮次与 prompt id。                                                |
@@ -193,7 +199,12 @@ customization.assistantFeedback?: {
 - `adapters/transcriptToMessages.test.ts`：prompt id 后处理会把带戳块上的值盖到消息上，
   且不会给没有戳的块编造一个。
 - `hooks/useAssistantFeedback.test.tsx`：没有宿主动调时标记即刻生效、回调带
-  `previousRating`、重复点击取消、重新挂载后标记恢复、标记按会话隔离。
+  `previousRating`、重复点击取消、重新挂载后标记恢复、标记按会话隔离。并发用例覆盖两个
+  pane 与不同轮次的保留、取消标记不被复活、写入失败重试时不丢另一个 pane 的修改，以及
+  存储把会话挤出后仍保留已挂载 pane 的早先标记。还覆盖冲突的写入失败、会话被替换，
+  以及另一标签页淘汰会话或清空存储后重新写入数据的情况。
+- `build-artifact.test.ts` 检查只读转录使用
+  `hooks/useAssistantFeedback.transcript-stub.ts` 时产物不包含存储键，交互版仍保留反馈持久化功能。
 - `components/messages/AssistantMessage.test.tsx`：未开启时不渲染、`aria-pressed` 投影、
   按方向的着色类名、指针点击与键盘激活的焦点差异、点击回调载荷、中英标题。
 

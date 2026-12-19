@@ -13,6 +13,9 @@ import {
   feedbackUserMessageOf,
   notifyAssistantFeedback,
   readAssistantFeedbackStore,
+  readPrunedAssistantFeedbackSession,
+  resetAssistantFeedbackCacheForTests,
+  saveAssistantFeedbackRating,
   setAssistantFeedbackRating,
   shouldOfferAssistantFeedback,
   writeAssistantFeedbackStore,
@@ -31,8 +34,15 @@ function sessionIds(n: number): string[] {
   return Array.from({ length: n }, (_, index) => `session-${index}`);
 }
 
+function failNextWrite() {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new Error('quota');
+  });
+}
+
 beforeEach(() => {
   window.localStorage.clear();
+  resetAssistantFeedbackCacheForTests();
 });
 
 afterEach(() => {
@@ -43,7 +53,7 @@ afterEach(() => {
 describe('readAssistantFeedbackStore', () => {
   it('round-trips what writeAssistantFeedbackStore persisted', () => {
     const store = setAssistantFeedbackRating({}, 'session-1', 'turn-1', 'down');
-    writeAssistantFeedbackStore(store);
+    expect(writeAssistantFeedbackStore(store)).toBe(true);
     expect(readAssistantFeedbackStore()).toEqual({
       'session-1': { 'turn-1': 'down' },
     });
@@ -71,6 +81,127 @@ describe('readAssistantFeedbackStore', () => {
     expect(readAssistantFeedbackStore()).toEqual({});
   });
 
+  it.each([
+    ['invalid JSON', 'not json'],
+    ['a non-object', '42'],
+    ['a future version', JSON.stringify({ v: 2 })],
+  ])('forgets pruned sessions after reading %s', (_label, payload) => {
+    writeAssistantFeedbackStore(
+      storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)),
+    );
+    expect(readPrunedAssistantFeedbackSession('session-0')).toEqual({
+      'turn-1': 'up',
+    });
+    window.localStorage.setItem(ASSISTANT_FEEDBACK_STORAGE_KEY, payload);
+
+    expect(readAssistantFeedbackStore()).toEqual({});
+    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+  });
+
+  it('keeps evicted ratings when the last stored mark is cleared', () => {
+    writeAssistantFeedbackStore(
+      storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)),
+    );
+    for (const id of Object.keys(readAssistantFeedbackStore())) {
+      saveAssistantFeedbackRating(id, 'turn-1', null);
+    }
+    expect(readAssistantFeedbackStore()).toEqual({});
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({
+      'turn-1': 'up',
+      'turn-2': 'down',
+    });
+  });
+
+  it('ignores a clear in sessionStorage while a retry is pending', () => {
+    failNextWrite();
+    saveAssistantFeedbackRating('s', 'x', 'down');
+    window.dispatchEvent(
+      new StorageEvent('storage', { storageArea: sessionStorage }),
+    );
+    saveAssistantFeedbackRating('s', 'y', 'up');
+    expect(readAssistantFeedbackStore()['s']).toEqual({ x: 'down', y: 'up' });
+  });
+
+  it('replays only failed edits if another tab removed the last stored turn', () => {
+    writeAssistantFeedbackStore({ s: { x: 'up' } });
+    failNextWrite();
+    saveAssistantFeedbackRating('s', 'y', 'down');
+    localStorage.clear();
+    expect(
+      readPrunedAssistantFeedbackSession(
+        's',
+        readAssistantFeedbackStore()['s'],
+      ),
+    ).toEqual({ y: 'down' });
+  });
+
+  it('prefers a refilled session to the snapshot captured at eviction', () => {
+    writeAssistantFeedbackStore({
+      s: { x: 'up', y: 'down' },
+      ...storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS)),
+    });
+    expect(readPrunedAssistantFeedbackSession('s', { y: 'down' })).toEqual({
+      y: 'down',
+    });
+  });
+
+  it('retries failed edits when the next click edits another session', () => {
+    failNextWrite();
+    expect(saveAssistantFeedbackRating('s', 'pending', 'up')).toBeUndefined();
+    saveAssistantFeedbackRating('other', 'new', 'down');
+    expect(readAssistantFeedbackStore()).toEqual({
+      s: { pending: 'up' },
+      other: { new: 'down' },
+    });
+  });
+
+  it('counts a retried edit as recent when a new session fills the store', () => {
+    writeAssistantFeedbackStore(
+      storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS)),
+    );
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    saveAssistantFeedbackRating('new-session', 'turn-1', 'up');
+
+    const stored = readAssistantFeedbackStore();
+    expect(stored['session-0']).toEqual({ 'turn-1': 'up', 'turn-2': 'down' });
+    expect(stored['session-1']).toBeUndefined();
+  });
+
+  it.each([null, ASSISTANT_FEEDBACK_STORAGE_KEY])(
+    'drops a pending first mark when another tab clears storage (key %s)',
+    (key) => {
+      writeAssistantFeedbackStore({ other: { turn: 'up' } });
+      failNextWrite();
+      saveAssistantFeedbackRating('s', 'uncommitted', 'up');
+      const oldValue = localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY);
+      if (key === null) localStorage.clear();
+      else localStorage.removeItem(key);
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key,
+          oldValue: key === null ? null : oldValue,
+          storageArea: localStorage,
+        }),
+      );
+      saveAssistantFeedbackRating('s', 'new', 'down');
+      expect(readAssistantFeedbackStore()).toEqual({ s: { new: 'down' } });
+    },
+  );
+
+  it('bounds eviction snapshots without reviving expired turns', () => {
+    for (const id of sessionIds(2 * MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)) {
+      saveAssistantFeedbackRating(id, 'turn', 'up');
+    }
+    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+    expect(readPrunedAssistantFeedbackSession('session-1')).toEqual({
+      turn: 'up',
+    });
+    saveAssistantFeedbackRating('session-0', 'new', 'down');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({ new: 'down' });
+  });
+
   it('survives a localStorage that refuses to be read', () => {
     const getItem = vi
       .spyOn(Storage.prototype, 'getItem')
@@ -92,9 +223,7 @@ describe('writeAssistantFeedbackStore', () => {
         throw new Error('quota exceeded');
       });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(() =>
-      writeAssistantFeedbackStore(storeOf(['session-1'])),
-    ).not.toThrow();
+    expect(writeAssistantFeedbackStore(storeOf(['session-1']))).toBe(false);
     expect(setItem).toHaveBeenCalled();
     expect(warn).toHaveBeenCalled();
   });
