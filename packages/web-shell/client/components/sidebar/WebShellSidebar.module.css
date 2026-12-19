@@ -475,33 +475,6 @@
   color: var(--success-color);
 }
 
-.eventInboxNavDot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--warning-color);
-}
-
-.eventInboxNavBadge {
-  margin-left: auto;
-  min-width: 18px;
-  min-height: 18px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--web-shell-text-2xs, 11px);
-  font-weight: 600;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--warning-color) 18%, transparent);
-  color: var(--warning-color);
-}
-
 .navIcon svg,
 .iconButton svg,
 .collapseButton svg {

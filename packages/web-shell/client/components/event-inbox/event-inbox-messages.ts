@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -502,7 +504,7 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.dismissUnavailable': 'Сохранить отклонение невозможно.',
   'eventInbox.navTitle': 'Входящие события',
   'eventInbox.navAttention': (v) =>
-    `Входящие события · ${v?.['count'] ?? 0} требуют внимания`,
+    `Входящие события · ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'требует', 'требуют', 'требуют')} внимания`,
   'eventInbox.fix': 'Исправить PR…',
   'eventInbox.fixPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
@@ -674,8 +676,18 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
   'eventInbox.dismissUnavailable': 'التجاهل الدائم غير متاح.',
   'eventInbox.navTitle': 'صندوق الأحداث',
-  'eventInbox.navAttention': (v) =>
-    `صندوق الأحداث · ${v?.['count'] ?? 0} يتطلب الانتباه`,
+  'eventInbox.navAttention': (v) => {
+    const count = v?.['count'] ?? 0;
+    return `صندوق الأحداث · ${count} ${arPlural(
+      count,
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلبان الانتباه',
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلب الانتباه',
+    )}`;
+  },
   'eventInbox.fix': 'إصلاح طلب السحب…',
   'eventInbox.fixPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,

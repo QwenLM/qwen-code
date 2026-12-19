@@ -16,10 +16,12 @@ import {
   INBOX_ACKS_CHANGED_EVENT,
   daemonIssueInboxKey,
   isEventAcked,
-  makeEventInboxId,
   readInboxAckMap,
+  sessionErrorInboxKey,
   type EventInboxAckMap,
 } from './event-inbox-model.js';
+
+const EMPTY_DAEMON_ISSUES: readonly DaemonStatusReportIssue[] = [];
 
 export interface EventInboxAttentionSession {
   sessionId: string;
@@ -60,15 +62,12 @@ export function deriveEventInboxAttentionCount({
     }
     if (!session.hasTurnError) continue;
     counted.add(identity);
-    const kind = session.parentSessionId
-      ? 'sub_session_failed'
-      : 'turn_errored';
-    const item = {
-      id: makeEventInboxId(identity, kind),
-      ackable: true,
-      fingerprint: `err:${session.updatedAt ?? ''}`,
-    };
-    if (!isEventAcked(item, ackMap)) count += 1;
+    const { id, fingerprint } = sessionErrorInboxKey(
+      identity,
+      session.parentSessionId,
+      session.updatedAt,
+    );
+    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap)) count += 1;
   }
   const countedIssues = new Set<string>();
   for (const issue of daemonIssues) {
@@ -111,13 +110,21 @@ export function useEventInboxAttentionCount({
   prWatchNeedsHumanCount: number;
 }): number {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
-  const workspaceKey = JSON.stringify(workspaceCwds);
-  const [, setVersion] = useState(0);
+  const workspaceKey = useMemo(
+    () => JSON.stringify(workspaceCwds),
+    [workspaceCwds],
+  );
+  const cwds = useMemo(
+    () => JSON.parse(workspaceKey) as string[],
+    [workspaceKey],
+  );
+  const stableDaemonIssues =
+    daemonIssues.length > 0 ? daemonIssues : EMPTY_DAEMON_ISSUES;
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     if (!enabled) return;
     const bump = () => setVersion((value) => value + 1);
-    const cwds = JSON.parse(workspaceKey) as string[];
     const unsubscribers = [
       store.subscribeCatalog(bump),
       ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, bump)),
@@ -130,44 +137,57 @@ export function useEventInboxAttentionCount({
       window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, onStorage);
       window.removeEventListener('storage', onStorage);
     };
-  }, [enabled, store, workspaceKey]);
+  }, [enabled, store, cwds]);
 
-  if (!enabled) return 0;
-  const cwds = JSON.parse(workspaceKey) as string[];
-  const byIdentity = new Map<string, EventInboxAttentionSession>();
-  for (const cwd of cwds) {
-    for (const summary of store.peekWorkspaceSessions(cwd)) {
-      const item = attentionSession(summary, cwd);
+  const derived = useMemo(() => {
+    if (!enabled) return { version, count: 0 };
+    const byIdentity = new Map<string, EventInboxAttentionSession>();
+    for (const cwd of cwds) {
+      for (const summary of store.peekWorkspaceSessions(cwd)) {
+        const item = attentionSession(summary, cwd);
+        byIdentity.set(getSessionIdentity(item), item);
+      }
+    }
+    for (const summary of sessions) {
+      const item = attentionSession(summary, cwds[0] ?? '');
       byIdentity.set(getSessionIdentity(item), item);
     }
-  }
-  for (const summary of sessions) {
-    const item = attentionSession(summary, cwds[0] ?? '');
-    byIdentity.set(getSessionIdentity(item), item);
-  }
-  // Live state only refreshes sessions the inbox can render from loaded
-  // catalog pages; live-only rows would point the badge at an empty inbox.
-  for (const cwd of cwds) {
-    for (const live of store.getLiveSessions(cwd)) {
-      const identity = getSessionIdentity({
-        sessionId: live.sessionId,
-        workspaceCwd: cwd,
-      });
-      const known = byIdentity.get(identity);
-      if (!known) continue;
-      byIdentity.set(identity, {
-        ...known,
-        isWaitingForPermission: live.isWaitingForPermission === true,
-        isWaitingForUserQuestion: live.isWaitingForUserQuestion === true,
-        hasTurnError: live.hasTurnError ?? known.hasTurnError,
-        updatedAt: known.updatedAt ?? live.updatedAt,
-      });
+    // Live state only refreshes sessions the inbox can render from loaded
+    // catalog pages; live-only rows would point the badge at an empty inbox.
+    for (const cwd of cwds) {
+      for (const live of store.getLiveSessions(cwd)) {
+        const identity = getSessionIdentity({
+          sessionId: live.sessionId,
+          workspaceCwd: cwd,
+        });
+        const known = byIdentity.get(identity);
+        if (!known) continue;
+        byIdentity.set(identity, {
+          ...known,
+          isWaitingForPermission: live.isWaitingForPermission === true,
+          isWaitingForUserQuestion: live.isWaitingForUserQuestion === true,
+          hasTurnError: live.hasTurnError ?? known.hasTurnError,
+          updatedAt: known.updatedAt ?? live.updatedAt,
+        });
+      }
     }
-  }
-  return deriveEventInboxAttentionCount({
-    sessions: [...byIdentity.values()],
-    daemonIssues,
+    return {
+      version,
+      count: deriveEventInboxAttentionCount({
+        sessions: [...byIdentity.values()],
+        daemonIssues: stableDaemonIssues,
+        prWatchNeedsHumanCount,
+        ackMap: readInboxAckMap(),
+      }),
+    };
+  }, [
+    enabled,
+    store,
+    version,
+    cwds,
+    sessions,
+    stableDaemonIssues,
     prWatchNeedsHumanCount,
-    ackMap: readInboxAckMap(),
-  });
+  ]);
+  return derived.count;
 }

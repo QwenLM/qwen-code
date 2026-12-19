@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
-import { getSessionIdentity } from '../overview/overview-model';
+import {
+  getSessionIdentity,
+  type SessionCard,
+} from '../overview/overview-model';
 import {
   deriveEventInboxAttentionCount,
   type EventInboxAttentionSession,
@@ -181,6 +184,46 @@ describe('deriveEventInboxAttentionCount', () => {
           },
         },
       }),
+    ).toBe(0);
+  });
+
+  it('matches the inbox turn-error identity and fingerprint when acknowledging', () => {
+    const updatedAt = '2026-12-17T10:00:00.000Z';
+    const card: SessionCard = {
+      sessionId: 'error-session',
+      label: 'Errored',
+      status: 'error',
+      updatedAt,
+      isCurrent: false,
+      workspaceCwd: '/tmp/project',
+      hasActivePrompt: false,
+      hasRunningBackgroundTasks: false,
+      pendingPromptCount: 0,
+      isLive: true,
+      hasPrNeedsAction: false,
+      hasPrMergedPendingCleanup: false,
+    };
+    const inbox = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [card],
+      daemonIssues: [],
+      ackMap: {},
+      now: 1,
+    });
+    const item = selectTabItems(inbox, 'inbox').find(
+      (candidate) => candidate.kind === 'turn_errored',
+    )!;
+    const { ackPatch } = applyAckToEngineState(inbox, [item], 2);
+    const error = session({
+      sessionId: card.sessionId,
+      workspaceCwd: card.workspaceCwd,
+      hasTurnError: true,
+      updatedAt,
+    });
+    expect(
+      deriveEventInboxAttentionCount({ sessions: [error], ackMap: {} }),
+    ).toBe(1);
+    expect(
+      deriveEventInboxAttentionCount({ sessions: [error], ackMap: ackPatch }),
     ).toBe(0);
   });
 

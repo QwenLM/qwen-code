@@ -30,14 +30,14 @@ export function buildEventInboxNavEntry({
     icon: <InboxIcon size={16} strokeWidth={1.2} />,
     iconOverlay: hasAttention ? (
       <span
-        className={styles.eventInboxNavDot}
+        className={`${styles.prWatchesNavDot} ${styles.prWatchesNavDotAttention}`}
         data-event-inbox-attention-dot
         aria-hidden="true"
       />
     ) : undefined,
     trailingBadge: hasAttention ? (
       <span
-        className={styles.eventInboxNavBadge}
+        className={`${styles.prWatchesNavBadge} ${styles.prWatchesNavBadgeAttention}`}
         data-event-inbox-attention-badge
         aria-hidden="true"
       >

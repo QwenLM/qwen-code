@@ -26,6 +26,10 @@ import {
   makeEventInboxId,
   writeInboxAckMap,
 } from '../event-inbox/event-inbox-model';
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+} from '../autofixPr/AutofixPrContext';
 
 const mocks = createSidebarMocks({
   connectionCapabilities: {
@@ -63,6 +67,8 @@ vi.mock('../../live/live-presence', () => ({
   useLivePresence: () => null,
 }));
 
+mocks.useSessionCatalogQueries.mockReturnValue([]);
+
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
 
@@ -70,8 +76,27 @@ installSidebarDomShims();
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
+function sidebarElement(
+  props: ComponentProps<typeof WebShellSidebar>,
+  autofixContext?: AutofixPrContextValue,
+) {
+  const content = (
+    <I18nProvider language="en">
+      <WebShellSidebar {...props} />
+    </I18nProvider>
+  );
+  return autofixContext ? (
+    <AutofixPrContext.Provider value={autofixContext}>
+      {content}
+    </AutofixPrContext.Provider>
+  ) : (
+    content
+  );
+}
+
 function mountSidebar(
   overrides: Partial<ComponentProps<typeof WebShellSidebar>> = {},
+  options: { autofixContext?: AutofixPrContextValue } = {},
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -98,15 +123,33 @@ function mountSidebar(
     onThemeChange: vi.fn(),
     ...overrides,
   };
-  act(() => {
-    root.render(
-      <I18nProvider language="en">
-        <WebShellSidebar {...props} />
-      </I18nProvider>,
-    );
-  });
+  const renderWith = (nextProps: ComponentProps<typeof WebShellSidebar>) => {
+    act(() => {
+      root.render(sidebarElement(nextProps, options.autofixContext));
+    });
+  };
+  renderWith(props);
   mounted.push({ root, container });
-  return { container, props };
+  return {
+    container,
+    props,
+    rerender: (next: Partial<ComponentProps<typeof WebShellSidebar>> = {}) =>
+      renderWith({ ...props, ...next }),
+  };
+}
+
+function makeAutofixContext(needsHumanCount: number): AutofixPrContextValue {
+  return {
+    watchIndex: new Map([['owner/repo#1', { needsHumanCount } as never]]),
+    lists: new Map(),
+    error: null,
+    loaded: true,
+    reload: vi.fn().mockResolvedValue(undefined),
+    canStartInWorkspace: () => false,
+    startInNewSession: vi.fn().mockResolvedValue(undefined),
+    startInSession: vi.fn().mockResolvedValue(undefined),
+    openWatch: vi.fn().mockResolvedValue(undefined),
+  };
 }
 
 function setSessions(sessions: DaemonSessionSummary[]) {
@@ -120,6 +163,7 @@ afterEach(() => {
     act(() => entry.root.unmount());
     entry.container.remove();
   }
+  writeInboxAckMap({});
   window.localStorage.clear();
   mocks.active.sessions = [];
   mocks.active.data = [];
@@ -268,6 +312,101 @@ describe('WebShellSidebar Event Inbox attention badge', () => {
     expect(
       container.querySelector('[data-event-inbox-attention-dot]'),
     ).toBeNull();
+  });
+
+  it('counts daemon issues and PR watches through the sidebar wiring', () => {
+    setSessions([]);
+    const daemonIssue: DaemonStatusReportIssue = {
+      code: 'channel_restore_failed',
+      severity: 'error',
+      message: 'GitHub rate limit exceeded',
+      section: 'channels',
+    };
+    const { container } = mountSidebar(
+      {
+        primaryNav: { items: ['newTask', 'eventInbox'] },
+        onOpenEventInbox: vi.fn(),
+        daemonIssueCount: 1,
+        daemonIssues: [daemonIssue],
+      },
+      { autofixContext: makeAutofixContext(2) },
+    );
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox · 3 needing attention"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('does not rescan attention inputs on unrelated re-renders', async () => {
+    const { getSessionCatalogStore } = await import(
+      '../../session-catalog/session-catalog-store'
+    );
+    setSessions([
+      makeSidebarSession('blocked', { isWaitingForPermission: true }),
+    ]);
+    const { container, rerender } = mountSidebar({
+      primaryNav: { items: ['newTask', 'eventInbox'] },
+      onOpenEventInbox: vi.fn(),
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).not.toBeNull();
+    const store = getSessionCatalogStore(mocks.workspace.client);
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
+    const peekSpy = vi.spyOn(store, 'peekWorkspaceSessions');
+    try {
+      rerender({ onOpenHome: vi.fn() });
+      expect(peekSpy).not.toHaveBeenCalled();
+      expect(getItemSpy).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-event-inbox-attention-dot]'),
+      ).not.toBeNull();
+    } finally {
+      getItemSpy.mockRestore();
+      peekSpy.mockRestore();
+    }
+  });
+
+  it('clears turn errors once acknowledged when localStorage rejects writes', () => {
+    const failed = makeSidebarSession('failed', {
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    setSessions([failed]);
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask', 'eventInbox'] },
+      onOpenEventInbox: vi.fn(),
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).not.toBeNull();
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new Error('QuotaExceededError');
+      });
+    try {
+      act(() => {
+        writeInboxAckMap({
+          [makeEventInboxId(
+            getSessionIdentity({
+              sessionId: failed.sessionId,
+              workspaceCwd: failed.workspaceCwd,
+            }),
+            'turn_errored',
+          )]: { fingerprint: `err:${failed.updatedAt}`, ackedAt: 1 },
+        });
+      });
+      expect(
+        container.querySelector('[data-event-inbox-attention-dot]'),
+      ).toBeNull();
+    } finally {
+      setItemSpy.mockRestore();
+      act(() => {
+        writeInboxAckMap({});
+      });
+    }
   });
 
   it('drops daemon issues once the Event Inbox acknowledges them', () => {
