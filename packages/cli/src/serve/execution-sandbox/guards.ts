@@ -663,7 +663,7 @@ export async function probeServeExecutionSandboxWorkspaces(
     { admitShellSandbox, probeShellSandbox },
     { Storage },
   ] = await Promise.all([
-    import('../../config/execution-sandbox-config.js'),
+    import('@qwen-code/serve/support/config/execution-sandbox-config.js'),
     import('@qwen-code/qwen-code-core/sandbox/runtime-shell-policy.js'),
     import('@qwen-code/qwen-code-core/config/storage.js'),
   ]);
