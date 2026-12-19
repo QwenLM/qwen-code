@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
@@ -771,6 +772,7 @@ export async function restoreSessionCore(options: {
    * sidecars that predate recorded workspace ownership.
    */
   requireWorktreeOwnershipMarker?: boolean;
+  executionSandbox?: ExecutionSandboxSettings;
 }): Promise<SessionRestoreResult> {
   const {
     action,
@@ -793,6 +795,7 @@ export async function restoreSessionCore(options: {
     onWorkspaceResolved,
     suppressWorktreeContextRestore: forceSuppressWorktreeContextRestore,
     requireWorktreeOwnershipMarker,
+    executionSandbox,
   } = options;
   let sessionIdReservation: RequestedSessionIdReservation | undefined;
   let restoredStorageSessionId = sessionId;
@@ -918,6 +921,14 @@ export async function restoreSessionCore(options: {
             throw sidecarBeforeRestoreResult.reason;
           }
           const sidecarBeforeRestore = sidecarBeforeRestoreResult.value!;
+          if (executionSandbox && sidecarBeforeRestore.state !== 'missing') {
+            throw Object.assign(
+              new Error(
+                'Worktree session restore is unavailable with tools.executionSandbox.',
+              ),
+              { data: { errorKind: 'unsupported_operation' } },
+            );
+          }
           if (
             requireWorktreeOwnershipMarker &&
             sidecarBeforeRestore.state === 'valid' &&

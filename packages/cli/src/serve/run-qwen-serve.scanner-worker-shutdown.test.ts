@@ -18,28 +18,15 @@ import * as diskSpaceModule from './disk-space-monitor.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 
 const mocks = vi.hoisted(() => ({
-  acquire: vi.fn(),
-  isEnabled: vi.fn(),
-  hasActiveOwners: vi.fn(),
-  shutdown: vi.fn(),
-  release: vi.fn(),
+  acquireLifecycle: vi.fn(),
+  cleanup: vi.fn(),
 }));
 
 vi.mock(
-  '@qwen-code/qwen-code-core/services/session-scanner-worker.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/services/session-scanner-worker.js')
-      >();
-    return {
-      ...actual,
-      acquireSessionScannerWorkerMode: mocks.acquire,
-      isSessionScannerWorkerEnabled: mocks.isEnabled,
-      hasActiveSessionScannerWorkerOwners: mocks.hasActiveOwners,
-      shutdownSessionScannerWorkers: mocks.shutdown,
-    };
-  },
+  '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js',
+  () => ({
+    acquireSessionScannerWorkerLifecycle: mocks.acquireLifecycle,
+  }),
 );
 
 const SNAPSHOT: BridgeDaemonStatusSnapshot = {
@@ -99,21 +86,16 @@ function bridge(): HttpAcpBridge {
   } as unknown as HttpAcpBridge;
 }
 
-describe('runQwenServe scanner-worker lifecycle wiring', () => {
+describe('runQwenServe scanner worker lifecycle ownership', () => {
   let tmpDir: string;
   let handle: RunHandle | undefined;
-  let dispose: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    mocks.acquire.mockReset().mockReturnValue(mocks.release);
-    mocks.isEnabled.mockReset().mockReturnValue(false);
-    mocks.hasActiveOwners.mockReset().mockReturnValue(false);
-    mocks.shutdown.mockReset().mockResolvedValue(undefined);
-    mocks.release.mockReset();
-    dispose = vi.fn();
+    mocks.acquireLifecycle.mockReset().mockReturnValue(mocks.cleanup);
+    mocks.cleanup.mockReset().mockResolvedValue(undefined);
     vi.spyOn(diskSpaceModule, 'createManagedDiskSpaceSource').mockReturnValue({
       getSnapshot: () => DISK_SNAPSHOT,
-      dispose,
+      dispose: vi.fn(),
     });
     vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
       () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
@@ -127,13 +109,13 @@ describe('runQwenServe scanner-worker lifecycle wiring', () => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  async function start(): Promise<RunHandle> {
+  async function start(): Promise<void> {
     tmpDir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-scanner-worker-')),
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-scanner-shutdown-')),
     );
     const workspace = path.join(tmpDir, 'project');
-    fs.mkdirSync(workspace);
-    const started = await runQwenServe(
+    fs.mkdirSync(workspace, { recursive: true });
+    handle = await runQwenServe(
       {
         port: 0,
         hostname: '127.0.0.1',
@@ -149,62 +131,38 @@ describe('runQwenServe scanner-worker lifecycle wiring', () => {
         runtimeStartupTimeoutMs: 0,
       },
     );
-    handle = started;
-    return started;
   }
 
-  it('acquires worker mode at startup and releases it with a worker shutdown on close', async () => {
+  it('acquires the shared lifecycle once and defers its cleanup until close', async () => {
     await start();
-    expect(mocks.acquire).toHaveBeenCalledTimes(1);
-    expect(mocks.release).not.toHaveBeenCalled();
-    expect(mocks.shutdown).not.toHaveBeenCalled();
+
+    expect(mocks.acquireLifecycle).toHaveBeenCalledTimes(1);
+    expect(mocks.acquireLifecycle).toHaveBeenCalledWith();
+    expect(mocks.cleanup).not.toHaveBeenCalled();
 
     await handle!.close();
     handle = undefined;
 
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(mocks.release).toHaveBeenCalledTimes(1);
-    expect(mocks.shutdown).toHaveBeenCalledTimes(1);
+    expect(mocks.cleanup).toHaveBeenCalledTimes(1);
   });
 
-  it('still shuts down scanner workers when the first app drain throws', async () => {
-    dispose.mockImplementation(() => {
-      throw new Error('disk space dispose failed');
-    });
+  it('runs the lifecycle cleanup only once across repeated closes', async () => {
     await start();
-
-    // The worker cleanup lives in its own addAppDrain entry, so a rejection in
-    // the disk-space/PR-watch drain must not skip it.
-    await expect(handle!.close()).rejects.toThrow('disk space dispose failed');
+    const closing = handle!;
     handle = undefined;
 
-    expect(mocks.release).toHaveBeenCalledTimes(1);
-    expect(mocks.shutdown).toHaveBeenCalledTimes(1);
+    await closing.close();
+    await closing.close();
+
+    expect(mocks.cleanup).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves workers running while another owner still holds worker mode', async () => {
-    mocks.isEnabled.mockReturnValue(true);
-    mocks.hasActiveOwners.mockReturnValue(true);
+  it('surfaces a rejecting lifecycle cleanup from close', async () => {
+    mocks.cleanup.mockRejectedValue(new Error('scanner shutdown failed'));
     await start();
-
-    await handle!.close();
+    const closing = handle!;
     handle = undefined;
 
-    expect(mocks.release).toHaveBeenCalledTimes(1);
-    expect(mocks.shutdown).not.toHaveBeenCalled();
-  });
-
-  it('shuts down on the last owner release even when QWEN_SESSION_SCAN_WORKER keeps the mode enabled', async () => {
-    // Forced env keeps isSessionScannerWorkerEnabled() true after the final
-    // release, so the drain must key off remaining owners instead.
-    mocks.isEnabled.mockReturnValue(true);
-    mocks.hasActiveOwners.mockReturnValue(false);
-    await start();
-
-    await handle!.close();
-    handle = undefined;
-
-    expect(mocks.release).toHaveBeenCalledTimes(1);
-    expect(mocks.shutdown).toHaveBeenCalledTimes(1);
+    await expect(closing.close()).rejects.toThrow('scanner shutdown failed');
   });
 });
