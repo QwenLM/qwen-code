@@ -1315,21 +1315,25 @@ try {
   assert.equal(ledParsed.validCount, 4500);
   assert.equal(ledParsed.dropped, 1);
 
-  const fifoLed = runHelper(
-    rebuilt,
-    [
-      'aggregate-token-ledger',
-      path.join(chats, `${id7}.jsonl`),
-      '--since',
-      '2026-12-01',
-    ],
-    { encoding: 'utf8', timeout: helperTimeout },
-  );
-  assert.equal(
-    JSON.parse(fifoLed.trim()).status,
-    'fallback',
-    'aggregate-token-ledger must return fallback on FIFO without blocking',
-  );
+  // The FIFO fixture above is mkfifo-only, so on Windows the path does not
+  // exist and the helper would exit with ENOENT instead of returning fallback.
+  if (isUnix) {
+    const fifoLed = runHelper(
+      rebuilt,
+      [
+        'aggregate-token-ledger',
+        path.join(chats, `${id7}.jsonl`),
+        '--since',
+        '2026-12-01',
+      ],
+      { encoding: 'utf8', timeout: helperTimeout },
+    );
+    assert.equal(
+      JSON.parse(fifoLed.trim()).status,
+      'fallback',
+      'aggregate-token-ledger must return fallback on FIFO without blocking',
+    );
+  }
 
   // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 / default-threads parity
   const prCmdFile = path.join(tmp, 'pr-cmd.jsonl');
