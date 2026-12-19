@@ -107,11 +107,18 @@ describe('GitModePopover worktree selection', () => {
     return option!;
   }
 
-  it('selects worktree with one click and closes the popover', async () => {
+  it('selects worktree, previews, and confirms creation', async () => {
     await render({ mode: 'current' });
     await openPopover();
     await act(async () => worktreeOption().click());
 
+    expect(worktreeOption().getAttribute('aria-checked')).toBe('true');
+    expect(onIntentChange).not.toHaveBeenCalled();
+    const confirm = document.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-confirm-worktree"]',
+    );
+    expect(confirm).not.toBeNull();
+    await act(async () => confirm!.click());
     expect(onIntentChange).toHaveBeenCalledExactlyOnceWith({
       mode: 'worktree',
     });
@@ -146,6 +153,10 @@ describe('GitModePopover worktree selection', () => {
     await render({ mode: 'current' });
     await openPopover();
     await act(async () => worktreeOption().click());
+    const confirm = document.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-confirm-worktree"]',
+    );
+    await act(async () => confirm!.click());
     await render({ mode: 'worktree' });
     await openPopover();
 
@@ -156,7 +167,7 @@ describe('GitModePopover worktree selection', () => {
     ).toContain('$ git worktree add --detach .qwen/worktrees/<slug>');
     expect(
       document.querySelector('[data-testid="git-mode-confirm-worktree"]'),
-    ).toBeNull();
+    ).not.toBeNull();
     expect(onIntentChange).toHaveBeenCalledExactlyOnceWith({
       mode: 'worktree',
     });
@@ -178,6 +189,10 @@ describe('GitModePopover worktree selection', () => {
     expect(container.querySelector('[data-tone="error"]')).not.toBeNull();
     await openPopover();
     await act(async () => worktreeOption().click());
+    const confirm = document.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-confirm-worktree"]',
+    );
+    await act(async () => confirm!.click());
     expect(onIntentChange).toHaveBeenCalledExactlyOnceWith({
       mode: 'worktree',
     });

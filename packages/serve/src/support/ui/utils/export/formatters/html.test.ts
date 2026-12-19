@@ -407,7 +407,7 @@ function createBuilderEnvironment() {
 
 afterAll(async () => {
   await cleanupWorkspace();
-});
+}, 60_000);
 
 describe('HTML export formatter', () => {
   it.each([

@@ -565,6 +565,27 @@ export class PoolEntry {
     this.state = 'active';
     this.localStatus = MCPServerStatus.CONNECTED;
     this.updateGlobalStatus();
+    this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
+  }
+
+  /** A new listing after the server reported a change to its tools. */
+  private applyListedTools(tools: DiscoveredMCPTool[]): void {
+    this.toolsSnapshot = tools;
+    for (const [sid, view] of this.subscribers) {
+      try {
+        view.refreshTools(tools);
+      } catch (err) {
+        debugLogger.error(
+          `Tool refresh fan-out to view ${sid}/${this.serverName} failed: ${redactMcpServerError(this.serverName, String(err))}`,
+        );
+      }
+    }
+    this.emit({
+      kind: 'toolsChanged',
+      serverName: this.serverName,
+      snapshot: this.toolsSnapshot,
+      generation: this._generation,
+    });
   }
 
   /**
@@ -1164,6 +1185,7 @@ export class PoolEntry {
     this.localStatus = MCPServerStatus.CONNECTED;
     this.suppressNextStatusEcho = true;
     this.updateGlobalStatus();
+    this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
     this.emit({
       kind: 'reconnected',
       serverName: this.serverName,

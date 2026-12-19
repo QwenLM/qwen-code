@@ -47,6 +47,13 @@ class TurnIndexPageTooLargeError extends Error {
   }
 }
 
+const REPLAY_PASSIVE_EVENT_TYPES = new Set([
+  'connected',
+  'heartbeat',
+  'ping',
+  'session_snapshot',
+]);
+
 export {
   createConversationSearchSnippet,
   type ConversationSearchMatch,
@@ -186,7 +193,7 @@ export interface DaemonTurnNavigationStore {
   observeLiveBlocks(blocks: readonly DaemonTranscriptBlock[]): void;
   recordPromptAdmitted(admission: DaemonPromptAdmission): void;
   recordPromptRemoved(promptId: string): void;
-  handleSessionEvent(type: string): void;
+  handleSessionEvent(type: string, eventOwner?: object): void;
   loadOrdinal(ordinal: number): Promise<void>;
   locateOrdinal(ordinal: number): Promise<DaemonTurnLocation>;
   refreshHead(): Promise<void>;
@@ -316,6 +323,8 @@ export function createDaemonTurnNavigationStore(
   let ownerRevision = 0;
   let headDirty = false;
   let headRetryPending = false;
+  let initialHeadCoversReplay = false;
+  const preConfigureReplayOwners = new WeakSet<object>();
   let tooLarge = false;
   let bookmarksSupported = false;
   let serverBookmarks: readonly DaemonSessionTurnBookmark[] = EMPTY_BOOKMARKS;
@@ -493,6 +502,7 @@ export function createDaemonTurnNavigationStore(
     headRequest = undefined;
     headDirty = false;
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     tooLarge = false;
     bookmarksSupported = false;
     serverBookmarks = EMPTY_BOOKMARKS;
@@ -513,6 +523,7 @@ export function createDaemonTurnNavigationStore(
     removedPromptIds.clear();
     livePromptAliases = new Map();
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     pageTable.reset();
     syncLiveRecordIds();
     snapshot = Object.freeze({
@@ -550,6 +561,7 @@ export function createDaemonTurnNavigationStore(
       client = undefined;
       clientOwner = undefined;
       clientWasConnected = false;
+      initialHeadCoversReplay = false;
       provisionals = [];
       removedPromptIds.clear();
       livePromptAliases = new Map();
@@ -607,6 +619,7 @@ export function createDaemonTurnNavigationStore(
       }
       client = undefined;
       clientWasConnected = false;
+      initialHeadCoversReplay = false;
       if (
         sessionChanged ||
         disconnected ||
@@ -658,6 +671,7 @@ export function createDaemonTurnNavigationStore(
     if (next.skipInitialRefresh === true) {
       if (shouldRefresh) {
         skippedInitialRefresh = true;
+        initialHeadCoversReplay = false;
         publish({
           mode: 'ready',
           fallbackReason: undefined,
@@ -678,6 +692,9 @@ export function createDaemonTurnNavigationStore(
     }
     if (pages.size === 0)
       publish({ mode: 'loading', fallbackReason: undefined });
+    const replayAlreadySeen = preConfigureReplayOwners.has(next.client.owner);
+    preConfigureReplayOwners.delete(next.client.owner);
+    initialHeadCoversReplay = shouldRefresh && !replayAlreadySeen;
     void refreshHead();
   }
 
@@ -751,6 +768,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function recordPromptAdmitted(admission: DaemonPromptAdmission): void {
+    initialHeadCoversReplay = false;
     if (removedPromptIds.has(admission.promptId)) return;
     const blockId =
       admission.blockId ?? liveBlockIdByPromptId.get(admission.promptId);
@@ -802,6 +820,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function recordPromptRemoved(promptId: string): void {
+    initialHeadCoversReplay = false;
     if (snapshot.mode === 'legacy') return;
     removedPromptIds.add(promptId);
     while (removedPromptIds.size > WEB_SHELL_TURN_INDEX_PAGE_SIZE) {
@@ -813,12 +832,23 @@ export function createDaemonTurnNavigationStore(
     publish();
   }
 
-  function handleSessionEvent(type: string): void {
+  function handleSessionEvent(type: string, eventOwner?: object): void {
+    if (eventOwner !== undefined && (!client || eventOwner !== clientOwner)) {
+      if (
+        type === 'replay_complete' ||
+        type === 'session.replay_complete' ||
+        !REPLAY_PASSIVE_EVENT_TYPES.has(type)
+      ) {
+        preConfigureReplayOwners.add(eventOwner);
+      }
+      return;
+    }
     if (
       type === 'session_rewound' ||
       type === 'session.rewound' ||
       type === 'session_messages_deleted'
     ) {
+      initialHeadCoversReplay = false;
       liveLocations = new Map();
       livePromptAliases = new Map();
       liveRecordIds = new Set();
@@ -834,13 +864,23 @@ export function createDaemonTurnNavigationStore(
       return;
     }
     if (type === 'turn_complete' || type === 'turn_error') {
+      initialHeadCoversReplay = false;
       skippedInitialRefresh = false;
       void refreshHead();
       return;
     }
     if (type === 'replay_complete' || type === 'session.replay_complete') {
       if (skippedInitialRefresh) return;
+      if (initialHeadCoversReplay && !headRetryPending) {
+        initialHeadCoversReplay = false;
+        return;
+      }
+      initialHeadCoversReplay = false;
       void refreshHead();
+      return;
+    }
+    if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+      initialHeadCoversReplay = false;
     }
   }
 
@@ -2125,6 +2165,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function handleIndexError(error: unknown): void {
+    initialHeadCoversReplay = false;
     if (
       isTranscriptTooLarge(error) ||
       error instanceof TurnIndexPageTooLargeError
@@ -2145,6 +2186,7 @@ export function createDaemonTurnNavigationStore(
   function enterTooLargeFallback(): void {
     tooLarge = true;
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     chainEpoch += 1;
     selectionGeneration += 1;
     pages = new Map();
@@ -2226,6 +2268,7 @@ export function createDaemonTurnNavigationStore(
       ) {
         return false;
       }
+      initialHeadCoversReplay = false;
       const currentlyBookmarked = snapshot.bookmarks.some(
         (item) => item.turnId === turnId,
       );
