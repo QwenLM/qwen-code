@@ -176,6 +176,12 @@ export interface DaemonWorkspaceProviderProps {
    * omitted the client uses the default REST+SSE transport.
    */
   transport?: import('@qwen-code/sdk/daemon').DaemonTransport;
+  /**
+   * Custom `fetch` implementation used for daemon HTTP, SSE, and health-probe
+   * requests when the embedding host relays traffic instead of letting the
+   * browser reach the daemon directly.
+   */
+  fetch?: typeof globalThis.fetch;
   children: ReactNode;
 }
 
