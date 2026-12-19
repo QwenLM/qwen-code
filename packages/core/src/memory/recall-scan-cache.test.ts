@@ -635,6 +635,48 @@ describe('auto-memory recall scan cache & optimizations', () => {
       ).toBe(false);
     });
 
+    it('refuses a warm directory listing when the wall clock steps backwards', async () => {
+      // The listing cache keeps no cachedAtMs, so unlike the corpus cache it
+      // cannot reject a regressed clock up front. The settle predicate is
+      // monotone in now, so a backwards step is the one shape that lets the
+      // lookup-side check decide: fingerprints settled at store time read as
+      // "too recent" again and the entry must not be served.
+      clearAutoMemoryScanCaches();
+      const root = path.join(tempDir, 'clock-step-root');
+      await fs.mkdir(root, { recursive: true });
+      await fs.writeFile(path.join(root, 'topic.md'), legacyTopic('Clock'));
+      await ageTreeBackAndSettle(root);
+
+      const cold = await listTrustedMemoryMarkdownFilesCached(
+        root,
+        tempDir,
+        AUTO_MEMORY_INDEX_FILENAME,
+      );
+      expect(cold.cacheHit).toBe(false);
+      const warm = await listTrustedMemoryMarkdownFilesCached(
+        root,
+        tempDir,
+        AUTO_MEMORY_INDEX_FILENAME,
+      );
+      expect(warm.cacheHit).toBe(true);
+
+      const stepBack = vi
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.now() - 1_000);
+      let regressed;
+      try {
+        regressed = await listTrustedMemoryMarkdownFilesCached(
+          root,
+          tempDir,
+          AUTO_MEMORY_INDEX_FILENAME,
+        );
+      } finally {
+        stepBack.mockRestore();
+      }
+      expect(regressed.cacheHit).toBe(false);
+      expect(regressed.files).toHaveLength(1);
+    });
+
     it('never caches a directory listing when a subdirectory is unreadable and recovers once readable', async () => {
       const memRoot = getAutoMemoryRoot(projectRoot);
       const locked = path.join(memRoot, 'reference');
