@@ -537,6 +537,68 @@ describe('WebPreviewPanel', () => {
     vi.unstubAllGlobals();
   });
 
+  it('never lets the previewed page turn inspection on during a Console-only session', async () => {
+    mockBridgeFetch();
+    const onInsertContext = vi.fn();
+    await mountPanel('http://localhost:4000', onInsertContext);
+
+    await act(async () => {
+      findButton('Console')!.click();
+    });
+    const contentWindow = fakeBridgeWindow();
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'inspect-mode-changed', {
+          enabled: true,
+        }),
+      );
+    });
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'element-picked', PICKED_ELEMENT),
+      );
+    });
+    expect(onInsertContext).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it('cancels inspection on Escape pressed while the host holds focus', async () => {
+    mockBridgeFetch();
+    const onInsertContext = vi.fn();
+    await mountPanel('http://localhost:4000', onInsertContext);
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const contentWindow = fakeBridgeWindow();
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+    expect(contentWindow.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'set-inspect-mode',
+        payload: { enabled: false },
+      }),
+      'http://localhost:55101',
+    );
+
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'element-picked', PICKED_ELEMENT),
+      );
+    });
+    expect(onInsertContext).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
   it('drops bridge messages whose payload does not match the declared shape', async () => {
     mockBridgeFetch();
     const onInsertContext = vi.fn();

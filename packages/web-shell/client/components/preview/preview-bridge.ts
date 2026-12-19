@@ -44,7 +44,7 @@ export interface PreviewDiagnosticEvent {
 export type PreviewBridgeMessage =
   | { type: 'bridge-ready'; payload: { href: string; title: string } }
   | { type: 'navigation-changed'; payload: { href: string; title: string } }
-  | { type: 'inspect-mode-changed'; payload: { enabled: boolean } }
+  | { type: 'inspect-mode-changed'; payload: { enabled: false } }
   | { type: 'element-picked'; payload: PickedElementPayload }
   | { type: 'diagnostic-event'; payload: PreviewDiagnosticEvent };
 
@@ -186,9 +186,11 @@ function parseBridgePayload(
       return { type, payload: { href, title } };
     }
     case 'inspect-mode-changed': {
-      const enabled = payload['enabled'];
-      if (typeof enabled !== 'boolean') return undefined;
-      return { type, payload: { enabled } };
+      // Only the toolbar turns inspection on; a proxied page may cancel it.
+      // Accepting `true` here would let the page enable element picking itself
+      // and then push composer context without any host-side action.
+      if (payload['enabled'] !== false) return undefined;
+      return { type, payload: { enabled: false } };
     }
     case 'element-picked': {
       const url = payload['url'];

@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
-import { createServer, type Server } from 'node:http';
+import { createServer, Server as HttpServer, type Server } from 'node:http';
 import { connect as netConnect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import {
@@ -71,6 +71,37 @@ function proxyAcceptsConnections(port: number): Promise<boolean> {
       resolve(false);
     });
   });
+}
+
+// Defers every `server.listen` callback until released, so callers can be
+// parked inside an awaited server start and resumed together.
+function installListenGate() {
+  const target = HttpServer.prototype as unknown as {
+    listen: (this: unknown, ...args: unknown[]) => unknown;
+  };
+  const realListen = target.listen;
+  const held: Array<() => void> = [];
+  target.listen = function gatedListen(this: unknown, ...args: unknown[]) {
+    const last = args[args.length - 1];
+    if (typeof last === 'function') {
+      args[args.length - 1] = () => {
+        held.push(last as () => void);
+      };
+    }
+    return realListen.apply(this, args);
+  };
+  return {
+    async waitForHeld(count: number) {
+      for (let i = 0; i < 500 && held.length < count; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
+      expect(held).toHaveLength(count);
+    },
+    release() {
+      target.listen = realListen;
+      for (const callback of held.splice(0)) callback();
+    },
+  };
 }
 
 afterEach(async () => {
@@ -140,6 +171,25 @@ describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
     );
     expect(rewritten).not.toContain('frame-ancestors');
     expect(rewritten).toContain(`script-src 'self' '${scriptHash}'`);
+  });
+
+  it('authorizes the bridge hash in script-src-elem, which overrides script-src', () => {
+    const elemOnly = rewriteCspForPreviewBridge(
+      "default-src 'self'; script-src-elem 'self'",
+      'sha256-abc',
+    );
+    expect(elemOnly).toContain("script-src-elem 'self' 'sha256-abc'");
+    // script-src-elem already governs injected elements, so no extra directive.
+    expect(elemOnly).not.toMatch(/(?:^|;\s*)script-src\s/);
+
+    const both = rewriteCspForPreviewBridge(
+      "script-src 'self'; script-src-elem 'nonce-x'; script-src-attr 'self'",
+      'sha256-abc',
+    );
+    expect(both).toContain("script-src 'self' 'sha256-abc'");
+    expect(both).toContain("script-src-elem 'nonce-x' 'sha256-abc'");
+    expect(both).toContain("script-src-attr 'self'");
+    expect(both).not.toContain("script-src-attr 'self' 'sha256-abc'");
   });
 });
 
@@ -461,5 +511,54 @@ describe('mountPreviewBridge', () => {
     expect(deleteRes.status).toBe(204);
     await bridgeGone;
     await waitUntil(() => aborted === 2);
+  });
+
+  it('holds the 16-bridge cap when sessions are created concurrently', async () => {
+    const upstream = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    const upstreamPort = await listenServer(upstream);
+
+    const app = express();
+    app.use(express.json());
+    const daemonServer = createServer(app);
+    const daemonPort = await listenServer(daemonServer);
+    disposers.push(
+      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
+    );
+
+    // One slot short of the cap, so both racing requests pass the check that
+    // runs before the awaited proxy start.
+    const settled: BridgeSession[] = [];
+    for (let i = 0; i < 15; i += 1) {
+      settled.push(await createSession(daemonPort, upstreamPort));
+    }
+
+    // Requests sent back to back are served one at a time, which never reaches
+    // the interleaving the cap depends on. Holding each proxy's listen callback
+    // parks both handlers inside the awaited creation step, so only the check
+    // that runs at registration can still keep the limit.
+    const gate = installListenGate();
+    const pendingRacing = Promise.all([
+      createSession(daemonPort, upstreamPort),
+      createSession(daemonPort, upstreamPort),
+    ]);
+    try {
+      await gate.waitForHeld(2);
+    } finally {
+      gate.release();
+    }
+    const racing = await pendingRacing;
+
+    const live = await Promise.all(
+      [...settled, ...racing].map((session) =>
+        proxyAcceptsConnections(proxyPortOf(session)),
+      ),
+    );
+    expect(live.filter((isLive) => isLive)).toHaveLength(16);
+    // The oldest entry lost its slot; both racing bridges kept theirs.
+    expect(live[0]).toBe(false);
+    expect(live.slice(1).every(Boolean)).toBe(true);
   });
 });

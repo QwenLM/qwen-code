@@ -249,6 +249,20 @@ export function WebPreviewPanel({
     postInspectState(bridgeSession, inspecting);
   }, [bridgeSession, inspecting, postInspectState]);
 
+  // The frame's own Escape handler only fires while the frame holds focus, and
+  // focus leaves it on every pick and on a toolbar click, so the host cancels
+  // here too; the effect above re-syncs the frame.
+  useEffect(() => {
+    if (!inspecting) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setInspecting(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [inspecting]);
+
   useEffect(() => {
     if (!bridgeSession || !url) return undefined;
     const targetOrigin = url.origin;

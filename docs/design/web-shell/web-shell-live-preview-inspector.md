@@ -88,9 +88,9 @@ Every message in both directions MUST include `{ channel: 'qwen-preview-bridge',
 
 - **Host -> Bridge:**
   - `set-inspect-mode`: `{ enabled: boolean }` — toggles pointer capture, hover highlight overlay, and click interception.
-  - `clear-diagnostics`: `{}` — clears the in-page diagnostic buffer.
 - **Bridge -> Host:**
   - `bridge-ready`: `{ href: string, title: string }` — confirms the bridge mounted and reports the current route.
+  - `inspect-mode-changed`: `{ enabled: false }` — the page cancelled inspection (Escape inside the frame). Only the host toolbar can start inspection, so the host drops any other value.
   - `navigation-changed`: `{ href: string, title: string }` — emitted on `popstate` / `hashchange` / History API patches so the preview panel can display the current path.
   - `element-picked`:
     ```ts
@@ -124,7 +124,7 @@ Every message in both directions MUST include `{ channel: 'qwen-preview-bridge',
       status?: number; // for network-error (Phase 3)
     }
     ```
-    - In-page and host ring buffers cap at **50 entries** to bound memory and prompt size.
+    - The host owns the ring buffer, capped at **50 entries** to bound memory and prompt size; the injected script forwards each diagnostic as it happens and keeps no buffer of its own, and clearing the drawer is a host-side action.
     - Password/hidden input values (`<input type="password">`, `data-sensitive`, etc.) are masked before emitting `outerHtmlSnippet`.
 
 ### 4. Web Shell UI and composer integration
@@ -147,8 +147,8 @@ Every message in both directions MUST include `{ channel: 'qwen-preview-bridge',
 ## Security and isolation constraints
 
 1. **SSRF prevention:** The preview proxy accepts **loopback targets only** (`localhost`, `127.0.0.1`, `[::1]`) and explicitly refuses the daemon's own listening port across all loopback aliases (matching `parseWebPreviewUrl` and Desktop's `preview_origin_of`). Arbitrary LAN/cloud metadata IPs (`169.254.169.254`, private RFC1918 ranges) are rejected.
-2. **Origin isolation:** Proxied documents are never served from the daemon's origin (`http://127.0.0.1:<daemonPort>`). Each bridge gets a distinct origin (its own ephemeral `http://localhost:<proxyPort>`) with `Origin-Agent-Cluster: ?1`, so previewed apps cannot read Web Shell `localStorage`, cookies, or daemon APIs.
-3. **Frame sandboxing:** Keep `sandbox="allow-scripts allow-same-origin allow-forms"` (no `allow-top-navigation`, no `allow-popups`) inside the outer `srcDoc` wrapper whose CSP pins `frame-src ${proxyOrigin}`.
+2. **Origin and cookie isolation:** Proxied documents are served from an ephemeral bridge origin (`http://localhost:<proxyPort>`) with `Origin-Agent-Cluster: ?1`, never from the daemon's own origin (`http://127.0.0.1:<daemonPort>`), so a previewed app cannot read Web Shell `localStorage` or call the token-authenticated daemon APIs. Cookies are scoped by host rather than port, so the bridge origin alone does not isolate them: the proxy drops the `Cookie` header entirely on both the HTTP and the WebSocket path. A previewed app therefore never sees a Web Shell session cookie, and cannot keep a login of its own across a proxied reload either.
+3. **Frame sandboxing:** Both modes keep `sandbox="allow-scripts allow-same-origin allow-forms"` (no `allow-top-navigation`, no `allow-popups`) and `referrerpolicy="no-referrer"`. Direct mode stays inside the script-free `srcDoc` wrapper whose CSP pins `frame-src ${url.origin}`; bridge mode mounts `<iframe src={proxyUrl}>` directly (see §5) so `window.parent` messaging works, relying on the Web Shell page CSP (`frame-src http: https: blob:`).
 4. **Authenticated bridge control:** `POST`/`DELETE /api/preview-bridge/sessions` require the existing daemon bearer token and reject unauthenticated requests. The `postMessage` bridge requires both exact `event.origin` matching and the per-bridge random `nonce`.
 5. **Sensitive data scrubbing:** Mask `<input type="password">` and `<input type="hidden">` values plus any `[data-sensitive]` subtree, and truncate DOM/console payloads before they enter the composer. Both the HTML snippet and the text preview are derived from the scrubbed clone; if an element cannot be cloned and scrubbed, the snippet is omitted instead of being sent unscrubbed.
 
@@ -171,12 +171,14 @@ Every message in both directions MUST include `{ channel: 'qwen-preview-bridge',
 
 - **Daemon unit tests** (`packages/cli/src/serve/preview-bridge.test.ts`):
   - Rejects non-loopback URLs, cloud metadata IPs, credentials in URL, and the daemon's own port (including loopback aliases).
-  - Verifies HTML injection preserves non-HTML assets (JS/CSS/JSON/images) untouched and forwards WebSocket upgrades.
-  - Verifies bridge TTL eviction, 16-session cap, explicit `DELETE` revocation, and teardown on daemon close.
+  - Verifies HTML injection preserves non-HTML assets (JS/CSS/JSON/images) untouched, authorizes the injected script through `script-src` and `script-src-elem`, strips `frame-ancestors`, and forwards WebSocket upgrades.
+  - Verifies idle-TTL eviction (an actively used HMR bridge survives), the 16-session cap including concurrent creation, `DELETE` revocation, upstream cookie isolation, and cancellation of in-flight upstream requests.
+  - Not covered yet: teardown of every remaining bridge when the daemon closes.
 - **Web Shell unit tests** (`packages/web-shell/client/components/preview/`):
-  - Rejects `postMessage` events with wrong `origin`, wrong `source`, or wrong `nonce`.
-  - Verifies Inspect toggle lifecycle, element pick -> composer callback routing, error ring-buffer cap, and Desktop `set_web_preview_origin` registration of the proxy origin.
-- **Browser E2E tests** (`packages/web-shell/client/e2e/`):
+  - Rejects `postMessage` events with wrong `origin`, wrong `source`, or wrong `nonce`, and payloads that do not match the declared shape.
+  - Verifies the Inspect toggle lifecycle (toolbar starts it, Escape in the host or in the frame cancels it, a proxied page can never start it), element pick -> composer callback routing, the 50-entry diagnostics cap, and Desktop `set_web_preview_origin` registration of the direct preview origin.
+  - Not covered yet: registration of the proxy origin against a real Desktop runtime (no Tauri runtime in CI; the same effect produces both URLs).
+- **Browser E2E tests** (planned, not part of this change):
   - Spin up a real local Vite/HTTP dev server with HMR and intentional runtime errors.
   - Verify clicking Inspect highlights and picks an element into the composer with accurate selector and bounds.
   - Verify runtime `console.error` / uncaught throw increments the badge and inserts into the composer on click.
@@ -187,7 +189,7 @@ Every message in both directions MUST include `{ channel: 'qwen-preview-bridge',
 - Users in both `qwen serve` Web Shell and Qwen Code Desktop can open `http://localhost:<port>`, click **Inspect**, select an element, and immediately prompt the agent about that element with zero external Chrome setup.
 - Vite HMR continues working while the preview bridge is active.
 - Leaving Inspect off incurs zero proxy overhead and preserves existing direct iframe behavior.
-- All security invariants (loopback-only SSRF guard, separate origin, nonce/origin-checked `postMessage`, daemon-origin rejection) are pinned by unit tests.
+- All security invariants (loopback-only SSRF guard, bridge origin and cookie isolation, nonce/origin-checked `postMessage`, daemon-port rejection, the 16-bridge cap) are pinned by unit tests.
 
 ## Resolved design decisions
 

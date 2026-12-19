@@ -128,12 +128,14 @@ export function rewriteCspForPreviewBridge(
     (directive) => !/^frame-ancestors(?:\s|$)/i.test(directive),
   );
   const hashToken = `'${scriptHash}'`;
-  let hasScriptSrc = false;
+  let hasScriptPolicy = false;
   let defaultSrcValues: string | undefined;
 
   const updated = filtered.map((directive) => {
-    if (/^script-src(?:\s|$)/i.test(directive)) {
-      hasScriptSrc = true;
+    // `script-src-elem` overrides `script-src` for injected <script> elements,
+    // so whichever the page declares has to carry the bridge hash.
+    if (/^script-src(?:-elem)?(?:\s|$)/i.test(directive)) {
+      hasScriptPolicy = true;
       if (/'unsafe-inline'/i.test(directive) || directive.includes(hashToken)) {
         return directive;
       }
@@ -146,7 +148,7 @@ export function rewriteCspForPreviewBridge(
   });
 
   if (
-    !hasScriptSrc &&
+    !hasScriptPolicy &&
     defaultSrcValues !== undefined &&
     !/'unsafe-inline'/i.test(defaultSrcValues)
   ) {
@@ -811,6 +813,22 @@ export function mountPreviewBridge(
     }
   };
 
+  const enforceBridgeCapacity = () => {
+    evictStale();
+    while (bridges.size >= MAX_ACTIVE_BRIDGES) {
+      let oldestId: string | undefined;
+      let oldestTime = Infinity;
+      for (const [id, entry] of bridges) {
+        if (entry.lastActivity < oldestTime) {
+          oldestTime = entry.lastActivity;
+          oldestId = id;
+        }
+      }
+      if (!oldestId) break;
+      disposeEntry(oldestId);
+    }
+  };
+
   const cleanupTimer = setInterval(evictStale, CLEANUP_INTERVAL_MS);
   cleanupTimer.unref();
 
@@ -843,19 +861,7 @@ export function mountPreviewBridge(
         return;
       }
 
-      evictStale();
-      while (bridges.size >= MAX_ACTIVE_BRIDGES) {
-        let oldestId: string | undefined;
-        let oldestTime = Infinity;
-        for (const [id, entry] of bridges) {
-          if (entry.lastActivity < oldestTime) {
-            oldestTime = entry.lastActivity;
-            oldestId = id;
-          }
-        }
-        if (!oldestId) break;
-        disposeEntry(oldestId);
-      }
+      enforceBridgeCapacity();
 
       const bridgeId = randomUUID();
       const nonce = randomBytes(16).toString('hex');
@@ -905,6 +911,10 @@ export function mountPreviewBridge(
           close,
         };
         entryRef.current = entry;
+        // Starting the proxy awaits, so concurrent requests can all pass the
+        // pre-creation check; the cap only holds if it is enforced here, in the
+        // same synchronous step that registers the entry.
+        enforceBridgeCapacity();
         bridges.set(bridgeId, entry);
 
         const proxyUrl = new URL(

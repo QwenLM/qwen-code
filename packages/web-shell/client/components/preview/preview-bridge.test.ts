@@ -116,6 +116,11 @@ describe('preview-bridge helpers', () => {
       parse({ href: 7, title: 'App' }, 'navigation-changed'),
     ).toBeUndefined();
     expect(parse({ enabled: 'yes' }, 'inspect-mode-changed')).toBeUndefined();
+    expect(parse({ enabled: true }, 'inspect-mode-changed')).toBeUndefined();
+    expect(parse({ enabled: false }, 'inspect-mode-changed')).toEqual({
+      type: 'inspect-mode-changed',
+      payload: { enabled: false },
+    });
     expect(
       parse(
         { id: 'd-1', kind: 'console-log', timestamp: 1, message: 'x' },

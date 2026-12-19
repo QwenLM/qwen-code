@@ -88,9 +88,9 @@ flowchart LR
 
 - **宿主 -> 桥接脚本：**
   - `set-inspect-mode`：`{ enabled: boolean }` —— 切换指针捕获、悬停高亮遮罩和点击拦截。
-  - `clear-diagnostics`：`{}` —— 清空页面内诊断缓存。
 - **桥接脚本 -> 宿主：**
   - `bridge-ready`：`{ href: string, title: string }` —— 确认桥接就绪并上报当前路由。
+  - `inspect-mode-changed`：`{ enabled: false }` —— 页面侧取消点选（在 iframe 内按下 Esc）。只有宿主工具栏可以开启点选，因此宿主会丢弃其它任何取值。
   - `navigation-changed`：`{ href: string, title: string }` —— 在 `popstate` / `hashchange` / History API 变更时上报，供面板展示当前路径。
   - `element-picked`：
     ```ts
@@ -124,7 +124,7 @@ flowchart LR
       status?: number; // 用于 network-error（阶段 3）
     }
     ```
-    - 页面内与宿主侧的环形缓冲区均限制为 **50 条**，控制内存与提示词体积。
+    - 环形缓冲区由宿主侧持有，上限 **50 条**，控制内存与提示词体积；注入脚本自身不缓存，诊断产生即转发，清空抽屉也只是宿主侧行为。
     - 发射 `outerHtmlSnippet` 前对 `<input type="password">` 及标记为敏感字段的值进行脱敏。
 
 ### 4. Web Shell 界面与输入框集成
@@ -147,8 +147,8 @@ flowchart LR
 ## 安全与隔离约束
 
 1. **SSRF 防护：** 预览代理默认**仅接受回环目标**（`localhost`、`127.0.0.1`、`[::1]`），并显式拒绝所有回环别名下指向 daemon 自身监听端口的地址（与 `parseWebPreviewUrl` 及 Desktop 的 `preview_origin_of` 对齐）。拒绝任意局域网地址及云元数据 IP（如 `169.254.169.254`、RFC1918 私网段）。
-2. **来源隔离：** 代理文档绝不从 daemon 自身来源（`http://127.0.0.1:<daemonPort>`）提供服务。每个桥接使用独立来源（各自临时端口上的 `http://localhost:<proxyPort>`）并附带 `Origin-Agent-Cluster: ?1`，确保被预览应用无法读取 Web Shell 的 `localStorage`、cookie 或调用 daemon API。
-3. **框架沙箱：** 外层 `srcDoc` 包装层继续保持 `frame-src ${proxyOrigin}`，内层保持 `sandbox="allow-scripts allow-same-origin allow-forms"`（不授予 `allow-top-navigation` 与 `allow-popups`）。
+2. **来源与 cookie 隔离：** 代理文档从临时桥接来源（`http://localhost:<proxyPort>`）提供并附带 `Origin-Agent-Cluster: ?1`，绝不使用 daemon 自身来源（`http://127.0.0.1:<daemonPort>`），因此被预览应用无法读取 Web Shell 的 `localStorage`，也无法调用需要 token 鉴权的 daemon API。浏览器 cookie 按主机名而非端口划分作用域，仅有独立来源并不足以隔离 cookie：代理在 HTTP 与 WebSocket 两条路径上都整体丢弃 `Cookie` 请求头。因此被预览应用既拿不到 Web Shell 的会话 cookie，也无法在代理刷新后保留自己的登录态。
+3. **框架沙箱：** 两种模式都保持 `sandbox="allow-scripts allow-same-origin allow-forms"`（不授予 `allow-top-navigation` 与 `allow-popups`）与 `referrerpolicy="no-referrer"`。直连模式仍套在无脚本的 `srcDoc` 包装层内（其 CSP 固定 `frame-src ${url.origin}`）；桥接模式按 §5 直接挂载 `<iframe src={proxyUrl}>` 以保证 `window.parent` 通信成立，依赖 Web Shell 页面自身的 CSP（`frame-src http: https: blob:`）。
 4. **鉴权与消息校验：** `POST`/`DELETE /api/preview-bridge/sessions` 必须通过现有 daemon bearer token 鉴权；`postMessage` 桥接同时校验精确 `event.origin` 与每桥接随机 `nonce`。
 5. **敏感数据脱敏：** 密码输入框与隐藏 `<input>` 的值、以及任何 `[data-sensitive]` 子树在进入输入框上下文前脱敏，DOM 与控制台载荷按上限裁剪。HTML 片段与文本预览均取自脱敏后的克隆节点；若元素无法克隆脱敏，则省略该片段，绝不回退发送未脱敏内容。
 
@@ -171,12 +171,14 @@ flowchart LR
 
 - **Daemon 单测**（`packages/cli/src/serve/preview-bridge.test.ts`）：
   - 拒绝非回环 URL、云元数据 IP、带凭据 URL 以及 daemon 自身端口（含全部回环别名）。
-  - 验证 HTML 注入不影响非 HTML 资源（JS/CSS/JSON/图片），且 WebSocket 升级正常透传。
-  - 验证桥接 TTL 回收、16 条上限、`DELETE` 立即撤销及 daemon 关闭时全量清理。
+  - 验证 HTML 注入不影响非 HTML 资源（JS/CSS/JSON/图片），注入脚本同时被 `script-src` 与 `script-src-elem` 放行，`frame-ancestors` 被剥离，且 WebSocket 升级正常透传。
+  - 验证空闲 TTL 回收（活跃使用中的 HMR 桥接不被回收）、含并发创建在内的 16 条上限、`DELETE` 立即撤销、上游 cookie 隔离，以及进行中上游请求的取消。
+  - 暂未覆盖：daemon 关闭时清理全部剩余桥接。
 - **Web Shell 单测**（`packages/web-shell/client/components/preview/`）：
-  - 拒绝错误 `origin`、错误 `source` 或错误 `nonce` 的 `postMessage` 消息。
-  - 验证 Inspect 开关生命周期、点选元素到输入框回调路由、错误环形缓冲区上限，以及 Desktop 下对代理 origin 调用 `set_web_preview_origin`。
-- **浏览器 E2E 测试**（`packages/web-shell/client/e2e/`）：
+  - 拒绝错误 `origin`、错误 `source`、错误 `nonce` 以及载荷不符合声明结构的 `postMessage` 消息。
+  - 验证 Inspect 开关生命周期（工具栏开启、宿主或页面内 Esc 取消、被预览页面永远无法自行开启）、点选元素到输入框回调路由、50 条诊断上限，以及 Desktop 下对直连预览 origin 调用 `set_web_preview_origin`。
+  - 暂未覆盖：在真实 Desktop 运行时下对代理 origin 的注册（CI 无 Tauri 运行时；两种 URL 由同一 effect 产生）。
+- **浏览器 E2E 测试**（规划中，本次改动不含）：
   - 启动真实本地 Vite/HTTP 开发服务器（含 HMR 与主动触发的运行时错误）。
   - 验证开启 Inspect 后悬停高亮并点选元素，输入框收到准确的 selector 与边界框。
   - 验证 `console.error` / 未捕获异常会使角标递增，并可一键带入输入框。
@@ -187,7 +189,7 @@ flowchart LR
 - 用户在 `qwen serve` Web Shell 和 Qwen Code Desktop 中均可打开 `http://localhost:<port>`，点击 **Inspect** 选中元素并直接向 agent 提问，无需配置外部 Chrome。
 - 开启预览桥接后，Vite HMR 保持正常工作。
 - 未开启 Inspect 时无任何代理开销，现有直连 iframe 行为不变。
-- 所有安全不变量（回环 SSRF 校验、独立来源隔离、nonce/origin 校验的 `postMessage`、拒绝 daemon 来源）均有单元测试固定。
+- 所有安全不变量（回环 SSRF 校验、桥接来源与 cookie 隔离、nonce/origin 校验的 `postMessage`、拒绝 daemon 端口、16 条桥接上限）均有单元测试固定。
 
 ## 已确认的设计决策
 
