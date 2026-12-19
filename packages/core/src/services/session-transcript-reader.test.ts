@@ -1523,6 +1523,36 @@ describe('SessionTranscriptReader', () => {
       expect(await reader.getLastUserPromptAt(sessionId)).toBe(next.timestamp);
     });
 
+    it.each(['older first', 'older last', 'older fails last'])(
+      'preserves the latest prompt time across overlapping writes (%s)',
+      async (order) => {
+        const first = record('u1', null, 'first');
+        const next = record('u2', first.uuid, 'next');
+        const stat = { path: await writeRecords([first, next]), call: 1 };
+        const reader = newReader();
+        const notify = (row: ChatRecord) =>
+          reader.setLastUserPromptAt(sessionId, row.timestamp);
+        if (order === 'older first') {
+          // Hold the second stat until the first write runs its cleanup.
+          statFault.pauseNext = notify(first);
+          await notify(next);
+        } else {
+          statFault.beforeCall = { ...stat, action: () => notify(next) };
+          if (order === 'older fails last') {
+            statFault.failOnCall = { ...stat, code: 'EMFILE' };
+            await expect(notify(first)).rejects.toThrow('EMFILE');
+          } else {
+            await notify(first);
+          }
+        }
+        const cached = await reader.getLastUserPromptAt(sessionId, 'active', {
+          preferCache: true,
+        });
+        expect(cached).toBe(next.timestamp);
+        expect(statFault.pathCalls.get(stat.path)).toBe(2);
+      },
+    );
+
     it('recovers instead of retaining an old time after a notified update fails', async () => {
       const first = record('u1', null, 'first');
       const next = record('u2', first.uuid, 'persisted next question');
