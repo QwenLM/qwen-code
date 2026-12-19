@@ -154,12 +154,9 @@ const SANDBOX_ALLOWED_POST_PATTERNS: readonly RegExp[] = [
   /^\/workspace\/acp\/preheat$/,
   /^\/workspace\/runtime\/ensure$/,
   new RegExp(`^/workspaces/${SEG}/runtime/(?:ensure|stop)$`),
-  /^\/language$/,
-  new RegExp(`^/workspaces/${SEG}/language$`),
   /^\/workspace\/input-history$/,
   new RegExp(`^/workspaces/${SEG}/input-history$`),
   /^\/workspace\/auth\/device-flow$/,
-  /^\/workspace\/auth\/provider$/,
   /^\/auth\/subscription\/(?:flows|userinfo|revoke|model)$/,
   new RegExp(`^/workspaces/${SEG}/auth/subscription$`),
   /^\/daemon\/model-health\/provider$/,
@@ -183,9 +180,6 @@ const SANDBOX_ALLOWED_PUT_PATTERNS: readonly RegExp[] = [
 ];
 
 const SANDBOX_ALLOWED_PATCH_PATTERNS: readonly RegExp[] = [
-  /^\/workspace\/models$/,
-  /^\/workspace\/model-preferences$/,
-  new RegExp(`^/workspaces/${SEG}/model-preferences$`),
   /^\/workspace\/input-history$/,
   new RegExp(`^/workspaces/${SEG}/input-history$`),
   new RegExp(`^/session/${SEG}/(?:metadata|organization)$`),
@@ -200,7 +194,6 @@ const SANDBOX_ALLOWED_DELETE_PATTERNS: readonly RegExp[] = [
   new RegExp(`^/events/multiplex/${SEG}/subscriptions/${SEG}$`),
   new RegExp(`^/workspace/auth/device-flow/${SEG}$`),
   new RegExp(`^/auth/subscription/flows/${SEG}$`),
-  /^\/workspace\/models$/,
   /^\/workspace\/input-history$/,
   new RegExp(`^/workspaces/${SEG}/input-history$`),
   new RegExp(`^/session/${SEG}$`),

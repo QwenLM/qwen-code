@@ -19,12 +19,14 @@ import {
 import {
   assertServeExecutionSandboxPolicyMatches,
   assertServeExecutionSandboxStartupAllowed,
+  createServeExecutionSandboxController,
   getServeSandboxSessionRequestError,
   isServeExecutionSandboxHttpRequestAllowed,
   isServeSandboxAcpMethodAllowed,
   SANDBOX_DELEGATED_WRITE_MESSAGE,
   SANDBOX_WEB_TERMINAL_MESSAGE,
 } from './guards.js';
+import type { ServeOptions } from '../types.js';
 import { createBridgeFileSystemAdapter } from '../bridge-file-system-adapter.js';
 import { createWorkspaceFileSystemFactory } from '../fs/index.js';
 import { createServeApp } from '../server.js';
@@ -48,6 +50,14 @@ const WORKSPACE_WRITE_POLICY: ExecutionSandboxSettings = {
 const READ_ONLY_POLICY: ExecutionSandboxSettings = {
   backend: 'bwrap',
   filesystem: 'read-only',
+  network: 'closed',
+};
+
+// Landlock cannot enforce `network: closed`, and non-Linux hosts reject the
+// policy outright, so the real probe fails closed on this policy everywhere.
+const LANDLOCK_CLOSED_NETWORK_POLICY: ExecutionSandboxSettings = {
+  backend: 'landlock',
+  filesystem: 'workspace-write',
   network: 'closed',
 };
 
@@ -208,6 +218,10 @@ describe('serve execution-sandbox guards', () => {
       ['GET', '/file'],
       ['GET', '/workspaces/ws1/file'],
       ['GET', '/workspace/settings'],
+      ['GET', '/workspace/models'],
+      ['GET', '/workspace/model-preferences'],
+      ['GET', '/workspaces/ws1/model-preferences'],
+      ['GET', '/workspace/auth/providers'],
       ['GET', '/workspace/trust'],
       ['POST', '/session'],
       ['POST', '/session/sess-1/prompt'],
@@ -242,6 +256,13 @@ describe('serve execution-sandbox guards', () => {
       ['POST', '/session/sess-1/mcp-app/tools/call'],
       ['POST', '/workspace/settings'],
       ['DELETE', '/workspace/settings'],
+      ['POST', '/language'],
+      ['POST', '/workspaces/ws1/language'],
+      ['POST', '/workspace/auth/provider'],
+      ['PATCH', '/workspace/models'],
+      ['DELETE', '/workspace/models'],
+      ['PATCH', '/workspace/model-preferences'],
+      ['PATCH', '/workspaces/ws1/model-preferences'],
       ['POST', '/workspace/trust/grant'],
       ['POST', '/workspace/permissions'],
       ['POST', '/workspace/tools/write_file/enable'],
@@ -592,6 +613,7 @@ describe('serve execution-sandbox guards', () => {
         'session_pr_refresh',
         'session_pr_actions',
         'session_pr_merge',
+        'workspace_model_preferences',
         'workspace_skills_config_runtime',
         'skill_archive_install',
         'skill_zip_file_source',
@@ -635,6 +657,37 @@ describe('serve execution-sandbox guards', () => {
         message: expect.stringContaining('Sandbox capability probe failed'),
       });
       expect(probe).toHaveBeenCalledWith(WORKSPACE_WRITE_POLICY, [workspace]);
+    });
+
+    it('runs the production probe when neither a bridge nor a probe is injected', async () => {
+      const workspace = makeTempWorkspace();
+      const bootSettings = {
+        tools: { executionSandbox: LANDLOCK_CLOSED_NETWORK_POLICY },
+      };
+      const makeOpts = (): ServeOptions => ({
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+      });
+      await expect(
+        createServeExecutionSandboxController(
+          {},
+          bootSettings,
+          {},
+        ).finalizeBoot(makeOpts(), undefined, [{ cwd: workspace }]),
+      ).rejects.toThrow(InvalidExecutionSandboxConfigError);
+      // Same policy and options with an injected probe: boot succeeds, so the
+      // rejection above is the unstubbed probe failing closed, not validation.
+      const probe = vi.fn(async () => {});
+      await expect(
+        createServeExecutionSandboxController({}, bootSettings, {
+          bridge: makeFakeBridge(),
+          probeExecutionSandbox: probe,
+        }).finalizeBoot(makeOpts(), undefined, [{ cwd: workspace }]),
+      ).resolves.toBeDefined();
+      expect(probe).toHaveBeenCalledWith(LANDLOCK_CLOSED_NETWORK_POLICY, [
+        workspace,
+      ]);
     });
 
     it('starts cleanly when the sandbox probe succeeds and enforces sandbox boundaries', async () => {
@@ -698,6 +751,12 @@ describe('serve execution-sandbox guards', () => {
         'multi_workspace_session_rewind',
         { multiWorkspaceSessionsEnabled: true },
       ],
+      [
+        'workspace_qualified_memory',
+        { acpHttpEnabled: true, multiWorkspaceSessionsEnabled: true },
+      ],
+      ['workspace_model_preferences', { modelPreferencesAvailable: true }],
+      ['user_language_sync', { persistSettingAvailable: true }],
       ['workspace_skills_config_runtime', { workspaceRuntimeAvailable: true }],
       ['skill_archive_install', { workspaceRuntimeAvailable: true }],
       ['skill_zip_file_source', { workspaceRuntimeAvailable: true }],
@@ -721,12 +780,14 @@ describe('serve execution-sandbox guards', () => {
     it('keeps the tags sharing a suppressed toggle advertised', () => {
       const features = getAdvertisedServeFeatures(undefined, {
         executionSandboxEnabled: true,
+        acpHttpEnabled: true,
         multiWorkspaceSessionsEnabled: true,
         workspaceRuntimeAvailable: true,
       });
       expect(features).toContain('session_message_deletion');
       expect(features).toContain('multi_workspace_sessions');
       expect(features).toContain('workspace_runtime');
+      expect(features).toContain('workspace_qualified_acp');
     });
   });
 });
