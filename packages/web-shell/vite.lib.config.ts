@@ -398,6 +398,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
     ],
     [
+      './client/components/composer/composer-compression-strip-messages.ts',
+      './client/components/composer/composer-compression-strip-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/composer/context-compression-modes-messages.ts',
       './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
     ],

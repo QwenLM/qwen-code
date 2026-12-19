@@ -415,8 +415,18 @@ describe('bundled Generated UI candidate', () => {
     }> => {
       const tool = registry.getTool(toolName);
       expect(tool, `expected tool ${toolName} to be registered`).toBeDefined();
+      const params =
+        toolName === 'mcp__generated-ui__generated_ui_show'
+          ? {
+              title: 'Probe',
+              summary: 'Probe summary',
+              html: '<p>ok</p>',
+              css: '',
+              javascript: '',
+            }
+          : {};
       const result = await tool!
-        .build({})
+        .build(params)
         .execute(new AbortController().signal);
       const raw =
         typeof result.llmContent === 'string'
@@ -453,9 +463,12 @@ describe('bundled Generated UI candidate', () => {
     const managerC = sessionC.manager;
 
     try {
-      // Session A discovers at workspace root, then relocates into worktreeA
-      // (mirrors cold loadSession followed by relocateWorkingDirectory).
+      // Session A discovers at workspace root without spawning bundled generated-ui.
       await managerA.discoverAllMcpTools(sessionA.sessionConfig);
+      expect(pool.getSnapshot().byName['generated-ui']).toBeUndefined();
+      expect(
+        sessionA.toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
+      ).toBeDefined();
       const beforeRelocate = await invokeProbe(
         sessionA.toolRegistry,
         'mcp__generated-ui__generated_ui_show',
@@ -464,16 +477,15 @@ describe('bundled Generated UI candidate', () => {
       sessionA.setTargetDir(worktreeA);
       await managerA.discoverAllMcpTools(sessionA.sessionConfig);
 
-      // Session B discovers in a different worktree.
+      // Session B discovers in a different worktree without eagerly attaching.
       await managerB.discoverAllMcpTools(sessionB.sessionConfig);
 
-      const snap = pool.getSnapshot();
-      expect(snap.byName['generated-ui']).toEqual({
+      expect(pool.getSnapshot().byName['generated-ui']).toEqual({
         entryCount: 1,
         entrySummary: [
           {
             entryIndex: 0,
-            refs: 2,
+            refs: 1,
             status: MCPServerStatus.CONNECTED,
           },
         ],
@@ -487,6 +499,16 @@ describe('bundled Generated UI candidate', () => {
         sessionB.toolRegistry,
         'mcp__generated-ui__generated_ui_show',
       );
+      expect(pool.getSnapshot().byName['generated-ui']).toEqual({
+        entryCount: 1,
+        entrySummary: [
+          {
+            entryIndex: 0,
+            refs: 2,
+            status: MCPServerStatus.CONNECTED,
+          },
+        ],
+      });
       expect(probeA.pid).toBe(beforeRelocate.pid);
       expect(probeB.pid).toBe(beforeRelocate.pid);
       expect(probeA.requiredFeature).toBe('generated-ui');
@@ -527,7 +549,7 @@ describe('bundled Generated UI candidate', () => {
       });
 
       // Removing a former session's worktree does not affect the shared
-      // generated-ui process or new worktree sessions attaching to it.
+      // generated-ui process or new worktree sessions attaching to it on demand.
       await managerA.stop();
       rmSync(worktreeA, { recursive: true, force: true });
       await managerC.discoverAllMcpTools(sessionC.sessionConfig);
@@ -536,7 +558,7 @@ describe('bundled Generated UI candidate', () => {
         entrySummary: [
           {
             entryIndex: 0,
-            refs: 2,
+            refs: 1,
             status: MCPServerStatus.CONNECTED,
           },
         ],
@@ -549,6 +571,16 @@ describe('bundled Generated UI candidate', () => {
         sessionC.toolRegistry,
         'mcp__generated-ui__generated_ui_show',
       );
+      expect(pool.getSnapshot().byName['generated-ui']).toEqual({
+        entryCount: 1,
+        entrySummary: [
+          {
+            entryIndex: 0,
+            refs: 2,
+            status: MCPServerStatus.CONNECTED,
+          },
+        ],
+      });
       expect(probeBAfterDisable.pid).toBe(beforeRelocate.pid);
       expect(probeC.pid).toBe(beforeRelocate.pid);
       expect(probeC.requiredFeature).toBe('generated-ui');

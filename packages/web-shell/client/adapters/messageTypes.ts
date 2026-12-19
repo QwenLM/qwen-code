@@ -121,6 +121,8 @@ export interface DaemonMessageAuthor {
  */
 export interface DaemonMessageMeta {
   sourceRecordIds?: string[];
+  /** Content-part segment id when multiple bubbles share one item record id. */
+  segmentId?: string;
   localCommandId?: string;
   backgroundTurn?: DaemonBackgroundTurn;
   /**
@@ -223,6 +225,7 @@ export interface DaemonToolGroupMessage extends DaemonMessageMeta {
     beforeToolCallId?: string;
     parentToolCallId?: string;
     sourceRecordIds?: string[];
+    segmentId?: string;
   }>;
 }
 

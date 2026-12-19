@@ -8,7 +8,13 @@ import { describe, expect, it } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import { buildTrajectory } from './buildTrajectory';
 import { projectTrajectoryWindow } from './projectTrajectoryWindow';
-import type { TrajectoryEntry, TrajectoryRequestRow } from './types';
+import { chatTarget, trajectoryTarget } from './trajectory-links';
+import type {
+  TrajectoryEntry,
+  TrajectoryRequestRow,
+  TrajectoryToolRow,
+} from './types';
+import type { DaemonMessage } from '../adapters/messageTypes';
 import transcriptPage from './__fixtures__/transcript-page.json' with { type: 'json' };
 
 /**
@@ -48,6 +54,26 @@ function timingFrame(
     sessionUpdate: 'agent_message_chunk',
     content: { type: 'text', text: '' },
     _meta: { timing, 'qwen.session.recordId': recordId },
+  });
+}
+
+function toolCall(
+  kind: 'tool_call' | 'tool_call_update',
+  callId: string,
+  recordId: string,
+  fields: Record<string, unknown>,
+): DaemonEvent {
+  return sessionUpdate({
+    sessionUpdate: kind,
+    toolCallId: callId,
+    _meta: {
+      qwenTranscript: {
+        sourceRecordIds: [recordId],
+        segmentId: recordId,
+      },
+      'qwen.session.recordId': recordId,
+    },
+    ...fields,
   });
 }
 
@@ -386,6 +412,103 @@ describe('projectTrajectoryWindow', () => {
       ).rows.map((row) => row.key);
 
       expect(wholeKeys.slice(-tailKeys.length)).toEqual(tailKeys);
+    });
+
+    it('keeps repeated tool call ids in distinct rows linked per occurrence', () => {
+      const frames: DaemonEvent[] = [
+        text('user_message_chunk', 'first', 'rec-u1'),
+        toolCall('tool_call', 'call_shared', 'rec-tool-1', {
+          toolName: 'read_file',
+          title: 'Read README.md',
+          status: 'in_progress',
+        }),
+        toolCall('tool_call_update', 'call_shared', 'rec-tool-1', {
+          status: 'completed',
+        }),
+        text('user_message_chunk', 'second', 'rec-u2'),
+        toolCall('tool_call', 'call_shared', 'rec-tool-2', {
+          toolName: 'grep_search',
+          title: 'Search CHANGELOG.md',
+          status: 'in_progress',
+        }),
+        toolCall('tool_call_update', 'call_shared', 'rec-tool-2', {
+          status: 'completed',
+        }),
+      ];
+      const { rows, turns } = buildTrajectory(projectTrajectoryWindow(frames));
+      const tools = rows.filter(
+        (row): row is TrajectoryToolRow => row.kind === 'tool',
+      );
+
+      expect(tools).toHaveLength(2);
+      expect(tools.map((row) => row.block.toolCallId)).toEqual([
+        'call_shared',
+        'call_shared',
+      ]);
+      expect(tools.map((row) => row.block.title)).toEqual([
+        'Read README.md',
+        'Search CHANGELOG.md',
+      ]);
+      expect(tools.map((row) => row.block.sourceRecordIds)).toEqual([
+        ['rec-tool-1'],
+        ['rec-tool-2'],
+      ]);
+      expect(turns.map((turn) => turn.toolCount)).toEqual([1, 1]);
+      expect(
+        trajectoryTarget(tools, {
+          callId: 'call_shared',
+          records: ['rec-tool-1'],
+        }),
+      ).toBe(tools[0]!.key);
+      expect(
+        trajectoryTarget(tools, {
+          callId: 'call_shared',
+          records: ['rec-tool-2'],
+        }),
+      ).toBe(tools[1]!.key);
+
+      const messages: DaemonMessage[] = [
+        {
+          id: 'msg-turn-1',
+          role: 'tool_group',
+          timestamp: 1,
+          sourceRecordIds: ['rec-tool-1'],
+          tools: [
+            {
+              callId: 'turn-1:item_tool_1',
+              toolCallId: 'call_shared',
+              toolName: 'read_file',
+              status: 'completed',
+              sourceRecordIds: ['rec-tool-1'],
+            },
+          ],
+        },
+        {
+          id: 'msg-turn-2',
+          role: 'tool_group',
+          timestamp: 2,
+          sourceRecordIds: ['rec-tool-2'],
+          tools: [
+            {
+              callId: 'turn-2:item_tool_2',
+              toolCallId: 'call_shared',
+              toolName: 'grep_search',
+              status: 'completed',
+              sourceRecordIds: ['rec-tool-2'],
+            },
+          ],
+        },
+      ];
+      expect(chatTarget(messages, tools[0]!)).toEqual({
+        id: 'msg-turn-1',
+        callId: 'turn-1:item_tool_1',
+        records: ['rec-tool-1'],
+      });
+      expect(chatTarget(messages, tools[1]!)).toEqual({
+        id: 'msg-turn-2',
+        callId: 'turn-2:item_tool_2',
+        records: ['rec-tool-2'],
+      });
     });
   });
 });
