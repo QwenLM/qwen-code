@@ -209,7 +209,13 @@ describe('main CI failure issue workflow', () => {
     ['Managed Agent gate', 'pull_request_review', 'feature', 'failure', true],
     ['Managed Agent gate', 'pull_request', 'feature', 'failure', true],
     ['Managed Agent gate', 'pull_request', 'feature', 'cancelled', false],
-    ['Managed Agent gate', 'pull_request_review', 'feature', 'cancelled', false],
+    [
+      'Managed Agent gate',
+      'pull_request_review',
+      'feature',
+      'cancelled',
+      false,
+    ],
     ['Qwen Code CI', 'pull_request', 'feature', 'failure', false],
     ['Managed Agent gate', 'pull_request_review', 'feature', 'success', false],
   ])(
