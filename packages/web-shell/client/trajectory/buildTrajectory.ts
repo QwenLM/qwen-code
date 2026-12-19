@@ -50,7 +50,7 @@ const INJECTED_USER_SOURCES: ReadonlySet<string> = new Set([
  * expand subagent identity, so unlike a request frame there is no
  * `subagentId` field to read.
  */
-function subagentIdFromPromptId(promptId?: string): string | undefined {
+export function subagentIdFromPromptId(promptId?: string): string | undefined {
   if (promptId === undefined) return undefined;
   const parts = promptId.split('#');
   if (parts.length !== 3) return undefined;

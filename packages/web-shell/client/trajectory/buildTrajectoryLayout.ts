@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { subagentIdFromPromptId } from './buildTrajectory';
 import type {
   Trajectory,
   TrajectoryRow,
@@ -22,6 +23,7 @@ export interface TrajectoryLayout {
   groups: Set<string>;
   groupIdentities: Map<string, string>;
   unresolvedParents: Set<string>;
+  workflowOrigins: Map<string, TrajectoryToolRow>;
 }
 
 function persistentIdentity(row: TrajectoryRow): string | undefined {
@@ -55,6 +57,47 @@ function parentReferences(
   ];
 }
 
+function earlierWorkflow(
+  row: TrajectoryRow,
+  uniqueCalls: ReadonlyMap<string, TrajectoryToolRow | undefined>,
+): TrajectoryToolRow | undefined {
+  if (row.depth !== 1 || (row.kind !== 'request' && row.kind !== 'tool'))
+    return undefined;
+  const [callId, blockId] = parentReferences(row);
+  if (!callId?.trim()) return undefined;
+  const parent = uniqueCalls.get(callId);
+  if (
+    !parent ||
+    parent.turnIndex >= row.turnIndex ||
+    parent.depth !== 0 ||
+    parent.block.toolName !== 'workflow' ||
+    parent.block.parentToolCallId !== undefined ||
+    parent.block.parentBlockId !== undefined ||
+    parent.block.subagentType !== undefined ||
+    (parent.block.agent &&
+      (parent.block.agent.kind !== 'root' || parent.block.agent.depth !== 0)) ||
+    (blockId !== undefined && blockId !== parent.block.id)
+  )
+    return undefined;
+  if (row.kind === 'request') {
+    const encoded = /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(
+      row.subagentId ?? '',
+    )?.[1];
+    const promptAgent = subagentIdFromPromptId(row.promptId);
+    if (
+      encoded !== callId ||
+      (promptAgent !== undefined && promptAgent !== row.subagentId)
+    )
+      return undefined;
+  } else if (
+    row.block.agent &&
+    (row.block.agent.kind !== 'subagent' || row.block.agent.depth !== 1)
+  ) {
+    return undefined;
+  }
+  return parent;
+}
+
 export function buildTrajectoryLayout(
   trajectory: Trajectory,
 ): TrajectoryLayout {
@@ -63,9 +106,15 @@ export function buildTrajectoryLayout(
   const groups = new Set<string>();
   const groupIdentities = new Map<string, string>();
   const unresolvedParents = new Set<string>();
+  const workflowOrigins = new Map<string, TrajectoryToolRow>();
+  const uniqueCalls = new Map<string, TrajectoryToolRow | undefined>();
   const byKey = new Map(trajectory.rows.map((row) => [row.key, row]));
   const uniqueIdentities = new Map<string, string | undefined>();
   for (const row of trajectory.rows) {
+    if (row.kind === 'tool') {
+      const callId = row.block.toolCallId;
+      uniqueCalls.set(callId, uniqueCalls.has(callId) ? undefined : row);
+    }
     const identity = persistentIdentity(row);
     if (identity !== undefined)
       uniqueIdentities.set(
@@ -155,8 +204,11 @@ export function buildTrajectoryLayout(
       if (
         requestKey === undefined &&
         (row.depth > 0 || parentReferences(row).some((id) => id !== undefined))
-      )
-        unresolvedParents.add(row.key);
+      ) {
+        const origin = earlierWorkflow(row, uniqueCalls);
+        if (origin) workflowOrigins.set(row.key, origin);
+        else unresolvedParents.add(row.key);
+      }
       const parents = [turnKey];
       if (requestKey !== undefined && requestKey !== row.key) {
         parents.push(requestKey);
@@ -173,7 +225,14 @@ export function buildTrajectoryLayout(
       if (groups.has(key)) groupIdentities.set(key, identity);
     }
   }
-  return { rows, ancestors, groups, groupIdentities, unresolvedParents };
+  return {
+    rows,
+    ancestors,
+    groups,
+    groupIdentities,
+    unresolvedParents,
+    workflowOrigins,
+  };
 }
 
 /** Range context is computed before collapse, so hiding never changes a hit. */
