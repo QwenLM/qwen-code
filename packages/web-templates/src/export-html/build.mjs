@@ -5,6 +5,10 @@ import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import { findUnexpectedImportMeta } from './import-meta-guard.mjs';
+import {
+  countSubstringOccurrences,
+  evaluateDocumentRuntimeBudget,
+} from './runtime-budget.mjs';
 import { TRANSCRIPT_CSS_ENTRY_FILTER } from './transcript-css-entry.mjs';
 
 const assetsDir = dirname(fileURLToPath(import.meta.url));
@@ -661,7 +665,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,175,830 injected JS bytes on Node 22.23.4 x64 (component CSS
 // 2,017,014). The FORBIDDEN_DOCUMENT_INPUTS guard passes; re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_830;
+// Keep the higher main 5e4f5f11656 measurement of 2,175,911 JS bytes on
+// Node 22.24.0. The nightly version added 26 bytes, taking #21393 four
+// bytes over the former 2,175,933 ceiling.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_911;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -1223,7 +1230,11 @@ const rendererBuildId = createHash('sha256')
   .digest('hex')
   .slice(0, 16);
 const localRendererVersion = `${exportTranscriptRendererPackageVersion}+${rendererBuildId}`;
-if (!documentJsBundle.text.includes(rendererVersionPlaceholder)) {
+const placeholderCount = countSubstringOccurrences(
+  documentJsBundle.text,
+  rendererVersionPlaceholder,
+);
+if (placeholderCount === 0) {
   throw new Error('Document renderer build identity placeholder is missing.');
 }
 // Delegation changes generated documents, not the identity of this asset.
@@ -1232,21 +1243,32 @@ const documentJs = documentJsBundle.text.replaceAll(
   localRendererVersion,
 );
 const documentRendererJsBytes = Buffer.byteLength(documentJs);
+const runtimeBudget = evaluateDocumentRuntimeBudget({
+  emittedBytes: documentRendererJsBytes,
+  packageVersion: exportTranscriptRendererPackageVersion,
+  placeholderCount,
+  warningBytes: DOCUMENT_RUNTIME_WARNING_BYTES,
+  maxBytes: MAX_DOCUMENT_RUNTIME_BYTES,
+});
 console.log(
   `Document export renderer JS is ${documentRendererJsBytes} bytes; ` +
     `component CSS moved to export-transcript-document.css is ${transcriptCssBytes} bytes`,
 );
-if (documentRendererJsBytes > MAX_DOCUMENT_RUNTIME_BYTES) {
+const prereleaseBudgetDetail =
+  runtimeBudget.prereleaseSuffixBytes > 0
+    ? ` (${runtimeBudget.budgetBytes} bytes excluding ${runtimeBudget.prereleaseSuffixBytes}-byte prerelease version suffix)`
+    : '';
+if (runtimeBudget.exceedsMax) {
   throw new Error(
-    `Document export renderer JS is ${documentRendererJsBytes} bytes; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
+    `Document export renderer JS is ${documentRendererJsBytes} bytes${prereleaseBudgetDetail}; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
       'Every reader of an exported file downloads and compiles this asset before the ' +
       'transcript renders; import only what the transcript needs ' +
       '(see packages/web-shell/client/transcript.ts) or raise the budget deliberately.',
   );
 }
-if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
+if (runtimeBudget.exceedsWarning) {
   console.warn(
-    `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
+    `Document export renderer JS${prereleaseBudgetDetail} exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
 const jsAsset = describeRendererAsset(

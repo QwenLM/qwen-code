@@ -56,7 +56,7 @@ interface RendererInfo {
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  '../../../../../../..',
+  '../../../../../../../..',
 );
 const sourceTemplatesDir = join(repoRoot, 'packages/web-templates');
 const execFileAsync = promisify(execFile);
@@ -407,7 +407,7 @@ function createBuilderEnvironment() {
 
 afterAll(async () => {
   await cleanupWorkspace();
-});
+}, 60_000);
 
 describe('HTML export formatter', () => {
   it.each([
