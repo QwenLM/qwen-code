@@ -6,9 +6,14 @@ import {
   isManagedSessionRunning,
   type ManagedAgentSessionSummary,
 } from './managed-agent-provider';
-import { matchesManagedSearchQuery } from './managed-sidebar-bridge';
+import {
+  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS,
+  matchesManagedSearchQuery,
+  replaceManagedSessionCatalog,
+} from './managed-sidebar-bridge';
 
-export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS = 300;
+export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
+  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
 
 export interface ManagedSessionListScope {
   readonly provider: unknown;
@@ -20,7 +25,7 @@ export interface ManagedSessionListScope {
 export function planManagedSessionListFetch(
   prev: ManagedSessionListScope | undefined,
   next: ManagedSessionListScope,
-  options: { gateway: boolean; titleQuery: string },
+  options: { gateway: boolean; home?: boolean; titleQuery: string },
 ): {
   catalogChanged: boolean;
   preserveSessions: boolean;
@@ -33,12 +38,13 @@ export function planManagedSessionListFetch(
       prev.archiveState !== next.archiveState);
   const revisionChanged =
     prev !== undefined && prev.listRevision !== next.listRevision;
+  const debouncedSurface = options.gateway || Boolean(options.home);
   return {
     catalogChanged,
-    preserveSessions: options.gateway && !catalogChanged,
+    preserveSessions: debouncedSurface && !catalogChanged,
     delayMs:
       prev !== undefined &&
-      options.gateway &&
+      debouncedSurface &&
       !catalogChanged &&
       !revisionChanged &&
       Boolean(options.titleQuery)
@@ -47,18 +53,7 @@ export function planManagedSessionListFetch(
   };
 }
 
-export function replaceManagedSessionPage(
-  current: readonly ManagedAgentSessionSummary[],
-  page: readonly ManagedAgentSessionSummary[],
-): ManagedAgentSessionSummary[] {
-  const known = new Map(current.map((session) => [session.sessionId, session]));
-  return page.map((session) => {
-    const previous = known.get(session.sessionId);
-    return previous && previous.updatedAt >= session.updatedAt
-      ? previous
-      : session;
-  });
-}
+export const replaceManagedSessionPage = replaceManagedSessionCatalog;
 
 export function syncManagedSessionSummary(
   rows: ManagedAgentSessionSummary[],

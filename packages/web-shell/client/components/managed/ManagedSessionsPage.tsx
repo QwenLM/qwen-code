@@ -1785,19 +1785,21 @@ function ManagedSessionsContent({
   }, [pending, sessionId, detail.summary, interactive]);
 
   const listTitleQuery = provider.titleSearch
-    ? home
-      ? navigationSearch
-      : (titleQuery ?? '').trim()
+    ? (home ? navigationSearch : (titleQuery ?? '')).trim()
     : '';
   const searching = gateway && Boolean(listTitleQuery);
   const [settledListQuery, setSettledListQuery] = useState('');
   const prevListScope = useRef<ManagedSessionListScope | undefined>(undefined);
   useEffect(() => {
-    if (hostSessionOnly) return;
+    if (hostSessionOnly) {
+      prevListScope.current = undefined;
+      return;
+    }
     const scope = { provider, clientId, archiveState, listRevision };
     const { catalogChanged, preserveSessions, delayMs } =
       planManagedSessionListFetch(prevListScope.current, scope, {
         gateway,
+        home,
         titleQuery: listTitleQuery,
       });
     prevListScope.current = scope;
@@ -1835,12 +1837,17 @@ function ManagedSessionsContent({
           setListLoaded(true);
         })
         .catch((failure: unknown) => {
-          if (!abort.signal.aborted)
+          if (!abort.signal.aborted) {
+            if (preserveSessions) {
+              setSessions([]);
+              setSettledListQuery('');
+            }
             setListError({
               ...(failure instanceof JavaManagedAgentHttpError
                 ? { httpError: failure }
                 : {}),
             });
+          }
         })
         .finally(() => {
           if (!abort.signal.aborted) setListLoading(false);
@@ -1849,7 +1856,7 @@ function ManagedSessionsContent({
     const timer = delayMs ? setTimeout(runFetch, delayMs) : undefined;
     if (!delayMs) runFetch();
     return () => {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       abort.abort();
     };
   }, [
@@ -1860,6 +1867,7 @@ function ManagedSessionsContent({
     archiveState,
     listTitleQuery,
     hostSessionOnly,
+    home,
   ]);
 
   useEffect(() => {
@@ -2680,6 +2688,13 @@ function ManagedSessionsContent({
     setError(undefined);
   }
 
+  const retrySearch = useCallback(() => {
+    setListRevision((current) => current + 1);
+  }, []);
+  const activeManagedWorkspaceId =
+    sessionWorkspaceId === null
+      ? undefined
+      : (sessionWorkspaceId ?? workspaceId);
   const grouped = (home || gateway) && provider.workspaceBinding;
   const {
     navigationSessions,
@@ -2696,6 +2711,10 @@ function ManagedSessionsContent({
     onWorkspacesChange,
     onSidebarSnapshotChange,
     onSelectSession: openSession,
+    searchLoading: listLoading,
+    searchFailed: Boolean(listError),
+    onRetrySearch: retrySearch,
+    activeWorkspaceId: activeManagedWorkspaceId,
   });
 
   const navigation = (
@@ -4600,7 +4619,7 @@ function ManagedSessionsContent({
       archiveState={provider.lifecycle ? archiveState : undefined}
       onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
       searchError={listError}
-      onRetrySearch={() => setListRevision((current) => current + 1)}
+      onRetrySearch={retrySearch}
       onSelectSession={openSession}
     >
       {page}
