@@ -175,7 +175,7 @@ async function snapshotDirectoryEntry(
   } catch {
     return null;
   }
-  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+  if (!stat.isDirectory()) {
     return null;
   }
   const git = await fingerprintGitEntry(dir);

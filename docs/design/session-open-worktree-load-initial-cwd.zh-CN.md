@@ -38,7 +38,7 @@
 - 要求为严格 Part 4A sidecar（`workspaceCwd !== undefined`、`supersededBy === undefined`、`worktreeRemoved === undefined`）并已持有 `heldWorktreeOwnershipLockKey`。
 - 校验 `fs.realpathSync(sidecar.workspaceCwd) === realWorkspace`、`fs.realpathSync(sidecar.originalCwd)` 位于 `workspaceRoots`（`[realWorkspace, realRepoTop?]`）内，且 `realTarget === heldWorktreeOwnershipLockKey`。
 - 对每个候选 `baseDir` 单独调用 `isWorktreePathInManagedRoots(realTarget, [baseDir], parsedWorktreeRoot)` 构建 `allowedRoots`，确保只透传通过包含与 symlink/junction 围栏校验的规范化托管根目录。
-- 通过 `fs.promises.lstat(realTarget)` 确认目标为磁盘上的真实目录（`isDirectory() && !isSymbolicLink()`），避免普通文件或已删除路径进入 ACP `initial-cwd` 路径。
+- 通过 `fs.promises.lstat(realTarget)` 确认目标为磁盘上的真实目录（`lstat` 的 `isDirectory()`，同步拒绝符号链接与非目录），避免普通文件或已删除路径进入 ACP `initial-cwd` 路径。
 - 通过 `readWorktreeSessionMarkerStrict(realTarget)` 确认归属 marker 为 `{ state: 'valid', sessionId: restoredStorageSessionId }`。若 marker 缺失（例如非 Channel 恢复等待子进程补写自愈）或归属其他会话，则省略 `initialCwd`，回退到既有恢复后对账路径。
 
 当 `initialCwd` 校验通过后，随 `deferAutomaticWorkUntilCwdRestore: true` 一并传给 `runtime.bridge.loadSession(...)` 与 `runtime.bridge.resumeSession(...)`。

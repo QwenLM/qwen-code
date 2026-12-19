@@ -308,7 +308,7 @@ async function resolveInitialWorktreeCwdForRestore(params: {
       return undefined;
     }
     const targetStat = await fs.promises.lstat(realTarget);
-    if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) {
+    if (!targetStat.isDirectory()) {
       return undefined;
     }
     const marker = await readWorktreeSessionMarkerStrict(realTarget);

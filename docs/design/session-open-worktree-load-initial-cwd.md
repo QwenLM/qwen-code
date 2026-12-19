@@ -38,7 +38,7 @@ In `restoreSessionCore`, after acquiring the worktree ownership lock (`acquireWo
 - Requires a strict Part 4A sidecar (`workspaceCwd !== undefined`, `supersededBy === undefined`, `worktreeRemoved === undefined`) and a held `heldWorktreeOwnershipLockKey`.
 - Verifies `fs.realpathSync(sidecar.workspaceCwd) === realWorkspace`, `fs.realpathSync(sidecar.originalCwd)` is in `workspaceRoots` (`[realWorkspace, realRepoTop?]`), and `realTarget === heldWorktreeOwnershipLockKey`.
 - Computes `allowedRoots` by checking `isWorktreePathInManagedRoots(realTarget, [baseDir], parsedWorktreeRoot)` per candidate `baseDir` so only containment-verified canonical managed roots are forwarded.
-- Verifies `fs.promises.lstat(realTarget)` is a real directory (`isDirectory() && !isSymbolicLink()`), preventing non-directory or missing paths from reaching ACP `initial-cwd` validation.
+- Verifies `fs.promises.lstat(realTarget)` is a real directory (`isDirectory()` on `lstat`, rejecting symlinks and non-directories), preventing non-directory or missing paths from reaching ACP `initial-cwd` validation.
 - Verifies `readWorktreeSessionMarkerStrict(realTarget)` returns `{ state: 'valid', sessionId: restoredStorageSessionId }`. If the marker is missing (e.g. a non-Channel restore awaiting child-side marker healing) or belongs to another session, `initialCwd` is omitted so the existing post-restore reconciliation path runs unchanged.
 
 When `initialCwd` is resolved, it is passed to both `runtime.bridge.loadSession(...)` and `runtime.bridge.resumeSession(...)` alongside `deferAutomaticWorkUntilCwdRestore: true`.
