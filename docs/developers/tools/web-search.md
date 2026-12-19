@@ -791,3 +791,23 @@ Replace `${PARALLEL_API_KEY}` with your actual API key, or set it as an environm
 Without an API key, use Method 1 or Method 2 and omit the `Authorization` header; sending an unset `${PARALLEL_API_KEY}` header returns HTTP 401.
 
 ---
+
+### WebRouter
+
+WebRouter runs as a local stdio MCP server and routes web searches and page-reading requests to external services. Without provider credentials, the default router tries keyless services in order. Search stops at the first service that returns results. Page reading can retry URLs that a service could not read.
+
+- `search` can send the query to Nimble (`sdk.nimbleway.com`), Tavily (`api.tavily.com`), You.com MCP (`api.you.com`), Exa MCP (`mcp.exa.ai`), Parallel Search MCP (`search.parallel.ai`), and Keenable (`api.keenable.ai`), in that order.
+- `extract` can send page URLs to Nimble (`sdk.nimbleway.com`), Tavily (`api.tavily.com`), Jina Reader (`r.jina.ai`), Firecrawl (`api.firecrawl.dev`), and Keenable (`api.keenable.ai`), in that order.
+
+Local stdio carries requests between Qwen Code and WebRouter. The fallback services still receive the queries or URLs sent to them. The server can pick up credentials from its environment and configured or discovered `.env` files. Run it without those credentials to use the keyless routes. If you configure credentials, eligible authenticated services can also receive requests and may charge for them. See the [WebRouter MCP documentation](https://docs.webrouter.net/mcp-server) for credential sources and routing options.
+
+#### Setup
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) so `uvx` is available on your PATH. Register the server, then confirm it shows as connected:
+
+```bash
+qwen mcp add web-router uvx --from "webrouter[mcp]" web-router-mcp
+qwen mcp list
+```
+
+In Qwen Code, try asking “Use WebRouter to find the Python pathlib documentation.” Use the `search` tool for queries and `extract` for URLs you already have.
