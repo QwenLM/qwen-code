@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore、Ink TUI、OpenTUI 和 ACP 已删除各自的当前 loop（第 5 步）。
+- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已运行在共享 loop 上（PR 6c），Hosted Harness 的模型轮同样如此，两者都已删除各自的当前轮次。headless、AgentCore、Ink TUI、OpenTUI 和 ACP 已删除各自的当前 loop（第 5 步）。随后 K 块删除了内核取代的部分：共享 loop 的过程式路径、`experimental.unifiedAgentLoop` 与 `experimental.eventBusAgentLoop` 两个设置及其环境变量，以及 loop 路径标记。headless、ACP、两个 TUI 和 AgentCore 现在只运行在事件总线内核上；speculation 和 Hosted Harness 通过共享 loop 发送模型轮。
 - **日期**：2026-10-23，基于 upstream `779a4d5d0d`。
 - **相关**：
   - 跟踪 issue #15327，剩余步骤、灰度和能力台账的跟踪 issue #17045，以及承载其留出工作的后续 issue #17284；
@@ -552,7 +552,7 @@ headless 套件把每个子代理场景在两个设置都开启时再跑一次�
 
 ### speculation 迁到共享 loop（PR 6）
 
-speculation 的 `runSpeculativeLoop`（`speculation.ts`）在用户确认前，用带写时复制文件隔离的 forked `LlmChat` 预先运行被接受的建议。它在该 chat 上发出每一轮并自行解析 chunk，再把这一轮的调用交给自己的工具门（boundary/redirect）并直接执行，不经过 scheduler。PR 6a 只迁移模型轮：开启设置时，`runSpeculationModelRound` 经 `turnModelRound(chat, model, { throwErrors: true })` 在 `runModelRound` 上发出，并从这一轮的事件重建可见文本与 function-call parts；工具门、直接执行、overlay 写入与 boundary 处理均不变。`throwErrors` 使失败的请求继续 reject，从而 `startSpeculation` 置 `aborted` 并清理 overlay，与 raw-chunk 路径一致。
+speculation 的 `runSpeculativeLoop`（`speculation.ts`）在用户确认前，用带写时复制文件隔离的 forked `LlmChat` 预先运行被接受的建议。它在该 chat 上发出每一轮并自行解析 chunk，再把这一轮的调用交给自己的工具门（boundary/redirect）并直接执行，不经过 scheduler。PR 6a 只迁移模型轮：开启设置时，`runSpeculationModelRound` 经 `turnModelRound(chat, model, { throwErrors: true })` 在 `runModelRound` 上发出，并从这一轮的事件重建可见文本与 function-call parts；工具门、直接执行、overlay 写入与 boundary 处理均不变。`throwErrors` 使失败的请求继续 reject，从而 `startSpeculation` 置 `aborted` 并清理 overlay，与原先的 raw-chunk 路径一致。
 
 | speculation 现状                                      | 开启设置后                                                           |
 | ----------------------------------------------------- | -------------------------------------------------------------------- |
@@ -563,7 +563,9 @@ speculation 的 `runSpeculativeLoop`（`speculation.ts`）在用户确认前，�
 | 无 name 的 function call 被丢弃                       | 同样丢弃：守卫读原始 name，而非 `Turn` 的 `undefined_tool_name` 占位 |
 | 请求不带 abort 信号；取消时返回迭代器                 | 请求带上 abort 信号，取消同时中止在飞请求                            |
 
-`speculation.test.ts` 的单元套件以设置开/关各跑一次纯文本轮、单调用、双调用批与 thought part，比较所得的历史、工具执行与状态；分支标记钉住共享轮仅在开启设置时运行。事件接缝测试覆盖全新重试、不带标志的重试、续传重试、模型回退、失败请求（两臂均 aborted 且清理 overlay）、无 name 调用、无 id 调用、双文本 part 的 chunk，以及请求体（先是建议、后是工具结果）、prompt id 与 abort 信号。speculation 在集成对拍套件中没有条目：它的门槛是单元对拍套件（[PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)，#17324）。
+`speculation.test.ts` 的单元套件跑纯文本轮、单调用、双调用批与 thought part，钉住所得的历史、工具执行与状态。事件接缝测试覆盖全新重试、不带标志的重试、续传重试、模型回退、失败请求（aborted 且清理 overlay）、无 name 调用、无 id 调用、双文本 part 的 chunk，以及请求体（先是建议、后是工具结果）、prompt id 与 abort 信号。speculation 在集成对拍套件中没有条目：它的门槛是单元对拍套件（[PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)，#17324）。
+
+第 5 步删除 speculation 的 raw-chunk 轮次：每一轮都运行在共享 loop 上，`experimental.unifiedAgentLoop` 对 speculation 不再生效。原先比较两种轮次的用例改为对共享轮断言固定的期望值，分支标记随它钉住的开关一起删除；对共享轮做的变异检查在这一改动前后抓到的变异相同。
 
 ## 迁移计划
 
