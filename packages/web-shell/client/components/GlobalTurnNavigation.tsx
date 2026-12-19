@@ -19,10 +19,12 @@ import type {
   DaemonSessionTurnBookmark,
   DaemonSessionTurnChapter,
 } from '@qwen-code/sdk/daemon';
-import type {
-  DaemonTurnBookmarkFallback,
-  DaemonTurnNavigationSnapshot,
-  DaemonHistoryNavigationStore,
+import {
+  indexedEntries,
+  turnLabelForOrdinal,
+  type DaemonTurnBookmarkFallback,
+  type DaemonTurnNavigationSnapshot,
+  type DaemonHistoryNavigationStore,
 } from '../daemon/session/turn-navigation-store';
 import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
 import { useI18n } from '../i18n';
@@ -243,12 +245,7 @@ export function GlobalTurnNavigation({
     rowAtOffset(chapterRows, clampedTop + height) + 1 + OVERSCAN,
   );
   const entries = useMemo(
-    () =>
-      new Map(
-        [...state.indexPages.values()].flatMap((page) =>
-          page.turns.map((entry) => [entry.ordinal, entry] as const),
-        ),
-      ),
+    () => indexedEntries(state.indexPages),
     [state.indexPages],
   );
 
@@ -393,10 +390,12 @@ export function GlobalTurnNavigation({
               const bookmark = bookmarkedByOrdinal.get(ordinal);
               const isBookmarked = !chapter && bookmark !== undefined;
               const turnId = entry?.turnId ?? bookmark?.turnId;
-              const label =
-                entry?.label ??
-                bookmark?.label ??
-                state.provisionalTurns[ordinal - state.totalTurns]?.label;
+              const label = turnLabelForOrdinal(
+                state,
+                entries,
+                ordinal,
+                bookmark?.label,
+              );
               const title = [
                 t('timeline.turnPrefix', { index: ordinal + 1 }),
                 isBookmarked ? t('timeline.bookmarked') : undefined,

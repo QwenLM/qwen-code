@@ -19,6 +19,7 @@ const live = vi.hoisted(() => ({
   blocks: [] as readonly DaemonTranscriptBlock[],
   listeners: new Set<() => void>(),
   options: [] as Array<{ structuralOnly?: boolean } | undefined>,
+  pinnedPrompt: undefined as boolean | undefined,
   viewportMessages: [] as readonly unknown[],
   rewindBlocks: [] as readonly DaemonTranscriptBlock[],
   minigameActivity: undefined as unknown,
@@ -55,7 +56,11 @@ vi.mock('../hooks/useMessages', () => ({
 }));
 
 vi.mock('./TranscriptViewport', () => ({
-  TranscriptViewport: (props: { messages: readonly unknown[] }) => {
+  TranscriptViewport: (props: {
+    messages: readonly unknown[];
+    pinnedPrompt?: boolean;
+  }) => {
+    live.pinnedPrompt = props.pinnedPrompt;
     live.viewportMessages = props.messages;
     return null;
   },
@@ -156,6 +161,19 @@ describe('Live transcript wrappers', () => {
     expect(live.viewportMessages.map((m) => (m as { id: string }).id)).toEqual([
       'live-1',
     ]);
+  });
+
+  it('pins prompts by default and respects an explicit opt-out', () => {
+    const props = {
+      sessionKey: 's1',
+      recapMessage: null,
+      messagesRef: { current: [] },
+      t,
+    };
+    mount(<LiveMessageList {...props} />);
+    expect(live.pinnedPrompt).toBe(true);
+    rerender(<LiveMessageList {...props} pinnedPrompt={false} />);
+    expect(live.pinnedPrompt).toBe(false);
   });
 
   it('LiveMessageList forwards transcript blocks to its host on change', () => {

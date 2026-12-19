@@ -1883,7 +1883,10 @@ export function createDaemonSessionActions({
         if (active?.controller === ctrl) active.promptId = accepted.promptId;
         onPromptAdmitted?.(session, {
           promptId: accepted.promptId,
-          label: text,
+          label: livePromptLabel(
+            text,
+            displayedImages.length + displayedFiles.length,
+          ),
           ...(optimisticBlockId ? { blockId: optimisticBlockId } : {}),
         });
         if (
@@ -2333,7 +2336,10 @@ export function createDaemonSessionActions({
       }
       onPromptAdmitted?.(session, {
         promptId: accepted.promptId,
-        label: text,
+        label: livePromptLabel(
+          text,
+          displayedImages.length + displayedFiles.length,
+        ),
         ...(optimisticBlockId ? { blockId: optimisticBlockId } : {}),
       });
       if (options?.signal?.aborted) {
@@ -4980,6 +4986,11 @@ function waitForAcceptedPromptCompletion(
     });
     controller.signal.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+// Match projectNavigationLabel until the persisted index replaces this turn.
+function livePromptLabel(text: string, attachmentCount: number): string {
+  return attachmentCount > 0 && !text.trim() ? 'Prompt' : text;
 }
 
 /**
