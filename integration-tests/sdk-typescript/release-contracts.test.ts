@@ -259,8 +259,9 @@ describe('SDK release contracts', () => {
     expect(findSystemMessage(messages, 'init')?.mcp_servers).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: serverName })]),
     );
+    const results = findToolResults(messages, 'tool_call');
     expect(
-      findToolResults(messages, 'tool_call').map(({ content, isError }) => ({
+      results.map(({ content, isError }) => ({
         content,
         isError,
       })),
@@ -268,6 +269,24 @@ describe('SDK release contracts', () => {
       { content: '15', isError: false },
       { content: '30', isError: false },
     ]);
+    const requests = server.requests.filter(
+      ({ body }) => body['stream'] === true,
+    );
+    // The first two requests prompt tool_search and the first tool_call.
+    for (const [index, { toolUseId, content }] of results.entries()) {
+      const history = requests[index + 2]?.body['messages'] as Array<{
+        role: string;
+        tool_call_id?: string;
+        content: unknown;
+      }>;
+      const reply = history.find(
+        (message) =>
+          message.role === 'tool' && message.tool_call_id === toolUseId,
+      );
+      expect([content, [{ type: 'text', text: content }]]).toContainEqual(
+        reply?.content,
+      );
+    }
     expect(getAssistantText(messages)).toContain('The result is 30.');
   });
 });
