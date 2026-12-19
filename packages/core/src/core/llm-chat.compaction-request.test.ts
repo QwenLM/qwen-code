@@ -408,6 +408,14 @@ describe('the request sent after a compaction', () => {
       fillsWindow: true,
     },
     {
+      trigger: 'context-overflow retry reseeding the memory catalog',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_000,
+      sendsStartupContext: false,
+      restoresStartupContext: false,
+      catalog: 'memory '.repeat(500),
+    },
+    {
       trigger: 'context-overflow retry without startup context',
       providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
       compactedTokens: 30_000,
@@ -435,6 +443,7 @@ describe('the request sent after a compaction', () => {
       systemTokens,
       restoresStartupContext = true,
       fillsWindow = false,
+      catalog,
     }) => {
       const contextWindowSize = 32_768;
       const reactive = providerError !== undefined;
@@ -485,6 +494,7 @@ describe('the request sent after a compaction', () => {
         generateContentStream,
         configuredWindow ?? contextWindowSize,
       );
+      if (catalog) config.getAutoMemoryContext = () => catalog;
       const chat = new LlmChat(
         config,
         systemTokens ? { systemInstruction: 's'.repeat(systemTokens * 4) } : {},
@@ -510,6 +520,8 @@ describe('the request sent after a compaction', () => {
 
       const requestCount = reactive ? 2 : 1;
       expect(generateContentStream).toHaveBeenCalledTimes(requestCount);
+      if (catalog)
+        expect(sentContents(generateContentStream, 1)).toContain(catalog);
       expect(
         sentContents(generateContentStream, requestCount - 1).includes(
           'skills ',

@@ -14,6 +14,7 @@ import {
   appendAutoMemorySnapshot,
   EMPTY_AUTO_MEMORY_CATALOG,
   getAutoMemorySnapshot,
+  restoreMemoryCatalogs,
   withoutAutoMemorySnapshots,
 } from './request-context.js';
 import { buildAutoMemoryIndexContext } from './prompt.js';
@@ -231,6 +232,84 @@ describe('retained memory snapshots', () => {
       smallWindow,
     );
     expect(getAutoMemorySnapshot(history, promotedCatalog)).toBeDefined();
+  });
+});
+
+describe('incremental legacy catalogs', () => {
+  const entries = Array.from(
+    { length: 40 },
+    (_, i) => `- [Note ${i}](notes/${i}.md) — saved detail`,
+  );
+  const render = (lines: string[]) =>
+    buildAutoMemoryIndexContext('/project', lines.join('\n'), {
+      memoryDir: '/user',
+      indexContent: entries[0],
+    });
+
+  it('reconstructs each visible set across eviction, return, reorder and an empty reset', () => {
+    const history: Content[] = [];
+    const send = (lines: string[]) => {
+      const snapshot = getAutoMemorySnapshot(history, render(lines))!;
+      appendAutoMemorySnapshot(history, snapshot);
+      expect(
+        getAutoMemorySnapshot(
+          structuredClone(history),
+          render([...lines].reverse()),
+        ),
+      ).toBeUndefined();
+      return snapshot.text!;
+    };
+    const baseline = send(entries);
+    const replacement = '- [New](notes/new.md) — new detail';
+    const change = send([...entries.slice(1), replacement]);
+    expect(change).toContain('Remove notes/0.md');
+    expect(change).toContain(replacement);
+    expect(change).not.toContain('/user');
+    expect(send(entries)).toContain('Remove notes/new.md');
+    expect(
+      getAutoMemorySnapshot(history, EMPTY_AUTO_MEMORY_CATALOG)?.text,
+    ).toContain(EMPTY_AUTO_MEMORY_CATALOG);
+    expect(
+      getAutoMemorySnapshot(history, render([...entries, '> WARNING: more']))
+        ?.text,
+    ).toContain('full snapshot');
+    expect(
+      getAutoMemorySnapshot(history, render([...entries, entries[0]]))?.text,
+    ).toContain('full snapshot');
+    expect(history[0].parts?.[0].text).toBe(baseline);
+  });
+
+  it('re-anchors after eight updates and rejects a missing intermediate link', () => {
+    const history: Content[] = [];
+    for (let i = 0; i <= 9; i++) {
+      const next = render([`- [Version ${i}](v.md)`, ...entries]);
+      const part = getAutoMemorySnapshot(history, next)!;
+      expect(part.text).toContain(
+        i === 0 || i === 9 ? 'full snapshot' : 'update v1',
+      );
+      appendAutoMemorySnapshot(history, part);
+      expect(getAutoMemorySnapshot(history, next)).toBeUndefined();
+    }
+    const parts = history[0].parts!;
+    const corrupt = [
+      { role: 'user', parts: [{ ...parts[1], text: 1 }] },
+    ] as unknown as Content[];
+    expect(restoreMemoryCatalogs(corrupt)).toEqual([]);
+    const broken = [
+      { role: 'user', parts: [{ text: 'ask' }, parts[0], parts[2]] },
+    ];
+    expect(restoreMemoryCatalogs(broken)).toEqual([
+      { role: 'user', parts: [{ text: 'ask' }] },
+    ]);
+    expect(getAutoMemorySnapshot(broken, render(entries))?.text).toContain(
+      'full snapshot',
+    );
+    expect(
+      restoreMemoryCatalogs([
+        ...broken,
+        { role: 'user', parts: [parts[9]] },
+      ]).at(-1)?.parts,
+    ).toEqual([parts[9]]);
   });
 });
 

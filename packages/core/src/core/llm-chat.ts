@@ -141,6 +141,8 @@ import {
   appendAutoMemorySnapshot,
   findLatestAutoMemorySnapshot,
   getAutoMemorySnapshot,
+  isMemoryCatalogUpdate,
+  restoreMemoryCatalogs,
   withoutAutoMemorySnapshots,
 } from '../memory/request-context.js';
 import {
@@ -2647,6 +2649,7 @@ export class LlmChat {
         withoutCompactionTranscriptHint(history),
       );
     }
+    this.history = restoreMemoryCatalogs(this.history);
     validateHistory(this.history);
     markCompressedHistory(this.history);
     this.redactApprovedPlansFromLoadedHistory();
@@ -3712,6 +3715,17 @@ export class LlmChat {
     ) => {
       // The consumer can reinstall copies of the history at COMPRESSED.
       currentUserContent = this.history.at(-1);
+      // Reactive compression can retain a prompt but drop its catalog base.
+      // Include the replacement before fitting the retry's output budget.
+      const reseed = getAutoMemorySnapshot(
+        this.history,
+        this.config.getAutoMemoryContext?.() ?? '',
+      );
+      if (reseed) {
+        budget.promptEstimate += estimateContentTokens([
+          { role: 'user', parts: [reseed] },
+        ]);
+      }
       const { startupContextLengthToSkip, maxOutputTokens } =
         fitRestoredStartupContext(
           this.history,
@@ -3766,6 +3780,16 @@ export class LlmChat {
         // gap where `lastPromptTokenCount === 0` and the gate would otherwise
         // see only the stale prior-turn count (0).
         let userContent = createUserContent(params.message);
+        // A replayed update may lose its predecessor during compression.
+        // Regenerate it against the surviving chain at each budget boundary.
+        if (userContent.parts?.some(isMemoryCatalogUpdate)) {
+          userContent = {
+            ...userContent,
+            parts: userContent.parts.filter(
+              (part) => !isMemoryCatalogUpdate(part),
+            ),
+          };
+        }
         // Restored responses have no original-size provenance. Never infer it from a preview.
         userContent = {
           ...userContent,
@@ -7264,6 +7288,7 @@ export class LlmChat {
     this.toolBudgetUsageAnchor = undefined;
     this.toolBudgetFixedInputVersion++;
     this.historyReplacementRevision++;
+    history = restoreMemoryCatalogs(history);
     markCompressedHistory(history);
     this.history = history;
     this.permissionContextEnabled ||= !!findLatestPermissionContext(history);

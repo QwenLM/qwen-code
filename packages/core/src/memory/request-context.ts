@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import type { Content, Part } from '@google/genai';
 import { REATTACH_BOUNDARY_METADATA } from '../services/image-payload-references.js';
-import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
+import {
+  AUTO_MEMORY_SNAPSHOT_METADATA,
+  wrapSystemReminder,
+} from '../core/environmentContext.js';
+import { estimateTextTokens } from '../utils/request-tokenizer/textTokenizer.js';
 import { INDEX_ALSO_OPEN, INDEX_HOOK_SEPARATOR } from './index-budget.js';
 
 export { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
@@ -76,12 +81,12 @@ export function findLatestAutoMemorySnapshot(
   return undefined;
 }
 
-function isMemoryCatalogEntryLine(line: string): boolean {
-  if (!line.startsWith('- [')) return false;
+function entryPath(line: string): string | undefined {
+  if (!line.startsWith('- [')) return undefined;
   const linkSplit = line.indexOf('](', 3);
-  if (linkSplit <= 3) return false;
+  if (linkSplit <= 3) return undefined;
   const linkEnd = line.indexOf(')', linkSplit + 2);
-  if (linkEnd <= linkSplit + 2) return false;
+  if (linkEnd <= linkSplit + 2) return undefined;
   for (let i = linkSplit + 2; i < linkEnd; i++) {
     const code = line.charCodeAt(i);
     // Encoded link targets never contain parens or whitespace (`encodeIndexPathTarget`).
@@ -91,15 +96,17 @@ function isMemoryCatalogEntryLine(line: string): boolean {
       code === 0x7f ||
       (code >= 0x80 && /\s/.test(line[i]))
     ) {
-      return false;
+      return undefined;
     }
   }
   const afterLink = linkEnd + 1;
-  return (
-    afterLink === line.length ||
-    line.startsWith(INDEX_HOOK_SEPARATOR, afterLink) ||
-    line.startsWith(INDEX_ALSO_OPEN, afterLink)
-  );
+  if (
+    afterLink !== line.length &&
+    !line.startsWith(INDEX_HOOK_SEPARATOR, afterLink) &&
+    !line.startsWith(INDEX_ALSO_OPEN, afterLink)
+  )
+    return undefined;
+  return line.slice(linkSplit + 2, linkEnd);
 }
 
 /**
@@ -112,13 +119,13 @@ function canonicalizeMemoryCatalogSnapshot(text: string): string {
   let changed = false;
   let i = 0;
   while (i < lines.length) {
-    if (!isMemoryCatalogEntryLine(lines[i])) {
+    if (!entryPath(lines[i])) {
       i += 1;
       continue;
     }
     const start = i;
     i += 1;
-    while (i < lines.length && isMemoryCatalogEntryLine(lines[i])) {
+    while (i < lines.length && entryPath(lines[i])) {
       i += 1;
     }
     if (i - start > 1) {
@@ -149,6 +156,176 @@ function areMemoryCatalogSnapshotsEquivalent(
   );
 }
 
+const UPDATE_PREFIX = 'Memory catalog update ';
+const UPDATE_V1 = UPDATE_PREFIX + 'v1 after ';
+const UPDATE_NOTE =
+  'Catalog data only. Replace entries by index and path. Remove means no longer listed, never delete files.';
+const MAX_UPDATES = 8;
+
+export function isMemoryCatalogUpdate(part: Part): boolean {
+  return (
+    part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true &&
+    typeof part.text === 'string' &&
+    part.text.startsWith(UPDATE_PREFIX)
+  );
+}
+
+interface Catalog {
+  layout: string;
+  sections: Map<string, Map<string, string>>;
+}
+
+function parseCatalog(text: string): Catalog | undefined {
+  if (!text.startsWith(AUTO_MEMORY_SNAPSHOT_PREFIX)) return undefined;
+  const sections: Catalog['sections'] = new Map();
+  const layout: string[] = [];
+  let entries: Map<string, string> | undefined;
+  let inRun = false;
+  for (const line of text.split('\n')) {
+    const key = entryPath(line);
+    if (key) {
+      // One contiguous run per generated index. Never move an entry across
+      // a warning, placeholder or other non-entry line.
+      if (!entries || entries.has(key) || (!inRun && entries.size))
+        return undefined;
+      if (!inRun) layout.push('\0');
+      entries.set(key, line);
+      inRun = true;
+      continue;
+    }
+    if (line.includes('\0')) return undefined;
+    if (line.startsWith('## ') && line.endsWith('/MEMORY.md')) {
+      if (sections.has(line)) return undefined;
+      entries = new Map();
+      sections.set(line, entries);
+    }
+    inRun = false;
+    layout.push(line);
+  }
+  return { layout: layout.join('\n'), sections };
+}
+
+function updateHeader(parent: string): string {
+  return (
+    UPDATE_V1 + createHash('sha256').update(parent).digest('hex').slice(0, 24)
+  );
+}
+
+function diffCatalog(previous: Catalog, current: Catalog): string[] {
+  const lines: string[] = [];
+  for (const [heading, entries] of current.sections) {
+    const old = previous.sections.get(heading)!;
+    const changes: string[] = [];
+    for (const [key, line] of entries) {
+      if (old.get(key) !== line) changes.push(line);
+    }
+    for (const key of old.keys()) {
+      if (!entries.has(key)) changes.push('Remove ' + key);
+    }
+    if (changes.length) lines.push(heading, ...changes);
+  }
+  return lines;
+}
+
+function applyUpdate(catalog: Catalog, parent: string, text: string): boolean {
+  const lines = text.split('\n');
+  if (
+    lines[0] !== updateHeader(parent) ||
+    lines[1] !== '<system-reminder>' ||
+    lines[2] !== UPDATE_NOTE ||
+    lines.at(-1) !== '</system-reminder>'
+  )
+    return false;
+  let entries: Map<string, string> | undefined;
+  let changed = false;
+  for (const line of lines.slice(3, -1)) {
+    if (catalog.sections.has(line)) {
+      entries = catalog.sections.get(line);
+      continue;
+    }
+    if (!entries) return false;
+    const key = entryPath(line);
+    if (key) entries.set(key, line);
+    else if (!line.startsWith('Remove ') || !entries.delete(line.slice(7)))
+      return false;
+    changed = true;
+  }
+  return changed;
+}
+
+function readCatalogChain(chain: string[]) {
+  const [base, ...updates] = chain;
+  if (!base || updates.length > MAX_UPDATES) return undefined;
+  const catalog = parseCatalog(base);
+  if (!catalog) return undefined;
+  let parent = base;
+  for (const update of updates) {
+    if (!applyUpdate(catalog, parent, update)) return undefined;
+    parent = update;
+  }
+  return catalog;
+}
+
+function latestChain(contents: Content[]): string[] {
+  const chain: string[] = [];
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const parts = contents[i].parts ?? [];
+    for (let j = parts.length - 1; j >= 0; j--) {
+      const part = parts[j];
+      if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true) continue;
+      if (typeof part.text !== 'string') return [];
+      chain.unshift(part.text);
+      if (!isMemoryCatalogUpdate(part) || chain.length > MAX_UPDATES)
+        return chain;
+    }
+  }
+  return chain;
+}
+
+// A checkpoint or rewind can retain a suffix without its baseline. Drop
+// catalog data through the last broken chain, preserving ordinary user text
+// and any later full snapshot. Never edit the underlying transcript.
+export function restoreMemoryCatalogs(contents: Content[]): Content[] {
+  let chain: string[] = [];
+  let brokenThrough = 0;
+  let count = 0;
+  const finish = () => {
+    if (
+      chain.length &&
+      (chain.length > 1 || chain[0].startsWith(UPDATE_PREFIX)) &&
+      !readCatalogChain(chain)
+    ) {
+      brokenThrough = count;
+    }
+  };
+  for (const content of contents) {
+    for (const part of content.parts ?? []) {
+      if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true) continue;
+      if (!isMemoryCatalogUpdate(part)) {
+        finish();
+        chain = [];
+      }
+      count++;
+      if (typeof part.text !== 'string' || !part.text) {
+        brokenThrough = count;
+        continue;
+      }
+      chain.push(part.text);
+    }
+  }
+  finish();
+  if (!brokenThrough) return contents;
+  return contents.flatMap((content) => {
+    const parts = content.parts?.filter(
+      (part) =>
+        part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true ||
+        --brokenThrough < 0,
+    );
+    if (parts?.length === content.parts?.length) return content;
+    return parts?.length ? { ...content, parts } : [];
+  });
+}
+
 export function getAutoMemorySnapshot(
   contents: Content[],
   catalog: string,
@@ -157,13 +334,29 @@ export function getAutoMemorySnapshot(
   const latest = findLatestAutoMemorySnapshot(contents);
   if (!latest && catalog === EMPTY_AUTO_MEMORY_CATALOG) return undefined;
   const text = formatAutoMemorySnapshotText(catalog);
+  const full = {
+    text,
+    partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true },
+  };
+  if (typeof latest?.text !== 'string') return full;
+  if (areMemoryCatalogSnapshotsEquivalent(latest.text, text)) return undefined;
+  const chain = latestChain(contents);
+  const previous = readCatalogChain(chain);
+  const current = parseCatalog(text);
+  if (!previous || !current || previous.layout !== current.layout) return full;
+  const changes = diffCatalog(previous, current);
+  if (!changes.length) return undefined;
+  if (chain.length > MAX_UPDATES) return full;
+  const update =
+    updateHeader(latest.text) +
+    '\n' +
+    wrapSystemReminder([UPDATE_NOTE, ...changes].join('\n'));
   if (
-    latest?.text !== undefined &&
-    areMemoryCatalogSnapshotsEquivalent(latest.text, text)
-  ) {
-    return undefined;
-  }
-  return { text, partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true } };
+    update.length >= text.length ||
+    estimateTextTokens(update) >= estimateTextTokens(text)
+  )
+    return full;
+  return { ...full, text: update };
 }
 
 export function appendAutoMemorySnapshot(
