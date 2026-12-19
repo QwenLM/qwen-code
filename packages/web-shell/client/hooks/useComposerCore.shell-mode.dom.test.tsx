@@ -93,6 +93,7 @@ function changeTextarea(
   target: HTMLTextAreaElement,
   value: string,
   selection = value.length,
+  inputType?: string,
 ) {
   const setter = Object.getOwnPropertyDescriptor(
     HTMLTextAreaElement.prototype,
@@ -100,7 +101,11 @@ function changeTextarea(
   )!.set!;
   setter.call(target, value);
   target.setSelectionRange(selection, selection);
-  target.dispatchEvent(new Event('input', { bubbles: true }));
+  target.dispatchEvent(
+    inputType
+      ? new InputEvent('input', { bubbles: true, inputType })
+      : new Event('input', { bubbles: true }),
+  );
 }
 function getSessionDraftKey(sessionId: string): string {
   return `qwen-web-shell-session-draft:${encodeURIComponent(sessionId)}`;
@@ -670,6 +675,26 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(textarea.value).toBe('status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([6, 6]);
+  });
+  it('keeps deleted text in shell mode for deleteContentBackward', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'a!b'));
+    act(() => changeTextarea(textarea, '!b', 0, 'deleteContentBackward'));
+    expect(core().shellMode).toBe(true);
+    expect(core().mobileComposer!.value).toBe('!b');
+    expect(textarea.value).toBe('!b');
+  });
+  it('keeps a lone bang after deleting the command text in shell mode', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'echo hi!'));
+    act(() => changeTextarea(textarea, '!', 0, 'deleteContentBackward'));
+    expect(core().shellMode).toBe(true);
+    expect(core().mobileComposer!.value).toBe('!');
+    expect(textarea.value).toBe('!');
   });
   it('defers a lone composing bang in shell mode until compositionend', async () => {
     const { harness, core } = await mount({ coarse: true });

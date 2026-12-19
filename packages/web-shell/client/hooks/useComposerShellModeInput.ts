@@ -77,7 +77,8 @@ export function useComposerShellModeInput(
   }, []);
 
   const handleMobileChange = useCallback(
-    (target: HTMLTextAreaElement, nextValue: string) => {
+    (target: HTMLTextAreaElement, nextValue: string, inputType?: string) => {
+      if (inputType?.startsWith('delete')) return false;
       const current = latestRef.current;
       const previous = current.mobileTextRef.current;
       const change = resolveMobileShellChange({

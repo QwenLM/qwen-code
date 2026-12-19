@@ -179,6 +179,49 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
+  it('allows a shell submit carrying only the continuation reference annotation', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command'],
+    } as typeof mockWorkspace.capabilities;
+    const onToast = vi.fn();
+    const { unmount } = renderApp({ onToast });
+    try {
+      await flush();
+      let accepted: boolean | void;
+      act(() => {
+        accepted = testState.latestChatEditorProps?.onSubmit(
+          '!echo hi',
+          undefined,
+          undefined,
+          undefined,
+          {
+            continuationCommand: { text: '!echo hi', referenceId: 'sess-ref' },
+            inputAnnotations: [
+              {
+                start: 0,
+                end: 0,
+                text: '',
+                type: 'session',
+                reference: { id: 'sess-ref' },
+              },
+            ],
+          },
+        );
+      });
+      await flush();
+      expect(accepted).not.toBe(false);
+      expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+        'echo hi',
+      );
+      expect(onToast).not.toHaveBeenCalledWith(
+        'error',
+        'Remove attachments before running a shell command.',
+      );
+    } finally {
+      unmount();
+    }
+  });
   it('shows the welcome placeholder for a bang prompt when shell commands are unsupported', async () => {
     const previousSessionId = mockConnection.sessionId;
     mockConnection.sessionId = undefined;

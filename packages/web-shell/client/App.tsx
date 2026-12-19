@@ -24022,11 +24022,7 @@ export function App({
       ) {
         const cmd = text.slice(1).trim();
         if (!cmd) return false;
-        if (
-          (images?.length ?? 0) > 0 ||
-          (files?.length ?? 0) > 0 ||
-          (metadata?.inputAnnotations?.length ?? 0) > 0
-        ) {
+        if (hasCommandAttachments) {
           pushToast('error', t('composerShell.attachmentsUnsupported'));
           return false;
         }
@@ -24495,7 +24491,9 @@ export function App({
       ...(connection.clientId ? { clientId: connection.clientId } : {}),
       onRerunCommand: shellCommandEnabled
         ? (command: string) =>
-            handleSubmitRef.current(`!${command}`, undefined, undefined, NOOP)
+            handleSubmitRef.current(`!${command}`, undefined, undefined, NOOP, {
+              shellMode: true,
+            })
         : undefined,
       onEditCommand: shellCommandEnabled
         ? (command: string) => {
