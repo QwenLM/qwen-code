@@ -627,7 +627,8 @@ export async function readTailText(
     }
     end = start;
     // One extra newline covers the trailing empty element tailLines drops.
-    if (newlines > count) break;
+    // `count <= 0` keeps tailLines' existing whole-input contract, so read all.
+    if (count > 0 && newlines > count) break;
   }
   // Concatenate before decoding: a multi-byte character can straddle chunks.
   return Buffer.concat(chunks).toString('utf8');

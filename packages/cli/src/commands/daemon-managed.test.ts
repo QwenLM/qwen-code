@@ -541,6 +541,9 @@ describe('daemon-managed helpers', () => {
         const text = await readTailText(handle, size, 50);
         expect(tailLines(text, 50)).toEqual([...lines.slice(-49), '尾部-end']);
         expect(counter.bytesRead).toBeLessThanOrEqual(2 * 64 * 1024);
+        // `-n 0` keeps tailLines' whole-input contract rather than silently
+        // narrowing to the last chunk.
+        expect(await readTailText(handle, size, 0)).toBe(body);
       } finally {
         await opened.handle.close();
       }
