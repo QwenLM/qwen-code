@@ -45,7 +45,7 @@ Scope 身份使用确定性哈希表示，并始终与完整的租户级身份�
 
 创建 Session 时依赖数据库唯一约束，并在并发插入后重新读取胜出的记录。Session 的 CAS 更新会锁定当前行，校验预期 version 和 Binding generation，并拒绝把终态 Session 重新激活。SQL 失败会回滚事务并向调用方传播；不会静默回退到进程内状态。Session 释放在同一事务内判定：RELEASING 转换持有 Session 行锁——与准入获取的是同一把行锁——并在提交前复查活跃 execution，因此跨进程准入无法插入检查与转换之间（`JdbcRuntimeBindingRepository.beginSessionRelease`）。
 
-创建 Tool Execution 时使用唯一 SHA-256 key 保持数据库索引长度可控，同时保留并校验完整 idempotency key。变更操作会锁定 execution 行。CAS 更新和 `UNKNOWN` 对账校验调用方提供的不可变身份与 version；取消请求校验预期 version；dispatch claim 与续租校验各自适用的 owner、generation 和 lease fencing。Dispatch 租约与操作租约一样，使用精确数据库时钟做判断，并把持久化的截止时间向上取整到整秒。过期的 `DISPATCHING` claim 可以重新发放，因为物理执行尚未开始；过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 会进入 `UNKNOWN`，在显式对账结果完成它之前不得再次 dispatch。
+创建 Tool Execution 时使用唯一 SHA-256 key 保持数据库索引长度可控，同时保留并校验完整 idempotency key。变更操作会锁定 execution 行。CAS 更新和 `UNKNOWN` 对账校验调用方提供的不可变身份与 version；取消请求校验预期 version；dispatch claim 与续租校验各自适用的 owner、generation 和 lease fencing。Dispatch 租约与操作租约一样，使用精确数据库时钟做判断，并把持久化的截止时间向上取整到整秒。过期的 `DISPATCHING` claim 可以重新发放，因为物理执行尚未开始；对已过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 重试派发时，记录会被隔离到 `UNKNOWN`，调用不会重放。接管 Session 时，Broker 可以凭原 Runtime generation 提供的终态证据直接结算 `EXECUTING`、`CANCEL_REQUESTED` 或 `UNKNOWN` 记录。
 
 ## Schema 生命周期
 
@@ -115,4 +115,4 @@ MySQL 契约保留 UTC、+08:00、-04:00 时钟检查，并验证精确读数和
 
 ## 后续工作
 
-服务端装配、进程对账、`UNKNOWN` 执行的接管扫描、Schema migration 部署和多进程端到端验证仍属于后续工作。
+Broker 接管持久化的 READY Session 时，[接管扫描](managed-runtime-takeover-scan.zh-CN.md)会分页读取此账本。服务端装配、进程对账、Schema migration 部署和多进程验证均在最初的 JDBC 切片范围之外。
