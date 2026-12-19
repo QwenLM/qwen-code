@@ -59,6 +59,7 @@ vi.mock('./managed-local-runtime.js', () => ({
     cliEntry: '/package/cli.js',
     serverSha256: 'f'.repeat(64),
   }),
+  readManagedLocalRuntimeMetadata: async () => ({}),
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
@@ -467,6 +468,12 @@ describe('Managed local startup supervision', () => {
                 startedAt: expect.any(String),
                 javaPid: children[1]!.pid,
                 harnessPid: children[0]!.pid,
+                // Ensured manifests are empty on a fresh data dir, so neither
+                // bridge is active even though both manifest paths exist.
+                runtimeInfo: expect.objectContaining({
+                  mcpManifestActive: false,
+                  hookManifestActive: false,
+                }),
                 redactedSecrets: expect.arrayContaining([
                   state.publicToken,
                   state.signingKey,

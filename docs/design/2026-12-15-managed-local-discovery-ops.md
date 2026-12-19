@@ -118,11 +118,18 @@ Aggregates six read-only diagnostic slices concurrently, failing open per sectio
 - New self-contained component `packages/web-shell/client/components/managed/ManagedLocalOpsCard.tsx` + dedicated CSS module `ManagedLocalOpsCard.module.css` + dedicated transcript-stubbed i18n catalog `managed-local-ops-messages.ts` / `.transcript-stub.ts` (all 5 locales: `en`, `zh-CN`, `zh-TW`, `ru`, `ar`), registered in `vite.lib.config.ts` and spread into all 5 locale bundles. The `/managed/local/ops` DTOs live once in `@qwen-code/sdk/daemon` and are imported by both the CLI producer and the WebShell consumer. Card surfaces use the `--secondary` token (distinct from `--card` in both themes), and the monospace log `<pre>` sets `dir="ltr"` plus `direction: ltr; unicode-bidi: isolate` so logs stay readable in RTL locales.
 - Minimal integration in `DaemonStatusDialog.tsx` (Overview tab, rendered only when `managedLocalOpsEnabled` is true — defaulting to `hasManagedAppMarker()`, also passed from `App.tsx` when `managedAgentProvider` is active).
 - Features:
-  - Rolled-up health badge + manual refresh button
-  - Java control-plane readiness & actuator component statuses + Hosted Harness state / `pollStatus` / PID
-  - Storage metrics (Managed data directory with partial-scan disclosure, H2 database size, logs size, free disk space)
-  - Durable runtime worker summary (`alive` / `ready` / `stale` / `retired`, truncation disclosure) + gated SQL writer lease takeover countdown banner during the post-restart settling window
+  - Rolled-up health badge, total Managed stack RSS pill, and manual refresh button
+  - Java control-plane readiness, actuator component statuses, redacted non-UP component details, and Java RSS
+  - Hosted Harness state / `pollStatus` / PID / RSS, `bootId`, and persisted `suspension` / cold-open metrics (with highlighted non-zero alert counters)
+  - Storage breakdown (`database`, `logs`, `workspaces`, `backups`, `runtime`, partial-scan disclosure, free disk space) and `storage-meta.json` H2 backup summary (`backupCount`, last backup reason/timestamp, last CLI version)
+  - Durable runtime worker summary (`alive` / `ready` / `stale` / `retired`, sampled worker RSS total and per-worker RSS + `startedAt` tooltip, truncation disclosure) + gated SQL writer lease takeover countdown banner during the post-restart settling window
+  - Compact Runtime & config subcard (total Managed stack RSS, approval mode, model count & default model, Java version/source, Server JAR fingerprint + CLI version, local MCP/Hook manifest bridge status)
   - On-demand log drawer/section with source selector (`server.log` / `harness.log`, `aria-pressed` state), refresh button, copy button, truncation/redaction indicators, and bounded scrollable monospace viewer.
+- **Daemon Status backbone integration (`managed-local-ops-diagnostics.ts`, `DaemonStatusDialog.tsx`, `daemon-status-export.ts`, `useAppDaemonHealth.ts`):**
+  - Elevates `DaemonStatusDialog`'s top-level `effectiveStatus` badge and merges derived `managed_local_*` issues (with jump-to-section navigation targeting `data-daemon-section="managed-local"`) into the Issues card so an unhealthy Java control plane, degraded Harness, stale workers, or settling lease takeover never reads as a green `OK`.
+  - Synchronizes `/managed/local/ops/status` silent background refreshes with the dialog's 5 s auto-refresh timer (coalescing in-flight polls, respecting pause/visibility, and stopping on 404).
+  - Appends a redacted `Local Managed runtime:` section to the `Copy diagnostics` clipboard export.
+  - When running the local fused Managed app (`meta[name="qwen-managed-app"]`), keeps the sidebar health indicator and `Settings -> Daemon Status` cross-link active during `managedMode` without exposing local daemon alerts to non-local `managedAgentProvider` sessions.
 
 ## 6. Acceptance Criteria
 

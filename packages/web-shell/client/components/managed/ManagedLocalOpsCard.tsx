@@ -20,6 +20,11 @@ import {
   warnClipboardWriteFailure,
   writeClipboardText,
 } from '../../utils/clipboard';
+import {
+  formatManagedBytes,
+  useManagedLocalOps,
+  type ManagedLocalOpsControllerState,
+} from './managed-local-ops-diagnostics';
 import styles from './ManagedLocalOpsCard.module.css';
 
 export type {
@@ -33,18 +38,11 @@ export type ManagedLocalOpsLogsPayload = ManagedLocalOpsLogsResponse;
 export interface ManagedLocalOpsCardProps {
   request?: (path: string, init?: RequestInit) => Promise<Response>;
   refreshKey?: number;
+  controller?: ManagedLocalOpsControllerState;
 }
 
 const DEFAULT_TAIL_LINES = 200;
-
-function formatBytes(bytes: number | null): string {
-  if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return '—';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024)
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-}
+const formatBytes = formatManagedBytes;
 
 function overallBadgeClass(status: ManagedLocalOpsStatus['overallStatus']) {
   if (status === 'ok') return styles.badgeOk;
@@ -68,6 +66,7 @@ function harnessBadgeClass(status: ManagedLocalOpsStatus['harness']['status']) {
 export function ManagedLocalOpsCard({
   request: injectedRequest,
   refreshKey = 0,
+  controller: externalController,
 }: ManagedLocalOpsCardProps) {
   const { t } = useI18n();
   const workspace = useWorkspace();
@@ -83,11 +82,20 @@ export function ManagedLocalOpsCard({
     [injectedRequest, workspace.baseUrl, workspace.token, daemonClient],
   );
 
-  const [status, setStatus] = useState<ManagedLocalOpsStatus | null>(null);
-  const [statusLoadedAt, setStatusLoadedAt] = useState<number>(0);
-  const [unavailable, setUnavailable] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const internalController = useManagedLocalOps({
+    enabled: !externalController,
+    requester,
+    refreshKey,
+  });
+  const activeController = externalController ?? internalController;
+  const {
+    status,
+    loadedAt: statusLoadedAt,
+    hidden: unavailable,
+    loading,
+    error,
+    refresh: loadStatus,
+  } = activeController;
 
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [logsOpen, setLogsOpen] = useState(false);
@@ -98,44 +106,13 @@ export function ManagedLocalOpsCard({
   const [logsError, setLogsError] = useState<string | null>(null);
   const [logsCopied, flashLogsCopied] = useCopiedFlash();
 
-  const statusAbortRef = useRef<AbortController | null>(null);
   const logsAbortRef = useRef<AbortController | null>(null);
 
-  const loadStatus = useCallback(async () => {
-    statusAbortRef.current?.abort();
-    const controller = new AbortController();
-    statusAbortRef.current = controller;
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await requester('/managed/local/ops/status', {
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      if (response.status === 404) {
-        setUnavailable(true);
-        setStatus(null);
-        return;
-      }
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const data = (await response.json()) as ManagedLocalOpsStatus;
-      if (controller.signal.aborted) return;
-      setUnavailable(false);
-      setStatus(data);
-      const now = Date.now();
-      setStatusLoadedAt(now);
-      setNowTick(now);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!controller.signal.aborted) {
-        setLoading(false);
-      }
+  useEffect(() => {
+    if (statusLoadedAt > 0) {
+      setNowTick(statusLoadedAt);
     }
-  }, [requester]);
+  }, [statusLoadedAt]);
 
   const loadLogs = useCallback(
     async (source: ManagedLocalLogSource) => {
@@ -177,13 +154,6 @@ export function ManagedLocalOpsCard({
   );
 
   useEffect(() => {
-    void loadStatus();
-    return () => {
-      statusAbortRef.current?.abort();
-    };
-  }, [loadStatus, refreshKey]);
-
-  useEffect(() => {
     return () => {
       logsAbortRef.current?.abort();
     };
@@ -207,20 +177,54 @@ export function ManagedLocalOpsCard({
 
   if (unavailable) return null;
 
-  const formatProcess = (pid: number | null, alive: boolean | null) => {
+  const formatProcess = (
+    pid: number | null,
+    alive: boolean | null,
+    rssBytes?: number,
+  ) => {
     if (pid === null) return t('managedLocalOps.none');
-    if (alive === true) return t('managedLocalOps.processAlive', { pid });
-    if (alive === false) return t('managedLocalOps.processExited', { pid });
-    return t('managedLocalOps.processUnknown', { pid });
+    const base =
+      alive === true
+        ? t('managedLocalOps.processAlive', { pid })
+        : alive === false
+          ? t('managedLocalOps.processExited', { pid })
+          : t('managedLocalOps.processUnknown', { pid });
+    return rssBytes !== undefined ? `${base} · ${formatBytes(rssBytes)}` : base;
   };
 
   const remainingSeconds = Math.ceil(liveTakeoverRemainingMs / 1_000);
   const componentEntries = status ? Object.entries(status.java.components) : [];
+  const componentDetailEntries = status?.java.componentDetails
+    ? Object.entries(status.java.componentDetails)
+    : [];
+  const suspension = status?.harness.suspension;
+  const suspensionAlerts = suspension
+    ? [
+        suspension.revertedAttempts > 0
+          ? `reverted=${suspension.revertedAttempts}`
+          : null,
+        suspension.eligibilityFailures > 0
+          ? `eligibility=${suspension.eligibilityFailures}`
+          : null,
+        suspension.blockedTeardowns > 0
+          ? `blockedTeardown=${suspension.blockedTeardowns}`
+          : null,
+        suspension.openBusyRefusals > 0
+          ? `openBusy=${suspension.openBusyRefusals}`
+          : null,
+        suspension.parkRefusalTotal > 0
+          ? `parkRefused=${suspension.parkRefusalTotal}`
+          : null,
+      ].filter((item): item is string => item !== null)
+    : [];
+  const runtimeCfg = status?.runtime;
+  const backupMeta = status?.storage.backupMeta;
 
   return (
     <section
       className={styles.panel}
       data-managed-local-ops="true"
+      data-daemon-section="managed-local"
       aria-label={t('managedLocalOps.title')}
     >
       <div className={styles.header}>
@@ -233,6 +237,14 @@ export function ManagedLocalOpsCard({
                 data-managed-local-ops-status={status.overallStatus}
               >
                 {t(`managedLocalOps.status.${status.overallStatus}`)}
+              </span>
+            )}
+            {runtimeCfg?.totalManagedRssBytes !== undefined && (
+              <span
+                className={`${styles.badge} ${styles.badgeNeutral}`}
+                data-managed-local-ops-total-rss="true"
+              >
+                RSS {formatBytes(runtimeCfg.totalManagedRssBytes)}
               </span>
             )}
           </div>
@@ -318,7 +330,11 @@ export function ManagedLocalOpsCard({
                   {t('managedLocalOps.java.process')}
                 </span>
                 <span className={styles.rowValue}>
-                  {formatProcess(status.java.pid, status.java.pidAlive)}
+                  {formatProcess(
+                    status.java.pid,
+                    status.java.pidAlive,
+                    status.java.rssBytes,
+                  )}
                 </span>
               </div>
               {componentEntries.length > 0 && (
@@ -333,6 +349,15 @@ export function ManagedLocalOpsCard({
                   </span>
                 </div>
               )}
+              {componentDetailEntries.map(([name, detail]) => (
+                <div
+                  key={name}
+                  className={styles.detailNote}
+                  data-managed-local-component-detail={name}
+                >
+                  {name}: {detail}
+                </div>
+              ))}
               {status.java.error && (
                 <div className={styles.errorBanner}>{status.java.error}</div>
               )}
@@ -368,7 +393,11 @@ export function ManagedLocalOpsCard({
                   {t('managedLocalOps.java.process')}
                 </span>
                 <span className={styles.rowValue}>
-                  {formatProcess(status.harness.pid, status.harness.pidAlive)}
+                  {formatProcess(
+                    status.harness.pid,
+                    status.harness.pidAlive,
+                    status.harness.rssBytes,
+                  )}
                 </span>
               </div>
               {status.harness.lastPollAt && (
@@ -379,6 +408,39 @@ export function ManagedLocalOpsCard({
                   <span className={styles.rowValue}>
                     {new Date(status.harness.lastPollAt).toLocaleTimeString()}
                   </span>
+                </div>
+              )}
+              {suspension && (
+                <div
+                  className={styles.row}
+                  data-managed-local-harness-suspension="true"
+                >
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.harness.suspension')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {suspension.coldOpens > 0
+                      ? t('managedLocalOps.harness.suspensionSummaryWithAvg', {
+                          clean: suspension.cleanSuspensions,
+                          coldOpens: suspension.coldOpens,
+                          avgMs: Math.round(
+                            suspension.coldOpenTotalMs / suspension.coldOpens,
+                          ),
+                        })
+                      : t('managedLocalOps.harness.suspensionSummary', {
+                          clean: suspension.cleanSuspensions,
+                          coldOpens: suspension.coldOpens,
+                        })}
+                  </span>
+                </div>
+              )}
+              {suspensionAlerts.length > 0 && (
+                <div
+                  className={styles.warningNote}
+                  data-managed-local-harness-suspension-alerts="true"
+                >
+                  {t('managedLocalOps.harness.suspensionAlerts')}:{' '}
+                  {suspensionAlerts.join(', ')}
                 </div>
               )}
               {status.harness.stale && (
@@ -442,6 +504,59 @@ export function ManagedLocalOpsCard({
                   {formatBytes(status.storage.logsBytes)}
                 </span>
               </div>
+              {typeof status.storage.workspacesBytes === 'number' && (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.workspacesSize')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {formatBytes(status.storage.workspacesBytes)}
+                  </span>
+                </div>
+              )}
+              {typeof status.storage.backupsBytes === 'number' && (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.backupsSize')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {formatBytes(status.storage.backupsBytes)}
+                  </span>
+                </div>
+              )}
+              {typeof status.storage.runtimeBytes === 'number' && (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.runtimeSize')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {formatBytes(status.storage.runtimeBytes)}
+                  </span>
+                </div>
+              )}
+              {backupMeta && (
+                <div
+                  className={styles.row}
+                  data-managed-local-backup-meta="true"
+                >
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.lastBackup')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {[
+                      t('managedLocalOps.storage.backupSummary', {
+                        count: backupMeta.backupCount,
+                      }),
+                      backupMeta.lastBackupReason ?? null,
+                      backupMeta.lastBackupAt
+                        ? new Date(backupMeta.lastBackupAt).toLocaleDateString()
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+              )}
               <div className={styles.row}>
                 <span className={styles.rowLabel}>
                   {t('managedLocalOps.storage.diskFree')}
@@ -509,6 +624,20 @@ export function ManagedLocalOpsCard({
                   })}
                 </span>
               </div>
+              {status.workers.totalRssBytes !== undefined && (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.workers.rss')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {t('managedLocalOps.workers.rssValue', {
+                      rss: formatBytes(status.workers.totalRssBytes),
+                      sampled:
+                        status.workers.rssSampled ?? status.workers.alive,
+                    })}
+                  </span>
+                </div>
+              )}
               {status.workers.error ? (
                 <div className={styles.errorBanner}>{status.workers.error}</div>
               ) : status.workers.items.length === 0 ? (
@@ -517,24 +646,38 @@ export function ManagedLocalOpsCard({
                 </div>
               ) : (
                 <div className={styles.workerList}>
-                  {status.workers.items.slice(0, 8).map((worker, index) => (
-                    <span
-                      key={`${worker.id}-${worker.pid}-${worker.state}-${index}`}
-                      className={styles.workerChip}
-                    >
-                      <span>{worker.id}</span>
-                      <span>{worker.state}</span>
+                  {status.workers.items.slice(0, 8).map((worker, index) => {
+                    const chipTitle = [
+                      `PID ${worker.pid}`,
+                      `v${worker.version}`,
+                      worker.startedAt ? `started ${worker.startedAt}` : null,
+                      worker.sameBoot === false ? 'previous boot' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    return (
                       <span
-                        className={`${styles.badge} ${
-                          worker.alive ? styles.badgeOk : styles.badgeNeutral
-                        }`}
+                        key={`${worker.id}-${worker.pid}-${worker.state}-${index}`}
+                        className={styles.workerChip}
+                        title={chipTitle}
                       >
-                        {worker.alive
-                          ? t('managedLocalOps.workers.aliveTag')
-                          : t('managedLocalOps.workers.staleTag')}
+                        <span>{worker.id}</span>
+                        <span>{worker.state}</span>
+                        {worker.rssBytes !== undefined && (
+                          <span>{formatBytes(worker.rssBytes)}</span>
+                        )}
+                        <span
+                          className={`${styles.badge} ${
+                            worker.alive ? styles.badgeOk : styles.badgeNeutral
+                          }`}
+                        >
+                          {worker.alive
+                            ? t('managedLocalOps.workers.aliveTag')
+                            : t('managedLocalOps.workers.staleTag')}
+                        </span>
                       </span>
-                    </span>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
               {(status.workers.truncated || status.workers.itemsTruncated) && (
@@ -548,6 +691,103 @@ export function ManagedLocalOpsCard({
                 </div>
               )}
             </div>
+
+            {runtimeCfg && (
+              <div
+                className={styles.subcard}
+                data-managed-local-runtime-config="true"
+              >
+                <div className={styles.subcardTitle}>
+                  <span>{t('managedLocalOps.runtime.title')}</span>
+                </div>
+                {runtimeCfg.totalManagedRssBytes !== undefined && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.runtime.totalRss')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {formatBytes(runtimeCfg.totalManagedRssBytes)}
+                    </span>
+                  </div>
+                )}
+                {runtimeCfg.approvalMode && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.runtime.approvalMode')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {runtimeCfg.approvalMode}
+                    </span>
+                  </div>
+                )}
+                {runtimeCfg.modelCount !== undefined && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.runtime.models')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {runtimeCfg.defaultModelId
+                        ? t('managedLocalOps.runtime.modelsWithDefault', {
+                            count: runtimeCfg.modelCount,
+                            defaultModel: runtimeCfg.defaultModelId,
+                          })
+                        : t('managedLocalOps.runtime.modelsValue', {
+                            count: runtimeCfg.modelCount,
+                          })}
+                    </span>
+                  </div>
+                )}
+                {runtimeCfg.javaVersion && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.runtime.javaRuntime')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {runtimeCfg.javaSource
+                        ? `${runtimeCfg.javaVersion} (${t(`managedLocalOps.runtime.javaSource.${runtimeCfg.javaSource}`)})`
+                        : runtimeCfg.javaVersion}
+                    </span>
+                  </div>
+                )}
+                {(runtimeCfg.serverSha256Prefix || runtimeCfg.cliVersion) && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.runtime.serverBuild')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {[
+                        runtimeCfg.cliVersion
+                          ? `v${runtimeCfg.cliVersion}`
+                          : null,
+                        runtimeCfg.serverSha256Prefix ?? null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                )}
+                {(runtimeCfg.mcpManifestActive !== undefined ||
+                  runtimeCfg.hookManifestActive !== undefined) && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.runtime.bridges')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {[
+                        runtimeCfg.mcpManifestActive !== undefined
+                          ? `MCP ${t(runtimeCfg.mcpManifestActive ? 'managedLocalOps.runtime.bridgeOn' : 'managedLocalOps.runtime.bridgeOff')}`
+                          : null,
+                        runtimeCfg.hookManifestActive !== undefined
+                          ? `Hooks ${t(runtimeCfg.hookManifestActive ? 'managedLocalOps.runtime.bridgeOn' : 'managedLocalOps.runtime.bridgeOff')}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className={styles.logsSection}>

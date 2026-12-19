@@ -313,6 +313,7 @@ describe('managed-local diagnostics routes & helpers', () => {
         now: () => nowMs,
         processAlive: (pid) => pid === 4001 || pid === 4242 || pid === 5001,
         readLinuxBootId: async () => 'boot-current',
+        readLinuxBootTimeSeconds: async () => null,
         readLinuxProcStat: async (pid) => {
           const pad = Array.from({ length: 18 }, () => '0').join(' ');
           if (pid === 5001) return `5001 (node) S ${pad} 98765 0`;
@@ -392,6 +393,7 @@ describe('managed-local diagnostics routes & helpers', () => {
         now: () => nowMs + 50_000,
         processAlive: () => true,
         readLinuxBootId: async () => 'boot-current',
+        readLinuxBootTimeSeconds: async () => null,
         readLinuxProcStat: async () => '',
       },
     );
@@ -423,6 +425,7 @@ describe('managed-local diagnostics routes & helpers', () => {
         now: () => 1_800_000_020_000,
         processAlive: () => true,
         readLinuxBootId: async () => 'boot-current',
+        readLinuxBootTimeSeconds: async () => null,
         readLinuxProcStat: async (pid) =>
           pid === 5002 ? `5002 (node) S ${pad} 77777 0` : '',
       });

@@ -18,7 +18,10 @@ import type { Application } from 'express';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
 } from '@qwen-code/sdk/daemon';
 import { isProcessAlive } from './daemon-discovery.js';
@@ -26,6 +29,7 @@ import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
+import { readProcessRssBytes } from './managed-local-process-rss.js';
 import {
   parseManagedLocalJavaUrl,
   type ManagedLocalWebOptions,
@@ -53,8 +57,17 @@ const MAX_JSON_RECORD_BYTES = 64 * 1024;
 const JAVA_PROBE_TIMEOUT_MS = 2_000;
 const HARNESS_STALE_THRESHOLD_MS = 60_000;
 const MIN_EXACT_SECRET_LENGTH = 8;
+const MAX_COMPONENT_DETAIL_LENGTH = 200;
 const REDACTED = '<redacted>';
-const MEASURED_TOP_LEVEL_DIRS = new Set(['database', 'logs']);
+const MEASURED_TOP_LEVEL_DIRS = new Set([
+  'database',
+  'logs',
+  'backups',
+  'workspaces',
+  'runtime',
+]);
+const SENSITIVE_ACTUATOR_DETAIL_KEY_RE =
+  /token|secret|password|passwd|key|credential|auth|signature|cookie/i;
 
 const LOG_SOURCES: Record<ManagedLocalLogSource, string> = {
   server: 'server.log',
@@ -67,6 +80,10 @@ export interface ManagedLocalDiagnosticsDeps {
   processAlive?: (pid: number) => boolean;
   readLinuxProcStat?: (pid: number) => Promise<string | null>;
   readLinuxBootId?: () => Promise<string | null>;
+  readLinuxBootTimeSeconds?: () => Promise<number | null>;
+  readProcessRssBytes?: (
+    pids: readonly number[],
+  ) => Promise<ReadonlyMap<number, number>>;
   writerLeaseDurationMs?: number;
   maxLogReadBytes?: number;
 }
@@ -353,6 +370,22 @@ async function defaultReadLinuxBootId(): Promise<string | null> {
   }
 }
 
+async function defaultReadLinuxBootTimeSeconds(): Promise<number | null> {
+  if (process.platform !== 'linux') return null;
+  try {
+    return parseLinuxBootTimeSeconds(await readFile('/proc/stat', 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function parseLinuxBootTimeSeconds(statText: string): number | null {
+  const match = /^btime ([0-9]+)$/mu.exec(statText);
+  if (!match) return null;
+  const seconds = Number(match[1]);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
 function parseLinuxStartTicksAndState(
   statText: string,
 ): { state: string; ticks: string } | null {
@@ -440,6 +473,7 @@ async function probeJavaControlPlane(
     const latencyMs = Math.max(0, now() - started);
     let actuatorStatus: string | null = null;
     const components: Record<string, string> = {};
+    const componentDetails: Record<string, string> = {};
     try {
       const raw = await readBoundedResponseText(
         response,
@@ -467,9 +501,17 @@ async function probeJavaControlPlane(
                 !Array.isArray(entry) &&
                 typeof (entry as Record<string, unknown>)['status'] === 'string'
               ) {
-                components[name] = (entry as Record<string, unknown>)[
-                  'status'
-                ] as string;
+                const entryObj = entry as Record<string, unknown>;
+                const compStatus = entryObj['status'] as string;
+                components[name] = compStatus;
+                const detail = extractActuatorComponentDetail(
+                  compStatus,
+                  entryObj['details'],
+                  exactSecrets,
+                );
+                if (detail) {
+                  componentDetails[name] = detail;
+                }
               }
             }
           }
@@ -494,6 +536,7 @@ async function probeJavaControlPlane(
       pidAlive,
       actuatorStatus,
       components,
+      ...(Object.keys(componentDetails).length > 0 ? { componentDetails } : {}),
       checkedAt,
       latencyMs,
     };
@@ -511,6 +554,153 @@ async function probeJavaControlPlane(
       error: sanitizeErrorText(error, exactSecrets),
     };
   }
+}
+
+function extractActuatorComponentDetail(
+  status: string,
+  rawDetails: unknown,
+  exactSecrets: readonly string[],
+): string | undefined {
+  if (
+    !rawDetails ||
+    typeof rawDetails !== 'object' ||
+    Array.isArray(rawDetails)
+  ) {
+    return undefined;
+  }
+  const details = rawDetails as Record<string, unknown>;
+  for (const key of ['error', 'reason', 'message', 'detail']) {
+    const val = details[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      const firstLine = val.trim().split(/\r?\n/u)[0]?.trim() ?? '';
+      if (firstLine.length === 0) continue;
+      const { text } = redactManagedLocalLogLine(firstLine, exactSecrets);
+      return text.length > MAX_COMPONENT_DETAIL_LENGTH
+        ? `${text.slice(0, MAX_COMPONENT_DETAIL_LENGTH)}…`
+        : text;
+    }
+  }
+  if (status === 'UP') return undefined;
+  const parts: string[] = [];
+  for (const [key, val] of Object.entries(details)) {
+    if (SENSITIVE_ACTUATOR_DETAIL_KEY_RE.test(key)) continue;
+    if (
+      typeof val === 'string' ||
+      typeof val === 'number' ||
+      typeof val === 'boolean'
+    ) {
+      const firstLine = String(val).trim().split(/\r?\n/u)[0]?.trim() ?? '';
+      if (firstLine.length === 0) continue;
+      const { text } = redactManagedLocalLogLine(firstLine, exactSecrets);
+      if (text.length > 0) {
+        parts.push(`${key}=${text}`);
+      }
+    }
+    if (parts.length >= 3) break;
+  }
+  if (parts.length === 0) return undefined;
+  const joined = parts.join(', ');
+  return joined.length > MAX_COMPONENT_DETAIL_LENGTH
+    ? `${joined.slice(0, MAX_COMPONENT_DETAIL_LENGTH)}…`
+    : joined;
+}
+
+function parseHarnessSuspension(
+  raw: unknown,
+): ManagedLocalOpsHarnessSuspension | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const readCount = (
+    key: keyof ManagedLocalOpsHarnessSuspension,
+  ): number | null => {
+    const value = obj[key];
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0
+      ? value
+      : null;
+  };
+  const cleanSuspensions = readCount('cleanSuspensions');
+  const revertedAttempts = readCount('revertedAttempts');
+  const eligibilityFailures = readCount('eligibilityFailures');
+  const blockedTeardowns = readCount('blockedTeardowns');
+  const openBusyRefusals = readCount('openBusyRefusals');
+  const coldOpens = readCount('coldOpens');
+  const coldOpenTotalMs = readCount('coldOpenTotalMs');
+  const approvalColdOpens = readCount('approvalColdOpens');
+  // HostedSuspensionStats stores parkRefusals as a per-reason count map.
+  const rawParkRefusals = obj['parkRefusals'];
+  let parkRefusalTotal = 0;
+  if (rawParkRefusals !== undefined) {
+    if (
+      !rawParkRefusals ||
+      typeof rawParkRefusals !== 'object' ||
+      Array.isArray(rawParkRefusals)
+    ) {
+      return undefined;
+    }
+    for (const value of Object.values(
+      rawParkRefusals as Record<string, unknown>,
+    )) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        return undefined;
+      }
+      parkRefusalTotal += value;
+    }
+  }
+  if (
+    cleanSuspensions === null ||
+    revertedAttempts === null ||
+    eligibilityFailures === null ||
+    blockedTeardowns === null ||
+    openBusyRefusals === null ||
+    coldOpens === null ||
+    coldOpenTotalMs === null ||
+    approvalColdOpens === null
+  ) {
+    return undefined;
+  }
+  return {
+    cleanSuspensions,
+    revertedAttempts,
+    eligibilityFailures,
+    blockedTeardowns,
+    openBusyRefusals,
+    coldOpens,
+    coldOpenTotalMs,
+    approvalColdOpens,
+    parkRefusalTotal,
+  };
+}
+
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+// `/proc/<pid>/stat` starttime counts USER_HZ ticks since boot. USER_HZ is a
+// fixed 100 in the procfs ABI, independent of the kernel's CONFIG_HZ.
+const LINUX_USER_HZ = 100;
+
+export function resolveWorkerStartedAt(
+  started: string,
+  bootTimeSeconds: number | null,
+): string | null {
+  const trimmed = started.trim();
+  const instant = trimmed.startsWith('instant:')
+    ? trimmed.slice('instant:'.length)
+    : trimmed;
+  if (ISO_TIMESTAMP_RE.test(instant)) return toIsoTimestamp(instant);
+  const tickMatch = /^ticks:([0-9]+)$/u.exec(trimmed);
+  if (
+    !tickMatch ||
+    bootTimeSeconds === null ||
+    !Number.isSafeInteger(bootTimeSeconds) ||
+    bootTimeSeconds <= 0
+  ) {
+    return null;
+  }
+  const ticks = Number(tickMatch[1]);
+  if (!Number.isSafeInteger(ticks)) return null;
+  return toIsoTimestamp(
+    Math.round((bootTimeSeconds + ticks / LINUX_USER_HZ) * 1000),
+  );
 }
 
 function toIsoTimestamp(value: unknown): string | null {
@@ -623,9 +813,14 @@ async function readHarnessHealthSummary(
   const pidAlive = pid !== null ? processAlive(pid) : null;
   const instanceId =
     typeof record['instanceId'] === 'string' ? record['instanceId'] : null;
+  const bootId =
+    typeof record['bootId'] === 'string' && record['bootId'].trim().length > 0
+      ? record['bootId'].trim().slice(0, 64)
+      : undefined;
   const startedAt = toIsoTimestamp(record['startedAt']);
   const lastPollAt = toIsoTimestamp(record['lastPollAt']);
   const updatedAt = toIsoTimestamp(record['updatedAt']);
+  const suspension = parseHarnessSuspension(record['suspension']);
   const updatedAtMs = updatedAt ? Date.parse(updatedAt) : null;
   const stale =
     pidAlive === false ||
@@ -645,10 +840,12 @@ async function readHarnessHealthSummary(
     pid,
     pidAlive,
     instanceId,
+    ...(bootId ? { bootId } : {}),
     startedAt,
     lastPollAt,
     updatedAt,
     stale,
+    ...(suspension ? { suspension } : {}),
   };
 }
 
@@ -732,6 +929,82 @@ function unavailableStorage(
   };
 }
 
+async function readBackupMeta(
+  dataDirectory: string,
+  exactSecrets: readonly string[],
+): Promise<ManagedLocalOpsBackupMeta | undefined> {
+  const backupsDir = path.join(dataDirectory, 'backups');
+  const [metaResult, backupsDirStatus] = await Promise.all([
+    readSmallRegularJson(path.join(dataDirectory, 'storage-meta.json')),
+    assertNoSymlinkDir(backupsDir),
+  ]);
+
+  let backupCount = 0;
+  if (backupsDirStatus === 'ok') {
+    try {
+      const entries = await readdir(backupsDir);
+      backupCount = entries.filter((name) => !name.startsWith('.')).length;
+    } catch {
+      backupCount = 0;
+    }
+  }
+
+  let lastSuccessfulCliVersion: string | undefined;
+  let lastBackupAt: string | undefined;
+  let lastBackupReason: string | undefined;
+  if (
+    metaResult.ok &&
+    metaResult.data &&
+    typeof metaResult.data === 'object' &&
+    !Array.isArray(metaResult.data)
+  ) {
+    const obj = metaResult.data as Record<string, unknown>;
+    if (
+      typeof obj['lastSuccessfulCliVersion'] === 'string' &&
+      obj['lastSuccessfulCliVersion'].trim().length > 0
+    ) {
+      lastSuccessfulCliVersion = redactManagedLocalLogLine(
+        obj['lastSuccessfulCliVersion'].trim(),
+        exactSecrets,
+      ).text.slice(0, 64);
+    }
+    const rawBackupAt = obj['lastBackupAt'];
+    const parsedBackupAt =
+      typeof rawBackupAt === 'string'
+        ? ISO_TIMESTAMP_RE.test(rawBackupAt.trim())
+          ? toIsoTimestamp(rawBackupAt)
+          : null
+        : toIsoTimestamp(rawBackupAt);
+    if (parsedBackupAt) {
+      lastBackupAt = parsedBackupAt;
+    }
+    if (
+      typeof obj['lastBackupReason'] === 'string' &&
+      obj['lastBackupReason'].trim().length > 0
+    ) {
+      lastBackupReason = redactManagedLocalLogLine(
+        obj['lastBackupReason'].trim(),
+        exactSecrets,
+      ).text.slice(0, 64);
+    }
+  }
+
+  if (
+    backupCount === 0 &&
+    !lastSuccessfulCliVersion &&
+    !lastBackupAt &&
+    !lastBackupReason
+  ) {
+    return undefined;
+  }
+  return {
+    ...(lastSuccessfulCliVersion ? { lastSuccessfulCliVersion } : {}),
+    ...(lastBackupAt ? { lastBackupAt } : {}),
+    ...(lastBackupReason ? { lastBackupReason } : {}),
+    backupCount,
+  };
+}
+
 async function readStorageSummary(
   dataDirectory: string | undefined,
   exactSecrets: readonly string[],
@@ -757,13 +1030,31 @@ async function readStorageSummary(
   }
 
   try {
-    const [databaseWalk, logsWalk, otherWalk, fsStats] = await Promise.all([
+    const [
+      databaseWalk,
+      logsWalk,
+      backupsWalk,
+      workspacesWalk,
+      runtimeWalk,
+      otherWalk,
+      fsStats,
+      backupMeta,
+    ] = await Promise.all([
       databaseEngine === 'mysql'
         ? Promise.resolve(null)
         : computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
             remaining: STORAGE_WALK_MAX_ENTRIES,
           }),
       computeDirectoryBytesNoFollow(path.join(dataDirectory, 'logs'), {
+        remaining: STORAGE_WALK_MAX_ENTRIES,
+      }),
+      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'backups'), {
+        remaining: STORAGE_WALK_MAX_ENTRIES,
+      }),
+      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'workspaces'), {
+        remaining: STORAGE_WALK_MAX_ENTRIES,
+      }),
+      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'runtime'), {
         remaining: STORAGE_WALK_MAX_ENTRIES,
       }),
       computeDirectoryBytesNoFollow(
@@ -773,14 +1064,26 @@ async function readStorageSummary(
         MEASURED_TOP_LEVEL_DIRS,
       ),
       statfs(dataDirectory).catch(() => null),
+      readBackupMeta(dataDirectory, exactSecrets),
     ]);
     const databaseBytes = databaseWalk ? databaseWalk.bytes : null;
     const logsBytes = logsWalk.bytes;
+    const backupsBytes = backupsWalk.bytes;
+    const workspacesBytes = workspacesWalk.bytes;
+    const runtimeBytes = runtimeWalk.bytes;
     const dataDirectoryBytes =
-      (databaseBytes ?? 0) + logsBytes + otherWalk.bytes;
+      (databaseBytes ?? 0) +
+      logsBytes +
+      backupsBytes +
+      workspacesBytes +
+      runtimeBytes +
+      otherWalk.bytes;
     const dataDirectoryBytesTruncated =
       Boolean(databaseWalk?.truncated) ||
       logsWalk.truncated ||
+      backupsWalk.truncated ||
+      workspacesWalk.truncated ||
+      runtimeWalk.truncated ||
       otherWalk.truncated;
 
     let diskFreeBytes: number | null = null;
@@ -822,9 +1125,13 @@ async function readStorageSummary(
       dataDirectoryBytesTruncated,
       databaseBytes,
       logsBytes,
+      backupsBytes,
+      workspacesBytes,
+      runtimeBytes,
       diskFreeBytes,
       diskTotalBytes,
       diskUsedPercent,
+      ...(backupMeta ? { backupMeta } : {}),
     };
   } catch (error) {
     return unavailableStorage(
@@ -863,42 +1170,60 @@ function emptyWorkers(
   };
 }
 
+interface RuntimeWorkersScanResult {
+  summary: ManagedLocalOpsStatusResponse['workers'];
+  alivePids: number[];
+}
+
 async function readRuntimeWorkersSummary(
   dataDirectory: string | undefined,
   exactSecrets: readonly string[],
   processAlive: (pid: number) => boolean,
   readProcStat: (pid: number) => Promise<string | null>,
   readBootId: () => Promise<string | null>,
-): Promise<ManagedLocalOpsStatusResponse['workers']> {
+  readBootTimeSeconds: () => Promise<number | null>,
+): Promise<RuntimeWorkersScanResult> {
   if (!dataDirectory) {
-    return emptyWorkers('unavailable', 'data_directory_unconfigured');
+    return {
+      summary: emptyWorkers('unavailable', 'data_directory_unconfigured'),
+      alivePids: [],
+    };
   }
   const rootCheck = await assertNoSymlinkDir(dataDirectory);
   if (rootCheck !== 'ok') {
-    return emptyWorkers(
-      'unavailable',
-      rootCheck === 'symlink'
-        ? 'data_directory_symlink_refused'
-        : 'data_directory_unavailable',
-    );
+    return {
+      summary: emptyWorkers(
+        'unavailable',
+        rootCheck === 'symlink'
+          ? 'data_directory_symlink_refused'
+          : 'data_directory_unavailable',
+      ),
+      alivePids: [],
+    };
   }
 
   const runtimeDir = path.join(dataDirectory, 'runtime');
   const runtimeCheck = await assertNoSymlinkDir(runtimeDir);
-  if (runtimeCheck === 'missing') return emptyWorkers('ok');
+  if (runtimeCheck === 'missing') {
+    return { summary: emptyWorkers('ok'), alivePids: [] };
+  }
   if (runtimeCheck !== 'ok') {
-    return emptyWorkers(
-      'unavailable',
-      runtimeCheck === 'symlink'
-        ? 'runtime_directory_symlink_refused'
-        : 'runtime_directory_unavailable',
-    );
+    return {
+      summary: emptyWorkers(
+        'unavailable',
+        runtimeCheck === 'symlink'
+          ? 'runtime_directory_symlink_refused'
+          : 'runtime_directory_unavailable',
+      ),
+      alivePids: [],
+    };
   }
 
   try {
-    const [names, currentBootId] = await Promise.all([
+    const [names, currentBootId, bootTimeSeconds] = await Promise.all([
       readdir(runtimeDir),
       readBootId(),
+      readBootTimeSeconds(),
     ]);
     const jsonNames = names.filter((name) => name.endsWith('.json'));
     const truncated = jsonNames.length > MAX_RUNTIME_WORKER_FILES;
@@ -932,6 +1257,7 @@ async function readRuntimeWorkersSummary(
     let retiringCount = 0;
     let retiredCount = 0;
     let staleCount = 0;
+    const alivePids: number[] = [];
     const items: ManagedLocalOpsStatusResponse['workers']['items'] = [];
 
     for (const fileName of jsonFiles) {
@@ -950,6 +1276,7 @@ async function readRuntimeWorkersSummary(
           : null;
       const started =
         typeof record['started'] === 'string' ? record['started'] : '';
+      const startedAt = resolveWorkerStartedAt(started, bootTimeSeconds);
       const version =
         typeof record['version'] === 'number' &&
         Number.isInteger(record['version'])
@@ -985,6 +1312,7 @@ async function readRuntimeWorkersSummary(
       total += 1;
       if (alive) {
         aliveCount += 1;
+        if (pid > 0) alivePids.push(pid);
         if (state === 'READY') readyCount += 1;
       } else if (
         state !== 'RETIRED' &&
@@ -1003,6 +1331,7 @@ async function readRuntimeWorkersSummary(
         alive,
         sameBoot,
         version,
+        ...(startedAt ? { startedAt } : {}),
       });
     }
 
@@ -1015,19 +1344,28 @@ async function readRuntimeWorkersSummary(
     });
 
     return {
-      status: 'ok',
-      total,
-      alive: aliveCount,
-      ready: readyCount,
-      retiring: retiringCount,
-      retired: retiredCount,
-      stale: staleCount,
-      truncated,
-      itemsTruncated: items.length > MAX_RUNTIME_WORKER_ITEMS,
-      items: items.slice(0, MAX_RUNTIME_WORKER_ITEMS),
+      summary: {
+        status: 'ok',
+        total,
+        alive: aliveCount,
+        ready: readyCount,
+        retiring: retiringCount,
+        retired: retiredCount,
+        stale: staleCount,
+        truncated,
+        itemsTruncated: items.length > MAX_RUNTIME_WORKER_ITEMS,
+        items: items.slice(0, MAX_RUNTIME_WORKER_ITEMS),
+      },
+      alivePids,
     };
   } catch (error) {
-    return emptyWorkers('unavailable', sanitizeErrorText(error, exactSecrets));
+    return {
+      summary: emptyWorkers(
+        'unavailable',
+        sanitizeErrorText(error, exactSecrets),
+      ),
+      alivePids: [],
+    };
   }
 }
 
@@ -1090,6 +1428,9 @@ export async function collectManagedLocalOpsStatus(
   const processAlive = deps.processAlive ?? isProcessAlive;
   const readProcStat = deps.readLinuxProcStat ?? defaultReadLinuxProcStat;
   const readBootId = deps.readLinuxBootId ?? defaultReadLinuxBootId;
+  const readBootTimeSeconds =
+    deps.readLinuxBootTimeSeconds ?? defaultReadLinuxBootTimeSeconds;
+  const readRss = deps.readProcessRssBytes ?? readProcessRssBytes;
   const writerLeaseDurationMs =
     deps.writerLeaseDurationMs ?? DEFAULT_SQL_WRITER_LEASE_DURATION_MS;
 
@@ -1098,7 +1439,7 @@ export async function collectManagedLocalOpsStatus(
   const nowMs = now();
   const dataDirectory = options.dataDirectory;
 
-  const [java, harness, storage, workers, logs] = await Promise.all([
+  const [java, harness, storage, workerResult, logs] = await Promise.all([
     probeJavaControlPlane(
       javaBaseUrl,
       options.localOps?.javaPid,
@@ -1126,9 +1467,93 @@ export async function collectManagedLocalOpsStatus(
       processAlive,
       readProcStat,
       readBootId,
+      readBootTimeSeconds,
     ),
     readLogsAvailability(dataDirectory),
   ]);
+
+  const workers = workerResult.summary;
+  const pidsToSample: number[] = [];
+  if (java.pid !== null && java.pidAlive === true) pidsToSample.push(java.pid);
+  if (harness.pid !== null && harness.pidAlive === true) {
+    pidsToSample.push(harness.pid);
+  }
+  for (const workerPid of workerResult.alivePids) {
+    pidsToSample.push(workerPid);
+  }
+
+  const rssByPid =
+    pidsToSample.length > 0
+      ? await readRss(pidsToSample).catch(() => new Map<number, number>())
+      : new Map<number, number>();
+
+  if (java.pid !== null && java.pidAlive === true) {
+    const javaRss = rssByPid.get(java.pid);
+    if (javaRss !== undefined) java.rssBytes = javaRss;
+  }
+  if (harness.pid !== null && harness.pidAlive === true) {
+    const harnessRss = rssByPid.get(harness.pid);
+    if (harnessRss !== undefined) harness.rssBytes = harnessRss;
+  }
+  for (const item of workers.items) {
+    if (item.alive && item.pid > 0) {
+      const workerRss = rssByPid.get(item.pid);
+      if (workerRss !== undefined) item.rssBytes = workerRss;
+    }
+  }
+  const uniqueAliveWorkerPids = new Set(workerResult.alivePids);
+  let workersTotalRssBytes = 0;
+  let workersRssSampled = 0;
+  for (const workerPid of uniqueAliveWorkerPids) {
+    const rss = rssByPid.get(workerPid);
+    if (rss !== undefined) {
+      workersTotalRssBytes += rss;
+      workersRssSampled += 1;
+    }
+  }
+  if (workersRssSampled > 0) {
+    workers.totalRssBytes = workersTotalRssBytes;
+    workers.rssSampled = workersRssSampled;
+  }
+
+  const uniqueSampledPids = new Set(pidsToSample);
+  let totalManagedRssBytes = 0;
+  let anyManagedRssSampled = false;
+  for (const pid of uniqueSampledPids) {
+    const rss = rssByPid.get(pid);
+    if (rss !== undefined) {
+      totalManagedRssBytes += rss;
+      anyManagedRssSampled = true;
+    }
+  }
+
+  const runtimeInfo = options.localOps?.runtimeInfo;
+  const runtime: ManagedLocalOpsRuntimeConfig = {
+    ...(runtimeInfo?.cliVersion ? { cliVersion: runtimeInfo.cliVersion } : {}),
+    ...(runtimeInfo?.javaVersion
+      ? { javaVersion: runtimeInfo.javaVersion }
+      : {}),
+    ...(runtimeInfo?.javaSource ? { javaSource: runtimeInfo.javaSource } : {}),
+    ...(runtimeInfo?.serverSha256Prefix
+      ? { serverSha256Prefix: runtimeInfo.serverSha256Prefix }
+      : {}),
+    ...(runtimeInfo?.approvalMode
+      ? { approvalMode: runtimeInfo.approvalMode }
+      : {}),
+    ...(runtimeInfo?.modelCount !== undefined
+      ? { modelCount: runtimeInfo.modelCount }
+      : {}),
+    ...(runtimeInfo?.defaultModelId
+      ? { defaultModelId: runtimeInfo.defaultModelId }
+      : {}),
+    ...(runtimeInfo?.mcpManifestActive !== undefined
+      ? { mcpManifestActive: runtimeInfo.mcpManifestActive }
+      : {}),
+    ...(runtimeInfo?.hookManifestActive !== undefined
+      ? { hookManifestActive: runtimeInfo.hookManifestActive }
+      : {}),
+    ...(anyManagedRssSampled ? { totalManagedRssBytes } : {}),
+  };
 
   const startedAt = options.localOps?.startedAt ?? null;
   const startedAtMs = startedAt ? Date.parse(startedAt) : Number.NaN;
@@ -1164,6 +1589,7 @@ export async function collectManagedLocalOpsStatus(
     generatedAt: new Date(nowMs).toISOString(),
     overallStatus,
     dataDirectory: dataDirectory ?? null,
+    ...(Object.keys(runtime).length > 0 ? { runtime } : {}),
     java,
     harness,
     storage,
