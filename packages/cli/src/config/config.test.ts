@@ -4478,7 +4478,7 @@ describe('loadCliConfig', () => {
         false,
         { shellExecutionSandbox: policy },
       ),
-    ).rejects.toThrow(/does not yet support LSP, ACP/);
+    ).rejects.toThrow(/does not yet support LSP, worktree management/);
   });
 
   it('should keep LSP off when the embedding host refuses it outright', async () => {
