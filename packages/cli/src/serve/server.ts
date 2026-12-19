@@ -146,6 +146,14 @@ import {
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import {
+  ModelRouteHealthTracker,
+  type ConfiguredProviderHealthTarget,
+} from './model-route-health.js';
+import {
+  collectConfiguredProviderHealthTargetsFromSettings,
+  registerDaemonModelHealthRoutes,
+} from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import {
   createInboxRuntimeExecutorDeps,
@@ -401,6 +409,10 @@ import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
 import {
+  createServeWorktreeStandbyPools,
+  type WorktreeStandbyPoolManager,
+} from './worktree-standby-pool.js';
+import {
   registerWorkspaceMcpControlRoutes,
   registerWorkspaceQualifiedMcpControlRoutes,
 } from './routes/workspace-mcp-control.js';
@@ -605,6 +617,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   restartForUpdate?: (launcher: string) => Promise<void>;
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
+  /** Optional worktree standby pool manager (tests/embeds may inject). */
+  worktreeStandbyPools?: WorktreeStandbyPoolManager;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
    * keepalive (so their schedulers aren't idle-reaped) and a boot-time
@@ -731,6 +745,10 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   /** Rolling metrics series for the Daemon Status charts (oldest→newest). */
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  /** Process-global model route health tracker fed by all workspaces and provider pushes. */
+  modelRouteHealthTracker?: ModelRouteHealthTracker;
+  /** Optional override for resolving configured model `healthUrl` targets. */
+  resolveConfiguredProviderHealthTargets?: () => ConfiguredProviderHealthTarget[];
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
@@ -2476,14 +2494,27 @@ export function createServeApp(
       primaryRouteFileSystemFactory;
   }
   const workspaceGitState = new WorkspaceGitState();
-  (app.locals as { stopWorkspaceGitState?: () => void }).stopWorkspaceGitState =
-    () => workspaceGitState.dispose();
-  (
-    app.locals as {
-      stopWorkspaceGitStateForWorkspace?: (workspaceCwd: string) => void;
-    }
-  ).stopWorkspaceGitStateForWorkspace = (workspaceCwd) =>
+  const ownedStandbyPools =
+    deps.worktreeStandbyPools === undefined
+      ? createServeWorktreeStandbyPools({
+          residentDaemon: deps.manageScheduledTaskSessions === true,
+          getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+          getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
+        })
+      : undefined;
+  const worktreeStandbyPools = deps.worktreeStandbyPools ?? ownedStandbyPools;
+  const gitStateLocals = app.locals as {
+    stopWorkspaceGitState?: () => void;
+    stopWorkspaceGitStateForWorkspace?: (workspaceCwd: string) => void;
+    stopWorktreeStandbyPoolsForWorkspace?: (
+      workspaceCwd: string,
+    ) => Promise<void>;
+  };
+  gitStateLocals.stopWorkspaceGitState = () => workspaceGitState.dispose();
+  gitStateLocals.stopWorkspaceGitStateForWorkspace = (workspaceCwd) =>
     workspaceGitState.disposeWorkspace(workspaceCwd);
+  gitStateLocals.stopWorktreeStandbyPoolsForWorkspace = (workspaceCwd) =>
+    worktreeStandbyPools?.disposeWorkspace(workspaceCwd) ?? Promise.resolve();
   const workspaceQualifiedAcpEnabled = acpHttpEnabledAtBoot;
 
   // Order matters: rejection guards (CORS / Host allowlist / bearer auth)
@@ -3070,6 +3101,23 @@ export function createServeApp(
     childAdmissionEnforced:
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
+  });
+  registerDaemonModelHealthRoutes(app, {
+    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    mutate,
+    trustedLoopbackMode,
+    resolveConfiguredProviderHealthTargets:
+      deps.resolveConfiguredProviderHealthTargets ??
+      (() => {
+        try {
+          return collectConfiguredProviderHealthTargetsFromSettings(
+            loadLiveSettings(),
+            daemonEnvAtBoot,
+          );
+        } catch {
+          return [];
+        }
+      }),
   });
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
@@ -3660,7 +3708,10 @@ export function createServeApp(
     workspaceRegistrationStore: deps.workspaceRegistrationStore,
     getAcpHandle: () => acpHandleRef.current,
     runtimeRemoval: deps.workspaceRuntimeRemoval,
-    onWorkspaceRemoved: invalidateSkillsConfigStatus,
+    onWorkspaceRemoved: (workspaceCwd: string) => {
+      invalidateSkillsConfigStatus(workspaceCwd);
+      void worktreeStandbyPools?.disposeWorkspace(workspaceCwd);
+    },
     ...(deps.liveConversationWorkspace
       ? { reservedWorkspaceRoots: [deps.liveConversationWorkspace.rootPath] }
       : {}),
@@ -4025,6 +4076,7 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    worktreeStandbyPools,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
@@ -4992,6 +5044,9 @@ export function createServeApp(
       untrustedSkillsConfigStatus.dispose?.(),
     ]);
   };
+  if (ownedStandbyPools) {
+    serveAppLifecycle.addAppDrain(() => ownedStandbyPools.disposeAll());
+  }
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
   if (
     healthMonitors.loadAdmission ||
