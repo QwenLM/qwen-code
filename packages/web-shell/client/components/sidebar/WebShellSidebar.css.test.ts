@@ -412,8 +412,12 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
     const toggle = declsOf(`${WIDE} ${ROW} .sessionTreeToggle`);
-    expect(toggle.get('min-height')).toBe('28px');
-    expect(toggle.get('min-width')).toBe('38px');
+    expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
+    expect(toggle.get('min-width')).toBe('var(--sidebar-touch-target)');
+    const more = declsOf('.sidebar.mobileOpen .showAllSessions');
+    expect(more.get('width')).toBe('calc(100% - 30px)');
+    expect(more.get('padding')).toBe('8px 0');
+    expect(more.has('margin')).toBe(false);
     expect(
       declsOf(`${ACTION_SHEET} ${ROW} .sessionMetaSlot`).get(
         'padding-inline-end',
@@ -650,7 +654,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 430px drawer',
@@ -661,7 +665,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 390px drawer (narrow, not ultra-narrow)',
@@ -672,7 +676,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 320px drawer (narrow, not ultra-narrow)',
@@ -683,7 +687,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'fine-pointer 1280px docked',
@@ -705,7 +709,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 260px ultra-narrow drawer',
@@ -750,7 +754,7 @@ describe('session tree toggle cascade', () => {
     );
     // Both bands must actually be exercised, or the table proves nothing.
     expect(Object.values(resolved)).toContain('24px');
-    expect(Object.values(resolved)).toContain('28px');
+    expect(Object.values(resolved)).toContain('var(--sidebar-touch-target)');
   });
 });
 
@@ -847,6 +851,31 @@ describe('detailed row branch badge truncation', () => {
         ' ',
       ),
     ).not.toContain(prHoverSelector);
+  });
+  it('R12-2: the detailed action-sheet row track grows with the touch toggle', () => {
+    // The toggle is grown to the touch target under this exact scope; a fixed
+    // 28px first track would let the 40px pill overflow onto the row divider
+    // and the secondary line. Pin the track to the same token, not a literal.
+    const scope = `${ACTION_SHEET}:not([data-ultra-narrow])`;
+    const toggle = declsOf(
+      `${scope} .sessionRow:not(.archivedRow) .sessionTreeToggle`,
+    );
+    expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
+    const row = declsOf(`${scope} .detailedRow:has(.sessionTreeToggle)`);
+    expect(row.get('grid-template-rows')).toBe(
+      'var(--sidebar-touch-target) 28px',
+    );
+    const badgeRow = declsOf(
+      `${scope} .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge])`,
+    );
+    expect(badgeRow.get('grid-template-rows')).toBe(
+      'var(--sidebar-touch-target) 36px',
+    );
+    expect(
+      declsOf(
+        `${scope} .detailedRow:has(.sessionTreeToggle) .sessionStatusSlot`,
+      ).get('top'),
+    ).toBe('calc(var(--sidebar-touch-target) / 2)');
   });
 });
 

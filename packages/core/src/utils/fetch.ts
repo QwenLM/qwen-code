@@ -195,8 +195,8 @@ export function isPermittedRedirect(
 }
 
 export interface FetchPolicyOptions {
-  /** HTTPS with public DNS addresses pinned to each connection. */
-  networkPolicy?: 'public';
+  /** Resolve and pin connections under the named network policy. */
+  networkPolicy?: 'public' | 'allow-private';
   /** Budget for the entire transfer — headers AND body. */
   timeoutMs: number;
   /** Reject responses larger than this, before or during body read. */
@@ -363,12 +363,16 @@ async function fetchPolicyAttempt(
     let dispatcher: Agent | undefined;
     try {
       let request = fetch;
-      if (options.networkPolicy === 'public') {
+      if (options.networkPolicy) {
         if (detectRuntime() !== 'node')
           throw new FetchError(
-            'Public network requests require Node.js for DNS-pinned connections.',
+            'Network requests require Node.js for DNS-pinned connections.',
           );
-        const target = await resolveNetworkTarget(currentUrl, 'public', signal);
+        const target = await resolveNetworkTarget(
+          currentUrl,
+          options.networkPolicy,
+          signal,
+        );
         const undici = await loadUndici();
         dispatcher = new undici.Agent({
           connect: { lookup: target.lookup, rejectUnauthorized: true },

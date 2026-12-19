@@ -8,7 +8,10 @@ import {
   ManagedWecomAdapter,
   createManagedWecomDeps,
 } from '@qwen-code/channel-wecom';
-import { createManagedChannelCommand } from './managed-channel-command.js';
+import {
+  createManagedChannelCommand,
+  type ManagedChannelCommandSpec,
+} from './managed-channel-command.js';
 
 // The WeCom intelligent-bot adapter on the managed path. An experimental,
 // explicitly selected entry: `qwen channel start` never picks it, and it
@@ -17,7 +20,7 @@ import { createManagedChannelCommand } from './managed-channel-command.js';
 // directions ride the SDK WebSocket, so there is no egress proxy to resolve
 // (the Legacy WeCom channel has none either).
 
-export const managedWecomCommand = createManagedChannelCommand({
+export const managedWecomSpec: ManagedChannelCommandSpec = {
   command: 'managed-wecom <name>',
   adapterType: 'wecom',
   label: 'WeCom',
@@ -35,4 +38,7 @@ export const managedWecomCommand = createManagedChannelCommand({
       controlPlane,
       deps: createManagedWecomDeps(),
     }),
-});
+};
+
+export const managedWecomCommand =
+  createManagedChannelCommand(managedWecomSpec);

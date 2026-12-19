@@ -2982,6 +2982,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.renameAiSuggesting': '正在產生標題…',
   'sidebar.renameAiSuggestEmpty': '對話內容不足，無法產生標題',
   'sidebar.renameAiSuggestTooLarge': '對話內容過大，無法產生標題',
+  'sidebar.renameAiSuggestNoModel':
+    '沒有可用的快速模型，請在模型設定中設定後重試',
+  'sidebar.renameAiSuggestRateLimited':
+    '快速模型被限流或額度不足，請稍後重試或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestAuthError':
+    '快速模型驗證失敗，請檢查 API Key 或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestNetworkError':
+    '無法連線到快速模型服務，請檢查網路或服務位址後重試',
+  'sidebar.renameAiSuggestTimeout':
+    '快速模型回應逾時，請稍後重試或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestInvalidResponse':
+    '快速模型回傳了無法辨識的內容，請重試或在模型設定中更換快速模型',
   'sidebar.renameAiSuggestFailed': '產生標題失敗',
   'sidebar.deleteFailed': '刪除會話失敗',
   'sidebar.newSessionFailed': '建立新會話失敗',
@@ -6754,6 +6766,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.filter': '篩選模型',
   'settings.models.noMatches': '沒有符合的模型。',
   'settings.models.actions': '模型操作',
+  'settings.models.otherWorkspaceNotice':
+    '目前顯示所選工作區的模型；新增、刪除、設為當前以及修改供應商視窗上限仍只作用於目前活動工作區，下方的每模型預設參數跟隨所選工作區。',
   'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
   'settings.models.defaults': '模型預設設定',
@@ -6940,6 +6954,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.sidebar.showResourceStrip': '常駐資源水位條',
   'settings.description.ui.sidebar.showResourceStrip':
     '即使系統健康，也在 Web Shell 側欄頂部固定顯示緊湊的 Daemon 負載、記憶體與磁碟餘量條。',
+  'settings.label.ui.showModelHealth': '顯示模型健康度',
+  'settings.description.ui.showModelHealth':
+    '在 Web Shell 模型選擇器中顯示近期模型健康度指標。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
@@ -7509,6 +7526,19 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.steps': '步驟',
   'trajectory.detail.tools': '工具',
   'trajectory.detail.modelTime': '模型耗時',
+  'trajectory.detail.wallTime': '總耗時',
+  'trajectory.detail.dispatchWait': '調度等待',
+  'trajectory.detail.environmentSetup': '環境準備',
+  'trajectory.detail.phaseBreakdown': '階段耗時分佈',
+  'trajectory.badge.env': '環境',
+  'trajectory.phase.environment': '環境準備',
+  'trajectory.phase.failed': '失敗',
+  'trajectory.phase.status.ready': '就緒',
+  'trajectory.phase.status.failed': '失敗',
+  'trajectory.turnPhase.env': (v) => `環境 ${v?.duration ?? ''}`,
+  'trajectory.turnPhase.dispatch': (v) => `調度 ${v?.duration ?? ''}`,
+  'trajectory.legend.environment': '環境準備',
+  'trajectory.inspector.turnId': '輪次 ID',
   'trajectory.detail.resize': '調整詳情寬度',
   'trajectory.detail.tokenCounts': (v) =>
     `輸入 ${v?.input ?? 0} · 快取 ${v?.cached ?? 0} · 輸出 ${v?.output ?? 0}`,
