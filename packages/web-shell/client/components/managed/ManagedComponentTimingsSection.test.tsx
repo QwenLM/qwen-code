@@ -615,51 +615,30 @@ describe('ManagedComponentTimingsSection', () => {
     );
   });
 
-  it('keeps existing snapshot visible on background refresh failure and does not refetch on inline clientOptions rerenders', async () => {
+  it('keeps existing snapshot visible on background refresh failure', async () => {
     vi.useFakeTimers();
-    const fetchMock = vi
+    const reader = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(makeSnapshot()), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        }),
-      )
-      .mockResolvedValueOnce(new Response('oops', { status: 502 }));
+      .mockResolvedValueOnce(makeSnapshot())
+      .mockRejectedValueOnce(new Error('502 Bad Gateway'));
 
-    const { container, rerender } = mountSection({
+    const { container } = mountSection({
       enabled: true,
       sessionId: 'sess-a',
-      clientOptions: {
-        baseUrl: 'https://managed.example.test',
-        fetch: fetchMock as unknown as typeof fetch,
-      },
+      reader,
       pollIntervalMs: 5_000,
     });
 
     toggleSection(container, true);
     await act(async () => {});
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    // Rerender with a fresh inline object literal carrying identical fields.
-    rerender({
-      enabled: true,
-      sessionId: 'sess-a',
-      clientOptions: {
-        baseUrl: 'https://managed.example.test',
-        fetch: fetchMock as unknown as typeof fetch,
-      },
-      pollIntervalMs: 5_000,
-    });
-    await act(async () => {});
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(reader).toHaveBeenCalledTimes(1);
 
     // Next background poll fails: alert appears while existing data stays readable.
     await act(async () => {
       vi.advanceTimersByTime(5_000);
     });
     await act(async () => {});
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(reader).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[role="alert"]')).not.toBeNull();
     expect(
       container.querySelector('[data-testid="component-timing-group-harness"]'),

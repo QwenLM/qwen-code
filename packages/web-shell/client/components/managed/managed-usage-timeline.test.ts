@@ -306,9 +306,39 @@ describe('projectManagedTurnTimeline', () => {
 
     const refreshed = mergeManagedTimelineIntoPanelSnapshot(merged, {
       ...matching,
+      availability: 'available',
+      coverageReasons: [],
       truncated: false,
     });
     expect(refreshed.executionSpansTruncated).toBe(false);
+
+    // Partial coverage or non-empty coverageReasons discloses incomplete timeline even when truncated=false.
+    const partialOnly = mergeManagedTimelineIntoPanelSnapshot(base, {
+      ...matching,
+      availability: 'partial',
+      coverageReasons: ['tool_timestamps_unavailable'],
+      truncated: false,
+    });
+    expect(partialOnly.executionSpansTruncated).toBe(true);
+
+    // Empty spans with not_recorded must NOT mark executionSpansTruncated.
+    const emptyNotRecorded = mergeManagedTimelineIntoPanelSnapshot(base, {
+      ...matching,
+      availability: 'not_recorded',
+      coverageReasons: [],
+      spans: [],
+      truncated: false,
+    });
+    expect(emptyNotRecorded).toBe(base);
+    expect(emptyNotRecorded.executionSpansTruncated).toBeUndefined();
+
+    // Empty spans still preserve executionSpansTruncated disclosure.
+    const emptyTruncated = mergeManagedTimelineIntoPanelSnapshot(base, {
+      ...matching,
+      spans: [],
+      truncated: true,
+    });
+    expect(emptyTruncated.executionSpansTruncated).toBe(true);
 
     const mismatched = mergeManagedTimelineIntoPanelSnapshot(base, {
       ...matching,

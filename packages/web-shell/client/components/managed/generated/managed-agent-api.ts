@@ -2227,11 +2227,17 @@ export interface components {
             completedAt: number | null;
             /** Format: int64 */
             wallMs: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Inferred gap from turn creation to the first observed span in milliseconds. Null when model history is unavailable/truncated or an unattributed work span overlaps the turn; upper bound on platform wait when coverageReasons is non-empty.
+             */
             setupWaitMs: number | null;
             /** Format: int64 */
             approvalWaitMs: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Union duration of attributed model, tool, and child-run spans inside the turn window in milliseconds. Null when model history is unavailable/truncated, an unattributed work span overlaps the turn, or no work spans were observed; lower bound when coverageReasons is non-empty.
+             */
             workMs: number | null;
         };
         ManagedTurnTimeline: {

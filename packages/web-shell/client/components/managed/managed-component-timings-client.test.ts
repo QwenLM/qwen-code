@@ -4,14 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import {
-  MANAGED_COMPONENT_TIMINGS_ROUTE,
-  ManagedComponentTimingsHttpError,
   ManagedComponentTimingsIdentityError,
-  createManagedComponentTimingsReader,
-  queryManagedComponentTimings,
   sanitizeSafeTraceUrl,
   validateManagedComponentTimingsSnapshot,
 } from './managed-component-timings-client';
@@ -71,13 +67,6 @@ function makeValidSnapshot(
     ],
     ...overrides,
   };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
 }
 
 describe('sanitizeSafeTraceUrl', () => {
@@ -278,84 +267,6 @@ describe('validateManagedComponentTimingsSnapshot', () => {
         traceUrl: null,
       },
     ]);
-  });
-});
-
-describe('queryManagedComponentTimings', () => {
-  it('posts to the S2 route with normalized baseUrl, auth headers, credentials, and signal', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(jsonResponse(makeValidSnapshot()));
-    const controller = new AbortController();
-
-    const reader = createManagedComponentTimingsReader({
-      baseUrl: 'https://managed.example.test/prefix/?ignored=1#hash',
-      getHeaders: async () => ({ authorization: 'Bearer tok-1' }),
-      credentials: 'same-origin',
-      fetch: fetchMock as unknown as typeof fetch,
-    });
-
-    const snapshot = await reader('sess-1', { signal: controller.signal });
-
-    expect(snapshot.sessionId).toBe('sess-1');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      `https://managed.example.test/prefix${MANAGED_COMPONENT_TIMINGS_ROUTE}`,
-    );
-    expect(init.method).toBe('POST');
-    expect(init.credentials).toBe('same-origin');
-    expect(init.signal).toBe(controller.signal);
-    expect(init.body).toBe(JSON.stringify({ sessionId: 'sess-1' }));
-    const headers = new Headers(init.headers);
-    expect(headers.get('authorization')).toBe('Bearer tok-1');
-    expect(headers.get('content-type')).toBe('application/json');
-    expect(headers.get('accept')).toBe('application/json');
-  });
-
-  it('throws ManagedComponentTimingsHttpError on non-2xx responses', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse(
-        {
-          error: {
-            code: 'backend_unavailable',
-            message: 'Timing store down',
-          },
-        },
-        503,
-      ),
-    );
-
-    await expect(
-      queryManagedComponentTimings(
-        {
-          baseUrl: 'https://managed.example.test',
-          fetch: fetchMock as unknown as typeof fetch,
-        },
-        'sess-1',
-      ),
-    ).rejects.toMatchObject({
-      name: ManagedComponentTimingsHttpError.name,
-      status: 503,
-      code: 'backend_unavailable',
-      message: 'Timing store down',
-    });
-  });
-
-  it('fails closed with ManagedComponentTimingsIdentityError on invalid JSON bodies', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(new Response('not-json', { status: 200 }));
-
-    await expect(
-      queryManagedComponentTimings(
-        {
-          baseUrl: 'https://managed.example.test',
-          fetch: fetchMock as unknown as typeof fetch,
-        },
-        'sess-1',
-      ),
-    ).rejects.toThrow(ManagedComponentTimingsIdentityError);
   });
 });
 

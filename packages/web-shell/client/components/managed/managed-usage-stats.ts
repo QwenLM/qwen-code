@@ -43,6 +43,22 @@ const NESTED_WRAPPER_NAMES = new Set([
   'advisor',
   'exec',
 ]);
+// Exact SHA-256 keys emitted by ManagedActivityDiagnostics.contribution for
+// ["hosted"|"builtin", null, "agent"|"workflow"]. Real server wrapper buckets
+// use these hashes while MCP tools named "agent"/"workflow" hash
+// ["mcp", serverId, name] and cannot collide with them.
+const KNOWN_WRAPPER_BUCKET_KEYS = new Map<string, 'agent' | 'workflow'>([
+  ['97cb5adb62b75f31553cba3e064ea13b130bc333d53a60f5d9eefd05cb62ae73', 'agent'],
+  ['e9114370936c73a7a11e2bbfad31a1556cc0e6f461d7cc64a5d6dba3f2540976', 'agent'],
+  [
+    'e20ce39dd93a6027e8646241f3b75e98d2a668d462be7ac8b800dfcc8243b6af',
+    'workflow',
+  ],
+  [
+    'a2078d0c203ab4beabd8375ff3b6c0873affcb9c8cf500acf3de39f3dabf2c12',
+    'workflow',
+  ],
+]);
 const UNSAFE_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isUsableAvailability(
@@ -589,7 +605,9 @@ function projectActivityRollup(
     const rawKey = typeof item.key === 'string' ? item.key : '';
     const displayName = stripToolPrefix(rawName || rawKey);
     const isKnownWrapperKey =
-      rawKey.startsWith('hosted:') || rawKey.startsWith('builtin:');
+      rawKey === `hosted:${displayName}` ||
+      rawKey === `builtin:${displayName}` ||
+      KNOWN_WRAPPER_BUCKET_KEYS.get(rawKey.toLowerCase()) === displayName;
     candidates.push({
       rawKey,
       displayName,

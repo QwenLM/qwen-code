@@ -119,11 +119,13 @@ public class ManagedTurnTimelineService {
             truncated = true;
         }
 
-        List<SpanEntry> attributedSpans = attributeSpansToTurns(rawSpans, turns);
+        AttributionResult attribution = attributeSpansToTurns(rawSpans, turns, coverageReasons);
+        List<SpanEntry> attributedSpans = attribution.spans();
         List<SpanEntry> setupSpans = new ArrayList<>();
         List<TurnTimelineSummary> turnSummaries = summarizeTurns(
                 turns,
                 attributedSpans,
+                attribution,
                 modelCollection,
                 approvalCollection,
                 eventStore != null,
@@ -198,18 +200,18 @@ public class ManagedTurnTimelineService {
         if (diagnostics == null) {
             return new ModelCollection(List.of(), false, false, null);
         }
-        boolean incomplete = false;
+        boolean hasTimingGap = false;
         if (diagnostics.coverageGaps() != null) {
             for (String gap : diagnostics.coverageGaps()) {
                 String cleaned = sanitizeIdentifier(gap);
                 if (cleaned != null && isTimingRelevantModelGap(cleaned)) {
                     coverageReasons.add(cleaned);
-                    incomplete = true;
+                    hasTimingGap = true;
                 }
             }
         }
         if (diagnostics.statistics() == null || !diagnostics.statistics().isObject()) {
-            return new ModelCollection(List.of(), false, incomplete, null);
+            return new ModelCollection(List.of(), false, hasTimingGap, null);
         }
         JsonNode statistics = diagnostics.statistics();
         JsonNode coverageGaps = statistics.path("coverage").path("gaps");
@@ -218,7 +220,6 @@ public class ManagedTurnTimelineService {
                 String cleaned = sanitizeIdentifier(gap.asText(null));
                 if (cleaned != null && isTimingRelevantModelGap(cleaned)) {
                     coverageReasons.add(cleaned);
-                    incomplete = true;
                 }
             }
         }
@@ -279,7 +280,7 @@ public class ManagedTurnTimelineService {
                         false));
             }
         }
-        return new ModelCollection(spans, samplesTruncated, incomplete, earliestStartMs);
+        return new ModelCollection(spans, samplesTruncated, false, earliestStartMs);
     }
 
     private ToolCollection collectToolSpans(String tenantId, String sessionId, Set<String> coverageReasons) {
@@ -507,25 +508,51 @@ public class ManagedTurnTimelineService {
                 earliestEventAt);
     }
 
-    private List<SpanEntry> attributeSpansToTurns(List<SpanEntry> spans, List<TurnWindow> turns) {
+    private AttributionResult attributeSpansToTurns(
+            List<SpanEntry> spans,
+            List<TurnWindow> turns,
+            Set<String> coverageReasons) {
         if (spans.isEmpty() || turns.isEmpty()) {
-            return List.copyOf(spans);
+            return new AttributionResult(List.copyOf(spans), Set.of(), Set.of());
         }
         List<SpanEntry> result = new ArrayList<>(spans.size());
+        Set<String> turnsWithUnattributedApproval = new HashSet<>();
+        Set<String> turnsWithUnattributedWork = new HashSet<>();
         for (SpanEntry span : spans) {
             if (span.turnId() != null) {
                 result.add(span);
                 continue;
             }
             String matchedTurnId = findUniqueContainingTurn(span.startMs(), span.endMs(), turns);
-            result.add(matchedTurnId == null ? span : span.withTurnId(matchedTurnId));
+            if (matchedTurnId != null) {
+                result.add(span.withTurnId(matchedTurnId));
+                continue;
+            }
+            result.add(span);
+            boolean intersectsAny = false;
+            boolean isApproval = "wait".equals(span.kind()) && "approval_wait".equals(span.category());
+            boolean isWork = "model".equals(span.kind()) || "tool".equals(span.kind()) || "agent".equals(span.kind());
+            for (TurnWindow turn : turns) {
+                if (span.endMs() > turn.createdAt() && span.startMs() < turn.windowEnd()) {
+                    intersectsAny = true;
+                    if (isApproval) {
+                        turnsWithUnattributedApproval.add(turn.turnId());
+                    } else if (isWork) {
+                        turnsWithUnattributedWork.add(turn.turnId());
+                    }
+                }
+            }
+            if (intersectsAny) {
+                coverageReasons.add("spans_unattributed");
+            }
         }
-        return result;
+        return new AttributionResult(result, turnsWithUnattributedApproval, turnsWithUnattributedWork);
     }
 
     private List<TurnTimelineSummary> summarizeTurns(
             List<TurnWindow> turns,
             List<SpanEntry> spans,
+            AttributionResult attribution,
             ModelCollection modelCollection,
             ApprovalCollection approvalCollection,
             boolean hasEventSource,
@@ -542,7 +569,9 @@ public class ManagedTurnTimelineService {
             Long wallMs = turn.completedAt() != null ? turn.completedAt() - turn.createdAt() : null;
             List<SpanEntry> turnSpans = spansByTurn.getOrDefault(turn.turnId(), List.of());
 
-            boolean modelIncompleteForTurn = modelCollection.incomplete()
+            boolean unattributedWorkForTurn = attribution.turnsWithUnattributedWork().contains(turn.turnId());
+            boolean unattributedApprovalForTurn = attribution.turnsWithUnattributedApproval().contains(turn.turnId());
+            boolean modelIncompleteForTurn = modelCollection.historyUnavailable()
                     || (modelCollection.truncated()
                             && (modelCollection.earliestStartMs() == null
                                     || turn.createdAt() <= modelCollection.earliestStartMs()));
@@ -576,7 +605,10 @@ public class ManagedTurnTimelineService {
             }
 
             Long setupWaitMs = null;
-            if (!modelIncompleteForTurn && firstObservedStartMs != null) {
+            if (!modelIncompleteForTurn
+                    && !unattributedWorkForTurn
+                    && !unattributedApprovalForTurn
+                    && firstObservedStartMs != null) {
                 long gap = firstObservedStartMs - turn.createdAt();
                 setupWaitMs = gap;
                 if (gap >= SETUP_WAIT_MIN_MS) {
@@ -594,14 +626,15 @@ public class ManagedTurnTimelineService {
             }
 
             Long approvalWaitMs;
-            if (!hasEventSource || openApprovalForTurn || approvalTruncatedForTurn || approvalCollection.incomplete()) {
+            if (!hasEventSource || openApprovalForTurn || approvalTruncatedForTurn
+                    || approvalCollection.incomplete() || unattributedApprovalForTurn) {
                 approvalWaitMs = null;
             } else {
                 approvalWaitMs = unionDuration(approvalIntervals);
             }
 
             Long workMs;
-            if (modelIncompleteForTurn || workIntervals.isEmpty()) {
+            if (modelIncompleteForTurn || unattributedWorkForTurn || workIntervals.isEmpty()) {
                 workMs = null;
             } else {
                 workMs = unionDuration(workIntervals);
@@ -791,7 +824,11 @@ public class ManagedTurnTimelineService {
         if (trimmed.chars().anyMatch(Character::isISOControl)) {
             return null;
         }
-        return StringUtils.truncate(trimmed, MAX_LABEL_LENGTH);
+        String truncated = StringUtils.truncate(trimmed, MAX_LABEL_LENGTH);
+        if (!truncated.isEmpty() && Character.isHighSurrogate(truncated.charAt(truncated.length() - 1))) {
+            truncated = truncated.substring(0, truncated.length() - 1);
+        }
+        return truncated.isEmpty() ? null : truncated;
     }
 
     private static String sanitizeIdentifier(String raw) {
@@ -829,7 +866,16 @@ public class ManagedTurnTimelineService {
 
     private record Interval(long startMs, long endMs) { }
 
-    private record ModelCollection(List<SpanEntry> spans, boolean truncated, boolean incomplete, Long earliestStartMs) { }
+    private record AttributionResult(
+            List<SpanEntry> spans,
+            Set<String> turnsWithUnattributedApproval,
+            Set<String> turnsWithUnattributedWork) { }
+
+    private record ModelCollection(
+            List<SpanEntry> spans,
+            boolean truncated,
+            boolean historyUnavailable,
+            Long earliestStartMs) { }
 
     private record ToolCollection(List<SpanEntry> spans, boolean truncated) { }
 

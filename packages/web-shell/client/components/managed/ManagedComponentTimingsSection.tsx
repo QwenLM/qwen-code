@@ -10,9 +10,7 @@ import { UsageSection } from '../artifacts/UsageSection';
 import {
   MANAGED_COMPONENT_TIMINGS_IDENTITY_MISMATCH,
   ManagedComponentTimingsIdentityError,
-  createManagedComponentTimingsReader,
   validateManagedComponentTimingsSnapshot,
-  type ManagedComponentTimingsClientOptions,
 } from './managed-component-timings-client';
 import { useManagedComponentTimingsText } from './managed-component-timings-messages';
 import type {
@@ -33,10 +31,8 @@ export interface ManagedComponentTimingsSectionProps {
   enabled: boolean;
   sessionId: string;
   clientId?: string;
-  /** Custom reader callback (e.g. wired through provider.diagnostics). */
+  /** Reader callback wired through provider.diagnostics.getComponentTimings. */
   reader?: ManagedComponentTimingsReader;
-  /** Standalone HTTP client options when no custom reader is supplied. */
-  clientOptions?: ManagedComponentTimingsClientOptions;
   /** False while a keep-alive host hides the parent tab; pauses polling. */
   active?: boolean;
   /** Polling interval while expanded and active; set 0 to disable background polling. */
@@ -507,7 +503,6 @@ function EnabledManagedComponentTimingsSection({
   sessionId,
   clientId,
   reader,
-  clientOptions,
   active = true,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   copyText,
@@ -515,26 +510,6 @@ function EnabledManagedComponentTimingsSection({
   const { t } = useManagedComponentTimingsText();
   const [latestSnapshot, setLatestSnapshot] =
     useState<ManagedComponentTimingsSnapshot | null>(null);
-
-  const clientBaseUrl = clientOptions?.baseUrl;
-  const clientGetHeaders = clientOptions?.getHeaders;
-  const clientCredentials = clientOptions?.credentials;
-  const clientFetch = clientOptions?.fetch;
-
-  const resolvedReader = useMemo<
-    ManagedComponentTimingsReader | undefined
-  >(() => {
-    if (reader) return reader;
-    if (clientBaseUrl !== undefined) {
-      return createManagedComponentTimingsReader({
-        baseUrl: clientBaseUrl,
-        getHeaders: clientGetHeaders,
-        credentials: clientCredentials,
-        fetch: clientFetch,
-      });
-    }
-    return undefined;
-  }, [reader, clientBaseUrl, clientGetHeaders, clientCredentials, clientFetch]);
 
   const handleSnapshot = useCallback(
     (snapshot: ManagedComponentTimingsSnapshot | null) => {
@@ -581,7 +556,7 @@ function EnabledManagedComponentTimingsSection({
           <ComponentTimingsContent
             sessionId={sessionId}
             clientId={clientId}
-            reader={resolvedReader}
+            reader={reader}
             active={active}
             pollIntervalMs={pollIntervalMs}
             copyText={copyText}

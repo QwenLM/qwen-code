@@ -504,42 +504,129 @@ class ManagedTurnTimelineServiceTest {
     }
 
     @Test
-    void propagatesTimingModelCoverageGapsWithoutFalseDegradingOnStaleOrMissingUsage() {
-        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "COMPLETED", 10_000L, 15_000L, null);
+    void propagatesTimingModelCoverageGapsWithoutDegradingCleanSubsequentTurns() {
+        TurnSummary turn1 = new TurnSummary(SESSION, "turn_1", "COMPLETED", 10_000L, 15_000L, null);
+        TurnSummary turn2 = new TurnSummary(SESSION, "turn_2", "COMPLETED", 20_000L, 25_000L, null);
         when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
-                .thenReturn(new TurnPage(List.of(turn), false));
+                .thenReturn(new TurnPage(List.of(turn1, turn2), false));
 
         // Context-only stale=true and token-only missing_usage must NOT degrade model timeline summaries.
         ObjectNode freshStats = modelStatistics(false, List.of(
-                modelSample("exec-fresh", "main", MODEL_KEY, 13_000L, 1_500L)), "qwen3-coder-plus", false);
+                modelSample("exec-fresh", "main", MODEL_KEY, 13_000L, 1_500L),
+                modelSample("exec-fresh-2", "main", MODEL_KEY, 23_000L, 1_500L)), "qwen3-coder-plus", false);
         freshStats.putObject("coverage").putArray("gaps").add("missing_usage");
         when(records.findModelDiagnostics(TENANT, SESSION))
-                .thenReturn(new ModelDiagnostics(null, freshStats, null, 10L, 13_000L, 10L, true,
+                .thenReturn(new ModelDiagnostics(null, freshStats, null, 10L, 23_000L, 10L, true,
                         List.of("missing_usage")));
 
         JsonNode freshResult = service.timeline(TENANT, ACTOR, SESSION);
         assertThat(freshResult.path("availability").asText()).isEqualTo("available");
         assertThat(freshResult.path("coverageReasons")).isEmpty();
         assertThat(freshResult.path("turns").get(0).path("setupWaitMs").asLong()).isEqualTo(1_500L);
-        assertThat(freshResult.path("turns").get(0).path("workMs").asLong()).isEqualTo(1_500L);
+        assertThat(freshResult.path("turns").get(1).path("setupWaitMs").asLong()).isEqualTo(1_500L);
 
-        // Actual timing-relevant model coverage gaps must propagate and suppress inferred summaries.
-        ObjectNode gappedStats = modelStatistics(false, List.of(
-                modelSample("exec-1", "main", MODEL_KEY, 13_000L, 1_500L)), "qwen3-coder-plus", false);
-        gappedStats.putObject("coverage").putArray("gaps").add("legacy_model_gap");
+        // Sticky session-level legacy_history degrades response availability to partial while
+        // preserving inferred setup/work summaries for clean subsequent turns with intact samples.
+        ObjectNode legacyStats = modelStatistics(false, List.of(
+                modelSample("exec-2", "main", MODEL_KEY, 23_000L, 1_500L)), "qwen3-coder-plus", false);
+        legacyStats.putObject("coverage").putArray("gaps").add("legacy_history");
         when(records.findModelDiagnostics(TENANT, SESSION))
-                .thenReturn(new ModelDiagnostics(null, gappedStats, null, 10L, 13_000L, 10L, false,
+                .thenReturn(new ModelDiagnostics(null, legacyStats, null, 10L, 23_000L, 10L, false,
+                        List.of("legacy_history")));
+
+        JsonNode legacyResult = service.timeline(TENANT, ACTOR, SESSION);
+        assertThat(legacyResult.path("availability").asText()).isEqualTo("partial");
+        List<String> legacyReasons = new ArrayList<>();
+        legacyResult.path("coverageReasons").forEach(n -> legacyReasons.add(n.asText()));
+        assertThat(legacyReasons).contains("legacy_history");
+
+        JsonNode legacyTurn1 = legacyResult.path("turns").get(0);
+        assertThat(legacyTurn1.path("setupWaitMs").isNull()).isTrue();
+        assertThat(legacyTurn1.path("workMs").isNull()).isTrue();
+
+        JsonNode cleanTurn2 = legacyResult.path("turns").get(1);
+        assertThat(cleanTurn2.path("setupWaitMs").asLong()).isEqualTo(1_500L);
+        assertThat(cleanTurn2.path("workMs").asLong()).isEqualTo(1_500L);
+        List<String> spanIds = new ArrayList<>();
+        legacyResult.path("spans").forEach(s -> spanIds.add(s.path("id").asText()));
+        assertThat(spanIds).contains("wait:setup:turn_2");
+
+        // When model statistics payload itself is missing with coverage gaps, suppress summaries fail-closed.
+        when(records.findModelDiagnostics(TENANT, SESSION))
+                .thenReturn(new ModelDiagnostics(null, null, null, 10L, 23_000L, 10L, false,
                         List.of("model_projection_gap")));
+        JsonNode unavailableResult = service.timeline(TENANT, ACTOR, SESSION);
+        assertThat(unavailableResult.path("availability").asText()).isEqualTo("partial");
+        assertThat(unavailableResult.path("turns").get(1).path("setupWaitMs").isNull()).isTrue();
+        assertThat(unavailableResult.path("turns").get(1).path("workMs").isNull()).isTrue();
+    }
+
+    @Test
+    void marksUnattributedIntersectingApprovalAsPartialAndNullsApprovalWaitMs() {
+        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "FAILED", 10_000L, 15_000L, null);
+        when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
+                .thenReturn(new TurnPage(List.of(turn), false));
+
+        // Approval requested inside turn_1 but expired after turn_1.completedAt with no turnId lookup.
+        String actionId = "tool_approval_" + "b".repeat(32);
+        EventRecord requested = new EventRecord(
+                TENANT, SESSION, 1L, "evt-1", null, "action.updated",
+                Map.of("actionId", actionId, "state", "requested"), false, "k1", 12_000L);
+        EventRecord expired = new EventRecord(
+                TENANT, SESSION, 2L, "evt-2", null, "action.updated",
+                Map.of("actionId", actionId, "state", "expired"), false, "k2", 18_000L);
+        when(eventStore.findTranscriptEvents(TENANT, SESSION, null, ManagedTurnTimelineService.MAX_EVENT_SCAN))
+                .thenReturn(new EventPage(List.of(requested, expired), false));
+        when(actions.find(TENANT, SESSION, actionId)).thenReturn(Optional.empty());
 
         JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
         assertThat(result.path("availability").asText()).isEqualTo("partial");
         List<String> reasons = new ArrayList<>();
         result.path("coverageReasons").forEach(n -> reasons.add(n.asText()));
-        assertThat(reasons).contains("model_projection_gap", "legacy_model_gap");
+        assertThat(reasons).contains("spans_unattributed");
+        assertThat(result.path("turns").get(0).path("approvalWaitMs").isNull()).isTrue();
+    }
 
-        JsonNode turnSummary = result.path("turns").get(0);
-        assertThat(turnSummary.path("setupWaitMs").isNull()).isTrue();
-        assertThat(turnSummary.path("workMs").isNull()).isTrue();
+    @Test
+    void truncatesLongLabelsWithoutSplittingUtf16SurrogatePairs() throws Exception {
+        TurnSummary turn = new TurnSummary(SESSION, "turn_1", "COMPLETED", 10_000L, 15_000L, null);
+        when(sessionQueries.listTurns(TENANT, SESSION, null, null, ManagedTurnTimelineService.MAX_TURNS))
+                .thenReturn(new TurnPage(List.of(turn), false));
+
+        // 127 ASCII chars + one astral emoji (2 UTF-16 code units) places the high surrogate at index 127.
+        String astralToolName = "a".repeat(127) + "\uD83D\uDE80" + "tail";
+        String actionId = "tool_approval_" + "c".repeat(32);
+        EventRecord requested = new EventRecord(
+                TENANT, SESSION, 1L, "evt-1", null, "action.updated",
+                Map.of("actionId", actionId, "state", "requested"),
+                false, "k1", 11_000L);
+        EventRecord decided = new EventRecord(
+                TENANT, SESSION, 2L, "evt-2", null, "action.updated",
+                Map.of("actionId", actionId, "state", "decided"),
+                false, "k2", 12_000L);
+        when(eventStore.findTranscriptEvents(TENANT, SESSION, null, ManagedTurnTimelineService.MAX_EVENT_SCAN))
+                .thenReturn(new EventPage(List.of(requested, decided), false));
+        ObjectNode actionOptions = JsonNodeFactory.instance.objectNode()
+                .put("toolName", astralToolName)
+                .put("turnId", "prompt_surrogate");
+        when(actions.find(TENANT, SESSION, actionId))
+                .thenReturn(Optional.of(new Action(actionId, "decided", actionOptions, "rcpt-s", "dig-s")));
+        when(actions.publicTurnId(TENANT, SESSION, "prompt_surrogate")).thenReturn(Optional.of("turn_1"));
+
+        JsonNode result = service.timeline(TENANT, ACTOR, SESSION);
+        JsonNode approvalSpan = null;
+        for (JsonNode span : result.path("spans")) {
+            if (("wait:approval:" + actionId).equals(span.path("id").asText())) {
+                approvalSpan = span;
+                break;
+            }
+        }
+        assertThat(approvalSpan).isNotNull();
+        String label = approvalSpan.path("label").asText();
+        assertThat(label).isEqualTo("a".repeat(127));
+        assertThat(Character.isHighSurrogate(label.charAt(label.length() - 1))).isFalse();
+        String serialized = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(result);
+        assertThat(serialized).contains("a".repeat(127));
     }
 
     @Test

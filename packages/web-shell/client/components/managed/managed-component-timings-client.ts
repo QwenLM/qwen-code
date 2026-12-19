@@ -11,13 +11,9 @@ import {
   type ManagedComponentTimingGroupId,
   type ManagedComponentTimingPhase,
   type ManagedComponentTimingsAvailability,
-  type ManagedComponentTimingsReader,
   type ManagedComponentTimingsSnapshot,
   type ManagedComponentTurnTrace,
 } from './managed-component-timings-types';
-
-export const MANAGED_COMPONENT_TIMINGS_ROUTE =
-  '/api/agent/web-shell/v1/session-component-timings/query';
 
 export const MANAGED_COMPONENT_TIMINGS_IDENTITY_MISMATCH =
   'Managed component timings identity mismatch';
@@ -42,30 +38,10 @@ const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 
-export interface ManagedComponentTimingsClientOptions {
-  baseUrl: string;
-  getHeaders?: () => HeadersInit | Promise<HeadersInit>;
-  credentials?: RequestCredentials;
-  fetch?: typeof fetch;
-}
-
 export class ManagedComponentTimingsIdentityError extends Error {
   constructor(message = MANAGED_COMPONENT_TIMINGS_IDENTITY_MISMATCH) {
     super(message);
     this.name = 'ManagedComponentTimingsIdentityError';
-  }
-}
-
-export class ManagedComponentTimingsHttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    readonly serverMessage: string | undefined,
-  ) {
-    super(
-      serverMessage || `Managed component timings request failed (${status})`,
-    );
-    this.name = 'ManagedComponentTimingsHttpError';
   }
 }
 
@@ -292,76 +268,4 @@ export function validateManagedComponentTimingsSnapshot(
     slowCalls: sanitizeSlowCalls(slowCalls),
     recentTurns: sanitizeRecentTurns(recentTurns),
   };
-}
-
-function normalizeBaseUrl(baseUrl: string): string {
-  const parsed = new URL(
-    baseUrl,
-    typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
-  );
-  parsed.search = '';
-  parsed.hash = '';
-  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
-}
-
-async function toHttpError(
-  response: Response,
-): Promise<ManagedComponentTimingsHttpError> {
-  let code = `http_${response.status}`;
-  let message: string | undefined;
-  try {
-    const payload: unknown = await response.json();
-    if (isPlainRecord(payload) && isPlainRecord(payload['error'])) {
-      const error = payload['error'];
-      if (typeof error['code'] === 'string') code = error['code'];
-      if (typeof error['message'] === 'string') message = error['message'];
-    }
-  } catch {
-    // Preserve stable HTTP status fallback for non-JSON error responses.
-  }
-  return new ManagedComponentTimingsHttpError(response.status, code, message);
-}
-
-export async function queryManagedComponentTimings(
-  clientOptions: ManagedComponentTimingsClientOptions,
-  sessionId: string,
-  options?: { signal?: AbortSignal },
-): Promise<ManagedComponentTimingsSnapshot> {
-  const fetchImpl = clientOptions.fetch ?? globalThis.fetch.bind(globalThis);
-  const supplied = await clientOptions.getHeaders?.();
-  const headers = new Headers(supplied);
-  if (!headers.has('content-type')) {
-    headers.set('content-type', 'application/json');
-  }
-  headers.set('accept', 'application/json');
-
-  const url = `${normalizeBaseUrl(clientOptions.baseUrl)}${MANAGED_COMPONENT_TIMINGS_ROUTE}`;
-  const response = await fetchImpl(url, {
-    method: 'POST',
-    headers,
-    credentials: clientOptions.credentials ?? 'include',
-    body: JSON.stringify({ sessionId }),
-    signal: options?.signal,
-  });
-
-  if (!response.ok) {
-    throw await toHttpError(response);
-  }
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new ManagedComponentTimingsIdentityError();
-  }
-  return validateManagedComponentTimingsSnapshot(payload, sessionId);
-}
-
-export function createManagedComponentTimingsReader(
-  clientOptions: ManagedComponentTimingsClientOptions,
-): ManagedComponentTimingsReader {
-  return (sessionId, options) =>
-    queryManagedComponentTimings(clientOptions, sessionId, {
-      signal: options?.signal,
-    });
 }

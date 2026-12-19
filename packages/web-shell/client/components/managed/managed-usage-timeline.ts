@@ -179,9 +179,13 @@ export function projectManagedTurnTimeline(
     };
   }
 
+  const hasCoverageGap =
+    snapshot.availability === 'partial' ||
+    (Array.isArray(snapshot.coverageReasons) &&
+      snapshot.coverageReasons.length > 0);
   return {
     executionSpans: projectSpans(snapshot, labels),
-    executionSpansTruncated: Boolean(snapshot.truncated),
+    executionSpansTruncated: Boolean(snapshot.truncated) || hasCoverageGap,
   };
 }
 
@@ -200,7 +204,9 @@ export function mergeManagedTimelineIntoPanelSnapshot(
   const { executionSpans, executionSpansTruncated } =
     projectManagedTurnTimeline(timeline, labels);
   if (executionSpans.length === 0) {
-    return base;
+    return executionSpansTruncated
+      ? { ...base, executionSpansTruncated: true }
+      : base;
   }
   return {
     ...base,

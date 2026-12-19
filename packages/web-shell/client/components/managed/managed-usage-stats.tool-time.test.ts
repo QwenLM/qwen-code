@@ -658,9 +658,59 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
     }
   });
 
-  it('keeps real server 64-hex rollup keys out of NESTED_RUN_TOOLS keys when name collides with agent', () => {
-    const shaKey = 'f'.repeat(64);
-    const snapshot = managedDiagnosticStatsToPanelSnapshot(
+  it('preserves canonical agent/workflow keys for real hosted 64-hex wrapper buckets while isolating colliding MCP 64-hex keys', () => {
+    const hostedAgentShaKey =
+      '97cb5adb62b75f31553cba3e064ea13b130bc333d53a60f5d9eefd05cb62ae73';
+    const mcpAgentShaKey = 'f'.repeat(64);
+
+    // Genuine hosted agent bucket alone keeps canonical `agent` key.
+    const hostedOnly = managedDiagnosticStatsToPanelSnapshot(
+      diagnosticStats,
+      labels,
+      {
+        activityStats: makeActivity({
+          rollup: {
+            scope: 'subtree',
+            availability: 'available',
+            childSessionsIncluded: 1,
+            childSessionsOmitted: 0,
+            truncated: false,
+            coverageReasons: [],
+            totalCalls: '1',
+            totalSuccess: '1',
+            totalFail: '0',
+            totalDurationMs: '800',
+            totalAttributedMs: '200',
+            totalOverlapMs: '600',
+            tools: [
+              {
+                key: hostedAgentShaKey,
+                name: 'agent',
+                count: '1',
+                success: '1',
+                fail: '0',
+                durationMs: '800',
+                measuredCount: '1',
+                attributedMs: '200',
+                overlapMs: '600',
+                timingComplete: true,
+              },
+            ],
+          },
+        }),
+        includeChildren: true,
+      },
+    );
+    expect(hostedOnly.tools?.byName?.agent).toEqual({
+      count: 1,
+      success: 1,
+      fail: 0,
+      durationMs: 800,
+      timing: { attributedMs: 200, overlapMs: 600 },
+    });
+
+    // Untrusted/MCP 64-hex row named `agent` never lands on canonical `agent`.
+    const mcpOnly = managedDiagnosticStatsToPanelSnapshot(
       diagnosticStats,
       labels,
       {
@@ -680,7 +730,7 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
             totalOverlapMs: '0',
             tools: [
               {
-                key: shaKey,
+                key: mcpAgentShaKey,
                 name: 'agent',
                 count: '1',
                 success: '1',
@@ -697,8 +747,72 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
         includeChildren: true,
       },
     );
-    expect(snapshot.tools?.byName?.agent).toBeUndefined();
-    expect(snapshot.tools?.byName?.[shaKey]).toEqual({
+    expect(mcpOnly.tools?.byName?.agent).toBeUndefined();
+    expect(mcpOnly.tools?.byName?.[mcpAgentShaKey]).toEqual({
+      count: 1,
+      success: 1,
+      fail: 0,
+      durationMs: 400,
+      timing: { attributedMs: 400, overlapMs: 0 },
+      label: 'agent',
+    });
+
+    // When both hosted 64-hex `agent` and MCP 64-hex `agent` appear together,
+    // hosted keeps canonical `agent` and MCP stays isolated under its raw key.
+    const coexisting = managedDiagnosticStatsToPanelSnapshot(
+      diagnosticStats,
+      labels,
+      {
+        activityStats: makeActivity({
+          rollup: {
+            scope: 'subtree',
+            availability: 'available',
+            childSessionsIncluded: 1,
+            childSessionsOmitted: 0,
+            truncated: false,
+            coverageReasons: [],
+            totalCalls: '2',
+            totalSuccess: '2',
+            totalFail: '0',
+            totalDurationMs: '1200',
+            totalAttributedMs: '600',
+            totalOverlapMs: '600',
+            tools: [
+              {
+                key: hostedAgentShaKey,
+                name: 'agent',
+                count: '1',
+                success: '1',
+                fail: '0',
+                durationMs: '800',
+                measuredCount: '1',
+                attributedMs: '200',
+                overlapMs: '600',
+                timingComplete: true,
+              },
+              {
+                key: mcpAgentShaKey,
+                name: 'agent',
+                count: '1',
+                success: '1',
+                fail: '0',
+                durationMs: '400',
+                measuredCount: '1',
+                attributedMs: '400',
+                overlapMs: '0',
+                timingComplete: true,
+              },
+            ],
+          },
+        }),
+        includeChildren: true,
+      },
+    );
+    expect(coexisting.tools?.byName?.agent?.timing).toEqual({
+      attributedMs: 200,
+      overlapMs: 600,
+    });
+    expect(coexisting.tools?.byName?.[mcpAgentShaKey]).toEqual({
       count: 1,
       success: 1,
       fail: 0,

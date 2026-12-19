@@ -63,14 +63,14 @@ Managed Agent 的 Dogfooding 会话已在 Usage & Time 面板中展示模型与�
 
 ### 模块划分（零共享文件重叠）
 
-| 文件                                                                  | 职责                                                                                                                   |
-| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `client/components/managed/managed-component-timings-types.ts`        | S2 ↔ S3 TypeScript 契约与 `ManagedComponentTimingsReader` 抽象                                                        |
-| `client/components/managed/managed-component-timings-client.ts`       | 独立 POST 客户端、`validateManagedComponentTimingsSnapshot`、`sanitizeSafeTraceUrl` 及身份/HTTP 错误类                 |
-| `client/components/managed/managed-component-timings-messages.ts`     | 自包含 5 语种（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）词典与稳定引用的 `useManagedComponentTimingsText` hook              |
-| `client/components/managed/ManagedComponentTimingsSection.module.css` | 作用域 CSS Module，统一采用语义色变量、`--web-shell-text-*` 缩放字号 token、RTL 逻辑属性与 `overflow-x: auto` 宽表容器 |
-| `client/components/managed/ManagedTurnTraceList.tsx`                  | 可复用的 Turn 状态、耗时、`traceId` 复制与安全 `traceUrl` 外链列表                                                     |
-| `client/components/managed/ManagedComponentTimingsSection.tsx`        | 基于 `UsageSection` 的 capability 门控、默认折叠、懒加载组件耗时面板                                                   |
+| 文件                                                                  | 职责                                                                                                                                              |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `client/components/managed/managed-component-timings-types.ts`        | S2 ↔ S3 TypeScript 契约与 `ManagedComponentTimingsReader` 抽象                                                                                   |
+| `client/components/managed/managed-component-timings-client.ts`       | `validateManagedComponentTimingsSnapshot` 响应校验/净化、`sanitizeSafeTraceUrl` 与身份校验错误类（HTTP 传输由 `JavaManagedAgentClient` 统一承担） |
+| `client/components/managed/managed-component-timings-messages.ts`     | 自包含 5 语种（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）词典与稳定引用的 `useManagedComponentTimingsText` hook                                         |
+| `client/components/managed/ManagedComponentTimingsSection.module.css` | 作用域 CSS Module，统一采用语义色变量、`--web-shell-text-*` 缩放字号 token、RTL 逻辑属性与 `overflow-x: auto` 宽表容器                            |
+| `client/components/managed/ManagedTurnTraceList.tsx`                  | 可复用的 Turn 状态、耗时、`traceId` 复制与安全 `traceUrl` 外链列表                                                                                |
+| `client/components/managed/ManagedComponentTimingsSection.tsx`        | 基于 `UsageSection` 的 capability 门控、默认折叠、懒加载组件耗时面板                                                                              |
 
 ### 核心不变量
 
