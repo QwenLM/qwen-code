@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore、Ink TUI 和 OpenTUI 已删除各自的当前 loop（第 5 步）；该设置对 ACP 会话已不再生效，它的当前 loop 等单测都运行在共享 loop 上之后删除。
+- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore、Ink TUI、OpenTUI 和 ACP 已删除各自的当前 loop（第 5 步）。
 - **日期**：2026-10-23，基于 upstream `779a4d5d0d`。
 - **相关**：
   - 跟踪 issue #15327，剩余步骤、灰度和能力台账的跟踪 issue #17045，以及承载其留出工作的后续 issue #17284；
@@ -374,7 +374,14 @@ Goal 占用模型期间，client 只接受带 Goal 精确轮次许可的轮次�
 
 Managed 会话之外，内核上被取消的轮次会越过收尾上限等待正在执行的工具批，和过程式 loop 一样，这样批内工具仍在运行时下一条提示不会开始。取消仍然达到收尾上限时（例如在 Managed 会话中），ACP 对已结算的工具响应应用输出预算，并只记录一次。这条路径使用已有的输出和恢复文件。尚未完成的调用由现有的历史修复处理。客户端恢复读取后，已结算调用的工具卡片更新可以继续发送。即使这些更新或审批处理仍在等待，ACP 也会释放轮次。
 
-第 5 步分两部分让 ACP 离开它的当前 loop。先让 `experimental.unifiedAgentLoop` 及其环境变量对 ACP 会话不再生效：各类轮次都运行在共享 loop 上，对拍套件比较共享 loop 与内核。当前 loop 的代码暂时保留，因为会话的不少单测通过不带该开关的测试配置仍会走到它；这些单测都运行在共享 loop 上之后再删除。
+第 5 步分两部分让 ACP 离开它的当前 loop。先让 `experimental.unifiedAgentLoop` 及其环境变量对 ACP 会话不再生效：各类轮次都运行在共享 loop 上，对拍套件比较共享 loop 与内核。随后会话的单测迁到共享 loop 上，当前 loop 的代码随之删除：它自己的 chat 发送（连同其中的压缩和会话 token 检查）、Stop hook 循环及其续写、它自己的 MessageDisplay hook 派发，以及它为 Mod 和重试状态读取模型流的代码。会话自己的工具步保留，用于它在模型轮之外运行的调用：daemon 重启后恢复的 `ask_user_question` 调用，以及来自 MCP App 的工具调用。单测固定了以下此前没有列出的差异：
+
+- 会话 token 上限拦下 Todo Stop Guard 的续写时，Guard 的续写提示先显示、这次尝试先用掉，上限才拦下请求；当前 loop 先检查上限；
+- 会话 token 上限在 Stop hook 续写发出之前拦下它时，续写的文本不写入历史，与 CLI 相同；
+- 被更新的 prompt 取代、但响应仍然完成的轮次，记录的结果文本为空，而不是它流式输出的文本；
+- 同时带有内容和 `error` 的工具结果，发给模型的是该错误的消息，与 CLI 相同，而不是内容；它的失败更新带有失败 hook 的 artifact，但不带工具自己的 artifact；
+- 工具抛出拒绝或超时以外的类型化错误时，span 以 tool exception 结束，审批记为来自系统的 error；调用在权限检查之前就失败时（例如未知工具），span 同样以 tool exception 结束；当前 loop 对两者都以 tool error 结束，前者不记审批；
+- PermissionRequest hook 替换了输入、目标是命名工作区的 `create_sub_session` 调用，如果审批模式在它的权限检查之后从 default 切换为 YOLO，会被拒绝，与不带替换的同一调用一致；当前 loop 会启动它。
 
 ### Ink TUI 迁到共享 loop（PR 3）
 
