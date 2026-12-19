@@ -18,6 +18,7 @@ import {
 } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { Config } from '../config/config.js';
+import { canDeclareAsyncQuestions } from '../config/interaction-tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { resolveInteractionMode } from '../core/prompts.js';
@@ -347,7 +348,7 @@ export class AskUserQuestionTool extends BaseDeclarativeTool<
   override get schema(): FunctionDeclaration {
     const schema = super.schema;
     if (
-      this.config.getAsyncUserQuestionWaiter?.() &&
+      canDeclareAsyncQuestions(this.config) &&
       this.config.getToolRegistry()?.getTool(ToolNames.ASK_USER_QUESTION_ASYNC)
     ) {
       schema.description = `This blocks the turn. Prefer ${ToolNames.ASK_USER_QUESTION_ASYNC} when independent work can continue.\n${this.description}`;

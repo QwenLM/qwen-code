@@ -45,13 +45,13 @@ import {
   memoryBudgetRangeError,
   MIN_MEMORY_BUDGET_MB,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memory/scopes.js';
+import { MCP_BUDGET_WARN_FRACTION } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
 import {
-  ApprovalMode,
-  MCP_BUDGET_WARN_FRACTION,
-  MEMORY_PROJECT_SCOPES,
   openBrowserSecurely,
   shouldLaunchBrowser,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
 

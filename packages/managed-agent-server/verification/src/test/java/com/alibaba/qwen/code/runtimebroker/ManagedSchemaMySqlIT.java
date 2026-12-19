@@ -613,6 +613,7 @@ class ManagedSchemaMySqlIT {
                     .filter(line -> line.contains("CONSTRAINT ck_ma_operation_kind CHECK"))
                     .findFirst().orElseThrow().trim().replaceFirst(",$", "");
             statement.execute("ALTER TABLE ma_operation " + dropCheck + "ck_ma_operation_kind");
+            ManagedSchema.validate(source);
             statement.execute("ALTER TABLE ma_operation ADD "
                     + operationCheck.replace("'CLOSE'", "'BROKE'"));
             try {
