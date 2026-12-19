@@ -86,6 +86,15 @@ const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
   `(${SENSITIVE_KEY_ALT}\\s*[:=]\\s*)(?!\\[REDACTED\\])([^\\s,;"'&}\\]]+)`,
   'gi',
 );
+// JSON-escaped pairs (`{\"password\":\"v\"}`) hide the colon behind a backslash,
+// so the plain patterns never reach them. A closing escaped quote only ends the
+// value when a delimiter follows, which keeps an inner escaped quote inside the
+// redacted span; otherwise the value runs to end-of-line. The replacement keeps
+// the escaped quoting so the log line stays parseable.
+const ESCAPED_JSON_KV_RE = new RegExp(
+  String.raw`(\\["'][A-Za-z0-9_.-]*(?:${SENSITIVE_KEY_ALT}|(?:proxy-)?authorization)\\["']\s*[:=]\s*)(?!\\["']\[REDACTED\])(?:\\["'](?:(?:[^"\\\r\n]|\\.)*\\["'](?=[,}\s]|$)|(?:[^"\\\r\n]|\\.)*\\?$)|[^\s,;"'&}\]]+)`,
+  'gi',
+);
 const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g;
 const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
@@ -114,6 +123,7 @@ function findFrom(
 
 function redactSingleLogLine(line: string): string {
   return line
+    .replace(ESCAPED_JSON_KV_RE, '$1\\"[REDACTED]\\"')
     .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
     .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
     .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')

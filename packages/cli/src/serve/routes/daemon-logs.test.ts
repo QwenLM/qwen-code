@@ -738,6 +738,56 @@ describe('registerDaemonLogsRoutes', () => {
     }
   });
 
+  it('redacts JSON-escaped sensitive keys, keeps escape style and trailing benign fields', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'escaped-json-keys.log');
+    const header = '2026-12-19T00:00:4';
+    const lines = [
+      String.raw`${header}0.000Z [WARN] [DAEMON] payload={\"password\":\"escSecretOne\"}`,
+      String.raw`${header}1.000Z [WARN] [DAEMON] payload={\"dbPassword\":\"escDbPass\",\"webhookSecret\":\"escWebhook\",\"jwtSecretKey\":\"escJwtKey\",\"passphrase\":\"escPassphrase\"}`,
+      String.raw`${header}2.000Z [WARN] [DAEMON] headers={\"x-api-key\":\"escApiKey\",\"authorization\":\"escAuthValue\"}`,
+      String.raw`${header}3.000Z [WARN] [DAEMON] payload="{\"password\":\"p\\\"ssw0rdSecret\"}"`,
+      String.raw`${header}4.000Z [WARN] [DAEMON] \"password\":\"escTrailSecret\" status=200 route=/daemon/logs`,
+      String.raw`${header}5.000Z [WARN] [DAEMON] payload={\"password\":\"escUnclosedSecret${'\\'}`,
+      String.raw`${header}6.000Z [INFO] [DAEMON] benign={\"token_type\":\"opaque\",\"tokens\":1500}`,
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    const secrets = [
+      'escSecretOne',
+      'escDbPass',
+      'escWebhook',
+      'escJwtKey',
+      'escPassphrase',
+      'escApiKey',
+      'escAuthValue',
+      'ssw0rdSecret',
+      'escTrailSecret',
+      'escUnclosedSecret',
+    ];
+    for (const secret of secrets) {
+      expect(combined).not.toContain(secret);
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(
+        ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
+      ).toBe(0);
+    }
+
+    expect(combined).toContain(String.raw`\"[REDACTED]\"`);
+    expect(combined).toContain('status=200');
+    expect(combined).toContain('route=/daemon/logs');
+    expect(combined).toContain(String.raw`\"token_type\":\"opaque\"`);
+    expect(combined).toContain(String.raw`\"tokens\":1500`);
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
     const adversarial = [
       `Authorization:${' '.repeat(50_000)}x`,
