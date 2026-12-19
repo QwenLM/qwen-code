@@ -55,6 +55,9 @@ export function hasMobileSecondaryMeta(
     | 'worktreeLabel'
   >,
 ): boolean {
+  // Only error promotes a mobile row to two lines; background work stays
+  // single-line unless another badge already opens the secondary line so
+  // ordinary background tasks do not bloat mobile lists.
   return Boolean(
     props.hasPrBadge ||
       props.goalMarker ||

@@ -133,4 +133,45 @@ describe('SessionPrBadge compact inline signal capping', () => {
     expect(badge.querySelector('[data-pr-signal="ci"]')).not.toBeNull();
     expect(badge.querySelector('[data-pr-signal-overflow]')).toBeNull();
   });
+
+  it('includes failing verification signals in compact ordering and overflow count', () => {
+    const now = new Date().toISOString();
+    const headSha = 'c'.repeat(40);
+    const verifiedPr: DaemonSessionPrInfo = {
+      number: 21187,
+      url: 'https://github.com/QwenLM/qwen-code/pull/21187',
+      state: 'open',
+      activity: {
+        observedAt: now,
+        headSha,
+        reviewDecision: 'changes_requested',
+        verification: {
+          status: 'failed',
+          headSha,
+          observedAt: now,
+        },
+        headCommitAt: now,
+      },
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge
+            prs={[verifiedPr]}
+            sessionId="compact-verify-session"
+            compact
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const badge = host.querySelector('a[data-web-shell-pr-badge]')!;
+    expect(
+      badge.querySelector('[data-pr-signal="changes_requested"]'),
+    ).not.toBeNull();
+    expect(
+      badge.querySelector('[data-pr-signal="verification_failed"]'),
+    ).not.toBeNull();
+  });
 });

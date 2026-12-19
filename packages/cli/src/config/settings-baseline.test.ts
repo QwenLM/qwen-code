@@ -587,6 +587,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'ui.shellOutputMaxLines': 5,
   'ui.showCitations': false,
   'ui.showLineNumbers': true,
+  'ui.showModelHealth': false,
   'ui.showResponseTokensPerSecond': false,
   'ui.showScrollbar': true,
   'ui.showStatusInTitle': true,

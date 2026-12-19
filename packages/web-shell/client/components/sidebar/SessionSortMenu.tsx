@@ -1,10 +1,20 @@
 import { ListFilterIcon } from 'lucide-react';
-import type {
-  DaemonSessionSummary,
-  DaemonWorkspaceCapability,
-} from '@qwen-code/sdk/daemon';
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
+
+export type {
+  SessionGroupBy,
+  SessionSort,
+  WorkspaceFilter,
+} from './session-display-options';
+import { restoreSessionDisplayDefaults } from './session-display-options';
+import type {
+  SessionGroupBy,
+  SessionSort,
+  WorkspaceFilter,
+} from './session-display-options';
+import { SessionSortSheet } from './SessionSortSheet';
 import {
   MANAGED_WORKSPACE_FILTER_PREFIX,
   isManagedWorkspaceFilter,
@@ -24,36 +34,17 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import type { SessionSort } from './session-family-time';
 import {
   SIDEBAR_STATUS_FILTER_ORDER,
   SessionStatusIcon,
+  formatSidebarStatusFilterLabel,
   type SessionStatusFilter,
   type SessionStatusFilterCounts,
   type SidebarSessionStatusKind,
 } from './SessionStatusIcon';
 
-export type { SessionSort, SessionStatusFilter, SessionStatusFilterCounts };
-export type SessionGroupBy = 'workspace' | 'activityDate';
-export type WorkspaceFilter =
-  | 'all'
-  | 'standalone'
-  | `workspace:${string}`
-  | `managed:${string}`;
-
-export function sessionSortStamp(
-  session: DaemonSessionSummary,
-  sortBy?: SessionSort,
-) {
-  if (!session.isArchived && sortBy === 'createdAt')
-    return session.createdAt || session.updatedAt;
-  if (!session.isArchived && session.groupSortAt) return session.groupSortAt;
-  if (!session.isArchived && sortBy === 'lastUserPromptAt')
-    return session.lastUserPromptAt || session.updatedAt || session.createdAt;
-  if (!session.isArchived && sortBy === 'recencyAt')
-    return session.recencyAt || session.updatedAt || session.createdAt;
-  return session.updatedAt || session.createdAt;
-}
+export type { SessionStatusFilter, SessionStatusFilterCounts };
+export { sessionSortStamp } from './session-display-options';
 
 export function readSessionSort(
   host: string,
@@ -170,30 +161,6 @@ export function writeWorkspaceFilter(
   }
 }
 
-function statusFilterLabel(
-  value: SessionStatusFilter,
-  t: ReturnType<typeof useI18n>['t'],
-): string {
-  switch (value) {
-    case 'all':
-      return t('sidebar.filterAll');
-    case 'approval':
-      return t('sidebar.waitingForApproval');
-    case 'question':
-      return t('sidebar.userInputNeeded');
-    case 'error':
-      return t('sessionsOverview.status.error');
-    case 'retrying':
-      return t('sessionsOverview.status.retrying');
-    case 'running':
-      return t('sidebar.running');
-    case 'background':
-      return t('sessionsOverview.progress.background');
-    case 'unread':
-      return t('sidebar.completedUnread');
-  }
-}
-
 export function SessionSortMenu({
   detailed,
   onDetailedChange,
@@ -213,6 +180,7 @@ export function SessionSortMenu({
   statusFilter = 'all',
   onStatusFilterChange,
   statusCounts,
+  touchFriendly = false,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
   detailed: boolean;
@@ -233,6 +201,7 @@ export function SessionSortMenu({
   statusFilter?: SessionStatusFilter;
   onStatusFilterChange?: (value: SessionStatusFilter) => void;
   statusCounts?: SessionStatusFilterCounts;
+  touchFriendly?: boolean;
   triggerClassName?: string;
 }) {
   const { t } = useI18n();
@@ -277,10 +246,37 @@ export function SessionSortMenu({
               : workspaceLabel(selectedWorkspace)
             : (selectedWorkspaceCwd ?? t('sidebar.filterAll'));
 
-  const currentStatusLabel = statusFilterLabel(
+  const currentStatusLabel = formatSidebarStatusFilterLabel(
     onStatusFilterChange ? statusFilter : 'all',
     t,
   );
+
+  if (touchFriendly) {
+    return (
+      <SessionSortSheet
+        value={value}
+        onChange={onChange}
+        workspaceValue={workspaceValue}
+        onWorkspaceChange={onWorkspaceChange}
+        groupValue={groupValue}
+        onGroupChange={onGroupChange}
+        groupEnabled={groupEnabled}
+        workspaces={workspaces}
+        managedWorkspaces={managedWorkspaces}
+        sortEnabled={sortEnabled}
+        recencyEnabled={recencyEnabled}
+        questionEnabled={questionEnabled}
+        createdAtEnabled={createdAtEnabled}
+        detailed={detailed}
+        onDetailedChange={onDetailedChange}
+        currentWorkspaceLabel={currentWorkspaceLabel}
+        statusFilter={statusFilter}
+        onStatusFilterChange={onStatusFilterChange}
+        statusCounts={statusCounts}
+        triggerClassName={triggerClassName}
+      />
+    );
+  }
 
   return (
     <DropdownMenu>
@@ -471,7 +467,7 @@ export function SessionSortMenu({
                           <SessionStatusIcon kind={kind} decorative />
                         </span>
                         <span className="min-w-0 truncate">
-                          {statusFilterLabel(kind, t)}
+                          {formatSidebarStatusFilterLabel(kind, t)}
                         </span>
                         {statusCounts && (
                           <span className="ms-auto tabular-nums text-muted-foreground">
@@ -511,13 +507,16 @@ export function SessionSortMenu({
         </DropdownMenuSub>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onSelect={() => {
-            onDetailedChange(false);
-            onGroupChange('workspace');
-            onWorkspaceChange('all');
-            onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
-            onStatusFilterChange?.('all');
-          }}
+          onSelect={() =>
+            restoreSessionDisplayDefaults({
+              onGroupChange,
+              onWorkspaceChange,
+              onChange,
+              onDetailedChange,
+              onStatusFilterChange,
+              recencyEnabled,
+            })
+          }
         >
           {t('sidebar.restoreDefaults')}
         </DropdownMenuItem>

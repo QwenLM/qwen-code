@@ -383,4 +383,59 @@ describe('WebShellSidebar Option A status cues', () => {
     expect(pill!.getAttribute('aria-hidden')).toBe('true');
     expect(pill!.getAttribute('title')).toBe('重试中 (2/5 · 429)');
   });
+
+  it('hides the Pinned header when status filter excludes every pinned session', async () => {
+    pinned.sessions = [
+      makeSession('pinned-idle', {
+        displayName: 'Pinned idle chat',
+        isPinned: true,
+      }),
+    ];
+    pinned.data = pinned.sessions;
+    active.sessions = [
+      ...pinned.sessions,
+      makeSession('active-err', {
+        displayName: 'Errored chat',
+        hasTurnError: true,
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar('en');
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Pinned');
+    expect(container.textContent).toContain('Pinned idle chat');
+
+    // Open Display options -> Status -> Error
+    const displayTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Display options"]',
+    )!;
+    expect(displayTrigger).not.toBeNull();
+    await act(async () => {
+      displayTrigger.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true }),
+      );
+      displayTrigger.click();
+    });
+    const statusTrigger = document.querySelector<HTMLElement>(
+      '[data-web-shell-status-filter-trigger]',
+    )!;
+    await act(async () => {
+      statusTrigger.focus();
+      statusTrigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const errorOption = document.querySelector<HTMLElement>(
+      '[data-web-shell-status-filter-option="error"]',
+    )!;
+    await act(async () => {
+      errorOption.click();
+    });
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Errored chat');
+    expect(container.textContent).not.toContain('Pinned idle chat');
+    expect(container.querySelector('[class*="pinnedSessionList"]')).toBeNull();
+  });
 });

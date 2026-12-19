@@ -2587,6 +2587,7 @@ describe('SessionDetailsTooltip', () => {
       sessionId: 'session-owner',
       workspaceCwd: '/work/qwen-code',
       failureFallback: 'Could not resume the watch',
+      surfaceFailure: true,
     });
     expect(startInNewSession).not.toHaveBeenCalled();
 

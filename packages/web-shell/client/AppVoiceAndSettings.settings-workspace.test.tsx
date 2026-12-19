@@ -809,6 +809,7 @@ describe('App Settings workspace routing', () => {
 
     // advisorModel is user-only, so its picker opens at user scope and must read
     // the session catalog — a workspace-only model could never resolve globally.
+    secondaryModelConfigs.mockClear();
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(

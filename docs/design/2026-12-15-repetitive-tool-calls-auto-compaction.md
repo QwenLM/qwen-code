@@ -5,7 +5,7 @@
 - **Status**: Implemented
 - **Date**: 2026-12-15
 - **Issue**: [#20673](https://github.com/QwenLM/qwen-code/issues/20673)
-- **Related**: [#5019](https://github.com/QwenLM/qwen-code/issues/5019), [#18317](https://github.com/QwenLM/qwen-code/pull/18317)
+- **Related**: [#5019](https://github.com/QwenLM/qwen-code/issues/5019), [#18317](https://github.com/QwenLM/qwen-code/pull/18317), [#21214](https://github.com/QwenLM/qwen-code/issues/21214)
 
 ## Problem statement
 
@@ -72,8 +72,9 @@ In `LlmChat.sendMessageStream` (`packages/core/src/core/llm-chat.ts`):
 
 - When a provider repetitive-tool-calls error is caught:
   - Guard conditions: `!exactRoute`, `!reactiveCompressionAttempted`, `!self.repetitiveToolCallsRecoveryBlocked`, `!params.config?.abortSignal?.aborted`, and no output/tool calls already delivered on this attempt (`!streamYieldedContentChunk && !streamYieldedFunctionCall && transportContinuationText.trim().length === 0`).
-  - If `currentUserContent` is a plain user request (no `functionResponse` parts) at the tail of `self.history`, pass `sourceHistory` excluding it so the prior history is summarized while `currentUserContent` is preserved verbatim after `[summary, ack]` (and included in `recordCompression` atomically).
-  - If `currentUserContent` carries a `functionResponse`, summarize the full history including that completed tool result; after atomic commit, preserve any non-tool parts from `currentUserContent` or append a concise user continuation turn if the compacted history ends with `role: 'model'` so every provider receives a valid user-ending retry request without replaying completed tools.
+  - Pass targeted `customInstructions` (`REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS`) to the summarization side-query so the summary explicitly records the original user goal, latest completed tool results, and the repeated tool-call pattern or remaining blocker.
+  - If `currentUserContent` is a plain user request (no `functionResponse` parts) at the tail of `self.history`, pass `sourceHistory` excluding it so the prior history is summarized while a shallow copy of `currentUserContent` (preserving prompt metadata) is kept after `[summary, ack]` with an independent `<system-reminder>` (`REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER`) explaining the provider rejection and instructing the model not to repeat the stalled pattern.
+  - If `currentUserContent` carries a `functionResponse`, summarize the full history including that completed tool result; after atomic commit, preserve any non-tool parts from `currentUserContent` and append the same `<system-reminder>` to the trailing user message (or append a continuation turn plus the reminder when the compacted history ends with `role: 'model'`) so every provider receives a valid user-ending retry request with explicit recovery guidance and without replaying completed tools.
   - Emit `StreamEventType.COMPRESSED` (bridged to `LlmEventType.ChatCompressed`) and `StreamEventType.RETRY`, then retry only the pending model request once.
 - Anti-recursion latch (`repetitiveToolCallsRecoveryBlocked` on `LlmChat`):
   - Set to `true` whenever reactive repetitive-tool-calls compaction fails/NOOPs/throws OR when the single post-compaction retry is rejected again with a repetitive-tool-calls error.

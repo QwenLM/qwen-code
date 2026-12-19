@@ -1,3 +1,12 @@
+/* Shared touch sizes for the sidebar and the portal root sheets mount into.
+   This block carries only custom properties; the portal root must never
+   inherit the sidebar's layout box. */
+.sidebar,
+[data-web-shell-portal-root] {
+  --sidebar-touch-target: 40px;
+  --sidebar-touch-target-lg: 44px;
+}
+
 .sidebar {
   position: relative;
   width: min(
@@ -550,7 +559,7 @@
 
 .navigationSheet .navigationPair .footerButtonLabel,
 .navigationSheet .navigationPair .collapseButton > span,
-.navigationSheet .navigationPair .moreLocalFiles::after,
+.navigationSheet .navigationPair .moreLocalFiles [data-web-shell-more-label],
 .navigationSheet .navigationPair .version {
   flex-basis: auto;
   white-space: normal;
@@ -568,7 +577,8 @@
 }
 
 .navigationSheet .navIcon svg,
-.navigationSheet .collapseButton > svg {
+.navigationSheet .collapseButton > svg,
+.navigationSheet .moreLocalFiles > svg {
   width: 18px;
   height: 18px;
   stroke-width: 1.65;
@@ -1432,6 +1442,7 @@ button.livePendingSession:hover {
   }
 }
 
+.sidebar [data-status-filter-active],
 .projectsHeaderAction[data-status-filter-active],
 .railAction[data-status-filter-active] {
   color: var(--status-running-fg, var(--agent-blue-500));
@@ -2603,6 +2614,26 @@ button.livePendingSession:hover {
   grid-template-rows: 28px 36px;
 }
 
+/* The touch rule below grows the toggle to --sidebar-touch-target, so the track
+   hosting it must grow too: a 40px pill centred in a fixed 28px track overflows
+   onto the row divider and the secondary line. Same scope as that min-height
+   rule, including the ultra-narrow exclusion. */
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle) {
+  grid-template-rows: var(--sidebar-touch-target) 28px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle)
+  .sessionStatusSlot {
+  top: calc(var(--sidebar-touch-target) / 2);
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge]) {
+  grid-template-rows: var(--sidebar-touch-target) 36px;
+}
+
 .sessionRow.sessionRowTwoLine .sessionText {
   flex: 1 1 0%;
   min-width: 0;
@@ -2732,10 +2763,9 @@ button.livePendingSession:hover {
   }
 
   /* Complementary to the wide `[data-action-sheet]:not([data-ultra-narrow])`
-     toggle rule below, which owns every roomier drawer at 28px. Keying both on
-     the same attribute keeps them mutually exclusive: a `data-narrow` key here
-     would tie on specificity and lose to that later rule on 320/390px phones,
-     leaving this declaration shadowed exactly where it reads as applicable. */
+     toggle rule below, which owns every roomier drawer at 40px. Keying both on
+     the same attribute keeps them mutually exclusive so ultra-narrow (<=280px)
+     drawers retain their compact 24px height. */
   .sidebar.mobileOpen[data-ultra-narrow]
     .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
@@ -2810,8 +2840,8 @@ button.livePendingSession:hover {
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
   .sessionRow:not(.archivedRow)
   .sessionTreeToggle {
-  min-height: 28px;
-  min-width: 38px;
+  min-height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
   padding-inline: 8px 6px;
   gap: 4px;
   font-size: var(--web-shell-text-xs, 12px);
@@ -4032,15 +4062,22 @@ button.livePendingSession:hover {
   overflow-y: auto;
 }
 
+.moreMenu:not(.navigationSheet) {
+  gap: 0;
+  padding: 6px;
+}
+
 .moreMenu .footer,
 .moreMenu .footerVersion,
 .moreMenu .footerPrimary,
-.moreMenu .footerActions {
+.moreMenu .footerActions,
+.moreMenu .moreBridgeSection,
+.moreMenu .moreAppearanceSection {
   position: static;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -4050,8 +4087,58 @@ button.livePendingSession:hover {
 }
 
 .moreMenu .footerVersion:empty,
-.moreMenu .footerPrimary:empty {
+.moreMenu .footerPrimary:empty,
+.moreMenu .footerVersion > div:empty,
+.moreMenu .moreBridgeSection > div:empty,
+.moreMenu [data-web-shell-more-section='views']:not(:has(button)),
+.moreMenu [data-web-shell-more-section='bridge']:not(:has(button)),
+.moreMenu
+  [data-web-shell-more-section='appearance']:not(
+    :has(button, [data-web-shell-font-scale-switcher])
+  ),
+.moreMenu [data-web-shell-more-section='meta']:not(:has(.version, button)) {
   display: none;
+}
+
+.moreMenu .footerVersion > div:not(:empty),
+.moreMenu .moreBridgeSection > div:not(:empty) {
+  display: contents;
+}
+
+.moreMenu:not(.navigationSheet)
+  .footer
+  > :is(
+    [data-web-shell-more-section='views']:has(button),
+    [data-web-shell-more-section='bridge']:has(button),
+    [data-web-shell-more-section='appearance']:has(
+      button,
+      [data-web-shell-font-scale-switcher]
+    )
+  )
+  ~ :is(
+    [data-web-shell-more-section='bridge']:has(button),
+    [data-web-shell-more-section='appearance']:has(
+      button,
+      [data-web-shell-font-scale-switcher]
+    ),
+    [data-web-shell-more-section='meta']:has(.version, button)
+  ) {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--sidebar-border);
+}
+
+.moreMenu:not(.navigationSheet) .footerVersion {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 8px;
+}
+
+.moreMenu:not(.navigationSheet) .footerVersion .version {
+  padding: 0;
 }
 
 .moreMenu .footerButton,
@@ -4073,11 +4160,33 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
+.moreMenu:not(.navigationSheet) .footerVersion [data-web-shell-update] {
+  width: auto;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: var(--web-shell-text-xs, 12px);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.moreMenu:not(.navigationSheet)
+  .footerVersion
+  [data-web-shell-update]:hover:where(:not(:disabled)),
+.moreMenu:not(.navigationSheet)
+  .footerVersion
+  [data-web-shell-update]:focus-visible {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
 .moreOverflowNav {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   width: 100%;
 }
 
@@ -4088,7 +4197,15 @@ button.livePendingSession:hover {
   background: var(--sidebar-border);
 }
 
-.moreMenu .footerButton[aria-current='page'] {
+.moreMenu:not(.navigationSheet)
+  .moreMenuDivider:has(
+    + .footer:not(:has(button, .version, [data-web-shell-font-scale-switcher]))
+  ) {
+  display: none;
+}
+
+.moreMenu .footerButton[aria-current='page'],
+.moreMenu .collapseButton[aria-current='page'] {
   background: var(--accent);
   color: var(--accent-foreground);
 }
@@ -4127,9 +4244,9 @@ button.livePendingSession:hover {
   opacity: 0.48;
 }
 
-.moreLocalFiles::after {
-  content: attr(aria-label);
+.moreLocalFiles [data-web-shell-more-label] {
   min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4184,4 +4301,132 @@ button.livePendingSession:hover {
 .workspaceHeaderAction:disabled:focus-visible {
   background: none;
   color: inherit;
+}
+
+.sessionDetailsSheet .sessionDetailsRow a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 4px;
+  margin: -4px -4px;
+  border-radius: 6px;
+}
+
+.sessionDetailsSheet .sessionDetailsRowActions {
+  gap: 6px;
+}
+
+.sessionDetailsSheet
+  .sessionDetailsRow
+  button:not(.sessionDetailsCopyButtonSheet) {
+  min-width: var(--sidebar-touch-target-lg, 44px);
+  min-height: var(--sidebar-touch-target-lg, 44px);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 20px;
+}
+
+.sidebar.mobileOpen .projectsHeader {
+  height: auto;
+  min-height: var(--sidebar-touch-target);
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.sidebar.mobileOpen .projectsHeaderToggle {
+  min-height: var(--sidebar-touch-target);
+  flex: 1 0 auto;
+  white-space: nowrap;
+}
+
+.sidebar.mobileOpen .projectsHeaderActions {
+  flex: 0 0 auto;
+  gap: 4px;
+  opacity: 1;
+}
+
+.sidebar.mobileOpen .projectsHeaderAction,
+.sidebar.mobileOpen .projectsHeaderActions .workspaceHeaderAction {
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
+  flex: 0 0 var(--sidebar-touch-target);
+  border-radius: 8px;
+}
+
+.sidebar.mobileOpen
+  .workspaceHeaderActions[data-workspace-actions]
+  .workspaceHeaderAction {
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
+}
+
+.sidebar.mobileOpen .showAllSessions {
+  align-self: stretch;
+  width: calc(100% - 30px);
+  min-height: var(--sidebar-touch-target);
+  margin-block: 2px;
+  padding: 8px 0;
+  border-radius: 8px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 20px;
+  text-align: start;
+  display: flex;
+  align-items: center;
+}
+
+@media (pointer: coarse) {
+  .projectsHeader {
+    height: auto;
+    min-height: var(--sidebar-touch-target);
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .projectsHeaderToggle {
+    min-height: var(--sidebar-touch-target);
+    flex: 1 0 auto;
+    white-space: nowrap;
+  }
+
+  .projectsHeaderActions {
+    flex: 0 0 auto;
+    gap: 4px;
+    opacity: 1;
+  }
+
+  .projectsHeaderAction,
+  .projectsHeaderActions .workspaceHeaderAction {
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+    flex: 0 0 var(--sidebar-touch-target);
+    border-radius: 8px;
+  }
+
+  .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+  }
+
+  .showAllSessions {
+    align-self: stretch;
+    width: calc(100% - 30px);
+    min-height: var(--sidebar-touch-target);
+    margin-block: 2px;
+    padding: 8px 0;
+    border-radius: 8px;
+    font-size: var(--web-shell-text-sm, 13px);
+    line-height: 20px;
+    text-align: start;
+    display: flex;
+    align-items: center;
+  }
 }

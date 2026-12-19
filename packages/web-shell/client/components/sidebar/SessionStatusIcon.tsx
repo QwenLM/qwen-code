@@ -72,6 +72,30 @@ export function matchesSidebarSessionStatusFilter(
   return resolveSidebarSessionStatus(session, completedUnread) === filter;
 }
 
+export function formatSidebarStatusFilterLabel(
+  value: SessionStatusFilter,
+  t: Translate,
+): string {
+  switch (value) {
+    case 'all':
+      return t('sidebar.filterAll');
+    case 'approval':
+      return t('sidebar.waitingForApproval');
+    case 'question':
+      return t('sidebar.userInputNeeded');
+    case 'error':
+      return t('sessionsOverview.status.error');
+    case 'retrying':
+      return t('sessionsOverview.status.retrying');
+    case 'running':
+      return t('sidebar.running');
+    case 'background':
+      return t('sessionsOverview.progress.background');
+    case 'unread':
+      return t('sidebar.completedUnread');
+  }
+}
+
 export interface SidebarRowStatusPresentation {
   sessionWorkActive: boolean;
   running: boolean;

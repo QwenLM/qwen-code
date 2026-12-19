@@ -216,6 +216,85 @@ describe('SessionSortMenu status filter living legend', () => {
     });
     expect(onStatusFilterChange).toHaveBeenLastCalledWith('all');
   });
+
+  it('exposes the Status living legend and Restore defaults inside the touch bottom sheet', async () => {
+    const onStatusFilterChange = vi.fn();
+    let currentFilter: SessionStatusFilter = 'all';
+
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionSortMenu
+              detailed={false}
+              onDetailedChange={vi.fn()}
+              value="updatedAt"
+              onChange={vi.fn()}
+              workspaceValue="all"
+              onWorkspaceChange={vi.fn()}
+              groupValue="workspace"
+              onGroupChange={vi.fn()}
+              groupEnabled={false}
+              workspaces={[]}
+              touchFriendly
+              statusFilter={currentFilter}
+              onStatusFilterChange={(next) => {
+                currentFilter = next;
+                onStatusFilterChange(next);
+              }}
+              statusCounts={{ error: 2, running: 1 }}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    await render();
+    const trigger = host.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => trigger.click());
+
+    const statusTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-status-filter-trigger]',
+    );
+    expect(statusTrigger).not.toBeNull();
+    await act(async () => statusTrigger!.click());
+
+    const sheetMenu = document.querySelector<HTMLElement>(
+      '[data-web-shell-status-filter-menu]',
+    );
+    expect(sheetMenu).not.toBeNull();
+    for (const kind of SIDEBAR_STATUS_FILTER_ORDER) {
+      expect(
+        sheetMenu!.querySelector(
+          `[data-web-shell-status-filter-option="${kind}"] [data-web-shell-session-status-icon="${kind}"]`,
+        ),
+      ).not.toBeNull();
+    }
+
+    const errorOption = sheetMenu!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-status-filter-option="error"]',
+    )!;
+    await act(async () => errorOption.click());
+    expect(onStatusFilterChange).toHaveBeenCalledWith('error');
+
+    await render();
+    expect(
+      host.querySelector('button[data-status-filter-active="error"]'),
+    ).not.toBeNull();
+
+    // Open sheet again and click Restore defaults -> resets statusFilter to 'all'
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('button')!.click(),
+    );
+    const restoreBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-session-sort-sheet] button',
+      ),
+    ).find((el) => el.textContent?.includes('Restore defaults'));
+    expect(restoreBtn).not.toBeNull();
+    await act(async () => restoreBtn!.click());
+    expect(onStatusFilterChange).toHaveBeenLastCalledWith('all');
+  });
 });
 
 describe('SessionTreeToggleButton semantic icons and multi-status breakdown', () => {

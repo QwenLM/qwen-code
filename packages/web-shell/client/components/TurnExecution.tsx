@@ -84,7 +84,7 @@ function tokenMetricText(
   if (cachedTokens > 0 && collapse.inputTokens > 0) {
     const pct = Math.round((cachedTokens / collapse.inputTokens) * 100);
     cached = compact
-      ? ` (${pct}% ${t('turn.cached')})`
+      ? ` (${pct}%)`
       : ` (${formatContextTokens(cachedTokens)} ${t('turn.cached')}, ${pct}%)`;
   }
   return `↑${formatContextTokens(collapse.inputTokens)}${cached} ↓${formatContextTokens(
@@ -97,10 +97,9 @@ function turnMetricParts(
   t: Translate,
   duration: string,
   includeCount = true,
-  compactTokens = false,
 ): string[] {
   const parts: string[] = duration ? [duration] : [];
-  const tokenMetric = tokenMetricText(collapse, t, compactTokens);
+  const tokenMetric = tokenMetricText(collapse, t, false);
   if (tokenMetric) parts.push(tokenMetric);
   if (includeCount && collapse.toolCallCount) {
     parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
@@ -364,7 +363,6 @@ export function deriveDesktopTurnSummary(
     t,
     fullDuration,
     !executionShowsTotalOnly,
-    false,
   ).join(' · ');
   const fallbackTitle =
     [executionDetailText, metricsDetailText].filter(Boolean).join(' · ') ||
@@ -403,14 +401,10 @@ export function TurnCollapseLabel({
 
   if (narrow) {
     const fullDuration = durationMetricText(displayElapsedMs, t);
-    const fullTitle = turnMetricParts(
-      turnCollapse,
-      t,
-      fullDuration,
-      true,
-      false,
-    ).join(' · ');
-    const narrowMetricParts = turnMetricParts(turnCollapse, t, '', false, true);
+    const fullTitle = turnMetricParts(turnCollapse, t, fullDuration, true).join(
+      ' · ',
+    );
+    const narrowTokenMetric = tokenMetricText(turnCollapse, t, true);
     return (
       <span
         className={`${turnCollapseStyles.processedLabel} ${turnCollapseStyles.processedLabelNarrow}`}
@@ -424,6 +418,14 @@ export function TurnCollapseLabel({
               </span>
             )}
             {tools.length > 0 && <TurnExecution tools={tools} compactIcons />}
+            {narrowTokenMetric && (
+              <span
+                className={turnCollapseStyles.narrowTokenMetric}
+                data-turn-token-metric
+              >
+                {narrowTokenMetric}
+              </span>
+            )}
           </span>
           {displayDuration && (
             <span
@@ -434,13 +436,6 @@ export function TurnCollapseLabel({
             </span>
           )}
         </span>
-        {narrowMetricParts.length > 0 && (
-          <span
-            className={`${turnCollapseStyles.summaryMetrics} ${turnCollapseStyles.summaryMetricsNarrow}`}
-          >
-            <TurnSummaryItems items={narrowMetricParts} />
-          </span>
-        )}
       </span>
     );
   }
