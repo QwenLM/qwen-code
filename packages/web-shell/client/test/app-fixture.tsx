@@ -1344,6 +1344,7 @@ const {
         typeof ArtifactPanel
       > | null,
       latestSplitViewProps: null as {
+        onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
         onOpenContextUsage?: (
@@ -1942,6 +1943,8 @@ const overloadPauseStub = vi.hoisted(() => ({
   refusalMessage: undefined as string | undefined,
   healthStatus: undefined as 'ok' | 'warning' | 'error' | undefined,
   issueCount: 0,
+  issues:
+    [] as readonly import('@qwen-code/sdk/daemon').DaemonStatusReportIssue[],
   lastSuspended: undefined as boolean | undefined,
   suspendedHistory: [] as Array<boolean | undefined>,
   syncSummary: vi.fn(),
@@ -1968,6 +1971,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
       healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
       issueCount: enabled ? overloadPauseStub.issueCount : 0,
+      issues: enabled ? overloadPauseStub.issues : [],
       syncSummary: overloadPauseStub.syncSummary,
     };
   },
@@ -2616,6 +2620,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onInspectDiskSpace?: () => void;
       daemonHealthStatus?: 'ok' | 'warning' | 'error';
       daemonIssueCount?: number;
+      daemonIssues?: readonly import('@qwen-code/sdk/daemon').DaemonStatusReportIssue[];
       onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
@@ -2950,6 +2955,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             'data-testid': 'open-daemon-status',
             'data-daemon-health': props.daemonHealthStatus ?? '',
             'data-daemon-issue-count': String(props.daemonIssueCount ?? 0),
+            'data-daemon-issues': JSON.stringify(props.daemonIssues ?? []),
             type: 'button',
             onClick: props.onOpenDaemonStatus,
           },
@@ -4861,6 +4867,7 @@ beforeEach(() => {
   overloadPauseStub.refusalMessage = undefined;
   overloadPauseStub.healthStatus = undefined;
   overloadPauseStub.issueCount = 0;
+  overloadPauseStub.issues = [];
   overloadPauseStub.lastSuspended = undefined;
   overloadPauseStub.suspendedHistory = [];
   overloadPauseStub.syncSummary.mockReset();

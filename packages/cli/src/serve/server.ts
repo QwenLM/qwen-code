@@ -2539,19 +2539,20 @@ export function createServeApp(
   //
   // The allowlist middleware owns both halves of the policy (matched → CORS
   // headers + pass-through or 204 preflight; unmatched → 403). It is now
-  // installed unconditionally: with an empty allowlist every Origin-bearing
-  // request gets the same 403 envelope the `denyBrowserOriginCors` wall
-  // returned, so the no-`--allow-origin` posture is unchanged, and there is
-  // one middleware to reason about instead of two interchangeable ones.
+  // installed unconditionally: with an empty allowlist every non-null
+  // Origin-bearing request gets the runtime wall's readable 403 envelope
+  // (`code: cors_origin_denied` plus the echoed `Access-Control-Allow-Origin`
+  // and `Vary: Origin`), the same envelope as any unmatched origin. The
+  // bootstrap `denyBrowserOriginCors` wall stays bare. One middleware to
+  // reason about instead of two interchangeable ones.
   // Pattern parsing and tokenless embedded-caller restrictions run before
   // bridge construction so invalid origins reject before allocating a monitor.
   // One CORS middleware for both deployments, over a set that can change.
-  // With no `--allow-origin` the behavior is byte-for-byte the
-  // `denyBrowserOriginCors` wall this replaces — every Origin-bearing request
-  // gets the same `Vary: Origin` + 403 body — but the set behind it can now
-  // gain the LAN origin while Local Control is on and lose it again on
-  // disable. Re-registering middleware at that point is not an option:
-  // Express fixes middleware order when the app is built.
+  // With no `--allow-origin` an empty allowlist rejects every non-null
+  // Origin with that runtime envelope (not the bootstrap wall's bare body),
+  // but the set behind it can now gain the LAN origin while Local Control is
+  // on and lose it again on disable. Re-registering middleware at that point
+  // is not an option: Express fixes middleware order when the app is built.
   const originAllowlist = new MutableOriginAllowlist(parsedAllowOrigins);
   const credentials = new CredentialStore(
     opts.token,

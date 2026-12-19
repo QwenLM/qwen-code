@@ -27,6 +27,7 @@
     "@qwen-code/settings": "file:../settings",
     "@qwen-code/web-templates": "file:../web-templates",
     "ansi-regex": "^6.2.2",
+    "command-exists": "^1.2.9",
     "proper-lockfile": "^4.1.2",
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
@@ -40,6 +41,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@types/command-exists": "^1.2.3",
     "typescript": "^5.0.0",
     "vitest": "^3.1.1"
   }
