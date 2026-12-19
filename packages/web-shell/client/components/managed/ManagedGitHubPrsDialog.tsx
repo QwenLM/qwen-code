@@ -7,7 +7,7 @@ import { DialogShell } from '../dialogs/DialogShell';
 import {
   GitHubPrsContent,
   type GitHubPrsAdapter,
-} from '../dialogs/GitHubPrsDialog';
+} from '../dialogs/GitHubPrsDialogContent';
 import type { LinkedPrSession } from '../dialogs/github-prs-session-links';
 import type {
   ManagedAgentProvider,

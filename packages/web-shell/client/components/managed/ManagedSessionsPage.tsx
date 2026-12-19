@@ -112,7 +112,7 @@ import {
   BindSessionPrDialog,
   type BindSessionPrPayload,
   type UnbindSessionPrPayload,
-} from '../dialogs/BindSessionPrDialog';
+} from '../dialogs/BindSessionPrDialogContent';
 import {
   ManagedArchivedSessions,
   type ManagedArchivedSessionsStatus,

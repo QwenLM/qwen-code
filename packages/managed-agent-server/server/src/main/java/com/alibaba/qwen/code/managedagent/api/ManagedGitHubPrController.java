@@ -18,7 +18,7 @@ import java.util.Map;
 
 /**
  * WebShell and internal Harness routes for Managed Agent shared GitHub PR support
- * (Slice 1 session PR bindings + Slice 2 read-only Workspace PR browsing & refresh).
+ * (Slice 1 session PR bindings + Slice 2 read-only Workspace PR browsing and refresh).
  */
 @RestController
 public class ManagedGitHubPrController {

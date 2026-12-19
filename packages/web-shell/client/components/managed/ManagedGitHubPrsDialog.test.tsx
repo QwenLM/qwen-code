@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
-import { BindSessionPrDialog } from '../dialogs/BindSessionPrDialog';
+import { BindSessionPrDialog } from '../dialogs/BindSessionPrDialogContent';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
 import type {
