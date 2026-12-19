@@ -1,0 +1,101 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, it, vi } from 'vitest';
+import { attachToolOutputProvenance } from '../tools/tool-output-size.js';
+import { StalledToolGuard } from './stalled-tool-guard.js';
+
+function sequence() {
+  const guard = new StalledToolGuard();
+  let serial = 0;
+  return (
+    name: string,
+    args: Record<string, unknown>,
+    output: string,
+    truncated = false,
+  ) => {
+    const id = String(++serial);
+    const parts = attachToolOutputProvenance(
+      [{ functionResponse: { name, id, response: { output } } }],
+      {
+        callId: id,
+        toolName: name,
+        promptId: 'test',
+        toolType: 'native',
+        truncated,
+      },
+    );
+    return guard.observe(
+      { role: 'model', parts: [{ functionCall: { name, args, id } }] },
+      { role: 'user', parts },
+    )?.action;
+  };
+}
+
+it('only counts growing limits for the same complete search', () => {
+  const send = sequence();
+  const match = 'Found 1 match for pattern "log" in /src:\n---\na.ts:4: log()';
+  const grep = (limit: number, output = match, truncated = false) =>
+    send(
+      'grep_search',
+      { pattern: 'log', path: '/src', limit },
+      output,
+      truncated,
+    );
+  for (let i = 1; i < 12; i++)
+    expect(grep(i, match + '\n---\n[1 line truncated] ...')).toBeUndefined();
+  for (let i = 1; i < 12; i++) expect(grep(i, match, true)).toBeUndefined();
+  for (let i = 1; i < 12; i++) expect(grep(i, match + i)).toBeUndefined();
+  const actions = Array.from({ length: 11 }, (_, i) => grep(20 + i));
+  expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+  expect(grep(31, match + ' changed')).toBeUndefined();
+});
+
+it('allows pagination and changes at already covered positions', () => {
+  const send = sequence();
+  for (let i = 0; i < 14; i++) {
+    for (const offset of [i, 0]) {
+      expect(
+        send(
+          'read_file',
+          { file_path: '/a', offset, limit: 1 },
+          'Showing lines ' +
+            (offset + 1) +
+            '-' +
+            (offset + 1) +
+            ' of 30 total lines.\n\n---\n\n' +
+            i,
+        ),
+      ).toBeUndefined();
+    }
+  }
+});
+
+it('recognizes immediate background waits with fresh IDs and allows paced checks', () => {
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const send = sequence();
+    const poll = (delay: number, status: string) => {
+      send(
+        'run_shell_command',
+        { command: 'sleep 295', is_background: true },
+        'Background shell started.\nid: ' + now,
+      );
+      now += delay;
+      return send('get_status', { job: 'demo' }, status);
+    };
+    for (let i = 0; i < 12; i++)
+      expect(poll(30_000, 'running')).toBeUndefined();
+    for (let i = 0; i < 12; i++) expect(poll(100, 'step ' + i)).toBeUndefined();
+    expect(
+      Array.from({ length: 7 }, () => poll(100, 'running')).filter(Boolean),
+    ).toEqual(['warn']);
+    expect(poll(100, 'done')).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+  }
+});

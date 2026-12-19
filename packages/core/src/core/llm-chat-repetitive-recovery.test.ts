@@ -229,6 +229,94 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
   const streamMock = () =>
     vi.mocked(mockContentGenerator.generateContentStream);
 
+  it('warns, folds one stalled sequence and stops continued sliding reads on successful replies', async () => {
+    const checkpoint = vi.fn().mockResolvedValue(undefined);
+    chat.setCompressionObserver(checkpoint);
+    const summarize = vi.fn().mockResolvedValue({
+      text: '<state_snapshot>Both files contain the answer at line 18.</state_snapshot>',
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText: summarize,
+    } as unknown as ReturnType<Config['getBaseLlmClient']>);
+    const requests: Content[][] = [];
+    let offset = 0;
+    let path = '';
+    streamMock().mockImplementation(async (req) => {
+      requests.push(req.contents as Content[]);
+      const index = requests.length - 1;
+      path = index % 2 ? '/b' : '/a';
+      offset = index < 2 ? 0 : 10 + Math.floor((index - 2) / 2);
+      return streamOf(
+        stopResponse([
+          {
+            functionCall: {
+              name: 'read_file',
+              id: String(index),
+              args: { file_path: path, offset, limit: offset ? 2 : 100 },
+            },
+          },
+        ]),
+      );
+    });
+    const run = async () => {
+      await collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Compare both files' },
+          'compare',
+        ),
+      );
+      for (let i = 0; i < 18; i++) {
+        const length = offset ? 2 : 100;
+        const lines = Array.from({ length }, (_, j) => path + (offset + j + 1));
+        const output = `Showing lines ${offset + 1}-${offset + length} of 200 total lines.\n\n---\n\n${lines.join('\n')}`;
+        await collect(
+          await chat.sendMessageStream(
+            'qwen3.7-plus',
+            {
+              message: [
+                {
+                  functionResponse: {
+                    id: String(i),
+                    name: 'read_file',
+                    response: { output },
+                  },
+                },
+              ],
+            },
+            'compare',
+          ),
+        );
+      }
+    };
+    await expect(run()).rejects.toThrow('Stopped repeated tool calls');
+    expect(requests).toHaveLength(12);
+    expect(JSON.stringify(requests[8].at(-1))).toContain('unchanged lines');
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    const saved = checkpoint.mock.calls[0][0];
+    expect(saved.info.triggerReason).toBe('stalled_tool_calls');
+    expect(JSON.stringify(saved.compressedHistory)).not.toMatch(
+      /functionCall|functionResponse/,
+    );
+    expect(JSON.stringify(saved.compressedHistory)).toContain(
+      'interrupted a stalled tool sequence',
+    );
+    const summary = summarize.mock.calls[0][0];
+    expect(summary.systemInstruction).toContain('unchanged lines');
+    expect(JSON.stringify(summary.contents)).toContain('Compare both files');
+    expect(JSON.stringify(summary.contents)).toContain('/b15');
+    const resumed = JSON.stringify(requests[10]);
+    expect(resumed).toContain('Both files contain the answer');
+    expect(resumed).toContain('interrupted a stalled tool sequence');
+    expect(resumed).not.toMatch(
+      /functionCall|functionResponse|provider rejected/,
+    );
+    expect(
+      chat.getHistoryShallow().at(-1)?.parts?.[0]?.functionResponse?.id,
+    ).toBe('11');
+  });
+
   it('synthetic regression: recovers after repeated get_status polling, reports done, and never replays a completed tool call', async () => {
     let toolExecutions = 0;
     const statusResults = ['queued', 'running', 'done'];
