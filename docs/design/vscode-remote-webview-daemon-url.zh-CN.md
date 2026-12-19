@@ -26,7 +26,7 @@
 
 - MCP IDE server（`ide-server.ts`）——它的消费者是同机的 CLI，且自 #11624 起在远程已可正常工作；
 - daemon 只绑定 loopback 的姿态（`packages/cli/src/serve/loopback-binds.ts`）；
-- 浏览器形态的远程（vscode.dev tunnel、Codespaces web）——那里 `asExternalUri` 返回的是 HTTPS relay origin，而不是转发后的 `localhost`。枚举这些域名属于猜测，且由于上述原因策略无法按 bootstrap 推导。这类窗口现在会以明确的提示 fail closed，而不是挂载一个什么都连不上的 shell；支持它属于后续工作，而放宽 CSP 的人必须先决定 bearer token 允许去往何处。
+- 浏览器形态的远程（vscode.dev tunnel、Codespaces web）——那里 `asExternalUri` 返回的是 HTTPS relay origin，而不是转发后的 `localhost`。枚举这些域名属于猜测，且由于上述原因策略无法按 bootstrap 推导。这类窗口现在会以明确的提示 fail closed，而不是挂载一个什么都连不上的 shell；支持它属于后续工作，而放宽 CSP 的人必须先决定 bearer token 允许去往何处。（该后续工作已通过扩展宿主 `postMessage` 代理实现，见 [基于 `postMessage` 的 VS Code webview daemon 代理](./vscode-webview-daemon-proxy.zh-CN.md)，在不放宽 CSP 的前提下将 bearer token 留在宿主侧。）
 
 隧道解析到带方括号的 IPv6 字面量同样不受支持，并会以明确提示 fail closed。无头 Chromium 会把无端口、具体端口和通配端口三种写法都判为非法 CSP host-source；`http://localhost:*` 也不会覆盖 `http://[::1]:<port>` 请求。因此，若要支持这种解析结果，需要找到浏览器兼容的策略表达方式，而不是删除这道守卫。
 

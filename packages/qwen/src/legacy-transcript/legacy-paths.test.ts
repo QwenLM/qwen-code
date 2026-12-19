@@ -56,7 +56,7 @@ describe('legacy-paths', () => {
   it('resolves QWEN_CLI_HOME and QWEN_CONFIG_DIR_NAME separately from legacy source (R1-2, R1-10)', () => {
     const env: NodeJS.ProcessEnv = {
       QWEN_HOME: '/tmp/legacy-home',
-      QWEN_CLI_HOME: '/tmp/cli-home',
+      QWEN_CLI_HOME: path.resolve('/tmp/cli-home'),
       QWEN_CONFIG_DIR_NAME: 'TeamConfig',
     };
     const homes = resolveLegacyAndHarnessConfigHomes([], env, '/Users/tester');
