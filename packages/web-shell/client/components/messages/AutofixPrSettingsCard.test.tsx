@@ -394,6 +394,64 @@ describe('AutofixPrSettingsCard', () => {
     expect(container.textContent).toContain('network timeout');
   });
 
+  it('does not apply in-flight save completion or errors after scope switches to workspace', async () => {
+    let resolveSave!: (res: { requiresRestart: boolean }) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const render = (scope: 'user' | 'workspace') => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <AutofixPrSettingsCard
+              settings={makeSettings()}
+              scope={scope}
+              onSaveSetting={onSaveSetting}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render('user');
+    const maxPushesInput = findControlByLabel<HTMLInputElement>(
+      container,
+      'Max Auto Pushes',
+    );
+    setTextInput(maxPushesInput, '35');
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+
+    act(() => saveBtn.click());
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+
+    render('workspace');
+    expect(
+      container.querySelector('[data-testid="autofix-pr-scope-guard"]'),
+    ).toBeTruthy();
+
+    await act(async () => {
+      resolveSave({ requiresRestart: false });
+    });
+
+    expect(container.textContent).not.toContain(
+      'Saved and applied immediately',
+    );
+    expect(container.textContent).not.toContain('Restart the daemon');
+    expect(container.textContent).not.toContain('Failed to save');
+    expect(maxPushesInput.value).toBe('20');
+    expect(maxPushesInput.disabled).toBe(true);
+  });
+
   it('mounts inside SettingsMessage Daemon category with workspace read-only guard and saves under user scope', async () => {
     const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
     const container = renderPanel(

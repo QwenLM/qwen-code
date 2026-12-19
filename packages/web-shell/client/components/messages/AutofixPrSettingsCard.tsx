@@ -357,6 +357,7 @@ export function AutofixPrSettingsCard({
   const savingRef = useRef(false);
   const lastServerDraftRef = useRef<AutofixPrSettingsDraft>(serverDraft);
   const deferredServerDraftRef = useRef<AutofixPrSettingsDraft | null>(null);
+  const saveGenerationRef = useRef(0);
 
   const savePlan = useMemo(
     () => diffAutofixPrSettingsDraft(baseline, draft, settings),
@@ -394,6 +395,19 @@ export function AutofixPrSettingsCard({
   const isReadOnly = scope !== 'user';
   const controlsDisabled = isReadOnly || saving;
 
+  useEffect(() => {
+    if (isReadOnly) {
+      saveGenerationRef.current += 1;
+      const target = deferredServerDraftRef.current ?? serverDraft;
+      deferredServerDraftRef.current = null;
+      setBaseline(target);
+      setDraft(target);
+      setNumericStrings(numericStringsFromDraft(target));
+      setSaveError(null);
+      setSavedStatus(null);
+    }
+  }, [isReadOnly, serverDraft]);
+
   const updateServe = (
     updater: (
       prev: AutofixPrSettingsDraft['serve'],
@@ -416,6 +430,7 @@ export function AutofixPrSettingsCard({
 
   const handleDiscard = () => {
     if (controlsDisabled) return;
+    saveGenerationRef.current += 1;
     const target = deferredServerDraftRef.current ?? baseline;
     deferredServerDraftRef.current = null;
     setBaseline(target);
@@ -429,6 +444,7 @@ export function AutofixPrSettingsCard({
     if (isReadOnly || savingRef.current || !savePlan.hasChanges) return;
     if (hasValidationErrors) return;
 
+    const generation = saveGenerationRef.current;
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
@@ -443,6 +459,7 @@ export function AutofixPrSettingsCard({
           AUTOFIX_PR_SETTING_KEY,
           savePlan.roundPayload,
         );
+        if (saveGenerationRef.current !== generation) return;
         if (res?.requiresRestart) needsRestart = true;
         nextBaseline = { ...nextBaseline, round: draft.round };
         setBaseline(nextBaseline);
@@ -453,6 +470,7 @@ export function AutofixPrSettingsCard({
           SERVE_AUTOFIX_PR_SETTING_KEY,
           savePlan.servePayload,
         );
+        if (saveGenerationRef.current !== generation) return;
         if (res?.requiresRestart !== false) needsRestart = true;
         nextBaseline = { ...nextBaseline, serve: draft.serve };
         setBaseline(nextBaseline);
@@ -461,6 +479,7 @@ export function AutofixPrSettingsCard({
       deferredServerDraftRef.current = null;
       setSavedStatus(needsRestart ? 'restart' : 'hot');
     } catch (error) {
+      if (saveGenerationRef.current !== generation) return;
       const detail = error instanceof Error ? error.message : String(error);
       setSaveError(`${messages.saveErrorPrefix} ${detail}`);
     } finally {
