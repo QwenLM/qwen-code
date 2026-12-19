@@ -68,7 +68,7 @@ import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
-  isSessionScannerWorkerEnabled,
+  hasActiveSessionScannerWorkerOwners,
   shutdownSessionScannerWorkers,
 } from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
 import {
@@ -4513,7 +4513,7 @@ async function runQwenServeImpl(
   });
   serveAppLifecycle.addAppDrain(async () => {
     releaseScannerWorkerMode();
-    if (!isSessionScannerWorkerEnabled()) {
+    if (!hasActiveSessionScannerWorkerOwners()) {
       await shutdownSessionScannerWorkers();
     }
   });

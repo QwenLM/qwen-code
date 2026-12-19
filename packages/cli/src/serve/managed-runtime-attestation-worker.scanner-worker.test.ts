@@ -290,6 +290,36 @@ describe('managed-runtime-attestation-worker scanner-worker lifecycle', () => {
     expect(workerMocks.shutdownSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('forwards a non-default container port to the CSI file worker', async () => {
+    const fixtures = JSON.parse(
+      fs.readFileSync(
+        new URL(
+          './contracts/managed-csi-files-v2.fixtures.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as { boot: unknown };
+    const csiBoot = parseManagedCsiFileBoot(fixtures.boot);
+    const startSpy = vi
+      .spyOn(csiFileWorker, 'startManagedCsiFileWorker')
+      .mockResolvedValue({
+        ready: { type: 'ready' } as never,
+        close: vi.fn().mockResolvedValue(undefined),
+      });
+
+    const worker = await startManagedRuntimeAttestationWorker(
+      csiBoot,
+      undefined,
+      undefined,
+      43210,
+    );
+
+    expect(startSpy).toHaveBeenCalledWith(csiBoot, 43210);
+    await worker.close();
+    expect(isSessionScannerWorkerEnabled()).toBe(false);
+  });
+
   const nativeBinary = resolveSessionScanner();
 
   it.skipIf(!nativeBinary)(
