@@ -577,7 +577,9 @@ import {
   type ServeExtensionCapabilities,
   type ServeWorkspaceExtensionsStatus,
   IDLE_HOOK_EVENTS,
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
 } from '@qwen-code/acp-bridge/status';
+import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -648,6 +650,7 @@ import {
   type BridgeConversationDirectoryExpectation,
   type BridgeLoadReplayEnvelope,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { isModelRouteHealthRequested } from './model-route-health-capability.js';
 import {
   buildLoadReplayMetaWithStaging,
   buildSessionTasksStatusForAgent,
@@ -4193,6 +4196,7 @@ class QwenAgent implements Agent {
   private clientCapabilities: ClientCapabilities | undefined;
   /** Set once the daemon negotiates active-work reporting; one per channel. */
   private activeWorkReporter: ActiveWorkReporter | undefined;
+  private unsubscribeModelRouteHealth: (() => void) | undefined;
   private privateParentState:
     | 'uninitialized'
     | 'trusted'
@@ -5670,6 +5674,8 @@ class QwenAgent implements Agent {
     this.idleHibernationManager.dispose();
     this.activeWorkReporter?.dispose();
     this.activeWorkReporter = undefined;
+    this.unsubscribeModelRouteHealth?.();
+    this.unsubscribeModelRouteHealth = undefined;
     for (const generation of this.generationControllers.values()) {
       generation.controller.abort();
     }
@@ -6047,6 +6053,18 @@ class QwenAgent implements Agent {
         activeWorkCategories ?? [],
       );
     }
+    const routeHealthRequested = isModelRouteHealthRequested(args._meta);
+    this.unsubscribeModelRouteHealth?.();
+    this.unsubscribeModelRouteHealth = routeHealthRequested
+      ? subscribeModelRouteHealth((event) => {
+          void this.connection
+            .extNotification(
+              MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+              event as unknown as Record<string, unknown>,
+            )
+            .catch(() => undefined);
+        })
+      : undefined;
 
     const responseMeta: Record<string, unknown> = {
       ...(args._meta?.[SESSION_RETIREMENT_RECEIPT_META_KEY] === 1
