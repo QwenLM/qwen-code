@@ -11,6 +11,7 @@ import {
   addModelStatisticsGap,
   boundManagedModelStatistics,
   createManagedModelStatistics,
+  type ManagedModelStatistics,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
   upgradeManagedModelStatisticsToV2,
@@ -330,50 +331,127 @@ describe('bounded Managed model statistics', () => {
     ).not.toThrow();
   });
 
-  it('carries the v1 output-speed history over into the v2 accumulators', () => {
-    const statistics = createManagedModelStatistics();
-    const aligned = statistics.totals.timing;
-    Object.assign(aligned, {
-      ttftCount: 2,
-      totalTtftMs: 400,
-      generationCount: 2,
-      totalGenerationMs: 1600,
-      throughputOutputTokens: 400,
+  describe('v1 output-speed history on upgrade', () => {
+    type Timing = ManagedModelStatistics['totals']['timing'];
+    const SPEED_FIELDS = [
+      'totalTimedGenerationMs',
+      'totalOutputSpeedTokens',
+      'totalOutputSpeedDurationMs',
+    ] as const;
+    const speedSums = (timing: Timing) => ({
+      totalTimedGenerationMs: timing.totalTimedGenerationMs,
+      totalOutputSpeedTokens: timing.totalOutputSpeedTokens,
+      totalOutputSpeedDurationMs: timing.totalOutputSpeedDurationMs,
     });
-    // A short reply has a time to first token but no 100 ms generation window.
-    const shortReply = statistics.sources.hook.timing;
-    Object.assign(shortReply, {
-      ttftCount: 3,
-      totalTtftMs: 900,
-      generationCount: 2,
-      totalGenerationMs: 1400,
-      throughputOutputTokens: 400,
+    // Records a history with the current recorder, then reduces it to what a v1
+    // snapshot held: no v2 sums and no v2 sample fields.
+    const legacy = (
+      calls: Array<Partial<ModelInvocationObservation>>,
+      recentLimit = Infinity,
+    ) => {
+      const statistics = createManagedModelStatistics();
+      for (const call of calls)
+        recordManagedModelObservation(statistics, observation(call));
+      const recorded = structuredClone(statistics);
+      const buckets = [
+        statistics.totals,
+        statistics.overflow,
+        ...Object.values(statistics.sources),
+        ...statistics.models.map((model) => model.metrics),
+      ];
+      for (const { timing } of buckets)
+        for (const field of SPEED_FIELDS) delete timing[field];
+      statistics.version = 1;
+      statistics.recent = statistics.recent.slice(-recentLimit);
+      return { statistics, recorded };
+    };
+    const call = (
+      generationMs: number,
+      outputTokens: number | undefined,
+    ): Partial<ModelInvocationObservation> => ({
+      ttftMs: 300,
+      generationMs,
+      ...(outputTokens === undefined
+        ? {}
+        : { usage: { candidatesTokenCount: outputTokens } }),
     });
-    const untimed = statistics.sources.compression.timing;
-    Object.assign(untimed, { ttftCount: 2, totalTtftMs: 600 });
-    for (const timing of [aligned, shortReply, untimed]) {
-      delete timing.totalTimedGenerationMs;
-      delete timing.totalOutputSpeedTokens;
-      delete timing.totalOutputSpeedDurationMs;
-    }
-    statistics.version = 1;
 
-    upgradeManagedModelStatisticsToV2(statistics);
+    it.each([
+      ['aligned', [call(700, 200), call(700, 200), call(700, 200)]],
+      ['a short reply', [call(700, 200), call(700, 200), call(60, 200)]],
+      ['only short replies', [call(60, 200), call(60, 200), call(60, 200)]],
+      ['a single short reply', [call(60, 200)]],
+      [
+        'a success without output usage',
+        [call(700, 200), call(700, undefined)],
+      ],
+      ['zero output', [call(700, 0), call(700, 0)]],
+    ])('rebuilds the exact v2 sums from retained samples: %s', (_, calls) => {
+      const { statistics, recorded } = legacy(calls);
+      upgradeManagedModelStatisticsToV2(statistics);
+      expect(speedSums(statistics.totals.timing)).toEqual(
+        speedSums(recorded.totals.timing),
+      );
+      expect(speedSums(statistics.sources.main.timing)).toEqual(
+        speedSums(recorded.sources.main.timing),
+      );
+      expect(speedSums(statistics.models[0]!.metrics.timing)).toEqual(
+        speedSums(recorded.models[0]!.metrics.timing),
+      );
+    });
 
-    expect(statistics.totals.timing).toMatchObject({
-      totalTimedGenerationMs: 1600,
-      totalOutputSpeedTokens: 400,
-      totalOutputSpeedDurationMs: 2000,
+    it('carries the v1 sums over when samples no longer cover the bucket', () => {
+      // 21 aligned requests keep 20 samples; with one short reply among them the
+      // short reply's generation window is unknown, so its time to first token
+      // is the average one credited to the others.
+      const { statistics, recorded } = legacy(
+        Array.from({ length: 21 }, () => call(700, 200)),
+        20,
+      );
+      upgradeManagedModelStatisticsToV2(statistics);
+      expect(speedSums(statistics.totals.timing)).toEqual(
+        speedSums(recorded.totals.timing),
+      );
+
+      const mixed = legacy(
+        [...Array.from({ length: 20 }, () => call(700, 200)), call(60, 200)],
+        20,
+      );
+      upgradeManagedModelStatisticsToV2(mixed.statistics);
+      expect(mixed.statistics.totals.timing).toMatchObject({
+        totalTimedGenerationMs: 14000,
+        totalOutputSpeedTokens: 4000,
+        totalOutputSpeedDurationMs: 14000 + 20 * 300,
+      });
     });
-    expect(statistics.sources.hook.timing).toMatchObject({
-      totalTimedGenerationMs: 1400,
-      totalOutputSpeedTokens: 400,
-      totalOutputSpeedDurationMs: 2000,
+
+    it('keeps the credited time to first token a whole number', () => {
+      const { statistics } = legacy(
+        [
+          { ...call(700, 200), ttftMs: 100 },
+          { ...call(700, 200), ttftMs: 100 },
+          { ...call(60, 200), ttftMs: 101 },
+        ],
+        2,
+      );
+      upgradeManagedModelStatisticsToV2(statistics);
+      // average (100 + 100 + 101) / 3 = 100.33; two generation windows.
+      expect(statistics.totals.timing.totalOutputSpeedDurationMs).toBe(
+        1400 + 201,
+      );
     });
-    expect(statistics.sources.compression.timing).toMatchObject({
-      totalTimedGenerationMs: 0,
-      totalOutputSpeedTokens: 0,
-      totalOutputSpeedDurationMs: 0,
+
+    it('starts at zero when the bucket has neither samples nor sums', () => {
+      const { statistics } = legacy(
+        [call(700, 0), call(700, 0), call(700, 0)],
+        2,
+      );
+      upgradeManagedModelStatisticsToV2(statistics);
+      expect(speedSums(statistics.totals.timing)).toEqual({
+        totalTimedGenerationMs: 0,
+        totalOutputSpeedTokens: 0,
+        totalOutputSpeedDurationMs: 0,
+      });
     });
   });
 });

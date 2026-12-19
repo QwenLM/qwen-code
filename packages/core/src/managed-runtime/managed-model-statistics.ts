@@ -633,26 +633,41 @@ export function createManagedModelStatistics(): ManagedModelStatistics {
   };
 }
 
-function upgradeBucketToV2(bucket: ManagedModelMetricBucket): void {
+function upgradeBucketToV2(
+  bucket: ManagedModelMetricBucket,
+  samples: readonly ManagedModelStatisticsSample[],
+): void {
   const { timing } = bucket;
-  // v1 kept only the sums of the requests with a generation window of at least
-  // 100 ms. They carry over as the v2 output-speed sums; each such request is
-  // credited the bucket's average time to first token, which is exact when
-  // every timed request had a generation window and an estimate otherwise.
-  const carryOver =
-    timing.generationCount > 0 &&
-    timing.throughputOutputTokens > 0 &&
-    timing.totalGenerationMs > 0;
-  const averageTtftMs =
-    timing.ttftCount > 0 ? timing.totalTtftMs / timing.ttftCount : 0;
-  timing.totalTimedGenerationMs ??= carryOver ? timing.totalGenerationMs : 0;
-  timing.totalOutputSpeedTokens ??= carryOver
-    ? timing.throughputOutputTokens
-    : 0;
-  timing.totalOutputSpeedDurationMs ??= carryOver
-    ? timing.totalGenerationMs +
-      Math.round(timing.generationCount * averageTtftMs)
-    : 0;
+  let timedGenerationMs = 0;
+  let outputSpeedTokens = 0;
+  let outputSpeedDurationMs = 0;
+  if (samples.length === bucket.requests.total) {
+    // Every request of the bucket is still a retained sample: rebuild the v2
+    // sums exactly, the way recording them would have.
+    for (const sample of samples) {
+      if (sample.ttftMs === null || sample.generationMs === null) continue;
+      timedGenerationMs += sample.generationMs;
+      if (sample.outputTokens !== null && sample.outputTokens > 0) {
+        outputSpeedTokens += sample.outputTokens;
+        outputSpeedDurationMs += sample.ttftMs + sample.generationMs;
+      }
+    }
+  } else if (timing.throughputOutputTokens > 0) {
+    // Otherwise v1 kept only the sums of the requests with a generation window
+    // of at least 100 ms. They carry over, each such request credited the
+    // bucket's average time to first token: exact when every timed request had
+    // a generation window, an estimate when it did not.
+    const averageTtftMs =
+      timing.ttftCount > 0 ? timing.totalTtftMs / timing.ttftCount : 0;
+    timedGenerationMs = timing.totalGenerationMs;
+    outputSpeedTokens = timing.throughputOutputTokens;
+    outputSpeedDurationMs =
+      timing.totalGenerationMs +
+      Math.round(timing.generationCount * averageTtftMs);
+  }
+  timing.totalTimedGenerationMs ??= timedGenerationMs;
+  timing.totalOutputSpeedTokens ??= outputSpeedTokens;
+  timing.totalOutputSpeedDurationMs ??= outputSpeedDurationMs;
 }
 
 export function upgradeManagedModelStatisticsToV2(
@@ -660,12 +675,24 @@ export function upgradeManagedModelStatisticsToV2(
 ): ManagedModelStatistics {
   if (statistics.version === 2) return statistics;
   statistics.version = 2;
-  upgradeBucketToV2(statistics.totals);
-  upgradeBucketToV2(statistics.overflow);
-  for (const source of SOURCES) upgradeBucketToV2(statistics.sources[source]);
+  const samples = statistics.recent;
+  const modelKeys = new Set(statistics.models.map((model) => model.key));
+  upgradeBucketToV2(statistics.totals, samples);
+  upgradeBucketToV2(
+    statistics.overflow,
+    samples.filter((sample) => !modelKeys.has(sample.modelKey)),
+  );
+  for (const source of SOURCES)
+    upgradeBucketToV2(
+      statistics.sources[source],
+      samples.filter((sample) => sample.source === source),
+    );
   const modelNames = new Map<string, string | null>();
   for (const model of statistics.models) {
-    upgradeBucketToV2(model.metrics);
+    upgradeBucketToV2(
+      model.metrics,
+      samples.filter((sample) => sample.modelKey === model.key),
+    );
     modelNames.set(model.key, model.name);
   }
   statistics.recent = statistics.recent.map((sample) => ({
