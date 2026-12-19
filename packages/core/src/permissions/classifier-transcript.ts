@@ -67,9 +67,9 @@ const PRIOR_ACTION_LABEL = 'Prior action';
  * Label of the other calls of the pending call's model turn. They stay in the
  * transcript as part of what the pending call does. The label names who
  * issued them and says nothing about whether they ran: the history cannot
- * tell, and the executors differ. The core scheduler decides every call of a
- * batch before running any; ACP runs each non-Agent call before deciding the
- * next, and its result reaches the history only with the next send.
+ * tell. The core scheduler decides every call of a batch before running any,
+ * but streaming tool dispatch can run a read-only call before that, and its
+ * result reaches the history only with the next send.
  */
 export const SAME_TURN_ACTION_LABEL = 'Called by the agent in the same turn';
 

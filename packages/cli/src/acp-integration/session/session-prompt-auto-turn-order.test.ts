@@ -11,24 +11,20 @@ import {
   mockConfig,
   mockLlmClient,
   mockToolRegistry,
-  pinLegacyLoop,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
 // After the fixture, whose mock of the core package must load first.
 import * as core from '@qwen-code/qwen-code-core';
+import * as autoMode from '@qwen-code/qwen-code-core/permissions/autoMode.js';
 import { describe, expect, it, vi } from 'vitest';
 
 describe('Session AUTO review of a turn with two calls', () => {
   setupSessionTests();
 
-  it('runs the first call before it classifies the second', async () => {
-    // So when the second call is classified, its sibling has already run,
-    // while the history holds the sibling's call but not yet its result. The
-    // classifier transcript must not label that sibling as not run
-    // (#16857 review R8-1); the core scheduler, by contrast, decides every
-    // call of a batch before running any.
-    pinLegacyLoop();
+  it('classifies both calls before it runs either', async () => {
+    // Spied on at its own module: the scheduler that runs the batch imports
+    // `evaluateAutoMode` from there, so a spy on the package entry misses it.
     const events: string[] = [];
     let denialState: core.AutoModeDenialState = {
       consecutiveBlock: 0,
@@ -50,7 +46,7 @@ describe('Session AUTO review of a turn with two calls', () => {
       getHistoryTail: () => [],
     });
     const classify = vi
-      .spyOn(core, 'evaluateAutoMode')
+      .spyOn(autoMode, 'evaluateAutoMode')
       .mockImplementation(async (input) => {
         events.push(`classify ${input.callId}`);
         return {
@@ -114,8 +110,8 @@ describe('Session AUTO review of a turn with two calls', () => {
 
     expect(events).toEqual([
       'classify call-a',
-      'run /tmp/run.sh',
       'classify call-b',
+      'run /tmp/run.sh',
       'run /tmp/notes.txt',
     ]);
     expect(classify.mock.calls.map(([input]) => input.callId)).toEqual([

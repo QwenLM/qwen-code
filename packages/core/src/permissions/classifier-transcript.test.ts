@@ -785,9 +785,10 @@ describe('the pending call recorded in history', () => {
 
   it('labels an earlier call of the turn the same way whether or not it has run', () => {
     // The core scheduler decides every call of a batch before running any,
-    // but ACP runs each non-Agent call before deciding the next, and the
-    // result reaches the history only with the next send. The history cannot
-    // tell the two apart, so the label claims neither (#16857 review R8-1).
+    // but streaming tool dispatch can run a read-only call before that, and
+    // the result reaches the history only with the next send. The history
+    // cannot tell the two apart, so the label claims neither (#16857 review
+    // R8-1).
     const turn = content(
       'model',
       shellCall('git stash', 'call-1'),
