@@ -10,6 +10,7 @@ import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionS
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
+  getOperatorTrustSettings,
   loadSettings,
   readSettingsSnapshot,
   SettingScope,
@@ -75,6 +76,11 @@ import {
   parseAcpModelOption,
   resolveAcpFastModelSelector,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  readEffectiveUiLanguage,
+  syncUserLanguage,
+  syncWorkspaceRuntimeLanguage,
+} from './language-sync.js';
 
 const TUI_ONLY_SETTINGS = new Set([
   'general.vimMode',
@@ -191,6 +197,8 @@ interface SettingDescriptor {
     effective: unknown;
     user?: unknown;
     workspace?: unknown;
+    /** Operator-scope (System/SystemDefaults/User) effective, excluding workspace. */
+    userEffective?: unknown;
   };
 }
 
@@ -383,6 +391,13 @@ function buildSettingsResponse(
     workspaceTrusted,
     tolerateUnsupportedVersion: true,
   });
+  // Operator-scope merge (System/SystemDefaults/User) without the workspace
+  // layer, so a user-scope reset can honor System values even when a
+  // workspace override exists.
+  const operatorMerged = getOperatorTrustSettings(loaded) as Record<
+    string,
+    unknown
+  >;
   const settings: SettingDescriptor[] = [];
   for (const key of keys) {
     const def = getSettingDefinition(key);
@@ -450,8 +465,13 @@ function buildSettingsResponse(
     const effective = LIVE_MANAGED_SETTINGS.has(key)
       ? (userVal ?? defaultValue)
       : (mergedEffective ?? defaultValue);
+    const operatorVal = getNestedProperty(operatorMerged, key);
+    const userLevelEffective = LIVE_MANAGED_SETTINGS.has(key)
+      ? (userVal ?? defaultValue)
+      : (operatorVal ?? defaultValue);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
+      userEffective: publicValue(userLevelEffective),
     };
     if (userVal !== undefined) values.user = publicValue(userVal);
     if (wsVal !== undefined && !LIVE_MANAGED_SETTINGS.has(key)) {
@@ -803,6 +823,7 @@ export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
+  workspaceRegistry: WorkspaceRegistry;
   /** Whether the primary runtime exposes an effective env for policy rows. */
   policyEnvAvailable?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
@@ -1237,6 +1258,64 @@ export function registerWorkspaceSettingsRoutes(
     }
     if (writeOutcome !== 'ok') return;
 
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const workspaceLanguage = readEffectiveUiLanguage(
+        boundWorkspace,
+        deps.isWorkspaceTrusted?.() ?? true,
+      );
+      // A user-scope reset falls back to the user/default language; workspace
+      // overrides still apply to each runtime individually below.
+      const daemonLanguage =
+        settingScope === SettingScope.User
+          ? readEffectiveUiLanguage(boundWorkspace, false)
+          : workspaceLanguage;
+      if (workspaceLanguage !== undefined && daemonLanguage !== undefined) {
+        if (settingScope === SettingScope.User) {
+          await syncUserLanguage({
+            workspaceRegistry: deps.workspaceRegistry,
+            language: daemonLanguage,
+            resolveRuntimeLanguage: (runtime) =>
+              runtime.workspaceCwd === boundWorkspace
+                ? workspaceLanguage
+                : readEffectiveUiLanguage(
+                    runtime.workspaceCwd,
+                    runtime.trusted,
+                  ),
+            syncOutputLanguage: false,
+            clientId,
+            logLabel: routeLabel,
+          });
+        } else {
+          let primaryRuntime:
+            | ReturnType<() => WorkspaceRegistry['primary']>
+            | undefined;
+          try {
+            primaryRuntime = deps.workspaceRegistry.primary;
+          } catch (error) {
+            writeStderrLine(
+              `qwen serve: ${routeLabel} skipped primary runtime language sync: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+          if (primaryRuntime) {
+            await syncWorkspaceRuntimeLanguage({
+              runtime: primaryRuntime,
+              language: workspaceLanguage,
+              clientId,
+              logLabel: routeLabel,
+            });
+          }
+        }
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
+
     let imageSyncFailed = false;
     if (key === 'imageModel') {
       try {
@@ -1612,6 +1691,26 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       ...(clientId ? { originatorClientId: clientId } : {}),
     });
     if (writeOutcome !== 'ok') return;
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const effectiveLanguage = readEffectiveUiLanguage(
+        runtime.workspaceCwd,
+        runtime.trusted,
+      );
+      if (effectiveLanguage !== undefined) {
+        await syncWorkspaceRuntimeLanguage({
+          runtime,
+          language: effectiveLanguage,
+          clientId,
+          logLabel: routeLabel,
+        });
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
     let imageSyncFailed = false;
     if (key === 'imageModel') {
       try {

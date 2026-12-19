@@ -6768,6 +6768,13 @@ class QwenAgent implements Agent {
       }
       sessionId = persistedSessionId;
       profiler.setSessionId(sessionId);
+      const initialWorkingDir = await initialCwd.resolveRestoreCwd(
+        params,
+        settings,
+        this.isTrustedManagedParent(),
+        executionEngine,
+        sessionSource?.sourceType,
+      );
       // Adopt into the "latest loaded" cache only once the session is
       // confirmed — a failed probe for a stale id must not repoint
       // agent-level readers at this request's workspace.
@@ -6791,6 +6798,8 @@ class QwenAgent implements Agent {
           undefined,
           restoreOptions,
           executionEngine,
+          undefined,
+          initialWorkingDir,
         ),
       );
       if (suppressRestoreAskUserQuestion) {
@@ -6835,7 +6844,7 @@ class QwenAgent implements Agent {
       let response: LoadSessionResponse | undefined;
       const buildResponse = () =>
         profiler.timeSync('response_build', () => {
-          const result = {
+          const base = {
             modes: this.buildModesData(config),
             models: this.buildAvailableModels(config),
             configOptions: this.buildConfigOptions(
@@ -6859,6 +6868,7 @@ class QwenAgent implements Agent {
                 }
               : {}),
           } as LoadSessionResponse;
+          const result = initialCwd.withMeta(base, config, initialWorkingDir);
           assertLoadResponseFitsFrame(sessionId, result);
           return result;
         });
@@ -6872,7 +6882,8 @@ class QwenAgent implements Agent {
         await profiler.time('session_register', () =>
           this.createAndStoreSession(config, settings, undefined, {
             deferWorkspaceActivation: provisionalStandalone,
-            deferAutomaticWorkUntilCwdRestore,
+            deferAutomaticWorkUntilCwdRestore:
+              deferAutomaticWorkUntilCwdRestore && !initialWorkingDir,
             configProviderRevision,
             fileDerivedApprovalMode,
             ...(provisionalStandalone
@@ -7264,6 +7275,13 @@ class QwenAgent implements Agent {
       }
       sessionId = persistedSessionId;
       profiler.setSessionId(sessionId);
+      const initialWorkingDir = await initialCwd.resolveRestoreCwd(
+        params,
+        settings,
+        this.isTrustedManagedParent(),
+        executionEngine,
+        sessionSource?.sourceType,
+      );
       this.adoptRequestSettings(settings, params.cwd);
 
       const configProviderRevision = this.modelProviderReloadRevision;
@@ -7280,6 +7298,8 @@ class QwenAgent implements Agent {
           undefined,
           RESUME_RESTORE_OPTIONS,
           executionEngine,
+          undefined,
+          initialWorkingDir,
         ),
       );
       if (suppressRestoreAskUserQuestion) {
@@ -7320,7 +7340,8 @@ class QwenAgent implements Agent {
         await profiler.time('session_register', () =>
           this.createAndStoreSession(config, settings, undefined, {
             deferWorkspaceActivation: provisionalStandalone,
-            deferAutomaticWorkUntilCwdRestore,
+            deferAutomaticWorkUntilCwdRestore:
+              deferAutomaticWorkUntilCwdRestore && !initialWorkingDir,
             configProviderRevision,
             fileDerivedApprovalMode,
             ...(provisionalStandalone
@@ -7383,7 +7404,7 @@ class QwenAgent implements Agent {
 
       return withRestoreHint(
         this.sessions.get(normalizeSessionIdForLookup(sessionId)),
-        response!,
+        initialCwd.withMeta(response!, config, initialWorkingDir),
       );
     } finally {
       releaseStartingSessionId();

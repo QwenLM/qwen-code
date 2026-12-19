@@ -3806,8 +3806,17 @@ describe('LlmChat', async () => {
       expect(recordMemoryCatalogSnapshot).toHaveBeenCalledOnce();
     });
 
-    it('sends only the current catalog in a recovery request after a catalog change', () => {
-      let catalog = 'STALE_CATALOG';
+    it('sends only the current catalog in a recovery request after a catalog change', async () => {
+      const { buildAutoMemoryIndexContext } = await import(
+        '../memory/prompt.js'
+      );
+      let catalog = buildAutoMemoryIndexContext(
+        '/project',
+        [
+          '- [Topic](topic.md) — STALE_CATALOG',
+          ...Array.from({ length: 20 }, (_, i) => `- [Note](${i}.md)`),
+        ].join('\n'),
+      );
       mockConfig.getAutoMemoryContext = () => catalog;
       const recovery = userText('continue the truncated answer');
       const target = newChat({
@@ -3817,7 +3826,10 @@ describe('LlmChat', async () => {
           recovery,
         ],
       });
-      catalog = 'FRESH_CATALOG';
+      catalog = catalog.replace('STALE_CATALOG', 'FRESH_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
       const request = (
         target as unknown as {
           getRequestHistoryForRoute: (
@@ -3831,6 +3843,9 @@ describe('LlmChat', async () => {
       expect(sent).not.toContain('STALE_CATALOG');
       expect(sent.split('FRESH_CATALOG')).toHaveLength(2);
       expect(JSON.stringify(target.getHistory())).toContain('STALE_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
     });
 
     it('keeps transient recovery snapshots request-only until a durable request', async () => {
