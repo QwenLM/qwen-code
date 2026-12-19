@@ -27,6 +27,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 const composerCoreState = vi.hoisted(() => ({
   shellMode: false,
+  mobileFollowup: false,
   latestOptions: undefined as
     | {
         hasFollowupGroup?: boolean;
@@ -56,11 +57,23 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
       onDismissFollowup?: () => void;
     }) => {
       composerCoreState.latestOptions = options;
+      const mobileComposer = composerCoreState.mobileFollowup
+        ? {
+            textareaRef: createRef<HTMLTextAreaElement>(),
+            expandedTextareaRef: createRef<HTMLTextAreaElement>(),
+            value: '',
+            onChange: vi.fn(),
+            onKeyDown: vi.fn(),
+            onFocus: vi.fn(),
+            onBlur: vi.fn(),
+            placeholder: 'Ask anything',
+          }
+        : null;
       return {
         containerRef: createRef<HTMLDivElement>(),
         viewRef: { current: null },
         workspaceActionsRef: { current: undefined },
-        mobileComposer: null,
+        mobileComposer,
         focus: vi.fn(),
         submitText: vi.fn(),
         clearText: vi.fn(),
@@ -125,10 +138,12 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           handleSearchCompositionEnd: vi.fn(),
         },
         showShortcutHints: false,
-        followupState: { isVisible: false, suggestion: '' },
+        followupState: composerCoreState.mobileFollowup
+          ? { isVisible: true, suggestion: 'Run tests' }
+          : { isVisible: false, suggestion: '' },
         disabled: false,
         onAcceptFollowup: vi.fn(),
-        onDismissFollowup: vi.fn(),
+        onDismissFollowup: options.onDismissFollowup,
         slashMenu: null,
         closeSlashMenu: vi.fn(),
         selectSlashCompletion: vi.fn(),
@@ -160,6 +175,7 @@ describe('ChatEditor onShellModeChange', () => {
       entry.portalRoot.remove();
     }
     composerCoreState.shellMode = false;
+    composerCoreState.mobileFollowup = false;
     composerCoreState.latestOptions = undefined;
   });
 
@@ -251,5 +267,27 @@ describe('ChatEditor onShellModeChange', () => {
     expect(composerCoreState.latestOptions?.onDismissFollowup).toBe(
       onDismissFollowup,
     );
+  });
+
+  it('disables the mobile follow-up dismiss button when dismiss is omitted', () => {
+    composerCoreState.mobileFollowup = true;
+    const first = mount(() => undefined);
+    const disabled = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-followup-dismiss]',
+    );
+    expect(disabled).not.toBeNull();
+    expect(disabled!.disabled).toBe(true);
+    first.unmount();
+
+    const dismiss = vi.fn();
+    const second = mount(() => undefined, { onDismissFollowup: dismiss });
+    const enabled = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-followup-dismiss]',
+    );
+    expect(enabled).not.toBeNull();
+    expect(enabled!.disabled).toBe(false);
+    act(() => enabled!.click());
+    expect(dismiss).toHaveBeenCalledOnce();
+    second.unmount();
   });
 });

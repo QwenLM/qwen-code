@@ -325,6 +325,53 @@ it('does not dismiss a follow-up group on Escape while the composer is disabled 
   expect(dismiss).not.toHaveBeenCalled();
 });
 
+it('does not throw or dismiss when touch Escape reaches the composer with dismiss omitted', async () => {
+  await mount({ touch: true, allowDismiss: false });
+  const textarea = document.querySelector('textarea')!;
+  const errors: unknown[] = [];
+  const onWindowError = (errorEvent: ErrorEvent) => {
+    errors.push(errorEvent.error ?? errorEvent.message);
+    errorEvent.preventDefault();
+  };
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  window.addEventListener('error', onWindowError);
+  try {
+    act(() => textarea.dispatchEvent(event));
+  } finally {
+    window.removeEventListener('error', onWindowError);
+  }
+  expect(errors).toEqual([]);
+  expect(event.defaultPrevented).toBe(false);
+  expect(dismiss).not.toHaveBeenCalled();
+});
+
+it('does not dismiss a group on blurred body Escape while the @ menu is open', async () => {
+  const view = await mount();
+  act(() => latest.setText('@'));
+  expect(latest.atMenu).not.toBeNull();
+  act(() => view.contentDOM.blur());
+  expect(document.activeElement).toBe(document.body);
+
+  const blocked = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => document.body.dispatchEvent(blocked));
+  expect(blocked.defaultPrevented).toBe(false);
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(latest.atMenu).not.toBeNull();
+
+  act(() => latest.closeAtMenu());
+  expect(latest.atMenu).toBeNull();
+  press(document.body, 'Escape');
+  expect(dismiss).toHaveBeenCalledOnce();
+});
+
 it('does not dismiss the group on blurred body Escape while shell mode is active', async () => {
   const view = await mount();
   act(() => latest.toggleShellMode());
