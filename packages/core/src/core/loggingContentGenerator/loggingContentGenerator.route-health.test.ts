@@ -25,6 +25,7 @@ import {
 } from '../../telemetry/constants.js';
 import { retryContext } from '../../utils/retryContext.js';
 import { COMPRESS_PROMPT_PREFIX } from '../../utils/internalPromptIds.js';
+import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import {
   collect,
   content,
@@ -328,5 +329,75 @@ describe('LoggingContentGenerator model-route-health emission', () => {
       statusCode: 429,
       failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
     });
+  });
+
+  it('forwards promptTokens and clamped cachedTokens while ignoring unreported default cache zeros', async () => {
+    const events: ModelRouteHealthEvent[] = [];
+    unsubs.push(subscribeModelRouteHealth((event) => events.push(event)));
+
+    const reportedUsage = {
+      promptTokenCount: 1000,
+      cachedContentTokenCount: 1200,
+      candidatesTokenCount: 50,
+      totalTokenCount: 1050,
+    };
+    setGenAiUsageProvenance(reportedUsage, { cachedInputTokensReported: true });
+
+    const unreportedUsage = {
+      promptTokenCount: 500,
+      cachedContentTokenCount: 0,
+      candidatesTokenCount: 40,
+      totalTokenCount: 540,
+    };
+    setGenAiUsageProvenance(unreportedUsage, {
+      cachedInputTokensReported: false,
+    });
+
+    const gen = makeGenerator(
+      {
+        generateContent: vi
+          .fn()
+          .mockResolvedValueOnce(
+            Object.assign(new GenerateContentResponse(), {
+              responseId: 'resp-cache-1',
+              candidates: [{ content: content('model', { text: 'ok' }) }],
+              usageMetadata: reportedUsage,
+            }),
+          )
+          .mockResolvedValueOnce(
+            Object.assign(new GenerateContentResponse(), {
+              responseId: 'resp-cache-2',
+              candidates: [{ content: content('model', { text: 'ok' }) }],
+              usageMetadata: unreportedUsage,
+            }),
+          ),
+      },
+      {
+        authType: AuthType.USE_OPENAI,
+        model: 'deepseek-v4.1-flash',
+        baseUrl: 'https://cache.example/v1',
+      },
+    );
+
+    await gen.generateContent(
+      { model: 'deepseek-v4.1-flash', contents: [userText('first')] },
+      'prompt-cache-1',
+    );
+    await gen.generateContent(
+      { model: 'deepseek-v4.1-flash', contents: [userText('second')] },
+      'prompt-cache-2',
+    );
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      kind: 'success',
+      promptTokens: 1000,
+      cachedTokens: 1000,
+    });
+    expect(events[1]).toMatchObject({
+      kind: 'success',
+      promptTokens: 500,
+    });
+    expect(events[1]?.cachedTokens).toBeUndefined();
   });
 });

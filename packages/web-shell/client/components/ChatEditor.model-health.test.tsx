@@ -452,4 +452,64 @@ describe('ChatEditor model route health UI', () => {
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
   });
+
+  it('renders single-line baseline-only reference without live healthy green status and shows 24h detail on mobile', () => {
+    const host = document.createElement('div');
+    container = host;
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <ToolbarDropdownRow
+          mobileSheet
+          item={{ id: 'm-base', label: 'Baseline Model' }}
+          activeId="other"
+          hasRichItems={false}
+          hasCheckItems
+          onSelect={vi.fn()}
+          overlayRoot={null}
+          health={{
+            routeKey: 'openai/m-base',
+            modelId: 'm-base',
+            authType: 'openai',
+            source: 'local',
+            status: 'unknown',
+            activeSessions: 0,
+            updatedAt: Date.now() - 1_800_000,
+            baseline: {
+              windowMs: 86_400_000,
+              updatedAt: Date.now() - 1_800_000,
+              outputTokensPerSec: 45,
+              ttftP50Ms: 420,
+              ttftP95Ms: 1200,
+              cacheReadRate: 0.8,
+              requests: 12,
+              sampleCount: 12,
+            },
+          }}
+          language="zh-CN"
+        />,
+      ),
+    );
+
+    const meta = host.querySelector<HTMLElement>(
+      '[data-web-shell-model-health-meta]',
+    );
+    expect(meta).not.toBeNull();
+    expect(meta?.getAttribute('data-web-shell-model-health-status')).toBe(
+      'unknown',
+    );
+    expect(meta?.getAttribute('data-web-shell-model-health-baseline')).toBe(
+      'true',
+    );
+    expect(meta?.textContent).toBe('~45 tok/s');
+
+    const expandBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    act(() => expandBtn.click());
+    expect(host.textContent).toContain(
+      '历史基线 (24h)，暂无近 15 分钟实时流量',
+    );
+    expect(host.textContent).toContain('缓存命中率：80%');
+  });
 });

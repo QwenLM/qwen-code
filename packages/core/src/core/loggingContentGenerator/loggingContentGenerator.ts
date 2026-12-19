@@ -382,6 +382,30 @@ export class LoggingContentGenerator implements ContentGenerator {
           authType,
         )
       : undefined;
+    const rawPromptTokens = usageMetadata?.promptTokenCount;
+    const promptTokens =
+      typeof rawPromptTokens === 'number' &&
+      Number.isFinite(rawPromptTokens) &&
+      rawPromptTokens >= 0
+        ? Math.floor(rawPromptTokens)
+        : undefined;
+    const usageProvenance = getGenAiUsageProvenance(usageMetadata);
+    const cachedTokensReported =
+      usageProvenance?.cachedInputTokensReported ??
+      usageMetadata?.cachedContentTokenCount !== undefined;
+    const rawCachedTokens = cachedTokensReported
+      ? usageMetadata?.cachedContentTokenCount
+      : undefined;
+    const normalizedCachedTokens =
+      typeof rawCachedTokens === 'number' &&
+      Number.isFinite(rawCachedTokens) &&
+      rawCachedTokens >= 0
+        ? Math.floor(rawCachedTokens)
+        : undefined;
+    const cachedTokens =
+      normalizedCachedTokens !== undefined && promptTokens !== undefined
+        ? Math.min(normalizedCachedTokens, promptTokens)
+        : normalizedCachedTokens;
     emitModelRouteHealthEvent({
       kind: 'success',
       routeKey: resolveModelRouteKey(authType, modelId, baseUrl),
@@ -396,6 +420,8 @@ export class LoggingContentGenerator implements ContentGenerator {
       ...(outputTokens !== undefined && outputTokens > 0
         ? { outputTokens }
         : {}),
+      ...(promptTokens !== undefined ? { promptTokens } : {}),
+      ...(cachedTokens !== undefined ? { cachedTokens } : {}),
       ...(isRetry ? { isRetry: true } : {}),
     });
   }

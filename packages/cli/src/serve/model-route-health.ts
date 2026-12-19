@@ -8,6 +8,7 @@ import {
   extractSanitizedEndpointHost,
   parseProviderModelHealthPayload,
   resolveModelRouteKey,
+  type ModelRouteHealthBaseline,
   type ModelRouteHealthError,
   type ModelRouteHealthEvent,
   type ModelRouteHealthMetrics,
@@ -23,6 +24,21 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import { fetchWithPolicy } from '@qwen-code/qwen-code-core/utils/fetch.js';
 import { resolveNetworkTarget } from '@qwen-code/qwen-code-core/utils/network-policy.js';
+import {
+  computeMedian,
+  computePercentileNearestRank,
+  DEFAULT_MODEL_HEALTH_BASELINE_WINDOW_MS,
+  defaultModelRouteHealthBaselinePath,
+  ModelRouteHealthBaselineStore,
+  round1,
+  round3,
+} from './model-route-health-store.js';
+
+export {
+  DEFAULT_MODEL_HEALTH_BASELINE_WINDOW_MS,
+  defaultModelRouteHealthBaselinePath,
+  ModelRouteHealthBaselineStore,
+};
 
 export const MODEL_ROUTE_HEALTH_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_MODEL_HEALTH_WINDOW_MS = 15 * 60 * 1000;
@@ -77,6 +93,7 @@ export interface DaemonModelRouteHealth extends ModelRouteHealthMetrics {
   localFaultOverride?: boolean;
   provider?: ModelRouteHealthMetrics;
   local?: ModelRouteHealthMetrics;
+  baseline?: ModelRouteHealthBaseline;
 }
 
 export interface DaemonModelHealthResponse {
@@ -125,30 +142,16 @@ export interface ModelRouteHealthTrackerOptions {
   healthUrlCacheMs?: number;
   maxRoutes?: number;
   maxSamplesPerRoute?: number;
+  baselineStorePath?: string;
+  baselineWindowMs?: number;
+  baselinePersistDebounceMs?: number;
+  baselineStore?: ModelRouteHealthBaselineStore;
   now?: () => number;
   fetchUrl?: (
     url: string,
     headers: Record<string, string>,
   ) => Promise<unknown | undefined>;
   resolveUrl?: (url: URL) => Promise<unknown>;
-}
-
-function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
-function round3(value: number): number {
-  return Math.round(value * 1000) / 1000;
-}
-
-function computeMedian(values: number[]): number | undefined {
-  if (values.length === 0) return undefined;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) {
-    return Math.round(sorted[mid]!);
-  }
-  return Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
 }
 
 function isHardLocalFailure(error: ModelRouteHealthError | undefined): boolean {
@@ -263,7 +266,10 @@ function deriveProviderStatus(
     report.outputTokensPerSec !== undefined ||
     report.generationTokensPerSec !== undefined ||
     report.ttftP50Ms !== undefined ||
+    report.ttftP95Ms !== undefined ||
     report.errorRate !== undefined ||
+    report.retryRate !== undefined ||
+    report.cacheReadRate !== undefined ||
     (report.requests ?? 0) > 0
   ) {
     return 'healthy';
@@ -292,6 +298,7 @@ export class ModelRouteHealthTracker {
     { routeKey: string; at: number }
   >();
   private readonly healthUrlCache = new Map<string, HealthUrlCacheEntry>();
+  private readonly baselineStore: ModelRouteHealthBaselineStore;
 
   constructor(options: ModelRouteHealthTrackerOptions = {}) {
     this.windowMs = options.windowMs ?? DEFAULT_MODEL_HEALTH_WINDOW_MS;
@@ -314,12 +321,36 @@ export class ModelRouteHealthTracker {
           'allow-private',
           AbortSignal.timeout(HEALTH_URL_FETCH_TIMEOUT_MS),
         ));
+    this.baselineStore =
+      options.baselineStore ??
+      new ModelRouteHealthBaselineStore({
+        ...(options.baselineStorePath
+          ? { filePath: options.baselineStorePath }
+          : {}),
+        ...(options.baselineWindowMs !== undefined
+          ? { windowMs: options.baselineWindowMs }
+          : {}),
+        ...(options.baselinePersistDebounceMs !== undefined
+          ? { debounceMs: options.baselinePersistDebounceMs }
+          : {}),
+        maxRoutes: this.maxRoutes,
+        now: this.now,
+      });
+  }
+
+  flushBaseline(): Promise<void> {
+    return this.baselineStore.flush();
+  }
+
+  dispose(): void {
+    this.baselineStore.dispose();
   }
 
   recordLocalEvent(event: ModelRouteHealthEvent): void {
     const timestamp = Number.isFinite(event.timestamp)
       ? event.timestamp
       : this.now();
+    this.baselineStore.recordEvent(event, timestamp);
     const bucket = this.localBuckets.get(event.routeKey);
     if (bucket) {
       bucket.events.push({ ...event, timestamp });
@@ -387,6 +418,14 @@ export class ModelRouteHealthTracker {
     const endpointHost =
       report.endpointHost ?? extractSanitizedEndpointHost(report.baseUrl);
 
+    const derivedProviderRetryRate =
+      report.retryRate !== undefined
+        ? round3(Math.min(1, Math.max(0, report.retryRate)))
+        : report.retries !== undefined &&
+            report.requests !== undefined &&
+            report.requests > 0
+          ? round3(Math.min(1, report.retries / report.requests))
+          : undefined;
     const metrics: ModelRouteHealthMetrics = {
       source: 'provider',
       status: deriveProviderStatus(report),
@@ -399,8 +438,21 @@ export class ModelRouteHealthTracker {
       ...(report.ttftP50Ms !== undefined
         ? { ttftP50Ms: Math.round(report.ttftP50Ms) }
         : {}),
+      ...(report.ttftP95Ms !== undefined
+        ? { ttftP95Ms: Math.round(report.ttftP95Ms) }
+        : {}),
       ...(report.errorRate !== undefined
         ? { errorRate: round3(Math.min(1, Math.max(0, report.errorRate))) }
+        : {}),
+      ...(derivedProviderRetryRate !== undefined
+        ? { retryRate: derivedProviderRetryRate }
+        : {}),
+      ...(report.cacheReadRate !== undefined
+        ? {
+            cacheReadRate: round3(
+              Math.min(1, Math.max(0, report.cacheReadRate)),
+            ),
+          }
         : {}),
       ...(report.requests !== undefined ? { requests: report.requests } : {}),
       ...(report.errors !== undefined ? { errors: report.errors } : {}),
@@ -609,6 +661,7 @@ export class ModelRouteHealthTracker {
     const allRouteKeys = new Set<string>([
       ...this.localBuckets.keys(),
       ...this.providerEntries.keys(),
+      ...this.baselineStore.keys(),
     ]);
 
     const routes: DaemonModelRouteHealth[] = [];
@@ -617,6 +670,11 @@ export class ModelRouteHealthTracker {
       const localSummary = localBucket
         ? this.summarizeLocalBucket(localBucket, currentNow)
         : undefined;
+      const baselineRecord = this.baselineStore.getRouteRecord(routeKey);
+      const baselineSummary = this.baselineStore.summarizeRoute(
+        routeKey,
+        currentNow,
+      );
       let providerEntry = this.providerEntries.get(routeKey);
       if (
         (!providerEntry || providerEntry.expiresAt <= currentNow) &&
@@ -658,16 +716,24 @@ export class ModelRouteHealthTracker {
           ? activeProvider
           : undefined;
 
-      if (!localSummary && !activeProvider) {
+      if (!localSummary && !activeProvider && !baselineSummary) {
         continue;
       }
 
       const authType =
-        localBucket?.authType ?? effectiveProvider?.authType ?? 'unknown';
+        localBucket?.authType ??
+        effectiveProvider?.authType ??
+        baselineRecord?.authType ??
+        'unknown';
       const modelId =
-        localBucket?.modelId ?? effectiveProvider?.modelId ?? routeKey;
+        localBucket?.modelId ??
+        effectiveProvider?.modelId ??
+        baselineRecord?.modelId ??
+        routeKey;
       const endpointHost =
-        localBucket?.endpointHost ?? activeProvider?.endpointHost;
+        localBucket?.endpointHost ??
+        activeProvider?.endpointHost ??
+        baselineRecord?.endpointHost;
       const activeSessions = activeSessionsByRoute.get(routeKey) ?? 0;
 
       if (effectiveProvider) {
@@ -696,6 +762,7 @@ export class ModelRouteHealthTracker {
           ...(recentLocalHardFault ? { localFaultOverride: true } : {}),
           provider: effectiveProvider.metrics,
           ...(localSummary ? { local: localSummary.metrics } : {}),
+          ...(baselineSummary ? { baseline: baselineSummary } : {}),
         });
       } else if (localSummary) {
         routes.push({
@@ -710,6 +777,20 @@ export class ModelRouteHealthTracker {
             : {}),
           ...(activeProvider ? { provider: activeProvider.metrics } : {}),
           local: localSummary.metrics,
+          ...(baselineSummary ? { baseline: baselineSummary } : {}),
+        });
+      } else if (baselineSummary) {
+        routes.push({
+          source: 'local',
+          status: 'unknown',
+          updatedAt: baselineSummary.updatedAt,
+          routeKey,
+          authType,
+          modelId,
+          ...(endpointHost ? { endpointHost } : {}),
+          activeSessions,
+          ...(activeProvider ? { provider: activeProvider.metrics } : {}),
+          baseline: baselineSummary,
         });
       }
     }
@@ -767,6 +848,9 @@ export class ModelRouteHealthTracker {
     let effectiveDurationMs = 0;
     let genTokens = 0;
     let genDurationMs = 0;
+    let promptTokens = 0;
+    let cachedTokens = 0;
+    let cacheObserved = false;
     let sampleCount = 0;
     const ttfts: number[] = [];
 
@@ -800,6 +884,22 @@ export class ModelRouteHealthTracker {
             sampleCount += 1;
           }
         }
+        if (
+          event.promptTokens !== undefined &&
+          Number.isFinite(event.promptTokens) &&
+          event.promptTokens > 0
+        ) {
+          const prompt = Math.floor(event.promptTokens);
+          promptTokens += prompt;
+          if (
+            event.cachedTokens !== undefined &&
+            Number.isFinite(event.cachedTokens) &&
+            event.cachedTokens >= 0
+          ) {
+            cachedTokens += Math.min(Math.floor(event.cachedTokens), prompt);
+            cacheObserved = true;
+          }
+        }
       } else {
         errors += 1;
         if (!lastError || event.timestamp >= lastError.at) {
@@ -828,6 +928,12 @@ export class ModelRouteHealthTracker {
 
     const requests = successes + errors;
     const errorRate = requests > 0 ? round3(errors / requests) : 0;
+    const retryRate =
+      requests > 0 ? round3(Math.min(1, retries / requests)) : 0;
+    const cacheReadRate =
+      cacheObserved && promptTokens > 0
+        ? round3(Math.min(cachedTokens, promptTokens) / promptTokens)
+        : undefined;
     const outputTokensPerSec =
       effectiveTokens > 0 && effectiveDurationMs > 0
         ? round1(effectiveTokens / (effectiveDurationMs / 1000))
@@ -837,6 +943,7 @@ export class ModelRouteHealthTracker {
         ? round1(genTokens / (genDurationMs / 1000))
         : undefined;
     const ttftP50Ms = computeMedian(ttfts);
+    const ttftP95Ms = computePercentileNearestRank(ttfts, 0.95);
 
     const latestHardFailureNewerThanSuccess =
       lastError !== undefined &&
@@ -874,7 +981,10 @@ export class ModelRouteHealthTracker {
           ? { generationTokensPerSec }
           : {}),
         ...(ttftP50Ms !== undefined ? { ttftP50Ms } : {}),
+        ...(ttftP95Ms !== undefined ? { ttftP95Ms } : {}),
         errorRate,
+        retryRate,
+        ...(cacheReadRate !== undefined ? { cacheReadRate } : {}),
         requests,
         errors,
         retries,
@@ -900,6 +1010,7 @@ export class ModelRouteHealthTracker {
         this.providerEntries.delete(key);
       }
     }
+    this.baselineStore.prune(currentNow);
   }
 
   private evictOldestLocalIfNeeded(): void {

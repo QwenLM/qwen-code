@@ -64,6 +64,16 @@ export function parseModelRouteHealthNotification(
   const ttftMs = readOptNonNeg(params['ttftMs']);
   const generationMs = readOptNonNeg(params['generationMs']);
   const outputTokens = readOptNonNeg(params['outputTokens']);
+  const rawPromptTokens = readOptNonNeg(params['promptTokens']);
+  const promptTokens =
+    rawPromptTokens !== undefined ? Math.floor(rawPromptTokens) : undefined;
+  const rawCachedTokens = readOptNonNeg(params['cachedTokens']);
+  const normalizedCachedTokens =
+    rawCachedTokens !== undefined ? Math.floor(rawCachedTokens) : undefined;
+  const cachedTokens =
+    normalizedCachedTokens !== undefined && promptTokens !== undefined
+      ? Math.min(normalizedCachedTokens, promptTokens)
+      : normalizedCachedTokens;
   const rawStatus = params['statusCode'];
   const statusCode =
     typeof rawStatus === 'number' &&
@@ -97,6 +107,8 @@ export function parseModelRouteHealthNotification(
     ...(ttftMs !== undefined ? { ttftMs } : {}),
     ...(generationMs !== undefined ? { generationMs } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     ...(statusCode !== undefined ? { statusCode } : {}),
     ...(failureReason !== undefined ? { failureReason } : {}),
     ...(errorType ? { errorType } : {}),

@@ -1,0 +1,315 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  resolveModelRouteKey,
+  type ModelRouteHealthEvent,
+} from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
+import {
+  DEFAULT_MODEL_HEALTH_BASELINE_WINDOW_MS,
+  MAX_BASELINE_FILE_BYTES,
+  ModelRouteHealthBaselineStore,
+  computePercentileNearestRank,
+  defaultModelRouteHealthBaselinePath,
+} from './model-route-health-store.js';
+
+function makeEvent(
+  overrides: Partial<ModelRouteHealthEvent> & {
+    kind: 'success' | 'error';
+    routeKey: string;
+    timestamp: number;
+  },
+): ModelRouteHealthEvent {
+  return {
+    authType: 'openai',
+    modelId: 'deepseek-v4.1-flash',
+    durationMs: 1000,
+    ...overrides,
+  };
+}
+
+describe('ModelRouteHealthBaselineStore', () => {
+  const tempDirs: string[] = [];
+
+  async function makeTempDir(): Promise<string> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'model-health-store-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('computes nearest-rank TTFT P95 across samples', () => {
+    expect(computePercentileNearestRank([], 0.95)).toBeUndefined();
+    expect(computePercentileNearestRank([420], 0.95)).toBe(420);
+    // 20 values: 100, 200, ..., 2000 -> ceil(0.95 * 20) - 1 = 18 -> 1900.
+    const samples = Array.from({ length: 20 }, (_, i) => (i + 1) * 100);
+    expect(computePercentileNearestRank(samples, 0.95)).toBe(1900);
+  });
+
+  it('persists 24h hourly buckets atomically with 0o600 permissions, reloads across restarts, and never writes secrets', async () => {
+    const dir = await makeTempDir();
+    const filePath = defaultModelRouteHealthBaselinePath(dir);
+    let now = 1_700_000_000_000;
+    const routeKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://secret-user:sk-super-secret@api.provider.example/v1/chat?token=leak',
+    );
+
+    const storeA = new ModelRouteHealthBaselineStore({
+      filePath,
+      now: () => now,
+      debounceMs: 60_000,
+    });
+
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        storeA.recordEvent(
+          makeEvent({
+            kind: 'success',
+            routeKey,
+            endpointHost: 'api.provider.example',
+            sessionId: `secret-session-${i}`,
+            timestamp: now + i * 1000,
+            durationMs: 1000,
+            ttftMs: (i + 1) * 100,
+            generationMs: 600,
+            outputTokens: 60,
+            promptTokens: 1000,
+            cachedTokens: 800,
+            ...(i === 0 ? { isRetry: true } : {}),
+          }),
+          now + i * 1000,
+        );
+      }
+      storeA.recordEvent(
+        makeEvent({
+          kind: 'error',
+          routeKey,
+          endpointHost: 'api.provider.example',
+          sessionId: 'secret-session-err',
+          timestamp: now + 25_000,
+          durationMs: 200,
+          statusCode: 429,
+          errorType: 'RateLimitError: sensitive body should never persist',
+          isRetry: true,
+        }),
+        now + 25_000,
+      );
+
+      await storeA.flush();
+    } finally {
+      storeA.dispose();
+    }
+
+    const rawText = await fs.readFile(filePath, 'utf8');
+    expect(rawText).not.toContain('sk-super-secret');
+    expect(rawText).not.toContain('secret-user');
+    expect(rawText).not.toContain('token=leak');
+    expect(rawText).not.toContain('secret-session-');
+    expect(rawText).not.toContain('sensitive body');
+
+    if (process.platform !== 'win32') {
+      const stat = await fs.stat(filePath);
+      expect(stat.mode & 0o777).toBe(0o600);
+    }
+
+    // Advance 30 minutes (past 15m live window, well inside 24h baseline) and reload.
+    now += 30 * 60 * 1000;
+    const storeB = new ModelRouteHealthBaselineStore({
+      filePath,
+      now: () => now,
+    });
+    try {
+      const baseline = storeB.summarizeRoute(routeKey, now);
+      expect(baseline).toBeDefined();
+      expect(baseline).toMatchObject({
+        windowMs: DEFAULT_MODEL_HEALTH_BASELINE_WINDOW_MS,
+        requests: 21,
+        sampleCount: 20,
+        ttftP50Ms: 1050,
+        ttftP95Ms: 1900,
+        cacheReadRate: 0.8,
+        errorRate: 0.048,
+        retryRate: 0.095,
+      });
+      expect(baseline?.outputTokensPerSec).toBeGreaterThan(0);
+      expect(baseline?.generationTokensPerSec).toBe(100);
+    } finally {
+      storeB.dispose();
+    }
+  });
+
+  it('ignores missing, corrupted, wrong-version, oversized, and symlink baseline files safely', async () => {
+    const dir = await makeTempDir();
+    const now = 1_700_000_000_000;
+
+    // Missing file
+    const missingStore = new ModelRouteHealthBaselineStore({
+      filePath: path.join(dir, 'does-not-exist.json'),
+      now: () => now,
+    });
+    expect([...missingStore.keys()]).toEqual([]);
+    missingStore.dispose();
+
+    // Corrupted JSON
+    const corruptPath = path.join(dir, 'corrupt.json');
+    await fs.writeFile(corruptPath, '{not valid json', 'utf8');
+    const corruptStore = new ModelRouteHealthBaselineStore({
+      filePath: corruptPath,
+      now: () => now,
+    });
+    expect([...corruptStore.keys()]).toEqual([]);
+    corruptStore.dispose();
+
+    // Wrong schema version
+    const wrongVersionPath = path.join(dir, 'wrong-version.json');
+    await fs.writeFile(
+      wrongVersionPath,
+      JSON.stringify({ v: 99, savedAt: now, windowMs: 1000, routes: [] }),
+      'utf8',
+    );
+    const wrongVersionStore = new ModelRouteHealthBaselineStore({
+      filePath: wrongVersionPath,
+      now: () => now,
+    });
+    expect([...wrongVersionStore.keys()]).toEqual([]);
+    wrongVersionStore.dispose();
+
+    // Oversized file (> 256 KiB)
+    const oversizedPath = path.join(dir, 'oversized.json');
+    await fs.writeFile(
+      oversizedPath,
+      ' '.repeat(MAX_BASELINE_FILE_BYTES + 1024),
+      'utf8',
+    );
+    const oversizedStore = new ModelRouteHealthBaselineStore({
+      filePath: oversizedPath,
+      now: () => now,
+    });
+    expect([...oversizedStore.keys()]).toEqual([]);
+    oversizedStore.dispose();
+
+    // Symlink must not be followed on read or write
+    if (process.platform !== 'win32') {
+      const victimPath = path.join(dir, 'victim.txt');
+      await fs.writeFile(victimPath, 'KEEP_INTACT', 'utf8');
+      const linkPath = path.join(dir, 'baseline-link.json');
+      await fs.symlink(victimPath, linkPath);
+
+      const linkStore = new ModelRouteHealthBaselineStore({
+        filePath: linkPath,
+        now: () => now,
+        debounceMs: 60_000,
+      });
+      expect([...linkStore.keys()]).toEqual([]);
+      linkStore.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: 'openai/m',
+          timestamp: now,
+          outputTokens: 50,
+        }),
+        now,
+      );
+      await linkStore.flush();
+      linkStore.dispose();
+
+      expect(await fs.readFile(victimPath, 'utf8')).toBe('KEEP_INTACT');
+      const linkStat = await fs.lstat(linkPath);
+      expect(linkStat.isSymbolicLink()).toBe(false);
+    }
+  });
+
+  it('enforces the 256 KiB persisted file size cap even at 256 routes with 24 hourly buckets each', () => {
+    const now = 1_700_000_000_000;
+    const store = new ModelRouteHealthBaselineStore({
+      now: () => now,
+      maxRoutes: 256,
+    });
+
+    for (let r = 0; r < 256; r += 1) {
+      const routeKey = `openai/model-${r}-${'a'.repeat(40)}#hash${r}`;
+      for (let h = 0; h < 24; h += 1) {
+        const ts = now - (23 - h) * 60 * 60 * 1000;
+        for (let s = 0; s < 3; s += 1) {
+          store.recordEvent(
+            makeEvent({
+              kind: 'success',
+              routeKey,
+              modelId: `model-${r}`,
+              endpointHost: `host-${r}.provider.example.com`,
+              timestamp: ts + s * 1000,
+              durationMs: 1200,
+              ttftMs: 200 + s * 50,
+              generationMs: 900,
+              outputTokens: 80,
+              promptTokens: 500,
+              cachedTokens: 300,
+            }),
+            ts + s * 1000,
+          );
+        }
+      }
+    }
+
+    const serialized = store.serializeBounded(now);
+    expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(
+      MAX_BASELINE_FILE_BYTES,
+    );
+    const parsed = JSON.parse(serialized) as { v: number; routes: unknown[] };
+    expect(parsed.v).toBe(1);
+    expect(parsed.routes.length).toBeGreaterThan(0);
+    store.dispose();
+  });
+
+  it('persists automatically via debounced timer without explicit flush', async () => {
+    const dir = await makeTempDir();
+    const filePath = defaultModelRouteHealthBaselinePath(dir);
+    const now = 1_700_000_000_000;
+    const store = new ModelRouteHealthBaselineStore({
+      filePath,
+      now: () => now,
+      debounceMs: 25,
+    });
+    try {
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: 'openai/debounced',
+          modelId: 'debounced',
+          timestamp: now,
+          outputTokens: 40,
+        }),
+        now,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await store.flush();
+      const reloaded = new ModelRouteHealthBaselineStore({
+        filePath,
+        now: () => now,
+      });
+      expect(reloaded.summarizeRoute('openai/debounced', now)?.requests).toBe(
+        1,
+      );
+      reloaded.dispose();
+    } finally {
+      store.dispose();
+    }
+  });
+});

@@ -10,6 +10,7 @@ import {
   formatModelHealthCompact,
   formatModelHealthMetric,
   formatModelHealthTooltip,
+  isBaselineOnlyModelHealth,
   sortModelsByHealthFlat,
   type WebShellModelRouteHealth,
 } from './model-health';
@@ -226,5 +227,96 @@ describe('model-health formatting and sorting', () => {
     const tooltip = formatModelHealthTooltip(overridden, 'en', NOW);
     expect(tooltip).toContain('Errors: 2/2 (100%)');
     expect(tooltip).not.toContain('Errors: 0/50');
+  });
+
+  it('formats TTFT P50/P95, retry rate, cache read rate, and 24h baseline-only routes', () => {
+    const rich = makeHealth({
+      source: 'local',
+      status: 'healthy',
+      outputTokensPerSec: 84,
+      ttftP50Ms: 420,
+      ttftP95Ms: 1280,
+      retryRate: 0.125,
+      retries: 2,
+      requests: 16,
+      errors: 0,
+      cacheReadRate: 0.78,
+      sampleCount: 16,
+    });
+    const zhRich = formatModelHealthTooltip(rich, 'zh-CN', NOW);
+    expect(zhRich).toContain('首字 TTFT P50：0.4s / P95：1.3s');
+    expect(zhRich).toContain('重试：2/16 (13%)');
+    expect(zhRich).toContain('缓存命中率：78%');
+
+    const enRich = formatModelHealthTooltip(rich, 'en', NOW);
+    expect(enRich).toContain('TTFT P50: 0.4s / P95: 1.3s');
+    expect(enRich).toContain('Retries: 2/16 (13%)');
+    expect(enRich).toContain('Cache read: 78%');
+
+    const baselineOnly = makeHealth({
+      status: 'unknown',
+      activeSessions: 0,
+      baseline: {
+        windowMs: 86_400_000,
+        updatedAt: NOW - 1_800_000,
+        outputTokensPerSec: 52.4,
+        ttftP50Ms: 500,
+        ttftP95Ms: 1400,
+        errorRate: 0.05,
+        retryRate: 0.1,
+        cacheReadRate: 0.72,
+        requests: 20,
+        sampleCount: 19,
+      },
+    });
+    expect(isBaselineOnlyModelHealth(baselineOnly)).toBe(true);
+    expect(formatModelHealthMetric(baselineOnly, 'zh-CN')).toBe('~52 tok/s');
+    expect(formatModelHealthMetric(baselineOnly, 'en')).toBe('~52 tok/s');
+
+    const zhBaseTooltip = formatModelHealthTooltip(baselineOnly, 'zh-CN', NOW);
+    expect(zhBaseTooltip).toContain('历史基线 (24h)，暂无近 15 分钟实时流量');
+    expect(zhBaseTooltip).toContain('52 tok/s');
+    expect(zhBaseTooltip).toContain('P95：1.4s');
+    expect(zhBaseTooltip).toContain('缓存命中率：72%');
+    expect(zhBaseTooltip).toContain('重试率：10%');
+
+    const enBaseTooltip = formatModelHealthTooltip(baselineOnly, 'en', NOW);
+    expect(enBaseTooltip).toContain(
+      'Historical baseline (24h) · No live traffic in last 15m',
+    );
+    expect(enBaseTooltip).toContain('Cache read: 72%');
+
+    // Baseline-only routes stay in unknown tier (below healthy) and rank by baseline speed.
+    const ordered = compareModelsByHealth(
+      [{ id: 'base-slow' }, { id: 'base-fast' }, { id: 'live-ok' }],
+      new Map<string, WebShellModelRouteHealth>([
+        [
+          'base-slow',
+          makeHealth({
+            status: 'unknown',
+            baseline: {
+              windowMs: 86_400_000,
+              updatedAt: NOW - 1_800_000,
+              outputTokensPerSec: 25,
+              requests: 4,
+              sampleCount: 4,
+            },
+          }),
+        ],
+        ['base-fast', baselineOnly],
+        [
+          'live-ok',
+          makeHealth({
+            status: 'healthy',
+            outputTokensPerSec: 30,
+          }),
+        ],
+      ]),
+    );
+    expect(ordered.map((item) => item.id)).toEqual([
+      'live-ok',
+      'base-fast',
+      'base-slow',
+    ]);
   });
 });

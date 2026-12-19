@@ -2119,12 +2119,21 @@
   text-overflow: ellipsis;
 }
 
+.modelHealthMetaBaseline {
+  opacity: 0.78;
+}
+
 .modelHealthDot {
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 9999px;
   background: var(--muted-foreground);
+}
+
+.modelHealthDotBaseline {
+  background: transparent;
+  border: 1.5px solid var(--muted-foreground);
 }
 
 .modelHealthDotHealthy {

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   resolveModelRouteKey,
@@ -149,8 +152,20 @@ describe('ModelRouteHealthTracker', () => {
       },
     });
 
-    // Advance past 15-minute window: stale entries expire cleanly.
+    // Advance past 15-minute live window: live local metrics expire and routes
+    // drop to top-level status 'unknown' with 24h historical baseline only.
     now += 16 * 60 * 1000;
+    const afterLiveExpire = tracker.snapshot().routes;
+    expect(afterLiveExpire).toHaveLength(3);
+    for (const route of afterLiveExpire) {
+      expect(route.status).toBe('unknown');
+      expect(route.local).toBeUndefined();
+      expect(route.outputTokensPerSec).toBeUndefined();
+      expect(route.baseline).toBeDefined();
+    }
+
+    // Advance past 24-hour baseline window: all stale entries expire cleanly.
+    now += 25 * 60 * 60 * 1000;
     expect(tracker.snapshot().routes).toHaveLength(0);
   });
 
@@ -789,5 +804,169 @@ describe('ModelRouteHealthTracker', () => {
       status: 'healthy',
       outputTokensPerSec: 100,
     });
+  });
+
+  it('computes ttftP95Ms, retryRate, and cacheReadRate for local and provider metrics', () => {
+    const now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const localKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://metrics.example/v1',
+    );
+
+    // 20 requests: TTFT 100..2000ms -> P95 = 1900ms; 2 retries -> retryRate = 0.1;
+    // promptTokens = 1000 each, cachedTokens = 750 each (1 clamped above prompt) -> cacheReadRate = 0.763.
+    for (let i = 0; i < 20; i += 1) {
+      tracker.recordLocalEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: localKey,
+          endpointHost: 'metrics.example',
+          timestamp: now + i * 100,
+          durationMs: 1000,
+          ttftMs: (i + 1) * 100,
+          generationMs: 500,
+          outputTokens: 50,
+          promptTokens: 1000,
+          cachedTokens: i === 0 ? 1500 : 750,
+          ...(i < 2 ? { isRetry: true } : {}),
+        }),
+      );
+    }
+
+    const providerKey = resolveModelRouteKey(
+      'openai',
+      'provider-metrics-model',
+      'https://gw.example/v1',
+    );
+    tracker.ingestProviderReport(
+      {
+        routeKey: providerKey,
+        authType: 'openai',
+        modelId: 'provider-metrics-model',
+        status: 'healthy',
+        outputTokensPerSec: 110,
+        ttftP50Ms: 320,
+        ttftP95Ms: 980,
+        retryRate: 0.04,
+        cacheReadRate: 0.85,
+      },
+      now,
+    );
+
+    const routes = tracker.snapshot().routes;
+    expect(routes.find((r) => r.routeKey === localKey)).toMatchObject({
+      source: 'local',
+      status: 'healthy',
+      ttftP50Ms: 1050,
+      ttftP95Ms: 1900,
+      retryRate: 0.1,
+      // (1000 clamped + 19 * 750) / 20000 = 15250 / 20000 = 0.7625 -> round3 = 0.763
+      cacheReadRate: 0.763,
+      baseline: {
+        ttftP50Ms: 1050,
+        ttftP95Ms: 1900,
+        retryRate: 0.1,
+        cacheReadRate: 0.763,
+        requests: 20,
+        sampleCount: 20,
+      },
+    });
+    expect(routes.find((r) => r.routeKey === providerKey)).toMatchObject({
+      source: 'provider',
+      status: 'healthy',
+      ttftP50Ms: 320,
+      ttftP95Ms: 980,
+      retryRate: 0.04,
+      cacheReadRate: 0.85,
+    });
+  });
+
+  it('reloads 24h baseline across tracker restarts with top-level status unknown and never masks live faults', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tracker-baseline-'));
+    try {
+      const storePath = path.join(dir, 'baseline.json');
+      let now = 1_700_000_000_000;
+      const key = resolveModelRouteKey(
+        'openai',
+        'deepseek-v4.1-flash',
+        'https://restart.example/v1',
+      );
+
+      const first = new ModelRouteHealthTracker({
+        baselineStorePath: storePath,
+        baselinePersistDebounceMs: 60_000,
+        now: () => now,
+      });
+      first.recordLocalEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: key,
+          endpointHost: 'restart.example',
+          sessionId: 's1',
+          timestamp: now,
+          durationMs: 1000,
+          ttftMs: 400,
+          generationMs: 600,
+          outputTokens: 80,
+          promptTokens: 1000,
+          cachedTokens: 600,
+        }),
+      );
+      await first.flushBaseline();
+      first.dispose();
+
+      // Simulate daemon restart 20 minutes later: no live traffic yet.
+      now += 20 * 60 * 1000;
+      const restarted = new ModelRouteHealthTracker({
+        baselineStorePath: storePath,
+        now: () => now,
+      });
+      try {
+        const afterRestart = restarted
+          .snapshot()
+          .routes.find((r) => r.routeKey === key);
+        expect(afterRestart).toMatchObject({
+          source: 'local',
+          status: 'unknown',
+          modelId: 'deepseek-v4.1-flash',
+          endpointHost: 'restart.example',
+          activeSessions: 0,
+          baseline: {
+            outputTokensPerSec: 80,
+            ttftP50Ms: 400,
+            ttftP95Ms: 400,
+            cacheReadRate: 0.6,
+            requests: 1,
+            sampleCount: 1,
+          },
+        });
+        expect(afterRestart?.outputTokensPerSec).toBeUndefined();
+        expect(afterRestart?.local).toBeUndefined();
+
+        // A live 403 fault immediately marks top-level unhealthy despite healthy baseline.
+        restarted.recordLocalEvent(
+          makeEvent({
+            kind: 'error',
+            routeKey: key,
+            endpointHost: 'restart.example',
+            timestamp: now + 1000,
+            statusCode: 403,
+            failureReason: MODEL_FAILURE_REASON_PERMISSION_DENIED,
+          }),
+        );
+        const afterFault = restarted
+          .snapshot()
+          .routes.find((r) => r.routeKey === key);
+        expect(afterFault?.status).toBe('unhealthy');
+        expect(afterFault?.lastError?.statusCode).toBe(403);
+        expect(afterFault?.baseline?.outputTokensPerSec).toBe(80);
+      } finally {
+        restarted.dispose();
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
