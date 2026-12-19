@@ -7,6 +7,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
+  buildTrackedPromptLinkUrl,
   listenForPromptLinks,
   parsePromptLink,
   promptLinkWorkspaceId,
@@ -219,5 +220,74 @@ describe('takePromptLink', () => {
     expect(seen).toEqual([]);
     expect(location.hash).toBe('');
     unsubscribe();
+  });
+
+  it('parses, scrubs, and builds tracked #promptLink= URLs while rejecting duplicates or mixed params', () => {
+    const validId = 'AbCdEfGh12345678_-';
+    expect(
+      parsePromptLink(
+        new URL(
+          `https://example.org/app/session/s-1?workspace=ws-1#promptLink=${validId}`,
+        ),
+      ),
+    ).toEqual({
+      sessionId: 's-1',
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: validId,
+    });
+
+    // Rejects malformed IDs, duplicates, and mixed prompt + promptLink.
+    expect(
+      parsePromptLink(new URL('https://example.org/#promptLink=short')),
+    ).toEqual({
+      sessionId: undefined,
+      workspaceId: undefined,
+      text: '',
+      removed: 0,
+    });
+    expect(
+      parsePromptLink(
+        new URL(`https://example.org/#prompt=hello&promptLink=${validId}`),
+      ),
+    ).toEqual({
+      sessionId: undefined,
+      workspaceId: undefined,
+      text: '',
+      removed: 0,
+    });
+
+    // takePromptLink scrubs promptLink while preserving token.
+    history.replaceState(
+      { s: 1 },
+      '',
+      `/app?workspace=ws-2#token=t1&promptLink=${validId}`,
+    );
+    expect(takePromptLink()).toEqual({
+      sessionId: undefined,
+      workspaceId: 'ws-2',
+      text: '',
+      removed: 0,
+      linkId: validId,
+    });
+    expect(location.hash).toBe('#token=t1');
+    expect(history.state).toEqual({ s: 1 });
+
+    // buildTrackedPromptLinkUrl preserves basePath and strips token/daemon query.
+    expect(
+      buildTrackedPromptLinkUrl(
+        new URL('https://host.test/app/session/old?daemon=x#token=secret'),
+        { id: validId, workspaceId: 'ws-2', sessionId: 's-9' },
+      ),
+    ).toBe(
+      `https://host.test/app/session/s-9?workspace=ws-2#promptLink=${validId}`,
+    );
+    expect(
+      buildTrackedPromptLinkUrl(
+        new URL('https://host.test/app/settings#token=secret'),
+        { id: validId, workspaceId: 'ws-2' },
+      ),
+    ).toBe(`https://host.test/app?workspace=ws-2#promptLink=${validId}`);
   });
 });

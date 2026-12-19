@@ -35,6 +35,7 @@ import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as InboxAgent from './inbox-agent.js';
+import * as PromptLinks from './prompt-links.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -862,6 +863,8 @@ export interface PromptRequest {
    * instead of enqueueing a duplicate turn.
    */
   idempotencyKey?: string;
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   [key: string]: unknown;
 }
 
@@ -1739,6 +1742,12 @@ export class DaemonClient {
   ): Promise<InboxAgent.DaemonInboxUndoResult> {
     return this.jsonRequest(
       ...InboxAgent.undoInboxActionRequest(request, signal),
+    );
+  }
+
+  promptLinks(): PromptLinks.DaemonPromptLinksClient {
+    return PromptLinks.createDaemonPromptLinksClient((path, label, opts) =>
+      this.jsonRequest(path, label, opts),
     );
   }
 

@@ -273,6 +273,8 @@ import {
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import type { PromptLinkStore } from '../prompt-link-store.js';
+import { preparePromptLinkSentRecorder } from './prompt-links.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
@@ -457,6 +459,7 @@ interface RegisterSessionRoutesDeps {
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
+  promptLinkStore?: PromptLinkStore;
   promptDeadlineMs?: number;
   sessionShellCommandEnabled: boolean;
   sessionArtifactsPersistenceAvailable?: boolean;
@@ -6981,6 +6984,17 @@ export function registerSessionRoutes(
           body,
           runtime,
         );
+        let admittedPromptId: string | undefined;
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
 
         const abort = new AbortController();
         let responseFinished = false;
@@ -7273,11 +7287,14 @@ export function registerSessionRoutes(
                   clientId,
                   delivery,
                   signal: abort.signal,
-                  onPromptId: (promptId) =>
-                    addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
+                  onPromptId: (promptId) => {
+                    admittedPromptId = promptId;
+                    addDaemonRequestAttribute('qwen-code.prompt_id', promptId);
+                  },
                   onPromptAdmitted: () => {
                     onPromptAdmitted?.();
                     recordInputHistory();
+                    recordPromptLinkSent(admittedPromptId);
                   },
                 },
               ),
@@ -7313,6 +7330,7 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
+        recordPromptLinkSent(admission.promptId);
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,

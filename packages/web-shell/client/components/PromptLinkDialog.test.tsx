@@ -11,7 +11,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PromptLinkContext } from '../config/standalone';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
+import type { PromptLinkDraftAttribution } from '../hooks/use-prompt-link-attribution';
 import type { ParsedPromptLink } from '../utils/prompt-link';
+import type { PromptLinkTransport } from '../utils/prompt-link-transport';
 import { PromptLinkDialog } from './PromptLinkDialog';
 
 let root: Root;
@@ -51,6 +53,8 @@ function renderLink(
     ready?: boolean;
     language?: WebShellLanguage;
     getCurrentSourceVersion?: () => number;
+    transport?: PromptLinkTransport;
+    onAppliedTrackedLink?: (attribution: PromptLinkDraftAttribution) => void;
   } = {},
 ) {
   const sessionId = 'sessionId' in opts ? opts.sessionId : 's';
@@ -71,6 +75,8 @@ function renderLink(
             version={1}
             getCurrentSourceVersion={getCurrentSourceVersion}
             ready={ready}
+            transport={opts.transport}
+            onAppliedTrackedLink={opts.onAppliedTrackedLink}
           />
         </PromptLinkContext.Provider>
       </I18nProvider>,
@@ -262,3 +268,138 @@ it.each([isShellMode, hasAttachments])(
     expect(setText).not.toHaveBeenCalled();
   },
 );
+
+it('fetches tracked link, sanitizes hidden chars, records opened/applied, and arms send attribution', async () => {
+  const recordEvent = vi.fn(async () => ({ recorded: true as const }));
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => ({
+      link: {
+        id: 'trackedLinkId123456',
+        text: 'Review\u200B PR now',
+        workspaceId: 'ws-1',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: {
+          kind: 'oauth',
+          providerId: 'github',
+          subject: '1',
+          displayName: 'alice',
+        },
+      },
+    })),
+    recordEvent,
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  const onAppliedTrackedLink = vi.fn();
+  const link: ParsedPromptLink = {
+    sessionId: undefined,
+    workspaceId: 'ws-1',
+    text: '',
+    removed: 0,
+    linkId: 'trackedLinkId123456',
+  };
+
+  renderLink(link, {
+    sessionId: undefined,
+    cwd: '/one',
+    workspaceId: 'ws-1',
+    transport,
+    onAppliedTrackedLink,
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(document.body.textContent).toContain('Review PR now');
+  expect(document.body.textContent).toContain('alice');
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+    '1',
+  );
+  expect(recordEvent).toHaveBeenCalledWith('trackedLinkId123456', {
+    kind: 'opened',
+    workspaceId: 'ws-1',
+  });
+
+  click('用作草稿');
+  expect(setText).toHaveBeenCalledWith('Review PR now');
+  expect(recordEvent).toHaveBeenCalledWith('trackedLinkId123456', {
+    kind: 'applied',
+    workspaceId: 'ws-1',
+  });
+  expect(onAppliedTrackedLink).toHaveBeenCalledWith({
+    linkId: 'trackedLinkId123456',
+    appliedText: 'Review PR now',
+    sourceVersion: 1,
+    sessionId: undefined,
+    cwd: '/one',
+  });
+});
+
+it('shows revoked error without apply button and records dismissed on cancel', async () => {
+  const recordEvent = vi.fn(async () => ({ recorded: true as const }));
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => {
+      throw { status: 410, body: { code: 'prompt_link_revoked' } };
+    }),
+    recordEvent,
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'revokedLinkId123456',
+    },
+    { sessionId: undefined, transport },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(document.body.textContent).toContain('撤回');
+  expect(
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === '用作草稿',
+    ),
+  ).toBeUndefined();
+  expect(recordEvent).not.toHaveBeenCalled();
+
+  // Active link cancel reports dismissed.
+  const activeTransport: PromptLinkTransport = {
+    ...transport,
+    get: vi.fn(async () => ({
+      link: {
+        id: 'cancelLinkId1234567',
+        text: 'Hello',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: { kind: 'local' },
+      },
+    })),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'cancelLinkId1234567',
+    },
+    { sessionId: undefined, transport: activeTransport },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  click('取消');
+  expect(recordEvent).toHaveBeenCalledWith('cancelLinkId1234567', {
+    kind: 'dismissed',
+    workspaceId: 'ws-1',
+  });
+});
