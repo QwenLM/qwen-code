@@ -26,6 +26,39 @@ export function isAutoMemoryRecallPart(part: Part): boolean {
 export const EMPTY_AUTO_MEMORY_CATALOG =
   '<system-reminder>\nThe auto-memory catalog is empty.\n</system-reminder>';
 
+const AUTO_MEMORY_SNAPSHOT_PREFIX =
+  'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):\n';
+const MAX_FORMATTED_SNAPSHOT_CACHE_ENTRIES = 4;
+const formattedSnapshotCache = new Map<string, string>();
+
+function formatAutoMemorySnapshotText(catalog: string): string {
+  const cached = formattedSnapshotCache.get(catalog);
+  if (cached !== undefined) {
+    formattedSnapshotCache.delete(catalog);
+    formattedSnapshotCache.set(catalog, cached);
+    return cached;
+  }
+  const formatted = AUTO_MEMORY_SNAPSHOT_PREFIX + catalog;
+  if (formattedSnapshotCache.size >= MAX_FORMATTED_SNAPSHOT_CACHE_ENTRIES) {
+    const oldestKey = formattedSnapshotCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      formattedSnapshotCache.delete(oldestKey);
+    }
+  }
+  formattedSnapshotCache.set(catalog, formatted);
+  return formatted;
+}
+
+/** @internal Test helper exposing bounded LRU cache keys in insertion/LRU order. */
+export function getFormattedSnapshotCacheKeysForTesting(): string[] {
+  return Array.from(formattedSnapshotCache.keys());
+}
+
+/** @internal Test helper resetting the formatted snapshot LRU cache. */
+export function resetFormattedSnapshotCacheForTesting(): void {
+  formattedSnapshotCache.clear();
+}
+
 /**
  * The newest marked catalog snapshot in `contents`, scanning back to the last
  * entry that carries one. Shared by the live request path and transcript
@@ -123,9 +156,7 @@ export function getAutoMemorySnapshot(
   if (!catalog) return undefined;
   const latest = findLatestAutoMemorySnapshot(contents);
   if (!latest && catalog === EMPTY_AUTO_MEMORY_CATALOG) return undefined;
-  const text =
-    'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):\n' +
-    catalog;
+  const text = formatAutoMemorySnapshotText(catalog);
   if (
     latest?.text !== undefined &&
     areMemoryCatalogSnapshotsEquivalent(latest.text, text)

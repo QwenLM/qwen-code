@@ -1975,6 +1975,12 @@ describe('App session callbacks', () => {
   });
 
   it('opens details and compresses through the composer with the header entry hidden', async () => {
+    const usageConnection = mockConnection as typeof mockConnection & {
+      tokenCount?: number;
+      contextWindow?: number;
+    };
+    usageConnection.tokenCount = 338;
+    usageConnection.contextWindow = 1000;
     mockConnection.commands = [
       { name: 'compress', description: '', source: 'builtin-command' },
     ];
@@ -2014,8 +2020,8 @@ describe('App session callbacks', () => {
     );
     const panelButton = Array.from(
       document.body.querySelectorAll('button'),
-    ).find((button) => button.textContent === 'Compressing…')!;
-    expect(panelButton.disabled).toBe(true);
+    ).find((button) => button.textContent === 'Cancel compression')!;
+    expect(panelButton.disabled).toBe(false);
     await act(async () => {
       finish({ stopReason: 'end_turn' });
       await compression;
@@ -2023,9 +2029,7 @@ describe('App session callbacks', () => {
     expect(
       testState.latestChatEditorProps!.contextUsageControls?.result?.kind,
     ).toBe('completed');
-    expect(document.body.textContent).toContain(
-      'Compression completed. Context usage refreshed.',
-    );
+    expect(document.body.textContent).toContain('Compressed: 338 → 60 tokens');
   });
 
   it('keeps composer controls stable when an unrelated pane registers or leaves', async () => {
