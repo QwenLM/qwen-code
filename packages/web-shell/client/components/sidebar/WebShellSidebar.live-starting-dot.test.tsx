@@ -29,6 +29,7 @@ const capabilities = {
     'workspace_qualified_rest_core',
     'workspace_session_metadata',
     'session_source_metadata',
+    'session_organization',
   ],
   workspaces: [
     {
@@ -37,6 +38,12 @@ const capabilities = {
       primary: true,
       trusted: true,
       removable: false,
+    },
+    {
+      id: 'secondary',
+      cwd: '/tmp/other',
+      primary: false,
+      trusted: true,
     },
     {
       id: 'live',
@@ -118,15 +125,7 @@ function renderSidebar(options: { mobileOpen?: boolean } = {}) {
           collapsed={false}
           mobileOpen={options.mobileOpen}
           showLive
-          workspaces={[
-            {
-              id: 'primary',
-              cwd: '/tmp/project',
-              primary: true,
-              trusted: true,
-            },
-            liveWorkspace,
-          ]}
+          workspaces={capabilities.workspaces}
           onCollapsedChange={() => {}}
           onOpenSettings={() => {}}
           onOpenDaemonStatus={() => {}}
@@ -216,6 +215,16 @@ describe('WebShellSidebar liveStarting status dot suppression', () => {
       });
       const voiceRow = findVoiceRow();
       expect(voiceRow).toBeDefined();
+      expect(useSessionCatalogQueries).toHaveBeenCalledWith(
+        expect.anything(),
+        [
+          expect.objectContaining({
+            workspaceCwd: '/tmp/other',
+            options: expect.objectContaining({ group: 'pinned' }),
+          }),
+        ],
+        expect.objectContaining({ enabled: true }),
+      );
       expect(useSessionCatalogQueries).not.toHaveBeenCalledWith(
         expect.anything(),
         expect.arrayContaining([
