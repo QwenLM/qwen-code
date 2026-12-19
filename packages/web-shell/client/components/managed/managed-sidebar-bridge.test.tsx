@@ -18,17 +18,21 @@ import { ManagedArchivedSessions } from './ManagedArchivedSessions';
 import {
   appendManagedArchivedWorkspaceOptions,
   buildManagedWorkspaceLabelMap,
+  fetchManagedSessionCatalogOrSearch,
   filterManagedNavigationSessionsForQuery,
   shouldHideManagedWorkspaces,
   shouldResetArchivedWorkspaceFilter,
   toManagedWorkspaceFilterValue,
+  useManagedSidebarBridge,
   type ManagedSidebarSearchCandidate,
+  type ManagedSidebarSnapshot,
 } from './managed-sidebar-bridge';
 import { useManagedSessionRename } from './use-managed-session-rename';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedAgentWorkspace,
+  ManagedSessionSearchMatch,
 } from './managed-agent-provider';
 
 function makeSession(
@@ -290,6 +294,194 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
       expect.objectContaining({ cursor: 'archived-cursor-2' }),
     );
     expect(container.textContent).toContain('Filtered Match Older');
+  });
+
+  it('carries content snippets and offsets into dual-mode host candidates and marks the exact range', async () => {
+    const session = makeSession('m-content', 'Unrelated Title', 'ws-beta');
+    const snippet = '…the runbook mentions cirrus-veil-7 in step 3…';
+    const matchStart = snippet.indexOf('cirrus-veil-7');
+    const matchEnd = matchStart + 'cirrus-veil-7'.length;
+    const searchMatches = new Map<string, ManagedSessionSearchMatch>([
+      [
+        session.sessionId,
+        { field: 'content', snippet, matchStart, matchEnd, role: 'assistant' },
+      ],
+    ]);
+    const snapshots: ManagedSidebarSnapshot[] = [];
+
+    function Harness() {
+      useManagedSidebarBridge({
+        sessions: [session],
+        unfilteredSessions: [session],
+        navigationSummaries: [session],
+        listTitleQuery: 'cirrus-veil-7',
+        lifecycleEnabled: false,
+        onSelectSession: vi.fn(),
+        searchMatches,
+        onSidebarSnapshotChange: (snapshot) => snapshots.push(snapshot),
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+    });
+
+    const candidate = snapshots
+      .at(-1)
+      ?.searchCandidates.find((c) => c.sessionId === 'm-content');
+    expect(candidate).toMatchObject({
+      snippet,
+      matchStart,
+      matchEnd,
+      matchRole: 'assistant',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionSearchDialog
+            workspaces={[]}
+            initialSessions={[]}
+            onClose={vi.fn()}
+            onSelect={vi.fn()}
+            restoreFocus={null}
+            managedCandidates={[candidate!]}
+            onQueryChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+    const input = document.body.querySelector<HTMLInputElement>(
+      '[role="dialog"] input',
+    );
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'cirrus-veil-7');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    // The title does not contain the query: only the propagated snippet keeps
+    // this content-only hit visible, and the offsets select the marked range.
+    const options = [...document.body.querySelectorAll('[role="option"]')];
+    expect(options.length).toBe(1);
+    const snippetNode = document.body.querySelector(
+      '[data-managed-search-snippet]',
+    );
+    expect(snippetNode?.textContent).toBe(snippet);
+    expect(snippetNode?.querySelector('mark')?.textContent).toBe(
+      'cirrus-veil-7',
+    );
+  });
+
+  it('routes gateway search to the content endpoint only when flag, query and capability all hold', async () => {
+    const hit = makeSession('m-hit', 'Body Hit', 'ws-beta');
+    const searchSessions = vi.fn().mockResolvedValue({
+      hits: [
+        {
+          session: hit,
+          match: {
+            field: 'content',
+            snippet: 'body cirrus',
+            matchStart: 5,
+            matchEnd: 11,
+          },
+        },
+      ],
+      truncated: true,
+    });
+    const listSessions = vi.fn().mockResolvedValue({
+      sessions: [hit],
+      nextCursor: 'cursor-2',
+    });
+    const provider = {
+      searchSessions,
+      listSessions,
+      lifecycle: {},
+    } as unknown as ManagedAgentProvider;
+    const signal = new AbortController().signal;
+    const base = {
+      clientId: 'c1',
+      archiveState: 'unarchived' as const,
+      query: 'cirrus',
+      limit: 50,
+      signal,
+    };
+
+    const searched = await fetchManagedSessionCatalogOrSearch(provider, {
+      ...base,
+      useContentSearch: true,
+    });
+    expect(searchSessions).toHaveBeenCalledWith({
+      clientId: 'c1',
+      query: 'cirrus',
+      archiveState: 'unarchived',
+      limit: 50,
+      signal,
+    });
+    expect(listSessions).not.toHaveBeenCalled();
+    expect(searched.sessions.map((s) => s.sessionId)).toEqual(['m-hit']);
+    expect(searched.searchMatches.get('m-hit')).toMatchObject({
+      field: 'content',
+      snippet: 'body cirrus',
+      matchStart: 5,
+      matchEnd: 11,
+    });
+    expect(searched.truncated).toBe(true);
+    expect(searched.nextCursor).toBeUndefined();
+
+    searchSessions.mockClear();
+    listSessions.mockClear();
+    const listed = await fetchManagedSessionCatalogOrSearch(provider, {
+      ...base,
+      useContentSearch: false,
+    });
+    expect(searchSessions).not.toHaveBeenCalled();
+    expect(listSessions).toHaveBeenCalledWith({
+      clientId: 'c1',
+      archiveState: 'unarchived',
+      titleQuery: 'cirrus',
+      limit: 50,
+      signal,
+    });
+    expect(listed.searchMatches.size).toBe(0);
+    expect(listed.truncated).toBe(false);
+    expect(listed.nextCursor).toBe('cursor-2');
+
+    searchSessions.mockClear();
+    listSessions.mockClear();
+    await fetchManagedSessionCatalogOrSearch(provider, {
+      ...base,
+      query: '',
+      useContentSearch: true,
+    });
+    expect(searchSessions).not.toHaveBeenCalled();
+    expect(listSessions).toHaveBeenCalledWith({
+      clientId: 'c1',
+      archiveState: 'unarchived',
+      limit: 50,
+      signal,
+    });
+
+    searchSessions.mockClear();
+    listSessions.mockClear();
+    const titleOnly = {
+      listSessions,
+      lifecycle: {},
+    } as unknown as ManagedAgentProvider;
+    await fetchManagedSessionCatalogOrSearch(titleOnly, {
+      ...base,
+      useContentSearch: true,
+    });
+    expect(listSessions).toHaveBeenCalledWith(
+      expect.objectContaining({ titleQuery: 'cirrus' }),
+    );
   });
 
   it('allows renaming a Managed sidebar session even while viewing a Daemon session (interactive=false)', async () => {
