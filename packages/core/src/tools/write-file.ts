@@ -629,6 +629,8 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
     }
 
+    abortSignal.throwIfAborted();
+
     // Create parent directories AFTER the pre-write enforcement
     // check passes. Doing it before would leak intermediate
     // directories on the failure path (rejected new-file writes
@@ -778,6 +780,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
         ...(artifact ? { artifacts: [artifact] } : {}),
       };
     } catch (error) {
+      if (abortSignal.aborted && error === abortSignal.reason) throw error;
       return this.writeFailure(error);
     }
   }
