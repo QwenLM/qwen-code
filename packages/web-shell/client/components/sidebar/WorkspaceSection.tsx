@@ -77,6 +77,10 @@ import {
 import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
+import {
+  retainComputedTreeSummary,
+  seedWorkspaceGitStatus,
+} from '../GitBranchIndicator';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
@@ -786,15 +790,13 @@ export function WorkspaceSection({
       );
     };
     try {
-      // wait: the hover summary shows the enriched counters and has no SSE
-      // fill-in path, so it keeps the blocking semantics instead of the
-      // composer's last-known fast path.
+      // The hover summary has no SSE fill-in path, so always request fresh counts.
       const status = await client
         .workspaceByCwd(gitPollCwd)
         .workspaceGit({ wait: true });
       if (!isCurrent()) return;
       gitPollFailed.current = false;
-      setGitStatus(status);
+      setGitStatus((current) => retainComputedTreeSummary(current, status));
     } catch (err) {
       if (
         !isCurrent() ||
@@ -825,7 +827,13 @@ export function WorkspaceSection({
       setGitStatus(undefined);
       return;
     }
-    if (!available || !gitStatusEnabled) return;
+    if (
+      !available ||
+      !gitStatusEnabled ||
+      (availability && availability.getSnapshot() !== 'available')
+    )
+      return;
+    const cancelSeed = seedWorkspaceGitStatus(client, gitPollCwd, setGitStatus);
     void loadGitStatus();
     const onFocus = () => void loadGitStatus();
     window.addEventListener('focus', onFocus);
@@ -833,11 +841,14 @@ export function WorkspaceSection({
       if (document.visibilityState === 'visible') void loadGitStatus();
     }, 60_000);
     return () => {
+      cancelSeed();
       window.removeEventListener('focus', onFocus);
       window.clearInterval(timer);
     };
   }, [
+    availability,
     available,
+    client,
     gitPollCwd,
     gitStatusEnabled,
     loadGitStatus,
@@ -1457,7 +1468,10 @@ export function WorkspaceSection({
                     onOpenPrs: onOpenGitPrs
                       ? () => onOpenGitPrs(workspace.cwd)
                       : undefined,
-                    onStatusRefreshed: setGitStatus,
+                    onStatusRefreshed: (status) =>
+                      setGitStatus((current) =>
+                        retainComputedTreeSummary(current, status),
+                      ),
                     onBranchChanged: () => void loadGitStatus(),
                   }
                 : undefined

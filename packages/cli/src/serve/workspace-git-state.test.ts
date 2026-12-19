@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   getGitWorkingTreeStatus,
   type GitWorkingTreeStatus,
@@ -535,7 +535,39 @@ describe('WorkspaceGitState', () => {
     state.dispose();
   });
 
-  it('keeps the cached summary and stays silent when a refresh fails', async () => {
+  it('omits stale counts for failed waiters but keeps the fast-path cache', async () => {
+    resolveBranchNameMock.mockResolvedValue('main');
+    watchRepoBranchMock.mockResolvedValue(() => {});
+    getGitWorkingTreeStatusMock.mockResolvedValueOnce(
+      summary({ untracked: 1 }),
+    );
+    const state = new WorkspaceGitState();
+    const { bridge, publishWorkspaceEvent } = bridgeWith();
+    const refresh = () => state.getStatus('/workspace', bridge, { wait: true });
+    const dirty = await refresh();
+    expect(dirty.untracked).toBe(1);
+
+    getGitWorkingTreeStatusMock.mockResolvedValueOnce(null);
+    const branchOnly = { v: 2, workspaceCwd: '/workspace', branch: 'main' };
+    await expect(Promise.all([refresh(), refresh()])).resolves.toEqual([
+      branchOnly,
+      branchOnly,
+    ]);
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2);
+    await expect(state.getStatus('/workspace', bridge)).resolves.toEqual(dirty);
+    expect(publishWorkspaceEvent).toHaveBeenCalledTimes(1);
+
+    getGitWorkingTreeStatusMock.mockResolvedValueOnce(summary());
+    await expect(refresh()).resolves.toMatchObject({ untracked: 0 });
+    expect(publishWorkspaceEvent).toHaveBeenCalledTimes(2);
+    state.dispose();
+  });
+
+  it('returns only the branch on rejection but retains the cached summary', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     resolveBranchNameMock.mockResolvedValue('main');
     watchRepoBranchMock.mockResolvedValue(() => {});
     getGitWorkingTreeStatusMock.mockResolvedValueOnce(summary({ staged: 1 }));
@@ -552,11 +584,15 @@ describe('WorkspaceGitState', () => {
     );
     await expect(
       state.getStatus('/workspace', bridge, { wait: true }),
-    ).resolves.toMatchObject({ staged: 1 });
+    ).resolves.toEqual({ v: 2, workspaceCwd: '/workspace', branch: 'main' });
     expect(publishWorkspaceEvent).toHaveBeenCalledTimes(1);
     expect(writeStderrLineSafeMock).toHaveBeenCalledWith(
       expect.stringContaining('git status failed'),
     );
+    await expect(state.getStatus('/workspace', bridge)).resolves.toMatchObject({
+      staged: 1,
+    });
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2);
     state.dispose();
   });
 

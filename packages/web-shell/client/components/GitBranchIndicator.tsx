@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonWorkspaceGitStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonWorkspaceGitStatus,
+} from '@qwen-code/sdk/daemon';
+import type { Dispatch, SetStateAction } from 'react';
 import {
   CircleDotIcon,
   GitForkIcon,
@@ -87,6 +91,51 @@ export function hasComputedTreeSummary(
   status?: DaemonWorkspaceGitStatus,
 ): boolean {
   return status?.computedAt !== undefined;
+}
+
+/** Keep a computed snapshot when the same checkout only returns its branch. */
+export function retainComputedTreeSummary(
+  current: DaemonWorkspaceGitStatus | undefined,
+  next: DaemonWorkspaceGitStatus,
+): DaemonWorkspaceGitStatus {
+  if (
+    !current ||
+    current.workspaceCwd !== next.workspaceCwd ||
+    current.branch !== next.branch ||
+    next.v !== 2 ||
+    !hasComputedTreeSummary(current) ||
+    hasComputedTreeSummary(next)
+  ) {
+    return next;
+  }
+  return next.worktreeSupported === undefined ||
+    next.worktreeSupported === current.worktreeSupported
+    ? current
+    : { ...current, worktreeSupported: next.worktreeSupported };
+}
+
+/** On open, fill missing counts without overwriting a faster fresh response. */
+export function seedWorkspaceGitStatus(
+  client: DaemonClient,
+  cwd: string,
+  setStatus: Dispatch<SetStateAction<DaemonWorkspaceGitStatus | undefined>>,
+) {
+  let cancelled = false;
+  async function readCachedStatus() {
+    try {
+      const cached = await client.workspaceByCwd(cwd).workspaceGit();
+      if (cancelled || !hasComputedTreeSummary(cached)) return;
+      setStatus((current) =>
+        current ? retainComputedTreeSummary(cached, current) : cached,
+      );
+    } catch {
+      // The concurrent blocking poll handles errors.
+    }
+  }
+  void readCachedStatus();
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**
