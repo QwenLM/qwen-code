@@ -36,7 +36,7 @@ export interface OtherWorkspaceSessionsResult {
   loading: boolean;
   /**
    * The workspaces the fan-out is actually querying (the daemon's listed
-   * trusted secondary projects). Empty while the hook is disabled or the
+   * non-primary trusted workspaces). Empty while the hook is disabled or the
    * daemon lists none. Consumers that prune panes must reason over this set
    * (plus their own primary page) and never over workspaces the daemon no
    * longer advertises: a pane whose workspace is not here is outside the
@@ -72,11 +72,18 @@ export function useOtherWorkspaceSessions(
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
+  // The daemon answers an internal Live workspace only on an exact
+  // `sourceType=default` catalog request; every other source gets a permanent
+  // 400 workspace_mismatch, so only the default fan-out may target one.
+  const liveCatalogReadable = sourceType === WEB_SHELL_SESSION_SOURCE_TYPE;
   const targetsKey = JSON.stringify(
     enabled
       ? (workspace.capabilities?.workspaces ?? [])
           .filter(
-            (entry) => !entry.primary && entry.trusted && entry.kind !== 'live',
+            (entry) =>
+              !entry.primary &&
+              entry.trusted &&
+              (liveCatalogReadable || entry.kind !== 'live'),
           )
           .map((entry) => entry.cwd)
       : [],
