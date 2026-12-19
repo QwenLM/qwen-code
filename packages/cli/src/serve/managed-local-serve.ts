@@ -6,7 +6,13 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  openSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -27,6 +33,7 @@ import {
   type ManagedLocalServeOptions,
 } from './managed-local-frontdoor-options.js';
 import {
+  readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
 } from './managed-local-runtime.js';
@@ -48,7 +55,10 @@ import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
-import { ensureManagedLocalAssetManifestPaths } from './managed-local-assets-bridge.js';
+import {
+  ensureManagedLocalAssetManifestPaths,
+  readManagedLocalAssetManifestActivity,
+} from './managed-local-assets-bridge.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -57,6 +67,54 @@ const JVM_LAUNCH_ENV_KEYS = new Set([
   'JDK_JAVA_OPTIONS',
   '_JAVA_OPTIONS',
 ]);
+
+const HARNESS_RESTART_WINDOW_MS = 60_000;
+const HARNESS_MAX_RESTARTS_IN_WINDOW = 3;
+const HARNESS_RESTART_BACKOFF_MS = [1_000, 2_000, 4_000] as const;
+
+function appendLifecycleLog(logPath: string, message: string): void {
+  try {
+    appendFileSync(
+      logPath,
+      `${new Date().toISOString()} [managed-local] ${message}\n`,
+      { mode: 0o600 },
+    );
+  } catch {
+    // Best-effort diagnostics; stderr already carries the event.
+  }
+}
+
+function reapProcessGroup(pid: number | undefined): void {
+  if (!pid || process.platform === 'win32') return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ESRCH' && code !== 'EPERM') {
+      writeStderrLine(
+        `qwen serve --managed: failed to clean up harness process group ${pid}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+}
+
+function waitForBackoff(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    timer.unref?.();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 // Java TenantContextFilter, BrokerValues.requireTenantId, and ma_*.tenant_id
 // all enforce a 36-character tenant budget; bare UUID v4 installationId fits.
@@ -81,7 +139,8 @@ function withGitCeilingDirectories(
   };
   if (existing) {
     for (const entry of existing.split(path.delimiter)) {
-      add(entry);
+      if (entry) add(entry);
+      else entries.push('');
     }
   }
   for (const directory of directories) {
@@ -216,8 +275,11 @@ async function stopChild(
   child: ChildProcess,
   processGroup: boolean,
 ): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null || !child.pid)
+  if (!child.pid) return;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    if (processGroup) reapProcessGroup(child.pid);
     return;
+  }
   const exited = new Promise<void>((resolve) =>
     child.once('exit', () => resolve()),
   );
@@ -278,22 +340,29 @@ export async function runManagedLocalServe(
     throw new Error('The Managed distribution requires built WebShell assets.');
   const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
+    ...(runtime.serverSha256
+      ? { runtimeFingerprint: `sha256:${runtime.serverSha256}` }
+      : {}),
   });
   const { state, directory } = local;
   const children: Array<{
     process: ChildProcess;
     group: boolean;
   }> = [];
+  let harnessEntry: { process: ChildProcess; group: boolean } | undefined;
   let frontDoor: RunHandle | undefined;
   let ready = false;
   let failure: Error | undefined;
   let closing: Promise<void> | undefined;
+  const shutdownAbort = new AbortController();
+  const harnessRestartTimestamps: number[] = [];
   let finish: (code: number) => void = () => {};
   const finished = new Promise<number>((resolve) => {
     finish = resolve;
   });
   const shutdown = (code: number): Promise<void> => {
     closing ??= (async () => {
+      shutdownAbort.abort();
       let exitCode = code;
       const cleanup = async (action: () => Promise<unknown>) => {
         try {
@@ -306,7 +375,10 @@ export async function runManagedLocalServe(
         }
       };
       await cleanup(async () => frontDoor?.close());
-      for (const child of [...children].reverse()) {
+      // Stop the Hosted Harness before the Java control plane so open work
+      // long-poll requests close immediately instead of stalling Tomcat
+      // graceful shutdown.
+      for (const child of children) {
         await cleanup(() => stopChild(child.process, child.group));
       }
       process.off('SIGINT', onSignal);
@@ -324,13 +396,12 @@ export async function runManagedLocalServe(
   process.on('SIGTERM', onSignal);
   process.on('SIGHUP', onSignal);
 
-  const start = (
+  const spawnLoggedChild = (
     name: string,
     command: string,
     args: string[],
     env: NodeJS.ProcessEnv,
-    group: boolean,
-  ) => {
+  ): { child: ChildProcess; logPath: string } => {
     if (closing) throw new Error('Managed startup interrupted.');
     const logPath = path.join(directory, 'logs', `${name}.log`);
     const fd = openSync(logPath, 'a', 0o600);
@@ -347,10 +418,27 @@ export async function runManagedLocalServe(
     } finally {
       closeSync(fd);
     }
+    return { child, logPath };
+  };
+
+  const start = (
+    name: string,
+    command: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+    group: boolean,
+  ) => {
+    const { child, logPath } = spawnLoggedChild(name, command, args, env);
     children.push({ process: child, group });
+    let handled = false;
     const failed = (reason: string) => {
+      if (handled) return;
+      handled = true;
+      if (closing) return;
+      const detail = `${name} ${reason} (pid=${child.pid ?? 'unknown'}). See ${logPath}`;
       failure ??= new Error(`${name} ${reason}. See ${logPath}`);
-      if (ready && !closing) {
+      appendLifecycleLog(logPath, detail);
+      if (ready) {
         writeStderrLine(`qwen serve --managed: ${failure.message}`);
         void shutdown(1);
       }
@@ -360,7 +448,8 @@ export async function runManagedLocalServe(
     return child;
   };
   const waitFor = async (name: string, probe: () => Promise<boolean>) => {
-    const deadline = Date.now() + 120_000;
+    const startedAt = Date.now();
+    const deadline = startedAt + 120_000;
     while (Date.now() < deadline) {
       if (failure) throw failure;
       if (closing) throw new Error('Managed startup interrupted.');
@@ -369,7 +458,7 @@ export async function runManagedLocalServe(
       } catch {
         /* process is still starting */
       }
-      await delay(200);
+      await delay(Date.now() - startedAt < 10_000 ? 50 : 200);
     }
     throw new Error(
       `${name} did not become ready. See ${path.join(directory, 'logs')}`,
@@ -407,45 +496,125 @@ export async function runManagedLocalServe(
       harnessDir,
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
-    rmSync(harnessHealthFile, { force: true });
     const harnessBaseEnv: NodeJS.ProcessEnv = { ...process.env };
     const harnessGitCeilingDirectories = withGitCeilingDirectories(
       harnessBaseEnv['GIT_CEILING_DIRECTORIES'],
       directory,
     );
-    const harnessChild = start(
-      'harness',
-      process.execPath,
-      [
-        runtime.cliEntry,
-        'serve',
-        '--profile',
-        'hosted-harness',
-        '--require-auth',
-        '--no-web',
-        '--workspace',
-        harnessDir,
-      ],
-      {
-        ...harnessBaseEnv,
-        ...(harnessGitCeilingDirectories
-          ? { GIT_CEILING_DIRECTORIES: harnessGitCeilingDirectories }
-          : {}),
-        OTEL_SERVICE_NAME:
-          process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
-          (process.env['OTEL_SERVICE_NAME']
-            ? `${process.env['OTEL_SERVICE_NAME']}-harness`
-            : 'qwen-hosted-harness'),
-        QWEN_SERVER_TOKEN: state.harnessToken,
-        QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: state.capabilityDigest,
-        QWEN_HOSTED_HARNESS_INSTANCE_ID: 'managed-local',
-        QWEN_MANAGED_HARNESS_WORK_URL: javaUrl,
-        QWEN_MANAGED_RUNTIME_BROKER_URL: javaUrl,
-        QWEN_MANAGED_RUNTIME_BROKER_TOKEN: state.brokerToken,
-        QWEN_RUNTIME_DIR: harnessDir,
-      },
-      true,
-    );
+    const harnessArgs = [
+      runtime.cliEntry,
+      'serve',
+      '--profile',
+      'hosted-harness',
+      '--require-auth',
+      '--no-web',
+      '--workspace',
+      harnessDir,
+    ];
+    const harnessEnv: NodeJS.ProcessEnv = {
+      ...harnessBaseEnv,
+      ...(harnessGitCeilingDirectories
+        ? { GIT_CEILING_DIRECTORIES: harnessGitCeilingDirectories }
+        : {}),
+      OTEL_SERVICE_NAME:
+        process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
+        (process.env['OTEL_SERVICE_NAME']
+          ? `${process.env['OTEL_SERVICE_NAME']}-harness`
+          : 'qwen-hosted-harness'),
+      QWEN_SERVER_TOKEN: state.harnessToken,
+      QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: state.capabilityDigest,
+      QWEN_HOSTED_HARNESS_INSTANCE_ID: 'managed-local',
+      QWEN_MANAGED_HARNESS_WORK_URL: javaUrl,
+      QWEN_MANAGED_RUNTIME_BROKER_URL: javaUrl,
+      QWEN_MANAGED_RUNTIME_BROKER_TOKEN: state.brokerToken,
+      QWEN_RUNTIME_DIR: harnessDir,
+    };
+    const startHarness = (isRestart: boolean): ChildProcess => {
+      rmSync(harnessHealthFile, { force: true });
+      const { child, logPath } = spawnLoggedChild(
+        'harness',
+        process.execPath,
+        harnessArgs,
+        harnessEnv,
+      );
+      if (harnessEntry) {
+        harnessEntry.process = child;
+      } else {
+        harnessEntry = { process: child, group: true };
+        children.push(harnessEntry);
+      }
+      if (isRestart) {
+        const restartedMsg = `harness restarted (pid=${child.pid ?? 'unknown'})`;
+        appendLifecycleLog(logPath, restartedMsg);
+        writeStderrLine(`qwen serve --managed: ${restartedMsg}`);
+      }
+      let handled = false;
+      const onHarnessExit = (reason: string, shouldReapGroup: boolean) => {
+        if (handled) return;
+        handled = true;
+        if (closing) return;
+        if (!ready) {
+          const detail = `harness ${reason} (pid=${child.pid ?? 'unknown'}). See ${logPath}`;
+          appendLifecycleLog(logPath, detail);
+          failure ??= new Error(`harness ${reason}. See ${logPath}`);
+          return;
+        }
+        if (shouldReapGroup) {
+          reapProcessGroup(child.pid);
+        }
+        rmSync(harnessHealthFile, { force: true });
+        const now = Date.now();
+        while (
+          harnessRestartTimestamps.length > 0 &&
+          now - harnessRestartTimestamps[0]! > HARNESS_RESTART_WINDOW_MS
+        ) {
+          harnessRestartTimestamps.shift();
+        }
+        if (harnessRestartTimestamps.length >= HARNESS_MAX_RESTARTS_IN_WINDOW) {
+          const exhaustedMsg =
+            `harness ${reason} (pid=${child.pid ?? 'unknown'}); ` +
+            `restart limit reached (${HARNESS_MAX_RESTARTS_IN_WINDOW} restarts in ${HARNESS_RESTART_WINDOW_MS / 1000}s), shutting down. See ${logPath}`;
+          appendLifecycleLog(logPath, exhaustedMsg);
+          writeStderrLine(`qwen serve --managed: ${exhaustedMsg}`);
+          failure ??= new Error(exhaustedMsg);
+          void shutdown(1);
+          return;
+        }
+        const attemptIndex = harnessRestartTimestamps.length;
+        harnessRestartTimestamps.push(now);
+        const backoffMs =
+          HARNESS_RESTART_BACKOFF_MS[
+            Math.min(attemptIndex, HARNESS_RESTART_BACKOFF_MS.length - 1)
+          ]!;
+        const restartMsg =
+          `harness ${reason} (pid=${child.pid ?? 'unknown'}); ` +
+          `restarting in ${backoffMs}ms (attempt ${attemptIndex + 1}/${HARNESS_MAX_RESTARTS_IN_WINDOW}).`;
+        appendLifecycleLog(logPath, restartMsg);
+        writeStderrLine(`qwen serve --managed: ${restartMsg}`);
+        void waitForBackoff(backoffMs, shutdownAbort.signal).then(
+          (shouldRestart) => {
+            if (!shouldRestart || closing) return;
+            try {
+              startHarness(true);
+            } catch (error) {
+              const spawnErr = `harness restart failed: ${
+                error instanceof Error ? error.message : String(error)
+              }. See ${logPath}`;
+              appendLifecycleLog(logPath, spawnErr);
+              writeStderrLine(`qwen serve --managed: ${spawnErr}`);
+              failure ??= new Error(spawnErr);
+              void shutdown(1);
+            }
+          },
+        );
+      };
+      child.once('error', (error) => onHarnessExit(error.message, false));
+      child.once('exit', (code, signal) =>
+        onHarnessExit(`exited (${signal ?? code})`, true),
+      );
+      return child;
+    };
+    const harnessChild = startHarness(false);
     const serverLogPath = path.join(directory, 'logs', 'server.log');
     const serverLogOffset = await captureLogOffset(serverLogPath);
     const startedAt = new Date().toISOString();
@@ -568,6 +737,7 @@ export async function runManagedLocalServe(
       process.env['QWEN_SERVER_TOKEN'],
       state.publicToken,
     );
+    const runtimeMetadata = await readManagedLocalRuntimeMetadata(runtime);
     frontDoor = await runQwenServe(
       buildFrontDoorRunQwenServeOptions(
         options,
@@ -590,7 +760,9 @@ export async function runManagedLocalServe(
           localOps: {
             startedAt,
             javaPid: serverChild.pid,
-            harnessPid: harnessChild.pid,
+            get harnessPid() {
+              return harnessEntry?.process.pid;
+            },
             redactedSecrets: [
               state.publicToken,
               state.signingKey,
@@ -599,6 +771,13 @@ export async function runManagedLocalServe(
               state.writerBindingKey,
               state.runtimeCredentialKey,
             ],
+            runtimeInfo: {
+              ...runtimeMetadata,
+              approvalMode,
+              modelCount: models.length,
+              ...(defaultModelId ? { defaultModelId } : {}),
+              ...readManagedLocalAssetManifestActivity(assetManifestPaths),
+            },
           },
         },
       },

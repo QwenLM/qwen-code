@@ -160,9 +160,17 @@
 
 .turnSummary {
   margin-inline-start: auto;
+  flex-shrink: 0;
   font-weight: 400;
   color: var(--traj-text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.turnPhaseNote {
+  flex: none;
+  color: var(--traj-text-secondary);
+  font-weight: 400;
   white-space: nowrap;
 }
 
@@ -373,7 +381,8 @@
     flex: 1 1 0;
   }
   .turnSummary {
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    min-width: 0;
     max-width: 62%;
     overflow: hidden;
     text-overflow: ellipsis;

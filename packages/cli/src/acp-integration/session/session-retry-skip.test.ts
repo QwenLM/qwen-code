@@ -6,11 +6,10 @@
 
 import type { ContentBlock } from '@agentclientprotocol/sdk';
 import { describe, expect, it, vi } from 'vitest';
-import { StreamEventType } from '@qwen-code/qwen-code-core';
+import { StreamEventType } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import {
   mockChat,
   mockConfig,
-  pinLegacyLoop,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
@@ -57,7 +56,6 @@ describe('Session retry skip control', () => {
   setupSessionTests();
 
   it('skips the active backoff wait when setModel switches an unlocked turn', async () => {
-    pinLegacyLoop();
     const { promptPromise, skipDelay } = await startWaitingPrompt();
     await session.setModel(
       { sessionId: 'test-session-id', modelId: 'qwen3-coder-plus' },
@@ -69,7 +67,6 @@ describe('Session retry skip control', () => {
   });
 
   it('does not wake the retry wait when setModel keeps the same route', async () => {
-    pinLegacyLoop();
     const { promptPromise, skipDelay, releaseWait } =
       await startWaitingPrompt();
     await session.setModel(

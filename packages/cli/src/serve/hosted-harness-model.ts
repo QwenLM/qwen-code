@@ -57,6 +57,7 @@ import type { HostedModelConfigReader } from './hosted-model-config.js';
 import {
   finishHostedTurnTiming,
   markHostedTurn,
+  timeHostedGuidanceClaim,
 } from './hosted-turn-timing.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-approvals.js';
@@ -1508,6 +1509,7 @@ async function runPreparedHostedHarnessTextTurn(
                 if (event.type !== LlmEventType.ChatCompressed)
                   finishHostedTurnTiming('firstEvent');
                 if (event.type === LlmEventType.Content) {
+                  if (!text) finishHostedTurnTiming('firstText');
                   text += event.value;
                   await textDeltas?.delta(event.value);
                 } else if (event.type === LlmEventType.Thought) {
@@ -1615,6 +1617,7 @@ async function runPreparedHostedHarnessTextTurn(
             if (event.type !== LlmEventType.ChatCompressed)
               finishHostedTurnTiming('firstEvent');
             if (event.type === LlmEventType.Content) {
+              if (!text) finishHostedTurnTiming('firstText');
               text += event.value;
               await textDeltas?.delta(event.value);
             } else if (event.type === LlmEventType.Thought) {
@@ -1801,13 +1804,14 @@ async function runPreparedHostedHarnessTextTurn(
         const waiting =
           maxRounds > 0 && round + 1 >= maxRounds
             ? []
-            : await input.userMessages.claim();
+            : await timeHostedGuidanceClaim(() => input.userMessages!.claim());
         if (waiting.length) {
           if (!finalOutputHandled)
             await input.userMessages.commitAssistant(
               suppressDisplay ? [] : parts,
               config.getModel(),
             );
+          markHostedTurn('assistantCommitted');
           // Keep the final assistant record ahead of newly admitted guidance.
           const original = input.userMessages;
           input.userMessages = { ...original, claim: async () => waiting };
@@ -1816,6 +1820,7 @@ async function runPreparedHostedHarnessTextTurn(
           } finally {
             input.userMessages = original;
           }
+          markHostedTurn('guidanceCommitted');
           continue;
         }
       }
@@ -1863,6 +1868,7 @@ async function runPreparedHostedHarnessTextTurn(
         config.getModel(),
         input.signal,
       );
+      markHostedTurn('toolsExecuted');
       pendingToolResults = true;
     }
   } finally {

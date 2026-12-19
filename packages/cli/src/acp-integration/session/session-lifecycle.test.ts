@@ -109,9 +109,9 @@ describe('Session', () => {
     });
   });
 
-  describe('async hook output delivery (ACP legacy)', () => {
-    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the real
-    // legacy send wrapper, and the outgoing chat.sendMessageStream request.
+  describe('async hook output delivery', () => {
+    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the
+    // client's send, and the outgoing chat.sendMessageStream request.
     const installAsyncOutput = (additionalContext: string) => {
       const registry = new AsyncHookRegistry();
       registry.register({
@@ -153,7 +153,7 @@ describe('Session', () => {
       );
     });
 
-    it('delivers pending async output in the outgoing legacy request', async () => {
+    it('delivers pending async output in the outgoing request', async () => {
       installAsyncOutput('async delivered context');
       await promptText('hello');
       const parts = lastSentParts();
@@ -3234,11 +3234,23 @@ describe('Session', () => {
       await expect(speakInvocation?.getDefaultPermission()).resolves.toBe(
         'allow',
       );
+      await session.setLiveConversationActive(true);
+      await session.setLiveConversationActive(true);
       await speakInvocation?.execute(new AbortController().signal);
       expect(mockClient.extMethod).toHaveBeenCalledWith(
         'qwen/control/live/speak-to-user',
         { callerSessionId: 'test-session-id', message: '测试语音' },
       );
+      await session.setLiveConversationActive(false);
+      await session.setLiveConversationActive(false);
+      expect(mockConfig.setLiveAppendSystemPrompt).toHaveBeenCalledTimes(2);
+      vi.mocked(mockClient.extMethod).mockClear();
+      await expect(
+        speakInvocation?.execute(new AbortController().signal),
+      ).resolves.toMatchObject({
+        returnDisplay: expect.stringContaining('Voice disconnected'),
+      });
+      expect(mockClient.extMethod).not.toHaveBeenCalled();
       expect(mockLlmClient.setTools).toHaveBeenCalledOnce();
     } finally {
       await fs.unlink(screenshotPath).catch(() => undefined);

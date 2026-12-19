@@ -153,7 +153,7 @@ export function resetServeFastPathHomeEnvBootstrapForTesting(): void {
   cachedTrustedFolderRules = undefined;
 }
 
-function getHomeEnvFallbackVarsFastPath(): Record<string, string> {
+export function getHomeEnvFallbackVarsFastPath(): Record<string, string> {
   const globalQwenDir = getGlobalQwenDirLite();
   const candidates = [path.join(globalQwenDir, '.env')];
   if (!process.env['QWEN_HOME']) {
@@ -783,6 +783,28 @@ function pickFastPathSettings(
   return out;
 }
 
+/**
+ * Merges `serve.sessionPrWatch` across operator scopes (`system-defaults < user
+ * < system`), preserving earlier scope properties and merging `actions` maps by
+ * key so daemon boot and runtime hot reload agree.
+ */
+export function mergeSessionPrWatchSetting(
+  prev: unknown,
+  next: unknown,
+): unknown {
+  if (next === undefined) return prev;
+  if (!isPlainObject(prev) || !isPlainObject(next)) return next;
+  const prevActions = prev['actions'];
+  const nextActions = next['actions'];
+  return {
+    ...prev,
+    ...next,
+    ...(isPlainObject(prevActions) && isPlainObject(nextActions)
+      ? { actions: { ...prevActions, ...nextActions } }
+      : {}),
+  };
+}
+
 function mergeFastPathSettings(
   ...sources: readonly ServeFastPathSettings[]
 ): ServeFastPathSettings {
@@ -852,7 +874,14 @@ function mergeFastPathSettings(
           ...(merged.serve ?? {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
-          ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+          ...(sessionPrWatch !== undefined
+            ? {
+                sessionPrWatch: mergeSessionPrWatchSetting(
+                  merged.serve?.sessionPrWatch,
+                  sessionPrWatch,
+                ),
+              }
+            : {}),
           ...(oauth !== undefined ? { oauth } : {}),
           ...(autofixPr !== undefined ? { autofixPr } : {}),
         };
@@ -862,30 +891,30 @@ function mergeFastPathSettings(
   return merged;
 }
 
-export interface ServeFastPathLoadOptions {
-  /**
-   * Reports a workspace settings document that exists but cannot be read.
-   * Operator scopes are already read by then; a repo-local file must not be
-   * able to discard them (and with them `serve.maxSessions`).
-   */
-  onWorkspaceSettingsError?: (error: Error) => void;
+export interface ServeFastPathGlobalScopesSnapshot {
+  readonly operator: ReturnType<typeof readOperatorSandboxSettings>;
+  readonly system: ServeFastPathSettings;
+  readonly systemDefaults: ServeFastPathSettings;
+  readonly user: ServeFastPathSettings;
+  readonly initialTrustCheckSettings: ServeFastPathSettings;
+  readonly realHomeDir: string;
+  readonly homeEnvFallback: Readonly<Record<string, string>>;
 }
 
-export function loadServeFastPathSettings(
-  workspaceDir: string,
-  options: ServeFastPathLoadOptions = {},
-): ServeFastPathSettings {
-  preResolveServeFastPathHomeEnvOverrides();
-  const operator = readOperatorSandboxSettings();
-  const resolvedWorkspaceDir = path.resolve(workspaceDir);
-  const resolvedHomeDir = path.resolve(os.homedir());
-  let realWorkspaceDir = resolvedWorkspaceDir;
-  try {
-    realWorkspaceDir = fs.realpathSync(resolvedWorkspaceDir);
-  } catch {
-    // Match loadSettings(): use the resolved path when realpath is unavailable.
-  }
+export interface ServeFastPathGlobalScopesOptions {
+  /** Reuse a pre-read operator sandbox snapshot from earlier in the same boot. */
+  operator?: ReturnType<typeof readOperatorSandboxSettings>;
+}
 
+/**
+ * Reads the workspace-independent settings layers once so multi-workspace
+ * startup scans do not re-read and re-parse global files per workspace.
+ */
+export function readServeFastPathGlobalScopesSnapshot(
+  options: ServeFastPathGlobalScopesOptions = {},
+): ServeFastPathGlobalScopesSnapshot {
+  preResolveServeFastPathHomeEnvOverrides();
+  const operator = options.operator ?? readOperatorSandboxSettings();
   const system = readSettingsSummary(getSystemSettingsPath(), false, true);
   const systemDefaults = readSettingsSummary(
     getSystemDefaultsPath(),
@@ -906,22 +935,77 @@ export function loadServeFastPathSettings(
     user,
     system,
   );
-  const trustDecision = isWorkspaceTrustedFastPath(
-    initialTrustCheckSettings,
-    realWorkspaceDir,
-  );
-  const isTrusted = trustDecision ?? false;
-  const startupChannelsTrusted =
-    isWorkspaceTrustedFastPath(
-      mergeFastPathSettings(systemDefaults, user, system),
-      realWorkspaceDir,
-    ) === true;
+  const resolvedHomeDir = path.resolve(os.homedir());
   let realHomeDir = resolvedHomeDir;
   try {
     realHomeDir = fs.realpathSync(resolvedHomeDir);
   } catch {
     // Match loadSettings(): fall back to the resolved path if unavailable.
   }
+  const homeEnvFallback = getHomeEnvFallbackVarsFastPath();
+  return {
+    operator,
+    system,
+    systemDefaults,
+    user,
+    initialTrustCheckSettings,
+    realHomeDir,
+    homeEnvFallback,
+  };
+}
+
+export function createServeFastPathGlobalScopesSnapshotReader(
+  operator: ServeFastPathGlobalScopesOptions['operator'],
+): () => ServeFastPathGlobalScopesSnapshot {
+  let snapshot: ServeFastPathGlobalScopesSnapshot | undefined;
+  return () =>
+    (snapshot ??= readServeFastPathGlobalScopesSnapshot({ operator }));
+}
+
+export interface ServeFastPathLoadOptions {
+  /**
+   * Reports a workspace settings document that exists but cannot be read.
+   * Operator scopes are already read by then; a repo-local file must not be
+   * able to discard them (and with them `serve.maxSessions`).
+   */
+  onWorkspaceSettingsError?: (error: Error) => void;
+  /**
+   * Optional pre-read snapshot of global scopes (`systemDefaults`, `user`,
+   * `system`, operator sandbox, home env fallback) reused across workspaces
+   * during one startup pass. Omitting this preserves fresh disk reads.
+   */
+  globalScopesSnapshot?: ServeFastPathGlobalScopesSnapshot;
+}
+
+export function loadServeFastPathSettings(
+  workspaceDir: string,
+  options: ServeFastPathLoadOptions = {},
+): ServeFastPathSettings {
+  const globalScopes =
+    options.globalScopesSnapshot ?? readServeFastPathGlobalScopesSnapshot();
+  const {
+    operator,
+    system,
+    systemDefaults,
+    user,
+    initialTrustCheckSettings,
+    realHomeDir,
+    homeEnvFallback,
+  } = globalScopes;
+  const resolvedWorkspaceDir = path.resolve(workspaceDir);
+  let realWorkspaceDir = resolvedWorkspaceDir;
+  try {
+    realWorkspaceDir = fs.realpathSync(resolvedWorkspaceDir);
+  } catch {
+    // Match loadSettings(): use the resolved path when realpath is unavailable.
+  }
+
+  const trustDecision = isWorkspaceTrustedFastPath(
+    initialTrustCheckSettings,
+    realWorkspaceDir,
+  );
+  const isTrusted = trustDecision ?? false;
+  const startupChannelsTrusted = trustDecision === true;
 
   const workspaceSettingsPath = path.join(
     realWorkspaceDir,
@@ -973,7 +1057,7 @@ export function loadServeFastPathSettings(
   );
   const resolved = resolveEnvVarsInObject(
     merged as Settings,
-    getHomeEnvFallbackVarsFastPath(),
+    homeEnvFallback as Record<string, string>,
   ) as ServeFastPathSettings;
   if (workspaceEnvKeys.length > 0) {
     resolved.workspaceEnvKeys = workspaceEnvKeys;

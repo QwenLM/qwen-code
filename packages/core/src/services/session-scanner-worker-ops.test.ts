@@ -299,6 +299,7 @@ describe.skipIf(!binary)(
         'summarize-usage',
         'search-sessions',
         'search-sessions-text',
+        'walk-contained',
       ]) {
         expect(stats!.capabilities).toContain(cap);
       }
@@ -897,6 +898,54 @@ describe.skipIf(!binary)(
       ]);
       expect(s1?.hits.length).toBe(1);
       expect(s2?.hits.length).toBe(1);
+    });
+
+    it('streams walk-contained through the persistent worker and survives early cancel', async () => {
+      const walkRoot = path.join(tmpRoot, 'walk-root');
+      await fs.mkdir(path.join(walkRoot, 'src'), { recursive: true });
+      await fs.mkdir(path.join(walkRoot, '.git'), { recursive: true });
+      await fs.writeFile(path.join(walkRoot, '.gitignore'), 'ignored/\n');
+      await fs.mkdir(path.join(walkRoot, 'ignored'), { recursive: true });
+      await fs.writeFile(path.join(walkRoot, 'ignored/skip.ts'), 'skip');
+      await fs.writeFile(path.join(walkRoot, 'src/keep.ts'), 'keep');
+      await fs.writeFile(path.join(walkRoot, 'README.md'), 'readme');
+      await fs.writeFile(path.join(walkRoot, '[id].tsx'), 'bracket');
+
+      releaseWorkerMode = acquireSessionScannerWorkerMode();
+      const child = await tryOpenWorkerBackedChild({
+        binaryPath: binary!,
+        op: 'walk-contained',
+        args: [
+          '--search-dir',
+          walkRoot,
+          '--containment-root',
+          walkRoot,
+          '--project-root',
+          walkRoot,
+          '--respect-git-ignore',
+        ],
+        hasStderr: true,
+      });
+      expect(child).toBeDefined();
+
+      let out = '';
+      const exitCode = await new Promise<number | null>((resolve) => {
+        child!.stdout.on('data', (chunk: Buffer | string) => {
+          out += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        });
+        child!.once('close', (code: number | null) => resolve(code));
+      });
+      expect(exitCode).toBe(0);
+      expect(out).toContain('src/keep.ts\t');
+      expect(out).toContain('README.md\t');
+      expect(out).toContain('["[id].tsx",');
+      expect(out).not.toContain('ignored/skip.ts');
+      expect(out).toContain('"kind":"done"');
+
+      const stats = getWorkerStats(binary!);
+      expect(stats?.alive).toBe(true);
+      expect(stats?.spawnCount).toBe(1);
+      expect(stats?.capabilities).toContain('walk-contained');
     });
   },
 );
