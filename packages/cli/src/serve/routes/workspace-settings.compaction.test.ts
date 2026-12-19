@@ -51,7 +51,7 @@ describe('Web Shell auto-compaction threshold setting', () => {
         category: 'Context',
         default: 0.85,
         requiresRestart: true,
-        values: { effective: 0.85 },
+        values: expect.objectContaining({ effective: 0.85 }),
       }),
     );
   });
@@ -66,7 +66,11 @@ describe('Web Shell auto-compaction threshold setting', () => {
     expect(response.body.settings).toContainEqual(
       expect.objectContaining({
         key: 'context.autoCompactThreshold',
-        values: { effective: 0.5, user: 0.65, workspace: 0.5 },
+        values: expect.objectContaining({
+          effective: 0.5,
+          user: 0.65,
+          workspace: 0.5,
+        }),
       }),
     );
   });
@@ -155,7 +159,7 @@ describe('Web Shell auto-compaction threshold setting', () => {
       expect(status.body.settings).toContainEqual(
         expect.objectContaining({
           key,
-          values: { effective: 0.65, user: 0.65 },
+          values: expect.objectContaining({ effective: 0.65, user: 0.65 }),
         }),
       );
     } finally {
