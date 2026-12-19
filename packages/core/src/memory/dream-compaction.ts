@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -12,7 +13,10 @@ import {
   type ProjectMemoryOwner,
 } from './paths.js';
 import { buildManagedAutoMemoryIndexDetailed } from './indexer.js';
-import { scanAutoMemoryIndexDocumentsFromRoot } from './scan.js';
+import {
+  scanAutoMemoryIndexDocumentsFromRoot,
+  type ScannedAutoMemoryDocument,
+} from './scan.js';
 import type { AutoMemoryScope } from './types.js';
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_DREAM_COMPACTION');
@@ -20,6 +24,7 @@ const debugLogger = createDebugLogger('AUTO_MEMORY_DREAM_COMPACTION');
 export const DREAM_OVERSIZED_SOFT_BODY_CHARS = 1_200;
 export const DREAM_OVERSIZED_HARD_BODY_CHARS = 2_400;
 export const DREAM_PRIORITY_BATCH_LIMIT = 12;
+const PROJECT_DREAM_TOPIC_LIMIT = 120;
 
 export type DreamPriorityReason =
   | 'hard_oversized'
@@ -46,6 +51,7 @@ export interface DreamCompactionPlan {
   candidates: DreamPriorityCandidate[];
   totalCandidates: number;
   deferredCandidateCount: number;
+  capacity?: { fingerprint: string; paths: string[] };
 }
 
 export interface DreamCompactionReport {
@@ -93,6 +99,35 @@ function priorityRank(reasons: readonly DreamPriorityReason[]): number {
   if (hasSoft && hasOmitted) return 3;
   if (hasSoft) return 2;
   return 1;
+}
+
+function projectCapacityBatch(
+  docs: ScannedAutoMemoryDocument[],
+  candidates: DreamPriorityCandidate[],
+) {
+  const writable = docs.filter(
+    (doc) => !isProtectedDreamRelativePath(doc.relativePath),
+  );
+  if (!candidates.length && writable.length < PROJECT_DREAM_TOPIC_LIMIT) return;
+
+  const paths = candidates.length
+    ? candidates.map((candidate) => candidate.relativePath)
+    : writable
+        .sort(
+          (a, b) =>
+            b.mtimeMs - a.mtimeMs ||
+            a.relativePath.localeCompare(b.relativePath),
+        )
+        .slice(0, DREAM_PRIORITY_BATCH_LIMIT)
+        .map((doc) => doc.relativePath);
+  const hashes = new Map(
+    writable.map((doc) => [doc.relativePath, doc.sourceHash]),
+  );
+  const inputs = [...paths].sort().map((key) => [key, hashes.get(key)]);
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify(inputs))
+    .digest('hex');
+  return { fingerprint, paths };
 }
 
 export async function analyzeDreamCompaction(
@@ -180,6 +215,9 @@ export async function analyzeDreamCompaction(
       hardOversizedTopics,
     },
     candidates,
+    ...(scope === 'project' && {
+      capacity: projectCapacityBatch(allDocs, candidates),
+    }),
     totalCandidates: allCandidates.length,
     deferredCandidateCount: Math.max(
       0,

@@ -1364,6 +1364,7 @@ const {
         typeof ArtifactPanel
       > | null,
       latestSplitViewProps: null as {
+        onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
         onOpenContextUsage?: (

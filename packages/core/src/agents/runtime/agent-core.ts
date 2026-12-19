@@ -36,7 +36,6 @@ import {
 } from '../../utils/subagentNameContext.js';
 import { runWithInvocationContext } from '../../utils/invocation-context.js';
 import type { Config } from '../../config/config.js';
-import { logAgentLoopEntry } from '../../config/agent-loop-rollout.js';
 import {
   getAgentLaunchPromptId,
   getCurrentAgentDepth,
@@ -1195,8 +1194,6 @@ export class AgentCore {
 
     // Each model round is the shared agent loop's round on a `Turn` over this
     // agent's chat.
-    logAgentLoopEntry(this.runtimeContext, 'agent-core');
-
     while (true) {
       // Check abort before starting a new round — prevents unnecessary API
       // calls after a tool batch was unblocked by an abort signal.
@@ -1617,9 +1614,8 @@ export class AgentCore {
 
   /**
    * One round on the shared agent loop: the model round and its tool batch
-   * run in one `runAgentLoop` call, on the event-bus kernel under
-   * `experimental.eventBusAgentLoop`. The round is a `Turn` over this agent's
-   * chat; the batch runs on this agent's scheduler.
+   * run in one `runAgentLoop` call on the event-bus kernel. The round is a
+   * `Turn` over this agent's chat; the batch runs on this agent's scheduler.
    */
   private async runSharedRound(params: {
     chat: LlmChat;
@@ -1718,10 +1714,8 @@ export class AgentCore {
         );
       },
     };
-    const useEventBus =
-      this.runtimeContext.isEventBusAgentLoopEnabled?.('agent-core') === true;
     debugLogger.debug(
-      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop${useEventBus ? ' on the event bus' : ''} (prompt ${promptId})`,
+      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop (prompt ${promptId})`,
     );
 
     const resetAttempt = () => {
@@ -1746,7 +1740,6 @@ export class AgentCore {
       },
       maxRounds: 1,
       ...step.options,
-      useEventBus,
       host: {
         ...step.host,
         onModelEvent: (event): AgentLoopStopReason | void => {
