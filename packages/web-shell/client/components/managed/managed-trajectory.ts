@@ -31,6 +31,7 @@ import type {
   ManagedAgentSessionEvent,
   ManagedAgentSessionSummary,
   ManagedAgentSessionTranscript,
+  ManagedDiagnosticModelAttempt,
   ManagedDiagnosticStats,
 } from './managed-agent-provider';
 import {
@@ -429,6 +430,13 @@ async function readManagedTrajectoryPage(
   pageBounds?: {
     newerPageMinAt?: number;
     onOlderPageCursor?: (cursor: string, pageMinAt: number) => void;
+    attemptsCache?: Map<
+      string,
+      {
+        revision: string;
+        attempts: readonly ManagedDiagnosticModelAttempt[] | undefined;
+      }
+    >;
   },
 ): Promise<ManagedTrajectoryBootstrap> {
   const limit = Math.max(
@@ -467,7 +475,7 @@ async function readManagedTrajectoryPage(
     options.modelStats ??
     (typeof provider.diagnostics?.getStatistics === 'function' ||
       typeof provider.diagnostics?.listModelAttempts === 'function');
-  const [timings, stats, attempts] = await Promise.all([
+  const [timings, stats] = await Promise.all([
     toolTiming && callIds.size > 0
       ? readToolTimings(
           provider,
@@ -481,11 +489,28 @@ async function readManagedTrajectoryPage(
     modelStats
       ? readManagedTrajectoryStats(provider, sessionId, request)
       : Promise.resolve(undefined),
-    modelStats
-      ? readManagedTrajectoryAttempts(provider, sessionId, request)
-      : Promise.resolve(undefined),
   ]);
+  // The attempts walk is independent of the transcript cursor: it always
+  // starts at the newest row. Reuse it across page reads while the committed
+  // statistics revision is unchanged.
+  let attempts: readonly ManagedDiagnosticModelAttempt[] | undefined;
   if (modelStats) {
+    const revision =
+      typeof stats?.readRevision === 'string' ? stats.readRevision : null;
+    const cached =
+      revision !== null ? pageBounds?.attemptsCache?.get(sessionId) : undefined;
+    if (cached !== undefined && cached.revision === revision) {
+      attempts = cached.attempts;
+    } else {
+      attempts = await readManagedTrajectoryAttempts(
+        provider,
+        sessionId,
+        request,
+      );
+      if (revision !== null) {
+        pageBounds?.attemptsCache?.set(sessionId, { revision, attempts });
+      }
+    }
     options.onStatsRead?.(stats, {
       hasPersistedAttempts: attempts !== undefined && attempts.length > 0,
     });
@@ -671,6 +696,13 @@ export function createManagedTrajectoryTranscriptClient(
   options: ManagedTrajectoryOptions = {},
 ): TrajectoryTranscriptClient {
   const newerMinBySession = new Map<string, Map<string, number>>();
+  const attemptsBySession = new Map<
+    string,
+    {
+      revision: string;
+      attempts: readonly ManagedDiagnosticModelAttempt[] | undefined;
+    }
+  >();
   return {
     async getSessionTranscriptPage(sessionId, opts) {
       const newerPageMinAt =
@@ -693,6 +725,7 @@ export function createManagedTrajectoryTranscriptClient(
             }
             bounds.set(cursor, pageMinAt);
           },
+          attemptsCache: attemptsBySession,
         },
       );
       return page;
