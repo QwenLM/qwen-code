@@ -51,6 +51,7 @@ import {
 } from './agent-context.js';
 import {
   LlmEventType,
+  outputBudgetAtTruncation,
   type ServerLlmStreamEvent,
   type ToolCallRequestInfo,
   type Turn,
@@ -371,7 +372,11 @@ interface SharedToolStep {
   /** Drops the requests of an attempt a retry or fallback replaced. */
   reset(): void;
   /** Gives the requests the round's final response id and truncation. */
-  settle(round: { responseId?: string; wasOutputTruncated: boolean }): void;
+  settle(round: {
+    responseId?: string;
+    wasOutputTruncated: boolean;
+    outputBudgetAtTruncation?: ToolCallRequestInfo['outputBudgetAtTruncation'];
+  }): void;
   requestCount(): number;
   options: Pick<
     AgentLoopOptions,
@@ -395,7 +400,11 @@ interface SharedToolStep {
 async function* withAgentRequests(
   stream: AsyncIterator<ServerLlmStreamEvent, Turn | undefined>,
   step: SharedToolStep,
-  round: () => { responseId?: string; wasOutputTruncated: boolean },
+  round: () => {
+    responseId?: string;
+    wasOutputTruncated: boolean;
+    outputBudgetAtTruncation?: ToolCallRequestInfo['outputBudgetAtTruncation'];
+  },
 ): AsyncGenerator<ServerLlmStreamEvent, Turn | undefined> {
   let done = false;
   try {
@@ -1659,6 +1668,9 @@ export class AgentCore {
         | undefined,
       responseId: undefined as string | undefined,
       wasOutputTruncated: false,
+      outputBudgetAtTruncation: undefined as
+        | ToolCallRequestInfo['outputBudgetAtTruncation']
+        | undefined,
       stopped: false,
       timedOut: false,
     };
@@ -1730,6 +1742,7 @@ export class AgentCore {
       model.usageMetadata = undefined;
       model.responseId = undefined;
       model.wasOutputTruncated = false;
+      model.outputBudgetAtTruncation = undefined;
     };
     const stopRound = (): AgentLoopStopReason => {
       model.stopped = true;
@@ -1820,6 +1833,13 @@ export class AgentCore {
               const { reason, usageMetadata } = event.value;
               if (reason === FinishReason.MAX_TOKENS) {
                 model.wasOutputTruncated = true;
+                // The same numbers the Turn records on its own requests
+                // (#16417), so a subagent's rejection names them too
+                // (#17306).
+                model.outputBudgetAtTruncation = outputBudgetAtTruncation(
+                  usageMetadata,
+                  params.chat.getLastRequestMaxOutputTokens?.(),
+                );
               }
               if (
                 checkSubagentLoop({
@@ -1916,10 +1936,17 @@ export class AgentCore {
         callIds.clear();
         settledCalls.length = 0;
       },
-      settle: ({ responseId, wasOutputTruncated }) => {
+      settle: ({
+        responseId,
+        wasOutputTruncated,
+        outputBudgetAtTruncation,
+      }) => {
         for (const request of declaredNames.keys()) {
           request.response_id = responseId;
           request.wasOutputTruncated = wasOutputTruncated;
+          if (outputBudgetAtTruncation) {
+            request.outputBudgetAtTruncation = outputBudgetAtTruncation;
+          }
         }
       },
       requestCount: () => declaredNames.size,
