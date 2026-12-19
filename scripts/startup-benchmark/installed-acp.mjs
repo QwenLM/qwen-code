@@ -224,12 +224,18 @@ try {
     if (due > performance.now()) await sleep(due - performance.now());
     text = '';
     const at = performance.now();
-    await ask('session/prompt', {
+    const result = await ask('session/prompt', {
       sessionId,
       prompt: [{ type: 'text', text: 'QWEN_REPLAY_' + turn + '_END' }],
     });
     const ms = performance.now() - at;
-    assert.equal(text.trim(), 'ACK_' + turn);
+    const reply = text.trim();
+    assert.equal(reply, 'ACK_' + turn);
+    assert.equal(
+      result?.stopReason,
+      'end_turn',
+      'turn ' + turn + ' did not complete',
+    );
     assert.equal(calls.get(String(turn)), 1);
     const rssKiB = Number(
       execFileSync('ps', ['-o', 'rss=', '-p', String(child.pid)], {
@@ -237,7 +243,15 @@ try {
       }).trim(),
     );
     assert(rssKiB > 0);
-    emit({ type: 'turn', turn, ms, rssKiB, pid: child.pid });
+    emit({
+      type: 'turn',
+      turn,
+      ms,
+      rssKiB,
+      pid: child.pid,
+      reply,
+      stopReason: result.stopReason,
+    });
   }
   child.stdin.end();
   const timeout = setTimeout(stopGroup, 10000);
