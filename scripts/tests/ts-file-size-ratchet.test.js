@@ -339,6 +339,31 @@ describe('ts-file-size-ratchet helpers', () => {
     ).toEqual([]);
   });
 
+  it('keeps +30 net growth on an oversized file advisory and +31 blocking', () => {
+    const res = evaluateProductionFileSizes([
+      {
+        path: 'packages/core/src/plus-thirty.ts',
+        status: 'M',
+        added: 30,
+        deleted: 0,
+        headLines: HARD_LIMIT_LINES + 1,
+      },
+      {
+        path: 'packages/core/src/plus-thirty-one.ts',
+        status: 'M',
+        added: 31,
+        deleted: 0,
+        headLines: HARD_LIMIT_LINES + 2,
+      },
+    ]);
+    expect(res.red.map((r) => r.path)).toEqual([
+      'packages/core/src/plus-thirty-one.ts',
+    ]);
+    expect(res.yellow.map((r) => r.path)).toEqual([
+      'packages/core/src/plus-thirty.ts',
+    ]);
+  });
+
   it('renders annotations and summaries for blocked, advisory, and bypassed states', () => {
     const result = evaluateProductionFileSizes([
       {
