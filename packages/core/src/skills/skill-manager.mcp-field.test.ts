@@ -106,10 +106,14 @@ describe('SkillManager.parseSkillContent: the mcp field through the real YAML pa
   });
   it('cuts a comment after a plain name that holds an apostrophe', () => {
     // #17323 R18-1: an apostrophe in a plain name is a character of the
-    // name, not the start of a quoted scalar.
+    // name, not the start of a quoted scalar — after a comma too.
     const tabIndented = 'x:\n\ty: 1';
     expect(mcpServers("mcp: o'brien # don't\n" + tabIndented)).toEqual([
       "o'brien",
+    ]);
+    expect(mcpServers("mcp: jira, 'brien # note\n" + tabIndented)).toEqual([
+      'jira',
+      "'brien",
     ]);
   });
   it('keeps a name the full parser decoded as it is', () => {

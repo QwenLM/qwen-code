@@ -158,22 +158,29 @@ describe('yaml-parser', () => {
       // character of a name, and a backslash keeps a quote from closing.
       const input = [
         'servers: ["jira #1", confluence] # note',
+        "mapping: {a: 'x # y'} # note",
         'quoted: "a \\" # b" # note',
         'broken: [unclosed',
       ].join('\n');
       const result = parse(input);
       expect(result['servers']).toBe('["jira #1", confluence]');
+      expect(result['mapping']).toBe("{a: 'x # y'}");
       expect(result['quoted']).toBe('a " # b');
     });
 
     it('should cut a comment after a plain value that holds a quote', () => {
-      // #17323 R18-1: an apostrophe in a plain value opens no quoted scalar;
-      // only a quote that starts the value or a flow item does.
+      // #17323 R18-1: a plain value is read by the YAML parser, so an
+      // apostrophe in it is a character of the value wherever it stands;
+      // a quote opens a scalar only at the start of the value or of a
+      // flow item.
       const input = [
         "plain: Don't use this # it's broken",
         `feet: 5'11" # note`,
         "team: [jira, o'brien] # note",
         "quoted item: [jira, 'o''brien #1'] # note",
+        "after a comma: lists a, 'b and c # note",
+        "after a colon: it's: 'late # note",
+        'anchored: &a [x, y] # note',
         'broken: [unclosed',
       ].join('\n');
       const result = parse(input);
@@ -181,21 +188,31 @@ describe('yaml-parser', () => {
       expect(result['feet']).toBe(`5'11"`);
       expect(result['team']).toBe("[jira, o'brien]");
       expect(result['quoted item']).toBe("[jira, 'o''brien #1']");
+      expect(result['after a comma']).toBe("lists a, 'b and c");
+      expect(result['after a colon']).toBe("it's: 'late");
+      expect(result['anchored']).toBe('&a [x, y]');
     });
 
     it('should keep a value the fallback cannot decode as written', () => {
       const input = [
         "unclosed: 'jira",
+        "unclosed comment: 'jira # note",
         "inner: it's",
         'hash: a#b',
         'regex: "^\\d+$"',
+        // A block scalar's content is on the lines after its header.
+        'block: |',
+        'folded: >- # note',
         'broken: [unclosed',
       ].join('\n');
       const result = parse(input);
       expect(result['unclosed']).toBe("'jira");
+      expect(result['unclosed comment']).toBe("'jira");
       expect(result['inner']).toBe("it's");
       expect(result['hash']).toBe('a#b');
       expect(result['regex']).toBe('^\\d+$');
+      expect(result['block']).toBe('|');
+      expect(result['folded']).toBe('>-');
     });
 
     it('should handle empty input gracefully', () => {
