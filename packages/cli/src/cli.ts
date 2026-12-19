@@ -15,6 +15,7 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import semver from 'semver';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   DEFAULT_COMMAND,
@@ -591,6 +592,17 @@ async function parseYargsCommand(
 export async function runCliEntry(
   rawArgv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
+  if (
+    rawArgv.length === 1 &&
+    rawArgv[0] === '--internal-icu-probe' &&
+    isCompiledBun()
+  ) {
+    const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    if ([...segmenter.segment('q')].length !== 1) {
+      throw new Error('Intl.Segmenter failed to segment text.');
+    }
+    return;
+  }
   if (
     rawArgv[0] === 'managed-runtime-bootstrap' &&
     (rawArgv.length === 1 ||

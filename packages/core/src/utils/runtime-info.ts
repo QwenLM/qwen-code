@@ -131,6 +131,21 @@ function interpreterPathForRuntime(
   return path.join(packageRoot, ...segments[runtime]);
 }
 
+export function isCompiledBun(): boolean {
+  const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+    .Bun;
+  return isBunRuntime() && bun?.isStandaloneExecutable === true;
+}
+
+/** A compiled CLI is already the application, not a JS interpreter. */
+export function cliInvocationArgs(
+  nodeArgs: readonly string[],
+  entry: string,
+  args: readonly string[],
+): string[] {
+  return isCompiledBun() ? [...args] : [...nodeArgs, entry, ...args];
+}
+
 let cachedInterpreter: JsInterpreterCommand | undefined;
 
 /**

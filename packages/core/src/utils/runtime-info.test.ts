@@ -14,12 +14,26 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  cliInvocationArgs,
   getJsInterpreterCommand,
   isBunRuntime,
   resetJsInterpreterCacheForTests,
 } from './runtime-info.js';
+
+it('keeps the interpreter prefix only for script launches', () => {
+  const args = () => cliInvocationArgs(['--expose-gc'], 'cli.js', ['--acp']);
+  try {
+    vi.stubGlobal('process', { versions: { bun: '1.5.0' } });
+    vi.stubGlobal('Bun', { isStandaloneExecutable: false });
+    expect(args()).toEqual(['--expose-gc', 'cli.js', '--acp']);
+    vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+    expect(args()).toEqual(['--acp']);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('isBunRuntime', () => {
   it('reports the current process runtime', () => {
