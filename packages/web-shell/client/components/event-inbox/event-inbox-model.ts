@@ -190,22 +190,6 @@ export function writeInboxAckMap(ackMap: EventInboxAckMap): void {
   }
 }
 
-export type SidePaneEmbedCheck =
-  | { ok: true }
-  | { ok: false; reason: 'liveVoice' | 'removedWorktree' };
-
-export function canEmbedCardInSidePane(
-  card: Pick<SessionCard, 'sourceType' | 'sourceId' | 'worktree'>,
-): SidePaneEmbedCheck {
-  if (isLiveVoiceCard(card)) {
-    return { ok: false, reason: 'liveVoice' };
-  }
-  if (card.worktree?.worktreeRemoved) {
-    return { ok: false, reason: 'removedWorktree' };
-  }
-  return { ok: true };
-}
-
 export function makeEventInboxId(
   entityKey: string,
   kind: EventInboxKind,
