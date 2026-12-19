@@ -534,14 +534,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,017,159), -35 under the 2,174,836 row. Re-track with the same 713 / 1,713
 // margins.
 // Merging main 37cfe766aaae (through #20957's PR-watch health labels) measures
-// 2,177,483 injected JS bytes on Node 26.12.1 (component CSS 2,017,159). A
-// scratch build of pure main 37cfe766aaae measures the identical 2,177,483, so
-// the +2,682 growth over the 2,174,801 row is entirely main's (main's own
-// recorded 2,174,220 was stale and main itself exceeds its ceiling); this PR's
-// net contribution to the export renderer is 0 bytes at this base because the
-// transcript export no longer inlines the root i18n table. Re-track with the
-// same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_483;
+// 2,177,483 injected JS bytes on Node 26.12.1 (component CSS 2,017,159). The
+// +2,682 growth over the 2,174,801 row is main's (main's own recorded 2,174,220
+// was stale and main itself exceeds its ceiling). The renderer does inline the
+// translation table: reverse-applying this PR's i18n net diff on the merged
+// head measured 2,175,707, so this PR's keys contribute 1,776 bytes (an earlier
+// note claiming 0 bytes came from a scratch control whose symlinked node_modules
+// resolved workspace packages into this tree). Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 2756126b48e2 (32 commits) with this PR measures 2,177,687
+// injected JS bytes on Node 26.12.1 (component CSS 2,017,159); reverse-applying
+// this PR's i18n net diff on this merged head measures 2,175,911, again a
+// 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_687;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
