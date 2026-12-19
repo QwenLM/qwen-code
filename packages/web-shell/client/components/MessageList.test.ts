@@ -1326,6 +1326,28 @@ describe('findDisplayItemIndex', () => {
     expect(findDisplayItemIndex(items, 'g2', 'call-x')).toBe(-1);
   });
 
+  it('disambiguates repeated call ids by persisted records', () => {
+    const g1: Message = {
+      id: 'g-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-a'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const g2: Message = {
+      id: 'g-2',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-b'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const items = groupParallelAgents([g1, g2]);
+    // The call-id scan runs first (split segments keep the original id on
+    // segment 0); without records it lands on the first occurrence.
+    expect(findDisplayItemIndex(items, 'g-2', 'call_1')).toBe(0);
+    expect(findDisplayItemIndex(items, 'gone', 'call_1', ['rec-b'])).toBe(1);
+    expect(findDisplayItemIndex(items, 'gone', 'call_1')).toBe(0);
+    expect(findDisplayItemIndex(items, 'g-2')).toBe(1);
+  });
+
   it('finds tool calls grouped into a parallel agents row', () => {
     const items = groupParallelAgents([
       makeAgentToolGroup('a1'),

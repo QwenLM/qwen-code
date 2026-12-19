@@ -5,12 +5,12 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  OutputFormat,
-  type ChatRecordingFailureEvent,
-  type ChatRecordingFailureListener,
-  type Config,
+import type {
+  ChatRecordingFailureEvent,
+  ChatRecordingFailureListener,
+  Config,
 } from '@qwen-code/qwen-code-core';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { JsonOutputAdapterInterface } from './io/BaseJsonOutputAdapter.js';
 import {
   createChatRecordingFailureSystemMessage,
@@ -22,7 +22,7 @@ const { mockWriteStderrLine } = vi.hoisted(() => ({
   mockWriteStderrLine: vi.fn(),
 }));
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 

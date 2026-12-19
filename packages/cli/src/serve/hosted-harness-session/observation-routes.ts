@@ -11,7 +11,7 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { Application } from 'express';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HOSTED_UUID } from '../hosted-file-history.js';
 import { HOSTED_MODEL_API_ERROR_MESSAGES } from '../hosted-harness-model.js';
 import { inspectHostedRecovery } from '../hosted-recovery-status.js';

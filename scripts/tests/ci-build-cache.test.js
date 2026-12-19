@@ -121,6 +121,27 @@ describe('ci-build-cache', () => {
     expect(changedBy('packages/cli/src/index.ts')).toEqual(['cli']);
   });
 
+  it('tracks test inputs compiled into the shared tree', () => {
+    const graph = [
+      { name: 'audio', dir: 'packages/audio-capture', deps: [] },
+      { name: 'github', dir: 'packages/channels/github', deps: [] },
+    ];
+    const changed = (path) =>
+      changedWorkspaces(
+        hashWorkspaces(graph, [{ path, blob: 'changed' }]),
+        hashWorkspaces(graph, []),
+      );
+    expect(changed('packages/audio-capture/src/platform.test.ts')).toEqual([
+      'audio',
+    ]);
+    expect(
+      changed(
+        'packages/channels/github/src/__tests__/github-adapter-fixture.ts',
+      ),
+    ).toEqual(['github']);
+    expect(changed('packages/channels/github/src/index.test.ts')).toEqual([]);
+  });
+
   it('invalidates the exported transcript CSS when Tailwind scans a changed test', () => {
     const graph = [
       { name: 'web-shell', dir: 'packages/web-shell', deps: [] },
@@ -683,39 +704,59 @@ describe('ci-build-cache CLI', () => {
     },
   );
 
-  it('reuses only a freshly packed tree for the shard artifact', () => {
-    const fixture = makeFixture();
+  it('ships current runtime outputs without CLI/core test copies or compiler state', () => {
+    const fixture = makeFixture(['cli', 'core', 'other']);
+    const { repo } = fixture;
     try {
       const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
       const archive = ci.jobs.test_build.steps.find(
         (step) => step.name === 'Archive the built tree',
       );
-      const cache = join(fixture.repo, '.qwen-build-cache');
-      fixture.run('pack', cache);
-      const output = 'packages/a/dist/out.js';
-      writeFileSync(join(fixture.repo, output), 'rebuilt');
-      const runnerTemp = dirname(fixture.repo);
-      const artifact = join(runnerTemp, 'unit-test-tree.tgz');
-      const run = (outcome) => {
-        execFileSync('bash', ['-eo', 'pipefail', '-c', archive.run], {
-          cwd: fixture.repo,
-          env: {
-            ...process.env,
-            RUNNER_TEMP: runnerTemp,
-            PACK_OUTCOME: outcome,
-          },
-        });
-        return execFileSync('tar', ['-xOzf', artifact, output], {
+      const files = [
+        'index.js',
+        'index.js.map',
+        'index.d.ts',
+        'index.d.ts.map',
+      ];
+      for (const name of ['cli', 'core']) {
+        const dir = join(repo, 'packages', name, 'dist/src/nested');
+        mkdirSync(dir, { recursive: true });
+        for (const file of files) {
+          writeFileSync(join(dir, file), 'runtime');
+          writeFileSync(
+            join(dir, file.replace('index.', 'index.test.')),
+            'test',
+          );
+        }
+        writeFileSync(join(dir, 'tsconfig.tsbuildinfo'), 'state');
+      }
+      const otherTest = 'packages/other/dist/src/index.test.js';
+      mkdirSync(dirname(join(repo, otherTest)));
+      writeFileSync(join(repo, otherTest), 'other');
+      fixture.run('pack', join(repo, '.qwen-build-cache'));
+      writeFileSync(join(repo, 'packages/cli/dist/out.js'), 'rebuilt');
+      mkdirSync(join(repo, 'scripts'));
+      copyFileSync(scriptPath, join(repo, 'scripts/ci-build-cache.mjs'));
+      const runnerTemp = dirname(repo);
+      execFileSync('bash', ['-eo', 'pipefail', '-c', archive.run], {
+        cwd: repo,
+        env: { ...process.env, RUNNER_TEMP: runnerTemp },
+      });
+      const artifact = join(runnerTemp, 'unit-test-tree.tar.xz');
+      const listed = execFileSync('tar', ['-tJf', artifact], {
+        encoding: 'utf8',
+      }).split('\n');
+      expect(listed.some((p) => p.endsWith('.tsbuildinfo'))).toBe(false);
+      expect(listed.filter((p) => p.includes('.test.'))).toEqual([otherTest]);
+      for (const name of ['cli', 'core']) {
+        for (const file of files)
+          expect(listed).toContain(`packages/${name}/dist/src/nested/${file}`);
+      }
+      expect(
+        execFileSync('tar', ['-xOJf', artifact, 'packages/cli/dist/out.js'], {
           encoding: 'utf8',
-        });
-      };
-      expect(run('success')).toBe('a built\n');
-      mkdirSync(join(fixture.repo, 'scripts'));
-      copyFileSync(
-        scriptPath,
-        join(fixture.repo, 'scripts/ci-build-cache.mjs'),
-      );
-      expect(run('skipped')).toBe('rebuilt');
+        }),
+      ).toBe('rebuilt');
     } finally {
       fixture.cleanup();
     }

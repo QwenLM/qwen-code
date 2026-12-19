@@ -12,6 +12,14 @@ public enum ManagedSchemaProjection {
     ARTIFACT(
             "artifact_id, result_id, scope_ref, descriptor_json, publication_id, binding_json, "
                     + "manifest_ref_json, stream_id, creation_sequence"),
+    SESSION_DELIVERABLE(
+            "tenant_id, session_id, deliverable_id, dedupe_key, kind, storage, source, status, "
+                    + "content_status, title, description, workspace_path, managed_id, url, mime_type, "
+                    + "size_bytes, sha256, object_key, metadata_json, revision, latest_turn_id, "
+                    + "tool_name, tool_call_id, hook_event_name, gmt_create, gmt_modified, version"),
+    SESSION_DELIVERABLE_TURN(
+            "tenant_id, session_id, deliverable_id, turn_id, action, revision, source, "
+                    + "tool_name, tool_call_id, hook_event_name, occurred_at"),
     CHANNEL_BINDING(
             "tenant_id, channel_id, route_id, session_id, scope_kind, sender_id, chat_id, "
                     + "thread_id, gmt_create"),
@@ -139,12 +147,12 @@ public enum ManagedSchemaProjection {
                     + "retirement_operation_id, retirement_generation, retired_at, is_recovery_protected, "
                     + "is_resource_gc_completed, is_publication_retention_registered, model_id, model_revision, "
                     + "model_config_digest, model_config_key_id, model_config_ciphertext, "
-                    + "selected_approval_mode, approval_revision, is_plan_enabled, permission_rules_json, public_child_agents_version, harness_instance_id, "
+                    + "selected_approval_mode, approval_revision, is_plan_enabled, permission_rules_json, public_child_agents_version, external_package_child_proof_json, harness_instance_id, "
                     + "harness_owner_boot_id, harness_placement_epoch, harness_placement_state, "
                     + "harness_claim_requested_at, harness_claim_reserved_until, is_harness_pull_held"),
     SESSION_HEAD(
             "tenant_id, workspace_id, session_id, has_activity_diagnostics, state, writer_generation, "
-                    + "writer_id, writer_lease_until, lease_token_hash, journal_revision, "
+                    + "writer_id, writer_lease_until, writer_boot_epoch, lease_token_hash, journal_revision, "
                     + "committed_sequence, last_commit_digest, activation_epoch, "
                     + "latest_checkpoint_resource_id, compacted_through_revision, packed_through_revision, recovery_status, "
                     + "recovery_detail_code, gmt_create, gmt_modified, activation_id, "
@@ -169,7 +177,7 @@ public enum ManagedSchemaProjection {
                     + "hook_ordinal, hook_definition_id, hook_definition_revision, record_kind, state, action_id, action_version, "
                     + "decision_receipt_id, decision_digest, prompt_id, turn_id, options_json"),
     STORAGE(
-            "tenant_id, storage_id, physical_id, "
+            "tenant_id, storage_id, physical_id, alias_path_hash, "
                     + "registration_state, storage_kind, registration_revision, registration_json, "
                     + "fence_operation_id, mount_revision, gmt_create, gmt_modified"),
     STORAGE_OWNER(
@@ -188,7 +196,8 @@ public enum ManagedSchemaProjection {
                     + "execution_state, execution_status, result_json, last_sequence, is_cancel_requested, "
                     + "dispatch_owner, dispatch_lease_until, dispatch_generation, record_version, "
                     + "settled_at, abandoned_at, loss_evidence_id, authorized_dispatch_generation, "
-                    + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class"),
+                    + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class, "
+                    + "phase_timings_json"),
     TURN(
             "tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, "
                     + "is_submission_attempted, harness_event_epoch, harness_last_event_id, "
@@ -197,7 +206,7 @@ public enum ManagedSchemaProjection {
                     + "completed_at, version, retry_count, consecutive_failures, "
                     + "budget_exempt_failures, retry_after, model_id, model_revision, "
                     + "approval_mode, approval_revision, is_plan_enabled, permission_rules_json, "
-                    + "traceparent, tracestate");
+                    + "traceparent, tracestate, phase_timings_json");
 
     private final String columns;
 

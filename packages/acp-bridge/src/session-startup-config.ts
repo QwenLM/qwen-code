@@ -9,6 +9,12 @@ import {
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_CRON_TASK_ROUTING_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  extractAutomaticMemoryMeta,
+  isValidSessionAutomaticMemoryPolicy,
+  stripInternalAutomaticMemoryMeta,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+export { extractAutomaticMemoryMeta, stripInternalAutomaticMemoryMeta };
 import type { AcpSessionBridge } from './bridgeTypes.js';
 
 export interface SessionStartupConfig {
@@ -145,7 +151,7 @@ export async function applySessionStartupConfig(
   const modelServiceId = model.configOptions?.find(
     (option) => option.id === 'model',
   )?.currentValue;
-  if (!modelServiceId) {
+  if (typeof modelServiceId !== 'string' || !modelServiceId) {
     throw new SessionStartupConfigError(
       'startup_config_rejected',
       'The session did not confirm its model selection.',
@@ -221,10 +227,54 @@ export function validateStartupPlanMode(req: {
   }
 }
 
+export function validateStartupAutomaticMemory(req: {
+  automaticMemory?: unknown;
+  sessionScope?: string;
+}): void {
+  if (req.automaticMemory === undefined) return;
+  if (!isValidSessionAutomaticMemoryPolicy(req.automaticMemory)) {
+    throw new Error(
+      '`automaticMemory` must be "default" or "off" when provided',
+    );
+  }
+  if (req.automaticMemory === 'off' && req.sessionScope === 'single') {
+    throw new Error(
+      '`automaticMemory` "off" cannot be combined with sessionScope "single"',
+    );
+  }
+}
+
+export async function confirmStartupAutomaticMemory(
+  requested: 'default' | 'off' | undefined,
+  entry: {
+    sessionId: string;
+    automaticMemory?: 'on' | 'off';
+    automaticMemoryOptOut?: boolean;
+  },
+  closeUnconfirmed: () => Promise<void>,
+  onTeardownFailed?: () => void,
+): Promise<void> {
+  if (requested !== 'off') return;
+  if (entry.automaticMemory !== 'off') {
+    try {
+      await closeUnconfirmed();
+    } catch {
+      onTeardownFailed?.();
+    }
+    throw new SessionStartupConfigError(
+      'startup_config_rejected',
+      'Agent did not confirm automaticMemory "off".',
+      entry.sessionId,
+    );
+  }
+  entry.automaticMemoryOptOut = true;
+}
+
 export function resolveStartupScope(
   req: {
     sessionId?: string;
     planMode?: unknown;
+    automaticMemory?: unknown;
     sessionScope?: string;
     approvalMode?: string;
   },
@@ -232,9 +282,11 @@ export function resolveStartupScope(
   defaultScope: 'single' | 'thread',
 ): 'single' | 'thread' {
   validateStartupPlanMode(req);
+  validateStartupAutomaticMemory(req);
   return req.sessionId !== undefined ||
     startupConfig !== undefined ||
-    req.planMode === true
+    req.planMode === true ||
+    req.automaticMemory === 'off'
     ? 'thread'
     : ((req.sessionScope as 'single' | 'thread' | undefined) ?? defaultScope);
 }
@@ -243,6 +295,7 @@ export function parseStartupOptions(
   req: {
     sessionId?: string;
     planMode?: unknown;
+    automaticMemory?: unknown;
     sessionScope?: string;
     approvalMode?: string;
     startupConfig?: unknown;
@@ -285,4 +338,18 @@ export function assertStartupPlanModeApplied(
       session.sessionId,
     );
   }
+}
+
+export function modelIdFromConfigOptionResponse(response: {
+  configOptions?: unknown;
+}): string | undefined {
+  const options = response.configOptions as
+    | Array<{ id?: string; currentValue?: unknown }>
+    | undefined;
+  const current = options?.find(
+    (option) => option.id === 'model',
+  )?.currentValue;
+  return typeof current === 'string' && current.length > 0
+    ? current
+    : undefined;
 }

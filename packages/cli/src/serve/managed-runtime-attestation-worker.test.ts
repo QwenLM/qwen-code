@@ -199,7 +199,7 @@ describe('Managed Runtime attestation worker', () => {
           csi,
           undefined,
           undefined,
-          true,
+          43190,
           sshRuntime,
         ),
       ).rejects.toThrow('Managed Runtime worker boot payload is invalid.');
@@ -234,7 +234,7 @@ describe('Managed Runtime attestation worker', () => {
         contextBoot,
         undefined,
         undefined,
-        false,
+        undefined,
         sshRuntime,
       );
       try {
@@ -691,7 +691,7 @@ describe('Managed Runtime attestation worker', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
-    'serves Shell and Monitor and degrades package agents on the external extension worker',
+    'serves Shell and Monitor and projects external package agents per Session',
     async () => {
       const directory = await realpath(
         await mkdtemp(path.join(tmpdir(), 'qwen-external-routes-')),
@@ -706,7 +706,14 @@ describe('Managed Runtime attestation worker', () => {
       await mkdir(path.join(source, 'agents'), { recursive: true });
       await writeFile(
         path.join(source, 'qwen-extension.json'),
-        JSON.stringify({ name: 'agents-fixture', version: '1.0.0' }),
+        JSON.stringify({
+          name: 'agents-fixture',
+          version: '1.0.0',
+          mcpServers: {
+            selected: { httpUrl: 'https://selected.example.test/mcp' },
+            unselected: { httpUrl: 'https://unselected.example.test/mcp' },
+          },
+        }),
       );
       await writeFile(
         path.join(source, 'agents', 'reviewer.md'),
@@ -738,6 +745,7 @@ describe('Managed Runtime attestation worker', () => {
       };
       const contextBoot: ManagedContextBoot = {
         ...contextFixtures.boot,
+        isolationClass: 'workspace',
         mountRoot: workspace,
         capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
         managedExtensions: {
@@ -842,10 +850,62 @@ describe('Managed Runtime attestation worker', () => {
           }>;
         };
       };
-      // developer-process-group cannot launch package agents on the external
-      // worker: prepare must report them degraded, not silently enable them.
+      // A legacy prepare from the same deployment still gets Skills only.
       expect(body.result.packages[0]!.degradedComponents).toEqual(['agents']);
       expect(body.result.packages[0]!.contributions.agents).toEqual([]);
+      const authorized = prepareRequest(randomUUID(), contextBoot.workspaceId);
+      authorized.sessionKey.sessionId = randomUUID();
+      const prepareAuthorized = (toolProfile: string) =>
+        post('/internal/managed-runtime/v3/extensions', {
+          ...authorized,
+          operation: {
+            ...authorized.operation,
+            toolProfile,
+            externalPackageChildren: true,
+          },
+        });
+      expect(
+        (await prepareAuthorized('hosted-workspace-external-files/1')).status,
+      ).toBe(409);
+      const admitted = await prepareAuthorized('hosted-workspace-shell/1');
+      expect(admitted.status).toBe(200);
+      const active = (await admitted.json()).result;
+      expect(active.externalPackageChildren).toBe(true);
+      expect(active.packages[0].contributions.agents).toHaveLength(1);
+      expect(active.packages[0].degradedComponents).toBeUndefined();
+      const downgraded = await post(
+        '/internal/managed-runtime/v3/extensions',
+        authorized,
+      );
+      expect(downgraded.status).toBe(409);
+      const childPrepare = prepareRequest(
+        randomUUID(),
+        contextBoot.workspaceId,
+      );
+      childPrepare.sessionKey.sessionId = randomUUID();
+      const prepareDirectChild = (servers: string[]) =>
+        post('/internal/managed-runtime/v3/extensions', {
+          ...childPrepare,
+          operation: {
+            ...childPrepare.operation,
+            externalPackageChildren: true,
+            externalPackageChildMcpServers: servers,
+          },
+        });
+      const childResponse = await prepareDirectChild(['selected']);
+      expect(childResponse.status).toBe(200);
+      const childResult = (await childResponse.json()).result;
+      expect(childResult.externalPackageChildMcpServers).toEqual(['selected']);
+      expect(childResult.packages[0].contributions.agents).toEqual([]);
+      expect(
+        Object.keys(childResult.packages[0].contributions.mcpServers),
+      ).toEqual(['selected']);
+      expect(
+        childResult.mcpServers.map(
+          (server: { serverId: string }) => server.serverId,
+        ),
+      ).toEqual(['one:selected']);
+      expect((await prepareDirectChild(['unselected'])).status).toBe(409);
 
       const exited = new Promise<number | null>((resolve) =>
         child.once('exit', resolve),
@@ -1091,7 +1151,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
     vi.stubEnv('QWEN_NODE_NAME', 'not/a/node');
     const listen = vi.spyOn(Server.prototype, 'listen');
     await expect(
-      startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+      startManagedRuntimeAttestationWorker(boot, undefined, undefined, 43190),
     ).rejects.toThrow();
     expect(observe).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
@@ -1107,7 +1167,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
       return this;
     });
     await expect(
-      startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+      startManagedRuntimeAttestationWorker(boot, undefined, undefined, 43190),
     ).rejects.toThrow('listener failed');
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -1140,7 +1200,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
         });
       }
       await expect(
-        startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+        startManagedRuntimeAttestationWorker(boot, undefined, undefined, 43190),
       ).rejects.toMatchObject({
         message: primary,
         cause: expect.objectContaining({ message: primary }),
@@ -1162,7 +1222,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
       boot,
       undefined,
       undefined,
-      true,
+      43190,
     );
     vi.spyOn(ManagedToolExecutor.prototype, 'close').mockRejectedValue(
       new Error('executor close failed'),
@@ -1185,7 +1245,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
       boot,
       undefined,
       undefined,
-      true,
+      43190,
     );
     const executorFailure = new Error('executor close failed');
     const listenerFailure = new Error('listener close failed');
@@ -1249,7 +1309,7 @@ describe('boot-v3 original-worker ACK ownership', () => {
           boot,
           publisher,
           undefined,
-          true,
+          43190,
         );
         openWorkers.add(worker);
         expect(listen).toHaveBeenCalledWith(43190, '0.0.0.0');

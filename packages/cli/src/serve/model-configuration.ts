@@ -21,11 +21,14 @@ import {
 import {
   buildSubscriptionModelProviders,
   getSubscriptionModelConfig,
-} from '../config/subscription-model-persistence.js';
+} from '@qwen-code/serve/support/config/subscription-model-persistence.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
-import { LoadedSettings, SettingScope } from '../config/settings.js';
-import { getWritableScopes } from '../config/modelProvidersScope.js';
+import {
+  LoadedSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
+import { getWritableScopes } from '@qwen-code/settings/config/modelProvidersScope.js';
 import { publicProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 
 function modelKey(

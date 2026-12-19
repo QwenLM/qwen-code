@@ -73,12 +73,15 @@ eventTransport:
   namespace: ''
   # Enable TLS on the RocketMQ gRPC client. Set to false only for plaintext internal proxies on trusted networks.
   sslEnabled: true
-  # Pre-created LITE consumer groups and shared wake bootstrap LiteTopic.
+  # Pre-created LITE consumer groups and shared wake bootstrap LiteTopic shards.
   capabilityProbeGroup: 'qwen-managed-journal-capability-probe'
   wakeBootstrapLiteTopic: 'qwen-wake-bootstrap'
+  wakeBootstrapShards: 16
   wakeBootstrapGroup: 'qwen-managed-wake-bootstrap'
   ownerGroup: 'qwen-managed-session-owner'
   ownerReconcileInterval: '1s'
+  # Bounded in-memory producer retry buffer capacity during broker outages (0 disables buffering).
+  producerRetryBufferCapacity: 1024
   # Optional existing Secret in the release namespace with `access-key` and `secret-key` for RocketMQ ACL.
   existingSecret: ''
 

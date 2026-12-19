@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -33,6 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -266,39 +268,59 @@ public class HarnessPoolConnector implements HarnessConnector {
         long startedAt = System.nanoTime();
         long claimFoundAt = -1L;
         long deadline = startedAt + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
-        String outcome = "closed";
+        String outcome = "error";
+        Placement claimed = null;
         try (var span = tracer.spanBuilder("managed_agent.turn.claim_wait")
                 .attribute("managed_agent.tenant_id", tenant)
                 .attribute("session.id", session)
                 .start();
                 var signal = waits.claim(tenant, session)) {
-            while (!closed) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
+            try {
+                while (!closed) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) {
+                        span.setAttribute("managed_agent.claimed", false);
+                        outcome = "timed_out";
+                        span.setAttribute("managed_agent.outcome", outcome);
+                        return null;
+                    }
+                    signal.await(remaining);
+                    Holder holder = placements.holder(tenant, session);
+                    if (pullHeld(holder) && holder.live()) {
+                        claimFoundAt = System.nanoTime();
+                        claimed = holder.placement();
+                        span.setAttribute("managed_agent.claimed", true);
+                        span.setAttribute("managed_agent.placement_epoch", claimed.epoch());
+                        span.setAttribute("managed_agent.harness.instance_id", claimed.instanceId());
+                        outcome = "claimed";
+                        span.setAttribute("managed_agent.outcome", outcome);
+                        break;
+                    }
+                }
+                if (claimed == null && closed) {
+                    outcome = "closed";
                     span.setAttribute("managed_agent.claimed", false);
-                    outcome = "timed_out";
-                    return null;
+                    span.setAttribute("managed_agent.outcome", outcome);
                 }
-                signal.await(remaining);
-                Holder holder = placements.holder(tenant, session);
-                if (pullHeld(holder) && holder.live()) {
-                    claimFoundAt = System.nanoTime();
-                    Placement placement = holder.placement();
-                    span.setAttribute("managed_agent.claimed", true);
-                    span.setAttribute("managed_agent.placement_epoch", placement.epoch());
-                    span.setAttribute("managed_agent.harness.instance_id", placement.instanceId());
-                    outcome = "claimed";
-                    return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
-                }
+            } catch (InterruptedException interrupted) {
+                outcome = "interrupted";
+                span.setAttribute("managed_agent.outcome", outcome);
+                span.recordSafeError(interrupted);
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException error) {
+                outcome = "error";
+                span.setAttribute("managed_agent.outcome", outcome);
+                span.recordSafeError(error);
+                throw error;
             }
-        } catch (InterruptedException interrupted) {
-            outcome = "interrupted";
-            Thread.currentThread().interrupt();
         } finally {
             long endAt = claimFoundAt >= 0 ? claimFoundAt : System.nanoTime();
-            metrics.recordTurnClaimWait(outcome, Math.max(0L, endAt - startedAt));
+            long waitNanos = Math.max(0L, endAt - startedAt);
+            metrics.recordTurnClaimWait(outcome, waitNanos);
+            TurnPhaseTimingCollector.recordClaimWaitMs(TimeUnit.NANOSECONDS.toMillis(waitNanos));
         }
-        return null;
+        return claimed == null ? null
+                : new Selected(claimed, channel(claimed), poolCall(tenant, session, claimed));
     }
 
     private static boolean pullHeld(Holder holder) {
@@ -406,10 +428,12 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     private HostedHarnessClient channelClient(HarnessRequestChannel transport) {
         var settings = properties.getHarness();
+        // Pull holders are evicted by cleanup() placement checks and per-RPC failures;
+        // per-session SDK heartbeats over the SQL request tunnel renew nothing and contend with turns.
         return HostedHarnessClient.builder().baseUri(CHANNEL_URI).httpClient(transport)
                 .bearerToken(settings.getToken()).capabilityDigest(settings.getCapabilityDigest())
                 .requestTimeout(settings.getRequestTimeout()).loadTimeout(settings.getLoadTimeout())
-                .heartbeatInterval(settings.getHeartbeatInterval()).build();
+                .heartbeatInterval(Duration.ZERO).build();
     }
 
     private static HarnessContract contractOf(HostedHarnessCapabilities capabilities) {
@@ -1063,6 +1087,13 @@ public class HarnessPoolConnector implements HarnessConnector {
         return negotiated != null
                 && HarnessFeature.PUBLIC_CHILD_AGENTS.in(negotiated.features())
                 && supportsLifecycle(WorkspaceToolProfiles.SHELL);
+    }
+
+    @Override
+    public boolean supportsExternalPackageChildAgents() {
+        HarnessContract negotiated = activeContract();
+        return negotiated != null && HarnessFeature.EXTERNAL_PACKAGE_CHILDREN.in(negotiated.features())
+                && negotiated.lifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
     }
 
     @Override

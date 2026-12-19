@@ -17,7 +17,7 @@
 //   host-assets   after unpacking a tree built on another host, recopy the
 //                 bundle's platform-specific assets for this host
 //
-// A workspace's shared hash covers its tracked production files, the
+// A workspace's shared hash covers its tracked build inputs, the
 // global inputs every build shares, and the hashes of the
 // workspaces it depends on, so a change rebuilds its dependents too.
 
@@ -46,9 +46,21 @@ const splitOutputs = ['core', 'cli', 'web-shell'];
 // Not built by the root build, as in scripts/build.js.
 const UNBUILT = new Set(['@qwen-code/mobile-mcp']);
 
+// These builds compile test sources into the shared tree. Core and CLI
+// instead include tests in their separate output keys.
+const compiledTestDirs = new Set([
+  'packages/acp-bridge',
+  'packages/audio-capture',
+  'packages/harness/cli',
+  'packages/harness/core',
+  'packages/harness/resource',
+  'packages/serve',
+  'packages/settings',
+]);
+
 export const isTestFile = (file) =>
   // These channels compile spec files and helpers under __tests__ too.
-  /^packages\/channels\/(aone|msteams|base)\/src\//.test(file)
+  /^packages\/channels\/(aone|msteams|base|github)\/src\//.test(file)
     ? file.endsWith('.test.ts')
     : /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) ||
       /(^|\/)(__tests__|__snapshots__)\//.test(file);
@@ -109,17 +121,19 @@ export function hashWorkspaces(workspaces, files, includeTests = false) {
   // Longest directory first, so a nested workspace claims its own files.
   const byDir = [...workspaces].sort((a, b) => b.dir.length - a.dir.length);
   for (const { path, blob } of files) {
+    const owner = byDir.find((w) => path.startsWith(`${w.dir}/`));
+    if (!owner) continue;
     // The companion checks tests. Tailwind scans Web Shell tests for CSS
     // that web-templates embeds in the exported transcript.
     if (
       !includeTests &&
       isTestFile(path) &&
-      !path.startsWith('packages/web-shell/') &&
-      !path.startsWith('packages/vscode-ide-companion/')
+      owner.dir !== 'packages/web-shell' &&
+      owner.dir !== 'packages/vscode-ide-companion' &&
+      !(compiledTestDirs.has(owner.dir) && path.startsWith(`${owner.dir}/src/`))
     )
       continue;
-    const owner = byDir.find((w) => path.startsWith(`${w.dir}/`));
-    if (owner) own.get(owner.name).update(`${path}\0${blob}\n`);
+    own.get(owner.name).update(`${path}\0${blob}\n`);
   }
   const byName = new Map(workspaces.map((w) => [w.name, w]));
   const hashes = {};

@@ -207,9 +207,10 @@ export interface EventBusOptions {
    */
   onLastSubscriberRemoved?: () => void;
   /**
-   * Invoked synchronously on every accepted `publish()` (before summary-mode
-   * filtering) while the bus is open. Exceptions are swallowed to preserve the
-   * publish never-throws contract.
+   * Invoked synchronously on every `publish()` attempt on an open bus, before
+   * the acceptance gate and summary-mode filtering, so a publish that is later
+   * rejected still notifies. Exceptions are swallowed to preserve the publish
+   * never-throws contract.
    */
   onPublish?: (event: Omit<BridgeEvent, 'id' | 'v'>) => void;
   /**

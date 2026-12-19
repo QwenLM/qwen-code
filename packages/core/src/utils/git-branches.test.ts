@@ -352,6 +352,7 @@ describe('gitEnv (R12 env isolation)', () => {
       GIT_COMMITTER_EMAIL: 'bot@example.invalid',
       GIT_SSL_CAINFO: '/operator/ca.pem',
       GIT_SSL_CAPATH: '/operator/certs',
+      GIT_CEILING_DIRECTORIES: '/operator/ceiling',
       GIT_DIR: '/elsewhere/.git',
     });
     expect(env).toMatchObject({
@@ -361,6 +362,7 @@ describe('gitEnv (R12 env isolation)', () => {
       GIT_COMMITTER_EMAIL: 'bot@example.invalid',
       GIT_SSL_CAINFO: '/operator/ca.pem',
       GIT_SSL_CAPATH: '/operator/certs',
+      GIT_CEILING_DIRECTORIES: '/operator/ceiling',
     });
     expect(env['GIT_DIR']).toBeUndefined();
   });
@@ -709,7 +711,7 @@ describe('fetchGitBranches recent branches', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'spawns only 2 git processes on a normal branch instead of 6',
+    'spawns 3 parallel git processes (heads, lightweight remotes+tags, reflog) on a normal branch instead of 6',
     async () => {
       const dir = makeRepo();
       addRemote(dir, 'origin', '-u', 'origin', 'master');
@@ -739,10 +741,21 @@ describe('fetchGitBranches recent branches', () => {
         .trim()
         .split('\n')
         .filter(Boolean);
-      expect(invocations).toHaveLength(2);
-      expect(invocations.some((cmd) => cmd.startsWith('for-each-ref '))).toBe(
-        true,
+      expect(invocations).toHaveLength(3);
+      const headsCmd = invocations.find(
+        (cmd) =>
+          cmd.startsWith('for-each-ref ') && cmd.includes(' refs/heads/'),
       );
+      const remotesTagsCmd = invocations.find(
+        (cmd) =>
+          cmd.startsWith('for-each-ref ') &&
+          cmd.includes(' refs/remotes/') &&
+          cmd.includes(' refs/tags/'),
+      );
+      expect(headsCmd).toBeDefined();
+      expect(remotesTagsCmd).toBeDefined();
+      expect(remotesTagsCmd).not.toContain('%(upstream:track');
+      expect(remotesTagsCmd).not.toContain('%(push:track');
       expect(invocations.some((cmd) => cmd.startsWith('reflog '))).toBe(true);
     },
   );

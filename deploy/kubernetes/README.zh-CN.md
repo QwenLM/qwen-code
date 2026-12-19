@@ -350,6 +350,9 @@ eventTransport:
   sslEnabled: true
   # 可选的已有 Secret，需包含 access-key 与 secret-key（仅在创建 Secret 后取消注释）。
   # existingSecret: rocketmq-acl
+  # 可选的分片数与生产者有界重试缓冲默认值：
+  wakeBootstrapShards: 16
+  producerRetryBufferCapacity: 1024
 ```
 
 仅在已创建该 Secret 后设置 `eventTransport.existingSecret`，代理无需 ACL 时请省略，
@@ -360,6 +363,19 @@ eventTransport:
 - **容器与密钥隔离**：`QWEN_MANAGED_AGENT_EVENT_TRANSPORT_*` 环境变量与 ACL
   `secretKeyRef` 仅注入 `server` 容器，绝不暴露给 `web` sidecar 或
   `<release>-harness` Pod。
+- **唤醒引导分片与 broker 死客户端过期**：`eventTransport.wakeBootstrapShards`
+  （范围 `1..256`，默认 `16`）按 Session id 将 `wake.requested` 通知分散到
+  `<wakeBootstrapLiteTopic>-0` .. `-(N-1)`（`1` 时直接使用基础名称）。Helm 渲染与
+  服务端启动均会拦截最长派生分片名超过 RocketMQ 64 字符上限的配置。当某个服务端 Pod
+  持有未确认唤醒期间崩溃时，仅该分片等待 broker 死客户端过期（`channelExpiredTimeout`，
+  默认 2 分钟；自建 broker 如需更短单分片重投窗口可下调该参数，同时 SQL `WakeRecovery`
+  仍每 2 秒独立兜底待处理唤醒）。
+- **生产者有界重试缓冲**：`eventTransport.producerRetryBufferCapacity`
+  （范围 `0..65536`，默认 `1024`；`0` 表示关闭缓冲）在 broker 降级或瞬态发送失败期间
+  保留待发发送（每条分片 `wake.requested` 占用 2 个条目：Session LiteTopic 与引导分片），
+  恢复后按单条探测指数退避（1 秒 → 15 秒）异步排空。Actuator 可选的 `eventTransport`
+  健康详情暴露 `bufferedEnvelopes` 与 `droppedEnvelopes`（统计所有未送达即放弃的信封：
+  缓冲溢出、永久 4xx 拒绝/构造失败、`capacity = 0` 丢弃及停机释放）。
 - **软降级启动与就绪探针隔离**：`eventTransport` 刻意不加入
   `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE`
   （保持为 `readinessState,db,harnessContract`）。当服务端 Pod 启动或滚动升级期间
@@ -374,11 +390,14 @@ eventTransport:
 1. 使用 `server.replicas: 2`、`harness.replicas: 2` 且 `eventTransport.enabled: true`
    部署，执行 `smoke.mjs` 验证跨副本正常完成 Turn，并确认服务端日志无 EventTransport
    告警（开启健康详情时也可通过 `port-forward` 查看 `/actuator/health`）。
-2. 验证 broker 不可达韧性：使用临时 `NetworkPolicy` 阻断服务端 Pod 访问 RocketMQ
-   proxy，执行 `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`，
-   确认新服务端 Pod 正常进入 `Ready`、日志出现 `event-transport broker unreachable` 且
-   `smoke.mjs` 仍可完成 Turn；随后解除阻断，确认无需重启 Pod 即可在日志中看到
-   `event-transport connected to broker`。
+2. 验证 broker 不可达韧性与缓冲排空：使用临时 `NetworkPolicy` 阻断服务端 Pod 访问
+   RocketMQ proxy，执行
+   `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`，确认新服务端
+   Pod 正常进入 `Ready`、日志出现 `event-transport broker unreachable`、`smoke.mjs` 仍可
+   完成 Turn 并进入重试缓冲（`bufferedEnvelopes > 0`）；随后解除阻断，确认无需重启 Pod
+   即可在日志中看到 `event-transport connected to broker` 且 `bufferedEnvelopes` 排空归零。
+3. 验证唤醒引导分片隔离：强杀单个服务端 Pod 同时发起新 Session，确认路由到其他分片的
+   Session 可立即在存活 Pod 上激活，无需等待 RocketMQ 死客户端过期。
 
 ## 验证 Session
 

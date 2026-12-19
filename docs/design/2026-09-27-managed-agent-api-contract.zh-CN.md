@@ -175,7 +175,8 @@ Workspace 请求覆盖四条发现路由、当前页外的默认 Workspace，以
 `client/components/managed/generated/managed-agent-api.ts`。运行
 `openapi-typescript` 之前，它会：
 
-- 只保留未标为 `planned` 的 `WebShell` operation；
+- 保留未标为 `planned` 的 `WebShell` operation，以及明确消费的 Public operation
+  （目前为 `getSessionHookCatalog`），包括其 path-level parameters；
 - 删除 `planned` 参数与属性，并从 `required` 中移除；
 - 只保留这些 operation 引用到的 component。
 
