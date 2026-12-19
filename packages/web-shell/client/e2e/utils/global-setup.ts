@@ -106,7 +106,10 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
       Array.from({ length: workerCount }, async () => {
         while (cursor < frontier.length && Date.now() < deadline) {
           const path = frontier[cursor++]!;
-          const crawl = !path.startsWith('/node_modules/.vite/');
+          // Vite's root is `client/`, so optimized deps resolve outside root as
+          // `/@fs/<abs>/.../node_modules/.vite/deps/...` rather than a bare
+          // `/node_modules/.vite/` prefix.
+          const crawl = !path.includes('/node_modules/.vite/');
           const result = await fetchModule(
             origin,
             path,

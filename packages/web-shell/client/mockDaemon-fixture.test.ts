@@ -8,6 +8,7 @@ import type {
   DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import globalSetup from './e2e/utils/global-setup';
+import playwrightConfig from '../playwright.config';
 import {
   createWebShellDaemonScenario,
   daemonUrlPattern,
@@ -300,6 +301,7 @@ describe('mockDaemon route scoping and reinstall cleanup', () => {
     `${origin}/standalone/sessions/`,
     `${origin}/workspace/extensions/`,
     'http://127.0.0.1:4171/daemon/status',
+    'http://127x0x0x1:5174/health',
   ];
 
   it('matches every daemon endpoint with or without query strings', () => {
@@ -314,6 +316,12 @@ describe('mockDaemon route scoping and reinstall cleanup', () => {
 
   it('leaves Vite modules, SPA document routes, query-smuggled paths, and foreign origins unmatched', () => {
     expect(nonDaemonUrls.filter((url) => pattern.test(url))).toEqual([]);
+    const sameOriginNonDaemonPaths = nonDaemonUrls
+      .filter((url) => url.startsWith(`${origin}/`))
+      .map((url) => new URL(url).pathname);
+    expect(
+      sameOriginNonDaemonPaths.filter((path) => isDaemonPath(path)),
+    ).toEqual([]);
     expect(isDaemonPath('/workspaces/%ZZ/sessions')).toBe(false);
     expect(isDaemonPath('/workspace/foo/sessions/live-state')).toBe(false);
   });
@@ -391,8 +399,11 @@ describe('globalSetup Vite dev-server warmup', () => {
     return { projects: [{ use: { baseURL } }] } as unknown as FullConfig;
   }
 
-  it('warms transitive static Vite modules while skipping Vite client, pre-bundled dep internals, and daemon paths', async () => {
+  it('warms transitive static Vite modules while skipping Vite client, pre-bundled dep internals, and non-module paths', async () => {
     const seen: string[] = [];
+    const fsDepPath =
+      '/@fs/repo/packages/web-shell/node_modules/.vite/deps/react.js?v=abc';
+    const bareDepPath = '/node_modules/.vite/deps/bare.js?v=abc';
     const modules: Record<string, string> = {
       '/main.tsx': [
         'import "/@vite/client";',
@@ -400,14 +411,15 @@ describe('globalSetup Vite dev-server warmup', () => {
         'import { App } from "/App.tsx";',
       ].join('\n'),
       '/App.tsx': [
-        'import "/node_modules/.vite/deps/react.js?v=abc";',
+        `import "${fsDepPath}";`,
+        `import "${bareDepPath}";`,
         'import { leaf } from "/components/Leaf.tsx";',
         'const doc = `load from "/daemon/status", import "/health", import "//external.invalid/evil.js"`;',
       ].join('\n'),
       '/styles/globals.css': 'export default "";',
       '/components/Leaf.tsx': 'export const leaf = 1;',
-      '/node_modules/.vite/deps/react.js?v=abc':
-        'import "/should-not-crawl-inside-dep.ts";',
+      [fsDepPath]: 'import "/should-not-crawl-inside-fs-dep.ts";',
+      [bareDepPath]: 'import "/should-not-crawl-inside-bare-dep.ts";',
     };
 
     await withStubServer(
@@ -434,12 +446,38 @@ describe('globalSetup Vite dev-server warmup', () => {
     expect(seen).toContain('/App.tsx');
     expect(seen).toContain('/styles/globals.css');
     expect(seen).toContain('/components/Leaf.tsx');
-    expect(seen).toContain('/node_modules/.vite/deps/react.js?v=abc');
+    expect(seen).toContain(fsDepPath);
+    expect(seen).toContain(bareDepPath);
     expect(seen).not.toContain('/@vite/client');
     expect(seen).not.toContain('/daemon/status');
     expect(seen).not.toContain('/health');
     expect(seen).not.toContain('//external.invalid/evil.js');
-    expect(seen).not.toContain('/should-not-crawl-inside-dep.ts');
+    expect(seen).not.toContain('/should-not-crawl-inside-fs-dep.ts');
+    expect(seen).not.toContain('/should-not-crawl-inside-bare-dep.ts');
+  });
+
+  it('caps crawled modules at MAX_WARMUP_MODULES', async () => {
+    const seen: string[] = [];
+    const manyImports = Array.from(
+      { length: 2_050 },
+      (_, i) => `import "/m/${i}.ts";`,
+    ).join('\n');
+
+    await withStubServer(
+      (req, res) => {
+        const url = req.url ?? '/';
+        seen.push(url);
+        res.writeHead(200, {
+          'content-type': 'text/javascript; charset=utf-8',
+        });
+        res.end(url === '/App.tsx' ? manyImports : 'export {};');
+      },
+      async (baseURL) => {
+        await globalSetup(makeConfig(baseURL));
+      },
+    );
+
+    expect(seen).toHaveLength(2_000);
   });
 
   it('stops cleanly when pointed at a preview server that answers with HTML', async () => {
@@ -456,5 +494,12 @@ describe('globalSetup Vite dev-server warmup', () => {
     );
 
     expect(seen.sort()).toEqual(['/App.tsx', '/main.tsx']);
+  });
+
+  it('wires globalSetup and on-first-retry video in playwright.config.ts', () => {
+    expect(playwrightConfig.globalSetup).toBe(
+      './client/e2e/utils/global-setup.ts',
+    );
+    expect(playwrightConfig.use?.video).toBe('on-first-retry');
   });
 });
