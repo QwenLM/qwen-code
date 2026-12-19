@@ -3,7 +3,6 @@
   "modules": [
     "packages/cli/src/commands/autofix-ci/lifecycle.ts",
     "packages/cli/src/commands/autofix-ci/probe.ts",
-    "packages/cli/src/commands/autofix-ci/provider.ts",
     "packages/cli/src/commands/autofix-ci/refusal.ts",
     "packages/cli/src/commands/autofix-ci/signature.ts",
     "packages/cli/src/commands/autofix-ci/state.ts",
