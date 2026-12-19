@@ -60,6 +60,8 @@ import { globSync } from 'glob';
 
 const debugLogger = createDebugLogger('LSP');
 
+type RejectionEntry = { label: string; cause: string };
+
 /**
  * Render one server a diagnostics query could not use, by name, state and the
  * cause the manager recorded. Every reachable FAILED transition assigns
@@ -70,9 +72,12 @@ const debugLogger = createDebugLogger('LSP');
  * to its last non-empty line (a stack-packed message must not flood the tool
  * result verbatim).
  */
-function describeLspServerState(name: string, handle: LspServerHandle): string {
+function describeLspServerState(
+  name: string,
+  handle: LspServerHandle,
+): RejectionEntry {
   if (handle.status === 'READY' && !handle.connection) {
-    return `${name} has no active connection`;
+    return { label: `${name} has no active connection`, cause: '' };
   }
   // The recorded cause goes through `getErrorMessage` like the failures arm it
   // is joined with; the last-line bound below then keeps a stack-packed
@@ -87,7 +92,9 @@ function describeLspServerState(name: string, handle: LspServerHandle): string {
       ? lines[lines.length - 1]!.slice(-200)
       : undefined;
   const state = handle.status.toLowerCase().replace(/_/g, ' ');
-  return `${name} is ${state}${reason ? ` (${reason})` : ''}`;
+  return reason
+    ? { label: `${name} is ${state} (`, cause: `${reason})` }
+    : { label: `${name} is ${state}`, cause: '' };
 }
 
 /**
@@ -106,8 +113,8 @@ const MAX_DIAGNOSTIC_REJECTION_DETAIL_LENGTH = 1000;
  * exceed the budget (hundreds of servers) a final hard cut keeps the ceiling
  * absolute.
  */
-function boundedRejectionDetail(entries: string[]): string {
-  const detail = entries.join('; ');
+function boundedRejectionDetail(entries: RejectionEntry[]): string {
+  const detail = entries.map(({ label, cause }) => label + cause).join('; ');
   if (detail.length <= MAX_DIAGNOSTIC_REJECTION_DETAIL_LENGTH) {
     return detail;
   }
@@ -119,9 +126,12 @@ function boundedRejectionDetail(entries: string[]): string {
     ) - 1,
   );
   const shrunk = entries
-    .map((entry) =>
-      entry.length > share ? `${entry.slice(0, share)}…` : entry,
-    )
+    .map(({ label, cause }) => {
+      if (label.length + cause.length <= share) return label + cause;
+      if (label.length >= share) return `${label.slice(0, share)}…`;
+      // Retain the server label and spend the remaining budget on the cause's tail.
+      return `${label}…${cause.slice(-(share - label.length))}`;
+    })
     .join('; ');
   return shrunk.length > MAX_DIAGNOSTIC_REJECTION_DETAIL_LENGTH
     ? `${shrunk.slice(0, MAX_DIAGNOSTIC_REJECTION_DETAIL_LENGTH - 1)}…`
@@ -137,10 +147,13 @@ function boundedRejectionDetail(entries: string[]): string {
  */
 function nothingRetrievedForDiagnostics(
   failures: Array<{ name: string; error: unknown }>,
-  skipped: string[],
+  skipped: RejectionEntry[],
 ): Error {
   const entries = [
-    ...failures.map(({ name, error }) => `${name}: ${getErrorMessage(error)}`),
+    ...failures.map(({ name, error }) => ({
+      label: `${name}: `,
+      cause: getErrorMessage(error),
+    })),
     ...skipped,
   ];
   return new Error(
@@ -1019,7 +1032,7 @@ export class NativeLspService {
     queried: ReadonlyArray<readonly [string, unknown]>,
     serverName: string | undefined,
     uri?: string,
-  ): string[] {
+  ): RejectionEntry[] {
     const extension = uri ? this.diagnosticFileExtension(uri) : undefined;
     return Array.from(this.serverManager.getHandles())
       .filter(
@@ -1030,7 +1043,10 @@ export class NativeLspService {
       )
       .map(([name, handle]) =>
         handle.status === 'READY' && handle.connection !== undefined
-          ? `${name} became ready during the query and was not asked`
+          ? {
+              label: `${name} became ready during the query and was not asked`,
+              cause: '',
+            }
           : describeLspServerState(name, handle),
       );
   }
