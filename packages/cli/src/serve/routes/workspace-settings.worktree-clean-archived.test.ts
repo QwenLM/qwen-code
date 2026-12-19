@@ -46,7 +46,12 @@ describe('worktree.cleanArchived setting', () => {
         type: 'boolean',
         default: false,
         writableScopes: ['workspace', 'user'],
-        values: { effective: false, user: true, workspace: false },
+        values: {
+          effective: false,
+          user: true,
+          userEffective: false,
+          workspace: false,
+        },
       }),
     );
   });
