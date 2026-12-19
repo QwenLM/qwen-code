@@ -468,6 +468,22 @@ export function hostedPersonaServeFeatures(): ServeFeature[] {
   });
 }
 
+/**
+ * Tags the sandbox rejects whose predicates read a toggle shared with tags that
+ * stay available (`hostedHarness`, `multiWorkspaceSessionsEnabled`,
+ * `workspaceRuntimeAvailable`). Clearing those toggles would also hide routes
+ * the sandbox does allow, so these tags are dropped by name instead.
+ */
+const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
+  new Set<ServeFeature>([
+    'session_pr_actions',
+    'session_pr_merge',
+    'multi_workspace_session_rewind',
+    'workspace_skills_config_runtime',
+    'skill_archive_install',
+    'skill_zip_file_source',
+  ]);
+
 function applyExecutionSandboxFeatureToggles(
   toggles: AdvertiseFeatureToggles,
 ): AdvertiseFeatureToggles {
@@ -518,9 +534,12 @@ export function getAdvertisedServeFeatures(
   protocolVersion: ServeProtocolVersion = SERVE_PROTOCOL_VERSION,
   toggles: AdvertiseFeatureToggles = {},
 ): ServeFeature[] {
+  const sandboxed = toggles.executionSandboxEnabled === true;
   const effectiveToggles = applyExecutionSandboxFeatureToggles(toggles);
   return SERVE_FEATURES.filter((feature) => {
     if (!isFeatureAvailableInProtocol(feature, protocolVersion)) return false;
+    if (sandboxed && EXECUTION_SANDBOX_SUPPRESSED_FEATURES.has(feature))
+      return false;
     // Conditional tags route through the per-feature toggle predicate;
     // baseline tags (no Map entry) advertise unconditionally. Without
     // this gate every daemon would advertise the conditional tags

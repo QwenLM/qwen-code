@@ -29,6 +29,10 @@ import { createBridgeFileSystemAdapter } from '../bridge-file-system-adapter.js'
 import { createWorkspaceFileSystemFactory } from '../fs/index.js';
 import { createServeApp } from '../server.js';
 import {
+  getAdvertisedServeFeatures,
+  type AdvertiseFeatureToggles,
+} from '../capabilities.js';
+import {
   currentServeFeaturesForRunQwenServe,
   runQwenServe,
 } from '../run-qwen-serve.js';
@@ -363,11 +367,15 @@ describe('serve execution-sandbox guards', () => {
         // Capabilities advertise disabled surfaces accurately.
         const capsRes = await request(baseUrl).get('/capabilities');
         expect(capsRes.status).toBe(200);
-        expect(capsRes.body.features).not.toContain('session_shell');
+        expect(capsRes.body.features).not.toContain('session_shell_command');
         expect(capsRes.body.features).not.toContain('mcp_workspace_pool');
         expect(capsRes.body.features).not.toContain('voice_transcribe');
         expect(capsRes.body.features).not.toContain('web_terminal');
-        expect(capsRes.body.features).not.toContain('dynamic_workspaces');
+        expect(capsRes.body.features).not.toContain(
+          'dynamic_workspace_registration',
+        );
+        expect(capsRes.body.features).not.toContain('session_pr_actions');
+        expect(capsRes.body.features).not.toContain('session_pr_merge');
 
         // Blocked host-side routes return 400 unsupported_operation.
         for (const [method, url, body] of [
@@ -571,22 +579,31 @@ describe('serve execution-sandbox guards', () => {
         true,
       );
       for (const forbidden of [
-        'session_shell',
+        'session_shell_command',
         'mcp_workspace_pool',
-        'persist_setting',
+        'workspace_settings',
         'channel_control',
-        'dynamic_workspaces',
-        'workspace_git_clone',
-        'local_path_open',
-        'local_terminal_open',
+        'dynamic_workspace_registration',
+        'git_workspace_clone',
+        'workspace_local_open',
+        'workspace_local_terminal',
         'voice_transcribe',
         'web_terminal',
         'session_pr_refresh',
+        'session_pr_actions',
+        'session_pr_merge',
+        'workspace_skills_config_runtime',
+        'skill_archive_install',
+        'skill_zip_file_source',
       ]) {
         expect(features).not.toContain(forbidden);
       }
       expect(features).toContain('health');
       expect(features).toContain('daemon_status');
+      // These share a predicate toggle with the suppressed tags above, so
+      // their presence proves the sandbox gate, not an unset toggle, hid them.
+      expect(features).toContain('session_message_deletion');
+      expect(features).toContain('workspace_runtime');
     });
 
     it('fails closed with exitCode 52 before listening when the sandbox probe fails', async () => {
@@ -668,6 +685,48 @@ describe('serve execution-sandbox guards', () => {
         if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
         else process.env['QWEN_HOME'] = prevQwenHome;
       }
+    });
+  });
+
+  describe('sandbox capability suppression', () => {
+    // Each tag is paired with the smallest toggle set that advertises it, so
+    // the sandboxed assertion has a control proving the tag is reachable.
+    const suppressed: Array<[string, AdvertiseFeatureToggles]> = [
+      ['session_pr_actions', {}],
+      ['session_pr_merge', {}],
+      [
+        'multi_workspace_session_rewind',
+        { multiWorkspaceSessionsEnabled: true },
+      ],
+      ['workspace_skills_config_runtime', { workspaceRuntimeAvailable: true }],
+      ['skill_archive_install', { workspaceRuntimeAvailable: true }],
+      ['skill_zip_file_source', { workspaceRuntimeAvailable: true }],
+    ];
+
+    it.each(suppressed)(
+      'hides %s under the sandbox but advertises it without',
+      (feature, toggles) => {
+        expect(getAdvertisedServeFeatures(undefined, toggles)).toContain(
+          feature,
+        );
+        expect(
+          getAdvertisedServeFeatures(undefined, {
+            ...toggles,
+            executionSandboxEnabled: true,
+          }),
+        ).not.toContain(feature);
+      },
+    );
+
+    it('keeps the tags sharing a suppressed toggle advertised', () => {
+      const features = getAdvertisedServeFeatures(undefined, {
+        executionSandboxEnabled: true,
+        multiWorkspaceSessionsEnabled: true,
+        workspaceRuntimeAvailable: true,
+      });
+      expect(features).toContain('session_message_deletion');
+      expect(features).toContain('multi_workspace_sessions');
+      expect(features).toContain('workspace_runtime');
     });
   });
 });
