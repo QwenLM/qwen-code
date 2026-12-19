@@ -243,6 +243,27 @@
   );
 }
 
+.editorShell[data-web-shell-shell-mode]
+  .container:not([data-image-drag-active])
+  .content,
+.editorShell[data-web-shell-shell-mode]
+  .container:focus-within:not([data-image-drag-active])
+  .content {
+  border-color: color-mix(in srgb, var(--warning-color) 72%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--warning-color) 7%,
+    var(--chat-editor-bg-primary)
+  );
+}
+
+.editorShell[data-web-shell-shell-mode] .editorArea :global(.cm-content),
+.editorShell[data-web-shell-shell-mode] .mobileTextarea,
+.editorShell[data-web-shell-shell-mode] .mobileExpandedTextarea,
+.mobileExpandedEditor[data-web-shell-shell-mode] .mobileExpandedTextarea {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
 @supports (selector(:has(*))) {
   .container:has([aria-expanded='true']) .content {
     border-color: color-mix(
@@ -1437,19 +1458,6 @@
 .editorArea :global(.cm-scroller) {
   height: 100%;
   min-height: 0;
-}
-
-.shellPrefix {
-  flex: 0 0 auto;
-  align-self: flex-start;
-  padding-top: 1px;
-  color: var(--chat-editor-accent-color);
-  font-family: var(--font-mono);
-  font-size: var(--web-shell-text-base, 14px);
-  font-weight: 600;
-  line-height: var(--web-shell-leading-body, 1.6);
-  user-select: none;
-  pointer-events: none;
 }
 
 .editorArea .cm-content {

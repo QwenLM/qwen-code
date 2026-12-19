@@ -37,7 +37,7 @@ test('without Add, a Shell click keeps history search focused without changing t
         state.draftFocusins += 1;
       });
   });
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).click();
+  await page.getByRole('button', { name: 'Run command', exact: true }).click();
   await expect(search).toBeFocused();
   await page.keyboard.type('xyz');
   await expect(search).toHaveValue('abcxyz');

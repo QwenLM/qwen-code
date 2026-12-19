@@ -58,7 +58,13 @@ export function appendOrDeferLocalUserMessage(
  * never runs. Callers use this to disable "insert" for command entries that may
  * still exist from daemon/custom command paths or from older sessions.
  */
-export function isCommandPrompt(text: string): boolean {
+export function isCommandPrompt(
+  text: string,
+  shellCommandEnabled = true,
+): boolean {
   const trimmed = text.trimStart();
-  return trimmed.startsWith('/') || trimmed.startsWith('!');
+  return (
+    trimmed.startsWith('/') ||
+    (shellCommandEnabled && trimmed.startsWith('!') && !/[\r\n]/.test(trimmed))
+  );
 }

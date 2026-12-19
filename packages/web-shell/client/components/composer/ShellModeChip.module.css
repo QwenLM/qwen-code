@@ -1,0 +1,113 @@
+.wrapper {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  min-height: 28px;
+  padding-top: 1px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 6px 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 55%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  color: var(--warning-color);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.chip[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.chip:not([aria-disabled='true']):hover {
+  border-color: color-mix(in srgb, var(--warning-color) 75%, transparent);
+  background: color-mix(in srgb, var(--warning-color) 18%, transparent);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--warning-color);
+  outline-offset: 1px;
+}
+
+.chip[data-mobile] {
+  min-height: 44px;
+  min-width: 44px;
+  padding-inline: 10px;
+}
+
+.bang {
+  flex: 0 0 auto;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.label {
+  white-space: nowrap;
+}
+
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: 1px;
+  border-radius: 4px;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1;
+}
+
+.chip[data-mobile] .close {
+  width: 22px;
+  height: 22px;
+}
+
+.chip:not([aria-disabled='true']):hover .close,
+.chip:not([aria-disabled='true']):focus-visible .close {
+  background: color-mix(in srgb, var(--warning-color) 20%, transparent);
+}
+
+.hint {
+  color: var(--chat-editor-text-dimmed, #666);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.tooltipBody {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.tooltipLine {
+  display: block;
+}
+
+.tooltipCwd {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  word-break: break-all;
+}

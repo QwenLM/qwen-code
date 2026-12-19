@@ -16,6 +16,7 @@ import { TRAJECTORY_FILTER_MESSAGES_RU } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_RU } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_RU } from './voice/messages.js';
 import { LIVE_MESSAGES_RU } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_RU } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_RU } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_RU } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_RU } from './settings/messages.js';
@@ -86,6 +87,7 @@ export const RU: Messages = {
   ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
   ...VOICE_MESSAGES_RU,
+  ...SHELL_MODE_MESSAGES_RU,
   ...LIVE_MESSAGES_RU,
   ...COLLAB_MESSAGES_RU,
   ...SETTINGS_MESSAGES_RU,

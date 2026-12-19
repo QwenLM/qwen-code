@@ -73,6 +73,7 @@ import {
 } from '../customization';
 import {
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
+  SESSION_SHELL_COMMAND_FEATURE,
   SESSION_TRANSCRIPT_PAGINATION_FEATURE,
 } from '../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameTranscriptBlocks';
@@ -1017,6 +1018,10 @@ export function ChatPane({
     true;
   const canInjectMidTurnMedia =
     connection.capabilities?.features.includes('session_attachments') === true;
+  const shellCommandEnabled =
+    connection.capabilities?.features.includes(
+      SESSION_SHELL_COMMAND_FEATURE,
+    ) === true;
   const {
     queuedPrompts,
     queuedTexts,
@@ -1048,6 +1053,7 @@ export function ChatPane({
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
     canInjectMidTurnMedia,
+    shellCommandEnabled,
     workspaceFileActions: attachmentWorkspaceTarget?.actions,
     streamingState,
     sessionHasActivePrompt,
@@ -1541,6 +1547,46 @@ export function ChatPane({
           goalState: connection.goalState,
         });
       if (commandBlockedByGoal) return false;
+      if (
+        connectionRef.current.capabilities?.features.includes(
+          SESSION_SHELL_COMMAND_FEATURE,
+        ) === true &&
+        text.startsWith('!') &&
+        (metadata?.shellMode === true || !/[\r\n]/.test(text))
+      ) {
+        const command = text.slice(1).trim();
+        if (!command) return false;
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('composerShell.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        if (
+          streamingStateRef.current !== 'idle' ||
+          sessionHasActivePromptRef.current
+        ) {
+          const message = t('composerShell.busy');
+          reportError(new Error(message), message);
+          return false;
+        }
+        const owner = sessionOwnerGuard.capture();
+        void actions
+          .sendShellCommand(command)
+          .catch((error: unknown) => {
+            if (!owner.isCurrent()) return;
+            reportError(error, 'Failed to execute shell command');
+          })
+          .finally(() => {
+            if (catalogOwnerCwd) {
+              sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+            }
+          });
+        return true;
+      }
       if (
         streamingStateRef.current === 'idle' &&
         !sessionHasActivePromptRef.current
@@ -3012,6 +3058,7 @@ export function ChatPane({
                             queued={{
                               prompts: queuedPrompts,
                               t,
+                              shellCommandEnabled,
                               canMutateMidTurn,
                               canInsertMidTurn:
                                 streamingState !== 'idle' ||
@@ -3065,6 +3112,8 @@ export function ChatPane({
                     onComposerSubmit={handleSubmit}
                     composerProps={{
                       sessionId: connection.sessionId,
+                      shellModeEnabled: shellCommandEnabled,
+                      oneShotShellMode: true,
                       isRunning: isResponding || sessionHasActivePrompt,
                       skills,
                       queuedMessages: queuedTexts,

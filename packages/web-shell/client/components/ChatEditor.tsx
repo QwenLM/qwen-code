@@ -99,6 +99,7 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { ShellModeChip } from './composer/ShellModeChip';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
@@ -2973,6 +2974,12 @@ export const ChatEditor = memo(
       planChipHadFocusRef.current = false;
       handOffChipFocus();
     }, [showPlanChip, handOffChipFocus]);
+    const shellChipHadFocusRef = useRef(false);
+    useLayoutEffect(() => {
+      if (core.shellMode || !shellChipHadFocusRef.current) return;
+      shellChipHadFocusRef.current = false;
+      handOffChipFocus();
+    }, [core.shellMode, handOffChipFocus]);
     // Workflow, like Plan, is toggled from the add menu, so the toolbar shows
     // a dismissible chip while the saved preference is on — including while
     // it cannot take effect, since that is when turning it off matters most.
@@ -3897,6 +3904,7 @@ export const ChatEditor = memo(
                     core.focus();
                   },
                   shellMode: core.shellMode,
+                  shellEnabled: shellModeEnabled,
                   onLiveVoice: voiceBridge.onMobileLiveVoice,
                   onPrepareLiveVoice: voiceBridge.onPrepareMobileLiveVoice,
                 }
@@ -3960,6 +3968,14 @@ export const ChatEditor = memo(
                   checked: planMode,
                   disabled: planControlsDisabled,
                   onToggle: handlePlanMenuToggle,
+                }
+              : undefined
+          }
+          shell={
+            shellModeEnabled
+              ? {
+                  active: core.shellMode,
+                  onToggle: () => core.toggleShellMode(),
                 }
               : undefined
           }
@@ -4507,9 +4523,16 @@ export const ChatEditor = memo(
           data-web-shell-hold-to-talk={canHold || undefined}
         >
           {core.shellMode && (
-            <span className={styles.shellPrefix} aria-hidden="true">
-              !
-            </span>
+            <ShellModeChip
+              cwd={atWorkspaceCwd}
+              disabled={disabled}
+              mobile={isMobile}
+              showExitHint={!isMobile && !isSimple}
+              onExit={() => core.toggleShellMode()}
+              onFocusChange={(focused) =>
+                (shellChipHadFocusRef.current = focused)
+              }
+            />
           )}
           {core.mobileComposer ? (
             // Touch devices get a plain textarea instead of CodeMirror:
@@ -4590,13 +4613,13 @@ export const ChatEditor = memo(
                   disabled={disabled}
                   aria-label={t(
                     core.shellMode
-                      ? 'quickActions.exitShellMode'
-                      : 'quickActions.shellMode',
+                      ? 'composerAdd.shell.exitLabel'
+                      : 'composerAdd.shell.label',
                   )}
                   title={t(
                     core.shellMode
-                      ? 'quickActions.exitShellMode'
-                      : 'quickActions.shellMode',
+                      ? 'composerAdd.shell.exitLabel'
+                      : 'composerAdd.shell.label',
                   )}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
@@ -4754,6 +4777,7 @@ export const ChatEditor = memo(
           isSimple && voiceActive ? '' : undefined
         }
         data-web-shell-mobile-composer={isMobile || undefined}
+        data-web-shell-shell-mode={core.shellMode ? '' : undefined}
         data-web-shell-compact-composer={compactOverlays ? '' : undefined}
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
@@ -5680,6 +5704,7 @@ export const ChatEditor = memo(
               aria-describedby={undefined}
               showCloseButton={false}
               data-web-shell-expanded-editor
+              data-web-shell-shell-mode={core.shellMode ? '' : undefined}
               onOpenAutoFocus={(event) => {
                 event.preventDefault();
                 core.mobileComposer?.expandedTextareaRef.current?.focus();
@@ -5724,6 +5749,9 @@ export const ChatEditor = memo(
                 ref={core.mobileComposer.expandedTextareaRef}
                 value={core.mobileComposer.value}
                 onChange={core.mobileComposer.onChange}
+                onCompositionStart={() => core.setComposing(true)}
+                onCompositionEnd={() => core.setComposing(false)}
+                onKeyDown={core.mobileComposer.onKeyDown}
                 onPasteCapture={core.imageTransferHandlers.onPasteCapture}
                 onFocus={() => core.mobileComposer?.onFocus?.()}
                 onBlur={(event) => {
