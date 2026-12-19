@@ -10,6 +10,8 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
+import { isTlsVerificationDisabled } from '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { fetchSubscriptionInference } from '@qwen-code/qwen-code-core/qwen/subscription-request.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core';
@@ -104,6 +106,7 @@ export interface ResolvedVoiceStreamConfig extends VoiceStreamConfig {
 
 export interface VoiceModelSource {
   getAllConfiguredModels(): AvailableModel[];
+  getProxy?(): string | undefined;
 }
 
 export type VoiceModelLookup = VoiceModelSource;
@@ -1565,6 +1568,7 @@ async function transcribeViaQwenAsr(
     keytermsContext?: string;
     abortSignal?: AbortSignal;
     pinnedLookup?: VoicePinnedLookup;
+    proxyUrl?: string;
     onEgress?: () => void;
     onUsage?: (usage: ProviderUsage, model: string) => void;
   },
@@ -1643,8 +1647,20 @@ async function transcribeViaQwenAsr(
   let activeFetch: typeof fetch = fetchFn;
   if (options.pinnedLookup) {
     const undici = await loadUndici();
+    const proxyUrl = normalizeProxyUrl(options.proxyUrl);
+    const insecureTls = isTlsVerificationDisabled();
     const dispatcher = new undici.EnvHttpProxyAgent({
-      connect: { lookup: options.pinnedLookup },
+      ...(proxyUrl ? { httpProxy: proxyUrl, httpsProxy: proxyUrl } : {}),
+      connect: {
+        lookup: options.pinnedLookup,
+        ...(insecureTls ? { rejectUnauthorized: false } : {}),
+      },
+      ...(insecureTls
+        ? {
+            requestTls: { rejectUnauthorized: false },
+            proxyTls: { rejectUnauthorized: false },
+          }
+        : {}),
     });
     pinnedDispatcher = dispatcher;
     activeFetch = ((input, init) =>
@@ -1740,6 +1756,12 @@ export async function transcribeVoiceAudio(
     args.fetchFn === undefined &&
     globalThis.fetch === defaultGlobalFetch &&
     pinnedLookup !== undefined;
+  // Honor explicit `--proxy` (via `config.getProxy()`) and `settings.proxy`
+  // alongside env vars so switching off the global dispatcher never bypasses
+  // a configured proxy.
+  const proxyUrl = usePinnedLookup
+    ? args.config.getProxy?.()?.trim() || args.settings.merged.proxy
+    : undefined;
   const language = resolveLanguageCode(readVoiceLanguage(args.settings));
   const keytermsContext = buildKeytermsContext(args.settings);
 
@@ -1756,6 +1778,7 @@ export async function transcribeVoiceAudio(
           keytermsContext,
           abortSignal: args.abortSignal,
           ...(usePinnedLookup ? { pinnedLookup } : {}),
+          ...(proxyUrl ? { proxyUrl } : {}),
           ...(args.onEgress ? { onEgress: args.onEgress } : {}),
           ...(args.onUsage ? { onUsage: args.onUsage } : {}),
         },

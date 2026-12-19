@@ -229,7 +229,18 @@ describe('voice-transcriber DNS pinning', () => {
 
     const closeMock = vi.fn(async () => undefined);
     const destroyMock = vi.fn(async () => undefined);
-    let capturedConnectLookup: VoicePinnedLookup | undefined;
+    let capturedAgentOpts:
+      | {
+          httpProxy?: string;
+          httpsProxy?: string;
+          connect?: {
+            lookup?: VoicePinnedLookup;
+            rejectUnauthorized?: boolean;
+          };
+          requestTls?: { rejectUnauthorized?: boolean };
+          proxyTls?: { rejectUnauthorized?: boolean };
+        }
+      | undefined;
     let nextResponse: () => Response = () =>
       new Response(
         JSON.stringify({ choices: [{ message: { content: 'pinned ok' } }] }),
@@ -237,8 +248,8 @@ describe('voice-transcriber DNS pinning', () => {
       );
 
     class FakeEnvHttpProxyAgent {
-      constructor(opts?: { connect?: { lookup?: VoicePinnedLookup } }) {
-        capturedConnectLookup = opts?.connect?.lookup;
+      constructor(opts?: typeof capturedAgentOpts) {
+        capturedAgentOpts = opts;
       }
       close = closeMock;
       destroy = destroyMock;
@@ -280,22 +291,52 @@ describe('voice-transcriber DNS pinning', () => {
     expect(loadUndiciSpy).not.toHaveBeenCalled();
 
     // Non-silent audio pins the validated IP on EnvHttpProxyAgent and closes cleanly.
-    const text = await transcribeVoiceAudio(
-      { data: new Uint8Array([1, 2, 3, 4]), mimeType: 'audio/wav' },
-      args,
-    );
-    expect(text).toBe('pinned ok');
-    expect(loadUndiciSpy).toHaveBeenCalledTimes(1);
-    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
-    expect(capturedConnectLookup).toBeTypeOf('function');
-    expect(
-      await runLookup(capturedConnectLookup!, 'asr-pin.example', { all: true }),
-    ).toEqual({
-      address: [{ address: '93.184.216.34', family: 4 }],
-      family: undefined,
-    });
-    expect(closeMock).toHaveBeenCalledTimes(1);
-    expect(destroyMock).not.toHaveBeenCalled();
+    const savedInsecure = process.env['QWEN_TLS_INSECURE'];
+    delete process.env['QWEN_TLS_INSECURE'];
+    try {
+      const text = await transcribeVoiceAudio(
+        { data: new Uint8Array([1, 2, 3, 4]), mimeType: 'audio/wav' },
+        args,
+      );
+      expect(text).toBe('pinned ok');
+      expect(loadUndiciSpy).toHaveBeenCalledTimes(1);
+      expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+      expect(capturedAgentOpts?.connect?.lookup).toBeTypeOf('function');
+      expect(capturedAgentOpts?.connect?.rejectUnauthorized).toBeUndefined();
+      expect(capturedAgentOpts?.requestTls).toBeUndefined();
+      expect(capturedAgentOpts?.proxyTls).toBeUndefined();
+      expect(
+        await runLookup(
+          capturedAgentOpts!.connect!.lookup!,
+          'asr-pin.example',
+          {
+            all: true,
+          },
+        ),
+      ).toEqual({
+        address: [{ address: '93.184.216.34', family: 4 }],
+        family: undefined,
+      });
+      expect(closeMock).toHaveBeenCalledTimes(1);
+      expect(destroyMock).not.toHaveBeenCalled();
+
+      // QWEN_TLS_INSECURE=1 forwards rejectUnauthorized: false across TLS options.
+      process.env['QWEN_TLS_INSECURE'] = '1';
+      await transcribeVoiceAudio(
+        { data: new Uint8Array([1, 2, 3, 4]), mimeType: 'audio/wav' },
+        args,
+      );
+      expect(capturedAgentOpts?.connect?.rejectUnauthorized).toBe(false);
+      expect(capturedAgentOpts?.requestTls).toEqual({
+        rejectUnauthorized: false,
+      });
+      expect(capturedAgentOpts?.proxyTls).toEqual({
+        rejectUnauthorized: false,
+      });
+    } finally {
+      if (savedInsecure === undefined) delete process.env['QWEN_TLS_INSECURE'];
+      else process.env['QWEN_TLS_INSECURE'] = savedInsecure;
+    }
 
     // Redirect aborts before consuming body and destroys the dispatcher instead of hanging close().
     closeMock.mockClear();
