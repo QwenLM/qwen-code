@@ -360,11 +360,19 @@ describe('voice-transcriber keyterm echo', () => {
         globalKeyterms,
       ),
     ).toBe(true);
-    // Compact (no-space) 2-pair object literals and semicolon assignments must
-    // not let pair 1 consume the delimiter needed by pair 2.
+    // Compact (no-space) 2-pair object literals must not let pair 1 consume
+    // the delimiter needed by pair 2. Quoted keys isolate `objectPairRe`
+    // (skipping unquoted-key `quotedAssignRe`) for both comma and semicolon
+    // delimiters; the unquoted-key semicolon form pins `quotedAssignRe`.
     expect(
       isKeytermEcho(
         `${wrappedLowRatioPrefix} {"alpha":"one","beta":"two"}`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} {"alpha":'one';"beta":'two'}`,
         globalKeyterms,
       ),
     ).toBe(true);
@@ -374,6 +382,23 @@ describe('voice-transcriber keyterm echo', () => {
         globalKeyterms,
       ),
     ).toBe(true);
+
+    // Pin the 64 KiB `MAX_ECHO_GUARD_CHARS` prefix bound: code syntax inside
+    // the prefix triggers `hasCodeSyntax`, whereas identical syntax pushed
+    // strictly past 65,536 characters does not.
+    const syntaxTail = '{ alpha: string; beta: number; }';
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix}${' '.repeat(1024)}${syntaxTail}`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix}${' '.repeat(65_536)}${syntaxTail}`,
+        globalKeyterms,
+      ),
+    ).toBe(false);
 
     const floorKeyset = Array.from({ length: 31 }, (_, i) => `term${i}`).join(
       ' ',

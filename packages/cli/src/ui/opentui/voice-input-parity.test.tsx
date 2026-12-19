@@ -200,6 +200,7 @@ vi.mock('../voice/voice-transcriber.js', async (importOriginal) => ({
   transcribeVoiceAudio: mocks.transcribe,
   resolveVoiceStreamConfig: mocks.streamConfig,
   assertVoiceBaseUrlNetworkAllowed: mocks.networkAllowed,
+  resolveVoiceBaseUrlNetworkAllowed: mocks.networkAllowed,
 }));
 vi.mock('../voice/voice-refine.js', () => ({
   refineVoiceTranscript: mocks.refine,

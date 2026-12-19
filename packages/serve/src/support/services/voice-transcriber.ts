@@ -5,6 +5,7 @@
  */
 
 import process from 'node:process';
+import { lookup as dnsLookupCallback } from 'node:dns';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -24,6 +25,7 @@ import {
 import { readVoiceLanguage } from './voice-settings.js';
 import { parseProviderUsage, type ProviderUsage } from './provider-usage.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
+import { loadUndici } from '../utils/load-undici.js';
 
 const DEFAULT_OPENAI_API_KEY = 'OPENAI_API_KEY';
 const INFERENCE_TIMEOUT_MS = 60_000;
@@ -43,8 +45,21 @@ const MAX_ECHO_GUARD_CHARS = 64 * 1024;
 const WAV_HEADER_MIN_BYTES = 44;
 const MIN_SILENT_WAV_DATA_BYTES = 16_000;
 const SILENT_WAV_MAX_PEAK = 32;
+export type VoicePinnedLookup = typeof dnsLookupCallback;
+
+interface ResolvedVoiceAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+interface CachedVoiceDnsEntry {
+  expiresAt: number;
+  addresses: readonly ResolvedVoiceAddress[];
+}
+
 const debugLogger = createDebugLogger('VOICE_TRANSCRIBER');
-const voiceDnsAllowCache = new Map<string, number>();
+const defaultGlobalFetch = globalThis.fetch;
+const voiceDnsAllowCache = new Map<string, CachedVoiceDnsEntry>();
 const BLOCKED_TRANSITION_IPV6_ADDRESSES = new BlockList();
 for (const [address, prefix] of [
   ['64:ff9b:1::', 48],
@@ -411,24 +426,31 @@ export function clearVoiceDnsCacheForTesting(): void {
   voiceDnsAllowCache.clear();
 }
 
-function isCachedAllowedVoiceDns(cacheKey: string, now: number): boolean {
-  const expiresAt = voiceDnsAllowCache.get(cacheKey);
-  if (expiresAt === undefined) {
-    return false;
+function getCachedAllowedVoiceDns(
+  cacheKey: string,
+  now: number,
+): readonly ResolvedVoiceAddress[] | undefined {
+  const entry = voiceDnsAllowCache.get(cacheKey);
+  if (entry === undefined) {
+    return undefined;
   }
-  if (expiresAt <= now) {
+  if (entry.expiresAt <= now) {
     voiceDnsAllowCache.delete(cacheKey);
-    return false;
+    return undefined;
   }
-  return true;
+  return entry.addresses;
 }
 
-function recordAllowedVoiceDns(cacheKey: string, now: number): void {
+function recordAllowedVoiceDns(
+  cacheKey: string,
+  addresses: readonly ResolvedVoiceAddress[],
+  now: number,
+): void {
   if (voiceDnsAllowCache.has(cacheKey)) {
     voiceDnsAllowCache.delete(cacheKey);
   } else if (voiceDnsAllowCache.size >= DNS_ALLOW_CACHE_MAX_ENTRIES) {
-    for (const [key, expiresAt] of voiceDnsAllowCache) {
-      if (expiresAt <= now) {
+    for (const [key, entry] of voiceDnsAllowCache) {
+      if (entry.expiresAt <= now) {
         voiceDnsAllowCache.delete(key);
       }
     }
@@ -439,18 +461,117 @@ function recordAllowedVoiceDns(cacheKey: string, now: number): void {
       }
     }
   }
-  voiceDnsAllowCache.set(cacheKey, now + DNS_ALLOW_CACHE_TTL_MS);
+  voiceDnsAllowCache.set(cacheKey, {
+    expiresAt: now + DNS_ALLOW_CACHE_TTL_MS,
+    addresses,
+  });
 }
 
-export async function assertVoiceBaseUrlNetworkAllowed(
+function parseResolvedVoiceAddresses(
+  records: ReadonlyArray<{ address: string }>,
+): ResolvedVoiceAddress[] | undefined {
+  const addresses: ResolvedVoiceAddress[] = [];
+  const seen = new Set<string>();
+  for (const record of records) {
+    const normalized = normalizeIpAddress(record.address);
+    const family = isIP(normalized);
+    if (family !== 4 && family !== 6) {
+      return undefined;
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      addresses.push({ address: normalized, family });
+    }
+  }
+  return addresses.length > 0 ? addresses : undefined;
+}
+
+// Binds the validated IP address(es) directly to the TCP/TLS dial so a DNS
+// flip between check and connect (or during the 30s cache TTL) cannot redirect
+// the connection. Non-target hostnames (e.g. an HTTP_PROXY host) fall through
+// to the system resolver.
+function createPinnedVoiceLookup(
+  expectedHostname: string,
+  addresses: readonly ResolvedVoiceAddress[],
+): VoicePinnedLookup {
+  const expected = normalizeHostname(expectedHostname);
+  return ((
+    hostname: string,
+    optionsOrCallback: unknown,
+    maybeCallback?: unknown,
+  ) => {
+    const callback = (
+      typeof optionsOrCallback === 'function'
+        ? optionsOrCallback
+        : maybeCallback
+    ) as (
+      err: NodeJS.ErrnoException | null,
+      address: string | Array<{ address: string; family: number }>,
+      family?: number,
+    ) => void;
+    const options =
+      typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback;
+    if (normalizeHostname(hostname) !== expected) {
+      if (typeof optionsOrCallback === 'function') {
+        dnsLookupCallback(hostname, callback as never);
+      } else {
+        dnsLookupCallback(hostname, options as never, callback as never);
+      }
+      return;
+    }
+    const requestedFamily =
+      typeof options === 'number'
+        ? options
+        : typeof options === 'object' && options !== null
+          ? (options as { family?: number | string }).family
+          : undefined;
+    const wantFamily =
+      requestedFamily === 4 || requestedFamily === 'IPv4'
+        ? 4
+        : requestedFamily === 6 || requestedFamily === 'IPv6'
+          ? 6
+          : 0;
+    const filtered =
+      wantFamily === 0
+        ? addresses
+        : addresses.filter((entry) => entry.family === wantFamily);
+    if (filtered.length === 0) {
+      const err = Object.assign(
+        new Error(`getaddrinfo ENOTFOUND ${hostname}`),
+        { code: 'ENOTFOUND', hostname },
+      );
+      queueMicrotask(() => callback(err, ''));
+      return;
+    }
+    const wantAll =
+      typeof options === 'object' &&
+      options !== null &&
+      Boolean((options as { all?: boolean }).all);
+    queueMicrotask(() => {
+      if (wantAll) {
+        callback(
+          null,
+          filtered.map((entry) => ({
+            address: entry.address,
+            family: entry.family,
+          })),
+        );
+      } else {
+        callback(null, filtered[0]!.address, filtered[0]!.family);
+      }
+    });
+  }) as VoicePinnedLookup;
+}
+
+export async function resolveVoiceBaseUrlNetworkAllowed(
   voiceConfig: VoiceTranscriptionConfig,
   lookupHost?: VoiceHostLookup,
   abortSignal?: AbortSignal,
-): Promise<void> {
+): Promise<VoicePinnedLookup | undefined> {
   const hostname = normalizeHostname(new URL(voiceConfig.baseUrl).hostname);
   const dnsFailureMessage = `Voice model '${voiceConfig.model}': DNS lookup failed for ${hostname}. Cannot verify network safety.`;
   if (isLoopbackHost(hostname)) {
-    return;
+    return undefined;
   }
   if (isIP(hostname) !== 0) {
     if (
@@ -463,7 +584,7 @@ export async function assertVoiceBaseUrlNetworkAllowed(
           : `Voice model '${voiceConfig.model}' resolved to a private-network address.`,
       );
     }
-    return;
+    return undefined;
   }
   if (abortSignal?.aborted) {
     throw abortSignal.reason instanceof Error
@@ -472,8 +593,11 @@ export async function assertVoiceBaseUrlNetworkAllowed(
   }
   const useCache = lookupHost === undefined;
   const cacheKey = `${hostname}|${voiceConfig.allowInsecureBaseUrl ? '1' : '0'}`;
-  if (useCache && isCachedAllowedVoiceDns(cacheKey, Date.now())) {
-    return;
+  if (useCache) {
+    const cachedAddresses = getCachedAllowedVoiceDns(cacheKey, Date.now());
+    if (cachedAddresses) {
+      return createPinnedVoiceLookup(hostname, cachedAddresses);
+    }
   }
   let result: { address: string } | Array<{ address: string }>;
   let onAbort: (() => void) | undefined;
@@ -503,8 +627,12 @@ export async function assertVoiceBaseUrlNetworkAllowed(
   if (records.length === 0) {
     throw new Error(dnsFailureMessage);
   }
+  const addresses = parseResolvedVoiceAddresses(records);
+  if (!addresses) {
+    throw new Error(dnsFailureMessage);
+  }
   if (
-    records.some(
+    addresses.some(
       (record) =>
         isAlwaysBlockedVoiceAddress(record.address) ||
         (!voiceConfig.allowInsecureBaseUrl &&
@@ -512,10 +640,10 @@ export async function assertVoiceBaseUrlNetworkAllowed(
     )
   ) {
     throw new Error(
-      records.some((record) => isLoopbackVoiceAddress(record.address))
+      addresses.some((record) => isLoopbackVoiceAddress(record.address))
         ? `Voice model '${voiceConfig.model}' resolved to a loopback address. Loopback DNS results are always blocked; to use a local ASR endpoint, configure an explicit loopback baseUrl: http://localhost, http://127.0.0.1, or http://[::1].`
         : voiceConfig.allowInsecureBaseUrl &&
-            records.some((record) =>
+            addresses.some((record) =>
               isAlwaysBlockedVoiceAddress(record.address),
             )
           ? `Voice model '${voiceConfig.model}' resolved to an address that is always blocked (metadata, link-local, or transition range), even when the baseUrl is listed in security.allowedInsecureVoiceBaseUrls.`
@@ -523,8 +651,17 @@ export async function assertVoiceBaseUrlNetworkAllowed(
     );
   }
   if (useCache) {
-    recordAllowedVoiceDns(cacheKey, Date.now());
+    recordAllowedVoiceDns(cacheKey, addresses, Date.now());
   }
+  return createPinnedVoiceLookup(hostname, addresses);
+}
+
+export async function assertVoiceBaseUrlNetworkAllowed(
+  voiceConfig: VoiceTranscriptionConfig,
+  lookupHost?: VoiceHostLookup,
+  abortSignal?: AbortSignal,
+): Promise<void> {
+  await resolveVoiceBaseUrlNetworkAllowed(voiceConfig, lookupHost, abortSignal);
 }
 
 function readApiKey(
@@ -1427,6 +1564,7 @@ async function transcribeViaQwenAsr(
     language?: string;
     keytermsContext?: string;
     abortSignal?: AbortSignal;
+    pinnedLookup?: VoicePinnedLookup;
     onEgress?: () => void;
     onUsage?: (usage: ProviderUsage, model: string) => void;
   },
@@ -1498,50 +1636,80 @@ async function transcribeViaQwenAsr(
     signal: transcriptionAbortSignal(options.abortSignal),
   };
 
-  let response: Response;
+  let pinnedDispatcher:
+    | { close(): Promise<void>; destroy(): Promise<void> }
+    | undefined;
+  let completed = false;
+  let activeFetch: typeof fetch = fetchFn;
+  if (options.pinnedLookup) {
+    const undici = await loadUndici();
+    const dispatcher = new undici.EnvHttpProxyAgent({
+      connect: { lookup: options.pinnedLookup },
+    });
+    pinnedDispatcher = dispatcher;
+    activeFetch = ((input, init) =>
+      undici.fetch(input as never, {
+        ...(init as Record<string, unknown>),
+        dispatcher,
+      }) as unknown as Promise<Response>) as typeof fetch;
+  }
+
+  let json: ChatCompletionResponse;
   try {
-    options.onEgress?.();
-    response = voiceConfig.subscription
-      ? await fetchSubscriptionInference('voice', request, fetchFn)
-      : await fetchFn(
-          `${trimTrailingSlashes(voiceConfig.baseUrl)}/chat/completions`,
-          request,
-        );
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new Error(
-        `Voice transcription timed out after ${INFERENCE_TIMEOUT_MS / 1000}s. Check ASR service health and retry.`,
-      );
-    }
-    throw error;
-  }
-
-  if (response.status >= 300 && response.status < 400) {
-    throw new Error('Voice transcription request redirected.');
-  }
-
-  if (!response.ok) {
-    let details = '';
+    let response: Response;
     try {
-      details = sanitizeVoiceErrorMessage(
-        await response.text(),
-        voiceConfig.apiKey,
-      );
-    } catch {
-      details = '';
+      options.onEgress?.();
+      response = voiceConfig.subscription
+        ? await fetchSubscriptionInference('voice', request, activeFetch)
+        : await activeFetch(
+            `${trimTrailingSlashes(voiceConfig.baseUrl)}/chat/completions`,
+            request,
+          );
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'TimeoutError') {
+        throw new Error(
+          `Voice transcription timed out after ${INFERENCE_TIMEOUT_MS / 1000}s. Check ASR service health and retry.`,
+        );
+      }
+      throw error;
     }
-    if (/model_not_supported|unsupported model/i.test(details)) {
-      throw new Error(
-        'This voice model cannot be used for batch transcription. Use qwen3-asr-flash for batch or choose a realtime voice model such as qwen3-asr-flash-realtime / fun-asr-realtime / paraformer-realtime-v2.',
-      );
-    }
-    const suffix = details ? `: ${details}` : '';
-    throw new Error(
-      `Voice transcription request failed (${response.status} ${response.statusText})${suffix}`,
-    );
-  }
 
-  const json = (await response.json()) as ChatCompletionResponse;
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('Voice transcription request redirected.');
+    }
+
+    if (!response.ok) {
+      let details = '';
+      try {
+        details = sanitizeVoiceErrorMessage(
+          await response.text(),
+          voiceConfig.apiKey,
+        );
+        completed = true;
+      } catch {
+        details = '';
+      }
+      if (/model_not_supported|unsupported model/i.test(details)) {
+        throw new Error(
+          'This voice model cannot be used for batch transcription. Use qwen3-asr-flash for batch or choose a realtime voice model such as qwen3-asr-flash-realtime / fun-asr-realtime / paraformer-realtime-v2.',
+        );
+      }
+      const suffix = details ? `: ${details}` : '';
+      throw new Error(
+        `Voice transcription request failed (${response.status} ${response.statusText})${suffix}`,
+      );
+    }
+
+    json = (await response.json()) as ChatCompletionResponse;
+    completed = true;
+  } finally {
+    if (pinnedDispatcher) {
+      await (
+        completed ? pinnedDispatcher.close() : pinnedDispatcher.destroy()
+      ).catch(() => {});
+    }
+  }
   const usage = parseProviderUsage(json.usage);
   if (usage) options.onUsage?.(usage, voiceConfig.model);
   const content = json.choices?.[0]?.message?.content;
@@ -1562,12 +1730,16 @@ export async function transcribeVoiceAudio(
   args: TranscribeVoiceAudioArgs,
 ): Promise<string> {
   const voiceConfig = resolveVoiceTranscriptionConfig(args);
-  await assertVoiceBaseUrlNetworkAllowed(
+  const pinnedLookup = await resolveVoiceBaseUrlNetworkAllowed(
     voiceConfig,
     args.lookupHost,
     args.abortSignal,
   );
   const fetchFn = args.fetchFn ?? fetch;
+  const usePinnedLookup =
+    args.fetchFn === undefined &&
+    globalThis.fetch === defaultGlobalFetch &&
+    pinnedLookup !== undefined;
   const language = resolveLanguageCode(readVoiceLanguage(args.settings));
   const keytermsContext = buildKeytermsContext(args.settings);
 
@@ -1583,6 +1755,7 @@ export async function transcribeVoiceAudio(
           language,
           keytermsContext,
           abortSignal: args.abortSignal,
+          ...(usePinnedLookup ? { pinnedLookup } : {}),
           ...(args.onEgress ? { onEgress: args.onEgress } : {}),
           ...(args.onUsage ? { onUsage: args.onUsage } : {}),
         },
