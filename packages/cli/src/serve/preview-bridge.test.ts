@@ -81,9 +81,11 @@ function installListenGate() {
   };
   const realListen = target.listen;
   const held: Array<() => void> = [];
+  const gated: unknown[] = [];
   target.listen = function gatedListen(this: unknown, ...args: unknown[]) {
     const last = args[args.length - 1];
     if (typeof last === 'function') {
+      gated.push(this);
       args[args.length - 1] = () => {
         held.push(last as () => void);
       };
@@ -91,6 +93,9 @@ function installListenGate() {
     return realListen.apply(this, args);
   };
   return {
+    gatedServers(): unknown[] {
+      return gated;
+    },
     async waitForHeld(count: number) {
       for (let i = 0; i < 500 && held.length < count; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 2));
@@ -150,10 +155,29 @@ describe('validatePreviewBridgeTarget', () => {
       expect('error' in result, `unexpectedly accepted ${url}`).toBe(true);
     }
   });
+
+  it('rejects an explicit port 0, which Node would dial as the scheme default', () => {
+    // `http.request({ port: 0 })` treats 0 as unset and connects to 80/443, so
+    // an accepted `:0` would slip past the daemon-port rejection whenever the
+    // daemon itself listens on one of those.
+    for (const daemonPort of [80, 443, 49152]) {
+      for (const url of [
+        'http://127.0.0.1:0/',
+        'http://localhost:000/',
+        'https://127.0.0.1:0/',
+      ]) {
+        const result = validatePreviewBridgeTarget(url, daemonPort);
+        expect(
+          'error' in result,
+          `accepted ${url} with daemon port ${daemonPort}`,
+        ).toBe(true);
+      }
+    }
+  });
 });
 
 describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
-  it('injects the bridge script before </head> and allows its hash in strict CSP while stripping frame-ancestors', () => {
+  it('injects the bridge script into <head> and allows its hash in strict CSP while stripping frame-ancestors', () => {
     const { html, scriptHash } = injectPreviewBridgeScript(
       '<!doctype html><html><head><title>App</title></head><body><h1>Hi</h1></body></html>',
       'http://127.0.0.1:49152',
@@ -171,6 +195,21 @@ describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
     );
     expect(rewritten).not.toContain('frame-ancestors');
     expect(rewritten).toContain(`script-src 'self' '${scriptHash}'`);
+  });
+
+  it('installs capture ahead of application scripts but keeps leading metas first', () => {
+    const { html } = injectPreviewBridgeScript(
+      '<!doctype html><html><head><meta name="viewport" content="width=device-width" /><meta charset="utf-8" /><script src="/app.js"></script></head><body></body></html>',
+      'http://127.0.0.1:49152',
+      'nonce-123',
+    );
+    const bridge = html.indexOf('data-qwen-preview-bridge');
+
+    // A startup exception in /app.js is only reported if capture runs first.
+    expect(bridge).toBeLessThan(html.indexOf('/app.js'));
+    // The bridge script is ~10 kB, and parsers ignore a charset meta pushed
+    // past the first 1024 bytes.
+    expect(html.indexOf('charset')).toBeLessThan(bridge);
   });
 
   it('authorizes the bridge hash in script-src-elem, which overrides script-src', () => {
@@ -560,5 +599,64 @@ describe('mountPreviewBridge', () => {
     // The oldest entry lost its slot; both racing bridges kept theirs.
     expect(live[0]).toBe(false);
     expect(live.slice(1).every(Boolean)).toBe(true);
+  });
+
+  it('tears down a bridge whose session creation the client abandoned', async () => {
+    const upstream = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    const upstreamPort = await listenServer(upstream);
+
+    const app = express();
+    app.use(express.json());
+    const daemonServer = createServer(app);
+    const daemonPort = await listenServer(daemonServer);
+    disposers.push(
+      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
+    );
+
+    // Stop capture or unmount aborts the fetch while the proxy is still
+    // starting, so the client never reads the bridgeId that could delete it.
+    const controller = new AbortController();
+    const gate = installListenGate();
+    let proxyPort = 0;
+    const pending = fetch(
+      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetUrl: `http://localhost:${upstreamPort}/`,
+          hostOrigin: `http://127.0.0.1:${daemonPort}`,
+        }),
+        signal: controller.signal,
+      },
+    ).then(
+      () => 'resolved',
+      () => 'aborted',
+    );
+
+    try {
+      await gate.waitForHeld(1);
+      const proxy = gate.gatedServers()[0] as HttpServer;
+      proxyPort = (proxy.address() as { port: number }).port;
+      // The proxy really is listening while the handler parks in the await.
+      expect(await proxyAcceptsConnections(proxyPort)).toBe(true);
+
+      controller.abort();
+      expect(await pending).toBe('aborted');
+      // Let the daemon observe the closed socket before the handler resumes.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      gate.release();
+    }
+
+    let live = true;
+    for (let i = 0; i < 100 && live; i += 1) {
+      live = await proxyAcceptsConnections(proxyPort);
+      if (live) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(live).toBe(false);
   });
 });

@@ -65,7 +65,9 @@ function mapProxyHrefToTarget(
   if (proxyHref.startsWith(`${proxyOrigin}/`)) {
     return `${targetOrigin}${proxyHref.slice(proxyOrigin.length)}`;
   }
-  return proxyHref;
+  // A proxied page can read its own inline bridge script and forge this href;
+  // only a navigable URL may reach the "open externally" link.
+  return /^https?:/i.test(proxyHref) ? proxyHref : '';
 }
 
 export function WebPreviewPanel({

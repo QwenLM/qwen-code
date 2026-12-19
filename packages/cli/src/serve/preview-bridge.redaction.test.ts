@@ -45,6 +45,11 @@ const NESTED_MARKUP = `
   <input id="pw-field" type="password" aria-label="password label" value="prefilled-password" />
 `;
 
+// No whitespace inside the container: its textContent is then genuinely empty,
+// which is what let ordinary inputs keep their value attributes.
+const MARKED_INPUTS_ONLY =
+  '<div id="billing" data-sensitive><input type="text" name="card" value="4111 1111 1111 1111" /><input type="text" name="cvc" value="999" /></div>';
+
 /**
  * The bridge script runs inside the previewed page, so it is executed here
  * against a real jsdom document with a stubbed parent frame. jsdom has no
@@ -171,5 +176,16 @@ describe('preview bridge page script redaction', () => {
       expect(snippet).not.toContain('password label');
       expect(snippet).not.toContain('vault title');
     }
+  });
+
+  it('redacts ordinary inputs in a marked container that has no text of its own', () => {
+    const page = startInspectingPage(MARKED_INPUTS_ONLY);
+    const payload = page.pick(document.getElementById('billing')!)!.payload;
+    const snippet = String(payload['outerHtmlSnippet']);
+
+    expect(snippet).toContain('[REDACTED]');
+    expect(snippet).not.toContain('4111 1111 1111 1111');
+    expect(snippet).not.toContain('999');
+    expect(String(payload['textPreview'])).toBe('[REDACTED]');
   });
 });

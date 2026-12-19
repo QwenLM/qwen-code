@@ -87,6 +87,11 @@ export function validatePreviewBridgeTarget(
       error: 'Preview bridge only supports loopback development servers.',
     };
   }
+  // Node reads an explicit port 0 as "unset" and dials 80/443, which would
+  // slip past the daemon-port rejection below.
+  if (url.port === '0') {
+    return { error: 'targetUrl must not use port 0.' };
+  }
   const connectPort = effectivePort(url);
   if (daemonPort > 0 && connectPort === daemonPort) {
     return { error: 'Cannot proxy the daemon origin.' };
@@ -304,7 +309,9 @@ export function buildPreviewBridgeScript(
     for (const attr of ['aria-label', 'title']) {
       if (node.hasAttribute(attr)) node.setAttribute(attr, REDACTED);
     }
-    if (node.textContent) node.textContent = REDACTED;
+    // Unconditional: a marked container of ordinary inputs has empty
+    // textContent, and those inputs keep their values unless the subtree goes.
+    node.textContent = REDACTED;
   };
 
   // Returns null when the element cannot be cloned and redacted, so callers
@@ -456,6 +463,16 @@ export function injectPreviewBridgeScript(
   const script = buildPreviewBridgeScript(hostOrigin, nonce);
   const scriptHash = `sha256-${createHash('sha256').update(script, 'utf8').digest('base64')}`;
   const tag = `<script data-qwen-preview-bridge>${script}</script>`;
+  // Capture has to install before the page's own scripts run, so the script
+  // goes first in <head>. Leading metas stay ahead of it: this script is ~10 kB,
+  // and parsers only honour a charset meta in the first 1024 bytes.
+  const headStart = /<head\b[^>]*>(\s*<meta[^>]*>)*/i;
+  if (headStart.test(html)) {
+    return {
+      html: html.replace(headStart, (match) => `${match}${tag}`),
+      scriptHash,
+    };
+  }
   const headClose = /<\/head>/i;
   if (headClose.test(html)) {
     return {
@@ -868,6 +885,10 @@ export function mountPreviewBridge(
       const sockets = new Set<Socket>();
       const requests = new Set<ClientRequest>();
       const entryRef: { current?: PreviewBridgeEntry } = {};
+      let clientGone = false;
+      res.on('close', () => {
+        clientGone = true;
+      });
 
       try {
         const { server, proxyOrigin } = await createBridgeProxyServer(
@@ -880,11 +901,17 @@ export function mountPreviewBridge(
           sockets,
           requests,
         );
-        if (closed) {
+        // Starting the proxy awaits, so the requester can disconnect (Stop
+        // capture, unmount, refresh) while it boots. Its aborted fetch never
+        // reads the bridgeId, so nothing else could delete this proxy.
+        if (closed || (clientGone && !res.writableEnded)) {
           for (const s of sockets) s.destroy();
           for (const r of requests) r.destroy();
           server.close();
-          res.status(503).json({ error: 'Preview bridge is closed.' });
+          server.closeAllConnections?.();
+          if (closed) {
+            res.status(503).json({ error: 'Preview bridge is closed.' });
+          }
           return;
         }
         const close = () => {

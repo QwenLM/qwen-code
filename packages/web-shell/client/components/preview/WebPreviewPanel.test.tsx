@@ -648,6 +648,29 @@ describe('WebPreviewPanel', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps a page-forged non-http href out of the Open externally link', async () => {
+    mockBridgeFetch();
+    await mountPanel('http://localhost:4000', vi.fn());
+
+    await act(async () => {
+      findButton('Inspect')!.click();
+    });
+    const contentWindow = fakeBridgeWindow();
+
+    // The page can read its own inline bridge script, so it can forge a
+    // navigation-changed href that is not on the proxy origin at all.
+    await act(async () => {
+      window.dispatchEvent(
+        bridgeMessage(contentWindow, 'navigation-changed', {
+          href: 'javascript:alert(1)',
+          title: 'Forged',
+        }),
+      );
+    });
+    expect(externalLinkHref()).toBe('http://localhost:4000/');
+    vi.unstubAllGlobals();
+  });
+
   it('closes the diagnostics drawer when the preview target changes', async () => {
     mockBridgeFetch();
     await mountPanel('http://localhost:4000', vi.fn());
