@@ -95,6 +95,7 @@ const DRAIN_PROVENANCE: Readonly<Record<BoundPromptLanguage, string>> = {
 };
 
 export interface PrWatchDrainDeps {
+  hasAutofixOwner?: (pr: PrWatchIdentity) => Promise<boolean>;
   watchDir: string;
   locks: PathMutexRegistry;
   scanBindings: (
@@ -915,12 +916,13 @@ async function drainOnePr(
       }
       return autofixActiveResult;
     };
+    const native = await deps.hasAutofixOwner?.(identity);
 
     const handledByCentralDriver = new Set<string>();
     const deferredByCentralDriver = new Set<string>();
     const suppressedByCentralDriver = new Set<string>();
     let centralDriverRan = false;
-    if (deps.autofixCentralDriver) {
+    if (!native && deps.autofixCentralDriver) {
       const centralBinders = bindersOf(rows, identity).filter((b) => {
         if (b.summary.sourceType === 'channel') return false;
         if (
@@ -1060,7 +1062,20 @@ async function drainOnePr(
         remaining.push(entry);
         continue;
       }
-      if (deps.autofixCentralDriver) {
+      if (native) {
+        if (!deps.actionsForEvent?.(entry.type, identity.host)) {
+          pendingChanged = true;
+          continue;
+        }
+        entry.served = [
+          ...new Set<PrWatchRoleGroup>([
+            ...(entry.served ?? []),
+            'fix',
+            'untyped',
+          ]),
+        ];
+        pendingChanged = true;
+      } else if (deps.autofixCentralDriver) {
         if (deps.autofixCentralDriver.isEnabled()) {
           if (!centralDriverRan || partial) {
             // Incomplete scans or ticks where every binder is excluded by
@@ -1438,6 +1453,14 @@ async function restoreAndAdmit(
           return;
         }
         const current = read.state;
+        if (
+          group !== 'review' &&
+          group !== 'verify' &&
+          (await deps.hasAutofixOwner?.(identity))
+        ) {
+          state.inFlight.delete(key);
+          return;
+        }
         if ((current.delivered ?? []).includes(key)) {
           state.inFlight.delete(key);
           return;

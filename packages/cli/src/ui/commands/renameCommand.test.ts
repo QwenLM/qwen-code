@@ -398,6 +398,32 @@ describe('renameCommand', () => {
       );
     });
 
+    it.each([
+      ['rate_limited', /rate limited/i],
+      ['auth_error', /authentication/i],
+      ['network_error', /reach the fast model/i],
+      ['timeout', /timed out/i],
+      ['invalid_response', /unusable response/i],
+    ])('maps %s to an actionable --auto error', async (reason, pattern) => {
+      tryGenerateSessionTitleMock.mockResolvedValue({
+        ok: false,
+        reason,
+      });
+      const mockConfig = {
+        getChatRecordingService: vi.fn().mockReturnValue({
+          recordCustomTitle: vi.fn(),
+        }),
+      };
+      mockContext = createMockCommandContext({
+        services: { config: mockConfig as never },
+      });
+
+      const result = await renameCommand.action!(mockContext, '--auto');
+
+      expect(result).toMatchObject({ messageType: 'error' });
+      expect((result as { content: string }).content).toMatch(pattern);
+    });
+
     it('refuses --auto combined with a positional name', async () => {
       const mockConfig = {
         getChatRecordingService: vi.fn().mockReturnValue({
