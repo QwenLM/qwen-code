@@ -16,7 +16,12 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { readPidfileProcessToken } from '@qwen-code/serve/support/commands/channel/pidfile.js';
+import type {
+  ChannelWorkerSnapshot,
+  CreateChannelWorkerSupervisorOptions,
+} from './channel-worker-supervisor.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
+import { resolveManagedLocalPrWatchUiDirOptions } from './server/pr-watch-deps.js';
 import * as refreshModule from './server/session-pr-refresh.js';
 import {
   buildPrWatchOwnerRecord,
@@ -101,6 +106,7 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
     dataDirectory?: string;
     productScope: string;
     watchEventsEnv?: string;
+    withGithubChannel?: boolean;
   }) {
     vi.stubEnv('QWEN_SESSION_PR_WATCH_EVENTS', options.watchEventsEnv ?? '');
     let timerOptions:
@@ -124,6 +130,45 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
         makeFakeBridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
     );
 
+    const channelDeps = options.withGithubChannel
+      ? (() => {
+          const snapshot: ChannelWorkerSnapshot = {
+            enabled: true,
+            state: 'running',
+            pid: 1234,
+            channels: ['github'],
+          };
+          const worker = {
+            start: vi.fn(),
+            stop: vi.fn().mockResolvedValue(undefined),
+            restart: vi.fn().mockResolvedValue(snapshot),
+            killAllSync: vi.fn(),
+            snapshot: vi.fn(() => snapshot),
+            enqueueWebhookTask: vi.fn(),
+            deliverChannelMessage: vi.fn(),
+          };
+          const factory = vi.fn(
+            (opts: CreateChannelWorkerSupervisorOptions) => {
+              worker.start.mockImplementation(async () => {
+                opts.onReady?.(worker.snapshot());
+              });
+              return worker;
+            },
+          );
+          return {
+            trustedWorkspace: true,
+            channelWorkerSupervisorFactory: factory,
+            channelServicePidfile: {
+              readServiceInfo: vi.fn(() => null),
+              writeServeServiceInfo: vi.fn(),
+              reserveServeServiceInfo: vi.fn(),
+              removeServiceInfo: vi.fn(),
+              removeServeServiceInfo: vi.fn(() => true),
+            },
+          };
+        })()
+      : {};
+
     handle = await runQwenServe(
       {
         port: 0,
@@ -134,12 +179,16 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
         token: 'secret-token',
         requireAuth: true,
         serveWebShell: false,
+        ...(options.withGithubChannel
+          ? { channelSelection: { mode: 'names' as const, names: ['github'] } }
+          : {}),
       },
       {
         resolveOnListen: true,
         deferRuntimeUntilFirstHealth: true,
         runtimeStartupTimeoutMs: 0,
         installSignalHandlers: false,
+        ...channelDeps,
         managedLocalWeb: {
           javaUrl: 'http://127.0.0.1:5011',
           signingKey: 'private-signing-key',
@@ -163,7 +212,10 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
         timeout: 15_000,
       },
     );
-    return timerOptions!.getPrWatchDeps!()!;
+    return {
+      deps: timerOptions!.getPrWatchDeps!()!,
+      getPrWatchDeps: () => timerOptions?.getPrWatchDeps?.(),
+    };
   }
 
   it('isolates observation-only pr-watch-ui under managed dataDirectory so a standalone owner on the same workspace does not block it', async () => {
@@ -196,7 +248,7 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
         }),
       );
 
-      const deps = await bootManagedServe({
+      const { deps } = await bootManagedServe({
         workspace,
         dataDirectory: managedDataDir,
         productScope: 'local:install-1',
@@ -226,7 +278,7 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
     fs.mkdirSync(workspace, { recursive: true });
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeHome);
 
-    const deps = await bootManagedServe({
+    const { deps } = await bootManagedServe({
       workspace,
       productScope: 'local:embedder-only',
     });
@@ -250,7 +302,7 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
     fs.mkdirSync(managedDataDir, { recursive: true });
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeHome);
 
-    const deps = await bootManagedServe({
+    const { deps } = await bootManagedServe({
       workspace,
       dataDirectory: managedDataDir,
       productScope: 'local:install-drain',
@@ -259,5 +311,197 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
 
     expect(deps.drainEnabled).not.toBe(false);
     expect(deps.watchDir).toBe(defaultPrWatchDir());
+  });
+
+  it('preserves managed dataDirectory isolation across hosted-channel signature rebuilds and drain round-trips', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-managed-pr-watch-rebuild-')),
+    );
+    const fakeHome = path.join(tmpDir, 'home-qwen');
+    const workspace = path.join(tmpDir, 'project');
+    const managedDataDir = path.join(tmpDir, 'managed-local');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.mkdirSync(managedDataDir, { recursive: true });
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeHome);
+
+    const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+    const writeChannels = (channels: Record<string, unknown>): void => {
+      fs.writeFileSync(settingsPath, JSON.stringify({ channels }));
+    };
+    writeChannels({
+      github: { type: 'github', baseUrl: 'https://first.fixture.example.com' },
+    });
+
+    const expectedManagedDir = defaultPrWatchUiDir(
+      workspace,
+      resolveManagedLocalPrWatchUiDirOptions({
+        dataDirectory: managedDataDir,
+        productScope: 'local:install-rebuild',
+      }),
+    );
+    const standaloneDir = defaultPrWatchUiDir(workspace);
+    expect(expectedManagedDir).not.toBe(standaloneDir);
+
+    const { getPrWatchDeps } = await bootManagedServe({
+      workspace,
+      dataDirectory: managedDataDir,
+      productScope: 'local:install-rebuild',
+      withGithubChannel: true,
+    });
+
+    let first: ReturnType<typeof getPrWatchDeps>;
+    await vi.waitFor(
+      () => {
+        first = getPrWatchDeps();
+        expect(first?.allowedHosts.has('first.fixture.example.com')).toBe(true);
+      },
+      { timeout: 15_000 },
+    );
+    expect(first?.drainEnabled).toBe(false);
+    expect(first?.watchDir).toBe(expectedManagedDir);
+
+    const claim = await claimPrWatchOwnership(first!.watchDir, () => {});
+    expect(claim.kind).toBe('claimed');
+    claimedDirs.push(first!.watchDir);
+
+    // Changing the hosted channel list changes the channel signature and forces
+    // resolvePrWatchDeps to rebuild; uiWatchDirOptions must survive the rebuild
+    // and keep the same managed watchDir and lock registry.
+    writeChannels({
+      github: { type: 'github', baseUrl: 'https://second.fixture.example.com' },
+    });
+    let rebuilt: ReturnType<typeof getPrWatchDeps>;
+    await vi.waitFor(
+      () => {
+        rebuilt = getPrWatchDeps();
+        expect(rebuilt?.allowedHosts.has('second.fixture.example.com')).toBe(
+          true,
+        );
+      },
+      { timeout: 15_000 },
+    );
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt?.drainEnabled).toBe(false);
+    expect(rebuilt?.watchDir).toBe(expectedManagedDir);
+    expect(rebuilt?.watchDir).not.toBe(standaloneDir);
+    expect(rebuilt?.locks).toBe(first?.locks);
+    expect(fs.existsSync(prWatchOwnerPath(expectedManagedDir))).toBe(true);
+
+    // Enabling a prompt-transition subscription switches to the shared global
+    // pr-watch dir (releasing the managed UI owner.pid), and dropping the
+    // subscription returns to the exact same isolated managed UI dir.
+    writeChannels({
+      github: {
+        type: 'github',
+        baseUrl: 'https://second.fixture.example.com',
+        deliverToBoundSessions: true,
+        prWatchEvents: ['ci_failure'],
+      },
+    });
+    await vi.waitFor(
+      () => {
+        const subscribed = getPrWatchDeps();
+        expect(subscribed?.drainEnabled).not.toBe(false);
+        expect(subscribed?.watchDir).toBe(defaultPrWatchDir());
+      },
+      { timeout: 15_000 },
+    );
+    await vi.waitFor(
+      () => {
+        expect(fs.existsSync(prWatchOwnerPath(expectedManagedDir))).toBe(false);
+      },
+      { timeout: 15_000 },
+    );
+
+    const globalClaim = await claimPrWatchOwnership(
+      defaultPrWatchDir(),
+      () => {},
+    );
+    expect(globalClaim.kind).toBe('claimed');
+    claimedDirs.push(defaultPrWatchDir());
+
+    writeChannels({ telegram: { type: 'telegram' } });
+    await vi.waitFor(
+      () => {
+        const returned = getPrWatchDeps();
+        expect(returned?.drainEnabled).toBe(false);
+        expect(returned?.watchDir).toBe(expectedManagedDir);
+      },
+      { timeout: 15_000 },
+    );
+    await vi.waitFor(
+      () => {
+        expect(fs.existsSync(prWatchOwnerPath(defaultPrWatchDir()))).toBe(
+          false,
+        );
+      },
+      { timeout: 15_000 },
+    );
+  });
+
+  it('preserves productScope isolation across hosted-channel rebuilds when dataDirectory is omitted', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qws-managed-pr-watch-scope-rebuild-'),
+      ),
+    );
+    const fakeHome = path.join(tmpDir, 'home-qwen');
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeHome);
+
+    const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+    const writeChannels = (baseUrl: string): void => {
+      fs.writeFileSync(
+        settingsPath,
+        JSON.stringify({ channels: { github: { type: 'github', baseUrl } } }),
+      );
+    };
+    writeChannels('https://first.scope.example.com');
+
+    const expectedScopedDir = defaultPrWatchUiDir(
+      workspace,
+      resolveManagedLocalPrWatchUiDirOptions({
+        productScope: 'local:scope-rebuild',
+      }),
+    );
+    const standaloneDir = defaultPrWatchUiDir(workspace);
+    expect(expectedScopedDir).not.toBe(standaloneDir);
+
+    const { getPrWatchDeps } = await bootManagedServe({
+      workspace,
+      productScope: 'local:scope-rebuild',
+      withGithubChannel: true,
+    });
+
+    let first: ReturnType<typeof getPrWatchDeps>;
+    await vi.waitFor(
+      () => {
+        first = getPrWatchDeps();
+        expect(first?.allowedHosts.has('first.scope.example.com')).toBe(true);
+      },
+      { timeout: 15_000 },
+    );
+    expect(first?.drainEnabled).toBe(false);
+    expect(first?.watchDir).toBe(expectedScopedDir);
+
+    writeChannels('https://second.scope.example.com');
+    let rebuilt: ReturnType<typeof getPrWatchDeps>;
+    await vi.waitFor(
+      () => {
+        rebuilt = getPrWatchDeps();
+        expect(rebuilt?.allowedHosts.has('second.scope.example.com')).toBe(
+          true,
+        );
+      },
+      { timeout: 15_000 },
+    );
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt?.drainEnabled).toBe(false);
+    expect(rebuilt?.watchDir).toBe(expectedScopedDir);
+    expect(rebuilt?.watchDir).not.toBe(standaloneDir);
+    expect(rebuilt?.locks).toBe(first?.locks);
   });
 });
