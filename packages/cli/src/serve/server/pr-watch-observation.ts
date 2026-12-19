@@ -80,6 +80,15 @@ import {
   type ObservedUnresolvedThreads,
   type ThreadFreshnessOptions,
 } from './pr-watch-signal-filter.js';
+import type {
+  AutofixWatchLookupCache,
+  PrWatchSelfCommentContext,
+} from './pr-watch-autofix-mutex.js';
+import {
+  appendDeduplicatedPendingEntries,
+  applyReviewAndCommentTransitions,
+  detectReviewAndCommentTransitions,
+} from './pr-watch-review-transitions.js';
 import { pullRequestKey } from './session-pr-url.js';
 
 export {
@@ -169,6 +178,9 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  recentComments?: readonly SessionPrCommentActivity[];
+  selfLogins?: readonly string[];
+  selfCommentIds?: ReadonlySet<string>;
   /** Undefined means the comment query did not run or failed; null means none. */
   verification?: SessionPrVerification | null;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
@@ -310,10 +322,16 @@ export interface DetectedPrTransition {
   key: string;
   summary: string;
   detectedAt: string;
-  /** The new head, for `head_change` only (delivery's self-push judgement). */
+  /** The new head, for `head_change` (or review transitions). */
   headSha?: string;
   /** Verified single-failure Actions identity, for `ci_failure` only. */
   ciFailure?: PrWatchPendingEntry['ciFailure'];
+  /** Sanitized actor login for `%sender%` rendering (e.g. `new_comment`). */
+  sender?: string;
+  /** Stable comment node ID for comment-triggered transitions. */
+  commentId?: string;
+  /** ISO-8601 creation timestamp for comment-triggered transitions. */
+  commentCreatedAt?: string;
 }
 
 export interface PrWatchDetection {
@@ -808,29 +826,53 @@ export function detectPrTransitions(
     }
   }
 
+  const normalizedUnresolvedThreads =
+    observation.unresolvedReviewThreads !== undefined &&
+    Number.isFinite(observation.unresolvedReviewThreads) &&
+    observation.unresolvedReviewThreads >= 0
+      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
+      : undefined;
+  // Comments and reviewThreads share one GraphQL query. Require a valid
+  // thread-count observation before advancing `commentsObservedAt` so a
+  // partial/schema-drifted payload that omits `reviewThreads` preserves the
+  // previous freshness timestamp instead of letting downstream UI treat an
+  // unobserved thread count as 0.
+  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
+
+  if (baselined) {
+    transitions.push(
+      ...detectReviewAndCommentTransitions({
+        identity,
+        previous,
+        state: observation.state,
+        headSha: observation.headSha,
+        reviewDecision: observation.reviewDecision,
+        unresolvedReviewThreads: normalizedUnresolvedThreads,
+        unresolvedReviewThreadsTruncated:
+          observation.unresolvedReviewThreadsTruncated === true,
+        hasCommentObservation,
+        latestComment: observation.latestComment,
+        recentComments: observation.recentComments,
+        detectedAt,
+        language,
+        selfLogins: observation.selfLogins,
+        selfCommentIds: observation.selfCommentIds,
+      }),
+    );
+  }
+
   // An unsubscribed type is neither queued nor returned. `ciFired` and
   // `evalState` above are deliberately NOT filtered: an unsubscribed event
   // still records its baseline so subscribing later never replays stale edges.
   // Absent `events` means every type (direct unit tests); production passes
   // the effective per-host subscription set, which may be empty.
   const effectiveEvents = events ?? PR_TRANSITION_TYPES;
-  const subscribed = transitions.filter((transition) =>
-    effectiveEvents.has(transition.type),
+  const { pending, added: subscribed } = appendDeduplicatedPendingEntries(
+    previous?.pending,
+    previous?.delivered,
+    transitions.filter((transition) => effectiveEvents.has(transition.type)),
+    PR_WATCH_PENDING_CAP,
   );
-
-  const pending = [
-    ...(previous?.pending ?? []),
-    ...subscribed.map(
-      ({ type, key, summary, detectedAt: at, headSha, ciFailure }) => ({
-        type,
-        key,
-        summary,
-        detectedAt: at,
-        ...(headSha !== undefined ? { headSha } : {}),
-        ...(ciFailure !== undefined ? { ciFailure } : {}),
-      }),
-    ),
-  ].slice(-PR_WATCH_PENDING_CAP);
 
   const sanitizeCheckNames = (names: readonly string[]): string[] => {
     const out: string[] = [];
@@ -952,12 +994,6 @@ export function detectPrTransitions(
       ? Math.min(rawApprovedTotal, 10_000)
       : undefined;
 
-  const normalizedUnresolvedThreads =
-    observation.unresolvedReviewThreads !== undefined &&
-    Number.isFinite(observation.unresolvedReviewThreads) &&
-    observation.unresolvedReviewThreads >= 0
-      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
-      : undefined;
   const persistedUnresolvedThreads =
     normalizedUnresolvedThreads !== undefined
       ? normalizedUnresolvedThreads > 0
@@ -972,12 +1008,6 @@ export function detectPrTransitions(
           : undefined
         : previous?.unresolvedReviewThreadsTruncated
       : undefined;
-  // Comments and reviewThreads share one GraphQL query. Require a valid
-  // thread-count observation before advancing `commentsObservedAt` so a
-  // partial/schema-drifted payload that omits `reviewThreads` preserves the
-  // previous freshness timestamp instead of letting downstream UI treat an
-  // unobserved thread count as 0.
-  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
 
   const state: PrWatchState = {
     pr: {
@@ -1276,6 +1306,12 @@ export interface PrWatchObservationDeps {
   viewWorkflowRunSupplements?: typeof fetchGitHubWorkflowRunSupplements;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
+  resolveSelfComments?: (
+    identity: PrWatchIdentity,
+  ) =>
+    | Promise<PrWatchSelfCommentContext | undefined>
+    | PrWatchSelfCommentContext
+    | undefined;
   /**
    * Asserts the swept workspace's generation is still open before each view,
    * so a retired generation never runs `gh` with its stale env (the refresh
@@ -1334,6 +1370,7 @@ interface ViewTarget {
 
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
+  recentComments?: SessionPrCommentActivity[];
   verification: SessionPrVerification | null;
   reviewDecision?: SessionPrReviewDecision | null;
   unresolvedReviewThreads?: number;
@@ -1374,6 +1411,9 @@ function observationFromView(
     ...(commentActivity !== undefined
       ? {
           latestComment: commentActivity.latestComment,
+          ...(commentActivity.recentComments
+            ? { recentComments: commentActivity.recentComments }
+            : {}),
           verification: commentActivity.verification,
           ...(commentActivity.reviewDecision !== undefined
             ? { reviewDecision: commentActivity.reviewDecision }
@@ -1678,6 +1718,9 @@ export async function observeWorkspacePrBindings(
       }
       return {
         latestComment: commentResult.latestComment ?? null,
+        ...(commentResult.recentComments
+          ? { recentComments: commentResult.recentComments }
+          : {}),
         verification: commentResult.verification ?? null,
         ...(commentResult.reviewDecision !== undefined
           ? { reviewDecision: commentResult.reviewDecision }
@@ -2025,6 +2068,17 @@ export async function observeWorkspacePrBindings(
           options.suppressTransitionFiles,
           stem,
         );
+        const needsSelfCommentCheck =
+          Boolean(commentActivity?.latestComment) &&
+          previous?.headSha !== undefined &&
+          previous.commentsObservedAt !== undefined &&
+          commentActivity?.latestComment?.id !== previous.latestComment?.id;
+        const selfComments =
+          needsSelfCommentCheck && deps.resolveSelfComments
+            ? await Promise.resolve()
+                .then(() => deps.resolveSelfComments!(target.identity))
+                .catch(() => undefined)
+            : undefined;
         const observation = observationFromView(
           viewData,
           commentActivity,
@@ -2033,7 +2087,13 @@ export async function observeWorkspacePrBindings(
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observation,
+          selfComments
+            ? {
+                ...observation,
+                selfLogins: selfComments.logins,
+                selfCommentIds: selfComments.commentIds,
+              }
+            : observation,
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
@@ -2248,6 +2308,53 @@ export async function observeWorkspacePrBindings(
           ? new Date(now()).toISOString()
           : previous.commentsChangedAt;
 
+        const suppressed = isPrWatchTransitionSuppressed(
+          options.suppressTransitionFiles,
+          prWatchStateFileStem(target.identity),
+        );
+        const needsSelfCommentCheck =
+          Boolean(commentActivity.latestComment) &&
+          previous.headSha !== undefined &&
+          previous.commentsObservedAt !== undefined &&
+          commentActivity.latestComment?.id !== previous.latestComment?.id;
+        const selfComments =
+          needsSelfCommentCheck && deps.resolveSelfComments
+            ? await Promise.resolve()
+                .then(() => deps.resolveSelfComments!(target.identity))
+                .catch(() => undefined)
+            : undefined;
+        const commentUpdate = applyReviewAndCommentTransitions(
+          {
+            identity: target.identity,
+            previous,
+            state: previous.state ?? 'open',
+            headSha: previous.headSha,
+            reviewDecision: commentActivity.reviewDecision,
+            unresolvedReviewThreads: normalizedThreads,
+            unresolvedReviewThreadsTruncated:
+              commentActivity.unresolvedReviewThreadsTruncated === true,
+            hasCommentObservation: normalizedThreads !== undefined,
+            latestComment: commentActivity.latestComment,
+            recentComments: commentActivity.recentComments,
+            detectedAt,
+            language: deps.language,
+            ...(selfComments
+              ? {
+                  selfLogins: selfComments.logins,
+                  selfCommentIds: selfComments.commentIds,
+                }
+              : {}),
+          },
+          suppressed ? new Set() : target.events,
+          PR_TRANSITION_TYPES,
+          PR_WATCH_PENDING_CAP,
+        );
+        if (commentUpdate.overflowed) {
+          log(
+            `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
+          );
+        }
+
         const nextState: PrWatchState = {
           ...previous,
           observedAt: detectedAt,
@@ -2265,6 +2372,11 @@ export async function observeWorkspacePrBindings(
             remarksComplete: normalizedThreads !== undefined,
           },
         };
+        if (commentUpdate.pending.length > 0) {
+          nextState.pending = commentUpdate.pending;
+        } else {
+          delete nextState.pending;
+        }
         if (commentActivity.reviewDecision === null) {
           delete nextState.reviewDecision;
         } else if (commentActivity.reviewDecision !== undefined) {
@@ -2818,6 +2930,9 @@ export interface PrWatchObservationTickDeps {
   viewWorkflowRunSupplements?: typeof fetchGitHubWorkflowRunSupplements;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
+  resolveSelfComments?: PrWatchObservationDeps['resolveSelfComments'];
+  /** Cleared at tick start so autofix lookups are shared per tick, not across ticks. */
+  autofixLookupCache?: Pick<AutofixWatchLookupCache, 'clear'>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -2883,6 +2998,7 @@ export async function runPrWatchObservationTick(
 ): Promise<{ claimed: boolean; observed: number }> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
+  deps.autofixLookupCache?.clear();
   const claim = await claimPrWatchOwnership(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     // A non-owner views, writes, drains and deletes nothing.
@@ -2989,6 +3105,9 @@ export async function runPrWatchObservationTick(
           ? { viewWorkflowRunSupplements: deps.viewWorkflowRunSupplements }
           : {}),
         ...(deps.language ? { language: deps.language } : {}),
+        ...(deps.resolveSelfComments
+          ? { resolveSelfComments: deps.resolveSelfComments }
+          : {}),
         assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         now,
         log,

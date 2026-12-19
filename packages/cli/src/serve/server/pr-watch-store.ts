@@ -76,11 +76,18 @@ export interface PrWatchPendingEntry {
   detectedAt: string;
   served?: PrWatchRoleGroup[];
   /**
-   * The head a `head_change` was detected for. Delivery judges self-push
-   * against this, not the file's current head, which a later observation may
-   * have moved on. Absent on entries written before the field existed.
+   * The head a `head_change` (or review transition) was detected for. Delivery
+   * judges self-push against this, not the file's current head, which a later
+   * observation may have moved on. Absent on entries written before the field
+   * existed.
    */
   headSha?: string;
+  /** Sanitized actor login for `%sender%` rendering (e.g. `new_comment`). */
+  sender?: string;
+  /** Stable comment node ID for comment-triggered transitions. */
+  commentId?: string;
+  /** ISO-8601 creation timestamp of the comment that triggered the transition. */
+  commentCreatedAt?: string;
 }
 
 export interface AutofixWatchOwner {
@@ -502,6 +509,18 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
   if (entry.headSha !== undefined && !isNonEmptyString(entry.headSha)) {
     return null;
   }
+  if (entry.sender !== undefined && !isSafeText(entry.sender, 100)) {
+    return null;
+  }
+  if (entry.commentId !== undefined && !isSafeText(entry.commentId, 256)) {
+    return null;
+  }
+  if (
+    entry.commentCreatedAt !== undefined &&
+    !isTimestamp(entry.commentCreatedAt)
+  ) {
+    return null;
+  }
   return {
     type: entry.type as PrTransitionType,
     ...(entry.type === 'ci_failure' &&
@@ -526,6 +545,11 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
     detectedAt: entry.detectedAt,
     ...(entry.served !== undefined ? { served: [...entry.served] } : {}),
     ...(entry.headSha !== undefined ? { headSha: entry.headSha } : {}),
+    ...(entry.sender !== undefined ? { sender: entry.sender } : {}),
+    ...(entry.commentId !== undefined ? { commentId: entry.commentId } : {}),
+    ...(entry.commentCreatedAt !== undefined
+      ? { commentCreatedAt: entry.commentCreatedAt }
+      : {}),
   };
 }
 

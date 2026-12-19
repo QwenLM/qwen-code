@@ -381,7 +381,7 @@ export async function collectSessionMetadata(
   let gitRepo: string | undefined;
   if (cwd) {
     const { getGitRepoName } = await import(
-      '../../../utils/deferred-core-runtime.js'
+      '@qwen-code/qwen-code-core/utils/gitUtils.js'
     );
     gitRepo = getGitRepoName(cwd);
   }
@@ -1044,7 +1044,7 @@ export class SessionMetadataAccumulator {
     let gitRepo: string | undefined;
     if (this.cwd) {
       const { getGitRepoName } = await import(
-        '../../../utils/deferred-core-runtime.js'
+        '@qwen-code/qwen-code-core/utils/gitUtils.js'
       );
       gitRepo = getGitRepoName(this.cwd);
     }
