@@ -36,6 +36,7 @@ import { useI18n } from '../../i18n';
 import { relativeTimeLabels } from '../../utils/formatRelativeTime';
 import {
   classifySessionBackgroundState,
+  getSidebarBackgroundTagKeys,
   resolveLastChatTimestamp,
 } from '../../utils/session-background-status';
 import type { SessionStackDetails } from './SessionTreeControls';
@@ -963,7 +964,7 @@ export function SessionDetailsContent({
             aria-hidden="true"
           >
             <TerminalIcon size={10} aria-hidden="true" />
-            <span>{t('bgStatus.sidebar.concurrentShort')}</span>
+            <span>{t(getSidebarBackgroundTagKeys('concurrent').shortKey)}</span>
           </span>
         )}
       </div>

@@ -3935,12 +3935,8 @@ button.livePendingSession:hover {
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
-  color: var(--warning-color, #b45309);
-  background: color-mix(
-    in srgb,
-    var(--warning-color, #d29922) 15%,
-    transparent
-  );
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
 }
 
 .sessionBackgroundTagConcurrent {

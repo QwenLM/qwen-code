@@ -95,16 +95,9 @@ export function filterBackgroundShellOutput(
   return remaining.join('\n');
 }
 
-export function BackgroundShellSummaryBadge({
-  tool,
-  documentMode,
-}: {
-  tool: ACPToolCall;
-  documentMode?: boolean;
-}) {
+export function BackgroundShellSummaryBadge({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
-  const renderModeDocument = useTranscriptRenderMode() === 'document';
-  const isDocumentMode = documentMode ?? renderModeDocument;
+  const isDocumentMode = useTranscriptRenderMode() === 'document';
   const shellDetails = useShellDetails();
   const taskId = backgroundShellTaskId(tool);
   const liveTask =
@@ -181,16 +174,9 @@ export function BackgroundShellSummaryBadge({
   );
 }
 
-export function BackgroundShellCard({
-  tool,
-  documentMode,
-}: {
-  tool: ACPToolCall;
-  documentMode?: boolean;
-}) {
+export function BackgroundShellCard({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
-  const renderModeDocument = useTranscriptRenderMode() === 'document';
-  const isDocumentMode = documentMode ?? renderModeDocument;
+  const isDocumentMode = useTranscriptRenderMode() === 'document';
   const shellDetails = useShellDetails();
   const meta = useMemo(() => parseBackgroundShellMeta(tool), [tool]);
   const command =

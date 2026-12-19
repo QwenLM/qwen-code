@@ -599,7 +599,9 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     act(() => {
       root!.render(
         <I18nProvider language="en">
-          <BackgroundShellCard tool={makeBgShellTool()} documentMode />
+          <TranscriptRenderModeProvider value="document">
+            <BackgroundShellCard tool={makeBgShellTool()} />
+          </TranscriptRenderModeProvider>
         </I18nProvider>,
       );
     });
