@@ -15,6 +15,10 @@ const committed = process.argv[2];
 const rebuilt = process.argv[3];
 const execPrefix = process.env.EXEC_PREFIX || '';
 const helperTimeout = execPrefix ? 30000 : 10000;
+// FIFOs and the nofollow symlink-refusal fixtures are Unix-only: Windows has no
+// mkfifo and the helper's open_regular_nofollow refusal is cfg(unix). Skip those
+// fixtures there; the digest check and cross-platform behavioral parity still run.
+const isUnix = process.platform !== 'win32';
 const runHelper = (bin, args, opts = {}) =>
   execPrefix
     ? execFileSync(execPrefix, [bin, ...args], opts)
@@ -114,7 +118,8 @@ try {
       timestamp: '2026-12-03T00:00:00.000Z',
     }) + '\n',
   );
-  fs.symlinkSync(outsideTitle, path.join(chats, `${id3}.title.json`));
+  if (isUnix)
+    fs.symlinkSync(outsideTitle, path.join(chats, `${id3}.title.json`));
 
   // FIFO .title.json -> must NOT hang
   const id4 = '11111111-1111-4111-8111-111111111104';
@@ -127,7 +132,7 @@ try {
       timestamp: '2026-12-03T00:00:00.000Z',
     }) + '\n',
   );
-  execFileSync('mkfifo', [path.join(chats, `${id4}.title.json`)]);
+  if (isUnix) execFileSync('mkfifo', [path.join(chats, `${id4}.title.json`)]);
 
   // Tail lone surrogate custom_title -> must escalate to fallback
   const id5 = '11111111-1111-4111-8111-111111111105';
@@ -166,16 +171,18 @@ try {
     byName.get('11111111-1111-4111-8111-111111111102.jsonl')?.status,
     'skip',
   );
-  assert.equal(
-    byName.get(`${id3}.jsonl`)?.titleSidecar,
-    undefined,
-    'symlinked .title.json must be refused',
-  );
-  assert.equal(
-    byName.get(`${id4}.jsonl`)?.titleSidecar,
-    undefined,
-    'FIFO .title.json must not block',
-  );
+  if (isUnix) {
+    assert.equal(
+      byName.get(`${id3}.jsonl`)?.titleSidecar,
+      undefined,
+      'symlinked .title.json must be refused',
+    );
+    assert.equal(
+      byName.get(`${id4}.jsonl`)?.titleSidecar,
+      undefined,
+      'FIFO .title.json must not block',
+    );
+  }
   assert.equal(
     byName.get(`${id5}.jsonl`)?.status,
     'fallback',
@@ -742,21 +749,23 @@ try {
     }
     assert.equal(overflowCode, 3, 'line overflow must exit with code 3');
 
-    const symPt = path.join(
-      tmp,
-      'sym-transcript-' + path.basename(binPath) + '.jsonl',
-    );
-    if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
-    let symFailed = false;
-    try {
-      runHelper(binPath, ['prune-transcript', symPt], {
-        stdio: 'pipe',
-        timeout: helperTimeout,
-      });
-    } catch {
-      symFailed = true;
+    if (isUnix) {
+      const symPt = path.join(
+        tmp,
+        'sym-transcript-' + path.basename(binPath) + '.jsonl',
+      );
+      if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
+      let symFailed = false;
+      try {
+        runHelper(binPath, ['prune-transcript', symPt], {
+          stdio: 'pipe',
+          timeout: helperTimeout,
+        });
+      } catch {
+        symFailed = true;
+      }
+      assert.equal(symFailed, true, 'symlinked transcript must be refused');
     }
-    assert.equal(symFailed, true, 'symlinked transcript must be refused');
   }
 
   // Symlinked .jsonl pointing outside chats + FIFO .jsonl -> search-sessions must refuse both
@@ -772,9 +781,9 @@ try {
       message: { role: 'user', parts: [{ text: 'hello 🚀' }] },
     }) + '\n',
   );
-  fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
+  if (isUnix) fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
   const id7 = '11111111-1111-4111-8111-111111111107';
-  execFileSync('mkfifo', [path.join(chats, `${id7}.jsonl`)]);
+  if (isUnix) execFileSync('mkfifo', [path.join(chats, `${id7}.jsonl`)]);
 
   const searchCommitted = runHelper(
     committed,
@@ -945,23 +954,27 @@ try {
       '","type":"user"}{"uuid":"u2"}\n',
   );
   const artSym = path.join(artDir, 'sym.jsonl');
-  fs.symlinkSync(artPath1, artSym);
   const artFifo = path.join(artDir, 'fifo.jsonl');
-  execFileSync('mkfifo', [artFifo]);
-  const artReqLines =
-    [
-      {
-        key: 'k1',
-        path: artPath1,
-        expectedSessionId: artId1,
-        expectedSize: fs.statSync(artPath1).size,
-      },
-      {
-        key: 'k2',
-        path: artPath2,
-        expectedSessionId: artId2,
-        expectedSize: fs.statSync(artPath2).size,
-      },
+  if (isUnix) {
+    fs.symlinkSync(artPath1, artSym);
+    execFileSync('mkfifo', [artFifo]);
+  }
+  const artReq = [
+    {
+      key: 'k1',
+      path: artPath1,
+      expectedSessionId: artId1,
+      expectedSize: fs.statSync(artPath1).size,
+    },
+    {
+      key: 'k2',
+      path: artPath2,
+      expectedSessionId: artId2,
+      expectedSize: fs.statSync(artPath2).size,
+    },
+  ];
+  if (isUnix) {
+    artReq.push(
       {
         key: 'ksym',
         path: artSym,
@@ -974,9 +987,9 @@ try {
         expectedSessionId: artId1,
         expectedSize: 0,
       },
-    ]
-      .map((r) => JSON.stringify(r))
-      .join('\n') + '\n';
+    );
+  }
+  const artReqLines = artReq.map((r) => JSON.stringify(r)).join('\n') + '\n';
   const parseArtBatch = (raw) => {
     const evs = raw
       .trim()
@@ -1017,16 +1030,18 @@ try {
     'fallback',
     'glued JSON must fallback',
   );
-  assert.equal(
-    artCommittedMap.get('ksym')?.status,
-    'fallback',
-    'symlink must fallback',
-  );
-  assert.equal(
-    artCommittedMap.get('kfifo')?.status,
-    'fallback',
-    'FIFO must fallback',
-  );
+  if (isUnix) {
+    assert.equal(
+      artCommittedMap.get('ksym')?.status,
+      'fallback',
+      'symlink must fallback',
+    );
+    assert.equal(
+      artCommittedMap.get('kfifo')?.status,
+      'fallback',
+      'FIFO must fallback',
+    );
+  }
 
   const budgetReq =
     JSON.stringify({
@@ -2306,31 +2321,33 @@ try {
     { status: 'fallback', reason: 'open_error' },
     'an unopenable transcript must report open_error',
   );
-  const peLink = path.join(tmp, 'pe-symlink.jsonl');
-  fs.symlinkSync(peFile, peLink);
-  const peLinkArgs = ['project-export', peLink, '--expected-session-id', id1];
-  const peLinkC = runHelper(committed, peLinkArgs, {
-    encoding: 'utf8',
-    timeout: helperTimeout,
-  });
-  const peLinkR = runHelper(rebuilt, peLinkArgs, {
-    encoding: 'utf8',
-    timeout: helperTimeout,
-  });
-  assert.equal(
-    peLinkC,
-    peLinkR,
-    'committed and rebuilt project-export symlink outputs differ',
-  );
-  assert.ok(
-    peLinkC.startsWith('s\t'),
-    'symlinked transcript must emit a status frame',
-  );
-  assert.deepEqual(
-    JSON.parse(peLinkC.slice(2)),
-    { status: 'fallback', reason: 'not_regular' },
-    'symlinked transcript must fall back as not_regular, not be read',
-  );
+  if (isUnix) {
+    const peLink = path.join(tmp, 'pe-symlink.jsonl');
+    fs.symlinkSync(peFile, peLink);
+    const peLinkArgs = ['project-export', peLink, '--expected-session-id', id1];
+    const peLinkC = runHelper(committed, peLinkArgs, {
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    });
+    const peLinkR = runHelper(rebuilt, peLinkArgs, {
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    });
+    assert.equal(
+      peLinkC,
+      peLinkR,
+      'committed and rebuilt project-export symlink outputs differ',
+    );
+    assert.ok(
+      peLinkC.startsWith('s\t'),
+      'symlinked transcript must emit a status frame',
+    );
+    assert.deepEqual(
+      JSON.parse(peLinkC.slice(2)),
+      { status: 'fallback', reason: 'not_regular' },
+      'symlinked transcript must fall back as not_regular, not be read',
+    );
+  }
 
   // project-export parity: active-chain projection, identity/size guards, byte budgets.
   const expId = '33333333-3333-4333-8333-333333333301';

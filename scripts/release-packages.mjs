@@ -60,7 +60,7 @@ export const NATIVE_PLATFORM_SPECS = [
     os: 'darwin',
     cpu: 'x64',
     vendorDir: 'x64-darwin',
-    requiredTools: ['ripgrep'],
+    requiredTools: ['ripgrep', 'session-scan'],
   },
   {
     id: 'win32-x64',
@@ -68,7 +68,7 @@ export const NATIVE_PLATFORM_SPECS = [
     os: 'win32',
     cpu: 'x64',
     vendorDir: 'x64-win32',
-    requiredTools: ['ripgrep'],
+    requiredTools: ['ripgrep', 'session-scan'],
   },
 ];
 

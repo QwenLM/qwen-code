@@ -79,9 +79,21 @@ export const REQUIRED_SDK_NATIVE_BINARIES = [
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-darwin-x64',
+    tool: 'session-scan',
+    path: 'dist/cli/vendor/session-scan/x64-darwin/qwen-session-scan',
+    unix: true,
+  },
+  {
     packageName: '@qwen-code/native-win32-x64',
     tool: 'ripgrep',
     path: 'dist/cli/vendor/ripgrep/x64-win32/rg.exe',
+    unix: false,
+  },
+  {
+    packageName: '@qwen-code/native-win32-x64',
+    tool: 'session-scan',
+    path: 'dist/cli/vendor/session-scan/x64-win32/qwen-session-scan.exe',
     unix: false,
   },
 ];

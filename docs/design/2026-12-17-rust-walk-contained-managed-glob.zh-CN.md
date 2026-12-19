@@ -2,7 +2,7 @@
 
 [English](2026-12-17-rust-walk-contained-managed-glob.md) | [简体中文](2026-12-17-rust-walk-contained-managed-glob.zh-CN.md)
 
-- **状态：** 已实现（全部 4 平台预编译件均已同步至源码摘要 `7ee80d0fea63`）
+- **状态：** 已实现；S3（2026-12-19）将预编译覆盖扩展至 `x64-darwin`/`x64-win32` 并移除逐子目录 `canonicalize`（源码摘要 `59150ae60f7a`；`arm64-*`/`x64-darwin`/`x64-win32` 二进制待 CI 回填——见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)）
 - **日期：** 2026-12-17
 - **基线提交：** `4c2fcd2aeec5bc9842a42b69106b2248897a41ae`
 
@@ -67,7 +67,7 @@ qwen-session-scan walk-contained
 #### Containment 与符号链接安全不变量（逐条对齐 `glob-search.ts`）
 
 1. **根目录规范化与逃逸拦截：** 传入 `--containment-root` 时，同时对 `containment_root` 与 `search_dir` 调用 `fs::canonicalize`。若 `!canonical_search.starts_with(&canonical_root)`（组件级判定，免疫 `/session-2` 对 `/session` 的兄弟前缀碰撞），直接零输出并在结束帧标记 `"escaped":true`。
-2. **目录遍历绝不跟随目录软链：** 每个目录项均使用 `fs::symlink_metadata`（`lstat`）判定。仅当其为真目录（`ft.is_dir() && !ft.is_symlink()`）且自身 `fs::canonicalize()` 仍落在 `canonical_root` 内部时才入队递归，杜绝目录软链逃逸与软链死循环。启用 `--fallback-on-dir-symlink` 时，一旦遇到 JS `glob` 可能进入的内指目录软链，立即以 `{"version":1,"kind":"unsupported","reason":"dir_symlink"}` 终止并由 TS 回退 JS，避免返回不完整结果集。
+2. **目录遍历绝不跟随目录软链：** 每个目录项均使用 `fs::symlink_metadata`（`lstat`）判定。仅当真目录（`ft.is_dir() && !ft.is_symlink()`）才入队递归，杜绝目录软链逃逸与软链死循环。其路径按归纳法已是规范路径——根目录只规范化一次，每个下探子目录都是接在规范父路径上的真目录——因此只需 `starts_with(&canonical_root)` 前缀判定即可保持 containment，无需对每个子目录再调 `fs::canonicalize()`（S3 移除了该重解析，它在热路径上每目录付出 O(depth) 次额外 syscall）。启用 `--fallback-on-dir-symlink` 时，一旦遇到 JS `glob` 可能进入的内指目录软链，立即以 `{"version":1,"kind":"unsupported","reason":"dir_symlink"}` 终止并由 TS 回退 JS，避免返回不完整结果集。
 3. **保留普通文件与符号链接条目本身：** 常规文件与符号链接本身（包括指向外部的 `session/peek`、venv `bin/python`、内指软链、悬空软链）因其父目录的规范路径已验证落在 `canonical_root` 内部而被直接列出，并同步携带 `lstat` 的 `mtimeMs`，避免 Node.js 侧重复执行海量 `lstat`。
 4. **不可读子目录：** `fs::read_dir` 失败（如 `0o000` 权限目录）静默跳过，不中断其他子树遍历。
 5. **非 UTF-8 路径 fail-closed 回退：** 一旦遇到 `OsStr::to_str()` 返回 `None` 的条目名，立即通知全部工作线程停机并输出 `{"version":1,"kind":"unsupported","reason":"non_utf8_path"}`，由 TS 侧对整次查询透明回退至 JS 实现。
@@ -101,13 +101,13 @@ qwen-session-scan walk-contained
 
 ## 4. 约束、风险与缓解措施
 
-| 风险 / 约束                                                                                                          | 缓解措施                                                                                                                                                                                       |
-| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4 ms 时间片让出暂停 `PassThrough` 后立刻命中 `hitLimit` 早停，导致 `WorkerChildAdapter.waitStreamDrain` 卡等 `'end'` | `terminate()` 在取消/杀进程前无条件先对 `child.stdout` 和 `child.stderr` 调用 `resume()`；已在 `glob-contained-native.test.ts` 中加入高频突发流回归测试永久锁定。                              |
-| one-shot 子进程调用 `unref()` 导致无其他保活句柄的短命进程在 `GlobTool` 返回前提前退出                               | one-shot 子进程与超时定时器在活跃搜索期间保持引用，并在 `finally` / `terminate()` 中确定性清理。                                                                                               |
-| 跨平台编译与 `x86_64-pc-windows-msvc` 告警                                                                           | 所有 Unix 专有代码置于 `#[cfg(unix)]` 下；使用 `ft.is_dir() && !ft.is_symlink()` 与 `canonicalize` 双重 containment 校验；全部 5 个 Rust 目标在 `-D warnings` 下零告警通过。                   |
-| 4 平台预编译二进制同步                                                                                               | 全部 4 个平台（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均已同步至源码摘要 `7ee80d0fea63`（其中 `arm64-*` 来自 `Verify Session Scan helper` run `50233758820` 工件回填）。 |
-| 复杂 ignore 语法差异（`[!a]`、转义、非 ASCII）                                                                       | Rust 侧剪枝对不确定语法严格 fail-open；TS 侧 `FileDiscoveryService.filterFiles` 始终对命中路径做权威后验过滤。                                                                                 |
+| 风险 / 约束                                                                                                          | 缓解措施                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4 ms 时间片让出暂停 `PassThrough` 后立刻命中 `hitLimit` 早停，导致 `WorkerChildAdapter.waitStreamDrain` 卡等 `'end'` | `terminate()` 在取消/杀进程前无条件先对 `child.stdout` 和 `child.stderr` 调用 `resume()`；已在 `glob-contained-native.test.ts` 中加入高频突发流回归测试永久锁定。                                                                                                                            |
+| one-shot 子进程调用 `unref()` 导致无其他保活句柄的短命进程在 `GlobTool` 返回前提前退出                               | one-shot 子进程与超时定时器在活跃搜索期间保持引用，并在 `finally` / `terminate()` 中确定性清理。                                                                                                                                                                                             |
+| 跨平台编译与 `x86_64-pc-windows-msvc` 告警                                                                           | 所有 Unix 专有代码置于 `#[cfg(unix)]` 下；使用 `ft.is_dir() && !ft.is_symlink()` 与「按归纳法规范 + 前缀判定」的 containment 校验；全部 6 个 Rust 目标在 `-D warnings` 下零告警通过（S3 新增 `x86_64-apple-darwin`）。                                                                       |
+| 6 平台预编译二进制同步                                                                                               | S3 将覆盖扩展至 `x64-darwin` 与 `x64-win32`。源码摘要 `59150ae60f7a`；`x64-linux`/`riscv64-linux` 已本机重编，`arm64-linux`/`arm64-darwin`/`x64-darwin`/`x64-win32` 待从 `Verify Session Scan helper` CI 工件回填（见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)）。 |
+| 复杂 ignore 语法差异（`[!a]`、转义、非 ASCII）                                                                       | Rust 侧剪枝对不确定语法严格 fail-open；TS 侧 `FileDiscoveryService.filterFiles` 始终对命中路径做权威后验过滤。                                                                                                                                                                               |
 
 ---
 
@@ -174,4 +174,5 @@ qwen-session-scan walk-contained
 - [x] `GlobTool` 接入 `containmentRoot` 与 `executionTimeoutMs` 原生快路径，严格传播超时与取消（不以 JS 回退掩盖超时）并支持旧二进制能力协商缓存。
 - [x] 全部 5 个 Rust 目标 `-D warnings` 检查通过；本机已重编 `x64-linux` 与 `riscv64-linux` 预编译件。
 - [x] 已从 `Verify Session Scan helper` run `50233758820` 回填 `packages/core/vendor/session-scan/arm64-linux/qwen-session-scan` 与 `packages/core/vendor/session-scan/arm64-darwin/qwen-session-scan`，4 平台预编译件统一内嵌源码摘要 `7ee80d0fea63...`（`session-scan-build.test.js` 14/14 通过）。
-- [ ] **后续切片 S3：** 在 `verify-session-scan-helper.yml` 中补充 `walk-contained` parity 门禁并补齐 `x64-darwin` / `x64-win32` 预编译件交付。
+- [x] **切片 S3（2026-12-19）：** 在 `verify-session-scan-helper.yml` 中补齐 `x64-darwin` / `x64-win32` 预编译件交付，并落实四项延后的 Rust 评审项（移除逐子目录 `canonicalize`、软链 ignore fail-open 夹具、合并 bracket/escape/tab/非 ASCII soundness 夹具、`--fallback-on-dir-symlink` parser 测试）——见 [S3 设计](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)。
+- [ ] **后续：** 从 `Verify Session Scan helper` CI 工件回填 `arm64-linux` / `arm64-darwin` / `x64-darwin` / `x64-win32` 二进制并把 digest 守卫扩展至全部 6 个 target；在 helper battery 中补充 `walk-contained` parity 门禁。

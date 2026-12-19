@@ -33,19 +33,17 @@ it('mirrors the release matrix targets that ship a prebuilt session-scan', () =>
     spec.requiredTools.includes('session-scan'),
   ).map((spec) => spec.vendorDir);
 
-  // Non-vacuity: the release matrix must actually declare such targets, and
-  // the ripgrep-only targets must stay out of the shipped set.
+  // Non-vacuity: the release matrix must actually declare such targets.
   expect(shippedByRelease.length).toBeGreaterThan(0);
-  const ripgrepOnly = NATIVE_PLATFORM_SPECS.filter(
-    (spec) => !spec.requiredTools.includes('session-scan'),
-  ).map((spec) => spec.vendorDir);
-  expect(ripgrepOnly).toEqual(
+  // S3 extended coverage to every native platform: x64-darwin and x64-win32
+  // now ship a prebuilt session-scan, so no native target is ripgrep-only.
+  expect([...shippedByRelease].sort()).toEqual(
+    [...NATIVE_PLATFORM_SPECS.map((spec) => spec.vendorDir)].sort(),
+  );
+  expect(shippedByRelease).toEqual(
     expect.arrayContaining(['x64-darwin', 'x64-win32']),
   );
 
   const declared = readPrebuiltTargets();
   expect([...declared].sort()).toEqual([...shippedByRelease].sort());
-  for (const target of ripgrepOnly) {
-    expect(declared).not.toContain(target);
-  }
 });

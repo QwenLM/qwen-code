@@ -9,8 +9,11 @@
 //    `canonicalize(containment_root)`. If `canonicalize(search_dir)` escapes
 //    that root, zero entries are emitted and no outside path is probed.
 // 2. Directory symlinks are never followed into during traversal (`lstat` via
-//    `symlink_metadata`). Only genuine directories whose `canonicalize()` stays
-//    within `canonical_root` are enqueued for recursion.
+//    `symlink_metadata`). Only genuine directories are enqueued for recursion;
+//    their paths are canonical by induction (the root is canonicalized once and
+//    each child is a real directory joined onto a canonical parent), so a
+//    `starts_with` prefix check against `canonical_root` preserves containment
+//    without a per-child `canonicalize()`.
 // 3. Regular files and symlink entries themselves (including outward symlinks
 //    such as `session/peek` or venv `bin/python`) are emitted whenever their
 //    parent directory's canonical path stays within `canonical_root`, carrying
@@ -875,13 +878,15 @@ fn process_dir_item<W: Write>(
             }
 
             let next_abs = if let Some(ref root) = shared.canonical_root {
-                let Ok(real_child) = fs::canonicalize(&entry_path) else {
-                    continue;
-                };
-                if !is_within_canonical_root(&real_child, root) {
+                // entry_path is already canonical by induction: the root is
+                // canonicalized once and each descended child is a genuine
+                // directory joined onto a canonical parent. The prefix check
+                // alone preserves containment; re-resolving every component
+                // would cost O(depth) extra syscalls per directory.
+                if !is_within_canonical_root(&entry_path, root) {
                     continue;
                 }
-                real_child
+                entry_path
             } else {
                 entry_path
             };
@@ -1291,6 +1296,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_args_sets_fallback_on_dir_symlink_flag() {
+        let default =
+            parse_walk_contained_args(&["--search-dir".into(), "/tmp/a".into()]).unwrap();
+        assert!(!default.fallback_on_dir_symlink);
+
+        let flagged = parse_walk_contained_args(&[
+            "--search-dir".into(),
+            "/tmp/a".into(),
+            "--fallback-on-dir-symlink".into(),
+        ])
+        .unwrap();
+        assert!(flagged.fallback_on_dir_symlink);
+    }
+
+    #[test]
     fn walks_nested_directories_and_enforces_depth_and_entry_limits() {
         let dir = TestDir::new("nested-limits");
         write_file(&dir.join("root.txt"), "r");
@@ -1462,22 +1482,101 @@ mod tests {
     }
 
     #[test]
-    fn conservative_soundness_fails_open_on_bracket_and_escape_rules() {
+    fn conservative_soundness_fails_open_on_bracket_escape_tab_and_non_ascii_rules() {
         let dir = TestDir::new("soundness");
         fs::create_dir_all(dir.join(".git")).unwrap();
-        // `[!a]dir/` has inverted semantics in JS `ignore@7` vs git; positive
-        // bracket rules must fail open so Rust never over-prunes.
-        write_file(&dir.join(".gitignore"), "[!a]dir/\nfoo/\n!foo\\/\n");
+        // Positive rules with character classes (`[!a]` diverges between git and
+        // JS `ignore@7`), backslash escapes, tabs or non-ASCII bytes must never
+        // prune positively; a negated unsafe rule clears all prior pruning
+        // (NegateAll). Each kept directory below would be pruned if its rule
+        // were interpreted literally, so survival pins the fail-open guard.
+        write_file(
+            &dir.join(".gitignore"),
+            "[!a]dir/\na[*]b/\ntab\tdir/\nfoo/\n!foo\\/\nbuild/\n",
+        );
         write_file(&dir.join("bdir/keep.ts"), "k");
+        write_file(&dir.join("a[x]b/f.ts"), "f");
         write_file(&dir.join("foo/keep.ts"), "k2");
+        write_file(&dir.join("build/root.o"), "pruned");
+        // A negated non-ASCII rule in a nested `.gitignore` fails open to
+        // NegateAll, clearing the root `build/` pruning for `packages/a/build`.
+        write_file(&dir.join("packages/a/.gitignore"), "!数据/\n");
+        write_file(&dir.join("packages/a/build/keep.ts"), "keep");
+        // A literal tab (0x09) is forbidden in Windows filenames, so the
+        // tab-named directory that pins the tab fail-open branch is Unix-only;
+        // the tab rule itself still fails open on every platform.
+        #[cfg(unix)]
+        write_file(&dir.join("tab\tdir/keep.ts"), "t");
+        #[cfg(unix)]
+        let kept = [
+            "bdir/keep.ts",
+            "a[x]b/f.ts",
+            "tab\tdir/keep.ts",
+            "foo/keep.ts",
+            "packages/a/build/keep.ts",
+        ];
+        #[cfg(not(unix))]
+        let kept = [
+            "bdir/keep.ts",
+            "a[x]b/f.ts",
+            "foo/keep.ts",
+            "packages/a/build/keep.ts",
+        ];
 
         let mut args = base_args(&dir.0, Some(&dir.0));
         args.project_root = Some(dir.0.to_string_lossy().into_owned());
         args.respect_git_ignore = true;
 
         let (entries, _) = run_walk(&args, 2);
-        assert!(entries.contains(&"bdir/keep.ts".to_string()), "{entries:?}");
-        assert!(entries.contains(&"foo/keep.ts".to_string()), "{entries:?}");
+        for kept in kept {
+            assert!(
+                entries.contains(&kept.to_string()),
+                "expected {kept} to fail open, got {entries:?}"
+            );
+        }
+        assert!(
+            !entries.iter().any(|e| e == "build/root.o"),
+            "root build/ must stay pruned, got {entries:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_nested_gitignore_fails_open_and_keeps_root_ignored_build() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new("opaque-gitignore");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        write_file(&dir.join(".gitignore"), "build/\n");
+        // `packages/a/.gitignore` is a symlink whose target un-ignores `build/`.
+        // Rust refuses to follow it (OpaqueFallback -> NegateAll), clearing the
+        // root `build/` pruning so `packages/a/build` survives. Treating the
+        // symlink as Missing would over-prune keep.ts, which the TypeScript
+        // post-filter cannot recover.
+        let outside = TestDir::new("opaque-gitignore-target");
+        write_file(&outside.join("ignore-target"), "!build/\n");
+        fs::create_dir_all(dir.join("packages/a")).unwrap();
+        symlink(
+            outside.join("ignore-target"),
+            dir.join("packages/a/.gitignore"),
+        )
+        .unwrap();
+        write_file(&dir.join("packages/a/build/keep.ts"), "keep");
+        write_file(&dir.join("build/root.o"), "pruned");
+
+        let mut args = base_args(&dir.0, Some(&dir.0));
+        args.project_root = Some(dir.0.to_string_lossy().into_owned());
+        args.respect_git_ignore = true;
+
+        let (entries, _) = run_walk(&args, 2);
+        assert!(
+            entries.contains(&"packages/a/build/keep.ts".to_string()),
+            "symlinked .gitignore must fail open, got {entries:?}"
+        );
+        assert!(
+            !entries.iter().any(|e| e == "build/root.o"),
+            "root build/ must stay pruned, got {entries:?}"
+        );
     }
 
     #[test]
@@ -1499,26 +1598,6 @@ mod tests {
         assert!(
             entries.contains(&"only/keep.ts".to_string()),
             "expected only/ not to be pruned by only/**, got {entries:?}"
-        );
-    }
-
-    #[test]
-    fn bracket_wildcard_rule_fails_open_without_pruning() {
-        let dir = TestDir::new("bracket-wildcard");
-        fs::create_dir_all(dir.join(".git")).unwrap();
-        // Positive rules containing `[` must fail open so Rust never interprets
-        // bracketed wildcards differently from JS `ignore@7`.
-        write_file(&dir.join(".gitignore"), "a[*]b/\n");
-        write_file(&dir.join("a[x]b/f.ts"), "f");
-
-        let mut args = base_args(&dir.0, Some(&dir.0));
-        args.project_root = Some(dir.0.to_string_lossy().into_owned());
-        args.respect_git_ignore = true;
-
-        let (entries, _) = run_walk(&args, 2);
-        assert!(
-            entries.contains(&"a[x]b/f.ts".to_string()),
-            "expected a[*]b/ to fail open, got {entries:?}"
         );
     }
 
