@@ -178,6 +178,7 @@ async function testMCPConnection(
     return { status: MCPServerStatus.DISCONNECTED, timedOut: false };
   }
 
+  let timedOut = false;
   try {
     // The SDK timeout only covers initialization after transport.start().
     // Guard the transport startup too so a silent SSE server cannot hang this command.
@@ -186,8 +187,16 @@ async function testMCPConnection(
         client,
         transport,
         { timeout: MCP_CONNECT_TIMEOUT_MS },
-        async () =>
-          (transport = await createTransport(serverName, config, false)),
+        async (probeError) => {
+          if (timedOut) throw probeError;
+          const fresh = await createTransport(serverName, config, false);
+          if (timedOut) {
+            await fresh.close().catch(() => {});
+            throw probeError;
+          }
+          transport = fresh;
+          return fresh;
+        },
       ),
       MCP_CONNECT_TIMEOUT_MS,
       `MCP connection for ${serverName}`,
@@ -199,7 +208,7 @@ async function testMCPConnection(
     await client.close();
     return { status: MCPServerStatus.CONNECTED, timedOut: false };
   } catch (error) {
-    const timedOut =
+    timedOut =
       error instanceof Error && error.message.startsWith('Timed out after ');
     try {
       await transport.close();

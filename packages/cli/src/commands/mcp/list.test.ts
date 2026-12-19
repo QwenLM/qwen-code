@@ -460,6 +460,61 @@ describe('mcp list command', () => {
     );
   });
 
+  it('closes a fallback transport created after the connection test times out', async () => {
+    vi.useFakeTimers();
+    try {
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            'silent-timeout': {
+              httpUrl: 'https://example.com/mcp',
+              versionNegotiation: 'auto',
+            },
+          },
+        },
+      });
+      const fallbackTransport = {
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      mockedCreateTransport
+        .mockResolvedValueOnce(mockTransport)
+        .mockImplementationOnce(
+          () =>
+            new Promise<MockTransport>((resolve) => {
+              setTimeout(resolve, 10_001, fallbackTransport);
+            }),
+        );
+      mockedConnectWithLegacyFallback.mockImplementation(
+        async (
+          client: MockClient,
+          _transport: MockTransport,
+          _options: unknown,
+          freshTransport: (probeError: unknown) => Promise<MockTransport>,
+        ) => {
+          await client.connect(
+            await freshTransport(new Error('probe timed out')),
+          );
+        },
+      );
+
+      const listing = listMcpServers();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await listing;
+
+      expect(mockedCreateTransport).toHaveBeenCalledTimes(2);
+      expect(mockTransport.close).toHaveBeenCalledOnce();
+      expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+        expect.stringContaining('Disconnected (timed out after 10000ms)'),
+      );
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fallbackTransport.close).toHaveBeenCalledOnce();
+      expect(mockClient.connect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('should disconnect when transport startup exceeds the timeout', async () => {
     vi.useFakeTimers();
     try {
