@@ -10,7 +10,7 @@ import { ALL_PROVIDERS } from '@qwen-code/qwen-code-core/providers/all-providers
 import { ProviderInstallError } from '@qwen-code/qwen-code-core/providers/install.js';
 import { resolveModelProtocol } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import { loadUndici } from '../../utils/load-undici.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   TooManyActiveDeviceFlowsError,
   UnsupportedDeviceFlowProviderError,

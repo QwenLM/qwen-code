@@ -17,13 +17,17 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
-import { canonicalizeWorkspaceAsync } from './acp-session-bridge.js';
+import {
+  canonicalizeWorkspace,
+  canonicalizeWorkspaceAsync,
+} from './acp-session-bridge.js';
 
 vi.mock('./acp-session-bridge.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('./acp-session-bridge.js')>();
   return {
     ...actual,
+    canonicalizeWorkspace: vi.fn(actual.canonicalizeWorkspace),
     canonicalizeWorkspaceAsync: vi.fn(actual.canonicalizeWorkspaceAsync),
   };
 });
@@ -36,13 +40,14 @@ import {
   resolveTrustedRuntime,
   resolveWorkspaceEntryBySelector,
   resolveWorkspaceEntryBySelectorAsync,
+  resolveWorkspaceEntryForDiagnostics,
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
   resolveWorkspaceRuntimeFromParamAsync,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
 } from './workspace-route-runtime.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 function fakeReq(cwd?: unknown): Request {
   return { query: cwd !== undefined ? { cwd } : {} } as Request;
@@ -1003,6 +1008,22 @@ describe('resolveWorkspaceEntryBySelector', () => {
       );
     },
   );
+
+  it('does not canonicalize UNC selectors during diagnostics resolution', () => {
+    const registry = createSingleWorkspaceRegistry({
+      ...makeRuntime(),
+      workspaceCwd: 'C:\\Work\\Repo',
+    });
+    vi.mocked(canonicalizeWorkspace).mockClear();
+
+    expect(
+      resolveWorkspaceEntryForDiagnostics(
+        registry,
+        '\\\\attacker.example\\share',
+      ),
+    ).toEqual({ ok: false, reason: 'not_found' });
+    expect(canonicalizeWorkspace).not.toHaveBeenCalled();
+  });
 
   it('retains registered unavailable entries and excludes removed entries', () => {
     const secondary = {

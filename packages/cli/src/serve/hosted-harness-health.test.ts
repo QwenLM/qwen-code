@@ -98,4 +98,42 @@ describe('Hosted Harness health reporter', () => {
     reporter.record('failed');
     expect(existsSync(filePath)).toBe(false);
   });
+
+  it('writes the cumulative suspension snapshot when configured', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-harness-health-'));
+    tempDirs.push(dir);
+    const filePath = path.join(dir, HOSTED_HARNESS_HEALTH_FILENAME);
+    const snapshot = {
+      cleanSuspensions: 3,
+      revertedAttempts: 1,
+      eligibilityFailures: 0,
+      blockedTeardowns: 0,
+      reconciledGates: 0,
+      openBusyRefusals: 0,
+      coldOpens: 2,
+      coldOpenTotalMs: 180,
+      coldOpenStoreMs: 75,
+      mcpReadyMs: 0,
+      approvalColdOpens: 1,
+      approvalColdOpenTotalMs: 120,
+      approvalColdOpenStoreMs: 45,
+      approvalRecoveryStarts: 1,
+      approvalRecoveryStartMs: 30,
+      parkRefusals: { team_lead_profile: 2 },
+    };
+    const reporter = new HostedHarnessHealthReporter(
+      filePath,
+      'harness-pod-1',
+      '22222222-2222-4222-8222-222222222222',
+      () => 'ACCEPTING',
+      () => 1_764_260_100_000,
+      () => snapshot,
+    );
+
+    reporter.record('ok', { polled: true });
+    const parsed = JSON.parse(
+      readFileSync(filePath, 'utf8'),
+    ) as HostedHarnessHealthRecord;
+    expect(parsed.suspension).toEqual(snapshot);
+  });
 });

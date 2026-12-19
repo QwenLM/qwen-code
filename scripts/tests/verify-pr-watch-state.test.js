@@ -34,7 +34,7 @@ import {
   statePath,
   withStateLock,
 } from '../../scripts/verify-pr-watch-state.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const SCRIPT = fileURLToPath(
   new URL('../../scripts/verify-pr-watch-state.mjs', import.meta.url),

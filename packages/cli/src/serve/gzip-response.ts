@@ -150,6 +150,54 @@ export function gzipJsonResponses(
       ) {
         return passthrough();
       }
+      // This branch ends the response itself, so Express's `res.send` never
+      // runs — and with it neither the ETag generation nor the `req.fresh`
+      // 304 branch that live inside it. Without mirroring both here a
+      // compressed response carries no validator and can never answer a
+      // conditional GET, which turns `no-cache` into a full transfer per poll.
+      // `no-store` forbids a client from keeping the response, so no validator
+      // can ever come back: hashing here would be a synchronous pass over a
+      // multi-megabyte body for a tag nothing may use.
+      // `req.fresh` is false for every method but GET/HEAD, so a tag on a
+      // write response can never be revalidated. HEAD already took the
+      // passthrough above, leaving GET as the only method that reaches here
+      // with a usable validator.
+      const cacheControl = res.getHeader('Cache-Control');
+      const storable =
+        typeof cacheControl !== 'string' || !/\bno-store\b/i.test(cacheControl);
+      if (
+        storable &&
+        req.method === 'GET' &&
+        res.getHeader('ETag') === undefined
+      ) {
+        const etagFn = req.app.get('etag fn') as
+          | ((body: Buffer, encoding?: string) => string | undefined)
+          | undefined;
+        const tag =
+          typeof etagFn === 'function' ? etagFn(payload, 'utf8') : undefined;
+        // Only a weak tag may label the gzip representation; a strong one is
+        // representation-specific, so leave it to the strip below.
+        if (typeof tag === 'string' && tag.startsWith('W/')) {
+          res.setHeader('ETag', tag);
+        }
+      }
+      // Take the 304 only for a validator this branch is willing to emit on
+      // the compressed 200. A route's own strong tag is stripped there, so
+      // answering 304 with it would label a gzip entry with an identity-only
+      // validator (RFC 9110 §8.8.3) and skip that strip entirely.
+      const validator = res.getHeader('ETag');
+      const weakValidator =
+        typeof validator === 'string' &&
+        validator.startsWith('W/"') &&
+        validator.endsWith('"');
+      if (weakValidator && req.fresh) {
+        res.status(304);
+        res.removeHeader('Content-Type');
+        res.removeHeader('Content-Length');
+        res.removeHeader('Transfer-Encoding');
+        res.end();
+        return res;
+      }
       // Z_DEFAULT_COMPRESSION keeps the CPU/size balance the zlib authors
       // tuned for text payloads (see the doc comment above).
       gzip(

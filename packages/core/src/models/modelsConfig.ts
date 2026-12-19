@@ -43,6 +43,7 @@ import {
   type RuntimeModelSnapshot,
 } from './types.js';
 import {
+  AUTH_ENV_MAPPINGS,
   MODEL_GENERATION_CONFIG_FIELDS,
   CREDENTIAL_FIELDS,
   PROVIDER_SOURCED_FIELDS,
@@ -51,6 +52,7 @@ import {
   isDeepInfraEndpoint,
   isDeepInfraModel,
 } from './modelConfigResolver.js';
+import type { ConfigSource } from '../utils/configResolver.js';
 
 export {
   MODEL_GENERATION_CONFIG_FIELDS,
@@ -59,6 +61,96 @@ export {
 };
 
 const debugLogger = createDebugLogger('ModelsConfig');
+
+function isOpenAiCompatibleAuthType(authType: AuthType): boolean {
+  return (
+    authType === AuthType.USE_OPENAI ||
+    authType === AuthType.USE_OPENAI_RESPONSES
+  );
+}
+
+function compatibleAuthScope(selected: string, authType: AuthType): boolean {
+  return (
+    selected === authType ||
+    ((selected === AuthType.USE_OPENAI ||
+      selected === AuthType.USE_OPENAI_RESPONSES) &&
+      isOpenAiCompatibleAuthType(authType))
+  );
+}
+
+export interface ModelBaseUrlOverrideLayers {
+  cli?: string;
+  settings?: { selectedType?: string; baseUrl?: string };
+}
+
+function resolveAmbientSwitchBaseUrl(
+  layers: ModelBaseUrlOverrideLayers | undefined,
+  authType: AuthType,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): { value: string; source: ConfigSource } | undefined {
+  if (
+    authType === AuthType.QWEN_OAUTH ||
+    authType === AuthType.QWEN_SUBSCRIPTION
+  ) {
+    return undefined;
+  }
+  if (layers?.cli?.trim()) {
+    return {
+      value: layers.cli,
+      source: { kind: 'cli', detail: '--openaiBaseUrl' },
+    };
+  }
+  for (const envKey of AUTH_ENV_MAPPINGS[authType].baseUrl) {
+    const value = environment[envKey];
+    if (value?.trim()) {
+      return { value, source: { kind: 'env', envKey } };
+    }
+  }
+  const settings = layers?.settings;
+  if (
+    settings?.baseUrl?.trim() &&
+    (!settings.selectedType ||
+      compatibleAuthScope(settings.selectedType, authType))
+  ) {
+    return {
+      value: settings.baseUrl,
+      source: { kind: 'settings', settingsPath: 'security.auth.baseUrl' },
+    };
+  }
+  return undefined;
+}
+
+function preservedSwitchBaseUrl(
+  source: ConfigSource | undefined,
+  value: string | undefined,
+  previousAuthType: AuthType | undefined,
+  authType: AuthType,
+  hasRegistryBaseUrl: boolean,
+  override: { value: string; source: ConfigSource } | undefined,
+  ambientLayersTracked: boolean,
+): { value: string; source: ConfigSource } | undefined {
+  if (hasRegistryBaseUrl) return undefined;
+  if (ambientLayersTracked)
+    return override?.value.trim() ? override : undefined;
+  const previous =
+    value?.trim() &&
+    source &&
+    ((source.kind === 'env' &&
+      source.envKey !== undefined &&
+      AUTH_ENV_MAPPINGS[authType].baseUrl.some(
+        (key) => key === source.envKey,
+      )) ||
+      ((source.kind === 'cli' || source.kind === 'settings') &&
+        (previousAuthType === authType ||
+          (previousAuthType !== undefined &&
+            isOpenAiCompatibleAuthType(previousAuthType) &&
+            isOpenAiCompatibleAuthType(authType)))))
+      ? { value, source }
+      : undefined;
+  if (previous?.source.kind === 'cli') return previous;
+  if (override?.value.trim()) return override;
+  return previous;
+}
 
 /**
  * Callback for when the model changes.
@@ -92,6 +184,7 @@ export interface ModelsConfigOptions {
   generationConfigSources?: ContentGeneratorConfigSources;
   /** Exact initial registry baseUrl; null selects an implicit route. */
   initialRegistryBaseUrl?: string | null;
+  baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   /** Callback when model changes require refresh */
   onModelChange?: OnModelChangeCallback;
 }
@@ -109,6 +202,7 @@ export interface ModelsConfigOptions {
  */
 export class ModelsConfig {
   private readonly modelRegistry: ModelRegistry;
+  private baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   private subscriptionCatalogIdentity?: string;
   private subscriptionModelsRevision = 0;
   private subscriptionScenesRevision = 0;
@@ -192,6 +286,7 @@ export class ModelsConfig {
       options.providerProtocolConfig,
     );
     this.onModelChange = options.onModelChange;
+    this.baseUrlOverrideLayers = options.baseUrlOverrideLayers;
 
     // Initialize generation config
     // Note: generationConfig.model should already be fully resolved by ModelConfigResolver
@@ -658,7 +753,9 @@ export class ModelsConfig {
     }
 
     if (this.shouldUpdateModelDerivedDefault('contextWindowSize')) {
-      this._generationConfig.contextWindowSize = tokenLimit(modelId, 'input');
+      this._generationConfig.contextWindowSize = tokenLimit(modelId, 'input', {
+        baseUrl: this._generationConfig.baseUrl,
+      });
       this.generationConfigSources['contextWindowSize'] = {
         kind: 'computed',
         detail: 'auto-detected from model',
@@ -771,6 +868,20 @@ export class ModelsConfig {
         ? rollbackSnapshot.generationConfigSources['apiKey']
         : undefined;
 
+      const swappedBaseUrl = preservedSwitchBaseUrl(
+        rollbackSnapshot.generationConfigSources['baseUrl'],
+        rollbackSnapshot.generationConfig.baseUrl,
+        previousAuthType,
+        authType,
+        model.registryBaseUrl !== undefined,
+        resolveAmbientSwitchBaseUrl(
+          this.baseUrlOverrideLayers,
+          authType,
+          process.env,
+        ),
+        this.baseUrlOverrideLayers !== undefined,
+      );
+
       // Apply model defaults
       this.applyResolvedModelDefaults(model);
       if (!this._generationConfig.apiKey && previousApiKey) {
@@ -780,13 +891,22 @@ export class ModelsConfig {
             ModelsConfig.deepClone(previousApiKeySource);
         }
       }
+      if (swappedBaseUrl) {
+        this._generationConfig.baseUrl = swappedBaseUrl.value;
+        this.generationConfigSources['baseUrl'] = ModelsConfig.deepClone(
+          swappedBaseUrl.source,
+        );
+      }
 
       // Clear active runtime model snapshot since we're now using a registry model
       this.activeRuntimeModelSnapshotId = undefined;
 
       const requiresRefresh = isAuthTypeChange
         ? true
-        : this.checkRequiresRefresh(previousModelId);
+        : this.checkRequiresRefresh(
+            previousModelId,
+            rollbackSnapshot.currentRegistryBaseUrl,
+          );
 
       if (this.onModelChange) {
         await this.onModelChange(
@@ -1269,7 +1389,9 @@ export class ModelsConfig {
 
     // contextWindowSize fallback: auto-detect from model when not set by provider
     if (gc.contextWindowSize === undefined) {
-      this._generationConfig.contextWindowSize = tokenLimit(model.id, 'input');
+      this._generationConfig.contextWindowSize = tokenLimit(model.id, 'input', {
+        baseUrl: model.baseUrl,
+      });
       this.generationConfigSources['contextWindowSize'] = {
         kind: 'computed',
         detail: 'auto-detected from model',
@@ -1305,7 +1427,10 @@ export class ModelsConfig {
    * - OpenAI -> Qwen OAuth: handled by switchModel(authType, modelId), always refreshes
    * - Qwen OAuth -> OpenAI: handled by switchModel(authType, modelId), always refreshes
    */
-  private checkRequiresRefresh(previousModelId: string): boolean {
+  private checkRequiresRefresh(
+    previousModelId: string,
+    previousBaseUrl?: string | null,
+  ): boolean {
     // Defensive: this method is only called after switchModel() sets currentAuthType,
     // but keep type safety for any future callsites.
     const authType = this.currentAuthType;
@@ -1324,11 +1449,14 @@ export class ModelsConfig {
     const currentModel = this.modelRegistry.getModel(
       authType,
       this._generationConfig.model || '',
-      this._generationConfig.baseUrl || undefined,
+      this.currentRegistryBaseUrl !== undefined
+        ? this.currentRegistryBaseUrl
+        : this._generationConfig.baseUrl || undefined,
     );
     const previousModel = this.modelRegistry.getModel(
       authType,
       previousModelId,
+      previousBaseUrl,
     );
 
     // If either model is not in registry, require refresh to be safe
@@ -1443,6 +1571,7 @@ export class ModelsConfig {
         : undefined;
       const baseUrlSource = this.generationConfigSources['baseUrl'];
       const shouldPreserveResolvedBaseUrl =
+        this.baseUrlOverrideLayers === undefined &&
         isUnchanged &&
         !!this._generationConfig.baseUrl &&
         (baseUrlSource?.kind === 'cli' ||
@@ -1471,6 +1600,21 @@ export class ModelsConfig {
         this._generationConfig.baseUrl = savedBaseUrl;
         if (savedBaseUrlSource) {
           this.generationConfigSources['baseUrl'] = savedBaseUrlSource;
+        }
+      } else if (
+        this.baseUrlOverrideLayers !== undefined &&
+        resolved.registryBaseUrl === undefined
+      ) {
+        const ambientBaseUrl = resolveAmbientSwitchBaseUrl(
+          this.baseUrlOverrideLayers,
+          authType,
+          process.env,
+        );
+        if (ambientBaseUrl?.value.trim()) {
+          this._generationConfig.baseUrl = ambientBaseUrl.value;
+          this.generationConfigSources['baseUrl'] = ModelsConfig.deepClone(
+            ambientBaseUrl.source,
+          );
         }
       }
 
@@ -1829,6 +1973,10 @@ export class ModelsConfig {
       modelProvidersConfig,
       providerProtocolConfig,
     );
+  }
+
+  updateBaseUrlOverrideLayers(layers?: ModelBaseUrlOverrideLayers): void {
+    this.baseUrlOverrideLayers = layers;
   }
 
   /** The raw providers config the registry was last built from. */

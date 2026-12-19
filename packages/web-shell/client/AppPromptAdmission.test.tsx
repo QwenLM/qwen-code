@@ -2116,11 +2116,13 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('commits the first prompt after creating its session', async () => {
+  it('commits the first prompt before creating its session', async () => {
     mockConnection.sessionId = undefined;
-    mockSessionActions.createSession.mockImplementation(async () => {
-      mockConnection.sessionId = 'session-created';
-      return { sessionId: 'session-created' };
+    const creation = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockImplementationOnce(async () => {
+      const result = await creation.promise;
+      mockConnection.sessionId = result.sessionId;
+      return result;
     });
     const commitAccepted = vi.fn();
     renderApp();
@@ -2137,14 +2139,24 @@ describe('App session callbacks', () => {
     });
 
     expect(accepted).toBe(false);
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    await act(async () => {
+      creation.resolve({ sessionId: 'session-created' });
+      await creation.promise;
+    });
     await vi.waitFor(() => {
-      expect(mockSessionActions.sendPrompt).toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledExactlyOnceWith(
+        'first prompt',
+        expect.objectContaining({ keepOnNavigation: true }),
+      );
     });
     expect(mockFollowup.clear).toHaveBeenCalledOnce();
     expect(commitAccepted).toHaveBeenCalledOnce();
     expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
       '/workspace',
       'session-created',
+      { displayName: 'first prompt' },
     );
   });
 
@@ -3858,6 +3870,7 @@ describe('App session callbacks', () => {
       undefined,
       undefined,
       'queued',
+      undefined,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',
@@ -3912,6 +3925,7 @@ describe('App session callbacks', () => {
       inputAnnotations,
       undefined,
       'queued',
+      undefined,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',

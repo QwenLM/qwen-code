@@ -22,7 +22,9 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
-  projectMemoryIndexWriteError,
+  isManagedMemoryTopicPath,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
@@ -57,7 +59,7 @@ import type {
 } from '../services/fileSystemService.js';
 import { makeRelative, shortenPath, unescapePath } from '../utils/paths.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
-import { createPatchSmart, getDiffStat } from './diffOptions.js';
+import { createPatchSmart, createPatchAndDiffStat } from './diffOptions.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type {
@@ -72,7 +74,6 @@ import {
   fileExists as isFilefileExists,
 } from '../utils/fileUtils.js';
 import { getLanguageFromFilePath } from '../utils/language-detection.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   buildWorkspaceArtifactCandidate,
@@ -405,6 +406,26 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       };
     }
 
+    const topicMemoryError = managedMemoryTopicWriteError(
+      file_path,
+      content,
+      this.config.getProjectRoot(),
+      {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
+    );
+    if (topicMemoryError) {
+      return {
+        llmContent: `[ERROR: ${topicMemoryError}]`,
+        returnDisplay: topicMemoryError,
+        error: {
+          message: topicMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        },
+      };
+    }
+
     // Prior-read enforcement runs BEFORE we read the existing file:
     //  - rejecting a write should not first slurp the entire file
     //    into memory (wasted I/O on every reject), and
@@ -519,6 +540,19 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
       // else: user explicitly set 'utf-8' (no BOM) — respect it
       detectedEncoding = undefined;
+    }
+
+    // A managed topic must be stored without a BOM: the scanner reads raw
+    // bytes and rejects a BOM-prefixed frontmatter, so persisting a BOM would
+    // make a write this guard accepted permanently unindexable.
+    if (
+      useBOM &&
+      isManagedMemoryTopicPath(file_path, this.config.getProjectRoot(), {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      })
+    ) {
+      useBOM = false;
     }
 
     // Backup the pre-edit content BEFORE the final freshness check.
@@ -644,11 +678,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // Pass null only when the file truly did not exist before this write;
       // an empty string means the file existed but was empty.
       if (!mutation && !modified_by_user) {
-        CommitAttributionService.getInstance().recordEdit(
-          file_path,
-          fileExists ? originalContent : null,
-          content,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(file_path, fileExists ? originalContent : null, content);
       }
 
       // Mark the cache entry written, capturing the post-write stats
@@ -679,20 +711,14 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // However, if it was unreadable, currentContentForDiff will be empty.
       const currentContentForDiff = originalContent;
 
-      const fileDiff = createPatchSmart(
-        fileName,
-        currentContentForDiff,
-        content,
-        'Original',
-        'Written',
-      );
-
       const originallyProposedContent = ai_proposed_content || content;
-      const diffStat = getDiffStat(
+      const { fileDiff, diffStat } = createPatchAndDiffStat(
         fileName,
         currentContentForDiff,
         originallyProposedContent,
         content,
+        'Original',
+        'Written',
       );
 
       const llmSuccessMessageParts = [
@@ -859,13 +885,12 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     if (!path.isAbsolute(filePath)) {
       return `File path must be absolute: ${filePath}`;
     }
-    const indexError = projectMemoryIndexWriteError(
-      getAutoMemoryRoot(
-        this.config.getProjectRoot(),
-        this.config.getProjectMemoryOwner?.(),
-      ),
+    const owner = this.config.getProjectMemoryOwner?.();
+    const followAliases = !this.config.getFileSystemService().textFileIo;
+    const indexError = managedMemoryIndexWriteError(
       filePath,
-      !this.config.getFileSystemService().textFileIo,
+      this.config.getProjectRoot(),
+      { owner, followAliases },
     );
     if (indexError) return indexError;
 
@@ -892,6 +917,16 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     )(filePath, params.content ?? '', this.config.getProjectRoot());
     if (teamMemoryError) {
       return teamMemoryError;
+    }
+
+    const topicMemoryError = managedMemoryTopicWriteError(
+      filePath,
+      params.content ?? '',
+      this.config.getProjectRoot(),
+      { owner, followAliases },
+    );
+    if (topicMemoryError) {
+      return topicMemoryError;
     }
 
     return null;

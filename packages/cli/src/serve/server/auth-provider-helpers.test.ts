@@ -184,4 +184,15 @@ describe('buildAuthProviderCatalog', () => {
       providerIds: ['custom-openai-compatible'],
     });
   });
+
+  it('advertises the model providers documentation on the custom descriptor', () => {
+    const catalog = buildAuthProviderCatalog('/tmp/workspace');
+    expect(
+      catalog.providers.find(
+        (provider) => provider.id === 'custom-openai-compatible',
+      )?.documentationUrl,
+    ).toBe(
+      'https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/',
+    );
+  });
 });

@@ -7,6 +7,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
@@ -128,6 +129,29 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @Test
+    void pullChannelDisablesPerSessionSdkHeartbeatsEvenWhenConfigured() {
+        var placements = placementStore();
+        var clientA = client("a");
+        var owner = new Placement("tenant", "session", "workspace", "a", clientA.capabilities().getBootId(), 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(owner, true, true));
+        var leafA = leaf();
+        var body = Map.<String, Object>of("kind", "submit_input");
+        when(leafA.runChannelOperation("tenant", "session", body)).thenReturn(Map.of("accepted", true));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(clientA);
+        var properties = settings();
+        properties.getHarness().setHeartbeatInterval(Duration.ofSeconds(30));
+        var created = new AtomicInteger();
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(properties, placements, mock(HarnessRequestStore.class),
+                        () -> created.getAndIncrement() == 0 ? leaf() : leafA, null, false)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            assertThat(pool.runChannelOperation("tenant", "session", body)).containsEntry("accepted", true);
+            verify(builder).heartbeatInterval(Duration.ZERO);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void publicChildAgentsUseTheNegotiatedContract(boolean supported) {
@@ -141,6 +165,23 @@ class HarnessPoolConnectorTest {
             pool.recordHolderPoller("a", boot,
                     capabilities("a", boot, features, List.of("hosted-workspace-shell/1")));
             assertThat(pool.supportsPublicChildAgents()).isEqualTo(supported);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void externalPackageChildrenRequireTheirOwnNegotiatedToken(boolean supported) {
+        var features = new ArrayList<>(List.of("event-ingest/1", "approval-selection/1", "public-child-agents/1"));
+        if (supported) {
+            features.add("external-workspace-package-children/1");
+        }
+        String boot = UUID.randomUUID().toString();
+        try (var pool = pool(placementStore())) {
+            var boundary = new SdkHarnessBoundary(pool);
+            assertThat(boundary.supportsExternalPackageChildAgents()).isFalse();
+            pool.recordHolderPoller("a", boot,
+                    capabilities("a", boot, features, List.of("hosted-workspace-shell/1")));
+            assertThat(boundary.supportsExternalPackageChildAgents()).isEqualTo(supported);
         }
     }
 
@@ -477,8 +518,10 @@ class HarnessPoolConnectorTest {
         var httpLeaf = leaf();
         var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
         when(builder.build()).thenReturn(channelClient);
+        var recorder = new SpanRecorder();
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
                 var pool = pool(placements, httpLeaf)) {
+            pool.configureTracer(recorder.tracer);
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
             HarnessClaimWait.awaiting(() -> {
                 pool.recoverForWake("tenant", "fresh");
@@ -486,6 +529,10 @@ class HarnessPoolConnectorTest {
             });
             verify(httpLeaf).recoverForWake("tenant", "fresh");
         }
+        assertThat(recorder.spans("managed_agent.turn.claim_wait")).hasSize(1);
+        var claimSpan = recorder.spans("managed_agent.turn.claim_wait").getFirst();
+        assertThat(SpanRecorder.attribute(claimSpan, "managed_agent.harness.instance_id")).isEqualTo("b");
+        assertThat(SpanRecorder.attribute(claimSpan, "managed_agent.harness_instance_id")).isNull();
     }
 
     @Test
@@ -558,11 +605,17 @@ class HarnessPoolConnectorTest {
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
                 var pool = pool(placements, store, () -> channelLeaf)) {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            List<String> queued = new ArrayList<>();
+            pool.onRequestQueued(queued::add);
 
             pool.recoverForWake("tenant", "session");
 
             verify(store).enqueue(eq(held), anyString(), argThat(exchange -> "/session".equals(exchange.path())),
                     anyLong());
+            assertThat(queued).containsExactly(boot);
+            // By default a channel client schedules no heartbeat exchanges.
+            verify(builder, atLeastOnce()).heartbeatInterval(Duration.ZERO);
+            verify(builder, never()).heartbeatInterval(argThat(interval -> !interval.isZero()));
             assertThat(outcome.get()).isInstanceOf(HttpTimeoutException.class);
         }
     }

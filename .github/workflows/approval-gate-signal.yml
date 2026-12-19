@@ -21,17 +21,23 @@ defaults:
 jobs:
   signal:
     name: 'Record reviewed PR'
-    # Only decisive review actions can change the approval gate. Dismissals
-    # always signal (only maintainers can dismiss, and a removed collaborator's
-    # dismissed review must still re-evaluate); submitted approvals/change
-    # requests require OWNER/MEMBER/COLLABORATOR so external accounts on public
-    # PRs cannot wake runners or flicker pending.
+    # Fork reviews from the configured bot can carry Critical findings even
+    # when submitted as COMMENTED. Never trust comment text for admission.
+    # Dismissals always signal. Other reviewers need a decisive action and
+    # repository association so strangers cannot repeatedly reset the gate.
     if: >-
       ${{ github.event.action == 'dismissed'
+        || (vars.APPROVAL_GATE_TEAMS != '' && github.event.action == 'submitted'
+          && github.event.review.user.login == (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot'))
         || ((github.event.review.state == 'approved'
             || github.event.review.state == 'changes_requested')
           && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}
-    runs-on: 'ubuntu-latest'
+    # Independent of the reviewer `if:` above (dismissals bypass the
+    # reviewer-association test): this guard trusts the PR head before leaving
+    # hosted — an in-repo head, or a present fork head whose author is
+    # OWNER/MEMBER/COLLABORATOR. An untrusted fork author, or a deleted fork
+    # (head.repo absent), stays hosted.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || (github.event.pull_request.head.repo.full_name != null && contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association)))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     steps:
       - name: 'Signal reviewed PR'

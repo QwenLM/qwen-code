@@ -142,7 +142,20 @@ function writeLog(
   }
 
   const sessionId = session.getSessionId();
-  const logFilePath = Storage.getDebugLogPath(sessionId);
+  let logFilePath: string;
+  try {
+    logFilePath = Storage.getDebugLogPath(sessionId);
+  } catch {
+    // The log path resolves through the home directory, which an unusable
+    // `$HOME` makes throw rather than return '' (`uv_os_homedir` fails with
+    // ENOBUFS past the platform path limit). Diagnostics are best-effort, so
+    // degrade here instead of turning a warning about a broken environment
+    // into the crash it was reporting. `getGlobalDebugDir` below resolves the
+    // same way, so nothing further on this path can throw for that reason.
+    hasWriteFailure = true;
+    onDelivery?.(false);
+    return;
+  }
   const message = formatArgs(args);
   const traceCtx = getTraceContext();
   const line = buildLogLine(level, message, tag, traceCtx);

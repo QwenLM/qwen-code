@@ -524,6 +524,8 @@ export interface PendingGoalProposal {
 }
 
 export interface ProposeGoalToolConfig extends GoalToolConfig {
+  getGoalProposalHostSupported(): boolean;
+  isGoalProposalAvailable(): boolean;
   getGoalRuntimeReady(): Promise<GoalRuntime>;
   isTrustedFolder(): boolean;
   getApprovalMode(): ApprovalMode;
@@ -717,6 +719,12 @@ class ProposeGoalInvocation extends BaseToolInvocation<
         type: ToolErrorType.EXECUTION_DENIED,
       };
     }
+    if (!this.config.isGoalProposalAvailable()) {
+      return {
+        message: PROPOSE_GOAL_NO_TURN_MESSAGE,
+        type: ToolErrorType.EXECUTION_DENIED,
+      };
+    }
     if (this.config.hasPendingGoalProposal()) {
       return {
         message: PROPOSE_GOAL_PENDING_MESSAGE,
@@ -866,7 +874,7 @@ export class ProposeGoalTool extends BaseDeclarativeTool<
       },
       true,
       false,
-      true,
+      !config.getGoalProposalHostSupported(),
     );
   }
 

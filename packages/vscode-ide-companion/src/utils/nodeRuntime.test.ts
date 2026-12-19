@@ -33,6 +33,7 @@ import {
 } from './nodeRuntime.js';
 
 const HOST_EXEC_PATH = '/usr/share/code/code';
+const WORKSPACE_CWD = '/workspace';
 const originalExecPath = process.execPath;
 
 function stubHost({
@@ -88,7 +89,7 @@ describe('getCliNodeExecutable', () => {
     stubHost({ platform: 'linux' });
     vi.stubEnv('PATH', '/usr/bin');
 
-    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(HOST_EXEC_PATH);
     expect(execFileSyncMock).not.toHaveBeenCalled();
   });
 
@@ -96,7 +97,7 @@ describe('getCliNodeExecutable', () => {
     stubHost({ platform: 'darwin', electron: '33.2.0' });
     vi.stubEnv('PATH', '/usr/bin');
 
-    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(HOST_EXEC_PATH);
     expect(execFileSyncMock).not.toHaveBeenCalled();
   });
 
@@ -106,7 +107,7 @@ describe('getCliNodeExecutable', () => {
     vi.stubEnv('PATH', '/home/dev/.nvm/versions/node/v24.15.0/bin');
     execFileSyncMock.mockReturnValue('v24.15.0\n');
 
-    expect(getCliNodeExecutable()).toBe(nvmNode);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(nvmNode);
     expect(execFileSyncMock.mock.calls[0]?.slice(0, 2)).toEqual([
       nvmNode,
       ['--version'],
@@ -120,7 +121,7 @@ describe('getCliNodeExecutable', () => {
       executable === '/old/bin/node' ? 'v21.99.99\n' : 'v22.12.0\n',
     );
 
-    expect(getCliNodeExecutable()).toBe('/new/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/new/bin/node');
   });
 
   it('never probes a PATH entry that is the Electron binary itself', () => {
@@ -131,7 +132,7 @@ describe('getCliNodeExecutable', () => {
       '/ide/bin/node': HOST_EXEC_PATH,
     });
 
-    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(HOST_EXEC_PATH);
     expect(execFileSyncMock).not.toHaveBeenCalled();
   });
 
@@ -147,7 +148,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('spawn /usr/bin/node ENOENT');
     });
 
-    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(HOST_EXEC_PATH);
     expect(warn.mock.calls[0]?.[0]).toContain('No system Node');
   });
 
@@ -158,7 +159,7 @@ describe('getCliNodeExecutable', () => {
       executable === '/old/bin/node' ? 'v20.19.4\n' : 'v22.12.0\n',
     );
 
-    expect(getCliNodeExecutable()).toBe('/usr/local/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/usr/local/bin/node');
   });
 
   it('uses the second hard-coded Node when the first fallback is absent', () => {
@@ -172,7 +173,7 @@ describe('getCliNodeExecutable', () => {
       executable === '/old/bin/node' ? 'v20.19.4\n' : 'v22.12.0\n',
     );
 
-    expect(getCliNodeExecutable()).toBe('/usr/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/usr/bin/node');
   });
 
   it('stops the PATH sweep when the aggregate probe budget is exhausted', () => {
@@ -187,7 +188,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('ETIMEDOUT');
     });
 
-    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(HOST_EXEC_PATH);
     // 6000ms budget: two 3000ms PATH probes, then the third PATH candidate is
     // skipped, but the two hard-coded fallbacks are still probed.
     expect(execFileSyncMock).toHaveBeenCalledTimes(4);
@@ -220,7 +221,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('ETIMEDOUT');
     });
 
-    expect(getCliNodeExecutable()).toBe('/usr/local/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/usr/local/bin/node');
   });
 
   it('clamps a PATH probe that starts with a partial budget remainder', () => {
@@ -236,7 +237,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('ETIMEDOUT');
     });
 
-    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(HOST_EXEC_PATH);
     expect(
       execFileSyncMock.mock.calls.map(
         (call) => (call[2] as { timeout?: number } | undefined)?.timeout,
@@ -261,7 +262,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('ETIMEDOUT');
     });
 
-    expect(getCliNodeExecutable()).toBe('/b/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/b/bin/node');
     expect(
       execFileSyncMock.mock.calls.map(
         (call) => (call[2] as { timeout?: number } | undefined)?.timeout,
@@ -290,7 +291,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('ETIMEDOUT');
     });
 
-    expect(getCliNodeExecutable()).toBe(nvmNode);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(nvmNode);
     // `/usr/bin/node` is the same file as `/bin/node`; only the first alias is
     // probed, and the healthy NVM Node is still reached.
     expect(execFileSyncMock.mock.calls.map((call) => call[0])).toEqual([
@@ -319,7 +320,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('ETIMEDOUT');
     });
 
-    expect(getCliNodeExecutable()).toBe('/usr/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/usr/bin/node');
     expect(execFileSyncMock.mock.calls.map((call) => call[0])).toContain(
       '/usr/bin/node',
     );
@@ -345,7 +346,7 @@ describe('getCliNodeExecutable', () => {
       throw new Error('ETIMEDOUT');
     });
 
-    expect(getCliNodeExecutable()).toBe('/usr/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/usr/bin/node');
   });
 
   it('does not repeat a clipped probe that answered below the engine floor', () => {
@@ -369,7 +370,7 @@ describe('getCliNodeExecutable', () => {
       return 'v20.19.4\n';
     });
 
-    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe(HOST_EXEC_PATH);
     const probed = execFileSyncMock.mock.calls.map((call) => call[0]);
     // `/bin/node` answered during its clipped probe, so the same file must not
     // be probed again through the `/usr/bin/node` fallback.
@@ -377,18 +378,26 @@ describe('getCliNodeExecutable', () => {
     expect(probed).not.toContain('/usr/bin/node');
   });
 
-  it('probes at most once per extension host', () => {
+  it('validates cwd-dependent shims and caches the selected runtime per workspace', () => {
     stubHost({ platform: 'linux', electron: '33.2.0' });
-    vi.stubEnv('PATH', '/new/bin');
+    vi.stubEnv('PATH', '/shim/bin:/new/bin');
     stubFileSystem({
       [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/shim/bin/node': '/shim/bin/node',
       '/new/bin/node': '/new/bin/node',
     });
-    execFileSyncMock.mockReturnValue('v24.15.0');
+    execFileSyncMock.mockImplementation(
+      (executable: string, _args: string[], options: { cwd?: string }) =>
+        executable === '/shim/bin/node' && options.cwd === '/legacy-workspace'
+          ? 'v18.20.0\n'
+          : 'v24.15.0\n',
+    );
 
-    expect(getCliNodeExecutable()).toBe('/new/bin/node');
-    expect(getCliNodeExecutable()).toBe('/new/bin/node');
-    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/shim/bin/node');
+    expect(getCliNodeExecutable('/legacy-workspace')).toBe('/new/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/shim/bin/node');
+    expect(getCliNodeExecutable('/legacy-workspace')).toBe('/new/bin/node');
+    expect(execFileSyncMock).toHaveBeenCalledTimes(3);
   });
 
   it('never resolves a relative PATH entry to a relative executable', () => {
@@ -405,7 +414,7 @@ describe('getCliNodeExecutable', () => {
       executable === 'node' ? 'v24.15.0\n' : 'v22.12.0\n',
     );
 
-    expect(getCliNodeExecutable()).toBe('/usr/local/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/usr/local/bin/node');
     expect(execFileSyncMock.mock.calls.some((call) => call[0] === 'node')).toBe(
       false,
     );
@@ -420,7 +429,7 @@ describe('getCliNodeExecutable', () => {
     });
     execFileSyncMock.mockReturnValue('v24.15.0');
 
-    expect(getCliNodeExecutable()).toBe('/real/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/real/bin/node');
   });
 
   it('probes with a hard kill so a SIGTERM-ignoring wrapper cannot hang the host', () => {
@@ -432,7 +441,7 @@ describe('getCliNodeExecutable', () => {
     });
     execFileSyncMock.mockReturnValue('v24.15.0');
 
-    getCliNodeExecutable();
+    getCliNodeExecutable(WORKSPACE_CWD);
 
     expect(execFileSyncMock.mock.calls[0]?.[2]).toMatchObject({
       timeout: 3_000,
@@ -451,13 +460,13 @@ describe('getCliNodeExecutable', () => {
       executable === '/old/bin/node' ? 'v24.15.0\n' : 'v22.12.0\n',
     );
 
-    expect(getCliNodeExecutable()).toBe('/old/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/old/bin/node');
 
     stubFileSystem({
       [HOST_EXEC_PATH]: HOST_EXEC_PATH,
       '/new/bin/node': '/new/bin/node',
     });
 
-    expect(getCliNodeExecutable()).toBe('/new/bin/node');
+    expect(getCliNodeExecutable(WORKSPACE_CWD)).toBe('/new/bin/node');
   });
 });

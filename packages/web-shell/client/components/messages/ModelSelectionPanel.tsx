@@ -69,6 +69,8 @@ interface DeepInfraRawModel {
 }
 
 export interface ModelSelectionPanelProps {
+  inputId?: string;
+  invalid?: boolean;
   provider: DaemonAuthProviderDescriptor | null;
   value: string;
   onChange: (value: string) => void;
@@ -265,6 +267,8 @@ type SortField = 'name' | 'context' | 'quant' | 'priceIn' | 'priceOut';
 type SortDirection = 'asc' | 'desc';
 
 export function ModelSelectionPanel({
+  inputId = 'model-ids-input',
+  invalid,
   provider,
   value,
   onChange,
@@ -1109,12 +1113,13 @@ export function ModelSelectionPanel({
             {t('auth.modelsPrompt', { modelIds: defaultModelIds })}
           </div>
         )}
-        <label htmlFor="model-ids-input" className={styles.manualInputLabel}>
+        <label htmlFor={inputId} className={styles.manualInputLabel}>
           {t('auth.modelSelection.customPrompt')}
         </label>
         <Input
           ref={manualInputRef}
-          id="model-ids-input"
+          id={inputId}
+          aria-invalid={invalid}
           value={value}
           aria-label={t('auth.step.models')}
           disabled={disabled}

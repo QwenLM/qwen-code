@@ -12,7 +12,9 @@ import {
   getLiveDiscoveryPath,
   assertLiveDiscoveryPublisher,
   handoffLiveDiscoveryOwner,
+  LiveDiscoveryConfigurationError,
   LiveDiscoveryOwnerActiveError,
+  LiveDiscoveryPermanentError,
   LiveDiscoveryStateError,
   removeLiveDiscoveryFile,
   writeLiveDiscoveryFile,
@@ -432,17 +434,57 @@ describe('Live discovery file', () => {
     await expect(fs.readFile(discoveryPath, 'utf8')).resolves.toBe('{broken');
   });
 
-  it('rejects non-loopback URLs and malformed nonces', async () => {
+  it('rejects non-loopback URLs and malformed nonces as permanent errors', async () => {
+    const runtime = await temporaryRuntime();
+    const invalidUrlError = await writeLiveDiscoveryFile(runtime, {
+      ...record('daemon_instance_nonce_0005'),
+      url: 'https://example.com',
+    }).catch((error: unknown) => error);
+    expect(invalidUrlError).toBeInstanceOf(LiveDiscoveryPermanentError);
+    expect((invalidUrlError as Error).message).toMatch(/loopback/);
+
+    const invalidNonceError = await writeLiveDiscoveryFile(
+      runtime,
+      record('short'),
+    ).catch((error: unknown) => error);
+    expect(invalidNonceError).toBeInstanceOf(LiveDiscoveryPermanentError);
+    expect((invalidNonceError as Error).message).toMatch(/invalid/);
+  });
+
+  it('classifies permanent record validation failures as configuration errors', async () => {
     const runtime = await temporaryRuntime();
     await expect(
       writeLiveDiscoveryFile(runtime, {
-        ...record('daemon_instance_nonce_0005'),
-        url: 'https://example.com',
+        ...record('daemon_instance_nonce_config_01'),
+        url: 'https://0.0.0.0:4170',
       }),
-    ).rejects.toThrow(/loopback/);
+    ).rejects.toBeInstanceOf(LiveDiscoveryConfigurationError);
+    await expect(
+      writeLiveDiscoveryFile(runtime, {
+        ...record('daemon_instance_nonce_config_02'),
+        url: 'not a url',
+      }),
+    ).rejects.toBeInstanceOf(LiveDiscoveryConfigurationError);
     await expect(
       writeLiveDiscoveryFile(runtime, record('short')),
-    ).rejects.toThrow(/invalid/);
+    ).rejects.toBeInstanceOf(LiveDiscoveryConfigurationError);
+    await expect(fs.readdir(runtime)).resolves.toEqual([]);
+  });
+
+  it('classifies an oversized serialized record as a permanent configuration error', async () => {
+    const runtime = await temporaryRuntime();
+    const oversized = {
+      ...record('daemon_instance_nonce_oversized_01'),
+      url: `http://127.0.0.1:3210/${'a'.repeat(20_000)}`,
+    };
+
+    await expect(
+      writeLiveDiscoveryFile(runtime, oversized),
+    ).rejects.toBeInstanceOf(LiveDiscoveryPermanentError);
+    await expect(
+      fs.access(getLiveDiscoveryPath(runtime)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.readdir(path.join(runtime, 'live'))).resolves.toEqual([]);
   });
 
   it('accepts concrete IPv4 loopback addresses in 127/8', async () => {

@@ -28,6 +28,7 @@ import {
 import {
   access as accessAsync,
   lstat as lstatAsync,
+  open as openAsync,
   readFile as readFileAsync,
   realpath as realpathAsync,
 } from 'node:fs/promises';
@@ -41,11 +42,22 @@ import {
 import { GIT_TIMEOUT_MS, git, gitOpt, repoRoot } from '../review/lib/git.js';
 import { normalizeSegment } from '../review/lib/remote-match.js';
 import { sanitizedGitEnv } from '../review/lib/worktree.js';
+import {
+  readActivity,
+  appendActivity,
+  type ActivityKind,
+  type WatchActivity,
+} from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 export const REPLY_MARKER = '<!-- qwen-autofix-pr:v1 -->';
 
 export interface AutofixPrState {
+  activity?: WatchActivity;
+  /** Attempt id whose missing-snapshot outcome was already recorded, so
+   * repeated `fix-end` calls for the same attempt neither duplicate
+   * `lostSnapshot` nor overwrite a newer `lastFix` (e.g. `abandoned`). */
+  reportedLostSnapshotAttempt?: string;
   version: 1;
   /** Session that owns the watch; '' when created outside a Qwen session. */
   sessionId: string;
@@ -70,6 +82,10 @@ export interface AutofixPrState {
   /** `prepare --in-place --watch`: records that the start consented to
    * scheduled in-place rounds so `schedule` refuses one-shot in-place states. */
   inPlaceWatch?: true;
+  /** `prepare --autonomous`: records that autonomous execution was authorized
+   * at start (only allowed when `authorCanPush === true`). */
+  autonomous?: true;
+  strict?: boolean;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -97,6 +113,14 @@ export interface AutofixPrState {
    * is adopted from elsewhere). `reply` requires `lastPush` to match both
    * `head` and the round's snapshot before resolving review threads. */
   lastPush?: { sha: string; snapshotRoundId: string };
+  /** Head SHA `sync` found already checked out in this worktree/checkout and
+   * already on the remote (`alreadyOnRemote: true`, e.g. an out-of-band
+   * `git push` or a timed-out push whose short `ls-remote` check also timed
+   * out). Cleared on any later head move or push, and never set by a
+   * fast-forward `sync` performed itself. It proves the commit was present
+   * here, not that this checkout created it — another client can pull one in
+   * — so `push --adopt` also requires `createdInCheckout`. */
+  alreadyOnRemoteSha?: string;
   /** Head SHA the last round summary was posted for. */
   summarizedSha?: string;
   /** Whether the PR author could push to the base repository (`prepare`). */
@@ -137,6 +161,14 @@ export interface AutofixPrState {
   /** Checks a round saw failing and has not seen pass since, written by
    * `snapshot`: the budget of fix pushes per failing check (Section 10). */
   failingChecks?: FailingCheck[];
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * reports edited in place, so new edits wake once without looping. */
+  commentRevisions?: Record<string, string>;
+  /** Whether a fresh first round with no external red checks or comments
+   * should run a proactive self-audit. */
+  auditOnStart?: boolean;
+  /** Optional per-watch push cap overriding the static `MAX_PUSHES` default. */
+  maxPushes?: number;
 }
 
 export interface FailingCheck {
@@ -236,6 +268,8 @@ export interface AutofixPrHistory {
   pendingPosts?: PendingPost[];
   deferredRuns?: number[];
   heldChecks?: string[];
+  /** Trusted bot report revision watermarks carried across watches. */
+  commentRevisions?: Record<string, string>;
 }
 
 /** The re-run floors of a watch, spent and held alike: a later run of a
@@ -271,11 +305,18 @@ export function withKnownHead(
   head: string,
 ): AutofixPrState {
   // Adopting a head from outside `push` invalidates any earlier round's push
-  // evidence so a branch rollback to a previously pushed SHA cannot pass for
-  // a push made by the current round.
+  // and out-of-band adoption evidence so a branch rollback or someone else's
+  // push cannot pass for a push made by the current round.
   let base = state;
-  if (head !== state.lastKnownHeadSha && state.lastPush !== undefined) {
-    const { lastPush: _dropped, ...rest } = state;
+  if (
+    head !== state.lastKnownHeadSha &&
+    (state.lastPush !== undefined || state.alreadyOnRemoteSha !== undefined)
+  ) {
+    const {
+      lastPush: _dropped,
+      alreadyOnRemoteSha: _droppedAdopted,
+      ...rest
+    } = state;
     base = rest;
   }
   if (base.pushedShas.includes(head) || !base.failingChecks?.length) {
@@ -302,6 +343,20 @@ export function checkAttemptKey(
   attempt: string,
 ): string {
   return `${check}@${headSha}@${attempt}`;
+}
+
+/**
+ * Idle backoff state for scheduled `snapshot --gate` ticks. Kept in the gate
+ * cursor without modifying the cron registration; skipped ticks still update
+ * `checkedPath` so `status` and Web Shell keep `checkedRecently` accurate.
+ */
+export interface AutofixPrGateBackoff {
+  /** Consecutive settled, unchanged remote checks since the last change/wake. */
+  quietStreak: number;
+  /** ISO timestamp before which scheduled ticks skip remote GitHub queries. */
+  nextRemoteCheckAt: string;
+  /** Compact signature of local watch state when backoff was recorded. */
+  stateSig?: string;
 }
 
 /**
@@ -343,6 +398,17 @@ export interface AutofixPrGateCursor {
   /** When the last run that printed something finished reading the PR: a
    * background fix starts only from a snapshot that began to read after. */
   reportedAt?: string;
+  /** Deterministic fingerprint of the last complete PR read, used by `--gate`
+   * to skip full `PR_QUERY` + pagination when nothing changed. */
+  probeFingerprint?: string;
+  /** Stepped idle backoff for scheduled `--gate` ticks. */
+  backoff?: AutofixPrGateBackoff;
+  /** Set when the host rejected newer GraphQL probe fields (older GHES), so
+   * subsequent gate ticks skip Stage 1 and query the legacy schema directly. */
+  legacySchema?: boolean;
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * report comments already reported by the gate. */
+  commentRevisions?: Record<string, string>;
 }
 
 export interface AutofixPrPaths {
@@ -678,10 +744,15 @@ export function vouchedScanRoots(roots: string[]): string[] {
  */
 export async function vouchedScanRootsAsync(
   roots: string[],
+  options?: { onlyRoots?: ReadonlySet<string> },
 ): Promise<string[]> {
   if (roots.length === 0) return [];
   const main = roots[0]!;
   const notNested = filterNonNestedRoots(roots);
+  const onlyRoots = options?.onlyRoots;
+  const candidates = onlyRoots
+    ? notNested.filter((root) => root === main || onlyRoots.has(root))
+    : notNested;
   let genuineCommon: string;
   let genuineWorktrees: string;
   try {
@@ -696,17 +767,17 @@ export async function vouchedScanRootsAsync(
     genuineCommon = await realpathAsync(anchorTarget);
     genuineWorktrees = await realpathAsync(join(genuineCommon, 'worktrees'));
   } catch {
-    return notNested.slice(0, 1);
+    return candidates.slice(0, 1);
   }
 
-  const keep = new Array<boolean>(notNested.length).fill(false);
+  const keep = new Array<boolean>(candidates.length).fill(false);
   let nextIndex = 0;
-  const workerCount = Math.min(VOUCH_SCAN_CONCURRENCY, notNested.length);
+  const workerCount = Math.min(VOUCH_SCAN_CONCURRENCY, candidates.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < notNested.length) {
+      while (nextIndex < candidates.length) {
         const idx = nextIndex++;
-        const candidate = notNested[idx]!;
+        const candidate = candidates[idx]!;
         keep[idx] =
           candidate === main ||
           (await vouchesForCloneAsync(
@@ -717,7 +788,7 @@ export async function vouchedScanRootsAsync(
       }
     }),
   );
-  return notNested.filter((_, idx) => keep[idx]);
+  return candidates.filter((_, idx) => keep[idx]);
 }
 
 async function vouchesForCloneAsync(
@@ -882,19 +953,30 @@ export function isRegularFile(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
 }
 
+export async function isRegularFileAsync(path: string): Promise<boolean> {
+  try {
+    return (await lstatAsync(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A regular file's text, or null when nothing is there. Opened without
  * following a link and without blocking, and judged by what was opened: a
  * FIFO put in its place after a check would otherwise hang the reader — the
  * daemon's included, which lists the watches on its own thread.
  */
-export function readRegularFile(path: string): string | null {
+export function readRegularFile(
+  path: string,
+  options?: { followSymlinks?: boolean },
+): string | null {
   let fd: number;
   try {
     fd = openSync(
       path,
       constants.O_RDONLY |
-        (constants.O_NOFOLLOW ?? 0) |
+        (options?.followSymlinks ? 0 : (constants.O_NOFOLLOW ?? 0)) |
         (constants.O_NONBLOCK ?? 0),
     );
   } catch (err) {
@@ -911,6 +993,44 @@ export function readRegularFile(path: string): string | null {
   }
 }
 
+export async function readRegularFileAsync(
+  path: string,
+): Promise<string | null> {
+  let handle;
+  try {
+    handle = await openAsync(
+      path,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new Error(`${path} is not a regular file`);
+    }
+    return await handle.readFile({ encoding: 'utf8' });
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+function parseGateCursorJson(
+  gatePath: string,
+  text: string,
+): AutofixPrGateCursor {
+  const parsed = JSON.parse(text) as AutofixPrGateCursor;
+  if (parsed.version !== 1) {
+    throw new Error(
+      `unsupported autofix-pr gate cursor version in ${gatePath}: ${String(parsed.version)}`,
+    );
+  }
+  return { ...parsed, reportedTruncated: parsed.reportedTruncated ?? [] };
+}
+
 export function readGateCursor(gatePath: string): AutofixPrGateCursor | null {
   if (lstatSync(gatePath, { throwIfNoEntry: false }) === undefined) {
     return null;
@@ -920,13 +1040,25 @@ export function readGateCursor(gatePath: string): AutofixPrGateCursor | null {
   }
   const text = readRegularFile(gatePath);
   if (text === null) return null;
-  const parsed = JSON.parse(text) as AutofixPrGateCursor;
-  if (parsed.version !== 1) {
-    throw new Error(
-      `unsupported autofix-pr gate cursor version in ${gatePath}: ${String(parsed.version)}`,
-    );
+  return parseGateCursorJson(gatePath, text);
+}
+
+export async function readGateCursorAsync(
+  gatePath: string,
+): Promise<AutofixPrGateCursor | null> {
+  let st;
+  try {
+    st = await lstatAsync(gatePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
   }
-  return { ...parsed, reportedTruncated: parsed.reportedTruncated ?? [] };
+  if (!st.isFile()) {
+    throw new Error(`${gatePath} is not a regular file`);
+  }
+  const text = await readRegularFileAsync(gatePath);
+  if (text === null) return null;
+  return parseGateCursorJson(gatePath, text);
 }
 
 export function writeGateCursor(
@@ -1112,6 +1244,15 @@ export function stateDefect(state: AutofixPrState): string | null {
   ) {
     return 'lastPush';
   }
+  if (
+    state.alreadyOnRemoteSha !== undefined &&
+    !(
+      typeof state.alreadyOnRemoteSha === 'string' &&
+      SHA_RE.test(state.alreadyOnRemoteSha)
+    )
+  ) {
+    return 'alreadyOnRemoteSha';
+  }
   // `schedule` puts these into the scheduled task's prompt.
   if (state.watch !== undefined && !isWatchOptions(state.watch)) {
     return 'watch';
@@ -1168,6 +1309,35 @@ export function stateDefect(state: AutofixPrState): string | null {
   }
   if (state.inPlaceWatch !== undefined && state.inPlaceWatch !== true) {
     return 'inPlaceWatch';
+  }
+  if (
+    state.commentRevisions !== undefined &&
+    !(
+      typeof state.commentRevisions === 'object' &&
+      state.commentRevisions !== null &&
+      !Array.isArray(state.commentRevisions) &&
+      Object.values(state.commentRevisions).every((v) => typeof v === 'string')
+    )
+  ) {
+    return 'commentRevisions';
+  }
+  if (
+    state.auditOnStart !== undefined &&
+    typeof state.auditOnStart !== 'boolean'
+  ) {
+    return 'auditOnStart';
+  }
+  if (
+    state.maxPushes !== undefined &&
+    !(Number.isInteger(state.maxPushes) && state.maxPushes >= 1)
+  ) {
+    return 'maxPushes';
+  }
+  if (state.strict !== undefined && typeof state.strict !== 'boolean') {
+    return 'strict';
+  }
+  if (state.autonomous !== undefined && state.autonomous !== true) {
+    return 'autonomous';
   }
   return null;
 }
@@ -1234,26 +1404,7 @@ function isNeedsHumanItem(value: unknown): value is NeedsHumanItem {
   );
 }
 
-export function readState(statePath: string): AutofixPrState | null {
-  // A FIFO planted under the name would block every helper; a link, even
-  // one to nothing, is no state the helpers wrote.
-  const entry = lstatSync(statePath, { throwIfNoEntry: false });
-  if (entry === undefined) return null;
-  if (!entry.isFile()) {
-    throw new Error(
-      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
-    );
-  }
-  // Replaced since by something that is no regular file: refused alike.
-  let text: string | null;
-  try {
-    text = readRegularFile(statePath);
-  } catch {
-    throw new Error(
-      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
-    );
-  }
-  if (text === null) return null;
+function parseStateJson(statePath: string, text: string): AutofixPrState {
   const parsed = JSON.parse(text) as AutofixPrState;
   if (parsed.version !== 1) {
     throw new Error(
@@ -1277,8 +1428,18 @@ export function readState(statePath: string): AutofixPrState | null {
     failingChecks,
     lastPush,
   } = parsed;
+  const { reportedLostSnapshotAttempt, ...restParsed } = parsed;
+  const validLostSnapshotAttempt =
+    typeof reportedLostSnapshotAttempt === 'string' &&
+    /^[0-9a-f]{12}$/.test(reportedLostSnapshotAttempt)
+      ? reportedLostSnapshotAttempt
+      : undefined;
   return {
-    ...parsed,
+    ...restParsed,
+    activity: readActivity(parsed.activity),
+    ...(validLostSnapshotAttempt
+      ? { reportedLostSnapshotAttempt: validLostSnapshotAttempt }
+      : {}),
     ...(lastPush
       ? {
           lastPush: {
@@ -1352,12 +1513,78 @@ export function readState(statePath: string): AutofixPrState | null {
   };
 }
 
+export function readState(statePath: string): AutofixPrState | null {
+  // A FIFO planted under the name would block every helper; a link, even
+  // one to nothing, is no state the helpers wrote.
+  const entry = lstatSync(statePath, { throwIfNoEntry: false });
+  if (entry === undefined) return null;
+  if (!entry.isFile()) {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  // Replaced since by something that is no regular file: refused alike.
+  let text: string | null;
+  try {
+    text = readRegularFile(statePath);
+  } catch {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  if (text === null) return null;
+  return parseStateJson(statePath, text);
+}
+
+export async function readStateAsync(
+  statePath: string,
+): Promise<AutofixPrState | null> {
+  let entry;
+  try {
+    entry = await lstatAsync(statePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  if (!entry.isFile()) {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  let text: string | null;
+  try {
+    text = await readRegularFileAsync(statePath);
+  } catch {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  if (text === null) return null;
+  return parseStateJson(statePath, text);
+}
+
 /**
  * Writes of a watch's files replace a link rather than follow it: the code
  * a round runs could plant one there to have a helper write outside
  * `.qwen/tmp`.
  */
 export const NO_FOLLOW = { noFollow: true } as const;
+
+// Called under the watch lock after the authoritative marker or cursor landed.
+export function recordActivity(
+  paths: AutofixPrPaths,
+  state: AutofixPrState,
+  ...changes: ActivityKind[]
+): void {
+  try {
+    writeState(paths.statePath, {
+      ...state,
+      activity: appendActivity(state.activity, ...changes),
+    });
+  } catch {
+    // Observability must not turn a successful claim into a failed one.
+  }
+}
 
 export function writeState(statePath: string, state: AutofixPrState): void {
   atomicWriteFileSync(
@@ -1409,8 +1636,10 @@ export function readHistory(path: string): AutofixPrHistory | null {
   }
   // A field that is not what it should be is dropped, not the history: the
   // rest still keeps a later watch from answering or re-running twice.
+  const revisions = revisionRecord(parsed.commentRevisions);
+  const { commentRevisions: _rawRevisions, ...rest } = parsed;
   return {
-    ...parsed,
+    ...rest,
     handledCommentIds: stringList(parsed.handledCommentIds),
     postedCommentIds: stringList(parsed.postedCommentIds),
     handledChecks: stringList(parsed.handledChecks),
@@ -1427,7 +1656,19 @@ export function readHistory(path: string): AutofixPrHistory | null {
       ? parsed.deferredRuns.filter((run) => Number.isInteger(run))
       : [],
     heldChecks: stringList(parsed.heldChecks),
+    ...(revisions ? { commentRevisions: revisions } : {}),
   };
+}
+
+function revisionRecord(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  for (const [id, rev] of Object.entries(value)) {
+    if (typeof rev === 'string') out[id] = rev;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Adds what a watch's state posted and handled to its PR's history. */
@@ -1446,6 +1687,10 @@ export function keepHistory(
   const union = (a: unknown, b: unknown) => [
     ...new Set([...stringList(a), ...stringList(b)]),
   ];
+  const revisions = {
+    ...(earlier?.commentRevisions ?? {}),
+    ...(revisionRecord(state.commentRevisions) ?? {}),
+  };
   const history: AutofixPrHistory = {
     version: 1,
     host: state.host,
@@ -1467,6 +1712,9 @@ export function keepHistory(
     pendingPosts: state.pendingPosts ?? earlier?.pendingPosts ?? [],
     deferredRuns: state.deferredRuns ?? earlier?.deferredRuns ?? [],
     heldChecks: state.heldChecks ?? earlier?.heldChecks ?? [],
+    ...(Object.keys(revisions).length > 0
+      ? { commentRevisions: revisions }
+      : {}),
   };
   // A directory planted under the name would refuse the write forever.
   const entry = lstatSync(path, { throwIfNoEntry: false });

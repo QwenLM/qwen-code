@@ -251,6 +251,11 @@ describe('activate', () => {
         },
       }),
     );
+    if (process.platform !== 'win32') {
+      expect(getCliNodeExecutableMock).toHaveBeenLastCalledWith(
+        '/workspace/second',
+      );
+    }
   });
 
   // The POSIX command line is built by the branch a Windows runner never

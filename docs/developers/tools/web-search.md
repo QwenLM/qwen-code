@@ -577,3 +577,101 @@ qwen mcp add specstream \
 Replace `${SPECSTREAM_API_KEY}` with your actual API key, or set it as an environment variable.
 
 ---
+
+### SearchApi
+
+SearchApi's hosted MCP server, with real-time search results as structured JSON from Google (web, Maps, Shopping, Flights, Hotels, News, Scholar, Trends), Amazon, YouTube, Reddit, GitHub and other sites. Search queries and their parameters are sent to SearchApi.
+
+- **Documentation:** https://www.searchapi.io/integrations/mcp
+- **Cost:** Paid (new accounts get 100 free requests)
+- **Get API Key:** https://www.searchapi.io/mcp_integrations (after signing up at https://www.searchapi.io, create an integration and copy its MCP token; the regular SearchApi API key is not accepted here)
+- **Best for:** Structured results from Google verticals and site-specific searches (shopping, travel, video, forums, code), with the set of tools chosen per integration
+
+#### Available Tools
+
+Tools come in bundles that you pick when you create the integration, so the tools the server lists depend on that choice. Bundles include:
+
+- Web Search — Google and Seznam web search, and resolving Google's redirect links
+- News Search — Google News, DuckDuckGo News, Naver News and Baidu News
+- Google Maps, Google Travel, Google Shopping, Google Scholar and Google Trends — the matching Google services
+- YouTube, Reddit, GitHub, Hacker News and Wikipedia — search, plus video transcripts, posts and comments, repositories and articles
+- Amazon, Walmart, eBay and other shopping sites — product search and details
+
+The documentation page lists every bundle and tool.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add searchapi \
+  -t http \
+  "https://www.searchapi.io/mcp" \
+  -H "X-MCP-Token: ${SEARCHAPI_MCP_TOKEN}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "searchapi": {
+      "httpUrl": "https://www.searchapi.io/mcp",
+      "headers": {
+        "X-MCP-Token": "${SEARCHAPI_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+Replace `${SEARCHAPI_MCP_TOKEN}` with your integration's MCP token, or set it as an environment variable. The token goes in the `X-MCP-Token` header, not in `Authorization`, which SearchApi reserves for OAuth.
+
+---
+
+### TinyFish
+
+TinyFish's hosted MCP server, with web search, page reading as Markdown, HTML or JSON, and a web agent that carries out a task on a website in a real browser. Search queries, the URLs you ask it to read and the tasks you give the web agent are sent to TinyFish.
+
+- **Documentation:** https://docs.tinyfish.ai/mcp-integration
+- **Cost:** See https://www.tinyfish.ai/pricing
+- **Get API Key:** https://agent.tinyfish.ai/api-keys
+- **Best for:** Searching and then reading the result pages with one server, including pages that only render their text with JavaScript, and site tasks that need clicks or forms
+
+#### Available Tools
+
+- `search` — Web search with ranked results (title, URL, snippet), with optional location, language, domain and date filters
+- `fetch_content` — Read up to 10 URLs at once as Markdown, HTML or JSON
+- `run_web_automation` — Carry out a goal on a website in a real browser (navigating, clicking, filling forms) and return the result
+
+The server also exposes tools for research reports, datasets, page monitors and browser sessions in a TinyFish account.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add tinyfish \
+  -t http \
+  "https://agent.tinyfish.ai/mcp" \
+  -H "X-API-Key: ${TINYFISH_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "tinyfish": {
+      "httpUrl": "https://agent.tinyfish.ai/mcp",
+      "headers": {
+        "X-API-Key": "${TINYFISH_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${TINYFISH_API_KEY}` with your TinyFish API key, or set it as an environment variable. The key goes in the `X-API-Key` header.
+
+---

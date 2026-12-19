@@ -4,21 +4,43 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, Response } from 'express';
+import type { Application, Request, Response } from 'express';
+import type { DaemonAutofixPrWatch } from '@qwen-code/sdk/daemon';
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
-import { access, lstat, open, readdir, realpath, stat } from 'node:fs/promises';
+import { access, lstat, open, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
-  runStatus,
-  STATE_FILE_RE,
+  refreshWatchStatusTime,
+  runStatusAsync,
+  type ObservedWatchFileSig,
+  type StatusAsyncSnapshot,
   type StatusOutcome,
   type WatchStatus,
+  type WatchTimeInputs,
 } from '../../commands/autofix-pr/status.js';
 import * as autofixPrState from '../../commands/autofix-pr/state.js';
-import { sanitizedGitEnv } from '../../commands/review/lib/worktree.js';
+import { sanitizedGitEnv } from '@qwen-code/serve/support/commands/review/lib/sanitized-git-env.js';
+import { runWithConcurrency } from '../concurrency.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
+import { setBoundedLru, statSigAsync, touchLru } from '../stat-cache-utils.js';
+import {
+  canSkipColdValidation,
+  cloneWorktreeRecord,
+  COLD_WORKTREE_REVALIDATE_INTERVAL_MS,
+  computeWatchesViewEtag,
+  hasObservedWatchNames,
+  HOT_WORKTREE_GRACE_MS,
+  observeWorktreeRecord,
+  RACY_TMP_DIR_WINDOW_MS,
+  resolveWorktreeRealPathsIncremental,
+  unobservableWorktreeRecord,
+  validateWatchFileSigs,
+  validateWorktreeRecord,
+  type CachedWorktreeRecord,
+} from './autofix-pr-watches-cache.js';
 import {
   WorkspaceGenerationClosedError,
   type WorkspaceEntry,
@@ -37,7 +59,7 @@ import {
   sendUntrustedWorkspaceResponse,
   type BatchMemberFailure,
 } from '../workspace-route-runtime.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 
 const execFileAsync = promisify(execFile);
@@ -47,6 +69,20 @@ const GIT_TIMEOUT_MS = 10_000;
 const WORKTREE_SCAN_CONCURRENCY = 16;
 const BATCH_CLONE_CONCURRENCY = 4;
 const MAX_GIT_POINTER_BYTES = 4096;
+/**
+ * Hard ceiling on a cached snapshot's age, not the freshness signal: every hit
+ * re-validates clone membership, each worktree's watch-state file names, and
+ * every watch file's stat signature. It only backstops changes that validation
+ * does not observe: an in-place edit keeping inode, size, mtime and ctime on a
+ * coarse-granularity filesystem, or a change that makes git itself refuse the
+ * repository while every recorded signature stays put.
+ *
+ * Five times the Web Shell's slowest ambient cadence
+ * (`AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS = 60_000`), so steady polling lands
+ * inside the window instead of expiring on every poll.
+ */
+export const AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 300_000;
+const MAX_CLONE_CACHE_ENTRIES = 64;
 
 /**
  * Maximum workspaces accepted by `POST /autofix-pr/watches`. Higher than the
@@ -67,53 +103,154 @@ const autofixPrWatchesBatchRequestSchema = z
   })
   .strict();
 
+interface CloneScanResult {
+  snapshot: StatusAsyncSnapshot;
+  worktreeRecords: CachedWorktreeRecord[] | null;
+  /** Non-null when an incremental refresh reused the cached watch view without re-running status. */
+  reusedView?: AutofixPrWatchesView;
+  /** Inherited absolute expiry ceiling when any per-worktree state was reused from a prior entry. */
+  expiresAtOverride?: number;
+  /** Set when incremental refresh already confirmed the primary worktree still resolves to `commonDir`. */
+  verifiedCommonDir?: string;
+}
+
+export {
+  COLD_WORKTREE_REVALIDATE_INTERVAL_MS,
+  HOT_WORKTREE_GRACE_MS,
+  RACY_TMP_DIR_WINDOW_MS,
+};
+
+interface CachedCloneWatchesEntry {
+  commonDir: string;
+  worktrees: string[];
+  realWorktrees: string[];
+  worktreeRecords: CachedWorktreeRecord[];
+  worktreeByPath: Map<string, CachedWorktreeRecord>;
+  worktreesDirSig: string;
+  watchFileSigs: ObservedWatchFileSig[];
+  baseView: AutofixPrWatchesView;
+  watchTimeInputs: WatchTimeInputs[];
+  expiresAt: number;
+}
+
+interface ValidationRunResult {
+  valid: boolean;
+  validatedRecords: ReadonlySet<CachedWorktreeRecord>;
+}
+
 // Single-flight coalescing across concurrent requests for workspaces sharing
-// the same git clone: no post-settlement TTL cache (so sequential callers
-// always observe fresh disk state), while simultaneous polls coalesce into one
-// async scan.
-const inFlightCloneScans = new Map<string, Promise<StatusOutcome>>();
+// the same git clone, paired with a fingerprint-validated cache keyed by
+// canonical `commonDir`. Every hit verifies `<commonDir>/worktrees`, hot and
+// requested worktrees' `.qwen/tmp` (plus cold worktrees once their short reuse
+// window elapses), and every observed watch file's stat signature plus the TTL
+// ceiling before serving a time-refreshed view.
+const inFlightCloneScans = new Map<string, Promise<CloneScanResult>>();
+const inFlightCloneValidations = new WeakMap<
+  CachedCloneWatchesEntry,
+  Promise<ValidationRunResult>
+>();
+const cloneWatchesCache = new Map<string, CachedCloneWatchesEntry>();
+const nonGitWorkspaceCache = new Map<string, number>();
+const NON_GIT_WORKSPACE_CACHE_MAX_ENTRIES = 128;
+
+export function clearAutofixPrWatchesCacheForTesting(): void {
+  cloneWatchesCache.clear();
+  nonGitWorkspaceCache.clear();
+}
+
+function isConfirmedNonGitWorkspace(realCwd: string): boolean {
+  const expiresAt = nonGitWorkspaceCache.get(realCwd);
+  if (expiresAt === undefined) return false;
+  if (Date.now() >= expiresAt) {
+    nonGitWorkspaceCache.delete(realCwd);
+    return false;
+  }
+  touchLru(nonGitWorkspaceCache, realCwd, expiresAt);
+  return true;
+}
+
+function recordConfirmedNonGitWorkspace(realCwd: string): void {
+  setBoundedLru(
+    nonGitWorkspaceCache,
+    realCwd,
+    Date.now() + AUTOFIX_PR_WATCHES_CACHE_TTL_MS,
+    NON_GIT_WORKSPACE_CACHE_MAX_ENTRIES,
+  );
+}
+
+async function runStatusFromRecords(
+  worktrees: string[],
+  records: CachedWorktreeRecord[],
+  tmpNamesOk: boolean,
+): Promise<CloneScanResult> {
+  const namesByRoot = new Map<string, string[]>();
+  for (const record of records) {
+    if (hasObservedWatchNames(record.tmp)) {
+      namesByRoot.set(record.worktree, record.tmp.names.split('\0'));
+    }
+  }
+
+  const scanRoots = await autofixPrState.vouchedScanRootsAsync(worktrees, {
+    onlyRoots: new Set(namesByRoot.keys()),
+  });
+  if (scanRoots.length === 0) {
+    return {
+      snapshot: {
+        outcome: { now: new Date().toISOString(), watches: [] },
+        watchTimeInputs: [],
+        observedFileSigs: [],
+        cacheable: true,
+      },
+      worktreeRecords: tmpNamesOk ? records : null,
+    };
+  }
+  const primary = scanRoots[0]!;
+  // Always include `primary` first so a primary `.qwen/tmp` read failure still
+  // surfaces from `runStatusAsync` identically to the synchronous path.
+  const candidateRoots = [
+    primary,
+    ...scanRoots.slice(1).filter((root) => namesByRoot.has(root)),
+  ];
+  const snapshot = await runStatusAsync({
+    roots: candidateRoots,
+    session: null,
+    preVouched: true,
+    preScanNames: namesByRoot,
+  });
+  return {
+    snapshot,
+    worktreeRecords: tmpNamesOk ? records : null,
+  };
+}
 
 async function scanCloneWatchesAsync(
   worktrees: string[],
-): Promise<StatusOutcome> {
-  const scanRoots = await autofixPrState.vouchedScanRootsAsync(worktrees);
-  if (scanRoots.length === 0) {
-    return { now: new Date().toISOString(), watches: [] };
-  }
-  const primary = scanRoots[0]!;
-  const siblings = scanRoots.slice(1);
-  const hasWatch = new Array<boolean>(siblings.length).fill(false);
-  let nextIndex = 0;
-  const workerCount = Math.min(WORKTREE_SCAN_CONCURRENCY, siblings.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIndex < siblings.length) {
-        const idx = nextIndex++;
-        const root = siblings[idx]!;
-        try {
-          const entries = await readdir(join(root, '.qwen', 'tmp'));
-          hasWatch[idx] = entries.some((name) => STATE_FILE_RE.test(name));
-        } catch {
-          hasWatch[idx] = false;
-        }
+): Promise<CloneScanResult> {
+  // Capture pre-scan watch-state names for every worktree before vouching and
+  // reading, so any concurrent or later addition/removal invalidates the cache
+  // immediately, and reuse them to pick the siblings worth reading.
+  const records: CachedWorktreeRecord[] = new Array(worktrees.length);
+  let tmpNamesOk = true;
+  await runWithConcurrency(
+    worktrees,
+    WORKTREE_SCAN_CONCURRENCY,
+    async (wt, idx) => {
+      const observed = await observeWorktreeRecord(wt, {
+        isPrimary: idx === 0,
+        isAdded: false,
+      });
+      if (observed === null) {
+        tmpNamesOk = false;
+        records[idx] = unobservableWorktreeRecord(wt);
+        return;
       }
-    }),
+      records[idx] = observed;
+    },
   );
-  // Always include `primary` first so a primary `.qwen/tmp` read failure still
-  // surfaces from `runStatus` identically to the synchronous path.
-  const candidateRoots = [
-    primary,
-    ...siblings.filter((_, idx) => hasWatch[idx]),
-  ];
-  return runStatus({
-    roots: candidateRoots,
-    git: false,
-    session: null,
-    preVouched: true,
-  });
+  return runStatusFromRecords(worktrees, records, tmpNamesOk);
 }
 
-function coalesceCloneScan(worktrees: string[]): Promise<StatusOutcome> {
+function coalesceCloneScan(worktrees: string[]): Promise<CloneScanResult> {
   const key = worktrees.join('\0');
   const existing = inFlightCloneScans.get(key);
   if (existing) return existing;
@@ -126,6 +263,437 @@ function coalesceCloneScan(worktrees: string[]): Promise<StatusOutcome> {
   return pending;
 }
 
+async function validateCachedCloneEntry(
+  entry: CachedCloneWatchesEntry,
+): Promise<ValidationRunResult> {
+  const startedAtMs = Date.now();
+  const validatedRecords = new Set<CachedWorktreeRecord>();
+  let currentWorktreesDirSig: string;
+  try {
+    currentWorktreesDirSig = await statSigAsync(
+      join(entry.commonDir, 'worktrees'),
+      false,
+    );
+  } catch {
+    return { valid: false, validatedRecords };
+  }
+  if (currentWorktreesDirSig !== entry.worktreesDirSig) {
+    return { valid: false, validatedRecords };
+  }
+
+  const recordsToValidate = entry.worktreeRecords.filter(
+    (record, idx) => !canSkipColdValidation(record, idx === 0, startedAtMs),
+  );
+
+  let mismatched = false;
+  const shouldStop = () => mismatched;
+  await runWithConcurrency(
+    recordsToValidate,
+    WORKTREE_SCAN_CONCURRENCY,
+    async (record) => {
+      if (!(await validateWorktreeRecord(record))) {
+        mismatched = true;
+        return;
+      }
+      validatedRecords.add(record);
+    },
+    { shouldStop },
+  );
+  if (
+    !mismatched &&
+    !(await validateWatchFileSigs(
+      entry.watchFileSigs,
+      WORKTREE_SCAN_CONCURRENCY,
+    ))
+  ) {
+    mismatched = true;
+  }
+  return { valid: !mismatched, validatedRecords };
+}
+
+function coalesceCloneValidation(
+  entry: CachedCloneWatchesEntry,
+): Promise<ValidationRunResult> {
+  const existing = inFlightCloneValidations.get(entry);
+  if (existing) return existing;
+  const pending = validateCachedCloneEntry(entry).finally(() => {
+    if (inFlightCloneValidations.get(entry) === pending) {
+      inFlightCloneValidations.delete(entry);
+    }
+  });
+  inFlightCloneValidations.set(entry, pending);
+  return pending;
+}
+
+function buildTimeRefreshedView(
+  entry: Pick<CachedCloneWatchesEntry, 'baseView' | 'watchTimeInputs'>,
+): AutofixPrWatchesView {
+  const refreshedAt = Date.now();
+  return {
+    ...entry.baseView,
+    now: new Date(refreshedAt).toISOString(),
+    watches: entry.baseView.watches.map((watch, idx) =>
+      refreshWatchStatusTime(watch, entry.watchTimeInputs[idx]!, refreshedAt),
+    ),
+  };
+}
+
+async function tryReadCachedCloneWatches(
+  commonDir: string,
+  requestedRealCwds: readonly string[],
+): Promise<{ view: AutofixPrWatchesView; realWorktrees: string[] } | null> {
+  const entry = cloneWatchesCache.get(commonDir);
+  if (!entry) return null;
+  const now = Date.now();
+  if (now >= entry.expiresAt) {
+    cloneWatchesCache.delete(commonDir);
+    return null;
+  }
+  const matchesRequested = createRequestedCwdMatcher(requestedRealCwds);
+  if (!entry.realWorktrees.some((wt) => matchesRequested(wt))) {
+    return null;
+  }
+
+  const validation = await coalesceCloneValidation(entry);
+  if (!validation.valid || cloneWatchesCache.get(commonDir) !== entry) {
+    return null;
+  }
+
+  // Always validate the caller's own worktree(s) even when they were cold and
+  // skipped by the shared pass so local watch creation is observed immediately.
+  const skippedRequested = entry.worktreeRecords.filter((record) => {
+    const realPath = record.realPath;
+    return (
+      realPath !== undefined &&
+      !validation.validatedRecords.has(record) &&
+      matchesRequested(realPath)
+    );
+  });
+  if (skippedRequested.length > 0) {
+    let mismatched = false;
+    await runWithConcurrency(
+      skippedRequested,
+      WORKTREE_SCAN_CONCURRENCY,
+      async (record) => {
+        if (!(await validateWorktreeRecord(record))) {
+          mismatched = true;
+        }
+      },
+      { shouldStop: () => mismatched },
+    );
+    if (mismatched || cloneWatchesCache.get(commonDir) !== entry) {
+      return null;
+    }
+  }
+
+  touchLru(cloneWatchesCache, commonDir, entry);
+  return {
+    view: buildTimeRefreshedView(entry),
+    realWorktrees: entry.realWorktrees,
+  };
+}
+
+function getReusableIncrementalBase(
+  commonDir: string,
+  worktrees: readonly string[],
+): CachedCloneWatchesEntry | undefined {
+  const entry = cloneWatchesCache.get(commonDir);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    cloneWatchesCache.delete(commonDir);
+    return undefined;
+  }
+  if (
+    worktrees.length === 0 ||
+    entry.worktrees.length === 0 ||
+    entry.worktrees[0] !== worktrees[0]
+  ) {
+    return undefined;
+  }
+  return entry;
+}
+
+/**
+ * Incrementally refreshes a cached clone when worktrees were added/removed or
+ * a targeted invalidation occurred, avoiding full `realpath` and `.qwen/tmp`
+ * rescans across hundreds of untouched cold worktrees while preserving the
+ * original entry's absolute TTL ceiling.
+ */
+async function refreshCloneWatchesIncremental(params: {
+  commonDir: string;
+  worktrees: string[];
+  prevEntry: CachedCloneWatchesEntry;
+  requestedRealCwds?: readonly string[];
+  realPathByWorktree?: ReadonlyMap<string, string | undefined>;
+}): Promise<CloneScanResult> {
+  const { commonDir, worktrees, prevEntry, requestedRealCwds } = params;
+  const nowMs = Date.now();
+  const nextSet = new Set(worktrees);
+  const matchesRequested =
+    requestedRealCwds !== undefined
+      ? createRequestedCwdMatcher(requestedRealCwds)
+      : undefined;
+
+  let needsStatusRescan = false;
+  for (const [wt, prevRecord] of prevEntry.worktreeByPath.entries()) {
+    if (!nextSet.has(wt) && hasObservedWatchNames(prevRecord.tmp)) {
+      needsStatusRescan = true;
+      break;
+    }
+  }
+
+  const nextRecords: CachedWorktreeRecord[] = new Array(worktrees.length);
+  let tmpNamesOk = true;
+
+  await runWithConcurrency(
+    worktrees,
+    WORKTREE_SCAN_CONCURRENCY,
+    async (wt, idx) => {
+      const prevRecord = prevEntry.worktreeByPath.get(wt);
+      let preResolvedRealPath =
+        params.realPathByWorktree !== undefined
+          ? params.realPathByWorktree.get(wt)
+          : prevRecord?.realPath;
+      // A worktree recorded while prunable has no realPath; it may have
+      // reappeared since, and a direct query from it must recognize itself.
+      if (prevRecord && preResolvedRealPath === undefined) {
+        preResolvedRealPath = await realpath(wt).catch(() => undefined);
+      }
+
+      if (!prevRecord) {
+        const observed = await observeWorktreeRecord(wt, {
+          isPrimary: idx === 0,
+          isAdded: true,
+          realPath: preResolvedRealPath,
+        });
+        if (observed === null) {
+          tmpNamesOk = false;
+          needsStatusRescan = true;
+          nextRecords[idx] = unobservableWorktreeRecord(
+            wt,
+            preResolvedRealPath,
+          );
+          return;
+        }
+        if (hasObservedWatchNames(observed.tmp)) {
+          needsStatusRescan = true;
+        }
+        nextRecords[idx] = observed;
+        return;
+      }
+
+      const isRequested =
+        preResolvedRealPath !== undefined &&
+        matchesRequested !== undefined &&
+        matchesRequested(preResolvedRealPath);
+
+      const candidate = cloneWorktreeRecord(prevRecord);
+      if (
+        candidate.realPath === undefined &&
+        preResolvedRealPath !== undefined
+      ) {
+        candidate.realPath = preResolvedRealPath;
+      }
+      if (!isRequested && canSkipColdValidation(prevRecord, idx === 0, nowMs)) {
+        nextRecords[idx] = candidate;
+        return;
+      }
+      if (await validateWorktreeRecord(candidate)) {
+        nextRecords[idx] = candidate;
+        return;
+      }
+
+      needsStatusRescan = true;
+      const resolvedRealPath =
+        candidate.realPath ?? (await realpath(wt).catch(() => undefined));
+      const reobserved = await observeWorktreeRecord(wt, {
+        isPrimary: idx === 0,
+        isAdded: false,
+        realPath: resolvedRealPath,
+      });
+      if (reobserved === null) {
+        tmpNamesOk = false;
+        nextRecords[idx] = unobservableWorktreeRecord(wt, resolvedRealPath);
+        return;
+      }
+      reobserved.hotUntilMs = Math.max(
+        reobserved.hotUntilMs,
+        nowMs + HOT_WORKTREE_GRACE_MS,
+      );
+      nextRecords[idx] = reobserved;
+    },
+  );
+
+  if (!needsStatusRescan && tmpNamesOk) {
+    const [watchSigsOk, primary] = await Promise.all([
+      validateWatchFileSigs(prevEntry.watchFileSigs, WORKTREE_SCAN_CONCURRENCY),
+      resolveGitCommonDirAsync(worktrees[0]!),
+    ]);
+    if (watchSigsOk && primary?.commonDir === commonDir) {
+      const reusedView = buildTimeRefreshedView(prevEntry);
+      return {
+        snapshot: {
+          outcome: {
+            now: reusedView.now ?? new Date().toISOString(),
+            watches: [],
+          },
+          watchTimeInputs: prevEntry.watchTimeInputs,
+          observedFileSigs: prevEntry.watchFileSigs,
+          cacheable: true,
+        },
+        worktreeRecords: nextRecords,
+        reusedView,
+        expiresAtOverride: prevEntry.expiresAt,
+        verifiedCommonDir: commonDir,
+      };
+    }
+    if (primary?.commonDir !== commonDir) {
+      if (cloneWatchesCache.get(commonDir) === prevEntry) {
+        cloneWatchesCache.delete(commonDir);
+      }
+    }
+  }
+
+  const rescanned = await runStatusFromRecords(
+    worktrees,
+    nextRecords,
+    tmpNamesOk,
+  );
+  return {
+    ...rescanned,
+    expiresAtOverride: prevEntry.expiresAt,
+  };
+}
+
+/**
+ * Sole owner of the store-side guards shared by the single and batch listing
+ * paths: a scan is cached only when its pre-scan signatures survived, the
+ * primary worktree still resolves to the same clone, and (when the caller
+ * requires it) the requested cwd is inside the clone. `cacheable` is judged
+ * here alone so a future pre-scan signature is added in one place.
+ */
+async function maybeStoreCloneWatches(params: {
+  commonDir: string;
+  worktrees: string[];
+  /**
+   * The batch path already resolved these to split verified from unverified
+   * members before scanning. The single path leaves it unset so the realpath
+   * fan-out stays behind the cheap guards below and runs alongside the
+   * clone re-resolve, rather than on every refused poll.
+   */
+  realWorktrees?: string[];
+  realPathByWorktree?: ReadonlyMap<string, string | undefined>;
+  incrementalBase?: CachedCloneWatchesEntry;
+  worktreesDirSigBefore: string | null;
+  scan: CloneScanResult;
+  view: AutofixPrWatchesView;
+  containedCwd?: string;
+}): Promise<void> {
+  const { worktreesDirSigBefore, scan, incrementalBase } = params;
+  const evictStaleBase = () => {
+    if (
+      incrementalBase !== undefined &&
+      cloneWatchesCache.get(params.commonDir) === incrementalBase
+    ) {
+      cloneWatchesCache.delete(params.commonDir);
+    }
+  };
+  if (
+    worktreesDirSigBefore === null ||
+    scan.worktreeRecords === null ||
+    !scan.snapshot.cacheable ||
+    params.worktrees.length === 0
+  ) {
+    evictStaleBase();
+    return;
+  }
+  const [resolvedPaths, primaryCommonDir] = await Promise.all([
+    params.realWorktrees !== undefined &&
+    params.realPathByWorktree !== undefined
+      ? Promise.resolve({
+          realPathByWorktree: params.realPathByWorktree,
+          realWorktrees: params.realWorktrees,
+        })
+      : resolveWorktreeRealPathsIncremental(
+          params.worktrees,
+          incrementalBase?.worktreeByPath,
+          WORKTREE_SCAN_CONCURRENCY,
+        ),
+    scan.verifiedCommonDir === params.commonDir
+      ? Promise.resolve(params.commonDir)
+      : resolveGitCommonDirAsync(params.worktrees[0]!).then(
+          (res) => res?.commonDir,
+        ),
+  ]);
+  const { realPathByWorktree } = resolvedPaths;
+  const recordsWithRealPaths = scan.worktreeRecords.map((record) =>
+    record.realPath !== undefined
+      ? record
+      : { ...record, realPath: realPathByWorktree.get(record.worktree) },
+  );
+  const storedRealWorktrees = recordsWithRealPaths
+    .map((record) => record.realPath)
+    .filter((rp): rp is string => rp !== undefined);
+  if (
+    storedRealWorktrees.length === 0 ||
+    primaryCommonDir !== params.commonDir
+  ) {
+    evictStaleBase();
+    return;
+  }
+  const containedCwd = params.containedCwd;
+  if (
+    containedCwd !== undefined &&
+    !storedRealWorktrees.some((wt) => isPathWithinOrEqual(containedCwd, wt))
+  ) {
+    return;
+  }
+  storeCachedCloneWatches({
+    commonDir: params.commonDir,
+    worktrees: [...params.worktrees],
+    realWorktrees: storedRealWorktrees,
+    worktreeRecords: recordsWithRealPaths,
+    worktreesDirSig: worktreesDirSigBefore,
+    snapshot: scan.snapshot,
+    view: params.view,
+    expiresAt:
+      scan.expiresAtOverride ?? Date.now() + AUTOFIX_PR_WATCHES_CACHE_TTL_MS,
+  });
+}
+
+function storeCachedCloneWatches(params: {
+  commonDir: string;
+  worktrees: string[];
+  realWorktrees: string[];
+  worktreeRecords: CachedWorktreeRecord[];
+  worktreesDirSig: string;
+  snapshot: StatusAsyncSnapshot;
+  view: AutofixPrWatchesView;
+  expiresAt: number;
+}): void {
+  const worktreeByPath = new Map<string, CachedWorktreeRecord>();
+  for (const record of params.worktreeRecords) {
+    worktreeByPath.set(record.worktree, record);
+  }
+  setBoundedLru(
+    cloneWatchesCache,
+    params.commonDir,
+    {
+      commonDir: params.commonDir,
+      worktrees: params.worktrees,
+      realWorktrees: params.realWorktrees,
+      worktreeRecords: params.worktreeRecords,
+      worktreeByPath,
+      worktreesDirSig: params.worktreesDirSig,
+      watchFileSigs: params.snapshot.observedFileSigs,
+      baseView: params.view,
+      watchTimeInputs: params.snapshot.watchTimeInputs,
+      expiresAt: params.expiresAt,
+    },
+    MAX_CLONE_CACHE_ENTRIES,
+  );
+}
+
 /**
  * A watch as the Web Shell sees it: what `status` lists but `thisSession`
  * (the daemon is no session), the worktree's path and what git alone tells
@@ -134,13 +702,112 @@ function coalesceCloneScan(worktrees: string[]): Promise<StatusOutcome> {
 export type AutofixPrWatchView = Omit<
   WatchStatus,
   'thisSession' | 'worktreePath' | 'gitTrusted' | 'worktreeWork' | 'pushTarget'
->;
+> & { health?: WatchHealth; nativeWorkspaceId?: string };
+
+type WatchHealth = NonNullable<DaemonAutofixPrWatch['health']>;
+export type WatchEvidence =
+  | Exclude<WatchHealth, 'watching' | 'stalled' | 'degraded'>
+  | 'present'
+  | 'missing'
+  | 'unknown';
+export type ReadWatchEvidence = (
+  watch: AutofixPrWatchView,
+  root: string,
+) =>
+  | WatchEvidence
+  | {
+      status: WatchEvidence;
+      nativeWorkspaceId?: string;
+      lastCheck: string | null;
+      boundAt?: string;
+      intervalMs?: number;
+    };
+
+export function watchHealth(
+  w: AutofixPrWatchView,
+  evidence: WatchEvidence,
+  now: number,
+  options?: { intervalMs?: number; boundAt?: string },
+): WatchHealth {
+  if (w.ended || w.stopped || evidence === 'completed') return 'completed';
+  if (evidence === 'paused') return 'paused';
+  if (
+    evidence === 'needs_human' ||
+    w.needsHuman.some((n) => n.sha === w.headSha)
+  )
+    return 'needs_human';
+  if (w.fix?.fresh || evidence === 'fixing') return 'fixing';
+  if (evidence === 'initializing') return 'initializing';
+  const anchor =
+    options?.boundAt &&
+    (!w.preparedAt || Date.parse(options.boundAt) > Date.parse(w.preparedAt))
+      ? options.boundAt
+      : w.preparedAt;
+  const time = w.lastCheck ?? anchor;
+  if (!time) return 'degraded';
+  const age = now - Date.parse(time);
+  if (!(age >= 0)) return 'degraded';
+  if (!w.watch) return 'degraded';
+  const cadenceMs = options?.intervalMs ?? w.watch.every * 60_000;
+  if (age >= 2 * cadenceMs) return 'stalled';
+  if (!w.lastCheck) return 'initializing';
+  return evidence === 'present' && w.worktreeExists ? 'watching' : 'degraded';
+}
+
+function withHealth(
+  view: AutofixPrWatchesView,
+  read?: ReadWatchEvidence,
+): AutofixPrWatchesView {
+  const now = Date.now();
+  return {
+    ...view,
+    watches: view.watches.map((w) => {
+      const evidence = view.root && read ? read(w, view.root) : 'unknown';
+      const status = typeof evidence === 'string' ? evidence : evidence.status;
+      // Legacy watches written before task ids cannot be linked to a
+      // reconciler observation; keep their historical phase semantics rather
+      // than projecting a synthetic degraded health state.
+      if (w.watch && !w.watch.task) return w;
+      // One-shot (`--once`) / unscheduled entries have no standing watch to
+      // degrade; leave `health` omitted so clients keep unscheduled clean-up
+      // and restart actions.
+      if (
+        !w.watch &&
+        !w.fix?.fresh &&
+        !w.ended &&
+        !w.stopped &&
+        status !== 'fixing' &&
+        status !== 'completed'
+      ) {
+        return w;
+      }
+      if (typeof evidence === 'string')
+        return { ...w, health: watchHealth(w, evidence, now) };
+      const { lastCheck, nativeWorkspaceId, intervalMs, boundAt } = evidence;
+      const age = lastCheck ? now - Date.parse(lastCheck) : NaN;
+      const cadenceMs = intervalMs ?? (w.watch?.every ?? 0) * 60_000;
+      const watch = {
+        ...w,
+        ...(nativeWorkspaceId ? { nativeWorkspaceId } : {}),
+        lastCheck,
+        checkedRecently: cadenceMs > 0 && age >= 0 && age < 2 * cadenceMs,
+      };
+      return {
+        ...watch,
+        health: watchHealth(watch, status, now, { intervalMs, boundAt }),
+      };
+    }),
+  };
+}
 
 export interface AutofixPrWatchesView {
   v: 1;
   /** False when no git repository is found for the workspace (or git
    * cannot be run there): it holds no watch. */
   available: boolean;
+  /** Present only when filesystem discovery confirmed no Git repository
+   * covers the workspace, distinct from a real enumeration failure. */
+  reason?: 'not-a-repository';
   /** The clone's main worktree: two workspaces of one clone list the same
    * watches. */
   root?: string;
@@ -173,6 +840,54 @@ export interface AutofixPrWatchesBatchResponse {
   clones: Record<string, AutofixPrWatchesView>;
   /** Per-selector results in request order. */
   workspaces: AutofixPrWatchesBatchMember[];
+}
+
+/**
+ * Matches a worktree realpath against a poll's requested cwds without a
+ * `path.relative` per record x cwd pair. True when the record equals, or is an
+ * ancestor of, a requested cwd — i.e. the requested cwd sits inside the record
+ * — which is exactly the direction `isPathWithinOrEqual(cwd, record)` tests.
+ *
+ * The ancestor closure of the requested cwds is built once per poll, so each
+ * record is a single Set lookup. Inputs are `realpath` outputs: absolute and
+ * free of trailing separators except the filesystem root, which `dirname`
+ * reports as its own parent (so the walk terminates on POSIX, drive and UNC
+ * roots alike). Case sensitivity matches string equality on those canonical
+ * paths, as `path.relative` does after its own normalization.
+ */
+export function createRequestedCwdMatcher(
+  requestedRealCwds: readonly string[],
+): (realPath: string) => boolean {
+  const ancestors = new Set<string>();
+  for (const cwd of requestedRealCwds) {
+    let dir = cwd;
+    while (!ancestors.has(dir)) {
+      ancestors.add(dir);
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return (realPath) => ancestors.has(realPath);
+}
+
+/**
+ * True when `candidate` equals or sits inside some path in `roots`, walking the
+ * candidate's ancestor chain against a Set instead of a `path.relative` per
+ * pair. The `isPathWithinOrEqual(candidate, root)` direction, with the same
+ * canonical-realpath precondition as `createRequestedCwdMatcher`.
+ */
+function isWithinOrEqualAny(
+  candidate: string,
+  roots: ReadonlySet<string>,
+): boolean {
+  let dir = candidate;
+  while (true) {
+    if (roots.has(dir)) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
 }
 
 function isPathWithinOrEqual(candidate: string, ancestor: string): boolean {
@@ -261,7 +976,10 @@ async function resolveCommonDirFromGitDirAsync(
  */
 export async function resolveGitCommonDirAsync(
   cwd: string,
-): Promise<{ realCwd: string; commonDir?: string } | undefined> {
+): Promise<
+  | { realCwd: string; commonDir?: string; definitelyNotRepo?: boolean }
+  | undefined
+> {
   let realCwd: string;
   let startDev: number | bigint;
   try {
@@ -291,10 +1009,16 @@ export async function resolveGitCommonDirAsync(
         return commonDir ? { realCwd, commonDir } : { realCwd };
       }
       const parent = dirname(dir);
-      if (parent === dir) return { realCwd };
+      if (parent === dir) return { realCwd, definitelyNotRepo: true };
       try {
         if ((await stat(parent)).dev !== startDev) {
-          return { realCwd };
+          return {
+            realCwd,
+            // Read through the sanitized git env (same env passed to git
+            // children) instead of direct process.env, per serve env guard.
+            definitelyNotRepo:
+              !sanitizedGitEnv()['GIT_DISCOVERY_ACROSS_FILESYSTEM'],
+          };
         }
       } catch {
         return { realCwd };
@@ -433,6 +1157,29 @@ export async function cloneWorktreesOf(cwd: string): Promise<string[]> {
   }
 }
 
+/** Status picks one root per PR. Recovery must not guess between siblings. */
+export async function scanReconciliationWatches(
+  cwd: string,
+): Promise<AutofixPrWatchesView> {
+  const worktrees = await cloneWorktreesOf(cwd);
+  if (!worktrees.length) return { v: 1, available: false, watches: [] };
+  const { snapshot, worktreeRecords } = await coalesceCloneScan(worktrees);
+  if (!worktreeRecords || !snapshot.cacheable)
+    return { v: 1, available: false, watches: [] };
+  const counts = new Map<string, number>();
+  for (const { tmp } of worktreeRecords) {
+    if (!hasObservedWatchNames(tmp)) continue;
+    for (const name of tmp.names.split('\0')) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  const view = buildWatchesView(worktrees, snapshot.outcome);
+  view.watches = view.watches.filter(
+    (w) => counts.get(`autofix-pr-${w.pr}-state.json`) === 1,
+  );
+  return view;
+}
+
 /**
  * What `qwen autofix-pr status` lists for the clone of `cwd`, read from the
  * files alone: no lock is taken, GitHub is not asked, and no git command
@@ -447,22 +1194,100 @@ export async function listAutofixPrWatches(
   assertGenerationOpen?: () => void,
 ): Promise<AutofixPrWatchesView> {
   assertGenerationOpen?.();
+  const resolved = await resolveGitCommonDirAsync(cwd);
+  if (
+    resolved?.definitelyNotRepo &&
+    isConfirmedNonGitWorkspace(resolved.realCwd)
+  ) {
+    assertGenerationOpen?.();
+    return {
+      v: 1,
+      available: false,
+      watches: [],
+      reason: 'not-a-repository',
+    };
+  }
+  const commonDir = resolved?.commonDir;
+  if (commonDir && resolved.realCwd) {
+    const cached = await tryReadCachedCloneWatches(commonDir, [
+      resolved.realCwd,
+    ]);
+    if (cached) {
+      assertGenerationOpen?.();
+      return cached.view;
+    }
+  }
+
+  const worktreesDirSigBefore = commonDir
+    ? await statSigAsync(join(commonDir, 'worktrees'), false).catch(() => null)
+    : null;
   const worktrees = await cloneWorktreesOf(cwd);
   assertGenerationOpen?.();
-  if (worktrees.length === 0) return { v: 1, available: false, watches: [] };
-  const outcome = await coalesceCloneScan(worktrees);
+  if (worktrees.length === 0) {
+    if (commonDir) {
+      cloneWatchesCache.delete(commonDir);
+    }
+    if (resolved?.definitelyNotRepo) {
+      recordConfirmedNonGitWorkspace(resolved.realCwd);
+      return {
+        v: 1,
+        available: false,
+        watches: [],
+        reason: 'not-a-repository',
+      };
+    }
+    return { v: 1, available: false, watches: [] };
+  }
+  const incrementalBase =
+    commonDir !== undefined
+      ? getReusableIncrementalBase(commonDir, worktrees)
+      : undefined;
+  const scan =
+    incrementalBase !== undefined && commonDir !== undefined
+      ? await refreshCloneWatchesIncremental({
+          commonDir,
+          worktrees,
+          prevEntry: incrementalBase,
+          requestedRealCwds: resolved?.realCwd ? [resolved.realCwd] : undefined,
+        })
+      : await coalesceCloneScan(worktrees);
   assertGenerationOpen?.();
-  return buildWatchesView(worktrees, outcome);
+  const view =
+    scan.reusedView ?? buildWatchesView(worktrees, scan.snapshot.outcome);
+
+  if (commonDir && resolved.realCwd) {
+    await maybeStoreCloneWatches({
+      commonDir,
+      worktrees,
+      incrementalBase,
+      worktreesDirSigBefore,
+      scan,
+      view,
+      containedCwd: resolved.realCwd,
+    });
+  }
+  return view;
 }
 
 async function respond(
+  req: Request,
   res: Response,
   cwd: string,
   assertGenerationOpen?: () => void,
+  read?: ReadWatchEvidence,
 ): Promise<void> {
   applyReadHeaders(res);
   try {
-    res.status(200).json(await listAutofixPrWatches(cwd, assertGenerationOpen));
+    const view = await listAutofixPrWatches(cwd, assertGenerationOpen);
+    assertGenerationOpen?.();
+    const projected = withHealth(view, read);
+    const etag = computeWatchesViewEtag(projected);
+    res.setHeader('ETag', etag);
+    if (matchesIfNoneMatch(req.header('if-none-match'), etag)) {
+      res.status(304).end();
+      return;
+    }
+    res.status(200).json(projected);
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
     // The reason goes to the daemon's log; the answer names none of its
@@ -482,20 +1307,23 @@ export function registerAutofixPrWatchesRoutes(
   app: Application,
   deps: {
     boundWorkspace: string;
+    readWatchEvidence?: ReadWatchEvidence;
     isWorkspaceTrusted?: () => boolean;
     /** The primary runtime's generation, captured as a request starts. */
     captureGenerationAssertion?: () => (() => void) | undefined;
   },
 ): void {
-  app.get('/autofix-pr/watches', async (_req, res) => {
+  app.get('/autofix-pr/watches', async (req, res) => {
     if (deps.isWorkspaceTrusted && !deps.isWorkspaceTrusted()) {
       sendUntrustedWorkspaceResponse(res);
       return;
     }
     await respond(
+      req,
       res,
       deps.boundWorkspace,
       deps.captureGenerationAssertion?.(),
+      deps.readWatchEvidence,
     );
   });
 }
@@ -515,7 +1343,10 @@ interface BatchActiveTarget {
  */
 export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
   app: Application,
-  deps: { workspaceRegistry: WorkspaceRegistry },
+  deps: {
+    workspaceRegistry: WorkspaceRegistry;
+    readWatchEvidence?: ReadWatchEvidence;
+  },
 ): void {
   app.get('/workspaces/:workspace/autofix-pr/watches', async (req, res) => {
     const runtime = resolveWorkspaceRuntimeFromParam(
@@ -525,8 +1356,12 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
     );
     if (!runtime) return;
     if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-    await respond(res, runtime.workspaceCwd, () =>
-      runtime.generationGuard?.assertOpen(),
+    await respond(
+      req,
+      res,
+      runtime.workspaceCwd,
+      () => runtime.generationGuard?.assertOpen(),
+      deps.readWatchEvidence,
     );
   });
 
@@ -631,9 +1466,11 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           };
           return;
         }
-        if (!Object.hasOwn(clones, view.root)) {
-          clones[view.root] = view;
-        }
+        // Last available view wins: within a clone group the cache-verified
+        // members record first and the unverified fallback runs after them,
+        // so the fallback view is at least as fresh (a revived worktree's
+        // new watch must not be dropped by an earlier cached view).
+        clones[view.root] = view;
         results[target.index] = {
           workspace: target.workspace,
           workspaceId: target.runtime.workspaceId,
@@ -700,6 +1537,11 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           } else {
             cloneGroups.set(resolved.commonDir, [target]);
           }
+        } else if (
+          resolved?.definitelyNotRepo &&
+          isConfirmedNonGitWorkspace(resolved.realCwd)
+        ) {
+          recordAvailable(target, { v: 1, available: false, watches: [] });
         } else {
           ungrouped.push(target);
         }
@@ -707,7 +1549,7 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
 
       const workUnits: Array<() => Promise<void>> = [];
 
-      for (const members of cloneGroups.values()) {
+      for (const [commonDir, members] of cloneGroups.entries()) {
         workUnits.push(async () => {
           if (controller.signal.aborted) return;
           const live: BatchActiveTarget[] = [];
@@ -724,9 +1566,54 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           if (live.length === 0) return;
 
           const rep = live[0]!;
+          const liveRealCwds = live
+            .map((member) => member.realCwd)
+            .filter((cwd): cwd is string => cwd !== undefined);
+          if (liveRealCwds.length > 0) {
+            const cached = await tryReadCachedCloneWatches(
+              commonDir,
+              liveRealCwds,
+            );
+            if (controller.signal.aborted) return;
+            if (cached) {
+              const verified: BatchActiveTarget[] = [];
+              const unverified: BatchActiveTarget[] = [];
+              const cachedWorktreeRoots = new Set(cached.realWorktrees);
+              for (const member of live) {
+                if (!member.isCurrent()) {
+                  results[member.index] = unavailable(
+                    member.workspace,
+                    member.entry,
+                  );
+                  continue;
+                }
+                if (
+                  member.realCwd &&
+                  isWithinOrEqualAny(member.realCwd, cachedWorktreeRoots)
+                ) {
+                  verified.push(member);
+                } else {
+                  unverified.push(member);
+                }
+              }
+              for (const member of verified) {
+                recordAvailable(member, cached.view);
+              }
+              for (const member of unverified) {
+                await runIndividual(member);
+              }
+              return;
+            }
+          }
+
+          const worktreesDirSigBefore = await statSigAsync(
+            join(commonDir, 'worktrees'),
+            false,
+          ).catch(() => null);
           const worktrees = await cloneWorktreesOf(rep.runtime.workspaceCwd);
           if (controller.signal.aborted) return;
           if (worktrees.length === 0) {
+            cloneWatchesCache.delete(commonDir);
             recordAvailable(rep, { v: 1, available: false, watches: [] });
             for (const other of live.slice(1)) {
               await runIndividual(other);
@@ -747,20 +1634,24 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           }
           if (stillLive.length === 0) return;
 
-          const realWorktrees = (
-            await Promise.all(
-              worktrees.map((wt) => realpath(wt).catch(() => undefined)),
-            )
-          ).filter((wt): wt is string => wt !== undefined);
+          const incrementalBase = getReusableIncrementalBase(
+            commonDir,
+            worktrees,
+          );
+          const { realPathByWorktree, realWorktrees } =
+            await resolveWorktreeRealPathsIncremental(
+              worktrees,
+              incrementalBase?.worktreeByPath,
+              WORKTREE_SCAN_CONCURRENCY,
+            );
 
           const verified: BatchActiveTarget[] = [];
           const unverified: BatchActiveTarget[] = [];
+          const freshWorktreeRoots = new Set(realWorktrees);
           for (const member of stillLive) {
             if (
               member.realCwd &&
-              realWorktrees.some((wt) =>
-                isPathWithinOrEqual(member.realCwd!, wt),
-              )
+              isWithinOrEqualAny(member.realCwd, freshWorktreeRoots)
             ) {
               verified.push(member);
             } else {
@@ -770,9 +1661,32 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
 
           if (verified.length > 0 && !controller.signal.aborted) {
             try {
-              const outcome = await coalesceCloneScan(worktrees);
+              const verifiedRealCwds = verified
+                .map((member) => member.realCwd)
+                .filter((cwd): cwd is string => cwd !== undefined);
+              const scan = incrementalBase
+                ? await refreshCloneWatchesIncremental({
+                    commonDir,
+                    worktrees,
+                    prevEntry: incrementalBase,
+                    requestedRealCwds: verifiedRealCwds,
+                    realPathByWorktree,
+                  })
+                : await coalesceCloneScan(worktrees);
               if (!controller.signal.aborted) {
-                const view = buildWatchesView(worktrees, outcome);
+                const view =
+                  scan.reusedView ??
+                  buildWatchesView(worktrees, scan.snapshot.outcome);
+                await maybeStoreCloneWatches({
+                  commonDir,
+                  worktrees,
+                  realWorktrees,
+                  realPathByWorktree,
+                  incrementalBase,
+                  worktreesDirSigBefore,
+                  scan,
+                  view,
+                });
                 for (const member of verified) {
                   recordAvailable(member, view);
                 }
@@ -844,7 +1758,10 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           Object.hasOwn(clones, member.cloneKey) &&
           !Object.hasOwn(referencedClones, member.cloneKey)
         ) {
-          referencedClones[member.cloneKey] = clones[member.cloneKey]!;
+          referencedClones[member.cloneKey] = withHealth(
+            clones[member.cloneKey]!,
+            deps.readWatchEvidence,
+          );
         }
       }
 

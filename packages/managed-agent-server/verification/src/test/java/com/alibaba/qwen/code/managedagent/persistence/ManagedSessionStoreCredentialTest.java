@@ -27,7 +27,7 @@ class ManagedSessionStoreCredentialTest {
     private static final String KEY = "0123456789abcdef0123456789abcdef";
 
     @ParameterizedTest
-    @CsvSource({"ordinary", "lifecycle", "acquire", "renew", "seal", "commit"})
+    @CsvSource({"ordinary", "ordinary-read-only", "approval", "lifecycle", "acquire", "renew", "seal", "commit"})
     void lifecycleWriterPathsRefuseForeignCredentialsBeforeStateLookup(String route) {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.getDataSource()).thenReturn(new JdbcDataSource());
@@ -54,6 +54,10 @@ class ManagedSessionStoreCredentialTest {
         var authority = new com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority("operation", 1);
         switch (route) {
             case "ordinary" -> store.authorizeOrdinary("tenant", "session", token,
+                    new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
+            case "ordinary-read-only" -> store.authorizeOrdinaryReadOnly("tenant", "session", token,
+                    new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
+            case "approval" -> store.approvalSelection("tenant", "session", token,
                     new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
             case "lifecycle" -> store.authorizeLifecycle("tenant", "session", token,
                     new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1), authority);

@@ -8,7 +8,15 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 const mockDebugLogger = vi.hoisted(() => ({
   isEnabled: vi.fn(() => true),
@@ -51,23 +59,31 @@ function tmpDir(prefix: string): string {
   return dir;
 }
 
-function makeRepo(): string {
-  const dir = tmpDir('qwen-gitbranches-');
+let templateRepo: string;
+beforeAll(() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-git-template-'));
+  templateRepo = dir;
   git(dir, 'init', '-q', '-b', 'master');
   git(dir, 'config', 'user.email', 'test@example.com');
   git(dir, 'config', 'user.name', 'Test');
   git(dir, 'config', 'commit.gpgsign', 'false');
   git(dir, 'config', 'tag.gpgsign', 'false');
   git(dir, 'config', 'core.autocrlf', 'false');
-  git(dir, 'config', 'core.hooksPath', path.join(dir, '.git', 'hooks'));
+  // Each copy must run its own hooks, never the template's or the host's.
+  git(dir, 'config', 'core.hooksPath', '.git/hooks');
   commitFile(dir, 'a.txt', 'one\n', 'init');
+  return () => fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function makeRepo(): string {
+  const dir = tmpDir('qwen-gitbranches-');
+  fs.cpSync(templateRepo, dir, { recursive: true });
   return dir;
 }
 
 function makeBareRemote(): string {
   const remote = tmpDir('qwen-gitremote-');
-  git(remote, 'init', '-q', '--bare');
-  git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/master');
+  git(remote, 'init', '-q', '--bare', '-b', 'master');
   return remote;
 }
 
@@ -329,6 +345,7 @@ describe('gitEnv (R12 env isolation)', () => {
       GIT_COMMITTER_EMAIL: 'bot@example.invalid',
       GIT_SSL_CAINFO: '/operator/ca.pem',
       GIT_SSL_CAPATH: '/operator/certs',
+      GIT_CEILING_DIRECTORIES: '/operator/ceiling',
       GIT_DIR: '/elsewhere/.git',
     });
     expect(env).toMatchObject({
@@ -338,6 +355,7 @@ describe('gitEnv (R12 env isolation)', () => {
       GIT_COMMITTER_EMAIL: 'bot@example.invalid',
       GIT_SSL_CAINFO: '/operator/ca.pem',
       GIT_SSL_CAPATH: '/operator/certs',
+      GIT_CEILING_DIRECTORIES: '/operator/ceiling',
     });
     expect(env['GIT_DIR']).toBeUndefined();
   });
@@ -686,7 +704,7 @@ describe('fetchGitBranches recent branches', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'spawns only 2 git processes on a normal branch instead of 6',
+    'spawns 3 parallel git processes (heads, lightweight remotes+tags, reflog) on a normal branch instead of 6',
     async () => {
       const dir = makeRepo();
       addRemote(dir, 'origin', '-u', 'origin', 'master');
@@ -716,10 +734,21 @@ describe('fetchGitBranches recent branches', () => {
         .trim()
         .split('\n')
         .filter(Boolean);
-      expect(invocations).toHaveLength(2);
-      expect(invocations.some((cmd) => cmd.startsWith('for-each-ref '))).toBe(
-        true,
+      expect(invocations).toHaveLength(3);
+      const headsCmd = invocations.find(
+        (cmd) =>
+          cmd.startsWith('for-each-ref ') && cmd.includes(' refs/heads/'),
       );
+      const remotesTagsCmd = invocations.find(
+        (cmd) =>
+          cmd.startsWith('for-each-ref ') &&
+          cmd.includes(' refs/remotes/') &&
+          cmd.includes(' refs/tags/'),
+      );
+      expect(headsCmd).toBeDefined();
+      expect(remotesTagsCmd).toBeDefined();
+      expect(remotesTagsCmd).not.toContain('%(upstream:track');
+      expect(remotesTagsCmd).not.toContain('%(push:track');
       expect(invocations.some((cmd) => cmd.startsWith('reflog '))).toBe(true);
     },
   );
@@ -2449,32 +2478,44 @@ describe('gitCheckout with a dirty working tree', () => {
         },
       ]);
 
-      const failure = await checkoutFails(
+      // Advance the deadline only after the real child is alive. The
+      // checkout, process-group kill and reaping checks still use real I/O.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const pending = checkoutFails(
         dir,
         'master',
         { force: true },
         'checkout_failed',
         env,
       );
-
+      // Attach the handler now: a rejection before the PID wait ends would
+      // otherwise be reported as an unhandled error.
+      const settled = pending.catch(() => {});
+      try {
+        await vi.waitFor(
+          () => expect(fs.readFileSync(pidfile, 'utf8')).toMatch(/^\d+/),
+          { timeout: 10_000 },
+        );
+      } finally {
+        vi.advanceTimersByTime(30_000);
+        vi.useRealTimers();
+        // A failed PID wait must not let the real checkout outlive teardown.
+        await settled;
+      }
+      const failure = await pending;
       expect(failure.message).toContain('cannot discard and switch');
       expect(read(dir, 'a.txt')).toBe('hook-edit\n');
       expect(read(dir, 'new.txt')).toBe('untracked\n');
       // The shim's hung child must be dead, not orphaned: poll briefly
       // for reaping (the kill lands at settle, before the call resolves).
       const hungPid = Number(fs.readFileSync(pidfile, 'utf8').trim());
-      const pidGone = (pid: number) => {
-        try {
-          process.kill(pid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      };
-      for (let i = 0; i < 40 && !pidGone(hungPid); i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      expect(pidGone(hungPid)).toBe(true);
+      await vi.waitFor(
+        () =>
+          expect(() => process.kill(hungPid, 0)).toThrow(
+            expect.objectContaining({ code: 'ESRCH' }),
+          ),
+        { timeout: 2_000, interval: 50 },
+      );
     },
     45_000,
   );
@@ -2849,6 +2890,36 @@ describe('gitPull with a dirty working tree', () => {
     expect(read(dir, 'remote-only.txt')).toBe('remote\n');
     expect(read(dir, 'a.txt')).toBe('local edit\n');
     expect(read(dir, 'b.txt')).toBe('untracked\n');
+    expect(stashList(dir)).toEqual([]);
+  });
+
+  it('keeps an index-only edit in the stash when upstream edits the same line', async () => {
+    const { dir } = upstreamAhead('a.txt');
+    write(dir, { 'a.txt': 'staged\n' });
+    git(dir, 'add', 'a.txt');
+    git(dir, 'restore', '--source=HEAD', '--worktree', 'a.txt');
+
+    const result = await pullOk(dir, { stash: true });
+
+    expect(result.stashRestoreConflict).toBe(true);
+    const sha = git(dir, 'rev-parse', 'refs/stash').trim();
+    expect(result.stashSha).toBe(sha);
+    expect(git(dir, 'show', `${sha}^2:a.txt`)).toBe('staged\n');
+    expect(read(dir, 'a.txt')).toBe('remote\n');
+  });
+
+  it('restores staged whitespace independently of the working file', async () => {
+    const { dir } = upstreamAhead();
+    git(dir, 'config', 'apply.whitespace', 'fix');
+    write(dir, { 'a.txt': 'staged   \n' });
+    git(dir, 'add', 'a.txt');
+    git(dir, 'restore', '--source=HEAD', '--worktree', 'a.txt');
+
+    await pullOk(dir, { stash: true });
+
+    expect(git(dir, 'show', ':a.txt')).toBe('staged   \n');
+    expect(read(dir, 'a.txt')).toBe('one\n');
+    expect(git(dir, 'config', 'apply.whitespace').trim()).toBe('fix');
     expect(stashList(dir)).toEqual([]);
   });
 

@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -472,8 +472,11 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   });
   await expect(toggleMenu).toBeVisible();
   await toggleMenu.click();
-  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  // Inside the drawer the badge is an in-app trigger, not an external anchor:
+  // tapping it opens the Action Sheet, which still carries the GitHub link.
+  const badge = page.locator('button[data-web-shell-pr-badge]').first();
   await expect(badge).toBeVisible();
+  await expect(page.locator('a[href="' + prUrl + '"]')).toHaveCount(0);
   await expect(badge).toContainText('#17417');
   const lifecycleIcon = badge.locator('svg[class*="sessionPrStateOpen"]');
   await expect(lifecycleIcon).toBeVisible();
@@ -488,6 +491,11 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   const badgeBox = await badge.boundingBox();
   expect(badgeBox).not.toBeNull();
   expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(390);
+
+  await badge.click();
+  const sheet = page.locator('[data-web-shell-session-action-sheet]');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator('a[href="' + prUrl + '"]')).toBeVisible();
 });
 
 test('keeps focus-open legend exclusive with details popover and scrolls long CI names within viewport @smoke', async ({
@@ -691,4 +699,336 @@ test('keeps focus-open legend exclusive with details popover and scrolls long CI
     .poll(() => detailsScroll.evaluate((el) => el.scrollTop))
     .toBeGreaterThan(0);
   await expect(detailsDialog.locator('[data-pr-meta]')).toBeVisible();
+});
+
+test('surfaces unresolved review threads, ready-to-merge convergence, and draft PR state end-to-end @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const prThreadsUrl = 'https://github.com/QwenLM/qwen-code/pull/19550';
+  const prReadyUrl = 'https://github.com/QwenLM/qwen-code/pull/19551';
+  const prDraftUrl = 'https://github.com/QwenLM/qwen-code/pull/19552';
+  const nowIso = new Date().toISOString();
+
+  const sessions = [
+    {
+      sessionId: 'sess-threads',
+      displayName: 'PR with unresolved review threads',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:03:00Z',
+      prs: [
+        {
+          number: 19550,
+          url: prThreadsUrl,
+          state: 'open' as const,
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'a'.repeat(40),
+            mergeable: 'mergeable' as const,
+            mergeStateStatus: 'blocked' as const,
+            checks: 'passing' as const,
+            reviewDecision: 'approved' as const,
+            unresolvedReviewThreads: 3,
+          },
+        },
+      ] as DaemonSessionPrInfo[],
+    },
+    {
+      sessionId: 'sess-ready',
+      displayName: 'PR ready to merge',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:02:00Z',
+      prs: [
+        {
+          number: 19551,
+          url: prReadyUrl,
+          state: 'open' as const,
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'b'.repeat(40),
+            mergeable: 'mergeable' as const,
+            mergeStateStatus: 'clean' as const,
+            checks: 'passing' as const,
+            reviewDecision: 'approved' as const,
+          },
+        },
+      ] as DaemonSessionPrInfo[],
+    },
+    {
+      sessionId: 'sess-draft',
+      displayName: 'Draft PR',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:01:00Z',
+      prs: [
+        {
+          number: 19552,
+          url: prDraftUrl,
+          state: 'open' as const,
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'c'.repeat(40),
+            isDraft: true,
+            mergeable: 'mergeable' as const,
+            mergeStateStatus: 'draft' as const,
+            checks: 'passing' as const,
+          },
+        },
+      ] as DaemonSessionPrInfo[],
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'sess-threads',
+    displayName: 'PR with unresolved review threads',
+    sessions,
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto('/');
+
+  // 1. Unresolved threads PR shows amber thread count and Approved (NOT ready_to_merge).
+  const threadsBadge = page.locator(`a[href="${prThreadsUrl}"]`).first();
+  await expect(threadsBadge).toBeVisible();
+  await expect(
+    threadsBadge.locator('[data-pr-signal="unresolved_threads"]'),
+  ).toHaveText('3');
+  await expect(
+    threadsBadge.locator('[data-pr-signal="approved"]'),
+  ).toBeVisible();
+  await expect(
+    threadsBadge.locator('[data-pr-signal="ready_to_merge"]'),
+  ).toHaveCount(0);
+
+  await threadsBadge.focus();
+  const threadsTooltip = page
+    .locator('[data-web-shell-pr-badge-tooltip]')
+    .first();
+  await expect(threadsTooltip).toBeVisible();
+  await expect(
+    threadsTooltip.locator('[data-pr-signal="unresolved_threads"]'),
+  ).toContainText('3 unresolved review threads');
+
+  // 2. Ready-to-merge PR collapses Approved into Ready to merge on the badge,
+  // while keeping both rows in the legend.
+  const readyBadge = page.locator(`a[href="${prReadyUrl}"]`).first();
+  await expect(readyBadge).toBeVisible();
+  await expect(
+    readyBadge.locator('[data-pr-signal="ready_to_merge"]'),
+  ).toBeVisible();
+  await expect(readyBadge.locator('[data-pr-signal="approved"]')).toHaveCount(
+    0,
+  );
+  await readyBadge.focus();
+  const readyTooltip = page
+    .locator('[data-web-shell-pr-badge-tooltip]')
+    .first();
+  await expect(readyTooltip).toBeVisible();
+  await expect(
+    readyTooltip.locator('[data-pr-signal="ready_to_merge"]'),
+  ).toContainText('Ready to merge');
+  await expect(
+    readyTooltip.locator('[data-pr-signal="approved"]'),
+  ).toContainText('Approved');
+
+  // 3. Draft PR carries Draft aria-label and never shows ready_to_merge.
+  const draftBadge = page.locator(`a[href="${prDraftUrl}"]`).first();
+  await expect(draftBadge).toBeVisible();
+  await expect(draftBadge).toHaveAttribute('aria-label', /Draft/);
+  await expect(
+    draftBadge.locator('[data-pr-signal="ready_to_merge"]'),
+  ).toHaveCount(0);
+
+  // 4. Once threads are resolved and GitHub reports CLEAN, the badge flips to Ready to merge.
+  scenario.sessions[0]!.prs = [
+    {
+      number: 19550,
+      url: prThreadsUrl,
+      state: 'open',
+      activity: {
+        observedAt: new Date(Date.now() + 60_000).toISOString(),
+        commentsObservedAt: new Date(Date.now() + 60_000).toISOString(),
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+      },
+    },
+  ];
+  await page.reload();
+  await expect(threadsBadge).toBeVisible();
+  await expect(
+    threadsBadge.locator('[data-pr-signal="unresolved_threads"]'),
+  ).toHaveCount(0);
+  await expect(
+    threadsBadge.locator('[data-pr-signal="ready_to_merge"]'),
+  ).toBeVisible();
+});
+
+test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, and details popover', async ({
+  page,
+}, testInfo) => {
+  const nowIso = new Date().toISOString();
+  const pr101Url = 'https://github.com/QwenLM/qwen-code/pull/101';
+  const pr102Url = 'https://github.com/QwenLM/qwen-code/pull/102';
+  const pr103Url = 'https://github.com/QwenLM/qwen-code/pull/103';
+  const pr104Url = 'https://github.com/QwenLM/qwen-code/pull/104';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'active-pr-priority-session',
+    displayName: 'Active PR priority fixture',
+    sessions: [
+      {
+        sessionId: 'active-pr-priority-session',
+        displayName: 'Active PR priority fixture',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: nowIso,
+        prs: [
+          {
+            number: 101,
+            url: pr101Url,
+            state: 'open',
+            activity: {
+              observedAt: nowIso,
+              commentsObservedAt: nowIso,
+              headSha: '1'.repeat(40),
+              mergeable: 'mergeable',
+              checks: 'failing',
+              failingChecks: ['CI / lint'],
+            },
+          },
+          {
+            number: 102,
+            url: pr102Url,
+            state: 'open',
+            activity: {
+              observedAt: nowIso,
+              commentsObservedAt: nowIso,
+              headSha: '2'.repeat(40),
+              mergeable: 'mergeable',
+              checks: 'passing',
+              reviewDecision: 'approved',
+            },
+          },
+          {
+            number: 103,
+            url: pr103Url,
+            state: 'merged',
+          },
+          {
+            number: 104,
+            url: pr104Url,
+            state: 'closed',
+          },
+        ],
+      },
+    ],
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  await page.goto('/');
+  const row = page
+    .locator('[class*="sessionRow"]')
+    .filter({ hasText: 'Active PR priority fixture' })
+    .first();
+  await expect(row).toBeVisible();
+
+  // Badge promotes newest active PR (#102) over merged/closed tail PRs (#103/#104).
+  const badge = row.locator('a[data-web-shell-pr-badge]').first();
+  await expect(badge).toHaveAttribute('href', pr102Url);
+  await expect(badge).toContainText('#102 +3');
+  await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
+
+  // Badge hover tooltip summarizes the remaining active and terminal PRs.
+  await badge.hover();
+  const badgeTooltip = page
+    .locator('[data-web-shell-pr-badge-tooltip]')
+    .first();
+  await expect(badgeTooltip).toBeVisible();
+  const otherSection = badgeTooltip.locator(
+    '[data-web-shell-pr-badge-other-prs]',
+  );
+  await expect(otherSection).toBeVisible();
+  await expect(
+    otherSection.locator('[data-web-shell-pr-badge-other-pr="101"]'),
+  ).toContainText('CI failing (1)');
+  await expect(
+    otherSection.locator('[data-web-shell-pr-badge-other-pr="104"]'),
+  ).toContainText('Closed');
+  await expect(
+    otherSection.locator('[data-web-shell-pr-badge-other-pr="103"]'),
+  ).toContainText('Merged');
+
+  await testInfo.attach('active-pr-priority-desktop-tooltip', {
+    body: await badgeTooltip.screenshot(),
+    contentType: 'image/png',
+  });
+
+  // Hovering the session title opens the details popover with active PRs first
+  // and 2+ terminal PRs collapsed until expanded.
+  await row.getByText('Active PR priority fixture').hover();
+  const details = page
+    .locator('[data-web-shell-session-details-content]')
+    .first();
+  await expect(details).toBeVisible();
+  const visibleGroups = details.locator('[data-web-shell-session-pr-group]');
+  await expect(visibleGroups).toHaveCount(2);
+  await expect(visibleGroups.nth(0)).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '102',
+  );
+  await expect(visibleGroups.nth(1)).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '101',
+  );
+  const terminalToggle = details.locator(
+    '[data-web-shell-session-pr-terminal-toggle]',
+  );
+  await expect(terminalToggle).toHaveText('Merged / closed PRs (2)');
+  await expect(terminalToggle).toHaveAttribute('aria-expanded', 'false');
+
+  await terminalToggle.click();
+  await expect(terminalToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(visibleGroups).toHaveCount(4);
+  await expect(visibleGroups.nth(2)).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '104',
+  );
+  await expect(visibleGroups.nth(3)).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '103',
+  );
 });
