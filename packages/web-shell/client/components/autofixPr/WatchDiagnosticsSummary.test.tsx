@@ -167,6 +167,30 @@ describe('WatchDiagnosticsSummary', () => {
     ).toContain('could not list the PR watch state directory');
   });
 
+  it('surfaces truncated diagnostics instead of silently hiding the remainder', async () => {
+    await render(
+      <WatchDiagnosticsSummary
+        snapshot={makeSnapshot({
+          watches: [],
+          unreadableCount: 0,
+          invalidCount: 0,
+          truncated: true,
+        })}
+      />,
+    );
+    const toggle = container?.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-watch-diagnostics-toggle"]',
+    );
+    expect(toggle?.textContent).toContain('results truncated');
+    await act(async () => {
+      toggle!.click();
+    });
+    expect(
+      container?.querySelector('[data-testid="pr-watch-diagnostics-details"]')
+        ?.textContent,
+    ).toContain('diagnostics are truncated');
+  });
+
   it('uses the active language for summary and details labels', async () => {
     await render(
       <WatchDiagnosticsSummary snapshot={makeSnapshot()} />,

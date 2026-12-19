@@ -35,6 +35,7 @@ export interface WatchDiagnosticsSummaryView {
   checksUnconfirmed: number;
   fileProblems: number;
   unavailable: boolean;
+  truncated: boolean;
   entries: DaemonPrWatchDiagnosticEntry[];
   byKey: ReadonlyMap<string, DaemonPrWatchDiagnosticEntry>;
 }
@@ -56,9 +57,11 @@ export function summarizeWatchDiagnostics(
   const fileProblems =
     (snapshot?.unreadableCount ?? 0) + (snapshot?.invalidCount ?? 0);
   const unavailable = snapshot?.unavailable === true;
+  const truncated = snapshot?.truncated === true;
   return {
     hasIssues:
       unavailable ||
+      truncated ||
       fileProblems > 0 ||
       pendingEvents > 0 ||
       checksUnconfirmed > 0,
@@ -66,6 +69,7 @@ export function summarizeWatchDiagnostics(
     checksUnconfirmed,
     fileProblems,
     unavailable,
+    truncated,
     entries,
     byKey,
   };

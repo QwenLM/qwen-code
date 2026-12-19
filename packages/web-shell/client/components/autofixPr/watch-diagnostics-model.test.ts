@@ -98,6 +98,9 @@ describe('summarizeWatchDiagnostics', () => {
     const view = summarizeWatchDiagnostics(snapshot({ unavailable: true }));
     expect(view.hasIssues).toBe(true);
     expect(view.unavailable).toBe(true);
+    const truncated = summarizeWatchDiagnostics(snapshot({ truncated: true }));
+    expect(truncated.hasIssues).toBe(true);
+    expect(truncated.truncated).toBe(true);
     expect(hasUnconfirmedWatchChecks(entry())).toBe(false);
     expect(
       hasUnconfirmedWatchChecks(

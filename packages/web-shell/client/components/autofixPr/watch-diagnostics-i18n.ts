@@ -12,6 +12,7 @@ const en = {
   checksPending: '{count} awaiting checks',
   files: '{count} state file issue(s)',
   unavailable: 'watch store unavailable',
+  truncated: 'results truncated',
   detailsLabel: 'Watch engine diagnostics',
   observedAt: 'Observed {time}',
   detailObservedAt: 'Full view {time}',
@@ -24,6 +25,8 @@ const en = {
   badgeChecks: 'Watch checks not confirmed',
   unavailableDetail: 'The daemon could not list the PR watch state directory.',
   filesDetail: '{count} watch state file(s) are unreadable or invalid.',
+  truncatedDetail:
+    'Only the first watch state files were scanned; diagnostics are truncated.',
 };
 
 export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
@@ -34,6 +37,7 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     checksPending: '{count} 个 checks 待确认',
     files: '{count} 个状态文件异常',
     unavailable: '状态目录不可读',
+    truncated: '结果已截断',
     detailsLabel: '看守引擎诊断',
     observedAt: '上次观测 {time}',
     detailObservedAt: '完整观测 {time}',
@@ -46,6 +50,7 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     badgeChecks: '看守 checks 尚未确认',
     unavailableDetail: 'daemon 无法读取 PR 看守状态目录。',
     filesDetail: '{count} 个看守状态文件不可读或无效。',
+    truncatedDetail: '只扫描了前一部分看守状态文件，诊断结果已截断。',
   },
   'zh-TW': {
     summaryPrefix: '監視診斷：',
@@ -53,6 +58,7 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     checksPending: '{count} 個 checks 待確認',
     files: '{count} 個狀態檔異常',
     unavailable: '狀態目錄無法讀取',
+    truncated: '結果已截斷',
     detailsLabel: '監視引擎診斷',
     observedAt: '上次觀測 {time}',
     detailObservedAt: '完整觀測 {time}',
@@ -65,6 +71,7 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     badgeChecks: '監視 checks 尚未確認',
     unavailableDetail: 'daemon 無法讀取 PR 監視狀態目錄。',
     filesDetail: '{count} 個監視狀態檔無法讀取或無效。',
+    truncatedDetail: '只掃描了前一部分監視狀態檔，診斷結果已截斷。',
   },
   ru: {
     summaryPrefix: 'Диагностика наблюдения:',
@@ -72,6 +79,7 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     checksPending: '{count} ожидают подтверждения проверок',
     files: 'Проблемы с файлами состояния: {count}',
     unavailable: 'хранилище наблюдения недоступно',
+    truncated: 'результаты усечены',
     detailsLabel: 'Диагностика движка наблюдения',
     observedAt: 'Наблюдение {time}',
     detailObservedAt: 'Полный просмотр {time}',
@@ -86,6 +94,8 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
       'Daemon не смог прочитать каталог состояния наблюдения PR.',
     filesDetail:
       'Файлы состояния наблюдения недоступны или повреждены: {count}.',
+    truncatedDetail:
+      'Проверена только первая часть файлов состояния наблюдения; диагностика усечена.',
   },
   ar: {
     summaryPrefix: 'تشخيص المراقبة:',
@@ -93,6 +103,7 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     checksPending: '{count} بانتظار تأكيد الفحوصات',
     files: 'مشكلات في ملفات الحالة: {count}',
     unavailable: 'مخزن المراقبة غير متاح',
+    truncated: 'النتائج مقتطعة',
     detailsLabel: 'تشخيص محرك المراقبة',
     observedAt: 'آخر رصد {time}',
     detailObservedAt: 'العرض الكامل {time}',
@@ -106,5 +117,7 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     unavailableDetail: 'تعذّر على الخادم سرد دليل حالة مراقبة طلبات السحب.',
     filesDetail:
       '{count} من ملفات حالة المراقبة غير قابلة للقراءة أو غير صالحة.',
+    truncatedDetail:
+      'تم فحص الجزء الأول فقط من ملفات حالة المراقبة؛ التشخيص مقتطع.',
   },
 };

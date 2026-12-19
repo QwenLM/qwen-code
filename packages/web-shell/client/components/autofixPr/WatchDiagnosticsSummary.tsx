@@ -128,6 +128,7 @@ export function WatchDiagnosticsSummary({
   if (view.fileProblems > 0) {
     parts.push(fill(labels.files, { count: view.fileProblems }));
   }
+  if (view.truncated) parts.push(labels.truncated);
 
   return (
     <div className={styles.summary} data-testid="pr-watch-diagnostics">
@@ -164,6 +165,9 @@ export function WatchDiagnosticsSummary({
             <p className={styles.note}>
               {fill(labels.filesDetail, { count: view.fileProblems })}
             </p>
+          )}
+          {view.truncated && (
+            <p className={styles.note}>{labels.truncatedDetail}</p>
           )}
           {view.entries.length > 0 && (
             <ul className={styles.list}>
