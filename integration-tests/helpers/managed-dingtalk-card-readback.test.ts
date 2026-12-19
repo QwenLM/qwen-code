@@ -345,6 +345,7 @@ it('accepts and retries one smoke event and diagnoses rejected prompts', async (
     stderr += chunk;
   });
   const text = 'private smoke text';
+  const expectedDiagnostics: { label: string; matchCount: number }[] = [];
   try {
     const { value } = await lines[Symbol.asyncIterator]().next();
     expect(value).toBeDefined();
@@ -356,33 +357,38 @@ it('accepts and retries one smoke event and diagnoses rejected prompts', async (
         body: JSON.stringify({ messages }),
         signal: AbortSignal.timeout(5_000),
       });
-    const expectRejected = async (label: string, messages: Message[]) => {
+    const expectRejected = async (
+      label: string,
+      matchCount: number,
+      messages: Message[],
+    ) => {
       const response = await complete(messages);
       expect(response.status, label).toBe(500);
-      expect(await response.json()).toEqual({
+      expect(await response.json(), label).toEqual({
         error: {
           message: 'fake OpenAI server handler failed',
           type: 'server_error',
         },
       });
+      expectedDiagnostics.push({ label, matchCount });
     };
 
-    await expectRejected('envelope quoted by an assistant', [
+    await expectRejected('envelope quoted by an assistant', 0, [
       { role: 'assistant', content: acceptedEnvelope },
       user(text),
     ]);
-    await expectRejected('wrong DM marker', [
+    await expectRejected('wrong DM marker', 0, [
       user(envelope(platformEventId, { text: 'H5E SMOKE wrongrun' })),
     ]);
-    await expectRejected('wrong channel', [
+    await expectRejected('wrong channel', 0, [
       user(
         envelope(platformEventId, { channelInstanceId: 'h5e-smoke-wrongrun' }),
       ),
     ]);
-    await expectRejected('wrong event prefix', [
+    await expectRejected('wrong event prefix', 0, [
       user(envelope('other:stream-event')),
     ]);
-    await expectRejected('duplicate envelope', [
+    await expectRejected('duplicate envelope', 2, [
       user(`${acceptedEnvelope}\n${acceptedEnvelope}`),
     ]);
 
@@ -396,7 +402,7 @@ it('accepts and retries one smoke event and diagnoses rejected prompts', async (
       choices: [{ message: { content: expectedReply } }],
     });
 
-    await expectRejected('another event after the first match', [
+    await expectRejected('another event after the first match', 1, [
       user(envelope('dingtalk:other-event')),
     ]);
 
@@ -411,13 +417,15 @@ it('accepts and retries one smoke event and diagnoses rejected prompts', async (
     lines.close();
   }
   expect(stdout.slice(1)).toEqual([JSON.stringify({ platformEventId })]);
-  expect(stderr.trim().split('\n')).toEqual(
-    [0, 0, 0, 0, 2, 1].map((matchCount) =>
+  const diagnostics = stderr.trim().split('\n');
+  for (const [index, { label, matchCount }] of expectedDiagnostics.entries()) {
+    expect(diagnostics[index], label).toBe(
       JSON.stringify({
         reason: 'Unexpected DingTalk smoke envelope',
         matchCount,
       }),
-    ),
-  );
+    );
+  }
+  expect(diagnostics).toHaveLength(expectedDiagnostics.length);
   expect(stderr).not.toContain(text);
 });
