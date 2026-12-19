@@ -3106,6 +3106,13 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     onProjectionBuildComplete,
   } = params;
 
+  // Oversized snapshots must go through compaction or a read-only window,
+  // even if a full projection is cached or could be extended.
+  if (snapshotSize > maxSnapshotBytes) {
+    emitTurnProjectionModeForTest({ filePath, mode: 'fallback', snapshotSize });
+    return undefined;
+  }
+
   const verifyFrozenMatch = (proj: CompactTurnHookProjection): void => {
     if (isFrozen && proj.leafUuid !== expectedLeafUuid) {
       throw createSnapshotUnavailableError();
@@ -3145,10 +3152,7 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     !persistedDisabled;
   const coldMinSnapshotBytes = Math.max(rustMinBytes, persistedMinBytes);
   const coldNativeEligible =
-    !rustDisabled &&
-    helperAvailable &&
-    snapshotSize >= coldMinSnapshotBytes &&
-    snapshotSize <= maxSnapshotBytes;
+    !rustDisabled && helperAvailable && snapshotSize >= coldMinSnapshotBytes;
 
   if (!warmBase && !diskEligible && !coldNativeEligible) {
     return undefined;

@@ -4511,17 +4511,6 @@ describe('SessionTranscriptReader', () => {
     ]);
   });
 
-  it('rejects oversized snapshots before indexing', async () => {
-    const filePath = await writeRecords([record('u1', null, 'hello')]);
-    await fs.truncate(filePath, SESSION_TRANSCRIPT_MAX_INDEX_BYTES + 1);
-    await expect(readPage()).rejects.toMatchObject({
-      name: 'SessionTranscriptTooLargeError',
-      sessionId,
-      snapshotSize: SESSION_TRANSCRIPT_MAX_INDEX_BYTES + 1,
-      maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
-    });
-  });
-
   it('shares an oversized in-flight index without retaining its completion', async () => {
     const filePath = await writeRecords(chain('hello', 'reply'));
     setSessionTranscriptIndexCacheMaxBytesForTest(1);

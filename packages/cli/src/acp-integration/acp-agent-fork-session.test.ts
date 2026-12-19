@@ -11,6 +11,7 @@ import type { Agent, AgentSideConnection } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionTranscriptTooLargeError } from '@qwen-code/qwen-code-core/services/session-transcript-limits.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -438,6 +439,31 @@ describe('ACP agent session lifecycle: unstable_forkSession', () => {
     transport.close();
     await agentPromise;
     await rm(foreignCwd, { recursive: true, force: true });
+  });
+
+  it('reports a structured size error when the fork needs partial history', async () => {
+    const { agent, agentPromise } = await bootAgent();
+    const { sessionId } = await agent.newSession({ cwd, mcpServers: [] });
+    spies.push(
+      vi
+        .spyOn(SessionService.prototype, 'forkSession')
+        .mockRejectedValue(
+          new SessionTranscriptTooLargeError(sessionId, 300, 200),
+        ),
+    );
+    await expect(
+      agent.unstable_forkSession!({ sessionId, cwd, mcpServers: [] }),
+    ).rejects.toMatchObject({
+      code: -32011,
+      data: {
+        errorKind: 'transcript_too_large',
+        sessionId,
+        snapshotSize: 300,
+        maxBytes: 200,
+      },
+    });
+    transport.close();
+    await agentPromise;
   });
 
   it('rejects forking a busy live session and returns resource not found for missing sessions', async () => {

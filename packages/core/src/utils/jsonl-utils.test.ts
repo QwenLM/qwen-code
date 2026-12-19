@@ -337,6 +337,22 @@ describe('read() / readLines() with malformed lines', () => {
     ]);
   });
 
+  it('reads only the requested snapshot after a file is appended', async () => {
+    const first = '{"a":"旧记录"}\n';
+    const file = tmpFile(first + '{"a":"new record"}\n');
+    expect(
+      await read(file, { snapshotSize: Buffer.byteLength(first) }),
+    ).toEqual([{ a: '旧记录' }]);
+    expect(await read(file, { snapshotSize: 0 })).toEqual([]);
+    const size = Buffer.byteLength(first);
+    await expect(
+      read(file, { snapshotSize: size, maxBytes: size }),
+    ).resolves.toEqual([{ a: '旧记录' }]);
+    await expect(
+      read(file, { snapshotSize: size, maxBytes: size - 1 }),
+    ).rejects.toBeInstanceOf(JsonlTooLargeError);
+  });
+
   it('recovers concatenated records without losing later lines', async () => {
     // The #3606 corruption shape: two records glued onto one physical line,
     // with valid records before and after.

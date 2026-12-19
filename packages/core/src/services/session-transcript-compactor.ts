@@ -48,7 +48,7 @@ const COMPACT_TEMP_STALE_MS = 10 * 60 * 1000;
 const COMPACT_TEMP_PATTERN =
   /^\.compact-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
 let maxIndexBytesForTest: number | undefined;
-function maxIndexBytes(): number {
+export function getSessionTranscriptMaxIndexBytes(): number {
   return maxIndexBytesForTest ?? SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
 }
 /** Fail closed rather than buffer an unbounded single line in the daemon. */
@@ -905,7 +905,7 @@ export async function inspectSessionTranscriptCompaction(
   const plan = await planCompaction(resolved, stats);
   return {
     fileBytes: stats.size,
-    overIndexCap: stats.size > maxIndexBytes(),
+    overIndexCap: stats.size > getSessionTranscriptMaxIndexBytes(),
     attributionSnapshotCount: plan.attributionSnapshotCount,
     attributionSnapshotBytes: plan.attributionSnapshotBytes,
     redundantReanchorCount: plan.redundantReanchorCount,
@@ -921,7 +921,7 @@ const autoCompactInFlight = new Map<string, Promise<boolean>>();
  * Read-side self-heal: one lossless compaction per canonical path at a time,
  * and only when the probe proves the result fits under the index cap. Returns
  * false fast for a busy, unreclaimable, or still-oversized transcript so the
- * caller rethrows the original 413 instead of looping.
+ * caller can fall back to a window or rethrow the original 413.
  */
 export async function tryAutoCompactOversizedTranscript(
   options: TryAutoCompactOptions,
@@ -932,7 +932,7 @@ export async function tryAutoCompactOversizedTranscript(
   const task = (async (): Promise<boolean> => {
     try {
       const stats = await fsp.stat(key);
-      const cap = maxIndexBytes();
+      const cap = getSessionTranscriptMaxIndexBytes();
       if (!stats.isFile() || stats.size <= cap) {
         return false;
       }
@@ -972,7 +972,7 @@ export function assertTranscriptSnapshotIndexable(
   sessionId: string,
   snapshotSize: number,
 ): void {
-  const cap = maxIndexBytes();
+  const cap = getSessionTranscriptMaxIndexBytes();
   if (snapshotSize <= cap) return;
   debugLogger.warn(
     `index rejected: snapshot too large session=${sessionId} ` +
@@ -994,6 +994,7 @@ async function retryAfterSnapshotHeal<T>(
   runtimeBaseDir: string | undefined,
   error: unknown,
   retry: () => Promise<T>,
+  readWindow?: () => Promise<T>,
 ): Promise<T> {
   if (
     !(error instanceof SessionTranscriptTooLargeError) ||
@@ -1007,7 +1008,10 @@ async function retryAfterSnapshotHeal<T>(
     sessionId: path.basename(filePath, '.jsonl'),
     runtimeBaseDir,
   });
-  if (!compacted) throw error;
+  if (!compacted) {
+    if (readWindow) return readWindow();
+    throw error;
+  }
   return retry();
 }
 
@@ -1019,7 +1023,11 @@ async function retryAfterSnapshotHeal<T>(
 export async function withTranscriptAutoCompact<
   P extends AutoCompactSnapshotParams,
   T,
->(params: P, read: (params: P) => Promise<T>): Promise<T> {
+>(
+  params: P,
+  read: (params: P) => Promise<T>,
+  readWindow?: (params: P) => Promise<T>,
+): Promise<T> {
   try {
     return await read(params);
   } catch (error) {
@@ -1029,13 +1037,14 @@ export async function withTranscriptAutoCompact<
       error,
       async () => {
         const stats = await fsp.stat(params.filePath);
-        return read({
+        return (readWindow ?? read)({
           ...params,
           fileIdentity: { dev: stats.dev, ino: stats.ino },
           snapshotSize: stats.size,
           lastUpdated: new Date(stats.mtimeMs).toISOString(),
         });
       },
+      readWindow && (() => readWindow(params)),
     );
   }
 }

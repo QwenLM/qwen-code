@@ -45,6 +45,8 @@ import {
 const debugLogger = createDebugLogger('JSONL');
 
 type JsonlReadOptions = {
+  /** Bound a full-record read to the initial file size, ignoring later appends. */
+  snapshotSize?: number;
   throwOnNonEnoentError?: boolean;
   onIncompleteRead?: () => void;
   maxBytes?: number;
@@ -327,13 +329,20 @@ export async function read<T = unknown>(
   filePath: string,
   options: JsonlReadOptions = {},
 ): Promise<T[]> {
+  const { snapshotSize } = options;
+  if (snapshotSize === 0) return [];
   let fileStream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
   try {
-    const stream =
-      options.maxBytes !== undefined
-        ? fs.createReadStream(filePath, { end: options.maxBytes })
-        : fs.createReadStream(filePath);
+    // The snapshot ends at an exclusive boundary. The overflow check needs
+    // one extra byte, but only if that byte belongs to the snapshot.
+    const end = Math.min(
+      snapshotSize === undefined ? Infinity : snapshotSize - 1,
+      options.maxBytes ?? Infinity,
+    );
+    const stream = Number.isFinite(end)
+      ? fs.createReadStream(filePath, { end })
+      : fs.createReadStream(filePath);
     fileStream = stream;
     let input: Readable = stream;
     let streamDone: Promise<void> | undefined;
