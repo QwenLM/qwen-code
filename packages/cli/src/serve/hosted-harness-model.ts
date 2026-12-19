@@ -548,6 +548,8 @@ export async function runHostedHarnessTextTurn(input: {
     {
       toolInvocationGuard: () => ({ allowed: false }),
       lspDisabled: true,
+      // Workspace tools come from the Turn; local ones were built only to be dropped.
+      localToolsDisabled: true,
       ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
     },
   );

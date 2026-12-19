@@ -12377,6 +12377,13 @@ describe('Server Config (config.ts)', () => {
       extra: Partial<ConfigParameters> = {},
     ) => ({ useRipgrep: false, coreTools: undefined, ...extra, eagerTools });
 
+    it('registers no local tool for a host that supplies every tool', async () => {
+      await makeConfig({ localToolsDisabled: true }).createToolRegistry();
+      expect([...registeredToolNames(), ...deferredToolNames()]).toEqual([]);
+      await makeConfig().createToolRegistry();
+      expect(registeredToolNames()).toContain(ToolNames.READ_FILE);
+    });
+
     it('uses a main-session execution environment and disposes it once', async () => {
       const environment = sshEnvironment();
       const dispose = vi
