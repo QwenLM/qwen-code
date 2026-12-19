@@ -820,6 +820,11 @@ export function RecentSessions({
         const shouldFetchStandalone = includeStandalone && !targeted;
 
         let anyFailed = false;
+        // A rejected fetch empties the cache for the list's own error state,
+        // but that empty array must not be reported as a real standalone
+        // result: it would overwrite the other attention source's healthy
+        // report instead of falling back to it.
+        let standaloneFetchRejected = false;
         if (useBatch) {
           const [batchResult, standaloneResult] = await Promise.all([
             cwdsToFetch.length > 0
@@ -865,6 +870,7 @@ export function RecentSessions({
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneFetchRejected = true;
             standaloneEntriesCache = [];
           }
         } else {
@@ -896,6 +902,7 @@ export function RecentSessions({
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneFetchRejected = true;
             standaloneEntriesCache = [];
           }
         }
@@ -916,7 +923,7 @@ export function RecentSessions({
         setFailed(anyFailed);
         setLoading(false);
         onStandaloneSessionsChangeRef.current?.(
-          includeStandalone
+          includeStandalone && !standaloneFetchRejected
             ? standaloneEntriesCache.map((entry) => entry.session)
             : null,
         );

@@ -166,17 +166,16 @@ describe('App daemon health wiring', () => {
     expect(overloadPauseStub.lastSuspended).toBe(false);
   });
 
-  it('suppresses local daemon health indicator props on WebShellSidebar in managed mode', async () => {
+  it('suppresses local daemon health indicators in managed mode but still forwards Event Inbox daemon issues', async () => {
+    const issue = {
+      code: 'channel_restore_failed',
+      severity: 'error' as const,
+      message: 'GitHub rate limit exceeded',
+      section: 'channels' as const,
+    };
     overloadPauseStub.healthStatus = 'warning';
     overloadPauseStub.issueCount = 2;
-    overloadPauseStub.issues = [
-      {
-        code: 'channel_restore_failed',
-        severity: 'error' as const,
-        message: 'GitHub rate limit exceeded',
-        section: 'channels' as const,
-      },
-    ];
+    overloadPauseStub.issues = [issue];
     const { container } = renderApp({
       managedAgentProvider: {
         storageKey: 'managed-health-gate-test',
@@ -210,7 +209,11 @@ describe('App daemon health wiring', () => {
     expect(statusButton).not.toBeNull();
     expect(statusButton!.getAttribute('data-daemon-health')).toBe('');
     expect(statusButton!.getAttribute('data-daemon-issue-count')).toBe('0');
-    expect(statusButton!.getAttribute('data-daemon-issues')).toBe('[]');
+    // EventInboxPanel reconciles these same issues in managed mode, so the
+    // badge has to keep counting them or the two surfaces disagree.
+    expect(statusButton!.getAttribute('data-daemon-issues')).toBe(
+      JSON.stringify([issue]),
+    );
   });
 
   it('re-arms dialog-aware suspension after pause -> close -> reopen so reopening never doubles the poll', async () => {

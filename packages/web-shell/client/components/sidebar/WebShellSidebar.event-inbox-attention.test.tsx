@@ -374,6 +374,45 @@ describe('WebShellSidebar Event Inbox attention badge', () => {
     ).toBeNull();
   });
 
+  it('clears a stale catalog blocker when the live row reports the approval answered', async () => {
+    const { getSessionCatalogStore } = await import(
+      '../../session-catalog/session-catalog-store'
+    );
+    setSessions([
+      makeSidebarSession('answered', { isWaitingForPermission: true }),
+    ]);
+    const store = getSessionCatalogStore(mocks.workspace.client);
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask', 'eventInbox'] },
+      onOpenEventInbox: vi.fn(),
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).not.toBeNull();
+
+    // The live row survives the approval and only flips its flag, so the
+    // overlay must replace the catalog flag rather than OR it.
+    act(() => {
+      store.applyLiveState('/tmp/project', [
+        {
+          sessionId: 'answered',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+        } as never,
+      ]);
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('counts daemon issues and PR watches through the sidebar wiring', () => {
     setSessions([]);
     const daemonIssue: DaemonStatusReportIssue = {
