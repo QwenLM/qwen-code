@@ -92,6 +92,25 @@ it('allows pagination and changes at already covered positions', () => {
   }
 });
 
+it('keeps earlier windows when a streaming read reports a different lower bound', () => {
+  const send = sequence();
+  const read = (offset: number, limit: number) => {
+    const end = offset + limit;
+    const body = Array.from({ length: limit }, (_, i) =>
+      String(offset + i + 1),
+    );
+    return send(
+      'read_file',
+      { file_path: '/large.log', offset, limit },
+      `Showing lines ${offset + 1}-${end} of at least ${end + 1} total lines.\n\n---\n\n${body.join('\n')}`,
+    );
+  };
+  expect(read(0, 60)).toBeUndefined();
+  expect(read(60, 40)).toBeUndefined();
+  const actions = Array.from({ length: 10 }, (_, i) => read(10 + i, 2));
+  expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+});
+
 it('treats a resized file as new read evidence', () => {
   const send = sequence();
   const body = Array.from({ length: 10 }, (_, i) => 'line ' + i).join('\n');
