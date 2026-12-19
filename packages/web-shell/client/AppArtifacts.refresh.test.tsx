@@ -11,7 +11,7 @@ import {
 import { expect, it } from 'vitest';
 import { act } from 'react';
 
-it('retires a cached workspace preview only after a successful refresh', async () => {
+async function openWorkspaceReport() {
   mockConnection.capabilities = {
     ...mockConnection.capabilities,
     features: ['session_artifacts'],
@@ -33,10 +33,6 @@ it('retires a cached workspace preview only after a successful refresh', async (
     source: 'tool',
   };
   mockSessionActions.loadArtifacts.mockResolvedValue({ artifacts: [artifact] });
-  mockWorkspaceActions.stat.mockResolvedValue({ type: 'file', sizeBytes: 8 });
-  mockWorkspaceActions.readWorkspaceFile.mockResolvedValue({
-    content: 'Old text',
-  });
   const { container, rerender } = renderApp();
   await flush();
   await act(async () => {
@@ -55,6 +51,28 @@ it('retires a cached workspace preview only after a successful refresh', async (
       workspaceId: 'primary',
     });
   });
+  await flush();
+  return rerender;
+}
+
+it('shows an unavailable preview without exposing a missing file path', async () => {
+  mockWorkspaceActions.stat.mockRejectedValue(
+    new Error("GET /stat: ENOENT: lstat '/private/old-worktree/report.md'"),
+  );
+  await openWorkspaceReport();
+  expect(document.body.textContent).toContain(
+    'Saved panel content is unavailable',
+  );
+  expect(document.body.textContent).not.toMatch(/ENOENT|old-worktree/);
+  expect(mockWorkspaceActions.readWorkspaceFile).not.toHaveBeenCalled();
+});
+
+it('retires a cached workspace preview only after a successful refresh', async () => {
+  mockWorkspaceActions.stat.mockResolvedValue({ type: 'file', sizeBytes: 8 });
+  mockWorkspaceActions.readWorkspaceFile.mockResolvedValue({
+    content: 'Old text',
+  });
+  const rerender = await openWorkspaceReport();
   const refresh = async (artifactsVersion: number) => {
     testState.workspaceEventSignals = {
       ...testState.workspaceEventSignals,
