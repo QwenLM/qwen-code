@@ -75,7 +75,7 @@ jobs:
     outputs:
       infra_only: '${{ steps.infra.outputs.infra_only }}'
       pr_number: '${{ steps.destination.outputs.pr_number }}'
-      # A merged PR with no jobs still gets its PR comment. It did not run main.
+      # Zero-job PR runs only warrant a PR comment, even after merge.
       file_issue: "${{ steps.destination.outputs.file_issue == 'true' && (steps.destination.outputs.pr_number == '' || steps.download.outputs.zero_jobs != 'true') }}"
       comment_body: '${{ steps.summary.outputs.body }}'
       # Empty when the run named no failing test; that emptiness routes the
@@ -1056,9 +1056,8 @@ jobs:
               # The jq emits one TSV candidate per line, oldest first; read
               # stops at the first line, which is the only one wanted.
               IFS=$'\t' read -r existing_issue match_kind closed_at <<< "${issue_match}"
-              # A provisional report can queue behind a later green push and
-              # arrive after closure (#20732). Keep the record on the closed
-              # issue only when every failed job actually passed again.
+              # A late report stays on the closed issue only if a newer
+              # push passed every failed job (#20732).
               covered_by_push() {
                 local GH_TOKEN="${WORKFLOW_TOKEN}" green failed
                 green="$(gh api "repos/${REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&event=push&status=success&per_page=1" |
