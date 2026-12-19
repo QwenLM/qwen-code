@@ -56,12 +56,58 @@
    message's own side. */
 .sentFrom {
   min-width: 0;
+  max-width: 100%;
   margin-bottom: 4px;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Incoming sender lineage: a compact pill that reads apart from local text. */
+.senderPill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 60%, var(--background));
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.sentFromButton {
+  cursor: pointer;
+}
+
+.sentFromButton:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sentFromIcon {
+  flex-shrink: 0;
+}
+
+.sentFromLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sentFromPersonBadge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .author {
@@ -105,6 +151,13 @@
     var(--message-user-bg, var(--accent)) 82%,
     var(--background)
   );
+}
+
+/* A prompt forwarded from another session: bordered and lightly tinted so it
+   reads apart from a locally typed bubble without becoming a full card. */
+.forwardedBubble {
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 82%, var(--background));
 }
 
 .scheduledTaskRun {

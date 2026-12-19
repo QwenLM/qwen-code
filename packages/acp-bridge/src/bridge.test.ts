@@ -30631,6 +30631,9 @@ describe('createAcpSessionBridge', () => {
         displayName: 'Fix login button on mobile',
         titleSource: 'auto',
       });
+      expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+        'Fix login button on mobile',
+      );
       abort.abort();
       await bridge.shutdown();
     });
@@ -33164,7 +33167,10 @@ describe('createAcpSessionBridge', () => {
 
         expect(
           bridge.initializeSessionTitle?.(sessionId, 'First prompt'),
-        ).toEqual({ displayName: undefined });
+        ).toEqual({ displayName: 'First prompt' });
+        expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+          'First prompt',
+        );
         await vi.waitFor(() => expect(titleUpdates).toHaveLength(1));
         expect(titleUpdates[0]).toEqual({
           sessionId,

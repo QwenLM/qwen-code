@@ -3753,6 +3753,32 @@ describe('Session', () => {
     });
   });
 
+  it('marks an explicit auto title notification', () => {
+    const callback = mockChatRecordingService.setTitleRecordedCallback.mock
+      .calls[0]?.[0] as
+      | ((
+          title: string,
+          source: string,
+          sessionId: string,
+          explicitRename?: boolean,
+        ) => void)
+      | undefined;
+    vi.mocked(mockClient.extNotification).mockClear();
+
+    callback?.('Auto rename', 'auto', 'persisted-session-id', true);
+
+    expect(mockClient.extNotification).toHaveBeenCalledWith(
+      'qwen/notify/session/title-update',
+      {
+        v: 1,
+        sessionId: 'persisted-session-id',
+        title: 'Auto rename',
+        titleSource: 'auto',
+        explicitRename: true,
+      },
+    );
+  });
+
   describe('shell execution config plumbing', () => {
     it('passes the shell execution settings and original command to the invocation', async () => {
       const execute = vi.fn().mockResolvedValue({

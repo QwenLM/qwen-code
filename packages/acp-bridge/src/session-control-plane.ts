@@ -5,6 +5,12 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { hydrateRestoredTitle } from './session-title-hydration.js';
+import {
+  applyOptimisticInitialTitle,
+  shouldUpgradePendingInitialTitle,
+  type PendingInitialTitle,
+} from './session-initial-title.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   clearLiveSessionPromptTime,
@@ -793,6 +799,9 @@ interface SessionEntry {
   effectiveCwd: string;
   createdAt: string;
   displayName?: string;
+  /** Precedence guard: a late auto title must not overwrite a manual rename. */
+  displayNameSource?: 'auto' | 'manual';
+  pendingInitialTitle?: PendingInitialTitle;
   /** Id of the session that spawned this one (via `create_sub_session`).
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
@@ -9748,6 +9757,7 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
+      hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -14112,35 +14122,24 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
       if (entry.displayName === undefined) {
-        // Keep the route's session lease free for admission and renames.
-        void entry.connection
-          .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-            sessionId,
-            initialDisplayName: displayName,
-          })
-          .then((result: unknown) => {
-            const outcome = result as { persisted?: boolean } | undefined;
-            if (outcome?.persisted !== true) return;
-            markSessionCatalogChanged();
-            // A manual rename can already be visible while its write queues
-            // behind the automatic title write.
-            if (
-              byId.get(sessionId) !== entry ||
-              entry.displayName !== undefined
-            ) {
-              return;
-            }
-            entry.displayName = displayName;
+        applyOptimisticInitialTitle(entry, displayName, {
+          isCurrent: () => byId.get(sessionId) === entry,
+          persist: (name) =>
+            entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+              sessionId,
+              initialDisplayName: name,
+            }),
+          onPublished: markSessionCatalogChanged,
+          publishAuto: (name) =>
             entry.events.publish({
               type: 'session_metadata_updated',
-              data: { sessionId, displayName, titleSource: 'auto' },
-            });
-          })
-          .catch((error: unknown) => {
+              data: { sessionId, displayName: name, titleSource: 'auto' },
+            }),
+          onError: (error) =>
             writeStderrLine(
               `qwen serve: failed to initialize displayName for ${sessionId}: ${String(error)}`,
-            );
-          });
+            ),
+        });
       }
       return { displayName: entry.displayName };
     },
@@ -14184,8 +14183,18 @@ export function createSessionControlPlane(
         // fresh spawn was still attaching).
         const skipInitialTitleClobber =
           metadata.initialTitle === true && !wasUntitled;
-        if (!skipInitialTitleClobber && entry.displayName !== nextDisplayName) {
+        const upgradesPendingInitialTitle = shouldUpgradePendingInitialTitle(
+          entry,
+          titleSource,
+          nextDisplayName,
+        );
+        if (
+          !skipInitialTitleClobber &&
+          (entry.displayName !== nextDisplayName || upgradesPendingInitialTitle)
+        ) {
+          entry.pendingInitialTitle = undefined;
           entry.displayName = nextDisplayName;
+          entry.displayNameSource = nextDisplayName ? titleSource : undefined;
           // The catalog exposes display names; an actual rename is a
           // static-metadata change. Mark before the SSE publish so the
           // revision never trails the client-visible event.

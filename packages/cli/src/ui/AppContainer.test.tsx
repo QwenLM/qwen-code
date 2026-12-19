@@ -7584,6 +7584,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       let registeredTitleRecordedCallback: TitleRecordedCallback | undefined;
@@ -7687,6 +7688,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       const setTitleRecordedCallback = vi.fn(
@@ -7751,6 +7753,20 @@ describe('AppContainer State Management', () => {
         'Stale title',
         'auto',
         'old-session-id',
+      );
+      await act(async () => {
+        titleRecordedCallback!(
+          'Explicit auto title',
+          'auto',
+          currentSessionId,
+          true,
+        );
+      });
+      expect(existingCallback).toHaveBeenLastCalledWith(
+        'Explicit auto title',
+        'auto',
+        currentSessionId,
+        true,
       );
 
       unmount();

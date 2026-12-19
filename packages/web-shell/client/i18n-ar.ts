@@ -99,4 +99,10 @@ export const AR: Messages = {
   ...WORKTREE_LOCK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
+  'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `الجلسة الأصل · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `الجلسة الأصل · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'أرسلها شخص',
 };
