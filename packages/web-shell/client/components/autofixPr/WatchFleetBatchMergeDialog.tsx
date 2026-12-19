@@ -392,7 +392,7 @@ export function WatchFleetBatchMergeDialog({
                 onClick={handleClose}
                 data-testid="batch-merge-cancel"
               >
-                {t('common.cancel')}
+                {t('sidebar.sessionPrActionCancel')}
               </Button>
               <Button
                 type="button"
@@ -448,7 +448,7 @@ export function WatchFleetBatchMergeDialog({
                 onClick={handleClose}
                 data-testid="batch-merge-close"
               >
-                {t('common.close')}
+                {t('dialog.close')}
               </Button>
             </>
           )}

@@ -453,6 +453,8 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       chip = status;
       const activityParts = item.activity
         ? [
+            item.hasFailingVerification &&
+              t('watchFleet.badge.verificationFailed'),
             activityLabel(checkLabels, item.activity.checks, t),
             activityLabel(reviewLabels, item.activity.reviewDecision, t),
             item.activity.observedAt &&

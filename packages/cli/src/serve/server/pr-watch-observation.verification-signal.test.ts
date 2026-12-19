@@ -1,0 +1,117 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  detectPrTransitions,
+  type PrWatchObservation,
+} from './pr-watch-observation.js';
+import { parsePrWatchState, type PrWatchIdentity } from './pr-watch-store.js';
+
+const IDENTITY: PrWatchIdentity = {
+  host: 'github.com',
+  repo: 'owner/repo',
+  number: 42,
+};
+
+function makeObservation(
+  overrides: Partial<PrWatchObservation> = {},
+): PrWatchObservation {
+  return {
+    state: 'open',
+    headSha: 'abc1234deadbeef',
+    checks: 'passing',
+    mergeable: 'mergeable',
+    checkEntries: [{ name: 'unit', status: 'success', required: true }],
+    ...overrides,
+  };
+}
+
+describe('detectPrTransitions verification-failed end-to-end wiring', () => {
+  it('emits ci_failure once when current-head verification transitions to failed and deduplicates across disk round-trip', () => {
+    const baseline = detectPrTransitions(
+      IDENTITY,
+      undefined,
+      makeObservation({
+        verification: {
+          status: 'running',
+          headSha: 'abc1234',
+          updatedAt: '2026-12-19T00:00:00.000Z',
+        },
+      }),
+      '2026-12-19T00:00:00.000Z',
+    );
+    expect(baseline.transitions).toHaveLength(0);
+
+    const failedTick = detectPrTransitions(
+      IDENTITY,
+      baseline.state,
+      makeObservation({
+        verification: {
+          status: 'failed',
+          reason: 'blocked',
+          headSha: 'abc1234',
+          updatedAt: '2026-12-19T00:01:00.000Z',
+        },
+      }),
+      '2026-12-19T00:01:00.000Z',
+    );
+    expect(failedTick.transitions).toHaveLength(1);
+    expect(failedTick.transitions[0]?.type).toBe('ci_failure');
+    expect(failedTick.transitions[0]?.summary).toContain(
+      'sandboxed verification failed (blocked)',
+    );
+
+    const persisted = parsePrWatchState(
+      JSON.parse(JSON.stringify(failedTick.state)),
+      IDENTITY,
+    );
+    expect(persisted).not.toBeNull();
+    expect(persisted?.evalState?.verification).toMatchObject({
+      status: 'failed',
+      headSha: 'abc1234',
+    });
+
+    const repeatTick = detectPrTransitions(
+      IDENTITY,
+      persisted!,
+      makeObservation({
+        verification: {
+          status: 'failed',
+          reason: 'blocked',
+          headSha: 'abc1234',
+          updatedAt: '2026-12-19T00:02:00.000Z',
+        },
+      }),
+      '2026-12-19T00:02:00.000Z',
+    );
+    expect(repeatTick.transitions).toHaveLength(0);
+  });
+
+  it('ignores stale-head verification failures', () => {
+    const baseline = detectPrTransitions(
+      IDENTITY,
+      undefined,
+      makeObservation({ headSha: 'newhead9999' }),
+      '2026-12-19T00:00:00.000Z',
+    );
+    const staleTick = detectPrTransitions(
+      IDENTITY,
+      baseline.state,
+      makeObservation({
+        headSha: 'newhead9999',
+        verification: {
+          status: 'failed',
+          reason: 'blocked',
+          headSha: 'oldhead1111',
+          updatedAt: '2026-12-19T00:01:00.000Z',
+        },
+      }),
+      '2026-12-19T00:01:00.000Z',
+    );
+    expect(staleTick.transitions).toHaveLength(0);
+  });
+});

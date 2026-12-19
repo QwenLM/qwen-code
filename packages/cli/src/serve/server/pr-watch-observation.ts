@@ -357,6 +357,7 @@ const PR_WATCH_SUMMARY_COPY: Readonly<
       checksAwaitingApproval(names: readonly string[]): string;
       noChecks(): string;
       mergeQueueRemoved(reason: string | null): string;
+      verificationFailed(summary?: string): string;
     }
   >
 > = {
@@ -379,6 +380,10 @@ const PR_WATCH_SUMMARY_COPY: Readonly<
       reason
         ? `removed from merge queue (${reason})`
         : 'removed from merge queue',
+    verificationFailed: (summary) =>
+      summary
+        ? `sandboxed verification failed (${summary})`
+        : 'sandboxed verification failed',
   },
   zh: {
     headChange: (prev, next) => `head 变更 ${prev} → ${next}`,
@@ -397,6 +402,8 @@ const PR_WATCH_SUMMARY_COPY: Readonly<
     noChecks: () => '15 分钟内未收到任何检查上报',
     mergeQueueRemoved: (reason) =>
       reason ? `已从合并队列移出（${reason}）` : '已从合并队列移出',
+    verificationFailed: (summary) =>
+      summary ? `沙箱验证未通过（${summary}）` : '沙箱验证未通过',
   },
 };
 
@@ -686,6 +693,22 @@ export function detectPrTransitions(
         ...(observation.mergeQueueRemoval !== undefined
           ? { mergeQueueRemoval: observation.mergeQueueRemoval }
           : {}),
+        ...(observation.verification !== undefined
+          ? {
+              verification:
+                observation.verification === null
+                  ? null
+                  : {
+                      status: observation.verification.status,
+                      ...(observation.verification.headSha !== undefined
+                        ? { headSha: observation.verification.headSha }
+                        : {}),
+                      ...(observation.verification.reason !== undefined
+                        ? { summary: observation.verification.reason }
+                        : {}),
+                    },
+            }
+          : {}),
         checksAlwaysReport:
           observation.checksAlwaysReport ??
           identity.host.toLowerCase() === 'github.com',
@@ -761,6 +784,24 @@ export function detectPrTransitions(
             detectedAt,
           ),
           summary: summaryCopy.mergeQueueRemoved(reason || null),
+          detectedAt,
+        });
+      } else if (change.kind === 'verification-failed') {
+        const detail = change.summary
+          ? sanitizeBoundedText(
+              change.summary,
+              SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+            )
+          : undefined;
+        transitions.push({
+          type: 'ci_failure',
+          key: transitionKey(
+            identity,
+            'ci_failure',
+            `verification:${change.headSha}`,
+            detectedAt,
+          ),
+          summary: summaryCopy.verificationFailed(detail || undefined),
           detectedAt,
         });
       }
