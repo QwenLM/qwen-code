@@ -2835,6 +2835,7 @@ export function registerSessionRoutes(
             load.reason ?? 'cpu_load',
             load.loadRatio,
             load.eventLoopLagP99Ms,
+            load.loadReadable,
           );
         }
         inFlightBranchWorkspaces.add(workspaceCwd);
@@ -2989,6 +2990,7 @@ export function registerSessionRoutes(
             load.reason ?? 'cpu_load',
             load.loadRatio,
             load.eventLoopLagP99Ms,
+            load.loadReadable,
           );
         }
         coldPreheatHandle = wtInit.startColdWorktreePreheat(runtime.bridge);
@@ -4385,6 +4387,7 @@ export function registerSessionRoutes(
                       load.reason ?? 'cpu_load',
                       load.loadRatio,
                       load.eventLoopLagP99Ms,
+                      load.loadReadable,
                     ),
                     {
                       operation: 'branch',
