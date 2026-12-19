@@ -135,7 +135,13 @@ describe('session-title-suggestion routes', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  function buildApp(runtimes: WorkspaceRuntime[]) {
+  function buildApp(
+    runtimes: WorkspaceRuntime[],
+    daemonLog?: {
+      warn: ReturnType<typeof vi.fn>;
+      info: ReturnType<typeof vi.fn>;
+    },
+  ) {
     const registry = createWorkspaceRegistry(runtimes);
     const app = express();
     app.use(express.json());
@@ -148,6 +154,7 @@ describe('session-title-suggestion routes', () => {
       archiveCoordinator,
       mutate,
       sendBridgeError,
+      ...(daemonLog ? { daemonLog: daemonLog as never } : {}),
     });
     return { app, registry, mutate, runSharedManySpy };
   }
@@ -503,6 +510,74 @@ describe('session-title-suggestion routes', () => {
       SESSION_A,
       expect.objectContaining({ archiveState: 'active' }),
       undefined,
+    );
+  });
+
+  it('logs a warning for a title model failure and info for an expected no-history result', async () => {
+    await writePersistedSession(runtimeBaseDir, wsA, SESSION_A, false);
+    const warn = vi.fn();
+    const info = vi.fn();
+    const suggestPrimary = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessionId: SESSION_A,
+        title: null,
+        reason: 'rate_limited',
+      })
+      .mockResolvedValueOnce({
+        sessionId: SESSION_A,
+        title: null,
+        reason: 'timeout',
+      })
+      .mockResolvedValueOnce({
+        sessionId: SESSION_A,
+        title: null,
+        reason: 'empty_history',
+      });
+    const rtA = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: wsA,
+      runtimeBaseDir,
+      primary: true,
+      trusted: true,
+      suggestImpl: suggestPrimary,
+    });
+    const { app } = buildApp([rtA], { warn, info });
+
+    const failed = await request(app)
+      .post(`/session/${SESSION_A}/title/suggest`)
+      .send({});
+    expect(failed.status).toBe(200);
+    expect(failed.body).toMatchObject({ title: null, reason: 'rate_limited' });
+    expect(warn).toHaveBeenCalledWith(
+      'session title suggestion unavailable',
+      expect.objectContaining({ sessionId: SESSION_A, reason: 'rate_limited' }),
+    );
+    expect(info).not.toHaveBeenCalled();
+
+    const timedOut = await request(app)
+      .post(`/session/${SESSION_A}/title/suggest`)
+      .send({});
+    expect(timedOut.status).toBe(200);
+    expect(timedOut.body).toMatchObject({ title: null, reason: 'timeout' });
+    expect(warn).toHaveBeenCalledWith(
+      'session title suggestion unavailable',
+      expect.objectContaining({ sessionId: SESSION_A, reason: 'timeout' }),
+    );
+    expect(info).not.toHaveBeenCalled();
+
+    const empty = await request(app)
+      .post(`/session/${SESSION_A}/title/suggest`)
+      .send({});
+    expect(empty.status).toBe(200);
+    expect(empty.body).toMatchObject({ title: null, reason: 'empty_history' });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(info).toHaveBeenCalledWith(
+      'session title suggestion returned no title',
+      expect.objectContaining({
+        sessionId: SESSION_A,
+        reason: 'empty_history',
+      }),
     );
   });
 
