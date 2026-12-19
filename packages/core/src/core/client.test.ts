@@ -13553,12 +13553,14 @@ Other open files:
           turnEnded = true;
         })();
 
+        await vi.waitFor(() =>
+          expect(mockMessageBus.request).toHaveBeenCalledTimes(1),
+        );
         // Give the generator ample time to run to its end if it (wrongly)
         // didn't wait for the hook delivery.
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 100; i++) {
           await Promise.resolve();
         }
-        expect(mockMessageBus.request).toHaveBeenCalledTimes(1);
         // Regression: in a short-lived process (headless -p), returning here
         // would drop the queued is_final payload on process exit.
         expect(turnEnded).toBe(false);
