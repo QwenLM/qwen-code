@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/external-context-mem0",
-  "version": "0.30.6",
+  "version": "0.30.6-nightly.20261219.ae885622",
   "description": "Configurable Mem0-compatible External Context Extension",
   "repository": {
     "type": "git",
