@@ -25,6 +25,7 @@ import org.springframework.test.context.TestContext;
 import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.AbstractTestExecutionListener;
 import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
+import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -91,6 +92,10 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
 
     @Test
     void compensationRevisitsLockedRowsAfterFixedRoundDespiteInserts() throws Exception {
+        // The inherited fixture holds an uncommitted session. A separate REPEATABLE READ
+        // cleanup can wait on that row while scanning the tenant range.
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
         String tenant = UUID.randomUUID().toString();
         var transactions = new TransactionTemplate(new DataSourceTransactionManager(mysqlJdbc.getDataSource()));
         transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);

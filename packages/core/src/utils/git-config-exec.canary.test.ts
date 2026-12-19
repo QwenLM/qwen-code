@@ -23,6 +23,7 @@ import {
   realpathSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -96,6 +97,8 @@ describe('a planted git program reaches no automatic git call', () => {
 
     let helper: string;
     if (plant === 'post-index-change') {
+      // Force a stat refresh of an unchanged entry so status writes the index.
+      utimesSync(join(repo, '.gitignore'), 1, 1);
       helper = join(repo, '.git', 'hooks', 'post-index-change');
     } else if (helperOutside) {
       // The shared worktree probe reads untracked and ignored entries as
