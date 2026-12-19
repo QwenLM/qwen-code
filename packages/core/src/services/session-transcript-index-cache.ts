@@ -2899,7 +2899,9 @@ async function prunePersistedIndexCacheDir(
       }
       const parsed = parseVersionedPersistedCacheFilename(name);
       if (!parsed) continue;
-      if (parsed.version < PERSISTED_INDEX_CACHE_VERSION) {
+      // Noncanonical spellings (`v04`) are unreachable by every lookup path, so
+      // reclaim them instead of leaving uncounted files behind.
+      if (!parsed.canonical || parsed.version < PERSISTED_INDEX_CACHE_VERSION) {
         await fsp.unlink(fullPath).catch(() => {});
         continue;
       }

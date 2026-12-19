@@ -39,7 +39,7 @@
   - `group.totalBytes = sum(file.size)`：该会话磁盘缓存总占用字节。
   - `group.costBytes = max(max(file.snapshotSize), group.totalBytes)`：重建代价字节量。
 - **按需、记忆化且安全的头部 `snapshotSize` 探测**：
-  - 版本化缓存文件名在目录扫描与分组两处统一复用单一解析函数 `parseVersionedPersistedCacheFilename`，避免正则漂移导致条目静默漏淘汰。
+  - 版本化缓存文件名在目录扫描与分组两处统一复用单一解析函数 `parseVersionedPersistedCacheFilename`，避免正则漂移导致条目静默漏淘汰。仅接受规范化数字拼写（`String(version) === digits`）作为缓存条目：外部写入的 `v04` 虽数值等于 `v4`，但任何读取路径都不可达，故按遗留文件回收，而不与规范条目共享同一会话分组（否则会计数却无法被任何组淘汰）。
   - 当目录满足所有上限（`indexCount <= maxFiles && projCount <= maxFiles && totalBytes <= maxTotalBytes`）时，`prunePersistedIndexCacheDir` 直接返回，**零额外文件打开**。
   - 仅在确实超限触发淘汰时，`resolvePersistedCacheSnapshotSize` 先查询有界内存 memo（以 `fullPath` 结合 `(dev, ino, size, mtimeMs)` 校验，上限 `8,192` 条并随目录现存文件清理），未命中时再经 `peekPersistedCacheSnapshotSize` 单 FD 串行以 `O_RDONLY | O_NOFOLLOW` 读取非受保护文件的 v4 头部 `sz`（原始 `.jsonl` 大小）；未变化文件跨轮 prune 最多读取一次，任意 I/O 或解析异常不写入 memo 并自动回退至缓存文件自身 `st.size`。
   - 以 `max(snapshotSize, totalBytes)` 作为代价基准，即使 500 MiB `.jsonl` 因单条大附件导致 `.v4.json` 体积不大，仍能获得完整的大文件重建代价保护。

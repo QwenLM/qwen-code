@@ -71,6 +71,28 @@ async function writeMultiTurnTranscript(
   return filePath;
 }
 
+// The caller's promise rejects while the shared build task keeps running, so an
+// immediate flush/stat races its persistence. Wait for either cache file to
+// appear (returning early when it does) before asserting absence.
+async function settleDetachedPersistedWrites(
+  paths: readonly string[],
+  budgetMs = 1200,
+): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await flushPersistedTranscriptIndexWrites();
+    for (const candidate of paths) {
+      try {
+        await fs.stat(candidate);
+        return;
+      } catch {
+        // Not persisted yet.
+      }
+    }
+  }
+}
+
 describe('SessionTranscriptReader signal propagation on record reads and index admission', () => {
   let tmpDir: string;
   let workspaceCwd: string;
@@ -174,7 +196,6 @@ describe('SessionTranscriptReader signal propagation on record reads and index a
         signal: ac.signal,
       }),
     ).rejects.toThrow('after-build abort');
-    await flushPersistedTranscriptIndexWrites();
 
     const idxCachePath = getSessionTranscriptPersistedIndexCachePathForTest(
       runtimeBaseDir,
@@ -184,6 +205,7 @@ describe('SessionTranscriptReader signal propagation on record reads and index a
       runtimeBaseDir,
       filePath,
     );
+    await settleDetachedPersistedWrites([idxCachePath, projCachePath]);
     await expect(fs.stat(idxCachePath)).rejects.toThrow();
     await expect(fs.stat(projCachePath)).rejects.toThrow();
   });

@@ -50,6 +50,9 @@ export interface ParsedVersionedCacheFilename {
   readonly version: number;
   readonly sessionKey: string;
   readonly isProj: boolean;
+  // `v04` numerically equals `v4` but is never produced or read by the cache,
+  // so it must not share a session group with the canonical entry.
+  readonly canonical: boolean;
 }
 
 export function parseVersionedPersistedCacheFilename(
@@ -61,7 +64,12 @@ export function parseVersionedPersistedCacheFilename(
   if (!Number.isSafeInteger(version) || version < 0) return undefined;
   const sessionKey =
     match.index > 0 ? filename.slice(0, match.index) : filename;
-  return { version, sessionKey, isProj: match[2] === '.proj' };
+  return {
+    version,
+    sessionKey,
+    isProj: match[2] === '.proj',
+    canonical: String(version) === match[1],
+  };
 }
 
 export interface PersistedDiskCacheLimits {
@@ -121,7 +129,9 @@ export function extractPersistedCacheSessionKey(
   expectedVersion: number,
 ): { readonly sessionKey: string; readonly isProj: boolean } | undefined {
   const parsed = parseVersionedPersistedCacheFilename(filename);
-  if (!parsed || parsed.version !== expectedVersion) return undefined;
+  if (!parsed || !parsed.canonical || parsed.version !== expectedVersion) {
+    return undefined;
+  }
   return { sessionKey: parsed.sessionKey, isProj: parsed.isProj };
 }
 

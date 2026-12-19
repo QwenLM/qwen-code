@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  extractPersistedCacheSessionKey,
   getPersistedCacheSnapshotSizePeekCountForTest,
   parseVersionedPersistedCacheFilename,
   resetPersistedCacheSnapshotSizeMemoForTest,
@@ -156,23 +157,79 @@ describe('session-transcript-disk-cache-eviction hardening', () => {
       version: 4,
       sessionKey: 'abc',
       isProj: false,
+      canonical: true,
     });
     expect(parseVersionedPersistedCacheFilename('abc.v4.proj.json')).toEqual({
       version: 4,
       sessionKey: 'abc',
       isProj: true,
+      canonical: true,
     });
     expect(parseVersionedPersistedCacheFilename('abc.v3.json')).toEqual({
       version: 3,
       sessionKey: 'abc',
       isProj: false,
+      canonical: true,
     });
     expect(parseVersionedPersistedCacheFilename('abc.v0.json')).toEqual({
       version: 0,
       sessionKey: 'abc',
       isProj: false,
+      canonical: true,
+    });
+    expect(parseVersionedPersistedCacheFilename('abc.v04.json')).toEqual({
+      version: 4,
+      sessionKey: 'abc',
+      isProj: false,
+      canonical: false,
     });
     expect(parseVersionedPersistedCacheFilename('plain.json')).toBeUndefined();
+    expect(extractPersistedCacheSessionKey('abc.v04.json', 4)).toBeUndefined();
+    expect(extractPersistedCacheSessionKey('abc.v4.json', 4)).toEqual({
+      sessionKey: 'abc',
+      isProj: false,
+    });
+  });
+
+  it('never groups a noncanonical version spelling with the canonical entry and still enforces maxFiles', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 10,
+      maxTotalBytes: 64 * MIB,
+    });
+    const fpA = path.join(tmpDir, 'spelling-a.jsonl');
+    await seedSessionFiles(runtimeBaseDir, fpA, 4096, false);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+
+    const canonicalPath = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      fpA,
+    );
+    const noncanonicalPath = canonicalPath.replace(/\.v4\.json$/, '.v04.json');
+    await fs.copyFile(canonicalPath, noncanonicalPath);
+    const aged = Math.floor(Date.now() / 1000) - 120;
+    await fs.utimes(canonicalPath, aged, aged);
+    await fs.utimes(noncanonicalPath, aged, aged);
+
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 1,
+      maxTotalBytes: 64 * MIB,
+    });
+    const fpTrigger = path.join(tmpDir, 'spelling-trigger.jsonl');
+    await seedSessionFiles(runtimeBaseDir, fpTrigger, 4096, false);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    const remaining = (await fs.readdir(cacheDir)).filter((n) =>
+      n.endsWith('.json'),
+    );
+    // The unreachable `v04` spelling is reclaimed, so only the protected trigger
+    // entry remains and the hard file cap holds.
+    expect(remaining).toEqual([
+      path.basename(
+        persistedTranscriptIndexCachePath(runtimeBaseDir, fpTrigger),
+      ),
+    ]);
   });
 
   it('uses win32 lutimes fallback when fh.utimes rejects, and never attempts it on POSIX', async () => {
