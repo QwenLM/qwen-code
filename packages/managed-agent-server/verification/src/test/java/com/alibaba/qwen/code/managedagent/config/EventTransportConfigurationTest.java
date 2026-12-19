@@ -169,6 +169,9 @@ class EventTransportConfigurationTest {
             assertThat(started).hasNotFailed();
             assertThat(started).hasSingleBean(com.alibaba.qwen.code.managedagent.adapters.event.RocketMqEventClients.Publisher.class);
             assertThat(started).hasSingleBean(LiteTopicEventTransport.class);
+            assertThat(started.getBeanFactory()
+                    .getBeanDefinition("liteTopicEventTransport")
+                    .getDestroyMethodName()).isEqualTo("close");
             assertThat(started).getBean(JournalEventTransport.class)
                     .isSameAs(started.getBean(LiteTopicEventTransport.class));
             assertThat(started.getBeansOfType(EventTransport.class).values())

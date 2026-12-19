@@ -154,8 +154,9 @@ public class LiteTopicEventTransport implements JournalEventTransport, Closeable
             return;
         }
         byte[] copy = recordBytes.clone();
+        ManagedTracer activeTracer = this.tracer;
         try {
-            executor.execute(tracer.wrap(() -> distribute(copy)));
+            executor.execute(activeTracer.wrap(() -> distribute(copy, activeTracer)));
         } catch (RejectedExecutionException full) {
             LOG.warn("authoritative_journal distribution refused the record"
                     + " (queue full or shutting down); dropped committed"
@@ -163,7 +164,7 @@ public class LiteTopicEventTransport implements JournalEventTransport, Closeable
         }
     }
 
-    private void distribute(byte[] recordBytes) {
+    private void distribute(byte[] recordBytes, ManagedTracer activeTracer) {
         List<ManagedEventEnvelope> envelopes;
         try {
             envelopes = envelopesOf(recordBytes);
@@ -173,12 +174,12 @@ public class LiteTopicEventTransport implements JournalEventTransport, Closeable
             return;
         }
         for (ManagedEventEnvelope envelope : envelopes) {
-            publish(envelope, envelope.sessionId());
+            publish(envelope, envelope.sessionId(), activeTracer);
             if (ManagedEventEnvelopes.KIND_WAKE_REQUESTED.equals(
                     envelope.kind())) {
                 publish(envelope, WakeBootstrapLanes.liteTopicForValidated(
                         wakeBootstrapLiteTopic, wakeBootstrapShards,
-                        envelope.sessionId()));
+                        envelope.sessionId()), activeTracer);
             }
         }
     }
@@ -204,8 +205,9 @@ public class LiteTopicEventTransport implements JournalEventTransport, Closeable
         return envelopes;
     }
 
-    private void publish(ManagedEventEnvelope envelope, String liteTopic) {
-        buffer.publish(liteTopic, envelope, tracer);
+    private void publish(ManagedEventEnvelope envelope, String liteTopic,
+            ManagedTracer activeTracer) {
+        buffer.publish(liteTopic, envelope, activeTracer);
     }
 
     private static JsonNode readLine(String line) {

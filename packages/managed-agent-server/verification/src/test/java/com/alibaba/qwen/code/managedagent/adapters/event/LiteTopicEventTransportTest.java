@@ -22,9 +22,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -276,17 +279,28 @@ public class LiteTopicEventTransportTest {
         Producer producer = mock(Producer.class);
         CountDownLatch workerEntered = new CountDownLatch(1);
         CountDownLatch releaseWorker = new CountDownLatch(1);
+        CountDownLatch postCloseRan = new CountDownLatch(1);
+        AtomicInteger invocations = new AtomicInteger();
+        AtomicInteger completed = new AtomicInteger();
         AtomicReference<String> workerThreadName = new AtomicReference<>();
         when(producer.sendAsync(any())).thenAnswer(invocation -> {
-            workerThreadName.set(Thread.currentThread().getName());
-            workerEntered.countDown();
-            assertTrue(releaseWorker.await(5, TimeUnit.SECONDS));
+            int call = invocations.incrementAndGet();
+            if (call == 1) {
+                workerThreadName.set(Thread.currentThread().getName());
+                workerEntered.countDown();
+                assertTrue(releaseWorker.await(5, TimeUnit.SECONDS));
+            } else if (call >= 3) {
+                postCloseRan.countDown();
+            }
+            completed.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         });
 
         LiteTopicEventTransport transport = new LiteTopicEventTransport(
                 producer, ClientServiceProvider.loadService(), "journal-parent",
                 BOOTSTRAP);
+        Thread caller = Thread.currentThread();
+        Thread releaser = null;
         try {
             transport.publishCommitted(journalRecord(
                     eventRecord(1, "evt-1", "input.accepted"), commitMarker()));
@@ -294,9 +308,27 @@ public class LiteTopicEventTransportTest {
             // A second commit returns immediately even while the worker is blocked on the first.
             transport.publishCommitted(journalRecord(
                     eventRecord(2, "evt-2", "input.accepted"), commitMarker()));
-            releaseWorker.countDown();
+            // Release the blocked worker only once close() is actually waiting to drain.
+            releaser = Thread.ofPlatform().daemon().start(() -> {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (System.nanoTime() < deadline
+                        && !Thread.currentThread().isInterrupted()
+                        && caller.getState() != Thread.State.TIMED_WAITING) {
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+                }
+                if (caller.getState() == Thread.State.TIMED_WAITING) {
+                    releaseWorker.countDown();
+                }
+            });
+            transport.close();
+            // close() must drain both the in-flight and queued records before returning.
+            assertEquals(2, completed.get());
         } finally {
             releaseWorker.countDown();
+            if (releaser != null) {
+                releaser.interrupt();
+                releaser.join(5_000);
+            }
             transport.close();
         }
 
@@ -304,9 +336,10 @@ public class LiteTopicEventTransportTest {
         assertNotEquals(Thread.currentThread().getName(), workerThreadName.get());
         verify(producer, times(2)).sendAsync(any());
 
-        // Publishing after close drops cleanly without throwing.
+        // Publishing after close must be rejected by the shut-down executor, never run asynchronously.
         transport.publishCommitted(journalRecord(
                 eventRecord(3, "evt-3", "input.accepted"), commitMarker()));
+        assertFalse(postCloseRan.await(150, TimeUnit.MILLISECONDS));
         verify(producer, times(2)).sendAsync(any());
     }
 
