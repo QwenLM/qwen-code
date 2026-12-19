@@ -699,7 +699,12 @@ describe('standalone-update', () => {
       // A release root hosts every flavor under one SHA256SUMS, so the
       // staged archive answers every candidate name; the updater requests the
       // one matching the installed runtime.
-      const servedFilenames = [archiveFilename, filename, bunFilename];
+      const servedFilenames = [
+        archiveFilename,
+        filename,
+        bunFilename,
+        'qwen-code-linux-x64-bun-aot-preview.tar.gz',
+      ];
       mockFetch.mockImplementation(async (url: string) => {
         if (servedFilenames.some((name) => url.endsWith(`/${name}`))) {
           return new Response(await fs.openAsBlob(archivePath));
@@ -826,6 +831,23 @@ describe('standalone-update', () => {
         expect(fs.readdirSync(downloadTmp)).toEqual([]);
       },
     );
+
+    it('rejects an OpenTUI download for an installed AOT preview', async () => {
+      const original = JSON.stringify({
+        runtime: 'bun',
+        flavor: 'bun-aot-preview',
+        target: 'linux-x64',
+        version: '0.1.0',
+      });
+      fs.writeFileSync(path.join(standaloneDir, 'manifest.json'), original);
+      await serveArchive({ runtime: 'bun' });
+      const pending = await prepareStandaloneUpdate(standaloneDir, '1.2.3');
+      expect(mockFetch.mock.calls[0][0]).toContain(
+        '/qwen-code-linux-x64-bun-aot-preview.tar.gz',
+      );
+      await expect(pending.activate()).rejects.toThrow('does not match');
+      expectInstallationPreserved(original);
+    });
 
     it('retains the legacy Node fallback when the installed runtime is absent', async () => {
       await serveArchive();
