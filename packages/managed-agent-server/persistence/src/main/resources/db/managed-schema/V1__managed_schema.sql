@@ -1836,3 +1836,31 @@ CREATE TABLE ma_recovery_image (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_recovery_image_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='The newest Harness-published recovery image of each Hosted Session, restored with the journal tail after it.';
+
+CREATE TABLE ma_runtime_node (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity owning this compute node.',
+    node_id VARCHAR(128) NOT NULL COMMENT 'Stable compute node identifier within the tenant.',
+    display_name VARCHAR(128) NOT NULL COMMENT 'Operator-facing node label.',
+    transport_kind VARCHAR(32) NOT NULL COMMENT 'Node transport backend: SSH (extensible to PULL_AGENT).',
+    status VARCHAR(16) NOT NULL COMMENT 'Operational state: ONLINE, DRAINING, OFFLINE, or DISABLED.',
+    max_sessions INT UNSIGNED NOT NULL DEFAULT 16 COMMENT 'Maximum concurrent active sessions admitted on this node.',
+    max_concurrent_turns INT UNSIGNED NOT NULL DEFAULT 8 COMMENT 'Maximum concurrent running turns admitted on this node.',
+    publication_port INT UNSIGNED NOT NULL COMMENT 'Reserved remote loopback publication tunnel port on this node.',
+    connection_config_ciphertext LONGTEXT NOT NULL COMMENT 'SecretProtector-encrypted transport config (sshHost, paths, allowedRoots, qwenVersion).',
+    connection_config_key_id VARBINARY(2048) NOT NULL COMMENT 'Key identifier used to encrypt connection_config_ciphertext.',
+    access_policy_json LONGTEXT NOT NULL COMMENT 'Authorized actor list or tenant-owner policy for this node.',
+    labels_json LONGTEXT COMMENT 'Optional scheduling labels (JSON object of string key-value pairs).',
+    last_probe_at BIGINT UNSIGNED COMMENT 'Last successful or failed node probe timestamp in Unix epoch milliseconds.',
+    last_probe_json LONGTEXT COMMENT 'Sanitized probe snapshot (platform, nodeVersion, qwenVersion, cpuCount, mem/disk, activeWorkers).',
+    record_version BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
+    gmt_create BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_runtime_node_business_key UNIQUE (tenant_id, node_id),
+    CONSTRAINT ck_ma_runtime_node_transport CHECK ((CASE transport_kind WHEN 'SSH' THEN 3 ELSE -1 END = CHAR_LENGTH(transport_kind))),
+    CONSTRAINT ck_ma_runtime_node_status CHECK ((CASE status WHEN 'ONLINE' THEN 6 WHEN 'DRAINING' THEN 8 WHEN 'OFFLINE' THEN 7 WHEN 'DISABLED' THEN 8 ELSE -1 END = CHAR_LENGTH(status))),
+    CONSTRAINT ck_ma_runtime_node_limits CHECK (max_sessions >= 1 AND max_concurrent_turns >= 1 AND publication_port >= 1 AND publication_port <= 65535),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_runtime_node_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Dynamically registered compute nodes for remote Runtime placement.';
+
+CREATE INDEX idx_ma_runtime_node_tenant_status ON ma_runtime_node (tenant_id, status);

@@ -50,6 +50,7 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                     || broker.isChildWorkspacesEnabled() || broker.isSessionWorktreesEnabled()
                     || settings.getHarness().isWorkspaceChildAgentsEnabled() || broker.isToolMeasurements()
                     || broker.isWebTerminal() || settings.getToolPublication().isEnabled()
+                    || broker.getSsh().isDynamicNodesEnabled()
                     || !broker.getSsh().getNodes().isEmpty())) {
             throw new IllegalStateException("Private-root confinement requires an absolute image, verified"
                     + " Session-exclusive local cgroups, and no optional executable profile.");

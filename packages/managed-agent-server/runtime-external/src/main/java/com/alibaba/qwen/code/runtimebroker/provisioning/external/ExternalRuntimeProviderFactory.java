@@ -160,7 +160,9 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 || runtimeBroker.isVerifiedWorkspaceRecoveryEnabled()
                 || runtimeBroker.isOperatorRecoveryEnabled()
                 || runtimeBroker.isChildWorkspacesEnabled() || runtimeBroker.isChildSnapshotsEnabled()
-                || runtimeBroker.getSsh().isEnabled() || !runtimeBroker.getSsh().getNodes().isEmpty()) {
+                || runtimeBroker.getSsh().isEnabled()
+                || runtimeBroker.getSsh().isDynamicNodesEnabled()
+                || !runtimeBroker.getSsh().getNodes().isEmpty()) {
             throw new IllegalStateException(workspace
                     ? "External Workspace Runtime requires registered storage; foreground Shell needs its"
                             + " own switch, tool publication and default or auto-edit approval. Extension"

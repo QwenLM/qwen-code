@@ -181,6 +181,30 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       ),
     ).toThrow(/Hosted Workspace Shell requires a deployment default/u);
   });
+
+  it('enables dynamic remote SSH nodes while keeping Java bound to loopback', () => {
+    const env = managedLocalJavaEnvironment(
+      sampleState(),
+      '/private/data',
+      {
+        java: '/package/jre/bin/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      },
+      [],
+      'default',
+      undefined,
+      true,
+    );
+    expect(env['SERVER_ADDRESS']).toBe('127.0.0.1');
+    expect(env['QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED']).toBe('true');
+    expect(
+      env['QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_DYNAMIC_NODES_ENABLED'],
+    ).toBe('true');
+    expect(env['QWEN_MANAGED_AGENT_TOOL_PUBLICATION_SERVICE_BASE_URL']).toBe(
+      'http://127.0.0.1:5011',
+    );
+  });
 });
 
 describe('runManagedLocalServe front-door parity', () => {

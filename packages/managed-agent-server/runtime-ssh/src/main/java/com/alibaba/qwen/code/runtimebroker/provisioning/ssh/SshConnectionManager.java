@@ -333,6 +333,41 @@ public final class SshConnectionManager implements SshConnections {
         }
     }
 
+    @Override
+    public void evictNode(String nodeId) {
+        if (nodeId == null || nodeId.isBlank()) {
+            return;
+        }
+        ReentrantLock nodeLock = nodeLocks.computeIfAbsent(nodeId, ignored -> new ReentrantLock());
+        nodeLock.lock();
+        try {
+            Connection removed;
+            stateLock.lock();
+            try {
+                if (closed) {
+                    return;
+                }
+                removed = connections.remove(nodeId);
+            } finally {
+                stateLock.unlock();
+            }
+            if (removed != null) {
+                closeConnection(removed);
+            }
+            Path socket = socketDirectory.resolve("n" + identity(nodeId));
+            try {
+                Files.deleteIfExists(socket);
+                Files.deleteIfExists(socket.resolveSibling(socket.getFileName() + ".json"));
+                Files.deleteIfExists(forwardingRecord(socket));
+            } catch (IOException failure) {
+                LOG.log(System.Logger.Level.WARNING,
+                        "SSH node control state cleanup failed ({0})", failure.getClass().getSimpleName());
+            }
+        } finally {
+            nodeLock.unlock();
+        }
+    }
+
     private Connection connection(SshRuntimeNode node) {
         requireOpen();
         Connection previous = connections.get(node.nodeId());

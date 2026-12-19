@@ -6,6 +6,15 @@ import java.util.List;
 
 public interface SshSettings {
     public boolean isEnabled();
+
+    public default boolean isDynamicNodesEnabled() {
+        return false;
+    }
+
+    public default boolean hasRemoteRuntime() {
+        return !getNodes().isEmpty() || isDynamicNodesEnabled();
+    }
+
     public List<? extends Node> getNodes();
     public interface Access {
         public String tenantId();

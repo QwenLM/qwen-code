@@ -77,7 +77,7 @@ public class WorkspaceStorageGuard {
 
     @Autowired
     void configureSsh(JdbcSshWorkspaceStore store, ManagedAgentSettings properties) {
-        this.ssh = properties.getRuntimeBroker().getSsh().getNodes().isEmpty() ? null : store;
+        this.ssh = properties.getRuntimeBroker().getSsh().hasRemoteRuntime() ? store : null;
     }
 
     public String inspect(String tenantId, String storageId) {

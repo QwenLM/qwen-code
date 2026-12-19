@@ -1484,11 +1484,13 @@ public final class ManagedAgentPreflight {
                                     : "External Runtime supports scratch Sessions only",
                     "disable managed Workspace files, Shell and external Workspace Shell");
         }
+        boolean sshNodesAvailable = !broker.getSsh().getNodes().isEmpty()
+                || broker.getSsh().isDynamicNodesEnabled();
         if (broker.getSsh().isEnabled()
-                && (!files || broker.getSsh().getNodes().isEmpty())) {
+                && (!files || !sshNodesAvailable)) {
             return new Check("tool-path", Status.FAIL,
                     "SSH Runtime requires Workspace files and configured nodes",
-                    "enable Workspace files and add runtime-broker.ssh.nodes");
+                    "enable Workspace files and add runtime-broker.ssh.nodes or enable dynamic-nodes-enabled");
         }
         if (!StringUtils.isBlank(broker.getWorkspaceCreationRoot()) && !files) {
             return new Check("tool-path", Status.FAIL,
@@ -1558,7 +1560,7 @@ public final class ManagedAgentPreflight {
         }
         if (broker.getWorkspaceMounts().isEmpty()
                 && StringUtils.isBlank(broker.getWorkspaceCreationRoot())
-                && broker.getSsh().getNodes().isEmpty()) {
+                && !sshNodesAvailable) {
             return new Check("tool-path", Status.FAIL,
                     "no Workspace mount, creation root or SSH node",
                     "add runtime-broker.workspace-mounts to "

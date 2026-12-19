@@ -30,7 +30,8 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
         if (!primary && !RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner())) {
             throw new IllegalStateException("SSH nodes require local-process or ssh-process provisioning");
         }
-        if (!settings.getHarness().isWorkspaceFilesEnabled() || broker.getSsh().getNodes().isEmpty()) {
+        if (!settings.getHarness().isWorkspaceFilesEnabled()
+                || (broker.getSsh().getNodes().isEmpty() && !broker.getSsh().isDynamicNodesEnabled())) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
         }
         if (!"session".equals(broker.getIsolationClass())) {

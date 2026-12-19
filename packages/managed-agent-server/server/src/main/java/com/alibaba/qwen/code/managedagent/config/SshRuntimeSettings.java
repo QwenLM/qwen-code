@@ -11,6 +11,7 @@ import java.util.List;
 @Setter
 public class SshRuntimeSettings implements SshSettings {
     private boolean enabled;
+    private boolean dynamicNodesEnabled;
     private List<Node> nodes = List.of();
 
     public void setNodes(List<Node> nodes) {

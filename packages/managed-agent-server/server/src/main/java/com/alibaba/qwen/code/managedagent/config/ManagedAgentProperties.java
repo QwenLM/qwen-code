@@ -165,7 +165,8 @@ public class ManagedAgentProperties
                 && (runtimeBroker.isDurableLocalProcess()
                         && RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
                 || RuntimeProviderKinds.SSH_PROCESS.equals(runtimeBroker.getProvisioner())
-                        && !runtimeBroker.getSsh().getNodes().isEmpty()
+                        && (!runtimeBroker.getSsh().getNodes().isEmpty()
+                                || runtimeBroker.getSsh().isDynamicNodesEnabled())
                         && "session".equals(runtimeBroker.getIsolationClass()));
     }
 
@@ -435,9 +436,14 @@ public class ManagedAgentProperties
         warnOnSecondScaleOverrides();
         warnOnRetiredRetentionToggle();
         actionParking.validate();
+        boolean sshNodesAvailable = !runtimeBroker.getSsh().getNodes().isEmpty()
+                || runtimeBroker.getSsh().isDynamicNodesEnabled();
         if (runtimeBroker.getSsh().isEnabled() && (!harness.isWorkspaceFilesEnabled()
-                || runtimeBroker.getSsh().getNodes().isEmpty())) {
+                || !sshNodesAvailable)) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
+        }
+        if (runtimeBroker.getSsh().isDynamicNodesEnabled() && !harness.isWorkspaceFilesEnabled()) {
+            throw new IllegalStateException("Dynamic SSH Runtime nodes require Workspace files");
         }
         runtimeBroker.getRetention().validate();
         runtimeBroker.getMcpParking().validate();
@@ -456,7 +462,7 @@ public class ManagedAgentProperties
         String mode = harness.getApprovalMode();
         boolean sshFiles = RuntimeProviderKinds.SSH_PROCESS
                 .equals(runtimeBroker.getProvisioner())
-                && !runtimeBroker.getSsh().getNodes().isEmpty()
+                && sshNodesAvailable
                 && "session".equals(runtimeBroker.getIsolationClass())
                 && "session".equals(runtimeBroker.getBoundSessionIsolationClass());
         if (harness.isWorkspaceShellEnabled()
@@ -488,7 +494,7 @@ public class ManagedAgentProperties
                         || (runtimeBroker.getWorkspaceMounts().isEmpty()
                                 && runtimeBroker.getWorkspaceCreationRoot().isBlank()
                                 && !runtimeBroker.isVerifiedWorkspaceRecoveryEnabled()
-                                && runtimeBroker.getSsh().getNodes().isEmpty()))
+                                && !sshNodesAvailable))
                         || mode == null
                         || !Set.of("yolo", "default", "auto-edit")
                                 .contains(

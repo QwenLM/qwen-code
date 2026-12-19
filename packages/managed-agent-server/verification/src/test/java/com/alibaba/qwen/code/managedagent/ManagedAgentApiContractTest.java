@@ -244,6 +244,14 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellWorkspaceFileUploadResult")),
                     entry(com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileUploadStore.UploadStatus.class,
                             List.of("WebShellWorkspaceFileUploadStatus")),
+                    entry(SshWorkspaceController.NodeRegisterRequest.class,
+                            List.of("WebShellRuntimeNodeRegisterRequest")),
+                    entry(SshWorkspaceController.NodeUpdateRequest.class,
+                            List.of("WebShellRuntimeNodeUpdateRequest")),
+                    entry(SshWorkspaceController.NodeTargetRequest.class,
+                            List.of("WebShellRuntimeNodeTargetRequest")),
+                    entry(SshWorkspaceController.NodeRemoved.class,
+                            List.of("WebShellRuntimeNodeRemoved")),
                     entry(SshWorkspaceController.CreateRequest.class, List.of("WebShellWorkspaceRegisterRequest")),
                     entry(SshWorkspaceController.OperationRequest.class, List.of("WebShellWorkspaceOperationRequest")),
                     entry(SshWorkspaceService.NodeSummary.class, List.of("WebShellRuntimeNode")),
@@ -2198,11 +2206,29 @@ class ManagedAgentApiContractTest {
         assertThat(nodes.path("supported").asBoolean()).isFalse();
         assertThat(nodes.path("data")).isEmpty();
         String directory = "{\"nodeId\":\"mac\",\"path\":\"/work/project\"}";
+        String registerNode = """
+                {"nodeId":"build-01","sshHost":"build-01","nodeExecutable":"/usr/bin/node",
+                 "qwenEntry":"/usr/bin/qwen","stateDirectory":"/var/qwen-state","allowedRoots":["/work"]}
+                """;
+        String updateNode = "{\"nodeId\":\"build-01\",\"status\":\"DRAINING\"}";
+        String targetNode = "{\"nodeId\":\"build-01\"}";
         String create = """
                 {"nodeId":"mac","path":"/work/project","displayName":"Project",
                  "idempotencyKey":"contract-registration","requestId":"registration-trace"}
                 """;
         for (String code : List.of(
+                exchange(drift, "webShellRegisterRuntimeNode", 404,
+                        post(WEB_SHELL + "/runtime-nodes/register").header(TENANT, tenant).principal(owner),
+                        registerNode),
+                exchange(drift, "webShellUpdateRuntimeNode", 404,
+                        post(WEB_SHELL + "/runtime-nodes/update").header(TENANT, tenant).principal(owner),
+                        updateNode),
+                exchange(drift, "webShellProbeRuntimeNode", 404,
+                        post(WEB_SHELL + "/runtime-nodes/probe").header(TENANT, tenant).principal(owner),
+                        targetNode),
+                exchange(drift, "webShellRemoveRuntimeNode", 404,
+                        post(WEB_SHELL + "/runtime-nodes/remove").header(TENANT, tenant).principal(owner),
+                        targetNode),
                 exchange(drift, "webShellCheckWorkspaceDirectory", 404,
                         post(WEB_SHELL + "/workspaces/check-directory").header(TENANT, tenant).principal(owner), directory),
                 exchange(drift, "webShellRegisterWorkspace", 404,
@@ -2214,6 +2240,14 @@ class ManagedAgentApiContractTest {
                 "{\"operationId\":\"missing\"}");
         exchange(drift, "webShellQueryRuntimeNodes", 401,
                 post(WEB_SHELL + "/runtime-nodes/query").header(TENANT, tenant), null);
+        exchange(drift, "webShellRegisterRuntimeNode", 401,
+                post(WEB_SHELL + "/runtime-nodes/register").header(TENANT, tenant), registerNode);
+        exchange(drift, "webShellUpdateRuntimeNode", 401,
+                post(WEB_SHELL + "/runtime-nodes/update").header(TENANT, tenant), updateNode);
+        exchange(drift, "webShellProbeRuntimeNode", 401,
+                post(WEB_SHELL + "/runtime-nodes/probe").header(TENANT, tenant), targetNode);
+        exchange(drift, "webShellRemoveRuntimeNode", 401,
+                post(WEB_SHELL + "/runtime-nodes/remove").header(TENANT, tenant), targetNode);
         exchange(drift, "webShellCheckWorkspaceDirectory", 401,
                 post(WEB_SHELL + "/workspaces/check-directory").header(TENANT, tenant), directory);
         exchange(drift, "webShellRegisterWorkspace", 401,

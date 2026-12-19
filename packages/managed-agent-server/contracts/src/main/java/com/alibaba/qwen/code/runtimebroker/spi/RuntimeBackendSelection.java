@@ -22,13 +22,14 @@ public record RuntimeBackendSelection(Set<String> kinds) {
         }
         String primary = broker.getProvisioner();
         boolean nodes = !broker.getSsh().getNodes().isEmpty();
+        boolean dynamicNodes = broker.getSsh().isDynamicNodesEnabled();
         if (RuntimeProviderKinds.SSH_PROCESS.equals(primary)) {
-            if (!nodes) {
+            if (!nodes && !dynamicNodes) {
                 throw new IllegalStateException("SSH Runtime requires configured nodes");
             }
             return new RuntimeBackendSelection(Set.of(primary));
         }
-        if (nodes) {
+        if (nodes || dynamicNodes) {
             if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(primary)) {
                 throw new IllegalStateException("SSH nodes require local-process or ssh-process provisioning");
             }

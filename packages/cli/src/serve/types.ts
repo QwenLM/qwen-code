@@ -57,6 +57,7 @@ export interface ServeArgs {
   managed: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
+  'managed-remote-nodes'?: boolean;
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;

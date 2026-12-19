@@ -8,6 +8,7 @@ import type { DaemonStatusResponse } from '../serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
 import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
+import { daemonNodeCommand } from './daemon-node.js';
 import { daemonWorkspaceCommand } from './daemon-workspace.js';
 // Identity helpers live in serve/ so daemon-workspace can share them without a
 // command-module import cycle; re-exported here for existing consumers.
@@ -2002,6 +2003,7 @@ export const daemonCommand: CommandModule = {
       )
       .command(daemonLinkCommand)
       .command(daemonWorkspaceCommand)
+      .command(daemonNodeCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
       .version(false),
   handler: () => {},

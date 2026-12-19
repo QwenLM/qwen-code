@@ -33,6 +33,13 @@ class RuntimeBackendSelectionTest {
             settings.getRuntimeBroker().setProvisioner("local-process");
             assertThat(RuntimeBackendSelection.from(settings).kinds()).containsExactlyInAnyOrder("local-process", "ssh-process");
         }
+        var dynamic = new ManagedAgentProperties();
+        dynamic.getRuntimeBroker().setEnabled(true);
+        dynamic.getRuntimeBroker().setProvisioner("local-process");
+        dynamic.getRuntimeBroker().getSsh().setEnabled(true);
+        dynamic.getRuntimeBroker().getSsh().setDynamicNodesEnabled(true);
+        assertThat(RuntimeBackendSelection.from(dynamic).kinds())
+                .containsExactlyInAnyOrder("local-process", "ssh-process");
     }
 
     @Test

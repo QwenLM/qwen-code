@@ -41,10 +41,13 @@ public class ManagedLocalConfiguration {
         }
         requireLoopbackUrl(properties.getSessionStore().getBaseUrl());
         var broker = properties.getRuntimeBroker();
+        boolean sshDisallowed = !broker.getSsh().getNodes().isEmpty()
+                || (broker.getSsh().isEnabled() && !broker.getSsh().isDynamicNodesEnabled())
+                || (!broker.getSsh().isEnabled() && broker.getSsh().isDynamicNodesEnabled());
         if (!"signed".equals(properties.getAuth().getMode())
                 || !"local-process".equals(broker.getProvisioner())
                 || !broker.isDurableLocalProcess() || !broker.isVerifiedWorkspaceRecoveryEnabled()
-                || broker.getSsh().isEnabled() || !broker.getSsh().getNodes().isEmpty()
+                || sshDisallowed
                 || !broker.getWorkspaceMounts().isEmpty()
                 || !directory.resolve("runtime").toString().equals(broker.getStateDirectory())
                 || !directory.resolve("legacy").toString().equals(broker.getWorkspaceCwd())

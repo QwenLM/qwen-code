@@ -30,6 +30,8 @@ qwen:
       enabled: true
       base-url: '${QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL:http://127.0.0.1:${server.port:8080}}'
       workspace-id: '${QWEN_MANAGED_AGENT_WORKSPACE_ID}'
+    tool-publication:
+      service-base-url: '${QWEN_MANAGED_AGENT_TOOL_PUBLICATION_SERVICE_BASE_URL:${qwen.managed-agent.session-store.base-url}}'
     runtime-broker:
       enabled: true
       provisioner: 'local-process'
@@ -40,3 +42,6 @@ qwen:
       workspace-cwd: '${QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY}/legacy'
       workspace-creation-root: '${QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY}/workspaces'
       state-directory: '${QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY}/runtime'
+      ssh:
+        enabled: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED:false}'
+        dynamic-nodes-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_DYNAMIC_NODES_ENABLED:false}'

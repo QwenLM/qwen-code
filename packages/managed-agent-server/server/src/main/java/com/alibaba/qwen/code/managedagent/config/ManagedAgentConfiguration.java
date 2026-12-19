@@ -161,7 +161,11 @@ public class ManagedAgentConfiguration {
         }
         var registry = new RuntimeProviderRegistry();
         registry.validateSelected(properties, externalDependencies(externalRuntime, null));
-        return registry.ssh().createConnections(URI.create(properties.getToolPublication().getServiceBaseUrl()));
+        String publicationBase = properties.getToolPublication().getServiceBaseUrl();
+        if (publicationBase == null || publicationBase.isBlank()) {
+            publicationBase = properties.getSessionStore().getBaseUrl();
+        }
+        return registry.ssh().createConnections(URI.create(publicationBase));
     }
 
     private static RuntimeProviderDependencies externalDependencies(

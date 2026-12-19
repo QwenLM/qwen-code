@@ -225,3 +225,6 @@ qwen:
       external-startup-timeout: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_STARTUP_TIMEOUT:2m}'
       static-endpoint: '${QWEN_MANAGED_AGENT_STATIC_RUNTIME_ENDPOINT:}'
       static-token: '${QWEN_MANAGED_AGENT_STATIC_RUNTIME_TOKEN:}'
+      ssh:
+        enabled: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED:false}'
+        dynamic-nodes-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_DYNAMIC_NODES_ENABLED:false}'

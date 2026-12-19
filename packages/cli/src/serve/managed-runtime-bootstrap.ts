@@ -7,6 +7,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { getServeHost } from '@qwen-code/serve/host.js';
@@ -849,13 +850,84 @@ export async function executeSshBootstrap(
   const nodeId = text(request['nodeId']);
   const stateDirectory = absolute(request['stateDirectory']);
   const operation = text(request['operation']);
-  if (operation === 'probe' || operation === 'ensure') {
+  if (
+    operation === 'node-probe' ||
+    operation === 'probe' ||
+    operation === 'ensure'
+  ) {
     if (Number(process.versions.node.split('.')[0]) < 22) {
       throw new SshBootstrapError(
         'ssh_runtime_node_unsupported',
         'Runtime requires Node.js 22 or later.',
       );
     }
+  }
+  if (operation === 'node-probe') {
+    const rawRoots = request['allowedRoots'];
+    if (!Array.isArray(rawRoots) || rawRoots.length === 0) {
+      refuse('allowedRoots must contain at least one path.');
+    }
+    const roots: Array<{
+      path: string;
+      freeBytes?: number;
+      totalBytes?: number;
+    }> = [];
+    for (const candidate of rawRoots) {
+      const candidatePath = absolute(candidate);
+      const canonical = await fs.realpath(candidatePath);
+      if (!(await fs.stat(canonical)).isDirectory()) {
+        refuse('Allowed root is not a directory.');
+      }
+      if (
+        within(canonical, stateDirectory) ||
+        within(stateDirectory, canonical)
+      ) {
+        refuse('Runtime state and Workspace roots must not overlap.');
+      }
+      await fs.access(
+        canonical,
+        constants.R_OK | constants.W_OK | constants.X_OK,
+      );
+      let freeBytes: number | undefined;
+      let totalBytes: number | undefined;
+      try {
+        const stats = await fs.statfs(canonical);
+        freeBytes = Number(stats.bavail) * Number(stats.bsize);
+        totalBytes = Number(stats.blocks) * Number(stats.bsize);
+      } catch {
+        // statfs is optional on restricted/virtual mounts.
+      }
+      roots.push({
+        path: canonical,
+        ...(freeBytes !== undefined ? { freeBytes } : {}),
+        ...(totalBytes !== undefined ? { totalBytes } : {}),
+      });
+    }
+    let activeWorkers = 0;
+    try {
+      const entries = await fs.readdir(path.join(stateDirectory, 'resources'), {
+        withFileTypes: true,
+      });
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          activeWorkers += 1;
+        }
+      }
+    } catch {
+      activeWorkers = 0;
+    }
+    return {
+      nodeId,
+      platform: process.platform,
+      nodeVersion: process.version,
+      qwenVersion: await getServeHost().getVersion(),
+      cpuCount: os.cpus().length,
+      loadAvg1m: os.loadavg()[0] ?? 0,
+      totalMemBytes: os.totalmem(),
+      freeMemBytes: os.freemem(),
+      roots,
+      activeWorkers,
+    };
   }
   if (operation === 'probe') {
     const root = absolute(request['root']);

@@ -322,6 +322,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Deployment default approval mode for --managed Hosted Sessions: "default" (default) or "auto-edit". Hosted Workspace Shell disallows "yolo" as the deployment default; select Full Access per session in WebShell.',
       })
+      .option('managed-remote-nodes', {
+        type: 'boolean',
+        description:
+          'Enable dynamic remote SSH compute nodes under --managed while keeping Java listeners on loopback.',
+      })
       .option('managed-web-config', {
         type: 'string',
         requiresArg: true,

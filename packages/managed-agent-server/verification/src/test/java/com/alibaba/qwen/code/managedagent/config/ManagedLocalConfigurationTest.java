@@ -91,6 +91,19 @@ class ManagedLocalConfigurationTest {
                             .hasRootCauseMessage("Hosted Workspace Shell requires Workspace files"
                                     + " and default or auto-edit approval mode");
                 });
+        base.withPropertyValues(
+                "QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED=true",
+                "QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_DYNAMIC_NODES_ENABLED=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var managed = context.getBean(ManagedAgentProperties.class);
+                    assertThat(managed.getRuntimeBroker().getSsh().isEnabled()).isTrue();
+                    assertThat(managed.getRuntimeBroker().getSsh().isDynamicNodesEnabled()).isTrue();
+                    assertThat(managed.getRuntimeBroker().getSsh().getNodes()).isEmpty();
+                    managed.validateWorkspaceFiles();
+                });
+        base.withPropertyValues("QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED=true")
+                .run(context -> assertThat(context).hasFailed());
     }
 
     @Test

@@ -5271,6 +5271,183 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/runtime-nodes/register": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRegisterRuntimeNode",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Registers a dynamic SSH compute node after running a live node-probe over SSH to verify Node.js >= 22, qwen-code version, writable allowedRoots and non-overlapping stateDirectory. Requires a trusted actor and enabled dynamic SSH nodes; answers 404 ssh_runtime_disabled when SSH is off, 403 dynamic_nodes_disabled when dynamic registration is off, and 409 runtime_node_conflict on duplicate nodeId. Sensitive connection fields are encrypted at rest and omitted from the response.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellRuntimeNodeRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Registered dynamic compute node summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellRuntimeNode"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/runtime-nodes/update": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellUpdateRuntimeNode",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Updates mutable fields (displayName, status, maxSessions, maxConcurrentTurns, allowedRoots, labels) of a dynamically registered SSH compute node. Static YAML nodes answer 409 runtime_node_immutable; narrowing allowedRoots while active Workspaces reference the node answers 409 runtime_node_in_use.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellRuntimeNodeUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated dynamic compute node summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellRuntimeNode"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/runtime-nodes/probe": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellProbeRuntimeNode",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Runs an on-demand live SSH health and capacity probe on a dynamically registered compute node and persists the sanitized telemetry snapshot.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellRuntimeNodeTargetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Compute node summary with updated probe status and telemetry.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellRuntimeNode"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/runtime-nodes/remove": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRemoveRuntimeNode",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Removes a dynamically registered compute node and evicts its SSH control socket. Answers 409 runtime_node_immutable for static YAML nodes and 409 runtime_node_in_use when active SSH_LOCAL Workspaces still reference the node.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellRuntimeNodeTargetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Dynamic compute node removal confirmation.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellRuntimeNodeRemoved"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/workspaces/check-directory": {
       "post": {
         "tags": ["WebShell"],
@@ -19324,6 +19501,187 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512
+          },
+          "source": {
+            "type": "string",
+            "enum": ["static", "dynamic"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["ONLINE", "DRAINING", "OFFLINE", "DISABLED"]
+          },
+          "transportKind": {
+            "type": "string",
+            "enum": ["SSH"]
+          },
+          "maxSessions": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxConcurrentTurns": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "lastProbeAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "telemetry": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellRuntimeNodeRegisterRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "nodeId",
+          "sshHost",
+          "nodeExecutable",
+          "qwenEntry",
+          "stateDirectory",
+          "allowedRoots"
+        ],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "displayName": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "sshHost": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "nodeExecutable": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "qwenEntry": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "stateDirectory": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "allowedRoots": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "maxSessions": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "maxConcurrentTurns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 512
+          },
+          "publicationPort": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "qwenVersion": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellRuntimeNodeUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nodeId"],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "displayName": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "status": {
+            "type": "string",
+            "enum": ["ONLINE", "DRAINING", "DISABLED"]
+          },
+          "maxSessions": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "maxConcurrentTurns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 512
+          },
+          "allowedRoots": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellRuntimeNodeTargetRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nodeId"],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellRuntimeNodeRemoved": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nodeId", "removed"],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "removed": {
+            "type": "boolean"
           }
         },
         "x-qwen-implementation-status": "implemented"

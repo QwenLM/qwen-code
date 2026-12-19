@@ -2189,6 +2189,11 @@ public class SurfaceAdmissionAcceptanceTest {
             case WORKSPACE_LIST -> "{}";
             case WORKSPACE_GET -> "{\"workspaceId\":\"ws\"}";
             case RUNTIME_NODE_LIST -> "{}";
+            case RUNTIME_NODE_REGISTER -> "{\"nodeId\":\"node-probe\",\"sshHost\":\"build-01\","
+                    + "\"nodeExecutable\":\"/usr/bin/node\",\"qwenEntry\":\"/usr/bin/qwen\","
+                    + "\"stateDirectory\":\"/var/qwen-state\",\"allowedRoots\":[\"/work\"]}";
+            case RUNTIME_NODE_UPDATE -> "{\"nodeId\":\"node-probe\",\"status\":\"DRAINING\"}";
+            case RUNTIME_NODE_PROBE, RUNTIME_NODE_REMOVE -> "{\"nodeId\":\"node-probe\"}";
             case WORKSPACE_DIRECTORY_CHECK ->
                 "{\"nodeId\":\"node-probe\",\"path\":\"/work/project\"}";
             case WORKSPACE_REGISTER -> "{\"nodeId\":\"node-probe\",\"path\":\"/work/project\","

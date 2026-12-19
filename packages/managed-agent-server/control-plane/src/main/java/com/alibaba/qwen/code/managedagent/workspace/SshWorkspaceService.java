@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.SshWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
+import com.alibaba.qwen.code.managedagent.repository.ComputeNodeStore;
 import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore.Intent;
 import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore.Operation;
@@ -21,6 +22,7 @@ import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeAccess;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeStorage;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -53,37 +55,60 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
     private final ManagedAgentSettings properties;
     private final SshWorkspaceStore store;
     private final Clock clock;
-    private final Map<String, SshSettings.Node> nodes;
+    private final ComputeNodeRegistry registry;
     private final SshConnections connections;
     private final Set<String> running = ConcurrentHashMap.newKeySet();
-    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(32), Thread.ofPlatform().daemon().name("ssh-workspace-", 0).factory());
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 8, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(128), Thread.ofPlatform().daemon().name("ssh-workspace-", 0).factory());
 
     SshWorkspaceService(ManagedAgentSettings properties, SshWorkspaceStore store,
             SshConnections connections) {
-        this(properties, store, connections, Clock.systemUTC());
+        this(properties, store, null, connections, Clock.systemUTC());
+    }
+
+    public SshWorkspaceService(ManagedAgentSettings properties, SshWorkspaceStore store,
+            @Nullable SshConnections connections, Clock clock) {
+        this(properties, store, null, connections, clock);
     }
 
     @Autowired
     public SshWorkspaceService(ManagedAgentSettings properties, SshWorkspaceStore store,
+            @Nullable ComputeNodeStore computeNodeStore,
             @Nullable SshConnections connections, @Qualifier("managedAgentClock") Clock clock) {
         this.properties = properties;
         this.store = store;
         this.connections = connections;
         this.clock = clock;
-        Map<String, SshSettings.Node> catalog = new LinkedHashMap<>();
-        if (RuntimeBackendSelection.from(properties)
-                .includes(RuntimeProviderKinds.SSH_PROCESS)) {
+        boolean sshSelected = RuntimeBackendSelection.from(properties)
+                .includes(RuntimeProviderKinds.SSH_PROCESS);
+        if (sshSelected) {
+            Set<String> seen = ConcurrentHashMap.newKeySet();
             for (var node : properties.getRuntimeBroker().getSsh().getNodes()) {
-                if (catalog.putIfAbsent(node.nodeId(), node) != null) {
+                if (!seen.add(node.nodeId())) {
                     throw new IllegalArgumentException("SSH node IDs must be unique");
                 }
             }
         }
-        this.nodes = Map.copyOf(catalog);
+        this.registry = new ComputeNodeRegistry(
+                sshSelected ? properties.getRuntimeBroker().getSsh() : null,
+                sshSelected ? computeNodeStore : null,
+                clock);
     }
 
-    public record NodeSummary(String nodeId, String displayName) {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record NodeSummary(
+            String nodeId,
+            String displayName,
+            String source,
+            String status,
+            String transportKind,
+            Integer maxSessions,
+            Integer maxConcurrentTurns,
+            Long lastProbeAt,
+            Map<String, Object> telemetry) {
+        public NodeSummary(String nodeId, String displayName) {
+            this(nodeId, displayName, null, null, null, null, null, null, null);
+        }
     }
 
     public record NodePage(boolean supported, List<NodeSummary> data) {
@@ -94,8 +119,23 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
 
     public NodePage list(String tenant, String actor) {
         boolean enabled = configured() && properties.getRuntimeBroker().getSsh().isEnabled();
-        return new NodePage(enabled, enabled ? nodes.values().stream().filter(node -> node.admits(tenant, actor))
-                .map(node -> new NodeSummary(node.nodeId(), node.displayName())).toList() : List.of());
+        return new NodePage(enabled, enabled ? registry.listSummaries(tenant, actor) : List.of());
+    }
+
+    public NodeSummary registerNode(String tenant, String actor, ComputeNodeRegistry.RegisterCommand command) {
+        return registry.register(tenant, actor, command, connections);
+    }
+
+    public NodeSummary updateNode(String tenant, String actor, ComputeNodeRegistry.UpdateCommand command) {
+        return registry.update(tenant, actor, command, connections);
+    }
+
+    public NodeSummary probeNode(String tenant, String actor, String nodeId) {
+        return registry.probe(tenant, actor, nodeId, connections);
+    }
+
+    public void removeNode(String tenant, String actor, String nodeId) {
+        registry.remove(tenant, actor, nodeId, connections);
     }
 
     public Directory check(String tenant, String actor, String nodeId, String path) {
@@ -122,7 +162,7 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
     }
 
     public boolean configured() {
-        return !nodes.isEmpty();
+        return registry.isConfigured();
     }
 
     public SshConnections connections() {
@@ -221,18 +261,11 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
     }
 
     private SshSettings.Node admit(String tenant, String actor, String id) {
-        if (!configured() || !properties.getRuntimeBroker().getSsh().isEnabled()) {
-            throw new ManagedAgentException(404, "ssh_runtime_disabled", "SSH Workspace registration is disabled.");
-        }
-        SshSettings.Node node = nodes.get(id);
-        if (node == null || !node.admits(tenant, actor)) {
-            throw new ManagedAgentException(403, "runtime_node_forbidden", "Runtime node is unavailable.");
-        }
-        return node;
+        return registry.admit(tenant, actor, id);
     }
 
     private SshSettings.Node configuredNode(String id) {
-        var node = nodes.get(id);
+        var node = registry.findNode(id);
         if (node == null) {
             throw unavailable();
         }
@@ -248,8 +281,15 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("cwdRelative", cwd);
         request.put("allowedRoots", node.allowedRoots());
         var result = connections().bootstrap(node.runtimeNode(), request);
-        if (!node.qwenVersion().equals(result.get("qwenVersion"))) {
-            throw new ManagedAgentException(409, "ssh_runtime_version_mismatch", "Remote qwen-code version does not match its pinned version.");
+        String reportedVersion = result.get("qwenVersion") instanceof String version ? version : null;
+        if (reportedVersion == null || reportedVersion.isBlank()) {
+            throw new ManagedAgentException(409, "ssh_runtime_version_mismatch",
+                    "Remote node did not report a qwen-code version.");
+        }
+        if (node.qwenVersion() != null && !node.qwenVersion().isBlank()
+                && !node.qwenVersion().equals(reportedVersion)) {
+            throw new ManagedAgentException(409, "ssh_runtime_version_mismatch",
+                    "Remote qwen-code version does not match its pinned version.");
         }
         if (SshWorkspaceStore.string(SshWorkspaceStore.object(result, "identity"), "root").length() > 512) {
             throw new ManagedAgentException(400, "invalid_request", "Canonical Workspace path exceeds its limit.");
@@ -354,7 +394,7 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             return AcceptanceVerdict.notCommitted(parked.failureCode());
         }
         Intent intent = parked.intent();
-        SshSettings.Node node = nodes.get(intent.nodeId());
+        SshSettings.Node node = registry.findNode(intent.nodeId());
         if (node == null || !node.admits(intent.tenantId(), intent.actorId())) {
             return AcceptanceVerdict.unknown();
         }

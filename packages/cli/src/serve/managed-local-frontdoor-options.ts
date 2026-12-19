@@ -67,6 +67,7 @@ export interface ManagedLocalServeOptions
   hostname?: string;
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
+  remoteNodes?: boolean;
   token?: string;
   tlsCert?: string;
   tlsKey?: string;
@@ -87,6 +88,8 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--managed',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--managed-remote-nodes',
+  '--no-managed-remote-nodes',
   '--port',
   '--hostname',
   '--tls-cert',
@@ -474,6 +477,9 @@ export function buildManagedLocalServeOptionsFromArgv(
     port: argv.port,
     hostname: argv.hostname,
     approvalMode,
+    ...(argv['managed-remote-nodes'] !== undefined
+      ? { remoteNodes: argv['managed-remote-nodes'] }
+      : {}),
     ...(argv['managed-data-dir'] !== undefined
       ? { dataDirectory: argv['managed-data-dir'] }
       : {}),

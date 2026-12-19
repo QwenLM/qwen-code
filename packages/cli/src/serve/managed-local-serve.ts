@@ -156,6 +156,7 @@ export function managedLocalJavaEnvironment(
   models: readonly ManagedLocalModel[] = [],
   approvalMode: ManagedLocalApprovalMode = 'default',
   assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
+  remoteNodes = false,
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
@@ -242,6 +243,13 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'managed-local-v1',
     QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: state.runtimeCredentialKey,
     QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: path.join(directory, 'runtime'),
+    QWEN_MANAGED_AGENT_TOOL_PUBLICATION_SERVICE_BASE_URL: `http://127.0.0.1:${state.javaPort}`,
+    ...(remoteNodes
+      ? {
+          QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_DYNAMIC_NODES_ENABLED: 'true',
+        }
+      : {}),
     QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
     QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: runtime.cliEntry,
     QWEN_HOME: path.join(directory, 'worker-home'),
@@ -606,6 +614,7 @@ export async function runManagedLocalServe(
         models,
         approvalMode,
         assetManifestPaths,
+        options.remoteNodes === true,
       ),
       false,
     );

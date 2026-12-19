@@ -692,6 +692,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/runtime-nodes/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Registers a dynamic SSH compute node after running a live node-probe over SSH to verify Node.js >= 22, qwen-code version, writable allowedRoots and non-overlapping stateDirectory. Requires a trusted actor and enabled dynamic SSH nodes; answers 404 ssh_runtime_disabled when SSH is off, 403 dynamic_nodes_disabled when dynamic registration is off, and 409 runtime_node_conflict on duplicate nodeId. Sensitive connection fields are encrypted at rest and omitted from the response. */
+        post: operations["webShellRegisterRuntimeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/runtime-nodes/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Updates mutable fields (displayName, status, maxSessions, maxConcurrentTurns, allowedRoots, labels) of a dynamically registered SSH compute node. Static YAML nodes answer 409 runtime_node_immutable; narrowing allowedRoots while active Workspaces reference the node answers 409 runtime_node_in_use. */
+        post: operations["webShellUpdateRuntimeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/runtime-nodes/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Runs an on-demand live SSH health and capacity probe on a dynamically registered compute node and persists the sanitized telemetry snapshot. */
+        post: operations["webShellProbeRuntimeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/runtime-nodes/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Removes a dynamically registered compute node and evicts its SSH control socket. Answers 409 runtime_node_immutable for static YAML nodes and 409 runtime_node_in_use when active SSH_LOCAL Workspaces still reference the node. */
+        post: operations["webShellRemoveRuntimeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/check-directory": {
         parameters: {
             query?: never;
@@ -2905,6 +2973,54 @@ export interface components {
         WebShellRuntimeNode: {
             nodeId: string;
             displayName: string;
+            /** @enum {string} */
+            source?: "static" | "dynamic";
+            /** @enum {string} */
+            status?: "ONLINE" | "DRAINING" | "OFFLINE" | "DISABLED";
+            /** @enum {string} */
+            transportKind?: "SSH";
+            maxSessions?: number;
+            maxConcurrentTurns?: number;
+            /** Format: int64 */
+            lastProbeAt?: number;
+            telemetry?: {
+                [key: string]: unknown;
+            };
+        };
+        WebShellRuntimeNodeRegisterRequest: {
+            nodeId: string;
+            displayName?: string;
+            sshHost: string;
+            nodeExecutable: string;
+            qwenEntry: string;
+            stateDirectory: string;
+            allowedRoots: string[];
+            maxSessions?: number;
+            maxConcurrentTurns?: number;
+            publicationPort?: number;
+            qwenVersion?: string;
+            labels?: {
+                [key: string]: string;
+            };
+        };
+        WebShellRuntimeNodeUpdateRequest: {
+            nodeId: string;
+            displayName?: string;
+            /** @enum {string} */
+            status?: "ONLINE" | "DRAINING" | "DISABLED";
+            maxSessions?: number;
+            maxConcurrentTurns?: number;
+            allowedRoots?: string[];
+            labels?: {
+                [key: string]: string;
+            };
+        };
+        WebShellRuntimeNodeTargetRequest: {
+            nodeId: string;
+        };
+        WebShellRuntimeNodeRemoved: {
+            nodeId: string;
+            removed: boolean;
         };
         /** @description Disabled registration returns supported=false and no nodes. This capability controls fresh registration only; existing operation queries remain available. */
         WebShellRuntimeNodePage: {
@@ -5882,6 +5998,131 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellRegisterRuntimeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellRuntimeNodeRegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Registered dynamic compute node summary. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellRuntimeNode"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellUpdateRuntimeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellRuntimeNodeUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated dynamic compute node summary. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellRuntimeNode"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellProbeRuntimeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellRuntimeNodeTargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Compute node summary with updated probe status and telemetry. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellRuntimeNode"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellRemoveRuntimeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellRuntimeNodeTargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Dynamic compute node removal confirmation. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellRuntimeNodeRemoved"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };
