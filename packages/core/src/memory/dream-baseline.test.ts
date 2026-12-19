@@ -13,6 +13,7 @@ import { MemoryManager } from './manager.js';
 import * as planner from './dreamAgentPlanner.js';
 import { getAutoMemoryRoot } from './paths.js';
 import { prepareDreamBaseline } from './dream-baseline.js';
+import { updateProjectMemoryMetadata } from './project-commit.js';
 import {
   getTranscriptDir,
   buildConsolidationTaskPrompt,
@@ -28,8 +29,170 @@ beforeEach(async () => {
 afterEach(async () => {
   Storage.setRuntimeBaseDir(null);
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await fs.rm(project, { recursive: true, force: true });
 });
+function dreamConfig(sessionId: string) {
+  return {
+    getSessionId: () => sessionId,
+    getManagedAutoDreamEnabled: () => true,
+    getStructuredMemoryRecallEnabled: () => false,
+    getMemoryRecallMode: () => 'legacy',
+    getModel: () => 'test',
+  } as unknown as Config;
+}
+
+function schedule(
+  sessionId: string,
+  hours: number,
+  minSessionsBetweenDreams?: number,
+) {
+  return new MemoryManager().scheduleDream({
+    projectRoot: project,
+    sessionId,
+    config: dreamConfig(sessionId),
+    now: new Date(Date.UTC(2026, 0, 1, hours)),
+    minSessionsBetweenDreams,
+  });
+}
+
+const largeTopic = [
+  '---',
+  'type: project',
+  'name: Build',
+  'description: Build notes',
+  '---',
+  '',
+  'x'.repeat(3000),
+].join('\n');
+
+function mockPlanner() {
+  return vi
+    .spyOn(planner, 'planManagedAutoMemoryDreamByAgent')
+    .mockResolvedValue({ status: 'completed', filesTouched: [] });
+}
+
+it('runs a bounded capacity pass even with an empty delta and keeps pending transcripts for regular Dream', async () => {
+  const file = 'large.md';
+  await fs.writeFile(path.join(getAutoMemoryRoot(project), file), largeTopic);
+  const snapshot = new Map([[file, { content: largeTopic }]]);
+  const initial = await prepareDreamBaseline(project, undefined, snapshot, []);
+  await initial!.commit(snapshot, new Set());
+  const plan = mockPlanner();
+  const early = await schedule('first', 0);
+  expect(early.status).toBe('scheduled');
+  expect((await early.promise)?.status).toBe('completed');
+  expect(plan.mock.calls[0]?.[3]?.delta).toEqual({
+    changed: [file],
+    removed: [],
+    transcripts: [],
+  });
+  expect((await schedule('first', 25)).skippedReason).toBe('same_session');
+  expect((await schedule('next', 1)).skippedReason).toBe('min_hours');
+  expect((await schedule('next', 25)).skippedReason).toBe('min_sessions');
+
+  const dir = getTranscriptDir(project);
+  await fs.mkdir(dir, { recursive: true });
+  const pending = 'a'.repeat(32) + '.jsonl';
+  await fs.writeFile(path.join(dir, pending), '{}');
+  await fs.utimes(path.join(dir, pending), 1, 1);
+  const regular = await schedule('next', 25, 1);
+  expect((await regular.promise)?.status).toBe('completed');
+  expect(plan.mock.calls[1]?.[3]?.delta?.transcripts).toEqual([pending]);
+  expect(plan).toHaveBeenCalledTimes(2);
+});
+
+it('does not retry a failed capacity batch across restarts until its content changes', async () => {
+  const file = path.join(getAutoMemoryRoot(project), 'large.md');
+  await fs.writeFile(file, largeTopic);
+  const plan = mockPlanner().mockRejectedValueOnce(
+    new Error('provider unavailable'),
+  );
+  const failed = await schedule('first', 0);
+  expect((await failed.promise)?.status).toBe('failed');
+  expect((await schedule('next', 25)).skippedReason).toBe('min_sessions');
+  await fs.writeFile(file, largeTopic.replace('xxx', 'yyy'));
+  const changed = await schedule('next', 25);
+  expect((await changed.promise)?.status).toBe('completed');
+  expect(plan).toHaveBeenCalledTimes(2);
+});
+
+it('drops a stale capacity scan if another Dream finished before lock acquisition', async () => {
+  await fs.writeFile(
+    path.join(getAutoMemoryRoot(project), 'large.md'),
+    largeTopic,
+  );
+  const now = new Date();
+  const manager = new MemoryManager(async () => {
+    await updateProjectMemoryMetadata(project, now, (meta) => {
+      meta.lastDreamAt = now.toISOString();
+    });
+    return [];
+  });
+  const task = await manager.scheduleDream({
+    projectRoot: project,
+    sessionId: 'first',
+    config: dreamConfig('first'),
+    now,
+  });
+  expect((await task.promise)?.status).toBe('skipped');
+});
+
+it('releases the capacity batch on cancellation', async () => {
+  await fs.writeFile(
+    path.join(getAutoMemoryRoot(project), 'large.md'),
+    largeTopic,
+  );
+  const manager = new MemoryManager();
+  mockPlanner().mockImplementationOnce(async () => {
+    manager.cancelTask(task.taskId!);
+    throw new Error('cancelled');
+  });
+  const task = await manager.scheduleDream({
+    projectRoot: project,
+    sessionId: 'first',
+    config: dreamConfig('first'),
+  });
+  expect((await task.promise)?.status).toBe('cancelled');
+  const retry = await schedule('next', 25);
+  expect((await retry.promise)?.status).toBe('completed');
+});
+
+it('keeps a growth-only batch pending when an ordinary delta covered just one topic', async () => {
+  const root = getAutoMemoryRoot(project);
+  await fs.mkdir(path.join(root, 'pinned'), { recursive: true });
+  await fs.writeFile(path.join(root, 'pinned', 'fixed.md'), largeTopic);
+  const short = largeTopic.replace('x'.repeat(3000), 'Short.');
+  const snapshot = new Map(
+    Array.from(
+      { length: 119 },
+      (_, i) => [i + '.md', { content: short }] as const,
+    ),
+  );
+  await Promise.all(
+    [...snapshot.keys()].map((key) =>
+      fs.writeFile(path.join(root, key), short),
+    ),
+  );
+  expect((await schedule('small', 0)).skippedReason).toBe('min_sessions');
+  const initial = await prepareDreamBaseline(project, undefined, snapshot, []);
+  await initial!.commit(snapshot, new Set());
+  const latest = path.join(root, 'latest.md');
+  await fs.writeFile(latest, short);
+  const next = new Date(Date.now() + 10000);
+  await fs.utimes(latest, next, next);
+  const plan = mockPlanner();
+  const regular = await schedule('regular', 0, 0);
+  expect((await regular.promise)?.status).toBe('completed');
+  expect(plan.mock.calls[0]?.[3]?.delta?.changed).toEqual(['latest.md']);
+  const early = await schedule('next', 25);
+  expect((await early.promise)?.status).toBe('completed');
+  const paths = plan.mock.calls[1]?.[3]?.delta?.changed;
+  expect(paths).toHaveLength(12);
+  expect(paths?.[0]).toBe('latest.md');
+  expect(paths).not.toContain('pinned/fixed.md');
+});
+
 it('recovers the last excluded session across managers despite an old mtime', async () => {
   const dir = getTranscriptDir(project);
   await fs.mkdir(dir, { recursive: true });
@@ -45,16 +208,9 @@ it('recovers the last excluded session across managers despite an old mtime', as
     .mockResolvedValue({ status: 'completed', filesTouched: [] });
   try {
     for (const sessionId of [a, b]) {
-      const config = {
-        getSessionId: () => sessionId,
-        getManagedAutoDreamEnabled: () => true,
-        getStructuredMemoryRecallEnabled: () => false,
-        getMemoryRecallMode: () => 'legacy',
-        getModel: () => 'test',
-      } as unknown as Config;
       const task = await new MemoryManager().scheduleDream({
         projectRoot: project,
-        config,
+        config: dreamConfig(sessionId),
         sessionId,
         minHoursBetweenDreams: 0,
         minSessionsBetweenDreams: 1,
