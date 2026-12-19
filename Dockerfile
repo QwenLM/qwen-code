@@ -2,9 +2,9 @@
 # Digest-pinned: integration_docker builds on the shared ECS pool, whose
 # docker daemon image store persists across jobs — a co-resident job can
 # retag a mutable base tag with a poisoned image, but a digest cannot be
-# moved by `docker tag`. Bump the digest together with the tag.
+# moved by `docker tag`. Sync the new digest to GHCR before updating both stages.
 # ratchet:docker.io/library/node:22-slim
-FROM docker.io/library/node:22-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS builder
+FROM ghcr.io/qwenlm/qwen-code-mirror/node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS builder
 
 # Optional apt mirror for the layer below. Empty keeps deb.debian.org, which is
 # what release builds and local sandbox builds use; the E2E leg passes a
@@ -98,7 +98,7 @@ RUN set -e; \
 # Runtime stage
 # Digest-pinned for the same reason as the builder stage above.
 # ratchet:docker.io/library/node:22-slim
-FROM docker.io/library/node:22-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM ghcr.io/qwenlm/qwen-code-mirror/node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
 
 ARG SANDBOX_NAME="qwen-code-sandbox"
 ARG CLI_VERSION_ARG

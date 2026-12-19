@@ -26,8 +26,9 @@ import java.util.regex.Pattern;
 public final class ManagedSchema {
     public static final String FLYWAY_LOCATION = "classpath:db/managed-schema";
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
+    // V1 changes in place until the first formal release; re-pin with every change (#21129).
     public static final String FROZEN_V1_SHA256 =
-            "85590281f21469d830b00e2bdc34a072cf1d1580984d8038252f9b1348aa19bc";
+            "f0d1fcaf07fbf17c95869a57629bef8eda6609c659c60541a5e94e9ccab7977b";
 
     private static final String MIGRATION_PATTERN = "classpath*:db/managed-schema/**";
     private static final Pattern MIGRATION_NAME =
@@ -138,11 +139,11 @@ public final class ManagedSchema {
     public static Set<String> canonicalTargetTables(List<MigrationScript> scripts) {
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         Set<String> baselineTables = targetTables(List.of(ordered.getFirst()));
-        if (!baselineTables.equals(ManagedSchemaContract.TABLES)) {
+        if (!baselineTables.equals(ManagedSchemaContract.TABLES_V1)) {
             throw new IllegalStateException(
-                    "V1 baseline table declarations differ from ManagedSchemaContract.TABLES");
+                    "V1 baseline table declarations differ from ManagedSchemaContract.TABLES_V1");
         }
-        return ordered.size() == 1 ? ManagedSchemaContract.TABLES : targetTables(ordered);
+        return ordered.size() == 1 ? ManagedSchemaContract.TABLES_V1 : targetTables(ordered);
     }
 
     public static Set<String> targetTables(List<MigrationScript> scripts) {
@@ -194,8 +195,8 @@ public final class ManagedSchema {
                             + FROZEN_V1_SHA256
                             + ", got "
                             + actual
-                            + ". Do not edit V1__managed_schema.sql in place; add an"
-                            + " incremental V2__<description>.sql migration instead.");
+                            + ". Re-pin FROZEN_V1_SHA256 together with any V1__managed_schema.sql"
+                            + " change, and recreate catalogs created from an earlier V1.");
         }
     }
 

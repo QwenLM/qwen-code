@@ -5,7 +5,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application } from 'express';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
@@ -53,7 +55,9 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
-  agentCollaborationEnabledFor?: (workspaceCwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
+    forPass?: () => (workspaceCwd: string) => boolean;
+  };
   hostedHarness?: HostedHarnessCapabilities;
 }
 
@@ -99,6 +103,7 @@ export function registerCapabilitiesRoutes(
       ? configuredPollIntervalMs
       : 5_000;
   let cached: CachedCapabilitiesResponse | undefined;
+  let checkFirstTask = !deps.hostedHarness;
 
   app.get('/capabilities', (req, res) => {
     const entries = deps.workspaceRegistry
@@ -121,6 +126,11 @@ export function registerCapabilitiesRoutes(
     );
     const permissionPolicy =
       activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy;
+    const agentCollaborationEnabledFor =
+      agentCollaborationFeature && deps.agentCollaborationEnabledFor
+        ? (deps.agentCollaborationEnabledFor.forPass?.() ??
+          deps.agentCollaborationEnabledFor)
+        : undefined;
     const workspaceSnapshots = entries.map((entry) => {
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
@@ -132,7 +142,7 @@ export function registerCapabilitiesRoutes(
         workspaceGeneration: activeRuntime?.generationGuard?.id,
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
-            deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
+            agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
           : undefined,
         workflowsEnabled: workflowsEnabledForRuntime(
           activeRuntime,
@@ -145,7 +155,29 @@ export function registerCapabilitiesRoutes(
       };
     });
 
+    let firstTaskAvailable = false;
+    if (
+      checkFirstTask &&
+      activePrimary?.trusted &&
+      !activePrimary.routeFileSystemFactory.sshWorkspace &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getGlobalQwenDir() &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getRuntimeBaseDir() &&
+      workspaceSnapshots.every(
+        ({ entry, kind }) => entry.primary || kind === 'live',
+      )
+    ) {
+      try {
+        firstTaskAvailable = !lstatSync(Storage.getProjectsDir(), {
+          throwIfNoEntry: false,
+        });
+      } catch {
+        // An inaccessible store is not a fresh home.
+      }
+      checkFirstTask = firstTaskAvailable;
+    }
+
     const cacheKey = JSON.stringify([
+      firstTaskAvailable,
       deps.workspaceRegistry.revision ?? null,
       features,
       permissionPolicy ?? null,
@@ -160,6 +192,7 @@ export function registerCapabilitiesRoutes(
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
         runtimeRemoval ? snapshot.entry.removable : null,
+        snapshot.entry.startup === true,
         snapshot.kind ?? null,
       ]),
     ]);
@@ -167,6 +200,7 @@ export function registerCapabilitiesRoutes(
     if (!cached || cached.cacheKey !== cacheKey) {
       const envelope: CapabilitiesEnvelope = {
         v: CAPABILITIES_SCHEMA_VERSION,
+        ...(firstTaskAvailable && { firstTaskAvailable: true }),
         ...(deps.hostedHarness ? { hostedHarness: deps.hostedHarness } : {}),
         protocolVersions: getServeProtocolVersions(),
         ...(deps.qwenCodeVersion
@@ -244,6 +278,7 @@ export function registerCapabilitiesRoutes(
             : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(snapshot.entry.startup ? { startup: true } : {}),
           ...(snapshot.kind ? { kind: snapshot.kind } : {}),
         })),
         supportedLanguages: deps.languageCodes,

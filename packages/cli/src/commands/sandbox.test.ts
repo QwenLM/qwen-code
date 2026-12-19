@@ -18,11 +18,11 @@ const mocks = vi.hoisted(() => ({
   stdout: vi.fn(),
   stderr: vi.fn(),
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.settings,
   createMinimalSettings: mocks.minimal,
 }));
-vi.mock('../config/sandboxConfig.js', () => ({
+vi.mock('@qwen-code/serve/support/config/sandboxConfig.js', () => ({
   loadSandboxConfig: mocks.legacy,
 }));
 vi.mock('../config/execution-sandbox-config.js', () => ({
@@ -42,7 +42,7 @@ vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell-policy.js', () => ({
 vi.mock('@qwen-code/qwen-code-core/sandbox/execute-sandbox.js', () => ({
   executeSandbox: mocks.execute,
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: mocks.stderr,
 }));

@@ -767,7 +767,7 @@ function testLinuxReleaseLegsHaveGlibcContracts() {
     if (leg.rpm === 'true') {
       assert.match(
         leg.container,
-        /^(?:docker\.io|quay\.io)\/[^@]+@sha256:[0-9a-f]{64}$/,
+        /^(?:docker\.io|quay\.io|ghcr\.io\/qwenlm\/qwen-code-mirror)\/[^@]+@sha256:[0-9a-f]{64}$/,
         `${leg.name} must use a digest-pinned container`,
       );
       assert.doesNotMatch(
@@ -2592,14 +2592,11 @@ function testBootstrapBridgeConfiguration() {
   // A registered command must be granted by at least one desktop capability:
   // bootstrap commands stay on the local page, while Web Shell commands are
   // reachable only from the daemon-served page.
-  const granted = new Set(
-    [...capability.permissions, ...webShellCapability.permissions].map(
-      (entry) => (typeof entry === 'string' ? entry : entry.identifier),
-    ),
-  );
   for (const command of listed) {
+    const permission = `allow-${command.replaceAll('_', '-')}`;
     assert.ok(
-      granted.has(`allow-${command.replaceAll('_', '-')}`),
+      capability.permissions.includes(permission) ||
+        webShellCapability.permissions.includes(permission),
       `A desktop capability must grant ${command}.`,
     );
   }
@@ -2613,9 +2610,10 @@ function testBootstrapBridgeConfiguration() {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
-  // The Web Shell can open URLs, change zoom, manage the Conversations
-  // folder, and persist its catalogs. Workspace, updater, and log commands
-  // stay bootstrap-only.
+  // The daemon-served page reaches the external-URL opener, the zoom
+  // shortcut, the desktop Conversations-folder setting (#19428), the live Web
+  // Preview origin registration (#21395), and the shell-state catalogs. The
+  // workspace, updater, and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2626,6 +2624,7 @@ function testBootstrapBridgeConfiguration() {
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
+    'allow-set-web-preview-origin',
     'allow-shell-state-read',
     'allow-shell-state-write',
   ]);

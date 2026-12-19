@@ -2,7 +2,12 @@
 import './styles/globals.css';
 import React from 'react';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
-import { StandaloneContext } from './config/standalone';
+import { PromptLinkContext, StandaloneContext } from './config/standalone';
+import {
+  listenForPromptLinks,
+  type ParsedPromptLink,
+  takePromptLink,
+} from './utils/prompt-link';
 import {
   ALL_CHAT_HEADER_ITEMS,
   type WebShellChatHeaderItem,
@@ -45,7 +50,18 @@ import {
   normalizeLanguage,
   type WebShellLanguage,
 } from './i18n';
+import { useCareMode } from './care-mode/useCareMode';
 import { WebShellThemeId, type WebShellTheme } from './themeContext';
+import {
+  BrowserAppearanceContext,
+  useBrowserAppearance,
+} from './themes/useBrowserAppearance';
+import {
+  paintDocument,
+  readMode,
+  resolveMode,
+  readAppearance,
+} from './themes/browser-theme';
 import { DEFAULT_BRAND_NAME, type WebShellResolvedBrand } from './brandContext';
 import { inferStandaloneBasePath } from './utils/sessionPath';
 import {
@@ -67,13 +83,12 @@ const INVALID_DAEMON_TARGET =
 const STANDALONE_COMPOSER_TOOLBAR_ADDITIONS = ['addMenu', 'plan'] as const;
 
 const LANGUAGE_STORAGE_KEY = 'qwen-code-web-shell-language';
-const THEME_STORAGE_KEY = 'qwen-code-web-shell-theme';
 const BRAND_STORAGE_KEY = 'qwen-code-web-shell-brand';
 const MACOS_TITLEBAR_CLASS = 'qwen-code-macos-titlebar';
 
 /**
  * Cached for index.html's pre-paint script so a renamed deployment does not
- * flash the built-in title on every load. Mirrors THEME_STORAGE_KEY.
+ * flash the built-in title on every load. Mirrors the browser theme preference.
  */
 interface StoredBrand {
   title?: string;
@@ -127,44 +142,6 @@ function hasMacOSOverlayTitlebar(): boolean {
   );
 }
 
-function parseTheme(value: string | null): WebShellTheme | undefined {
-  if (value === WebShellThemeId.Dark || value === WebShellThemeId.Light) {
-    return value;
-  }
-  return undefined;
-}
-
-function getThemeFromUrl(): WebShellTheme | undefined {
-  const theme = new URLSearchParams(window.location.search).get('theme');
-  return parseTheme(theme);
-}
-
-function readStoredTheme(): WebShellTheme | undefined {
-  try {
-    return parseTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
-  } catch {
-    return undefined;
-  }
-}
-
-function storeTheme(theme: WebShellTheme): void {
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Ignore storage failures in private browsing or locked-down browsers.
-  }
-}
-
-/**
- * The standalone entry's own opinion on the theme: an explicit `?theme=`
- * param or a value the user previously chose in-app. `undefined` means "no
- * opinion" — App then resolves the daemon's effective `ui.theme` setting
- * instead of being shadowed by a built-in default (#11955).
- */
-function getInitialTheme(): WebShellTheme | undefined {
-  return getThemeFromUrl() ?? readStoredTheme();
-}
-
 function readStoredLanguage(): WebShellLanguage | undefined {
   try {
     const raw = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
@@ -183,7 +160,7 @@ function storeLanguage(language: WebShellLanguage): void {
 }
 
 /**
- * Same "no opinion" contract as getInitialTheme(): only an explicit
+ * Same "no opinion" contract as the theme preference: only an explicit
  * `?language=`/`?lang=` param or a stored in-app choice counts. Without one,
  * App falls through to the daemon's effective `general.language` setting.
  */
@@ -254,8 +231,10 @@ export function StandaloneApp({
   daemonToken,
   managedAgentProvider: providedManagedAgentProvider,
   enableDeploymentUpgrade,
+  canForkLocalToManaged,
 }: {
   enableDeploymentUpgrade?: boolean;
+  canForkLocalToManaged?: boolean;
   daemonToken?: string;
   managedAgentProvider?: ManagedAgentProvider;
 }) {
@@ -264,9 +243,9 @@ export function StandaloneApp({
   // The entry's own opinion — an explicit URL param or a stored in-app
   // choice. Passed down as the `theme`/`language` host props; `undefined`
   // lets App resolve the daemon's effective settings instead (#11955).
-  const [theme, setTheme] = useState<WebShellTheme | undefined>(() =>
-    getInitialTheme(),
-  );
+  const browser = useBrowserAppearance();
+  const { enabled: careMode } = useCareMode();
+  const { theme, appearance, chooseMode: handleThemeChange } = browser;
   const [language, setLanguage] = useState<WebShellLanguage | undefined>(() =>
     getInitialLanguage(),
   );
@@ -275,9 +254,10 @@ export function StandaloneApp({
   // the value App resolved from settings and reports through
   // onThemeResolved/onLanguageResolved. Kept out of the props so a
   // settings-derived value never latches as a host override.
-  const [documentTheme, setDocumentTheme] = useState<WebShellTheme>(
-    () => theme ?? WebShellThemeId.Dark,
+  const [resolvedTheme, setDocumentTheme] = useState<WebShellTheme>(
+    WebShellThemeId.Dark,
   );
+  const documentTheme = theme ?? resolvedTheme;
   const [documentLanguage, setDocumentLanguage] = useState<WebShellLanguage>(
     () => language ?? normalizeLanguage(navigator.language),
   );
@@ -309,31 +289,15 @@ export function StandaloneApp({
   // the effective theme so mobile status bars / overscroll backgrounds stay
   // consistent when the user toggles or when ?theme= lands via URL. While
   // settings have not resolved yet, retain index.html's pre-paint default.
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.remove('theme-dark', 'theme-light', 'dark');
-    root.classList.add(`theme-${documentTheme}`);
-    root.classList.toggle('dark', documentTheme === WebShellThemeId.Dark);
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute(
-        'content',
-        documentTheme === 'light' ? '#ffffff' : '#0d0d0d',
-      );
-    }
-  }, [documentTheme]);
+  React.useLayoutEffect(() => {
+    paintDocument(documentTheme, appearance, careMode);
+  }, [documentTheme, appearance, careMode]);
   useEffect(() => {
     const root = document.documentElement;
     root.lang = documentLanguage;
     root.dir = languageDirection(documentLanguage);
   }, [documentLanguage]);
-  // A user's in-app choice becomes the entry's own opinion: it overrides
-  // settings on later loads and is persisted for the pre-paint script.
-  const handleThemeChange = useCallback((nextTheme: WebShellTheme) => {
-    setTheme(nextTheme);
-    setDocumentTheme(nextTheme);
-    storeTheme(nextTheme);
-  }, []);
+
   const handleLanguageChange = useCallback((nextLanguage: WebShellLanguage) => {
     setLanguage(nextLanguage);
     setDocumentLanguage(nextLanguage);
@@ -382,7 +346,8 @@ export function StandaloneApp({
               // is carried — a settings-derived value is left out so the
               // reloaded page keeps following settings.json.
               const url = new URL(window.location.href);
-              if (theme !== undefined) url.searchParams.set('theme', theme);
+              if (theme !== undefined && browser.mode !== 'system')
+                url.searchParams.set('theme', theme);
               if (language !== undefined)
                 url.searchParams.set('language', language);
               window.history.replaceState(window.history.state, '', url);
@@ -405,7 +370,9 @@ export function StandaloneApp({
         language={documentLanguage}
         options={{ defaultEnabled: true }}
       >
-        <StandaloneContext.Provider value={true}>
+        <BrowserAppearanceContext.Provider value={browser}>
+          {/* prettier-ignore */}
+          <StandaloneContext.Provider value={true}>
           <WorkspaceHostsEnabled.Provider value={true}>
             <DaemonTargetProvider>
               <FocusedDaemonWorkspaceProvider bootToken={daemonToken}>
@@ -415,6 +382,8 @@ export function StandaloneApp({
                   chromeLanguage={documentLanguage}
                   webShellProps={{
                     theme,
+                    themePresets: appearance,
+                    onThemePresetChange: browser.choosePreset,
                     onThemeChange: handleThemeChange,
                     onThemeResolved: handleThemeResolved,
                     language,
@@ -423,6 +392,7 @@ export function StandaloneApp({
                     onBrandResolved: handleBrandResolved,
                     managedAgentProvider,
                     enableDeploymentUpgrade,
+                    canForkLocalToManaged,
                     sidebar: {
                       enabled: true,
                       showLive: true,
@@ -484,8 +454,59 @@ export function StandaloneApp({
             </DaemonTargetProvider>
           </WorkspaceHostsEnabled.Provider>
         </StandaloneContext.Provider>
+        </BrowserAppearanceContext.Provider>
       </BrowserTurnNotifications>
     </ErrorBoundary>
+  );
+}
+
+export function resolvePromptLinkBoot(
+  takeLink: () => ParsedPromptLink | undefined,
+  {
+    managedApp,
+    requestedDaemonTarget,
+  }: {
+    managedApp: boolean;
+    requestedDaemonTarget: string;
+  },
+): {
+  initialPromptLink?: ParsedPromptLink;
+  promptLinksEnabled: boolean;
+} {
+  const promptLinksEnabled = !managedApp && !requestedDaemonTarget;
+  const promptLink = managedApp ? undefined : takeLink();
+  return {
+    initialPromptLink: promptLinksEnabled ? promptLink : undefined,
+    promptLinksEnabled,
+  };
+}
+
+export function LocalStandaloneApp({
+  token,
+  initialPromptLink,
+  promptLinksEnabled,
+}: {
+  token?: string;
+  initialPromptLink?: ParsedPromptLink;
+  promptLinksEnabled: boolean;
+}) {
+  const [link, setLink] = useState(initialPromptLink);
+  useEffect(
+    () =>
+      listenForPromptLinks(
+        (nextLink) => setLink(nextLink),
+        () => promptLinksEnabled,
+      ),
+    [promptLinksEnabled],
+  );
+  const pendingLink = useMemo(
+    () => (link ? { link, dismiss: () => setLink(undefined) } : null),
+    [link],
+  );
+  return (
+    <PromptLinkContext.Provider value={pendingLink}>
+      <StandaloneApp daemonToken={token} />
+    </PromptLinkContext.Provider>
   );
 }
 
@@ -497,6 +518,10 @@ async function main() {
     window.history.replaceState(window.history.state, '', url);
   }
   const baseUrl = DAEMON_BASE_URL || window.location.origin;
+  const promptLinkBoot = resolvePromptLinkBoot(takePromptLink, {
+    managedApp: MANAGED_APP,
+    requestedDaemonTarget: REQUESTED_DAEMON_TARGET,
+  });
   const storedToken = INVALID_DAEMON_TARGET
     ? undefined
     : getDaemonToken(baseUrl);
@@ -566,7 +591,8 @@ async function main() {
         // opinion" (undefined) and lets the daemon's settings win.
         language={bootLanguage}
         initialAddress={REQUESTED_DAEMON_TARGET || baseUrl}
-        theme={getInitialTheme()}
+        theme={resolveMode(readMode())}
+        appearance={readAppearance()}
         invalidTarget={INVALID_DAEMON_TARGET}
         unconfirmedTarget={unconfirmedDaemonTarget}
       >
@@ -576,13 +602,18 @@ async function main() {
               {(managedAgentProvider, enableDeploymentUpgrade) => (
                 <StandaloneApp
                   enableDeploymentUpgrade={enableDeploymentUpgrade}
+                  canForkLocalToManaged
                   daemonToken={token}
                   managedAgentProvider={managedAgentProvider}
                 />
               )}
             </ManagedStandaloneApp>
           ) : (
-            <StandaloneApp daemonToken={token} />
+            <LocalStandaloneApp
+              token={token}
+              initialPromptLink={promptLinkBoot.initialPromptLink}
+              promptLinksEnabled={promptLinkBoot.promptLinksEnabled}
+            />
           )
         }
       </StandaloneAuth>

@@ -1143,6 +1143,20 @@ describe('qwen-triage tmux workflow', () => {
     expect(
       matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
     ).toBe(true);
+    // So do the text helpers that moved out of textUtils.
+    expect(matches(['packages/serve/src/support/utils/terminal-text.ts'])).toBe(
+      true,
+    );
+    // So does the history gap notice, which moved with the ACP history replay.
+    expect(
+      matches(['packages/serve/src/support/ui/utils/history-gap-notice.ts']),
+    ).toBe(true);
+    // So do the session export modules.
+    expect(
+      matches([
+        'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ]),
+    ).toBe(true);
     // So do the moved voice modules.
     for (const file of [
       'packages/serve/src/support/ui/voice/voice-stream-session.ts',
@@ -7060,7 +7074,10 @@ describe('qwen-triage verify hardening round 2', () => {
           "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
           "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
           "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
-          "  else if (method === 'PUT') console.log(JSON.stringify({commit:{sha:'c'.repeat(40)}}));",
+          "  else if (method === 'PUT') {",
+          '    fs.readFileSync(0);',
+          "    console.log(JSON.stringify({commit:{sha:'c'.repeat(40)}}));",
+          '  }',
           '  else process.exit(2);',
           '} else {',
           "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
@@ -7305,7 +7322,10 @@ describe('qwen-triage verify hardening round 2', () => {
           "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
           "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
           "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
-          "  else if (method === 'PUT') console.log(JSON.stringify({commit:{sha:'d'.repeat(40)}}));",
+          "  else if (method === 'PUT') {",
+          '    fs.readFileSync(0);',
+          "    console.log(JSON.stringify({commit:{sha:'d'.repeat(40)}}));",
+          '  }',
           '  else process.exit(2);',
           '} else {',
           "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
@@ -7560,7 +7580,10 @@ describe('qwen-triage verify hardening round 2', () => {
           "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
           "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
           "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
-          "  else if (method === 'PUT') console.log(JSON.stringify({commit:{sha:'e'.repeat(40)}}));",
+          "  else if (method === 'PUT') {",
+          '    fs.readFileSync(0);',
+          "    console.log(JSON.stringify({commit:{sha:'e'.repeat(40)}}));",
+          '  }',
           '  else process.exit(2);',
           '} else {',
           "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
@@ -9105,7 +9128,11 @@ describe('qwen-triage verify hardening round 2', () => {
       'utf8',
     );
     expect(globalsCss).toContain('@supports (-webkit-touch-callout: none)');
-    expect(globalsCss).toContain('font-size: 16px;');
+    // The auto-zoom floor is scale-aware: still 16px at the standard font
+    // scale, and never capped back down to 16px at the larger presets.
+    expect(globalsCss).toContain(
+      'font-size: max(16px, var(--web-shell-text-base, 14px));',
+    );
 
     const serveCommand = readFileSync(
       'packages/cli/src/commands/serve.ts',

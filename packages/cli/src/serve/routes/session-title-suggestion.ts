@@ -161,6 +161,26 @@ export function registerSessionTitleSuggestionRoutes(
         );
         if (abortController.signal.aborted || res.writableEnded) return;
         assertCurrent?.();
+        if (!result.title && result.reason && result.reason !== 'aborted') {
+          const context = { route, sessionId, reason: result.reason };
+          if (
+            result.reason === 'rate_limited' ||
+            result.reason === 'auth_error' ||
+            result.reason === 'network_error' ||
+            result.reason === 'timeout' ||
+            result.reason === 'invalid_response' ||
+            result.reason === 'model_error' ||
+            result.reason === 'no_model' ||
+            result.reason === 'no_client'
+          ) {
+            daemonLog?.warn('session title suggestion unavailable', context);
+          } else {
+            daemonLog?.info(
+              'session title suggestion returned no title',
+              context,
+            );
+          }
+        }
         res.status(200).json(result);
       });
     } catch (err) {

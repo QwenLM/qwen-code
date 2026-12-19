@@ -52,14 +52,14 @@ export interface SessionPrActionsRouteDeps {
   refreshBootWaitMs?: number;
 }
 
-interface ActionHttpError {
+export interface ActionHttpError {
   status: 400 | 403 | 404 | 409 | 422 | 502 | 503;
   code: string;
   message: string;
   retryable: boolean;
 }
 
-function mapActionFailureToHttp(
+export function mapActionFailureToHttp(
   reason: GitHubPrActionFailureReason,
   rawMessage: string,
   workspaceCwd: string,
@@ -143,7 +143,7 @@ function mapActionFailureToHttp(
   }
 }
 
-function sendActionError(res: Response, error: ActionHttpError): void {
+export function sendActionError(res: Response, error: ActionHttpError): void {
   res.status(error.status).json({
     error: error.message,
     code: error.code,
@@ -151,7 +151,7 @@ function sendActionError(res: Response, error: ActionHttpError): void {
   });
 }
 
-function parsePrNumberParam(req: Request, res: Response): number | null {
+export function parsePrNumberParam(req: Request, res: Response): number | null {
   const rawNumber = req.params['number'] ?? '';
   const prNumber = Number(rawNumber);
   if (!/^[1-9]\d*$/.test(rawNumber) || !Number.isSafeInteger(prNumber)) {
@@ -164,11 +164,11 @@ function parsePrNumberParam(req: Request, res: Response): number | null {
   return prNumber;
 }
 
-type ResolveBoundPrOutcome =
+export type ResolveBoundPrOutcome =
   | { kind: 'ok'; binding: SessionPr; target: GitHubPullRequestTarget }
   | { kind: 'error'; error: ActionHttpError };
 
-async function resolveBoundGitHubPrForAction(
+export async function resolveBoundGitHubPrForAction(
   runtime: WorkspaceRuntime,
   sessionId: string,
   prNumber: number,
@@ -302,7 +302,7 @@ async function awaitWithTimeout(
   }
 }
 
-async function refreshBoundPrBestEffort(
+export async function refreshBoundPrBestEffort(
   req: Request,
   runtime: WorkspaceRuntime,
   sessionId: string,
@@ -334,7 +334,7 @@ async function refreshBoundPrBestEffort(
   }
 }
 
-function createRequestAbortScope(res: Response): {
+export function createRequestAbortScope(res: Response): {
   signal: AbortSignal;
   dispose: () => void;
 } {

@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
+import {
+  summarizeDiskHeadroom,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
+import type { HostMemorySnapshot } from './host-memory-monitor.js';
+import type { HostResourceLimitsSnapshot } from './host-resource-limits.js';
 import type { LoadAdmissionSnapshot } from './load-admission.js';
 import type {
   DaemonStatusIssue,
@@ -42,7 +47,9 @@ export interface DaemonStatusHealthResponse {
       pressure: DaemonStatusHealthMemoryPressure;
     };
     loadAdmission?: LoadAdmissionSnapshot;
+    hostMemory?: HostMemorySnapshot;
     diskSpace?: DiskSpaceSnapshot;
+    hostResources?: HostResourceLimitsSnapshot;
   };
 }
 
@@ -60,6 +67,8 @@ function compactDiskSpaceForHealth(
   diskSpace: DiskSpaceSnapshot | undefined,
 ): DiskSpaceSnapshot | undefined {
   if (!diskSpace) return undefined;
+  const headroom =
+    diskSpace.headroom ?? summarizeDiskHeadroom(diskSpace.mounts);
   return {
     enabled: diskSpace.enabled,
     level: diskSpace.level,
@@ -68,6 +77,7 @@ function compactDiskSpaceForHealth(
       ? { tickSampledAtMs: diskSpace.tickSampledAtMs }
       : {}),
     mounts: diskSpace.mounts.filter((mount) => mount.level !== 'ok'),
+    ...(headroom ? { headroom } : {}),
   };
 }
 
@@ -80,7 +90,9 @@ export function buildDaemonStatusHealthResponse(input: {
   activity: DaemonStatusHealthActivity;
   memoryPressure?: DaemonStatusHealthMemoryPressure;
   loadAdmission?: LoadAdmissionSnapshot;
+  hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
 }): DaemonStatusHealthResponse {
   const diskSpace = compactDiskSpaceForHealth(input.diskSpace);
   return {
@@ -103,7 +115,9 @@ export function buildDaemonStatusHealthResponse(input: {
         ? { memory: { pressure: input.memoryPressure } }
         : {}),
       ...(input.loadAdmission ? { loadAdmission: input.loadAdmission } : {}),
+      ...(input.hostMemory ? { hostMemory: input.hostMemory } : {}),
       ...(diskSpace ? { diskSpace } : {}),
+      ...(input.hostResources ? { hostResources: input.hostResources } : {}),
     },
   };
 }
@@ -114,7 +128,9 @@ export function buildBootstrapDaemonStatusHealthResponse(input: {
   qwenCodeVersion?: string;
   runId?: string;
   runtimeError?: string;
+  hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
 }): DaemonStatusHealthResponse {
   const diskSpace = compactDiskSpaceForHealth(input.diskSpace);
   return {
@@ -141,7 +157,9 @@ export function buildBootstrapDaemonStatusHealthResponse(input: {
         lastActivityAt: null,
         idleSinceMs: null,
       },
+      ...(input.hostMemory ? { hostMemory: input.hostMemory } : {}),
       ...(diskSpace ? { diskSpace } : {}),
+      ...(input.hostResources ? { hostResources: input.hostResources } : {}),
     },
   };
 }

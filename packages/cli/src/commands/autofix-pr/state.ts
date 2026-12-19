@@ -85,6 +85,7 @@ export interface AutofixPrState {
   /** `prepare --autonomous`: records that autonomous execution was authorized
    * at start (only allowed when `authorCanPush === true`). */
   autonomous?: true;
+  strict?: boolean;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -112,6 +113,14 @@ export interface AutofixPrState {
    * is adopted from elsewhere). `reply` requires `lastPush` to match both
    * `head` and the round's snapshot before resolving review threads. */
   lastPush?: { sha: string; snapshotRoundId: string };
+  /** Head SHA `sync` found already checked out in this worktree/checkout and
+   * already on the remote (`alreadyOnRemote: true`, e.g. an out-of-band
+   * `git push` or a timed-out push whose short `ls-remote` check also timed
+   * out). Cleared on any later head move or push, and never set by a
+   * fast-forward `sync` performed itself. It proves the commit was present
+   * here, not that this checkout created it — another client can pull one in
+   * — so `push --adopt` also requires `createdInCheckout`. */
+  alreadyOnRemoteSha?: string;
   /** Head SHA the last round summary was posted for. */
   summarizedSha?: string;
   /** Whether the PR author could push to the base repository (`prepare`). */
@@ -296,11 +305,18 @@ export function withKnownHead(
   head: string,
 ): AutofixPrState {
   // Adopting a head from outside `push` invalidates any earlier round's push
-  // evidence so a branch rollback to a previously pushed SHA cannot pass for
-  // a push made by the current round.
+  // and out-of-band adoption evidence so a branch rollback or someone else's
+  // push cannot pass for a push made by the current round.
   let base = state;
-  if (head !== state.lastKnownHeadSha && state.lastPush !== undefined) {
-    const { lastPush: _dropped, ...rest } = state;
+  if (
+    head !== state.lastKnownHeadSha &&
+    (state.lastPush !== undefined || state.alreadyOnRemoteSha !== undefined)
+  ) {
+    const {
+      lastPush: _dropped,
+      alreadyOnRemoteSha: _droppedAdopted,
+      ...rest
+    } = state;
     base = rest;
   }
   if (base.pushedShas.includes(head) || !base.failingChecks?.length) {
@@ -1228,6 +1244,15 @@ export function stateDefect(state: AutofixPrState): string | null {
   ) {
     return 'lastPush';
   }
+  if (
+    state.alreadyOnRemoteSha !== undefined &&
+    !(
+      typeof state.alreadyOnRemoteSha === 'string' &&
+      SHA_RE.test(state.alreadyOnRemoteSha)
+    )
+  ) {
+    return 'alreadyOnRemoteSha';
+  }
   // `schedule` puts these into the scheduled task's prompt.
   if (state.watch !== undefined && !isWatchOptions(state.watch)) {
     return 'watch';
@@ -1307,6 +1332,9 @@ export function stateDefect(state: AutofixPrState): string | null {
     !(Number.isInteger(state.maxPushes) && state.maxPushes >= 1)
   ) {
     return 'maxPushes';
+  }
+  if (state.strict !== undefined && typeof state.strict !== 'boolean') {
+    return 'strict';
   }
   if (state.autonomous !== undefined && state.autonomous !== true) {
     return 'autonomous';

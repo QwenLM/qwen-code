@@ -24,6 +24,7 @@ import {
   readOutputLanguagePreference,
 } from '../utils/side-query-output-language.js';
 import { runSideQuery } from '../utils/sideQuery.js';
+import { classifyRetryError } from '../utils/retryErrorClassification.js';
 import { stripTerminalControlSequences } from '../utils/terminalSafe.js';
 import { SESSION_TITLE_MAX_LENGTH } from './sessionService.js';
 
@@ -146,7 +147,12 @@ const TRAILING_PAIRED_BRACKETS_RE =
  *   Often means the model is too small or the conversation text is
  *   meaningless (e.g., only tool calls).
  * - `aborted`: AbortSignal fired (user pressed Ctrl-C / new session / switch).
- * - `model_error`: the LLM call threw — rate limit, auth, network, etc.
+ * - `rate_limited`: the model endpoint throttled or exhausted its quota.
+ * - `auth_error`: the model endpoint rejected credentials or permissions.
+ * - `network_error`: the model endpoint could not be reached.
+ * - `timeout`: the model request timed out.
+ * - `invalid_response`: the model returned an empty or schema-invalid reply.
+ * - `model_error`: the LLM call threw for an unclassified reason.
  */
 export type SessionTitleFailureReason =
   | 'no_fast_model'
@@ -155,7 +161,70 @@ export type SessionTitleFailureReason =
   | 'empty_history'
   | 'empty_result'
   | 'aborted'
+  | 'rate_limited'
+  | 'auth_error'
+  | 'network_error'
+  | 'timeout'
+  | 'invalid_response'
   | 'model_error';
+
+const MAX_ERROR_CAUSE_DEPTH = 4;
+
+function classifyTitleModelError(err: unknown): SessionTitleFailureReason {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    message.startsWith('Invalid side query response:') ||
+    message === 'API returned an empty response for generateJson.'
+  ) {
+    return 'invalid_response';
+  }
+  if (
+    (err instanceof Error && err.name === 'TimeoutError') ||
+    /\b(?:timed? out|timeout)\b/i.test(message)
+  ) {
+    return 'timeout';
+  }
+
+  let current: unknown = err;
+  for (let depth = 0; depth <= MAX_ERROR_CAUSE_DEPTH; depth++) {
+    const classification = classifyRetryError(current);
+    const reason = classification.reason;
+    if (reason === 'aborted') return 'aborted';
+    if (
+      reason === 'rate-limit' ||
+      reason === 'allocated-quota-exceeded' ||
+      reason === 'capacity-overload' ||
+      reason === 'qwen-oauth-free-tier-quota' ||
+      classification.statusCode === 429
+    ) {
+      return 'rate_limited';
+    }
+    if (
+      reason === 'auth-error' ||
+      classification.statusCode === 401 ||
+      classification.statusCode === 403
+    ) {
+      return 'auth_error';
+    }
+    if (
+      classification.statusCode === 408 ||
+      classification.transportCode === 'ETIMEDOUT'
+    ) {
+      return 'timeout';
+    }
+    if (
+      reason === 'network-error' ||
+      reason === 'transport-error' ||
+      reason === 'empty-body-4xx' ||
+      classification.transportCode !== undefined
+    ) {
+      return 'network_error';
+    }
+    current = current instanceof Error ? current.cause : undefined;
+    if (current === undefined) break;
+  }
+  return 'model_error';
+}
 
 export type SessionTitleOutcome =
   | { ok: true; title: string; modelUsed: string }
@@ -312,7 +381,7 @@ export async function tryGenerateSessionTitleFromHistory(
       `Session title generation failed: ${err instanceof Error ? err.message : String(err)}`,
     );
     if (abortSignal.aborted) return { ok: false, reason: 'aborted' };
-    return { ok: false, reason: 'model_error' };
+    return { ok: false, reason: classifyTitleModelError(err) };
   }
 }
 
@@ -359,7 +428,7 @@ export async function tryGenerateSessionTitle(
       `Session title generation failed: ${err instanceof Error ? err.message : String(err)}`,
     );
     if (abortSignal.aborted) return { ok: false, reason: 'aborted' };
-    return { ok: false, reason: 'model_error' };
+    return { ok: false, reason: classifyTitleModelError(err) };
   }
 }
 

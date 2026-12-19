@@ -1,5 +1,9 @@
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import {
+  diagnoseRemoteConnection,
+  type RemoteConnectionFailure,
+} from '../daemon/connection-diagnosis.js';
+import {
   useCallback,
   useEffect,
   useRef,
@@ -30,6 +34,9 @@ import {
 } from '../config/workspace-hosts';
 import type { WebShellLanguage } from '../i18n';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
+import { readCareMode } from '../care-mode/care-mode';
+import { resolvePreset, editStyle, type Appearance } from '../themes/presets';
+import { buildOAuthLoginUrlForHref } from '../utils/oauth-login-url.js';
 import { Button } from './ui/button';
 import {
   Card,
@@ -42,7 +49,10 @@ import {
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Spinner } from './ui/spinner';
-import { DaemonConnectionHelp } from './DaemonConnectionHelp';
+import {
+  CopyPageOriginButton,
+  DaemonConnectionHelp,
+} from './DaemonConnectionHelp';
 
 // A probe must give up well before the SDK's own 30s fetch timeout
 // (DaemonClient DEFAULT_FETCH_TIMEOUT_MS) so the gate keeps retrying while the
@@ -53,6 +63,17 @@ const RETRY_DELAY_MS = 2_000;
 // may ask for minutes, which would park the gate screen far past operator
 // patience; re-probing at the ceiling is cheap and self-correcting.
 const MAX_RETRY_DELAY_MS = 30_000;
+// Config-class remote failures (origin/CORS policy) cannot heal from rapid
+// re-probing, so they keep a slow fixed cadence that still reconnects once the
+// target is fixed. Network/cert failures back off exponentially to the ceiling.
+const REMOTE_CONFIG_RETRY_DELAY_MS = 15_000;
+const REMOTE_BACKOFF_DELAYS_MS = [
+  RETRY_DELAY_MS,
+  4_000,
+  8_000,
+  15_000,
+  MAX_RETRY_DELAY_MS,
+] as const;
 
 interface PublicOAuthProvider {
   id: string;
@@ -81,7 +102,11 @@ interface AuthCopy {
   addressChanged: string;
   confirmTarget: string;
   remoteHint: string;
-  remoteUnreachable: string;
+  remoteOriginDenied: (origin: string) => string;
+  remoteCrossOriginBlocked: (origin: string) => string;
+  remoteNetworkOrCert: string;
+  remoteAllowedProbeFailed: string;
+  openTargetAddress: string;
   switchUnavailable: string;
   addressLabel: string;
   tokenLabel: string;
@@ -113,8 +138,15 @@ const EN_COPY: AuthCopy = {
   connecting: 'Connecting…',
   starting: 'Daemon is starting…',
   unreachable: 'Cannot reach the daemon. Retrying…',
-  remoteUnreachable:
-    'Cannot reach the daemon. Retrying… The browser cannot distinguish a network, certificate, or cross-origin failure. See remote connection setup below.',
+  remoteOriginDenied: (origin) =>
+    `The target daemon refused this page’s origin: ${origin} (CORS). Add this origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target daemon, then retry.`,
+  remoteCrossOriginBlocked: (origin) =>
+    `The target daemon is reachable, but the cross-origin request was blocked (CORS/preflight). This usually means the target daemon does not allow this page’s origin ${origin}, or the target is an older version. Add the origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target; if it is already added and still fails, upgrade the target daemon.`,
+  remoteNetworkOrCert:
+    'Cannot connect: the network is unreachable, or the target certificate is not trusted by this browser. Open the target address in a new tab to confirm any certificate prompt, check the network, then retry.',
+  remoteAllowedProbeFailed:
+    'The target daemon is reachable and this page’s origin is allowed, but the connection probe failed. Check proxy settings or the target daemon version, then retry.',
+  openTargetAddress: 'Open target in new tab',
   notReady: 'Daemon is not ready. Retrying…',
   startFailed: 'Daemon failed to start.',
   invalidToken:
@@ -168,8 +200,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connecting: '正在連線…',
     starting: '守護程序正在啟動…',
     unreachable: '無法訪問守護程序，正在重試…',
-    remoteUnreachable:
-      '無法連線守護程序，正在重試… 瀏覽器無法區分網路、證書或跨域失敗，請檢視下方的遠端連線配置說明。',
+    remoteOriginDenied: (origin) =>
+      `目標 daemon 拒絕了目前頁面來源：${origin}（CORS）。請在目標 daemon 的「設定 → 連線 → 高級連線設定 → 額外頁面來源」加入這一行後重試。`,
+    remoteCrossOriginBlocked: (origin) =>
+      `目標 daemon 可抵達，但跨來源請求被拒（CORS/預檢）。通常是目標 daemon 未允許目前頁面來源 ${origin}，或目標版本較舊。請在目標「設定 → 連線 → 高級連線設定 → 額外頁面來源」加入該來源；若已加入仍失敗，請升級目標 daemon。`,
+    remoteNetworkOrCert:
+      '無法建立連線：網路不可達，或目標憑證不被本瀏覽器信任。可在新分頁開啟目標位址確認憑證提示，並檢查網路後重試。',
+    remoteAllowedProbeFailed:
+      '目標 daemon 可抵達且頁面來源已被允許，但連線探測未通過。請檢查代理設定或目標 daemon 版本後重試。',
+    openTargetAddress: '在新分頁開啟目標位址',
     notReady: '守護程序尚未就緒，正在重試…',
     startFailed: '守護程序啟動失敗。',
     invalidToken:
@@ -212,8 +251,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connecting: '正在连接…',
     starting: '守护进程正在启动…',
     unreachable: '无法访问守护进程，正在重试…',
-    remoteUnreachable:
-      '无法连接守护进程，正在重试… 浏览器无法区分网络、证书或跨域失败，请查看下方的远程连接配置说明。',
+    remoteOriginDenied: (origin) =>
+      `目标 daemon 拒绝了当前页面来源：${origin}（CORS）。请在目标 daemon 的「设置 → 连接 → 高级连接设置 → 额外页面来源」加入这一行后重试。`,
+    remoteCrossOriginBlocked: (origin) =>
+      `目标 daemon 可达，但跨源请求被拒（CORS/预检）。通常是目标 daemon 未允许当前页面来源 ${origin}，或目标版本较旧。请在目标「设置 → 连接 → 高级连接设置 → 额外页面来源」加入该来源；若已加入仍失败，请升级目标 daemon。`,
+    remoteNetworkOrCert:
+      '无法建立连接：网络不可达，或目标证书不被本浏览器信任。可在新标签页打开目标地址确认证书提示，并检查网络后重试。',
+    remoteAllowedProbeFailed:
+      '目标 daemon 可达且页面来源已被允许，但连接探测未通过。请检查代理设置或目标 daemon 版本后重试。',
+    openTargetAddress: '在新标签页打开目标地址',
     notReady: '守护进程尚未就绪，正在重试…',
     startFailed: '守护进程启动失败。',
     invalidToken:
@@ -256,8 +302,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connecting: 'Подключение…',
     starting: 'Демон запускается…',
     unreachable: 'Не удаётся связаться с демоном. Повторная попытка…',
-    remoteUnreachable:
-      'Не удаётся связаться с демоном. Повторная попытка… Браузер не различает сетевой, сертификатный или cross-origin сбой. См. настройку удалённого подключения ниже.',
+    remoteOriginDenied: (origin) =>
+      `Целевой демон отклонил источник этой страницы: ${origin} (CORS). Добавьте этот источник в разделе «Настройки → Подключения → Расширенные настройки подключения → Дополнительные источники страниц» на целевом демоне и повторите попытку.`,
+    remoteCrossOriginBlocked: (origin) =>
+      `Целевой демон доступен, но кросс-доменный запрос заблокирован (CORS/предварительный запрос). Обычно это означает, что целевой демон не разрешает источник этой страницы ${origin} или работает более старая версия. Добавьте источник в разделе «Настройки → Подключения → Расширенные настройки подключения → Дополнительные источники страниц» на целевом демоне; если он уже добавлен и ошибка сохраняется, обновите целевой демон.`,
+    remoteNetworkOrCert:
+      'Не удалось подключиться: сеть недоступна или браузер не доверяет сертификату целевого демона. Откройте целевой адрес в новой вкладке, чтобы проверить предупреждение о сертификате, проверьте сеть и повторите попытку.',
+    remoteAllowedProbeFailed:
+      'Целевой демон доступен, а источник страницы разрешён, но проверка подключения не прошла. Проверьте настройки прокси или версию целевого демона и повторите попытку.',
+    openTargetAddress: 'Открыть целевой адрес в новой вкладке',
     notReady: 'Демон ещё не готов. Повторная попытка…',
     startFailed: 'Демону не удалось запуститься.',
     invalidToken:
@@ -310,8 +363,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connecting: 'جارٍ الاتصال…',
     starting: 'الخادم الخفي قيد التشغيل…',
     unreachable: 'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة…',
-    remoteUnreachable:
-      'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة… لا يستطيع المتصفح التمييز بين فشل الشبكة أو الشهادة أو المصادر المشتركة. راجع إعداد الاتصال البعيد أدناه.',
+    remoteOriginDenied: (origin) =>
+      `رفض الخادم الخفي الهدف أصل هذه الصفحة: ${origin} (CORS). أضف هذا الأصل ضمن «الإعدادات → الاتصالات → إعدادات الاتصال المتقدمة → أصول صفحات إضافية» على الخادم الخفي الهدف، ثم أعد المحاولة.`,
+    remoteCrossOriginBlocked: (origin) =>
+      `الخادم الخفي الهدف متاح، لكن الطلب عبر المصادر مرفوض (CORS/الطلب التمهيدي). يعني ذلك عادةً أن الخادم الخفي الهدف لا يسمح بأصل هذه الصفحة ${origin}، أو أن إصداره أقدم. أضف الأصل ضمن «الإعدادات → الاتصالات → إعدادات الاتصال المتقدمة → أصول صفحات إضافية» على الهدف؛ إذا كان مضافاً بالفعل وما زال يفشل، فحدّث الخادم الخفي الهدف.`,
+    remoteNetworkOrCert:
+      'تعذر الاتصال: الشبكة غير متاحة، أو شهادة الهدف غير موثوقة في هذا المتصفح. افتح عنوان الهدف في علامة تبويب جديدة لتأكيد أي تحذير للشهادة، وتحقق من الشبكة ثم أعد المحاولة.',
+    remoteAllowedProbeFailed:
+      'الخادم الخفي الهدف متاح وأصل الصفحة مسموح به، لكن فحص الاتصال لم ينجح. تحقق من إعدادات الوكيل أو إصدار الخادم الخفي الهدف ثم أعد المحاولة.',
+    openTargetAddress: 'فتح عنوان الهدف في علامة تبويب جديدة',
     notReady: 'الخادم الخفي غير جاهز بعد. جارٍ إعادة المحاولة…',
     startFailed: 'فشل بدء تشغيل الخادم الخفي.',
     invalidToken:
@@ -357,6 +417,47 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
   },
 };
 
+function remoteFailureMessage(
+  copy: AuthCopy,
+  failure: RemoteConnectionFailure,
+  origin: string,
+): string {
+  switch (failure) {
+    case 'origin-denied':
+      return copy.remoteOriginDenied(origin);
+    case 'cross-origin-blocked':
+      return copy.remoteCrossOriginBlocked(origin);
+    case 'network-or-cert':
+      return copy.remoteNetworkOrCert;
+    case 'allowed-probe-failed':
+      return copy.remoteAllowedProbeFailed;
+  }
+}
+
+function nextRemoteFailureRetry(
+  failure: RemoteConnectionFailure,
+  step: number,
+): { delayMs: number; step: number } {
+  switch (failure) {
+    case 'origin-denied':
+    case 'cross-origin-blocked':
+      return { delayMs: REMOTE_CONFIG_RETRY_DELAY_MS, step };
+    case 'network-or-cert':
+    case 'allowed-probe-failed': {
+      const index = Math.min(step, REMOTE_BACKOFF_DELAYS_MS.length - 1);
+      return {
+        delayMs: REMOTE_BACKOFF_DELAYS_MS[index],
+        step: Math.min(index + 1, REMOTE_BACKOFF_DELAYS_MS.length - 1),
+      };
+    }
+  }
+}
+
+type HelpContext =
+  | { kind: 'remote-failure'; failure: RemoteConnectionFailure }
+  | { kind: 'policy-blocked' }
+  | { kind: 'mixed-content' };
+
 function consumeOAuthErrorFromUrl(): string | undefined {
   try {
     const url = new URL(window.location.href);
@@ -386,19 +487,8 @@ function resolveOAuthErrorCopy(copy: AuthCopy, code: string): string {
 }
 
 function buildOAuthLoginUrl(baseUrl: string, providerId: string): string {
-  let returnTo = '/';
-  try {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('oauth_error');
-    const candidate = `${url.pathname}${url.search}`;
-    if (candidate.startsWith('/') && !candidate.startsWith('//')) {
-      returnTo = candidate;
-    }
-  } catch {
-    returnTo = '/';
-  }
-  const root = baseUrl.replace(/\/+$/, '');
-  return `${root}/auth/oauth/login/${encodeURIComponent(providerId)}?returnTo=${encodeURIComponent(returnTo)}`;
+  const href = typeof window === 'undefined' ? '' : window.location.href;
+  return buildOAuthLoginUrlForHref(baseUrl, providerId, href);
 }
 
 /** `Retry-After` in milliseconds (delta-seconds or HTTP-date), or undefined. */
@@ -419,6 +509,7 @@ export function StandaloneAuth({
   initialAddress = baseUrl,
   language = 'en',
   theme = WebShellThemeId.Dark,
+  appearance,
   invalidTarget = false,
   unconfirmedTarget = false,
   pairingFailed = false,
@@ -435,6 +526,7 @@ export function StandaloneAuth({
   language?: WebShellLanguage;
   /** Selects the theme palette the app root will apply after mount. */
   theme?: WebShellTheme;
+  appearance?: Appearance;
   invalidTarget?: boolean;
   /** The daemon came from a link to an origin this browser has not used. */
   unconfirmedTarget?: boolean;
@@ -486,6 +578,7 @@ export function StandaloneAuth({
   const [busy, setBusy] = useState(
     !awaitingPairing && !awaitingOAuthRetry && !invalidTarget && !confirming,
   );
+  const [helpContext, setHelpContext] = useState<HelpContext | null>(null);
   // Focus the token field only when entering a token is the pending step: an
   // invalid or unconfirmed target asks for the address (or a trust decision)
   // first, and the token input's later autoFocus would otherwise win focus.
@@ -569,7 +662,13 @@ export function StandaloneAuth({
   // told apart from a 401 against something the operator just typed.
   const initialCandidateRef = useRef(initialToken ?? '');
   const controllerRef = useRef<AbortController | null>(null);
+  const diagnosisControllerRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteFailureStepRef = useRef(0);
+  const remoteFailureCacheRef = useRef<{
+    failure: RemoteConnectionFailure;
+  } | null>(null);
+  const retryBaseUrlRef = useRef(baseUrl);
   // Read through a ref so a language change re-labels the gate without
   // re-probing the daemon.
   const copyRef = useRef(copy);
@@ -582,22 +681,32 @@ export function StandaloneAuth({
   const retireProbe = useCallback(() => {
     controllerRef.current?.abort();
     controllerRef.current = null;
+    diagnosisControllerRef.current?.abort();
+    diagnosisControllerRef.current = null;
     if (timerRef.current !== null) clearTimeout(timerRef.current);
     timerRef.current = null;
   }, []);
 
   const connect = useCallback(
     async (candidate: string) => {
+      if (retryBaseUrlRef.current !== baseUrl) {
+        retryBaseUrlRef.current = baseUrl;
+        remoteFailureStepRef.current = 0;
+        remoteFailureCacheRef.current = null;
+      }
       if (isDaemonMixedContent(baseUrl)) {
         setBusy(false);
         setNeedsToken(false);
+        setHelpContext({ kind: 'mixed-content' });
         setStatus(copyRef.current.mixedContent);
         return;
       }
+      const operatorProbe = operatorProbeRef.current;
       const controller = new AbortController();
       controllerRef.current = controller;
-      if (operatorProbeRef.current) {
+      if (operatorProbe) {
         operatorProbeRef.current = false;
+        remoteFailureStepRef.current = 0;
         setBusy(true);
         // Reset the live region too: keeping the previous outcome (e.g.
         // "Invalid or expired token…") on screen for the whole in-flight
@@ -606,6 +715,7 @@ export function StandaloneAuth({
         // known. The automatic retry leaves both alone, so the transient
         // copy and an enabled button survive the whole cold start.
         setStatus(copyRef.current.connecting);
+        setHelpContext(null);
       }
       const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
       // Transient failures re-probe on their own and leave the button enabled,
@@ -641,6 +751,7 @@ export function StandaloneAuth({
         } else if (response.status === 401) {
           setBusy(false);
           setNeedsToken(true);
+          setHelpContext(null);
           void loadOAuthConfig(!candidate && !pairingFailed);
           // A rejected stored/fragment credential must not stay pre-filled in
           // the masked input or persisted in sessionStorage: recovery replaces
@@ -669,15 +780,45 @@ export function StandaloneAuth({
                 : copyRef.current.enterToken,
           );
         } else if (response.status === 403) {
-          setBusy(false);
-          setNeedsToken(false);
-          setStatus(copyRef.current.policyBlocked);
+          const body: unknown = await response.json().catch(() => undefined);
+          if (controllerRef.current !== controller) return;
+          const code =
+            typeof body === 'object' && body !== null
+              ? (body as { code?: unknown }).code
+              : undefined;
+          if (code === 'cors_origin_denied') {
+            const retry = nextRemoteFailureRetry(
+              'origin-denied',
+              remoteFailureStepRef.current,
+            );
+            remoteFailureStepRef.current = retry.step;
+            remoteFailureCacheRef.current = { failure: 'origin-denied' };
+            setNeedsToken(false);
+            setHelpContext({
+              kind: 'remote-failure',
+              failure: 'origin-denied',
+            });
+            retryIn(
+              retry.delayMs,
+              remoteFailureMessage(
+                copyRef.current,
+                'origin-denied',
+                window.location.origin,
+              ),
+            );
+          } else {
+            setBusy(false);
+            setNeedsToken(false);
+            setHelpContext({ kind: 'policy-blocked' });
+            setStatus(copyRef.current.policyBlocked);
+          }
         } else {
           // The daemon discriminates permanent startup failure by body.code,
           // not by the absence of Retry-After: front proxies and the rate
           // limiter also emit bare 503/429, which are transient here.
           const body: unknown = await response.json().catch(() => undefined);
           if (controllerRef.current !== controller) return;
+          setHelpContext(null);
           const code =
             typeof body === 'object' && body !== null
               ? (body as { code?: unknown }).code
@@ -704,13 +845,51 @@ export function StandaloneAuth({
           }
         }
       } catch {
+        clearTimeout(timeout);
         // Network error, or our own timeout abort. An abort from a manual
-        // retry or from unmount is caught by retryIn's ownership check.
+        // retry or from unmount has already lost ownership.
+        if (controllerRef.current !== controller) return;
+        if (baseUrl === window.location.origin) {
+          setHelpContext(null);
+          retryIn(RETRY_DELAY_MS, copyRef.current.unreachable);
+          return;
+        }
+        let failure: RemoteConnectionFailure;
+        const cachedFailure = remoteFailureCacheRef.current?.failure;
+        if (!operatorProbe && cachedFailure) {
+          failure = cachedFailure;
+        } else {
+          const diagnosisController = new AbortController();
+          diagnosisControllerRef.current = diagnosisController;
+          try {
+            failure = await diagnoseRemoteConnection(
+              baseUrl,
+              diagnosisController.signal,
+            );
+          } catch {
+            return;
+          } finally {
+            if (diagnosisControllerRef.current === diagnosisController) {
+              diagnosisControllerRef.current = null;
+            }
+          }
+          if (controllerRef.current !== controller) return;
+          remoteFailureCacheRef.current = { failure };
+        }
+        if (controllerRef.current !== controller) return;
+        const retry = nextRemoteFailureRetry(
+          failure,
+          remoteFailureStepRef.current,
+        );
+        remoteFailureStepRef.current = retry.step;
+        setHelpContext({ kind: 'remote-failure', failure });
         retryIn(
-          RETRY_DELAY_MS,
-          baseUrl === window.location.origin
-            ? copyRef.current.unreachable
-            : copyRef.current.remoteUnreachable,
+          retry.delayMs,
+          remoteFailureMessage(
+            copyRef.current,
+            failure,
+            window.location.origin,
+          ),
         );
       } finally {
         clearTimeout(timeout);
@@ -759,12 +938,23 @@ export function StandaloneAuth({
     !confirming &&
     !awaitingPairing &&
     Boolean(initialToken);
+  const presetId = resolvePreset(theme, appearance?.[theme]);
+  const careMode = readCareMode();
+  const gateStyle = editStyle(
+    presetId,
+    appearance?.overrides?.[presetId],
+    careMode,
+  );
   if (verifyingBootCredential) {
     return (
       <div
         data-web-shell-root
         data-web-shell-shadcn
         data-web-shell-gate
+        data-web-shell-preset={presetId}
+        data-web-shell-care-mode={careMode || undefined}
+        data-web-shell-ui-font={appearance?.overrides?.[presetId]?.font}
+        style={gateStyle}
         lang={language}
         dir={language === 'ar' ? 'rtl' : 'ltr'}
         className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${
@@ -802,6 +992,10 @@ export function StandaloneAuth({
       data-web-shell-root
       data-web-shell-shadcn
       data-web-shell-gate
+      data-web-shell-preset={presetId}
+      data-web-shell-care-mode={careMode || undefined}
+      data-web-shell-ui-font={appearance?.overrides?.[presetId]?.font}
+      style={gateStyle}
       lang={language}
       dir={language === 'ar' ? 'rtl' : 'ltr'}
       className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${
@@ -870,12 +1064,14 @@ export function StandaloneAuth({
                 event.preventDefault();
                 if (!normalizedAddress) {
                   setBusy(false);
+                  setHelpContext(null);
                   setStatus(copy.invalidAddress);
                   return;
                 }
                 if (isDaemonMixedContent(normalizedAddress)) {
                   retireProbe();
                   setBusy(false);
+                  setHelpContext({ kind: 'mixed-content' });
                   setStatus(copy.mixedContent);
                   return;
                 }
@@ -893,6 +1089,7 @@ export function StandaloneAuth({
                       : onChangeTarget(normalizedAddress, candidate);
                   if (switched === false) {
                     setBusy(false);
+                    setHelpContext(null);
                     setStatus(copy.switchUnavailable);
                   }
                   return;
@@ -920,6 +1117,7 @@ export function StandaloneAuth({
                     retireProbe();
                     setConfirming(true);
                     setBusy(false);
+                    setHelpContext(null);
                     setStatus(copy.addressChanged);
                     setAddress(event.target.value);
                     setToken('');
@@ -957,14 +1155,25 @@ export function StandaloneAuth({
               </Button>
             </form>
           )}
+          {helpContext?.kind === 'remote-failure' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <CopyPageOriginButton language={language} />
+              <Button variant="outline" size="sm" asChild>
+                <a href={baseUrl} target="_blank" rel="noopener noreferrer">
+                  {copy.openTargetAddress}
+                </a>
+              </Button>
+            </div>
+          )}
           {normalizedAddress &&
             normalizedAddress !== window.location.origin && (
               <DaemonConnectionHelp
                 language={language}
-                expanded={
-                  status === copy.remoteUnreachable ||
-                  status === copy.policyBlocked ||
-                  status === copy.mixedContent
+                expanded={helpContext !== null}
+                failure={
+                  helpContext?.kind === 'remote-failure'
+                    ? helpContext.failure
+                    : undefined
                 }
               />
             )}

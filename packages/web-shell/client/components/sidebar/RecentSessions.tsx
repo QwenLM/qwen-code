@@ -23,6 +23,7 @@ import {
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
+import { sessionFamilyEntries } from './session-family-time';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -47,9 +48,12 @@ function isCancelled(signal: AbortSignal) {
   return signal.aborted || isHidden();
 }
 
-function isRecentSession(session: DaemonSessionSummary) {
+function isRecentSession(
+  session: DaemonSessionSummary,
+  includeChildren = false,
+) {
   return !(
-    session.parentSessionId ||
+    (!includeChildren && session.parentSessionId) ||
     session.isArchived ||
     session.isPinned ||
     session.sourceType === 'qwen-live' ||
@@ -77,33 +81,47 @@ export function sortRecentSessions(
   entries: RecentSessionEntry[],
   sortBy?: SessionSort,
 ) {
-  const unique = new Map<string, RecentSessionEntry>();
-  for (const entry of entries) {
-    const { session } = entry;
-    if (!isRecentSession(session)) continue;
-    unique.set(JSON.stringify([entry.workspaceCwd, session.sessionId]), entry);
+  const unique = new Map<
+    string,
+    { entry: RecentSessionEntry; time: number; height: number }
+  >();
+  const candidates = entries.filter(({ session }) =>
+    isRecentSession(session, true),
+  );
+  const resolved = sessionFamilyEntries(
+    candidates.map(({ session, workspaceCwd }) =>
+      workspaceCwd === undefined ? session : { ...session, workspaceCwd },
+    ),
+    sortBy,
+  );
+  for (const [index, entry] of candidates.entries()) {
+    const result = resolved[index]!;
+    if (result.session.parentSessionId) continue;
+    const sessionKey = JSON.stringify([
+      entry.workspaceCwd,
+      result.session.sessionId,
+    ]);
+    unique.set(sessionKey, {
+      entry: {
+        ...entry,
+        session: {
+          ...entry.session,
+          groupSortAt: result.session.groupSortAt,
+        },
+      },
+      time: result.time,
+      height: result.height,
+    });
   }
-  const activity = (session: DaemonSessionSummary) =>
-    sortBy === 'lastUserPromptAt'
-      ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
-        ? Date.parse(session.lastUserPromptAt!)
-        : Number.MIN_SAFE_INTEGER
-      : sortBy === 'recencyAt' || sortBy === 'createdAt'
-        ? Date.parse(session[sortBy] ?? session.createdAt ?? '') || 0
-        : Math.max(
-            Date.parse(session.updatedAt ?? '') || 0,
-            Date.parse(session.createdAt ?? '') || 0,
-          );
-  return [...unique.values()]
+  return [...unique.entries()]
     .sort(
-      (a, b) =>
-        activity(b.session) - activity(a.session) ||
-        (sortBy === 'createdAt' &&
-          a.session.sessionId.localeCompare(b.session.sessionId)) ||
-        JSON.stringify([a.workspaceCwd, a.session.sessionId]).localeCompare(
-          JSON.stringify([b.workspaceCwd, b.session.sessionId]),
-        ),
+      ([keyA, a], [keyB, b]) =>
+        b.time - a.time ||
+        b.height - a.height ||
+        a.entry.session.sessionId.localeCompare(b.entry.session.sessionId) ||
+        keyA.localeCompare(keyB),
     )
+    .map(([, item]) => item.entry)
     .slice(0, LIMIT);
 }
 
@@ -497,6 +515,7 @@ async function readBatchedWorkspacePages(
 
 interface RecentSessionsProps {
   sortBy?: SessionSort;
+  groupByParent?: boolean;
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
@@ -526,10 +545,18 @@ interface RecentSessionsProps {
   newSessionDisabled: boolean;
   renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
   onVisibleRowsChange?: (keys: string) => void;
+  /** Reports the standalone summaries this list already fetches, so the
+   * sidebar can count them for the Event Inbox badge without a new fetch.
+   * Emits the last-known set on each completed load while `includeStandalone`
+   * is true, and `null` when disabled, reset, or unmounted. */
+  onStandaloneSessionsChange?: (
+    sessions: readonly DaemonSessionSummary[] | null,
+  ) => void;
 }
 
 export function RecentSessions({
   sortBy,
+  groupByParent = false,
   client,
   workspaces,
   includeStandalone,
@@ -545,6 +572,7 @@ export function RecentSessions({
   refreshPaused = false,
   renderSession,
   onVisibleRowsChange,
+  onStandaloneSessionsChange,
   onNewSession,
   newSessionDisabled,
 }: RecentSessionsProps) {
@@ -572,6 +600,10 @@ export function RecentSessions({
     ((dirtyWorkspaces?: ReadonlySet<string>) => void) | undefined
   >(undefined);
   const lastLiveStateTokenRef = useRef(liveStateChangeToken);
+  // Read through a ref so a changing callback identity never tears down and
+  // restarts the load/poll effect.
+  const onStandaloneSessionsChangeRef = useRef(onStandaloneSessionsChange);
+  onStandaloneSessionsChangeRef.current = onStandaloneSessionsChange;
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
     batchUnsupportedClientRef.current = undefined;
   }
@@ -597,6 +629,7 @@ export function RecentSessions({
     setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+    onStandaloneSessionsChangeRef.current?.(null);
   }, [
     client,
     workspaceKey,
@@ -604,7 +637,15 @@ export function RecentSessions({
     sourceMetadataEnabled,
     organizationEnabled,
     sortBy,
+    groupByParent,
   ]);
+
+  useEffect(
+    () => () => {
+      onStandaloneSessionsChangeRef.current?.(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -690,9 +731,13 @@ export function RecentSessions({
       inFlight = new AbortController();
       const { signal } = inFlight;
       try {
-        const workspaceOptions = {
+        const activeOptions = {
           archiveState: 'active' as const,
           ...(sortBy !== undefined ? { sortBy } : {}),
+        };
+        const workspaceOptions = {
+          ...activeOptions,
+          ...(groupByParent ? { groupByParent: true } : {}),
           ...(organizationEnabled
             ? { view: 'organized' as const, group: 'all' }
             : {}),
@@ -715,8 +760,7 @@ export function RecentSessions({
             (cursor) =>
               client.listStandaloneSessionsPage(
                 {
-                  archiveState: 'active',
-                  ...(sortBy !== undefined ? { sortBy } : {}),
+                  ...activeOptions,
                   pageSize: PAGE_SIZE,
                   cursor,
                 },
@@ -776,6 +820,11 @@ export function RecentSessions({
         const shouldFetchStandalone = includeStandalone && !targeted;
 
         let anyFailed = false;
+        // A rejected fetch empties the cache for the list's own error state,
+        // but that empty array must not be reported as a real standalone
+        // result: it would overwrite the other attention source's healthy
+        // report instead of falling back to it.
+        let standaloneFetchRejected = false;
         if (useBatch) {
           const [batchResult, standaloneResult] = await Promise.all([
             cwdsToFetch.length > 0
@@ -821,6 +870,7 @@ export function RecentSessions({
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneFetchRejected = true;
             standaloneEntriesCache = [];
           }
         } else {
@@ -852,6 +902,7 @@ export function RecentSessions({
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneFetchRejected = true;
             standaloneEntriesCache = [];
           }
         }
@@ -871,6 +922,11 @@ export function RecentSessions({
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
         setLoading(false);
+        onStandaloneSessionsChangeRef.current?.(
+          includeStandalone && !standaloneFetchRejected
+            ? standaloneEntriesCache.map((entry) => entry.session)
+            : null,
+        );
       } finally {
         inFlight = undefined;
         lastLoadCompletedAt = Date.now();
@@ -941,6 +997,7 @@ export function RecentSessions({
     sourceMetadataEnabled,
     organizationEnabled,
     liveStateCoversWorkspaces,
+    groupByParent,
     sortBy,
     expanded,
     refreshPaused,
@@ -987,6 +1044,7 @@ export function RecentSessions({
         .filter((row) => row.node !== null)
     : [];
   const rows = renderableRows.slice(0, visibleCount);
+  const showEmpty = expanded && !loading && !failed && entries.length === 0;
   const visibleKeys = JSON.stringify(rows.map((row) => row.key));
   useEffect(() => {
     onVisibleRowsChange?.(visibleKeys);
@@ -1003,6 +1061,7 @@ export function RecentSessions({
           className={styles.projectsHeaderToggle}
           type="button"
           aria-expanded={expanded}
+          aria-description={showEmpty ? t('sidebar.noSessions') : undefined}
           onClick={() =>
             setExpanded((value) => {
               writeWorkspaceExpanded('recent-sessions', !value);
@@ -1011,6 +1070,11 @@ export function RecentSessions({
           }
         >
           <span>{t('sidebar.recentSessions')}</span>
+          {showEmpty && (
+            <span className={styles.projectsHeaderCount} aria-hidden="true">
+              0
+            </span>
+          )}
           {expanded ? (
             <ChevronDownIcon size={14} />
           ) : (
@@ -1051,11 +1115,6 @@ export function RecentSessions({
               role="status"
             >
               {t('common.loading')}
-            </div>
-          )}
-          {!loading && !failed && entries.length === 0 && (
-            <div className="px-3 py-1 text-xs text-muted-foreground">
-              {t('sidebar.noSessions')}
             </div>
           )}
           {rows.map((row) => (

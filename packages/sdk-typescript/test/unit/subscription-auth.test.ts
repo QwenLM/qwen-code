@@ -126,6 +126,21 @@ describe('Subscription transport', () => {
     ).toEqual([{}, { settingsScope: 'provider' }]);
   });
 
+  it('sends an overview guard together with the session-only scope', async () => {
+    const { client, fetch } = clientWith(200, {});
+    await client.setSessionModel('session', 'route', undefined, {
+      persistDefault: false,
+      modelSwitchGuard: 'snapshot',
+    });
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      modelId: 'route',
+      _meta: {
+        'qwen.session.modelPersistDefault': false,
+        qwenModelSwitchGuard: 'snapshot',
+      },
+    });
+  });
+
   it('can switch a live session without saving defaults again', async () => {
     const { client, fetch } = clientWith(200, {});
     const modelId = 'qwen3.8-max(qwen-subscription)';
