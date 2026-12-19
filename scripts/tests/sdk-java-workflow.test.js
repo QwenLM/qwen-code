@@ -295,14 +295,16 @@ describe('SDK Java self-hosted workflow guards', () => {
       'utf8',
     );
     expect(embeddingScript).toContain('set -euo pipefail');
-    expect(embeddingScript).toContain('-pl server -am -DskipTests');
+    expect(embeddingScript).toContain(
+      '-pl server,qwen-managed-agent-spring-boot-starter -am -DskipTests',
+    );
     expect(embeddingScript).toContain('-Dexpression=project.version');
     const hostRuns = embeddingScript
       .split('\n')
       .filter((line) =>
         line.includes('-f verification/src/test/embedding-host/pom.xml'),
       );
-    expect(hostRuns).toHaveLength(2);
+    expect(hostRuns).toHaveLength(3);
     for (const line of hostRuns) {
       expect(line).toContain('-Dmanaged-agent.version="${managed_version}"');
       expect(line).toContain('-DfailIfNoTests=true');
@@ -312,6 +314,8 @@ describe('SDK Java self-hosted workflow guards', () => {
     expect(hostRuns[0]).not.toContain('-Pembedded');
     expect(hostRuns[1]).toContain('-Dtest=EnabledHostTest');
     expect(hostRuns[1]).toContain('-Pembedded');
+    expect(hostRuns[2]).toContain('-Dtest=StarterHostTest');
+    expect(hostRuns[2]).toContain('-Pembedded');
     expect(
       steps.find(
         (candidate) =>
@@ -6663,7 +6667,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     // The shell tests below execute this body verbatim.
     expect(start.run).not.toContain('${{');
     expect(start.run).toContain(
-      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
     );
     expect(start.run).toContain("--publish '127.0.0.1::3306'");
     expect(start.run).toContain(
@@ -6804,13 +6808,13 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
         expect(result.error).toBeUndefined();
         const trace = readFileSync(join(dir, 'trace'), 'utf8');
         expect(trace).toContain(
-          `run --detach --name ${container}-1 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin`,
+          `run --detach --name ${container}-1 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED`,
         );
-        expect(trace).toContain('ARGC<13>');
+        expect(trace).toContain('ARGC<14>');
         expect(trace).toContain(`exec ${container}-1 mysqladmin`);
         if (mode === 'ready' || mode.endsWith('-second')) {
           expect(trace).toContain(
-            `run --detach --name ${container}-2 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin`,
+            `run --detach --name ${container}-2 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED`,
           );
           expect(trace).toContain(`exec ${container}-2 mysqladmin`);
         }

@@ -494,7 +494,6 @@ type ChatEditorTestProps = {
   contextWindow?: number;
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
-  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextUsageControls;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
 };
@@ -661,6 +660,7 @@ const {
       .mockResolvedValue({ enabled: false, install: { state: 'missing' } }),
     workspaceAcpPreheat: vi.fn().mockResolvedValue({ ready: true }),
     workspaceByCwd: vi.fn(() => ({
+      modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
@@ -1123,6 +1123,8 @@ const {
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
+      latestTaskChipsSessionKey: null as string | null,
+      latestTaskChipsSubSessionFleet: null as Record<string, unknown> | null,
       latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
@@ -1375,6 +1377,17 @@ const {
         | undefined,
       latestModelManagement: null as {
         busy?: boolean;
+        providers?: DaemonWorkspaceProviderStatus[];
+        configurations?: unknown[];
+        currentModelId?: string;
+        allowAdd?: boolean;
+        allowDelete?: boolean;
+        allowSelect?: boolean;
+        otherWorkspaceNotice?: boolean;
+        onUpdateContextWindow?: (
+          key: string,
+          size: number | null,
+        ) => Promise<unknown>;
         onAddModel?: () => void;
         onSelectModel?: (modelId: string) => void;
         onDeleteModel?: (target: {
@@ -1422,6 +1435,10 @@ const {
               watches: Array<{ pr: number; session?: string | null }>;
             }
           | undefined;
+        isWatchStateReady?: (workspaceCwd?: string) => boolean;
+        errorForWorkspace?: (workspaceCwd?: string) => string | null;
+        reload?: () => Promise<void>;
+        refresh?: () => Promise<{ ok: boolean; error: string | null }>;
         startInNewSession?: (request: {
           prompt: string;
           workspaceCwd?: string;
@@ -1506,6 +1523,7 @@ const {
       promptAdmissionUncertain: vi.fn(),
       renamed: vi.fn(),
       setPendingSessionTitle: vi.fn(),
+      clearPendingSessionTitle: vi.fn(),
       turnCompleted: vi.fn(),
     },
     mockReleaseWebTerminal: vi.fn(),
@@ -2556,7 +2574,6 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
-      onOpenLiveMonitor?: () => void;
       onOpenSplitView?: () => void;
       onAddSessionToSplitView?: (sessionId: string) => void;
       splitSessionIds?: readonly string[];
@@ -2636,6 +2653,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           'data-has-git-diff': String(Boolean(props.onOpenGitDiff)),
           'data-has-commit': String(Boolean(props.onOpenCommit)),
           'data-current-session-active': String(props.currentSessionActive),
+          'data-has-live-monitor-handler': String(
+            Object.prototype.hasOwnProperty.call(props, 'onOpenLiveMonitor'),
+          ),
           'data-can-open-sessions-overview': String(
             Boolean(props.canOpenSessionsOverview),
           ),
@@ -2920,15 +2940,6 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         React.createElement(
           'button',
           {
-            'data-testid': 'open-live-monitor',
-            type: 'button',
-            onClick: props.onOpenLiveMonitor,
-          },
-          'live monitor',
-        ),
-        React.createElement(
-          'button',
-          {
             'data-testid': 'open-split-view',
             type: 'button',
             onClick: props.onOpenSplitView,
@@ -3106,6 +3117,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
+      sessionKey?: string;
+      subSessionFleet?: Record<string, unknown>;
       listContainerRef?: { current: HTMLElement | null };
       taskSnapshotAt?: number;
     }) {
@@ -3116,6 +3129,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsSessionKey = props.sessionKey ?? null;
+      testState.latestTaskChipsSubSessionFleet = props.subSessionFleet ?? null;
       testState.latestTaskChipsListContainerRef =
         props.listContainerRef ?? null;
       return React.createElement('div', {
@@ -4525,6 +4540,7 @@ beforeEach(() => {
   approvalModesProbe.setting = undefined;
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+    modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
@@ -4723,6 +4739,8 @@ beforeEach(() => {
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestTaskChipsListContainerRef = null;
+  testState.latestTaskChipsSessionKey = null;
+  testState.latestTaskChipsSubSessionFleet = null;
   testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;

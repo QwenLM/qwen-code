@@ -1193,6 +1193,16 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      showModelHealth: {
+        type: 'boolean',
+        label: 'Show Model Health',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',
@@ -2619,6 +2629,17 @@ const SETTINGS_SCHEMA = {
             showInDialog: true,
           },
         },
+      },
+      autoCompactTokenLimit: {
+        type: 'integer',
+        label: 'Auto-Compact Token Limit',
+        category: 'Context',
+        requiresRestart: true,
+        default: undefined as number | undefined,
+        minimum: 1,
+        description:
+          'Optional token limit for automatic context compaction. The percentage threshold and summary reserve can trigger compaction earlier.',
+        showInDialog: false,
       },
       autoCompactThreshold: {
         type: 'number',

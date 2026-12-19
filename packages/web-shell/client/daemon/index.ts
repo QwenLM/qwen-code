@@ -36,11 +36,15 @@ export {
   selectDaemonTranscriptStreamingState,
   isMissingSessionHttpStatus,
   toDaemonPromptContent,
+  parseDaemonRetryStatusEvent,
+  resolveSessionRetryStatus,
 } from './session/index.js';
 export type {
   DaemonCommandInfo,
+  DaemonConnectionRetryStatus,
   DaemonConnectionState,
   DaemonConnectionStatus,
+  ParsedRetryStatusEvent,
   DaemonModelInfo,
   DaemonProductSessionContext,
   DaemonStandaloneConnectionState,
@@ -109,6 +113,8 @@ export {
   useDaemonTools,
   useDaemonSettings,
   useDaemonProviders,
+  useDaemonModelHealth,
+  mapDaemonModelHealthById,
 } from './workspace/index.js';
 export type {
   DaemonDirectoryEntry,
@@ -184,6 +190,9 @@ export type {
   DaemonSessionStatsStatus,
   DaemonSessionStatsToolByName,
   DaemonSessionSummary,
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEvent,
+  DaemonRetryStatusEventData,
   DaemonUsageRange,
   DaemonUsageDashboard,
   DaemonUsageDashboardTotals,

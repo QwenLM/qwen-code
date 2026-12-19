@@ -224,10 +224,10 @@ import {
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
   persistedTranscriptTurnProjectionCachePath,
+  persistTranscriptIndex,
   resetPersistedTranscriptIndexCacheConfigForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
-  writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState as IncrementalIndexState,
   type PersistedPhysicalRecordHint as PhysicalRecordHint,
   type PersistedRecordSegment as RecordSegment,
@@ -246,15 +246,27 @@ import {
   isAssistantPreviewCandidate,
   managedNavigationTurns,
   navigationKindForRecord,
+  persistTurnHookProjection,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
   setTurnProjectionModeHookForTest,
-  writePersistedTurnHookProjection,
   type CachedHookTurnAggregate,
   type CompactTurnHookProjection,
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
+import {
+  configurePersistedTranscriptWriteDebounceMs,
+  flushPersistedTranscriptWrites,
+  getPersistedTranscriptWriteDebounceMs,
+  resetPersistedTranscriptWriteSchedulerForTest,
+  setPersistedTranscriptWriteDebounceMsForTest,
+} from './session-transcript-persist-scheduler.js';
+import { clearSessionTelemetrySidecarCacheForTest } from './session-telemetry-sidecar.js';
 import type { SessionTurnChapter } from './session-turn-chapters.js';
+import {
+  readSessionBookmarksForTranscript,
+  type SessionTranscriptTurnBookmark,
+} from './session-bookmarks-sidecar.js';
 
 import {
   backwardPageBytesFit,
@@ -377,6 +389,7 @@ export interface SessionTranscriptReadTurnIndexOptions {
   limit?: number;
   signal?: AbortSignal;
   chapterTimeZone?: string;
+  includeBookmarks?: boolean;
 }
 
 export interface SessionTranscriptTurnIndexPage {
@@ -387,6 +400,7 @@ export interface SessionTranscriptTurnIndexPage {
   start: number;
   turns: SessionTranscriptNavigationTurn[];
   chapters?: SessionTurnChapter[];
+  bookmarks?: SessionTranscriptTurnBookmark[];
   startTime?: string;
   lastUpdated?: string;
 }
@@ -1728,6 +1742,7 @@ function getIndexCacheOversizedMaxBytes(): number {
 export function configureSessionTranscriptIndexCacheLimits(limits: {
   maxBytes?: number;
   oversizedMaxBytes?: number;
+  persistedWriteDebounceMs?: number;
 }): void {
   if (limits.maxBytes !== undefined && limits.maxBytes > 0) {
     configuredIndexCacheMaxBytes = limits.maxBytes;
@@ -1735,8 +1750,19 @@ export function configureSessionTranscriptIndexCacheLimits(limits: {
   if (limits.oversizedMaxBytes !== undefined && limits.oversizedMaxBytes > 0) {
     configuredIndexCacheOversizedMaxBytes = limits.oversizedMaxBytes;
   }
+  if (limits.persistedWriteDebounceMs !== undefined) {
+    configurePersistedTranscriptWriteDebounceMs(
+      limits.persistedWriteDebounceMs,
+    );
+  }
   pruneCache();
 }
+
+export const getSessionTranscriptIndexCacheLimitsForTest = () => ({
+  maxBytes: getIndexCacheMaxBytes(),
+  oversizedMaxBytes: getIndexCacheOversizedMaxBytes(),
+  persistedWriteDebounceMs: getPersistedTranscriptWriteDebounceMs(),
+});
 
 function getMaxIndexEstimateBytes(): number {
   return (
@@ -3676,7 +3702,7 @@ async function getCachedIndexOnce(params: {
         diskEligible &&
         value.projectedRecords === undefined
       ) {
-        await writePersistedTranscriptIndex({
+        await persistTranscriptIndex({
           runtimeBaseDir: params.runtimeBaseDir!,
           index: value,
           incrementalState: incrementalForPersist,
@@ -3688,7 +3714,7 @@ async function getCachedIndexOnce(params: {
             incrementalForPersist,
           );
           putCachedTurnProjection(projection);
-          await writePersistedTurnHookProjection({
+          await persistTurnHookProjection({
             runtimeBaseDir: params.runtimeBaseDir!,
             projection,
           });
@@ -5548,7 +5574,7 @@ export class SessionTranscriptReader {
         incrementalIndexStates.get(index),
       );
       putCachedTurnProjection(healed);
-      await writePersistedTurnHookProjection({
+      await persistTurnHookProjection({
         runtimeBaseDir: this.storage.getRuntimeBaseDir(),
         projection: healed,
       });
@@ -5582,38 +5608,33 @@ export class SessionTranscriptReader {
     ) {
       throw new RangeError('Transcript turn index start must be non-negative');
     }
-    const { index, projection, snapshotState } =
-      await this.readTurnIndexSnapshot(
+    const { index, projection, snapshotState, projected, navigationTurns } =
+      await this.readNavigationTurns(
         sessionId,
-        options.snapshot,
         options.signal,
+        options.snapshot,
       );
-    options.signal?.throwIfAborted();
     const { startTime, lastUpdated } = snapshotState;
-    const projected =
-      index !== undefined && indexHasManagedHeader(index)
-        ? await this.readManagedRecords(sessionId, index, {
-            signal: options.signal,
-          })
-        : undefined;
-    options.signal?.throwIfAborted();
-    const navigationTurns = projection
-      ? projection.navigationTurns
-      : projected
-        ? managedNavigationTurns(projected)
-        : (index?.navigationTurns ?? []);
     const totalTurns = navigationTurns.length;
     const start =
       options.start ?? Math.max(0, totalTurns - Math.min(limit, totalTurns));
     if (start > totalTurns) {
       throw new InvalidSessionTranscriptCursorError();
     }
+    const persistedBookmarks =
+      options.start === undefined && options.includeBookmarks
+        ? readSessionBookmarksForTranscript(
+            this.getSessionFilePath(sessionId),
+            sessionId,
+          )
+        : undefined;
     const preview = createTurnIndexPreview(
       navigationTurns,
       start,
       limit,
       options.start === undefined ? options.chapterTimeZone : undefined,
       options.signal,
+      persistedBookmarks,
     );
     options.signal?.throwIfAborted();
     if (projection) {
@@ -5671,9 +5692,35 @@ export class SessionTranscriptReader {
       start,
       turns,
       ...preview.chapters(),
+      ...preview.bookmarks(),
       startTime,
       lastUpdated,
     };
+  }
+
+  private async readNavigationTurns(
+    sessionId: string,
+    signal?: AbortSignal,
+    snapshot?: string,
+  ) {
+    const snap = await this.readTurnIndexSnapshot(sessionId, snapshot, signal);
+    signal?.throwIfAborted();
+    const projected =
+      snap.index !== undefined && indexHasManagedHeader(snap.index)
+        ? await this.readManagedRecords(sessionId, snap.index, { signal })
+        : undefined;
+    signal?.throwIfAborted();
+    const navigationTurns = snap.projection
+      ? snap.projection.navigationTurns
+      : projected
+        ? managedNavigationTurns(projected)
+        : (snap.index?.navigationTurns ?? []);
+    return { ...snap, projected, navigationTurns };
+  }
+
+  async readNavigationTurnIds(id: string, signal?: AbortSignal) {
+    const { navigationTurns } = await this.readNavigationTurns(id, signal);
+    return new Set(navigationTurns.map((t) => t.turnId));
   }
 
   async readTurnHooksPage(
@@ -7244,6 +7291,8 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
   indexCacheOversizedMaxBytesForTest = undefined;
+  configuredIndexCacheMaxBytes = undefined;
+  configuredIndexCacheOversizedMaxBytes = undefined;
   maxIndexEstimateBytesForTest = undefined;
   availableHeapBudgetForTest = undefined;
   maxLineBytesForTest = undefined;
@@ -7260,10 +7309,14 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   readStreamBytesHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
   resetPersistedTranscriptIndexCacheConfigForTest();
+  resetPersistedTranscriptWriteSchedulerForTest();
+  clearSessionTelemetrySidecarCacheForTest();
   noteAdmission();
 }
 
 export {
+  flushPersistedTranscriptWrites as flushPersistedTranscriptIndexWrites,
+  setPersistedTranscriptWriteDebounceMsForTest as setSessionTranscriptPersistedIndexWriteDebounceMsForTest,
   getSideRecordUnavailableCacheStatsForTest as getSessionTranscriptSideRecordCacheStatsForTest,
   getTurnProjectionCacheStatsForTest as getSessionTranscriptTurnProjectionCacheStatsForTest,
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,

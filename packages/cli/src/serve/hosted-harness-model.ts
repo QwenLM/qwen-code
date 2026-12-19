@@ -27,6 +27,7 @@ import type { Content, Part } from '@google/genai';
 import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { HostedLoopClassifier } from './hosted-loop-session.js';
+import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   runWithRuntimeContentGenerator,
@@ -56,9 +57,10 @@ import type { HostedModelConfigReader } from './hosted-model-config.js';
 import {
   finishHostedTurnTiming,
   markHostedTurn,
+  timeHostedGuidanceClaim,
 } from './hosted-turn-timing.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { getSeparatedHookSettings } from '../config/hook-approvals.js';
+import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-approvals.js';
 import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 import {
@@ -383,7 +385,7 @@ export function createHostedLoopFireClassifier(deps: {
         toolName: 'loop_wakeup',
         toolParams: { delaySeconds, prompt, reason },
         messages: [{ role: 'user', parts: [{ text: prompt }] }],
-        config,
+        config: withHostedStreamingFallback(config),
         signal: fireAbort.signal,
       });
       return {
@@ -1060,7 +1062,7 @@ async function runPreparedHostedHarnessTextTurn(
         toolName: call.name,
         toolParams: call.args,
         messages: [...messages, ...classifierActions],
-        config,
+        config: withHostedStreamingFallback(config),
         signal,
       });
       classifierActions.push({
@@ -1366,6 +1368,7 @@ async function runPreparedHostedHarnessTextTurn(
               turnId: input.promptId,
               contextWindowSize,
               autoCompactThreshold: config.getAutoCompactThreshold(),
+              autoCompactTokenLimit: config.autoCompactTokenLimit,
               mcpToolNames:
                 input.toolTurn?.diagnosticMcpToolNames?.() ?? new Set(),
               origins: [
@@ -1506,6 +1509,7 @@ async function runPreparedHostedHarnessTextTurn(
                 if (event.type !== LlmEventType.ChatCompressed)
                   finishHostedTurnTiming('firstEvent');
                 if (event.type === LlmEventType.Content) {
+                  if (!text) finishHostedTurnTiming('firstText');
                   text += event.value;
                   await textDeltas?.delta(event.value);
                 } else if (event.type === LlmEventType.Thought) {
@@ -1613,6 +1617,7 @@ async function runPreparedHostedHarnessTextTurn(
             if (event.type !== LlmEventType.ChatCompressed)
               finishHostedTurnTiming('firstEvent');
             if (event.type === LlmEventType.Content) {
+              if (!text) finishHostedTurnTiming('firstText');
               text += event.value;
               await textDeltas?.delta(event.value);
             } else if (event.type === LlmEventType.Thought) {
@@ -1799,13 +1804,14 @@ async function runPreparedHostedHarnessTextTurn(
         const waiting =
           maxRounds > 0 && round + 1 >= maxRounds
             ? []
-            : await input.userMessages.claim();
+            : await timeHostedGuidanceClaim(() => input.userMessages!.claim());
         if (waiting.length) {
           if (!finalOutputHandled)
             await input.userMessages.commitAssistant(
               suppressDisplay ? [] : parts,
               config.getModel(),
             );
+          markHostedTurn('assistantCommitted');
           // Keep the final assistant record ahead of newly admitted guidance.
           const original = input.userMessages;
           input.userMessages = { ...original, claim: async () => waiting };
@@ -1814,6 +1820,7 @@ async function runPreparedHostedHarnessTextTurn(
           } finally {
             input.userMessages = original;
           }
+          markHostedTurn('guidanceCommitted');
           continue;
         }
       }
@@ -1861,6 +1868,7 @@ async function runPreparedHostedHarnessTextTurn(
         config.getModel(),
         input.signal,
       );
+      markHostedTurn('toolsExecuted');
       pendingToolResults = true;
     }
   } finally {
