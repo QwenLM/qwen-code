@@ -241,6 +241,7 @@ describe('HTTP GET /transcript and GET /turn-index client disconnect single-flig
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
