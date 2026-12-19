@@ -27,7 +27,10 @@ import {
   Kind,
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  AgentSideConnection,
+  RequestPermissionRequest,
+} from '@agentclientprotocol/sdk';
 import { EventEmitter } from 'node:events';
 
 // Helper to create a mock AgentToolCallEvent with required fields
@@ -1203,7 +1206,9 @@ describe('SubAgentTracker', () => {
     });
 
     it('should forward answers payload from ACP permission responses', async () => {
-      Object.assign(mockContext, { structuredQuestions: true });
+      Object.assign(mockContext, {
+        clientCapabilities: { _meta: { 'qwen.structuredQuestions': true } },
+      });
       requestPermissionSpy.mockResolvedValue({
         outcome: {
           outcome: 'selected',
@@ -1247,6 +1252,120 @@ describe('SubAgentTracker', () => {
           },
         );
       });
+    });
+
+    it('uses form elicitation for nested ask_user_question when clientCapabilities.elicitation.form is set', async () => {
+      Object.assign(mockContext, {
+        clientCapabilities: { elicitation: { form: {} } },
+      });
+      const elicitationSpy = vi.fn().mockResolvedValue({
+        action: 'accept',
+        content: { q0: ['Red', 'Blue'] },
+      });
+      tracker = new SubAgentTracker(
+        mockContext,
+        mockClient,
+        'parent-tool-1',
+        'test-subagent',
+        undefined,
+        requestPermissionSpy,
+        undefined,
+        undefined,
+        elicitationSpy,
+      );
+      tracker.setup(eventEmitter, abortController.signal);
+
+      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const event = createApprovalEvent({
+        name: ToolNames.ASK_USER_QUESTION,
+        callId: 'call-nested-elicit',
+        confirmationDetails: {
+          type: 'ask_user_question',
+          title: 'Choose colors',
+          questions: [
+            {
+              question: 'Which colors?',
+              header: 'Colors',
+              options: [
+                { label: 'Red', description: 'Warm' },
+                { label: 'Blue', description: 'Cool' },
+              ],
+              multiSelect: true,
+            },
+          ],
+        } as unknown as AgentApprovalRequestEvent['confirmationDetails'],
+        respond: respondSpy,
+      });
+
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
+
+      await vi.waitFor(() => {
+        expect(respondSpy).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers: { '0': 'Red, Blue' } },
+        );
+      });
+      expect(elicitationSpy).toHaveBeenCalledOnce();
+      expect(requestPermissionSpy).not.toHaveBeenCalled();
+    });
+
+    it('falls back to requestPermission when nested form elicitation fails with a non-abort error', async () => {
+      Object.assign(mockContext, {
+        clientCapabilities: { elicitation: { form: {} } },
+      });
+      const elicitationSpy = vi
+        .fn()
+        .mockRejectedValue(new Error('elicitation unsupported'));
+      requestPermissionSpy.mockImplementation(
+        async ({ options }: RequestPermissionRequest) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find((option) => option.name === 'Red')!.optionId,
+          },
+        }),
+      );
+      tracker = new SubAgentTracker(
+        mockContext,
+        mockClient,
+        'parent-tool-1',
+        'test-subagent',
+        undefined,
+        requestPermissionSpy,
+        undefined,
+        undefined,
+        elicitationSpy,
+      );
+      tracker.setup(eventEmitter, abortController.signal);
+
+      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const event = createApprovalEvent({
+        name: ToolNames.ASK_USER_QUESTION,
+        callId: 'call-nested-fallback',
+        confirmationDetails: {
+          type: 'ask_user_question',
+          title: 'Choose color',
+          questions: [
+            {
+              question: 'Which color?',
+              header: 'Color',
+              options: [{ label: 'Red', description: 'Warm' }],
+              multiSelect: false,
+            },
+          ],
+        } as unknown as AgentApprovalRequestEvent['confirmationDetails'],
+        respond: respondSpy,
+      });
+
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
+
+      await vi.waitFor(() => {
+        expect(respondSpy).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers: { '0': 'Red' } },
+        );
+      });
+      expect(elicitationSpy).toHaveBeenCalledOnce();
+      expect(requestPermissionSpy).toHaveBeenCalledOnce();
     });
 
     it('should use filePath over fileName for diff content path', async () => {

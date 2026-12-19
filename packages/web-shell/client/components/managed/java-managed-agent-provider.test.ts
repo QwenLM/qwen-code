@@ -2232,7 +2232,11 @@ describe('createJavaManagedAgentProvider', () => {
       expect.objectContaining({
         id: 2,
         type: 'assistant_delta',
-        data: { itemId: 'output-1', text: 'world' },
+        data: {
+          itemId: 'output-1',
+          contentPartId: 'output-part-1',
+          text: 'world',
+        },
         assembledFromItem: true,
       }),
       expect.objectContaining({ id: 4, type: 'completed' }),

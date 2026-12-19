@@ -64,6 +64,9 @@ export {
   useDaemonTools,
   useDaemonSettings,
   useDaemonProviders,
+  useDaemonModelHealth,
+  mapDaemonModelHealthById,
 } from './hooks/index.js';
+export type { UseDaemonModelHealthOptions } from './hooks/index.js';
 export type { DaemonStatusReportOptions } from './hooks/index.js';
 export type { DaemonUsageDashboardOptions } from './hooks/index.js';

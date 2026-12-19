@@ -1501,6 +1501,9 @@ export function setupSessionTests() {
       requestPermission: vi.fn().mockResolvedValue({
         outcome: { outcome: 'selected', optionId: 'proceed_once' },
       }),
+      unstable_createElicitation: vi.fn().mockResolvedValue({
+        action: 'decline',
+      }),
       extMethod: vi
         .fn()
         .mockImplementation(async (method: string) =>
@@ -1545,7 +1548,7 @@ export function setupSessionTests() {
       undefined,
       undefined,
       undefined,
-      true, // The fixture emulates the daemon bridge with structured questions.
+      { _meta: { 'qwen.structuredQuestions': true } },
     );
   });
 

@@ -12,6 +12,7 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import type { Part } from '@google/genai';
 import type {
+  ClientCapabilities,
   SessionUpdate,
   ToolCallLocation,
   ToolKind,
@@ -63,8 +64,8 @@ export interface SessionEmitterContext extends SessionUpdateSender {
  * Session context shared by live emitters that may resolve runtime metadata.
  */
 export interface SessionContext extends SessionEmitterContext {
-  readonly structuredQuestions?: boolean;
   readonly config: Config;
+  readonly clientCapabilities?: ClientCapabilities;
   isDisposed?(): boolean;
 }
 

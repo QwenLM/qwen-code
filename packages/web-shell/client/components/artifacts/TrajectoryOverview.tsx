@@ -380,6 +380,10 @@ export function TrajectoryOverview({
     () => model?.spans.some((span) => span.lane === 2),
     [model],
   );
+  const hasPhases = useMemo(
+    () => model?.spans.some((span) => span.row.kind === 'phase'),
+    [model],
+  );
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot) return;
@@ -694,6 +698,7 @@ export function TrajectoryOverview({
                   data-testid="trajectory-span"
                   data-row-key={span.rowKey}
                   data-lane={span.lane}
+                  data-phase={span.row.kind === 'phase' ? 'true' : undefined}
                   data-error={span.error ? 'true' : undefined}
                   data-ttft={span.ttftEnd !== undefined ? 'true' : undefined}
                   data-current={
@@ -819,6 +824,12 @@ export function TrajectoryOverview({
                 <i className={styles.afterKey} />
                 {t('trajectory.legend.after')}
               </span>
+              {hasPhases && (
+                <span>
+                  <i className={styles.phaseKey} />
+                  {t('trajectory.legend.environment')}
+                </span>
+              )}
               <span>
                 <i className={styles.errorKey} aria-hidden="true">
                   <XIcon size={11} strokeWidth={2.5} />
