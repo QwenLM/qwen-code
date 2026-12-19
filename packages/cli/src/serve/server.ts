@@ -182,6 +182,8 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import { registerSessionSupervisorRoutes } from './routes/session-supervisor.js';
+import { createSupervisorScope } from './supervisor/scope.js';
 import {
   resolveRuntimeWorktreeRootSetting,
   resolveWorkspaceWorktreeRootSetting,
@@ -4057,6 +4059,23 @@ export function createServeApp(
   const liveConversationWorkspaceForRoutes = deps.liveConversationWorkspace;
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
+  registerSessionSupervisorRoutes(app, {
+    ...createSupervisorScope({
+      onInvalid: (event) =>
+        daemonLog?.warn('session supervisor rejected model item', {
+          workspaceId: event.workspaceId,
+          sessionId: event.sessionId,
+          reason: event.reason,
+        }),
+    }),
+    workspaceRegistry,
+    archiveCoordinator,
+    runtimeToken: opts.token,
+    strictGate: mutate({ strict: true }),
+    daemonLog,
+    promptDeadlineMs: opts.promptDeadlineMs,
+    isLiveSessionActive: (id) => liveCoordinator.isActiveSession(id),
+  });
   registerAutofixPrSessionStartRoutes(app, {
     gate: deps.autofixFleet,
     strictSupported: () =>
