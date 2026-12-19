@@ -400,7 +400,7 @@ scans are accepted as-is.
    would require enumerating rollup contexts and special-casing those conclusions,
    instead of reading each entry's own state or conclusion.
    The recurring noise is accepted explicitly under **Decisions and open
-   questions** below.
+   questions** below _(superseded 2026-12-08; see decision 2 there)_.
 9. **The setting is operator-only.** It spends daemon-wide `gh` budget and
    injects prompts across workspaces, so a repository must not enable it for the
    whole daemon; the trust-gated alias is the per-workspace path. That places it
@@ -482,6 +482,12 @@ Decided by the maintainer on 2026-11-14:
    repository cancels superseded runs routinely, so the accepted cost is
    recurring noise rather than a rare edge. Excluding them would mean
    enumerating rollup contexts and changing a predicate PR A settled.
+   **Superseded 2026-12-08:** core's `aggregateChecks` and `parseGhPrView`
+   (`packages/core/src/utils/github-prs.ts`) now exclude `CANCELLED` and `STALE`
+   from failing conclusions and reduce each check (`workflowName` + `name` /
+   `context`) to its latest decisive or active run so concurrency cancellations
+   and passing/in-progress reruns no longer produce false `failing` states while
+   `SKIPPED`/`CANCELLED`/`STALE` attempts still cannot hide an earlier failure.
 3. **Accept a stale `%title%`, documented.** The alternative adds an API call
    per PR to a lane this increment promises not to make more expensive. The
    empty case is already documented for comment-only channels; §7 extends it,

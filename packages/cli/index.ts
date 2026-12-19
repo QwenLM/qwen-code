@@ -11,14 +11,23 @@
 // Java's private stdio worker bypasses the normal CLI module graph.
 const startup =
   process.argv.length === 3 && process.argv[2] === 'managed-runtime-bootstrap'
-    ? import('./src/serve/managed-runtime-bootstrap.js').then(
-        ({ runManagedRuntimeBootstrap }) => runManagedRuntimeBootstrap(),
-      )
+    ? Promise.all([
+        import('./src/serve-host.js'),
+        import('./src/serve/managed-runtime-bootstrap.js'),
+      ]).then(([{ installCliServeHost }, { runManagedRuntimeBootstrap }]) => {
+        installCliServeHost();
+        return runManagedRuntimeBootstrap();
+      })
     : process.argv.length === 4 &&
         process.argv[2] === 'managed-runtime-bootstrap-worker'
-      ? import('./src/serve/managed-runtime-ssh-worker.js').then(
-          ({ runManagedRuntimeBootstrapWorker }) =>
-            runManagedRuntimeBootstrapWorker(process.argv[3]!),
+      ? Promise.all([
+          import('./src/serve-host.js'),
+          import('./src/serve/managed-runtime-ssh-worker.js'),
+        ]).then(
+          ([{ installCliServeHost }, { runManagedRuntimeBootstrapWorker }]) => {
+            installCliServeHost();
+            return runManagedRuntimeBootstrapWorker(process.argv[3]!);
+          },
         )
       : process.argv.length === 3 &&
           process.argv[2] === '--workspace-recovery-worker'

@@ -9,7 +9,11 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act } from 'react';
 import { readFileSync, writeFileSync } from 'node:fs';
 import * as editorUtils from '../utils/editorUtils.js';
-import { cleanup, renderWithProviders } from '../../test-utils/render.js';
+import {
+  cleanup,
+  renderWithProviders,
+  writeKey,
+} from '../../test-utils/render.js';
 import { createMockSettings } from '../../test-utils/settings.js';
 import { makeFakeConfig } from '@qwen-code/core';
 import { waitFor } from '../../test-utils/async.js';
@@ -27,13 +31,6 @@ vi.mock('../utils/clipboardUtils.js', async (importOriginal) => {
     readClipboardText: vi.fn(),
   };
 });
-
-// Helper to write to stdin with proper act() wrapping
-const writeKey = (stdin: { write: (data: string) => void }, key: string) => {
-  act(() => {
-    stdin.write(key);
-  });
-};
 
 describe('AskUserDialog', () => {
   // Ensure keystrokes appear spaced in time to avoid bufferFastReturn

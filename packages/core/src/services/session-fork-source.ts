@@ -7,10 +7,8 @@
 import { stat } from 'node:fs/promises';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { ChatRecord } from './chatRecordingService.js';
-import {
-  getSessionTranscriptMaxIndexBytes,
-  SessionTranscriptTooLargeError,
-} from './session-transcript-index-scan.js';
+import { getSessionTranscriptMaxIndexBytes } from './session-transcript-compactor.js';
+import { SessionTranscriptTooLargeError } from './session-transcript-limits.js';
 
 /** Forks materialize their full source, so they cannot use a partial index. */
 export async function readSessionForkSource(

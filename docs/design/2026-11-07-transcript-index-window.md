@@ -5,17 +5,14 @@
 - Status: in review ([maintainer guidance](https://github.com/QwenLM/qwen-code/issues/13113#issuecomment-7431036806))
 - Date: 2026-11-07
 - Issue: #13113
-- Scope: `packages/core/src/services/session-transcript-reader.ts`, the
-  its index scanner, the gap types, the CLI history-gap notice
-  and its translations
+- Scope: session history paging, restore, forks and history gap notices
 
 ## Problem statement
 
-`SessionTranscriptReader` refuses any transcript larger than
-`SESSION_TRANSCRIPT_MAX_INDEX_BYTES` (1 GiB). The check in `buildIndex` means that `readPage`, `readTurnIndexPage` and
-`readRestoreProjection` all fail with `SessionTranscriptTooLargeError`, and the
-daemon answers `413 transcript_too_large`. A session that crosses the cap can no
-longer be opened in Web Shell or restored by the daemon.
+The index budget is 1 GiB. Since #20463, fresh page and turn-index requests
+can compact redundant records when a lossless rewrite would bring the file
+below the limit. A read-only restore cannot replace a live log. When a rewrite
+is unavailable or insufficient, users still get HTTP 413 and cannot resume.
 
 Long-lived sessions reach the cap through ordinary growth. A reported
 scheduled-task controller wrote about 14 MB a day for 20 days and reached
@@ -34,7 +31,7 @@ same failure remains for larger files.
   render a divider for them. The divider text says the history was lost to a
   storage interruption.
 - Session-level settings (`parent_session`, `session_source`, `session_model`,
-  `session_approval_mode`, `session_workflow_mode`), the sources snapshot and
+  `session_approval_mode`, `session_workflow_mode`, `session_automatic_memory`), the sources snapshot and
   the attribution snapshot are selected from the active chain or the physical
   records of the index.
 
@@ -45,11 +42,11 @@ same failure remains for larger files.
 - Report where the indexed history starts, distinguishable from lost history.
 - Restore the session-level state a resumed session needs even when it was
   recorded before the window.
-- Leave transcripts under the cap, and the files on disk, unchanged.
+- Keep normal paging unchanged and never rewrite a log during restore.
 
 ## Non-goals
 
-- Writer-side growth, retention, compaction or rewriting existing transcripts.
+- Writer-side growth, retention and changes to the compaction policy.
 - A configurable cap.
 - Managed sessions, whose projection reads the whole log.
 - The other size limits: the archived-session loader and the artifact library
@@ -66,9 +63,14 @@ limits. Frozen cursors and turn snapshots keep their original byte boundary.
 Incremental indexing is available up to the snapshot cap. After the cap, an
 append can shift the window, so the reader builds that snapshot's window afresh.
 
-The index still returns `SessionTranscriptTooLargeError` if the window has no
-conversation, a physical line exceeds the streaming limit, a reassembled
-record or the retained prefix exceeds its budget, or the log is Managed.
+Fresh paging and turn-index requests check for lossless compaction before
+using a cached window. If it succeeds, refresh the file identity and size.
+Cold and live restores, frozen snapshots and cursors skip this step. A window
+cannot seed a full persisted index or navigation projection.
+
+Empty windows, oversized reconstructed records, prefix budget exhaustion and
+Managed logs still fail with `SessionTranscriptTooLargeError`. Individual line,
+page, cancellation and snapshot identity errors keep their own types.
 
 ### B. Prefix scan
 
@@ -83,7 +85,7 @@ unavailable. The scan keeps only:
   are dropped unless it is also one of the records below;
 - the last record of each session-level kind: `parent_session`,
   `session_source`, the last valid `session_model`, `session_approval_mode` and
-  `session_workflow_mode`, the last `session_sources_snapshot` and the last
+  `session_workflow_mode`, `session_automatic_memory`, the last `session_sources_snapshot` and the last
   attribution snapshot;
 - the model of the last assistant record.
 
@@ -134,9 +136,9 @@ catalogs include this notice.
 
 ## Key design decisions
 
-- **Read side only.** It makes supported existing over-cap files usable again
-  without touching disk or the writer lease. A writer-side cap would only help
-  files written after the change.
+- **Read-only fallback.** The existing compactor retains its lease checks.
+  Reading a window never requires replacing a file or acquiring a writer lease.
+
 - **No full prefix index.** The prefix normally costs one parse; a repaired
   parent can require another membership scan. Only the bounded retained state
   and fragments of window records occupy additional memory. Cut records'
@@ -144,14 +146,16 @@ catalogs include this notice.
   cooperative scheduling.
 - **Prefix settings in file order.** The prefix is not indexed, so it has no
   chain to walk. `ChatRecordingService.rewindRecording` appends the current
-  model, approval mode and workflow mode again after its rewind marker, so for
+  model, approval mode, workflow mode and automatic memory opt-out again after its rewind marker, so for
   those the last record in file order is the active one. The last assistant
   model and the attribution snapshot are not re-appended and can come from a
   branch abandoned before the window.
 - **Fork.** Forking materializes the full source history. The shared fork path
   checks the source size before reading and rejects files over 1 GiB with
   `transcript_too_large` for branches and side tasks. Fork output is staged one
-  record at a time to avoid the runtime's aggregate string length limit.
+  record at a time with compact tool displays, avoiding the runtime's aggregate
+  string length limit. The source snapshot excludes later appends. A separate
+  byte budget still checks for overflow within that snapshot.
   A windowed session can be resumed and paged.
 - **Rewind.** Turns before the window are not in the restored turn list or file
   history, so they cannot be selected as rewind targets.
@@ -176,6 +180,11 @@ catalogs include this notice.
   the cap remains unsupported even if each of its physical lines is smaller.
 
 ## Validation plan
+
+- Exercise cold and live restore, paging and turn indexing with an 8 KiB cap.
+  Check compactable, irreducible and still-oversized logs. Verify that warming
+  the restore cache cannot suppress a later heal. Check fork refusal, display
+  slimming and a full fork above 512 MiB.
 
 - Reader tests with a test-only cap: the window and its gap, a parent missing
   from the whole file, settings recorded only before the window, a setting the

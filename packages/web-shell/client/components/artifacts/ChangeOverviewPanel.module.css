@@ -17,7 +17,11 @@
 }
 
 .toolbarTitle {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 600;
 }
 
@@ -63,7 +67,11 @@
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   cursor: pointer;
   max-width: 220px;
 }
@@ -85,7 +93,10 @@
 }
 
 .scopeBadge {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -102,7 +113,11 @@
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 10px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--muted-foreground);
 }
 
@@ -141,7 +156,11 @@
   gap: 10px;
   padding: 7px 10px;
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .fileRow:last-child {
@@ -167,18 +186,30 @@
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .hiddenNote {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--muted-foreground);
 }
 
 .commitsNote {
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--muted-foreground);
 }
 
@@ -188,6 +219,10 @@
   cursor: pointer;
   background: none;
   border: none;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   padding: 0;
 }

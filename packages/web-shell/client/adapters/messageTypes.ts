@@ -9,10 +9,12 @@ import type {
   DaemonSessionArtifactInput,
   DaemonInputAnnotation,
   DaemonInputSourceAnnotation,
+  DaemonUserShellStatus,
   QwenAgentMessageMeta,
 } from '@qwen-code/sdk/daemon';
-
 import type { components } from '../components/managed/generated/managed-agent-api.js';
+
+export type { DaemonUserShellStatus };
 
 export interface AttachmentPreviewRequest {
   name: string;
@@ -66,6 +68,8 @@ export interface DaemonMessageToolCall {
   parentToolCallId?: string;
   /** The producer's own call ID when `callId` is keyed by something else. */
   toolCallId?: string;
+  /** Persisted records of this call alone, for occurrence disambiguation. */
+  sourceRecordIds?: string[];
   /** Stable producer identity from the daemon tool-block projection only. */
   generatedUiToolCallId?: string;
   title?: string;
@@ -218,6 +222,7 @@ export interface DaemonToolGroupMessage extends DaemonMessageMeta {
     isStreaming?: boolean;
     beforeToolCallId?: string;
     parentToolCallId?: string;
+    sourceRecordIds?: string[];
   }>;
 }
 
@@ -249,6 +254,16 @@ export interface DaemonUserShellMessage extends DaemonMessageMeta {
   command: string;
   output: string;
   cwd?: string;
+  status?: DaemonUserShellStatus;
+  exitCode?: number | null;
+  signal?: number | string | null;
+  aborted?: boolean;
+  timedOut?: boolean;
+  truncated?: boolean;
+  durationMs?: number;
+  originatorClientId?: string;
+  executionId?: string;
+  error?: string;
 }
 
 export interface DaemonBtwMessage extends DaemonMessageMeta {

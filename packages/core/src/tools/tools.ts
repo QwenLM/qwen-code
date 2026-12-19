@@ -128,7 +128,10 @@ export interface ToolInvocation<
   /** Measured duration of work that is not recorded elsewhere. */
   getAttributedDurationMs?(): number | undefined;
 
-  /** Release prepared resources when the scheduler finalizes the call. */
+  /**
+   * Release prepared resources when the call settles or drops this
+   * invocation for one built from new input; may be called more than once.
+   */
   release?(): Promise<void>;
 
   /** Original model input for a wrapped shell result, never execution input. */
@@ -1223,6 +1226,9 @@ export interface ToolConfirmationPayload {
   newContent?: string;
   // used to provide custom cancellation message when outcome is Cancel
   cancelMessage?: string;
+  // Set on a Cancel the user did not choose: the request expired, the system
+  // withdrew it, or it failed. Recorded as that approval decision.
+  cancelReason?: 'expired' | 'aborted' | 'error';
   // Permission rules to persist when user selects ProceedAlwaysProject/User.
   // Populated by the tool's getConfirmationDetails() and read by
   // coreToolScheduler.handleConfirmationResponse() for persistence.
@@ -1352,6 +1358,7 @@ export interface ToolAskUserQuestionConfirmationDetails {
     options: Array<{
       label: string;
       description: string;
+      recommended?: boolean;
     }>;
     multiSelect?: boolean;
   }>;

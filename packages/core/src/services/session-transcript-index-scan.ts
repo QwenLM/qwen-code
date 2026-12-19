@@ -5,21 +5,28 @@
  */
 
 import { performance } from 'node:perf_hooks';
-import type { Part } from '@google/genai';
+import { isValidSessionAutomaticMemoryPayload } from '../memory/automatic-memory-policy.js';
+import { SessionTranscriptTooLargeError } from './session-transcript-limits.js';
+import type {
+  PersistedRecordSegment as RecordSegment,
+  PersistedUuidIndexEntry as UuidIndexEntry,
+} from './session-transcript-index-cache.js';
+export type { RecordSegment, UuidIndexEntry };
+import {
+  navigationKindForRecord,
+  isAssistantPreviewCandidate,
+} from './session-transcript-turn-projection.js';
 import {
   aggregateTranscriptRecordFragments,
   isLifecycleUiTelemetryEvent,
   isTranscriptConversationRecord,
-  isUserPromptSubmitContextPartText,
   projectUserTranscriptForDisplay,
-  stripGeneratedAttachmentTokens,
-  type TranscriptRecordInput,
 } from '../utils/transcript-records.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isGoalRecoveryCandidate } from '../goals/goal-persistence.js';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
 import {
-  parseBranchCheckpointPayload,
+  appendSparseBranchPointRecord,
   type BranchPointRecord,
 } from './branch-points.js';
 import {
@@ -31,20 +38,19 @@ import {
   type UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
-import { isApiHistoryCompressionCandidate } from './session-api-history.js';
+import {
+  getBackgroundNotificationReplayTaskId,
+  isApiHistoryCompressionCandidate,
+} from './session-api-history.js';
 import type { SessionExecutionEngineAccumulator } from './session-execution-engine.js';
 import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
 import { isResumeTokenCountsCandidate } from './session-resume-token-counts.js';
-import {
-  getSessionTurnRecordHint,
-  type SessionTurnRecordHint,
-} from './session-turn-state.js';
+import { getSessionTurnRecordHint } from './session-turn-state.js';
 
 const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
-export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
-const READ_CHUNK_SIZE = 64 * 1024;
+export const READ_CHUNK_SIZE = 64 * 1024;
 const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 const COOPERATIVE_READ_TIME_BUDGET_MS = 8;
 
@@ -52,46 +58,6 @@ export class SessionTranscriptSnapshotUnavailableError extends Error {
   constructor(sessionId: string) {
     super(`Transcript snapshot is unavailable for session ${sessionId}`);
     this.name = 'SessionTranscriptSnapshotUnavailableError';
-  }
-}
-
-export type SessionTranscriptLimitDimension =
-  | 'snapshot'
-  | 'line'
-  | 'index'
-  | 'replay'
-  | 'artifact_library';
-
-export class SessionTranscriptTooLargeError extends Error {
-  readonly dimension: SessionTranscriptLimitDimension;
-  readonly measuredBytes?: number;
-  readonly retryable?: boolean;
-
-  constructor(
-    readonly sessionId: string,
-    readonly snapshotSize: number,
-    readonly maxBytes: number,
-    details?: {
-      dimension?: SessionTranscriptLimitDimension;
-      measuredBytes?: number;
-      retryable?: boolean;
-    },
-  ) {
-    const dimension = details?.dimension ?? 'snapshot';
-    const measuredBytes = details?.measuredBytes;
-    const message =
-      dimension === 'snapshot'
-        ? `Transcript snapshot for session ${sessionId} is too large to index (${snapshotSize} bytes, max ${maxBytes} bytes)`
-        : `Transcript ${dimension} for session ${sessionId} exceeds limit (${measuredBytes ?? snapshotSize} bytes, max ${maxBytes} bytes; file size ${snapshotSize} bytes)`;
-    super(message);
-    this.name = 'SessionTranscriptTooLargeError';
-    this.dimension = dimension;
-    if (measuredBytes !== undefined) {
-      this.measuredBytes = measuredBytes;
-    }
-    if (details?.retryable !== undefined) {
-      this.retryable = details.retryable;
-    }
   }
 }
 
@@ -125,36 +91,6 @@ export type SessionTranscriptNavigationTurnKind =
   | 'realtime'
   | 'scheduled';
 
-export interface RecordSegment {
-  offset: number;
-  length: number;
-  sequence: number;
-  fragmentIndex: number;
-}
-
-export interface UuidIndexEntry {
-  parentUuid: string | null;
-  lastUserPromptAt?: string;
-  sessionIdMatchesFile: boolean;
-  type: ChatRecord['type'];
-  subtype?: TranscriptRecordInput['subtype'];
-  inherited: boolean;
-  sideTaskSource: boolean;
-  apiHistoryCompressionCandidate: boolean;
-  resumeTokenCountsCandidate: boolean;
-  attributionSnapshotCandidate: boolean;
-  uiTelemetryCandidate: boolean;
-  goalRecoveryCandidate: boolean;
-  turnHint: SessionTurnRecordHint;
-  navigationKind?: SessionTranscriptNavigationTurnKind;
-  navigationOrdinal?: number;
-  navigationTextSuppressed: boolean;
-  assistantPreviewCandidate: boolean;
-  turnResultPromptId?: string;
-  daemonPromptId?: string;
-  segments: RecordSegment[];
-}
-
 /**
  * What an over-cap index keeps from the prefix it does not index. A session's
  * settings are recorded when they change, so the latest one is often older
@@ -170,16 +106,16 @@ export interface TranscriptWindow {
   sessionModelUuid?: string;
   sessionApprovalModeUuid?: string;
   sessionWorkflowModeUuid?: string;
+  sessionAutomaticMemoryUuid?: string;
   sourcesUuid?: string;
   attributionUuid?: string;
   lastAssistantModel?: string;
 }
 
-let maxIndexBytesForTest: number | undefined;
 let maxLineBytesForTest: number | undefined;
 let cooperativeReadByteBudgetForTest: number | undefined;
 let cooperativeReadTimeBudgetMsForTest: number | undefined;
-let cooperativeYieldHookForTest: (() => void) | undefined;
+let cooperativeYieldHookForTest: (() => void | Promise<void>) | undefined;
 let readStreamBytesHookForTest:
   | ((event: TranscriptReadStreamBytesEvent) => void)
   | undefined;
@@ -202,16 +138,13 @@ export class CooperativeReadScheduler {
       return;
     }
 
-    cooperativeYieldHookForTest?.();
+    const yieldResult = cooperativeYieldHookForTest?.();
+    if (yieldResult) await yieldResult;
     await new Promise<void>((resolve) => setImmediate(resolve));
     signal?.throwIfAborted();
     this.processedBytes = 0;
     this.startedAt = performance.now();
   }
-}
-
-export function getSessionTranscriptMaxIndexBytes(): number {
-  return maxIndexBytesForTest ?? SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
 }
 
 export function getSessionTranscriptMaxLineBytes(): number {
@@ -397,174 +330,6 @@ export function isObjectRecord(
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function navigationDisplayText(
-  text: string,
-  systemPayload: unknown,
-): string {
-  const stripped = stripGeneratedAttachmentTokens(text, systemPayload);
-  return isUserPromptSubmitContextPartText(stripped) ? '' : stripped;
-}
-
-export function navigationKindForRecord(
-  record: ChatRecord,
-): SessionTranscriptNavigationTurnKind | undefined {
-  if (record.type !== 'user') return undefined;
-  if (
-    record.subtype === 'goal_runtime' ||
-    record.subtype === 'notification' ||
-    record.subtype === 'mid_turn_user_message' ||
-    record.subtype === 'agent_mention' ||
-    record.subtype === 'agent_message'
-  ) {
-    return undefined;
-  }
-  if (record.subtype === 'cron') {
-    const payload = isObjectRecord(record.systemPayload)
-      ? record.systemPayload
-      : undefined;
-    const displayText =
-      typeof payload?.['displayText'] === 'string'
-        ? navigationDisplayText(payload['displayText'], record.systemPayload)
-        : '';
-    return displayText.trim().length > 0 ? 'scheduled' : undefined;
-  }
-
-  const projection = projectUserTranscriptForDisplay(record);
-  const displayText =
-    projection.displayText === undefined
-      ? undefined
-      : navigationDisplayText(projection.displayText, record.systemPayload);
-  const hasVisibleText =
-    displayText !== undefined
-      ? displayText.trim().length > 0
-      : projection.parts.some(
-          (part) =>
-            isObjectRecord(part) &&
-            typeof part['text'] === 'string' &&
-            part['text'].trim().length > 0 &&
-            !isUserPromptSubmitContextPartText(part['text']),
-        );
-  const hasVisibleAttachment =
-    projection.parts.some((part) => {
-      if (!isObjectRecord(part) || !isObjectRecord(part['inlineData'])) {
-        return false;
-      }
-      const inlineData = part['inlineData'];
-      return (
-        typeof inlineData['data'] === 'string' &&
-        typeof inlineData['mimeType'] === 'string' &&
-        inlineData['mimeType'].startsWith('image/')
-      );
-    }) ||
-    (isObjectRecord(record.systemPayload) &&
-      Array.isArray(record.systemPayload['attachmentReferences']) &&
-      record.systemPayload['attachmentReferences'].some(
-        (reference) =>
-          isObjectRecord(reference) &&
-          (reference['type'] === 'image' || reference['type'] === 'resource') &&
-          typeof reference['attachmentId'] === 'string' &&
-          typeof reference['mimeType'] === 'string' &&
-          typeof reference['size'] === 'number',
-      ));
-  if (!hasVisibleText && !hasVisibleAttachment) return undefined;
-  return record.subtype === 'realtime_message' ? 'realtime' : 'prompt';
-}
-
-export function isAssistantPreviewCandidate(record: ChatRecord): boolean {
-  return (
-    record.type === 'assistant' &&
-    (record.message?.parts ?? []).some(
-      (part) =>
-        isObjectRecord(part) &&
-        part['thought'] !== true &&
-        typeof part['text'] === 'string' &&
-        part['text'].trim().length > 0,
-    )
-  );
-}
-
-function projectBranchPointParts(record: ChatRecord): Part[] {
-  return ((record.message?.parts ?? []) as unknown[]).flatMap((rawPart) => {
-    const projected: Part[] = [];
-    if (rawPart === null || typeof rawPart !== 'object') return projected;
-    const part = rawPart as Part;
-    if (part.functionCall) {
-      projected.push({
-        functionCall: {
-          ...(part.functionCall.id !== undefined
-            ? { id: part.functionCall.id }
-            : {}),
-          ...(part.functionCall.name !== undefined
-            ? { name: part.functionCall.name }
-            : {}),
-        },
-      });
-    }
-    if (part.functionResponse) {
-      projected.push({
-        functionResponse: {
-          ...(part.functionResponse.id !== undefined
-            ? { id: part.functionResponse.id }
-            : {}),
-          ...(part.functionResponse.name !== undefined
-            ? { name: part.functionResponse.name }
-            : {}),
-        },
-      });
-    }
-    if (
-      record.type === 'assistant' &&
-      part.thought !== true &&
-      typeof part.text === 'string' &&
-      part.text.trim().length > 0
-    ) {
-      projected.push({ text: 'visible' });
-    }
-    return projected;
-  });
-}
-
-function projectBranchPointRecord(record: ChatRecord): BranchPointRecord {
-  const parts = projectBranchPointParts(record);
-  const checkpointPayload =
-    record.subtype === 'branch_checkpoint'
-      ? parseBranchCheckpointPayload(record.systemPayload)
-      : undefined;
-  return {
-    uuid: record.uuid,
-    parentUuid: record.parentUuid,
-    type: record.type,
-    ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
-    ...(parts.length > 0 ? { message: { parts } } : {}),
-    ...(checkpointPayload !== undefined
-      ? { systemPayload: checkpointPayload }
-      : {}),
-  };
-}
-
-export function appendBranchPointRecord(
-  records: Map<string, BranchPointRecord>,
-  record: ChatRecord,
-): void {
-  const projected = projectBranchPointRecord(record);
-  const existing = records.get(record.uuid);
-  if (!existing) {
-    records.set(record.uuid, projected);
-    return;
-  }
-  const parts = [
-    ...(existing.message?.parts ?? []),
-    ...(projected.message?.parts ?? []),
-  ];
-  // Duplicate uuids merge strictly first-wins for identity fields, matching
-  // the byUuid index and fragment aggregation, so the reader never advertises
-  // a branch marker that the first-wins fork path cannot honor.
-  records.set(record.uuid, {
-    ...existing,
-    ...(parts.length > 0 ? { message: { parts } } : {}),
-  });
-}
-
 function isAttributionSnapshotCandidate(record: ChatRecord): boolean {
   return (
     record.subtype === 'attribution_snapshot' &&
@@ -609,12 +374,16 @@ export function newIndexEntry(
       isObjectRecord(record.systemPayload) &&
       record.systemPayload['sourceType'] === 'side_task',
     apiHistoryCompressionCandidate: isApiHistoryCompressionCandidate(record),
+    backgroundNotificationReplayTaskId:
+      getBackgroundNotificationReplayTaskId(record),
     resumeTokenCountsCandidate: isResumeTokenCountsCandidate(record),
     attributionSnapshotCandidate: isAttributionSnapshotCandidate(record),
     uiTelemetryCandidate: isRestoreUiTelemetryCandidate(record),
     goalRecoveryCandidate: isGoalRecoveryCandidate(record),
     turnHint: getSessionTurnRecordHint(record, sessionId),
-    ...(navigationKind ? { navigationKind } : {}),
+    ...(navigationKind
+      ? { navigationKind, navigationTimestamp: record.timestamp ?? '' }
+      : {}),
     ...(typeof record.daemonPromptId === 'string'
       ? { daemonPromptId: record.daemonPromptId }
       : {}),
@@ -637,6 +406,7 @@ type RetainedPrefixSlot =
   | 'sessionModel'
   | 'sessionApprovalMode'
   | 'sessionWorkflowMode'
+  | 'sessionAutomaticMemory'
   | 'sources'
   | 'attribution';
 
@@ -660,6 +430,10 @@ function retainedPrefixSlot(
     case 'session_approval_mode':
       return isValidSessionApprovalModePayload(record.systemPayload)
         ? 'sessionApprovalMode'
+        : undefined;
+    case 'session_automatic_memory':
+      return isValidSessionAutomaticMemoryPayload(record.systemPayload)
+        ? 'sessionAutomaticMemory'
         : undefined;
     case 'session_workflow_mode':
       return isValidSessionWorkflowModePayload(record.systemPayload)
@@ -687,6 +461,13 @@ export function appendIndexFragment(
   entry.segments.push(segment);
   entry.sessionIdMatchesFile &&= record.sessionId === sessionId;
   entry.navigationKind ??= navigationKindForRecord(fragmentRecord);
+  if (
+    entry.navigationTimestamp !== undefined &&
+    typeof record.timestamp === 'string' &&
+    record.timestamp > entry.navigationTimestamp
+  ) {
+    entry.navigationTimestamp = record.timestamp;
+  }
   entry.assistantPreviewCandidate ||=
     isAssistantPreviewCandidate(fragmentRecord);
   entry.uiTelemetryCandidate ||= isRestoreUiTelemetryCandidate({
@@ -825,6 +606,7 @@ export async function scanTranscriptPrefix(params: {
         const windowEntry = params.windowEntries.get(record.uuid);
         if (windowEntry) {
           let split = splitRecords.get(record.uuid);
+          const existing = split?.entry;
           const bytes =
             (split?.bytes ??
               windowEntry.segments.reduce(
@@ -852,7 +634,7 @@ export async function scanTranscriptPrefix(params: {
             appendIndexFragment(split.entry, record, sessionId, segment);
           }
           if (isTranscriptConversationRecord(record)) {
-            appendBranchPointRecord(branchPointRecords, record);
+            appendSparseBranchPointRecord(branchPointRecords, record, existing);
           }
         }
         const retained = fragments.get(record.uuid);
@@ -915,6 +697,7 @@ export async function scanTranscriptPrefix(params: {
       sessionModelUuid: slots.get('sessionModel'),
       sessionApprovalModeUuid: slots.get('sessionApprovalMode'),
       sessionWorkflowModeUuid: slots.get('sessionWorkflowMode'),
+      sessionAutomaticMemoryUuid: slots.get('sessionAutomaticMemory'),
       sourcesUuid: slots.get('sources'),
       attributionUuid: slots.get('attribution'),
       lastAssistantModel,
@@ -934,12 +717,6 @@ export function setSessionTranscriptReadStreamBytesHookForTest(
   readStreamBytesHookForTest = hook;
 }
 
-export function setSessionTranscriptMaxIndexBytesForTest(
-  maxBytes: number | undefined,
-): void {
-  maxIndexBytesForTest = maxBytes;
-}
-
 export function setSessionTranscriptMaxLineBytesForTest(
   maxBytes: number | undefined,
 ): void {
@@ -949,7 +726,7 @@ export function setSessionTranscriptMaxLineBytesForTest(
 export function setSessionTranscriptCooperativeReadBudgetForTest(
   byteBudget: number,
   timeBudgetMs: number,
-  onYield?: () => void,
+  onYield?: () => void | Promise<void>,
 ): void {
   cooperativeReadByteBudgetForTest = byteBudget;
   cooperativeReadTimeBudgetMsForTest = timeBudgetMs;
@@ -957,7 +734,6 @@ export function setSessionTranscriptCooperativeReadBudgetForTest(
 }
 
 export function resetSessionTranscriptScanForTest(): void {
-  maxIndexBytesForTest = undefined;
   maxLineBytesForTest = undefined;
   cooperativeReadByteBudgetForTest = undefined;
   cooperativeReadTimeBudgetMsForTest = undefined;

@@ -18,7 +18,8 @@ import type {
   AnyDeclarativeTool,
   AnyToolInvocation,
 } from '@qwen-code/qwen-code-core';
-import { Kind, ToolNames } from '@qwen-code/qwen-code-core';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { Kind } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import { LSTool } from '@qwen-code/qwen-code-core/tools/ls.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';

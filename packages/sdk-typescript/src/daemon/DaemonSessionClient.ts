@@ -21,6 +21,7 @@ import {
   type WorktreeResetSessionRequest,
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -38,12 +39,15 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -61,6 +65,7 @@ import type {
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   SessionSourceInput,
@@ -179,7 +184,7 @@ export type DaemonSessionRestoreStrategy =
 export interface DaemonSessionSubscribeOptions
   extends Omit<
     SubscribeOptions,
-    'clientId' | 'previousSseStreamId' | 'onSseStreamAccepted'
+    'clientId' | 'workspaceCwd' | 'previousSseStreamId' | 'onSseStreamAccepted'
   > {
   /**
    * Reuse this client's last seen SSE event id when `lastEventId` is not
@@ -701,6 +706,14 @@ export class DaemonSessionClient {
     return this.session.modelApplied;
   }
 
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
+  }
+
+  get displayName(): DaemonSession['displayName'] {
+    return this.session.displayName;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
@@ -902,6 +915,7 @@ export class DaemonSessionClient {
     name: string,
     mimeType: string,
     signal?: AbortSignal,
+    onProgress?: (acknowledgedBytes: number) => void,
   ): Promise<DaemonSessionAttachmentReference> {
     return await this.withClientIdSelfHeal(() =>
       this.client.uploadSessionAttachment(
@@ -912,6 +926,7 @@ export class DaemonSessionClient {
         {
           ...(signal ? { signal } : {}),
           ...(this.clientId ? { clientId: this.clientId } : {}),
+          ...(onProgress ? { onProgress } : {}),
         },
       ),
     );
@@ -1089,9 +1104,16 @@ export class DaemonSessionClient {
     });
   }
 
-  async cancel(): Promise<void> {
+  async cancel(options?: { cancelReason?: 'user' }): Promise<void> {
+    // Preserve the empty request body for zero-argument callers while allowing
+    // UI surfaces to pass an explicit user cancellation origin.
     const cancelling =
-      this.cancelling ?? this.client.cancel(this.sessionId, this.clientId);
+      this.cancelling ??
+      (options?.cancelReason
+        ? this.client.cancel(this.sessionId, this.clientId, {
+            cancelReason: options.cancelReason,
+          })
+        : this.client.cancel(this.sessionId, this.clientId));
     this.cancelling = cancelling;
     try {
       await cancelling;
@@ -1100,6 +1122,10 @@ export class DaemonSessionClient {
         this.cancelling = undefined;
       }
     }
+  }
+
+  retryNow(): Promise<{ skipped: boolean }> {
+    return this.client.retryNow(this.sessionId, this.clientId);
   }
 
   /**
@@ -1133,8 +1159,14 @@ export class DaemonSessionClient {
     );
   }
 
-  artifacts(): Promise<DaemonSessionArtifactsEnvelope> {
-    return this.client.listSessionArtifacts(this.sessionId, this.clientId);
+  artifacts(
+    filter?: DaemonSessionArtifactListFilter,
+  ): Promise<DaemonSessionArtifactsEnvelope> {
+    return this.client.listSessionArtifacts(
+      this.sessionId,
+      this.clientId,
+      filter,
+    );
   }
 
   addArtifact(
@@ -1263,12 +1295,14 @@ export class DaemonSessionClient {
    * One-sentence "where did I leave off" recap of this session. See
    * `DaemonClient.recapSession` for the full contract: best-effort
    * (may return `recap: null`); the optional `signal` aborts only the
-   * local HTTP fetch — the daemon-side wait + the LLM call in the ACP
-   * child both run to completion regardless (no cross-process abort
-   * plumbing in v1).
+   * local HTTP fetch, not shared generation in the ACP child.
    */
-  recap(opts?: { signal?: AbortSignal }): Promise<DaemonSessionRecapResult> {
+  recap(opts?: {
+    signal?: AbortSignal;
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult> {
     return this.client.recapSession(this.sessionId, {
+      trigger: opts?.trigger,
       ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1353,6 +1387,20 @@ export class DaemonSessionClient {
     });
   }
 
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return this.client.reorderMidTurnMessages(
+      this.sessionId,
+      messageId,
+      targetId,
+      position,
+      this.clientId ? { clientId: this.clientId } : {},
+    );
+  }
+
   removeMidTurnMessage(
     messageId: string,
   ): Promise<DaemonRemoveMidTurnMessageResult> {
@@ -1411,6 +1459,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+    return this.hydrateTranscriptPage(page);
+  }
+
+  /** Resolve image references only when a prefetched page is needed. */
+  async hydrateTranscriptPage(
+    page: DaemonSessionTranscriptPage,
+  ): Promise<DaemonSessionTranscriptPage> {
+    if (page.sessionId !== this.sessionId) {
+      throw new Error('Cannot hydrate a transcript page from another session');
+    }
     return {
       ...page,
       events: await Promise.all(
@@ -1426,6 +1484,34 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+  }
+
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
+  }
+
+  addTurnBookmark(turnId: string): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.addSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
+  removeTurnBookmark(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.removeSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
   }
 
   removePendingPrompt(
@@ -1445,10 +1531,12 @@ export class DaemonSessionClient {
   shellCommand(
     command: string,
     signal?: AbortSignal,
+    executionId?: string,
   ): Promise<DaemonShellCommandResult> {
     return this.client.shellCommand(this.sessionId, command, {
       ...(signal ? { signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
+      ...(executionId ? { executionId } : {}),
     });
   }
 
@@ -1481,6 +1569,17 @@ export class DaemonSessionClient {
               : {}),
           };
         }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
+        }
         this.updateGeneratedUi(generatedUi);
       }
       return status;
@@ -1509,17 +1608,24 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }
 
-  taskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus> {
-    return this.client.sessionTaskRuntime(
-      this.sessionId,
-      taskId,
-      this.clientId,
-    );
+  taskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus> {
+    return options !== undefined
+      ? this.client.sessionTaskRuntime(
+          this.sessionId,
+          taskId,
+          this.clientId,
+          options,
+        )
+      : this.client.sessionTaskRuntime(this.sessionId, taskId, this.clientId);
   }
 
   agents(signal?: AbortSignal): Promise<DaemonSessionAgentsStatus> {
@@ -1641,8 +1747,8 @@ export class DaemonSessionClient {
     return await this.client.closeSession(this.sessionId, this.clientId);
   }
 
-  async detach(): Promise<void> {
-    return await this.client.detachSession(this.sessionId, this.clientId);
+  async detach(opts?: { keepalive?: boolean }): Promise<void> {
+    return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
   async updateMetadata(metadata: {
@@ -1651,11 +1757,15 @@ export class DaemonSessionClient {
     initialDisplayName?: string;
     pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
   }): Promise<SessionMetadataResult> {
-    return await this.client.updateSessionMetadata(
+    const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,
       this.clientId,
     );
+    if (result.displayName !== undefined) {
+      this.session.displayName = result.displayName;
+    }
+    return result;
   }
 
   events(
@@ -1739,6 +1849,7 @@ export class DaemonSessionClient {
       // untyped JavaScript cannot override session-owned REST stream identity.
       const subscribeOpts: SubscribeOptions = { ...sessionSubscribeOpts };
       delete subscribeOpts.clientId;
+      delete subscribeOpts.workspaceCwd;
       delete subscribeOpts.previousSseStreamId;
       delete subscribeOpts.onSseStreamAccepted;
       const lastEventId =
@@ -1766,6 +1877,9 @@ export class DaemonSessionClient {
 
       for await (const event of this.client.subscribeEvents(this.sessionId, {
         ...subscribeOpts,
+        ...(this.restoreStrategy.kind === 'workspace' && this.workspaceCwd
+          ? { workspaceCwd: this.workspaceCwd }
+          : {}),
         lastEventId,
         ...(this.clientId ? { clientId: this.clientId } : {}),
         sseConnectReason,

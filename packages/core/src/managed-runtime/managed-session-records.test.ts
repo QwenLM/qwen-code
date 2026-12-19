@@ -16,7 +16,9 @@ import {
   managedSessionDurableRefsEqual,
   managedSessionEventsDigest,
   parseManagedSessionCommitMarker,
+  parseManagedSessionCommitMarkerFromRecordJson,
   parseManagedSessionEvent,
+  parseManagedSessionEventFromRecordJson,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
   type ManagedSessionActorClass,
@@ -1124,6 +1126,46 @@ describe('managed session commit marker', () => {
   });
 });
 
+describe('managed session events and markers from record JSON', () => {
+  const fromJson = (value: unknown): unknown =>
+    JSON.parse(JSON.stringify(value));
+  const marker = {
+    transactionId: 'tx-1',
+    commandId: 'cmd-1',
+    operation: 'submitInput',
+    contentDigest: DIGEST,
+    firstSequence: 1,
+    lastSequence: 1,
+    eventCount: 1,
+    eventsDigest: DIGEST,
+    previousCommitDigest: null,
+  };
+
+  it('parses them as the checked parsers do', () => {
+    const event = fromJson(inputEvent());
+    expect(parseManagedSessionEventFromRecordJson(event)).toEqual(
+      parseManagedSessionEvent(event),
+    );
+    expect(
+      parseManagedSessionCommitMarkerFromRecordJson(fromJson(marker)),
+    ).toEqual(parseManagedSessionCommitMarker(marker));
+    expect(() =>
+      parseManagedSessionEventFromRecordJson(
+        fromJson({ ...inputEvent(), v: 2 }),
+      ),
+    ).toThrow(/event\.v must be/);
+  });
+
+  it('refuses an absent body with the structural check message', () => {
+    expect(() => parseManagedSessionEventFromRecordJson(undefined)).toThrow(
+      'event must contain only JSON values.',
+    );
+    expect(() =>
+      parseManagedSessionCommitMarkerFromRecordJson(undefined),
+    ).toThrow('commit must contain only JSON values.');
+  });
+});
+
 describe('managed session transactions', () => {
   function event(sequence: number, key = sessionKey): ManagedSessionEvent {
     return parseManagedSessionEvent(
@@ -1261,6 +1303,17 @@ describe('managed session raw record parsing', () => {
 
   it('detects duplicate keys written with different escapes', () => {
     expect(parseJson('{"a":1,"\\u0061":2}')).toThrow(/duplicate JSON key "a"/);
+    expect(parseJson('{"x\\ty":1,"x\\u0009y":2}')).toThrow(
+      /duplicate JSON key/,
+    );
+  });
+
+  it('keeps the text on both sides of an escape in a key', () => {
+    expect(parseJson('{"ab\\"c":1,"b\\"c":2,"a\\"":3}')()).toEqual({
+      'ab"c': 1,
+      'b"c': 2,
+      'a"': 3,
+    });
   });
 
   it('allows the same key name in sibling objects and inside arrays', () => {
@@ -1312,6 +1365,9 @@ describe('managed session raw record parsing', () => {
 
   it('rejects non-finite numbers produced by JSON exponent overflow', () => {
     expect(parseJson('1e400')).toThrow(/numbers must be finite/);
+    expect(parseJson('{"a":[0,{"b":-1e400}]}')).toThrow(
+      'record.a[1].b numbers must be finite.',
+    );
   });
 
   it('uses the declared header byte cap', () => {

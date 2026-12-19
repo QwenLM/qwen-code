@@ -166,9 +166,13 @@ function appendManagedEvents(
     textMessage = undefined;
   };
   for (const event of events) {
-    // Approval updates carry no Turn and render outside the transcript, so
-    // they must not settle or split the Turn being streamed.
-    if (event.type === 'action_updated' || event.type === 'context_changed')
+    // Approval and deliverable updates carry no Turn transcript row, so they
+    // must not settle or split the Turn being streamed.
+    if (
+      event.type === 'action_updated' ||
+      event.type === 'artifact_changed' ||
+      event.type === 'context_changed'
+    )
       continue;
     if (
       BOUNDARY_SETTLE_TYPES.has(event.type) &&
@@ -180,6 +184,42 @@ function appendManagedEvents(
     }
     const data = record(event.data);
     const id = `managed:${event.sessionId}:${event.turnId}:${event.id}`;
+    if (event.type === 'user_shell') {
+      if (
+        typeof data['command'] === 'string' &&
+        typeof data['output'] === 'string' &&
+        typeof data['exitCode'] === 'number'
+      ) {
+        const timedOut = data['timedOut'] === true;
+        const aborted = data['aborted'] === true;
+        const exitCode = data['exitCode'];
+        const executionId =
+          typeof data['executionId'] === 'string'
+            ? data['executionId']
+            : typeof data['id'] === 'string'
+              ? data['id']
+              : undefined;
+        messages.push({
+          id,
+          role: 'user_shell',
+          command: data['command'],
+          output: data['output'],
+          status: timedOut
+            ? 'timed_out'
+            : aborted
+              ? 'aborted'
+              : exitCode === 0
+                ? 'completed'
+                : 'failed',
+          exitCode,
+          ...(timedOut ? { timedOut: true } : {}),
+          ...(aborted ? { aborted: true } : {}),
+          ...(data['truncated'] === true ? { truncated: true } : {}),
+          ...(executionId !== undefined ? { executionId } : {}),
+        });
+      }
+      continue;
+    }
     if (event.type === 'accepted') {
       const prompt = Array.isArray(data['prompt']) ? data['prompt'] : [];
       const images = prompt.flatMap((value: unknown) => {
@@ -218,6 +258,7 @@ function appendManagedEvents(
       messages.push({
         id,
         role: 'user',
+        ...(event.turnId ? { promptId: event.turnId } : {}),
         content: prompt
           .map((block: unknown) => record(block)['text'])
           .filter((text): text is string => typeof text === 'string')
@@ -268,14 +309,15 @@ function appendManagedEvents(
       const result = readResult(data['result'], event);
       if (!tool) {
         if (event.turnId === currentTurnId) settle();
+        const toolName =
+          typeof data['toolName'] === 'string'
+            ? data['toolName']
+            : typeof data['title'] === 'string'
+              ? data['title']
+              : undefined;
         tool = {
           callId: key,
-          toolName:
-            typeof data['toolName'] === 'string'
-              ? data['toolName']
-              : result
-                ? 'run_shell_command'
-                : itemId,
+          toolName: toolName ?? (result ? 'run_shell_command' : itemId),
           status: 'pending',
         };
         const message: Message = {
@@ -445,11 +487,19 @@ function appendManagedEvents(
         }
       }
       if (event.type === 'failed' && typeof data['message'] === 'string') {
+        const errorKind =
+          typeof data['errorKind'] === 'string'
+            ? data['errorKind']
+            : typeof data['code'] === 'string'
+              ? data['code']
+              : undefined;
         messages.push({
           id,
           role: 'system',
           variant: 'error',
+          source: 'turn_error',
           content: data['message'],
+          ...(errorKind ? { data: { errorKind } } : {}),
           timestamp: event.at,
         });
       }

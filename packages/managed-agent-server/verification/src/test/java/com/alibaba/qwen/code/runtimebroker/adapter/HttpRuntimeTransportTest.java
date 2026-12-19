@@ -44,6 +44,8 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -108,6 +110,13 @@ class HttpRuntimeTransportTest {
                 .toFile());
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
+            String method = exchange.getRequestMethod();
+            if (!"POST".equals(method) && !"PUT".equals(method)) {
+                exchange.getResponseHeaders().set("Allow", "POST, PUT");
+                exchange.sendResponseHeaders(405, -1);
+                exchange.close();
+                return;
+            }
             requested.countDown();
             captured.set(exchange.getRequestBody().readAllBytes());
             capturedAuthorization.set(exchange.getRequestHeaders()
@@ -179,6 +188,32 @@ class HttpRuntimeTransportTest {
         assertEquals(Long.toString(seed.getEpoch()), capturedHeaders.get().getFirst("X-Qwen-Managed-Lease-Epoch"));
         assertEquals("3", capturedHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
         assertEquals(seed.getGatewayIncarnation(), capturedHeaders.get().getFirst("X-Qwen-Managed-Runtime-Incarnation"));
+    }
+
+    @Test
+    void sharedRetirementKeepsCaptureAndOtherWorkspaceCapabilitiesClosed() {
+        var seed = ManagedContextProtocolTest.seed();
+        var lease = contextLease(seed);
+        String channel = "d349deae-7931-48c2-9f22-39c340bbaaf9";
+        Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "turn", "callId", "call",
+                "argsDigest", "sha256:" + "b".repeat(64));
+        Map<String, Object> capture = Map.of("tenantId", "tenant-a", "sessionId", "harness", "turnId", "turn",
+                "executionCallId", "execution", "bindingGeneration", "1", "capturePolicy", "complete_required");
+        for (String digest : List.of(WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST)) {
+            var shared = new RuntimeProvisionRequest(new RuntimeScope("tenant-a", "workspace-a", "1",
+                    "/workspace/storage", digest, "workspace"), null, "external-workspace", "workspace-a");
+            long expires = System.currentTimeMillis() + 30_000;
+            assertThrows(IllegalArgumentException.class, () ->
+                    transport.externalPublicationBegin(lease, shared, seed, 3, reference, capture, expires, "capture"));
+            assertThrows(IllegalArgumentException.class, () ->
+                    transport.externalPublicationRead(lease, shared, seed, 3, channel, "stdout", 0, -1));
+            assertThrows(IllegalArgumentException.class, () -> transport.externalPublicationRenew(lease, shared, seed, 3, channel, expires));
+            if (WorkspaceExecutionProfile.isExternalShell(digest)) {
+                assertThrows(IllegalArgumentException.class, () -> transport.stopExternalWorkspaceDrained(lease, shared, seed, 3));
+            }
+        }
+        assertNull(capturedPath.get());
     }
 
     @Test
@@ -613,12 +648,22 @@ class HttpRuntimeTransportTest {
             assertFalse(failure.isRetryable());
             assertFalse(failure.getMessage().contains("private detail"));
         }
+        var livenessProbe = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                + server.getAddress().getPort() + "/actuator/health/liveness"))
+                .timeout(Duration.ofSeconds(2))
+                .GET()
+                .build();
+        var probeClient = HttpClient.newHttpClient();
         for (int status : List.of(404, 405)) {
             reply.set(json(status, "{}".getBytes(StandardCharsets.UTF_8)));
             ExecutionException error = assertThrows(ExecutionException.class, () -> transport
                     .attest(lease, request, seed).toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertEquals("managed_runtime_incompatible", ((RuntimeBrokerException) error.getCause()).getCode());
+            int attestRequests = requestCount.get();
+            var probeResponse = probeClient.send(livenessProbe, HttpResponse.BodyHandlers.discarding());
             assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
+            assertEquals(405, probeResponse.statusCode());
+            assertEquals(attestRequests, requestCount.get());
         }
         reply.set(json(200, new byte[HttpRuntimeTransport.BODY_LIMIT_BYTES + 1]));
         ExecutionException error = assertThrows(ExecutionException.class, () -> transport.installContext(
@@ -2636,6 +2681,62 @@ class HttpRuntimeTransportTest {
         }
         assertTrue(cause instanceof RuntimeBrokerException, label);
         return (RuntimeBrokerException) cause;
+    }
+
+    @Test
+    void acceptsBoundedResultArtifactsAndRejectsMalformedOrOversizedLists() throws Exception {
+        RuntimeLease lease = toolLease(server.getAddress().getPort());
+        RuntimeSession session = toolSession();
+        Map<String, Object> reference = toolReference();
+        reference.put("toolName", "write_file");
+        reference.put("input", Map.of("file_path", "report.md", "content", "# ok"));
+
+        Map<String, Object> validResult = Map.of(
+                "executionStatus", "success",
+                "responseParts", List.of(Map.of("type", "text", "text", "ok")),
+                "artifacts", List.of(Map.of(
+                        "title", "report.md",
+                        "kind", "file",
+                        "storage", "workspace",
+                        "workspacePath", "report.md",
+                        "sizeBytes", 4,
+                        "metadata", Map.of("derived", true))));
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", validResult))));
+        Map<String, Object> resultMap = transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals("success", resultMap.get("executionStatus"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> artifacts = (List<Map<String, Object>>) resultMap.get("artifacts");
+        assertEquals(1, artifacts.size());
+        assertEquals("report.md", artifacts.getFirst().get("workspacePath"));
+
+        // Unknown key on an artifact item is rejected.
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", Map.of(
+                        "executionStatus", "success",
+                        "responseParts", List.of(),
+                        "artifacts", List.of(Map.of("title", "bad", "extraKey", "nope")))))));
+        assertThrows(ExecutionException.class, () -> transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+
+        // More than 20 artifacts on a single result is rejected.
+        List<Map<String, Object>> tooMany = java.util.stream.IntStream.range(0, 21)
+                .mapToObj(i -> Map.<String, Object>of("title", "item-" + i))
+                .toList();
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", Map.of(
+                        "executionStatus", "success",
+                        "responseParts", List.of(),
+                        "artifacts", tooMany)))));
+        assertThrows(ExecutionException.class, () -> transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
     }
 
     private ObjectNode successBody() {

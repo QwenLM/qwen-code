@@ -82,6 +82,23 @@ final class RuntimeExecutionDispatcher {
             Duration v3ResultWindow, Clock clock,
             ScheduledExecutorService scheduler,
             ScheduledExecutorService renewalScheduler, AtomicBoolean closed) {
+        this(bindingRegistry, executionState, bindingRepository, sessionRepository, executionRepository,
+                provisioner, transport, publicationVerifier, brokerOwnerId, dispatchLeaseDuration,
+                v3ResultWindow, clock, scheduler, renewalScheduler, closed, new RuntimeProvisionTracing());
+    }
+
+    RuntimeExecutionDispatcher(RuntimeBindingRegistry bindingRegistry,
+            RuntimeExecutionState executionState,
+            RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository,
+            ToolExecutionRepository executionRepository,
+            RuntimeProvisioner provisioner, RuntimeTransport transport,
+            RuntimePublicationVerifier publicationVerifier,
+            String brokerOwnerId, Duration dispatchLeaseDuration,
+            Duration v3ResultWindow, Clock clock,
+            ScheduledExecutorService scheduler,
+            ScheduledExecutorService renewalScheduler, AtomicBoolean closed,
+            RuntimeProvisionTracing tracing) {
         this.bindingRegistry = bindingRegistry;
         this.executionState = executionState;
         this.bindingRepository = bindingRepository;
@@ -90,7 +107,7 @@ final class RuntimeExecutionDispatcher {
         this.provisioner = provisioner;
         this.transport = transport;
         this.publicationVerifier = publicationVerifier;
-        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier, executionRepository);
+        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier, executionRepository, tracing);
         this.acknowledgements = new RuntimeToolAcknowledgements(sessionRepository, transport);
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
@@ -99,10 +116,19 @@ final class RuntimeExecutionDispatcher {
         this.scheduler = scheduler;
         this.renewalScheduler = renewalScheduler;
         this.closed = closed;
+        // The renewal pool also offloads the shared-dispatch occupant
+        // reconcile: it is a separate multi-thread executor, so a blocking
+        // repository read there never occupies the single-threaded
+        // coordination scheduler that must run the deadline watchdog.
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
-                bindingRepository, executionRepository, scheduler,
-                this::dispatchClaimed, brokerOwnerId, dispatchLeaseDuration,
-                v3ResultWindow, clock, closed);
+                executionState, bindingRepository, executionRepository, scheduler,
+                renewalScheduler, this::dispatchClaimed, brokerOwnerId,
+                dispatchLeaseDuration, v3ResultWindow, clock, closed);
+    }
+
+    void setSharedSlotOccupantReconciler(
+            SharedDispatchWait.OccupantReconciler reconciler) {
+        sharedDispatchWait.setOccupantReconciler(reconciler);
     }
 
     boolean isInvoking(String executionCallId) {
@@ -148,7 +174,7 @@ final class RuntimeExecutionDispatcher {
         // lane, so only it must carry a grant and a foreground payload. A
         // deferred file Tool on the same profile publishes nothing and takes
         // the file arm below; a v2 Shell call still fails that arm's tool set.
-        if (WorkspaceExecutionProfile.isExternalShellRequest(
+        if (WorkspaceExecutionProfile.usesExternalBrokerPull(
                 context.binding().getRequest())
                 && isPublicationV3(prepared.getReference())
                 && (prepared.getReference().containsKey("runtimeProtocol")
@@ -600,7 +626,8 @@ final class RuntimeExecutionDispatcher {
                 }
             } catch (RuntimeException exception) {
                 if (exception instanceof RuntimeBrokerException failure && !failure.isRetryable()
-                        && "runtime_admission_closed".equals(failure.getCode())) {
+                        && (failure.getCode().startsWith("csi_")
+                                || "runtime_admission_closed".equals(failure.getCode()))) {
                     close();
                 }
                 // A transient repository failure does not prove claim loss.
