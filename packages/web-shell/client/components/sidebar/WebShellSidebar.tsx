@@ -47,6 +47,7 @@ import {
   type DaemonSessionGroupHexColor,
   type DaemonSessionGroupPresetColor,
   type DaemonSessionSummary,
+  type DaemonStatusReportIssue,
   type DaemonStatusReportLevel,
   type DaemonWorkspaceCapability,
   type SessionMetadataResult,
@@ -772,6 +773,7 @@ interface WebShellSidebarProps {
   onInspectDiskSpace?: () => void;
   daemonHealthStatus?: DaemonStatusReportLevel;
   daemonIssueCount?: number;
+  daemonIssues?: readonly DaemonStatusReportIssue[];
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1319,6 +1321,7 @@ export function WebShellSidebar({
   onInspectDiskSpace,
   daemonHealthStatus,
   daemonIssueCount,
+  daemonIssues,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -4110,7 +4113,7 @@ export function WebShellSidebar({
     enabled: eventInboxNavigationEnabled,
     workspaceCwds: eventInboxWorkspaceCwds,
     sessions: statusSessions,
-    daemonIssueCount: daemonIssueCount ?? 0,
+    daemonIssues: daemonIssues ?? [],
     prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
   });
   const collapsedSessionStatusLabel = collapsedSessionStatus

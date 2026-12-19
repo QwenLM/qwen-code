@@ -16,9 +16,13 @@ import {
   sidebarSessionPage,
   staticSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSummary,
+  DaemonStatusReportIssue,
+} from '@qwen-code/sdk/daemon';
 import { getSessionIdentity } from '../overview/overview-model';
 import {
+  daemonIssueInboxKey,
   makeEventInboxId,
   writeInboxAckMap,
 } from '../event-inbox/event-inbox-model';
@@ -216,26 +220,38 @@ describe('WebShellSidebar Event Inbox attention badge', () => {
     ).toBeNull();
   });
 
-  it('counts live-state blockers that are outside the loaded catalog page', async () => {
+  it('applies live-state blockers only to sessions in the loaded catalog', async () => {
     const { getSessionCatalogStore } = await import(
       '../../session-catalog/session-catalog-store'
     );
-    setSessions([]);
+    setSessions([makeSidebarSession('known')]);
     const store = getSessionCatalogStore(mocks.workspace.client);
     const onOpenEventInbox = vi.fn();
     const { container } = mountSidebar({
       primaryNav: { items: ['newTask', 'eventInbox'] },
       onOpenEventInbox,
     });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
+    const liveRow = (sessionId: string) =>
+      ({
+        sessionId,
+        clientCount: 1,
+        hasActivePrompt: false,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: false,
+      }) as never;
+    act(() => {
+      store.applyLiveState('/tmp/project', [liveRow('live-only')]);
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
     act(() => {
       store.applyLiveState('/tmp/project', [
-        {
-          sessionId: 'live-blocked',
-          clientCount: 1,
-          hasActivePrompt: false,
-          isWaitingForPermission: true,
-          isWaitingForUserQuestion: false,
-        } as never,
+        liveRow('known'),
+        liveRow('live-only'),
       ]);
     });
     expect(
@@ -248,6 +264,34 @@ describe('WebShellSidebar Event Inbox attention badge', () => {
     ).not.toBeNull();
     act(() => {
       store.applyLiveState('/tmp/project', []);
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
+  });
+
+  it('drops daemon issues once the Event Inbox acknowledges them', () => {
+    setSessions([]);
+    const daemonIssue: DaemonStatusReportIssue = {
+      code: 'channel_restore_failed',
+      severity: 'error',
+      message: 'GitHub rate limit exceeded',
+      section: 'channels',
+    };
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask', 'eventInbox'] },
+      onOpenEventInbox: vi.fn(),
+      daemonIssueCount: 1,
+      daemonIssues: [daemonIssue],
+    });
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox · 1 needing attention"]',
+      ),
+    ).not.toBeNull();
+    const { id, fingerprint } = daemonIssueInboxKey(daemonIssue);
+    act(() => {
+      writeInboxAckMap({ [id]: { fingerprint, ackedAt: 1 } });
     });
     expect(
       container.querySelector('[data-event-inbox-attention-dot]'),

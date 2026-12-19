@@ -11647,6 +11647,7 @@ export function App({
     activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
+    daemonIssues,
     syncDaemonSummary,
     setStatusDialogPolling,
     mobileMenuAlert,
@@ -28423,6 +28424,7 @@ export function App({
                     managedMode ? undefined : daemonHealthStatus
                   }
                   daemonIssueCount={managedMode ? 0 : daemonIssueCount}
+                  daemonIssues={managedMode ? undefined : daemonIssues}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({

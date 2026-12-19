@@ -5,12 +5,31 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
 import { getSessionIdentity } from '../overview/overview-model';
 import {
   deriveEventInboxAttentionCount,
   type EventInboxAttentionSession,
 } from './event-inbox-attention';
-import { makeEventInboxId } from './event-inbox-model';
+import {
+  applyAckToEngineState,
+  createInitialEventInboxEngineState,
+  makeEventInboxId,
+  reconcileEventInbox,
+  selectTabItems,
+} from './event-inbox-model';
+
+function issue(
+  overrides: Partial<DaemonStatusReportIssue> = {},
+): DaemonStatusReportIssue {
+  return {
+    code: 'channel_restore_failed',
+    severity: 'error',
+    message: 'GitHub rate limit exceeded',
+    section: 'channels',
+    ...overrides,
+  };
+}
 
 function session(
   overrides: Partial<EventInboxAttentionSession> = {},
@@ -86,11 +105,83 @@ describe('deriveEventInboxAttentionCount', () => {
     expect(
       deriveEventInboxAttentionCount({
         sessions: [session({ isWaitingForUserQuestion: true })],
-        daemonIssueCount: 2,
+        daemonIssues: [
+          issue(),
+          issue({ code: 'disk_low', section: 'runtime' }),
+          issue(),
+        ],
         prWatchNeedsHumanCount: 3,
         ackMap: {},
       }),
     ).toBe(6);
+  });
+
+  it('drops a daemon issue once the Event Inbox acknowledges its card', () => {
+    const issues = [issue()];
+    const inbox = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [],
+      daemonIssues: issues,
+      ackMap: {},
+      now: 1,
+    });
+    const card = selectTabItems(inbox, 'inbox').find(
+      (item) => item.kind === 'daemon_issue',
+    )!;
+    const { ackPatch } = applyAckToEngineState(inbox, [card], 2);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [],
+        daemonIssues: issues,
+        ackMap: {},
+      }),
+    ).toBe(1);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [],
+        daemonIssues: issues,
+        ackMap: ackPatch,
+      }),
+    ).toBe(0);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [],
+        daemonIssues: [issue({ message: 'Rate limit again' })],
+        ackMap: ackPatch,
+      }),
+    ).toBe(1);
+  });
+
+  it('acknowledges a failed sub-session only under sub_session_failed', () => {
+    const child = session({
+      sessionId: 'child',
+      parentSessionId: 'parent',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    const identity = getSessionIdentity(child);
+    const fingerprint = `err:${child.updatedAt}`;
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [child],
+        ackMap: {
+          [makeEventInboxId(identity, 'turn_errored')]: {
+            fingerprint,
+            ackedAt: 1,
+          },
+        },
+      }),
+    ).toBe(1);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [child],
+        ackMap: {
+          [makeEventInboxId(identity, 'sub_session_failed')]: {
+            fingerprint,
+            ackedAt: 1,
+          },
+        },
+      }),
+    ).toBe(0);
   });
 
   it('ignores completed and running-only sessions', () => {

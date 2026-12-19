@@ -5,11 +5,16 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonStatusReportIssue,
+} from '@qwen-code/sdk/daemon';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
 import { getSessionIdentity } from '../overview/overview-model.js';
 import {
   INBOX_ACKS_CHANGED_EVENT,
+  daemonIssueInboxKey,
   isEventAcked,
   makeEventInboxId,
   readInboxAckMap,
@@ -28,18 +33,18 @@ export interface EventInboxAttentionSession {
 
 /**
  * Counts only actionable/blocking inbox signals that the sidebar badge should
- * advertise: sessions waiting on the user, unacknowledged turn errors,
+ * advertise: sessions waiting on the user, unacknowledged turn errors and
  * daemon issues, and PR watches needing human decisions. Completed turns,
  * merge-ready PRs, and ambient running activity stay out of the badge.
  */
 export function deriveEventInboxAttentionCount({
   sessions,
-  daemonIssueCount = 0,
+  daemonIssues = [],
   prWatchNeedsHumanCount = 0,
   ackMap,
 }: {
   sessions: readonly EventInboxAttentionSession[];
-  daemonIssueCount?: number;
+  daemonIssues?: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount?: number;
   ackMap: EventInboxAckMap;
 }): number {
@@ -65,11 +70,14 @@ export function deriveEventInboxAttentionCount({
     };
     if (!isEventAcked(item, ackMap)) count += 1;
   }
-  return (
-    count +
-    Math.max(0, Math.trunc(daemonIssueCount)) +
-    Math.max(0, Math.trunc(prWatchNeedsHumanCount))
-  );
+  const countedIssues = new Set<string>();
+  for (const issue of daemonIssues) {
+    const { id, fingerprint } = daemonIssueInboxKey(issue);
+    if (countedIssues.has(id)) continue;
+    countedIssues.add(id);
+    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap)) count += 1;
+  }
+  return count + Math.max(0, Math.trunc(prWatchNeedsHumanCount));
 }
 
 function attentionSession(
@@ -92,14 +100,14 @@ export function useEventInboxAttentionCount({
   enabled,
   workspaceCwds,
   sessions,
-  daemonIssueCount,
+  daemonIssues,
   prWatchNeedsHumanCount,
 }: {
   client: DaemonClient;
   enabled: boolean;
   workspaceCwds: readonly string[];
   sessions: readonly DaemonSessionSummary[];
-  daemonIssueCount: number;
+  daemonIssues: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount: number;
 }): number {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
@@ -137,27 +145,28 @@ export function useEventInboxAttentionCount({
     const item = attentionSession(summary, cwds[0] ?? '');
     byIdentity.set(getSessionIdentity(item), item);
   }
+  // Live state only refreshes sessions the inbox can render from loaded
+  // catalog pages; live-only rows would point the badge at an empty inbox.
   for (const cwd of cwds) {
     for (const live of store.getLiveSessions(cwd)) {
       const identity = getSessionIdentity({
         sessionId: live.sessionId,
         workspaceCwd: cwd,
       });
-      const summary = store.peekSessionSummary(live.sessionId, cwd);
+      const known = byIdentity.get(identity);
+      if (!known) continue;
       byIdentity.set(identity, {
-        sessionId: live.sessionId,
-        workspaceCwd: cwd,
+        ...known,
         isWaitingForPermission: live.isWaitingForPermission === true,
         isWaitingForUserQuestion: live.isWaitingForUserQuestion === true,
-        hasTurnError: live.hasTurnError ?? summary?.hasTurnError,
-        parentSessionId: summary?.parentSessionId,
-        updatedAt: (summary?.updatedAt || summary?.createdAt) ?? live.updatedAt,
+        hasTurnError: live.hasTurnError ?? known.hasTurnError,
+        updatedAt: known.updatedAt ?? live.updatedAt,
       });
     }
   }
   return deriveEventInboxAttentionCount({
     sessions: [...byIdentity.values()],
-    daemonIssueCount,
+    daemonIssues,
     prWatchNeedsHumanCount,
     ackMap: readInboxAckMap(),
   });

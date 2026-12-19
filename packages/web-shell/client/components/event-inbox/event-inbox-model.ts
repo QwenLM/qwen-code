@@ -215,6 +215,19 @@ export function makeEventInboxId(
   return `${entityKey}\0${kind}`;
 }
 
+export function daemonIssueInboxKey(issue: DaemonStatusReportIssue): {
+  entityKey: string;
+  id: string;
+  fingerprint: string;
+} {
+  const entityKey = `daemon-issue:${issue.code}:${issue.section ?? ''}`;
+  return {
+    entityKey,
+    id: makeEventInboxId(entityKey, 'daemon_issue'),
+    fingerprint: `issue:${issue.severity}:${issue.message}`,
+  };
+}
+
 function parseTimestamp(iso: string | undefined, fallback: number): number {
   if (!iso) return fallback;
   const parsed = Date.parse(iso);
@@ -560,8 +573,7 @@ export function reconcileEventInbox(
 
   // 8. Daemon-level operational issues (e.g. channel_restore_failed).
   for (const issue of daemonIssues) {
-    const entityKey = `daemon-issue:${issue.code}:${issue.section ?? ''}`;
-    const id = makeEventInboxId(entityKey, 'daemon_issue');
+    const { entityKey, id, fingerprint } = daemonIssueInboxKey(issue);
     const edgeTriggered = prev.issuesInitialized && !prev.rawActiveById[id];
     upsertEvent({
       id,
@@ -570,7 +582,7 @@ export function reconcileEventInbox(
       severity: issue.severity === 'error' ? 'p0' : 'p1',
       inInbox: true,
       ackable: true,
-      fingerprint: `issue:${issue.severity}:${issue.message}`,
+      fingerprint,
       occurredAt: edgeTriggered
         ? now
         : (prev.rawActiveById[id]?.occurredAt ?? now),
