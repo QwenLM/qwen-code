@@ -6,10 +6,8 @@ import {
   isArtifactContentReadBlocked,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
-import {
-  savedWebPreviewFilename,
-  triggerBlobDownload,
-} from './artifact-download-utils';
+import { saveBlob } from '../../utils/saveBlob.js';
+import { savedWebPreviewFilename } from './artifact-download-utils';
 import {
   downloadWorkspaceFile,
   isArtifactSnapshotUnavailableError,
@@ -152,9 +150,10 @@ export function useArtifactCardDownload({
           { signal: controller.signal },
         );
         if (isCancelled() || controller.signal.aborted) return;
-        triggerBlobDownload(
+        await saveBlob(
           new Blob([html], { type: 'text/html; charset=utf-8' }),
           savedWebPreviewFilename(artifact.title),
+          isCancelled,
         );
       } catch (error) {
         if (

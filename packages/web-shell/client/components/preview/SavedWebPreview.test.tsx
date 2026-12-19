@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Blob as NodeBlob } from 'node:buffer';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   DaemonHttpError,
   type DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
+import { installBridge } from '../../test/download-bridge';
 import { I18nProvider } from '../../i18n';
 import { SavedWebPreview } from './SavedWebPreview';
 
@@ -45,14 +47,87 @@ function view(id: string, sourceSessionId = 'original-session') {
     </I18nProvider>
   );
 }
+function setupAndroid() {
+  vi.stubGlobal('Blob', NodeBlob);
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static override createObjectURL = vi.fn(() => 'blob:snapshot');
+      static override revokeObjectURL = vi.fn();
+    },
+  );
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => undefined);
+  return { ...installBridge(false), click };
+}
+
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   readContent.mockReset();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('SavedWebPreview', () => {
+  it.each(['saved', 'cancelled', 'error'])(
+    'waits for Android before confirming a saved page: %s',
+    async (state) => {
+      const { bridge, frames, reply, click } = setupAndroid();
+      const html = '<h1>Résumé 你好</h1>';
+      readContent.mockResolvedValue(html);
+      container = document.createElement('div');
+      root = createRoot(container);
+      await act(async () => root.render(view('native')));
+      const download = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Download Page.html"]',
+      )!;
+      await act(async () => download.click());
+      expect(bridge.postMessage).toHaveBeenCalledTimes(3);
+      expect(
+        JSON.parse(String(bridge.postMessage.mock.calls[0]![0])),
+      ).toMatchObject({
+        op: 'begin',
+        name: 'Page.html',
+        size: new TextEncoder().encode(html).length,
+      });
+      expect(new TextDecoder().decode(frames[0]!.slice(36))).toBe(html);
+      expect(click).not.toHaveBeenCalled();
+      expect(readContent).toHaveBeenCalledTimes(1);
+      expect(download.dataset.downloaded).toBeUndefined();
+      expect(download.disabled).toBe(true);
+      await act(async () => reply(state, { error: 'Write failed' }));
+      expect(download.disabled).toBe(false);
+      expect(download.dataset.downloaded).toBe(
+        state === 'saved' ? 'true' : undefined,
+      );
+      const error = container.querySelector('[role="alert"]');
+      if (state === 'error')
+        expect(error?.textContent).toContain('Write failed');
+      else expect(error).toBeNull();
+    },
+  );
+
+  it('ignores a late save confirmation after switching snapshots', async () => {
+    const { reply } = setupAndroid();
+    readContent.mockResolvedValue('<h1>Page</h1>');
+    container = document.createElement('div');
+    root = createRoot(container);
+    await act(async () => root.render(view('first')));
+    const button = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Download Page.html"]',
+      )!;
+    await act(async () => button().click());
+    expect(button().disabled).toBe(true);
+    await act(async () => root.render(view('second')));
+    await act(async () => reply('saved'));
+    expect(button().disabled).toBe(false);
+    expect(button().dataset.downloaded).toBeUndefined();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('reads the original session and cannot display a stale response in another version', async () => {
     container = document.createElement('div');
     document.body.append(container);
@@ -228,7 +303,7 @@ describe('SavedWebPreview', () => {
       );
       expect(downloadButton).not.toBeNull();
       expect(downloadButton?.dataset.variant).toBe('outline');
-      act(() => downloadButton!.click());
+      await act(async () => downloadButton!.click());
       expect(downloadButton?.dataset.downloaded).toBe('true');
 
       expect(downloads).toEqual(['Q4 - Report- Summary.html']);

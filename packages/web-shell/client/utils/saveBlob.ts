@@ -31,6 +31,7 @@ export async function saveBlob(
   blob: Blob,
   filename: string,
   isCancelled?: () => boolean,
+  onSaved?: () => void,
 ): Promise<void> {
   const checkCurrent = () => {
     if (isCancelled?.())
@@ -53,6 +54,7 @@ export async function saveBlob(
     } finally {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
+    onSaved?.();
     return;
   }
   if (blob.size > MAX_NATIVE_SIZE) {
@@ -178,7 +180,7 @@ export async function saveBlob(
       frame.set(new Uint8Array(chunk), 36);
       if (await send(frame.buffer, 'chunk', offset + chunk.byteLength)) return;
     }
-    await send(command('finish'), 'saved');
+    if (await send(command('finish'), 'saved')) return;
   } catch (error) {
     try {
       bridge.postMessage(command('cancel'));
@@ -192,6 +194,7 @@ export async function saveBlob(
     saving = false;
     bridge.removeEventListener('message', onMessage);
   }
+  onSaved?.();
 }
 
 export function handleNativeDownload(
