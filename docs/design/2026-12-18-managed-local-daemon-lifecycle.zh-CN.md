@@ -35,7 +35,7 @@
 5. **多源安全日志查看（`qwen daemon logs --source`）：** 新增 `--source daemon|server|harness`（默认 `daemon`），对 `<dataDirectory>/logs/{server,harness}.log` 执行目录包含校验、防软链与常规文件校验，并同时支持 `--lines` 与 `--follow`。
 6. **状态清晰标识（`qwen daemon status`）：** 双轨实例保持 `[managed-local]` 标记，`managedOnly === true` 时显示 `[managed-local:only]`，`--json` 输出完整非敏感 `managedLocal` 对象。
 
-### 非目标（切片边界）
+### 非目标（范围边界）
 
 - **不重做前门：** 生命周期命令只编排既有前门，不改动其路由契约。`packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/managed-local-frontdoor-options.ts`、`packages/cli/src/serve/managed-local-diagnostics.ts` 与 `packages/web-shell/**` 由同批提交的 [`--managed-only` 设计](2026-12-18-managed-local-managed-only.zh-CN.md)改动；`daemon start`/`restart`/`status` 中的 `--managed-only` 与其 `serve --managed --managed-only` 配对。
 - **不做 HTTPS 自动重启：** 因发现记录故意不保存 TLS 证书/私钥路径，重启 `https:` 守护进程仍保持拒绝。

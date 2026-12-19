@@ -35,7 +35,7 @@ While [Slice P3-1](2026-12-15-managed-local-discovery-ops.md) published a `manag
 5. **Multi-source safe log inspection (`qwen daemon logs --source`):** Add `--source daemon|server|harness` (default `daemon`), enforcing containment and non-symlink regular-file checks on `<dataDirectory>/logs/{server,harness}.log` for both tailing and `--follow`.
 6. **Status visibility (`qwen daemon status`):** Preserve `[managed-local]` for dual-path instances and surface `[managed-local:only]` when `managedOnly === true`, while emitting the full non-secret `managedLocal` object in `--json`.
 
-### Non-Goals (Slice Boundaries)
+### Non-Goals (Scope Boundaries)
 
 - **No front-door redesign:** the lifecycle commands orchestrate the existing front doors and never change their route contracts. `packages/cli/src/commands/serve.ts`, `packages/cli/src/serve/managed-local-frontdoor-options.ts`, `packages/cli/src/serve/managed-local-diagnostics.ts`, and `packages/web-shell/**` are changed by the companion [`--managed-only` design](2026-12-18-managed-local-managed-only.md), which ships in the same change; `--managed-only` in `daemon start`/`restart`/`status` pairs with its `serve --managed --managed-only`.
 - **No TLS restart automation:** Restarting an `https:` daemon remains refused because TLS certificate/key paths are intentionally not stored in discovery records.
