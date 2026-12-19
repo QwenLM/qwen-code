@@ -1414,7 +1414,11 @@ describe('github-pr-decision', () => {
       expect(call.args).toContain('number=7');
     });
 
-    it('classifies CLI, timeout, and GraphQL payload failures', async () => {
+    // Fully mocked, but resolving `gh` probes real fallback paths on disk;
+    // under CI contention the case can outlast the lane timeout (#21480).
+    // 120s outranks the 60s lane/autofix ceiling and changes no assertions.
+    it('classifies CLI, timeout, and GraphQL payload failures', async (ctx) => {
+      expect(ctx.task.timeout).toBe(120_000);
       mockExecOnce({
         error: Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }),
       });
@@ -1476,7 +1480,7 @@ describe('github-pr-decision', () => {
         env: { PATH: tmpDir, HOME: tmpDir },
       });
       expect(failed).toMatchObject({ kind: 'error', reason: 'failed' });
-    });
+    }, 120_000);
 
     it('refuses an invalid URL and unusable cwd before spawning gh', async () => {
       expect(
