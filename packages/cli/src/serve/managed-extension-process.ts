@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
@@ -224,7 +225,7 @@ export class ManagedExtensionProcessOwners {
         : undefined;
     const launch = unit?.launch(input.executable, [...input.args], input.env);
     const child = spawn(
-      launch?.executable ?? process.execPath,
+      launch?.executable ?? getJsInterpreterCommand(import.meta.url).command,
       launch?.args ?? ['--input-type=commonjs', '--eval', DEVELOPER_LAUNCHER],
       {
         cwd: input.cwd,

@@ -1,3 +1,4 @@
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { fork } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1055,7 +1056,7 @@ export function createChannelWorkerSupervisor(
   const launch = async (kind: 'initial' | 'restart'): Promise<void> => {
     clearStaleHeartbeatTimer();
     const argv = [
-      opts.cliEntryPath,
+      ...(aotBundleDir() ? [] : [opts.cliEntryPath]),
       'channel',
       'daemon-worker',
       ...selectionChannelArgs(opts.selection),
