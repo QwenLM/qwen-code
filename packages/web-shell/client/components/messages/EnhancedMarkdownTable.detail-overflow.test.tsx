@@ -93,17 +93,13 @@ describe('row detail overflow measurement on detail column changes', () => {
     Object.defineProperty(Element.prototype, 'scrollHeight', {
       configurable: true,
       get(this: Element) {
-        return (this as HTMLElement).dataset?.overflowTooltip === 'detail-value'
-          ? 120
-          : 0;
+        return this.matches('[class*="detailValueText"]') ? 120 : 0;
       },
     });
     Object.defineProperty(Element.prototype, 'clientHeight', {
       configurable: true,
       get(this: Element) {
-        return (this as HTMLElement).dataset?.overflowTooltip === 'detail-value'
-          ? 24
-          : 0;
+        return this.matches('[class*="detailValueText"]') ? 24 : 0;
       },
     });
     try {
@@ -125,9 +121,10 @@ describe('row detail overflow measurement on detail column changes', () => {
       click(
         container.querySelector('button[aria-label="View details for row 1"]')!,
       );
-      expect(container.textContent).not.toContain('Expand text');
+      expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
 
       click(detailColumnCheckbox(portalRoot));
+      click(textButton(container, 'Collapse text'));
       expect(textButton(container, 'Expand text')).toBeDefined();
     } finally {
       if (originalScroll) {

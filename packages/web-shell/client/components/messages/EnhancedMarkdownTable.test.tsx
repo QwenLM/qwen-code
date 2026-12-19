@@ -3124,13 +3124,12 @@ describe('EnhancedMarkdownTable', () => {
         </tr>
       </tbody>,
     ]);
-    collapseLongText(container);
-    expect(textButton(container, 'Expand text')).toBeDefined();
+    expect(textButton(container, 'Collapse text')).toBeDefined();
 
     toggleTableColumn(container, 'Note');
 
     expect(rowTexts(container)).toEqual(['Alpha']);
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
   });
 
   it.each(['Copy', 'Table density'])(

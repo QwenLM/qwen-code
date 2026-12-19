@@ -191,6 +191,7 @@ describe('soft line clamping without the 60-character cliff', () => {
       </tbody>,
     ]);
 
+    click(textButton(container, 'Collapse text'));
     const cell55 = dataCell(container, 0, 0);
     const cell65 = dataCell(container, 1, 0);
     expect(
@@ -228,7 +229,7 @@ describe('soft line clamping without the 60-character cliff', () => {
     expect(textButton(container, 'Collapse text')).toBeDefined();
   });
 
-  it('shows the Expand text toolbar button when a <=60-char cell overflows visually and keeps Collapse text while expanded', () => {
+  it('keeps the focused text toggle mounted when a <=60-char cell overflows visually', () => {
     const shortOverflowText =
       'Compact narrow-column summary that wraps past 3 lines.';
     expect(shortOverflowText.length).toBeLessThanOrEqual(60);
@@ -259,14 +260,18 @@ describe('soft line clamping without the 60-character cliff', () => {
       </tbody>,
     ]);
 
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
 
     const cellText = dataCell(container, 0, 0).querySelector<HTMLElement>(
-      '[data-overflow-tooltip="cell"]',
+      '[class*="cellText"]',
     )!;
     Object.defineProperty(cellText, 'clientHeight', {
       configurable: true,
-      value: 44,
+      get: () =>
+        cellText.closest('[class*="measureClampedCells"]') ||
+        cellText.dataset.overflowTooltip === 'cell'
+          ? 44
+          : 96,
     });
     Object.defineProperty(cellText, 'scrollHeight', {
       configurable: true,
@@ -279,9 +284,14 @@ describe('soft line clamping without the 60-character cliff', () => {
       }
     });
 
-    expect(textButton(container, 'Expand text')).toBeDefined();
-    click(textButton(container, 'Expand text'));
-    expect(textButton(container, 'Collapse text')).toBeDefined();
+    const toggle = textButton(container, 'Collapse text');
+    toggle.focus();
+    click(toggle);
+    expect(textButton(container, 'Expand text')).toBe(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(cellText.dataset.overflowTooltip).toBe('cell');
+    click(toggle);
+    expect(textButton(container, 'Collapse text')).toBe(toggle);
     expect(
       dataCell(container, 0, 0).querySelector('[data-overflow-tooltip]'),
     ).toBeNull();
@@ -303,7 +313,7 @@ describe('soft line clamping without the 60-character cliff', () => {
       </tbody>,
     ]);
 
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
 
     const densityButton = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Table density"]',
@@ -320,7 +330,7 @@ describe('soft line clamping without the 60-character cliff', () => {
     expect(compactItem).not.toBeNull();
     click(compactItem);
 
-    expect(textButton(container, 'Expand text')).toBeDefined();
+    expect(textButton(container, 'Collapse text')).toBeDefined();
   });
 });
 
@@ -841,7 +851,7 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     expect(dialogOpen()).toBe(true);
   });
 
-  it('offers no Expand affordance for long single-line text that fits when layout is available', () => {
+  it('offers no text toggle for long single-line text that fits when layout is available', () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     vi.stubGlobal(
       'ResizeObserver',
@@ -868,7 +878,7 @@ describe('double-tap window cancel points and overflow affordance root cause', (
       </tbody>,
     ]);
     const cellText = dataCell(container, 0, 0).querySelector<HTMLElement>(
-      '[data-overflow-tooltip="cell"]',
+      '[class*="cellText"]',
     )!;
     Object.defineProperty(cellText, 'clientHeight', {
       configurable: true,
@@ -881,7 +891,7 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     act(() => {
       for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
     });
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
   });
 
   it('drops the Collapse affordance when filtering every row away while expanded', () => {
@@ -897,7 +907,6 @@ describe('double-tap window cancel points and overflow affordance root cause', (
         </tr>
       </tbody>,
     ]);
-    click(textButton(container, 'Expand text'));
     expect(textButton(container, 'Collapse text')).toBeDefined();
     click(container.querySelector('button[aria-label="Filter Note"]')!);
     const textInput = portalRoot.querySelector<HTMLInputElement>(

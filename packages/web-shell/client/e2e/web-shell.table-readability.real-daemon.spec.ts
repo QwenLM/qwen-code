@@ -60,6 +60,7 @@ test.describe('real daemon + real browser table readability', () => {
       await openTableSession(page, daemon);
       const shell = page.locator('[data-selection-copy-table]').first();
       await expect(shell).toBeVisible({ timeout: 30000 });
+      await page.getByRole('button', { name: 'Collapse text' }).click();
 
       const clamp = await shell.evaluate((root) => {
         const el = (row: number) =>

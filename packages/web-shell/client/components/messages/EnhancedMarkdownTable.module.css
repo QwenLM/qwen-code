@@ -921,6 +921,8 @@
   white-space: pre-wrap;
 }
 
+.measureClampedCells .cellText,
+.measureClampedCells .detailValueText,
 .cellContentCollapsed .cellText,
 .detailValueCollapsed .detailValueText {
   display: -webkit-box;
