@@ -27,7 +27,10 @@ import {
   Kind,
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  AgentSideConnection,
+  RequestPermissionRequest,
+} from '@agentclientprotocol/sdk';
 import { EventEmitter } from 'node:events';
 
 // Helper to create a mock AgentToolCallEvent with required fields
@@ -1041,7 +1044,16 @@ describe('SubAgentTracker', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ question: 'Continue?', header: 'Question' }],
+          questions: [
+            {
+              header: 'Continue?',
+              question: 'Continue?',
+              options: [
+                { label: 'Yes', description: 'Continue' },
+                { label: 'No', description: 'Stop' },
+              ],
+            },
+          ],
         } as AgentApprovalRequestEvent['confirmationDetails'],
         respond: respondSpy,
       });
@@ -1194,6 +1206,9 @@ describe('SubAgentTracker', () => {
     });
 
     it('should forward answers payload from ACP permission responses', async () => {
+      Object.assign(mockContext, {
+        clientCapabilities: { _meta: { 'qwen.structuredQuestions': true } },
+      });
       requestPermissionSpy.mockResolvedValue({
         outcome: {
           outcome: 'selected',
@@ -1301,13 +1316,14 @@ describe('SubAgentTracker', () => {
       const elicitationSpy = vi
         .fn()
         .mockRejectedValue(new Error('elicitation unsupported'));
-      requestPermissionSpy.mockResolvedValue({
-        outcome: {
-          outcome: 'selected',
-          optionId: ToolConfirmationOutcome.ProceedOnce,
-        },
-        answers: { '0': 'Red' },
-      });
+      requestPermissionSpy.mockImplementation(
+        async ({ options }: RequestPermissionRequest) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find((option) => option.name === 'Red')!.optionId,
+          },
+        }),
+      );
       tracker = new SubAgentTracker(
         mockContext,
         mockClient,

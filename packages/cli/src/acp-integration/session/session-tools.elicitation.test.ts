@@ -227,23 +227,30 @@ describe('Session standard ACP form elicitation for ask_user_question', () => {
       new Error('Method not found'),
     );
     vi.mocked(mockClient.requestPermission).mockResolvedValue({
-      outcome: { outcome: 'selected', optionId: 'proceed_once' },
-      answers: { '0': 'Vitest' },
+      outcome: {
+        outcome: 'selected',
+        optionId: core.ToolConfirmationOutcome.Cancel,
+      },
     });
 
     await runAskUserQuestion('call-elicit-fallback');
 
     expect(mockClient.unstable_createElicitation).toHaveBeenCalledOnce();
     expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+    expect(
+      vi.mocked(mockClient.requestPermission).mock.calls[0][0].options,
+    ).toEqual([
+      {
+        kind: 'reject_once',
+        optionId: core.ToolConfirmationOutcome.Cancel,
+        name: 'Cancel (reply in chat)',
+      },
+    ]);
     expect(onConfirm).toHaveBeenCalledWith(
-      core.ToolConfirmationOutcome.ProceedOnce,
-      { answers: { '0': 'Vitest' } },
+      core.ToolConfirmationOutcome.Cancel,
+      { answers: undefined },
     );
-    expect(mockLlmClient.recordTrustedUserAnswers).toHaveBeenCalledWith(
-      'call-elicit-fallback',
-      multiQuestions,
-      { '0': 'Vitest' },
-    );
+    expect(mockLlmClient.recordTrustedUserAnswers).not.toHaveBeenCalled();
   });
 
   it('does not fall back to requestPermission when aborted during elicitation', async () => {

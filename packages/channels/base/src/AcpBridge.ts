@@ -290,7 +290,9 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       await withTimeout(
         this.connection.initialize({
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: {},
+          clientCapabilities: {
+            _meta: { 'qwen.structuredQuestions': true },
+          },
           _meta: {
             [ACP_PRIVATE_PARENT_CAPABILITY_META_KEY]: privateParentCapability,
           },

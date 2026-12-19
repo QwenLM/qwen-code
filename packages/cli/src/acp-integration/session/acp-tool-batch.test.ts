@@ -492,9 +492,8 @@ describe('runAcpToolBatch', () => {
     requestPermission.mockResolvedValueOnce({
       outcome: {
         outcome: 'selected',
-        optionId: ToolConfirmationOutcome.ProceedOnce,
+        optionId: ToolConfirmationOutcome.Cancel,
       },
-      answers: { '0': 'Polling' },
     });
     const fallbackConfirmed = deferred<void>();
     const fallbackOnConfirm = vi.fn(async () => {
@@ -528,9 +527,15 @@ describe('runAcpToolBatch', () => {
 
     expect(requestElicitation).toHaveBeenCalledTimes(2);
     expect(requestPermission).toHaveBeenCalledOnce();
+    expect(requestPermission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: [expect.objectContaining({ kind: 'reject_once' })],
+      }),
+      expect.any(AbortSignal),
+    );
     expect(fallbackOnConfirm).toHaveBeenCalledWith(
-      ToolConfirmationOutcome.ProceedOnce,
-      { answers: { '0': 'Polling' } },
+      ToolConfirmationOutcome.Cancel,
+      { cancelMessage: 'Tool "ask_user_question" was canceled by the user.' },
     );
   });
 

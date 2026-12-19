@@ -216,6 +216,9 @@ describe('AcpBridge', () => {
     expect(capability!.length).toBeGreaterThan(0);
     const initializeParams = child.connections[0]!.initialize.mock
       .calls[0]![0] as { _meta?: Record<string, unknown> };
+    expect(initializeParams).toMatchObject({
+      clientCapabilities: { _meta: { 'qwen.structuredQuestions': true } },
+    });
     expect(
       initializeParams._meta?.[ACP_PRIVATE_PARENT_CAPABILITY_META_KEY],
     ).toBe(capability);

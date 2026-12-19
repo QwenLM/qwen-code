@@ -1123,6 +1123,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
     // without this one action (see selectRejectOption). Falls back to
     // `cancelled` only when the peer offered no reject option to select.
     if (
+      params.toolCall._meta?.['qwenInteractionKind'] === 'user_question' ||
       name.replaceAll('_', '').toLowerCase() === 'askuserquestion' ||
       runtime.getShouldAvoidPermissionPrompts() ||
       (!runtime.isInteractive() &&
