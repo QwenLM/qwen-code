@@ -6242,6 +6242,7 @@ export class AcpDispatcher {
         conn.sendSession(
           sessionId,
           notification(`${QWEN_METHOD_NS}notify`, {
+            sessionId,
             kind: 'stream_error',
             error: errMsg(err),
           }),
@@ -6427,6 +6428,7 @@ export class AcpDispatcher {
         conn.sendSession(
           sessionId,
           notification(`${QWEN_METHOD_NS}notify`, {
+            sessionId,
             kind: event.type,
             data: event.data,
           }),
@@ -6441,6 +6443,7 @@ export class AcpDispatcher {
             // Spread first so a stray `kind` in event.data can't shadow the
             // discriminator the client's error handler keys on.
             ...(event.data as object),
+            sessionId,
             kind: 'stream_error',
           }),
           // Pass the bus cursor through if present; a synthetic terminal frame
@@ -6450,14 +6453,27 @@ export class AcpDispatcher {
         return;
       }
       default: {
-        // client_evicted / slow_client_warning / state_resync_required /
-        // model_switched / approval_mode_changed / … → opaque qwen notify.
+        // Workspace settings broadcasts share the bus with session events.
+        const sessionScoped = [
+          'client_evicted',
+          'slow_client_warning',
+          'state_resync_required',
+          'replay_complete',
+          'model_switched',
+          'model_switch_failed',
+          'mcp_budget_warning',
+          'mcp_child_refused_batch',
+          'history_truncated',
+          'terminal_sequence',
+          'approval_mode_changed',
+        ].includes(event.type);
         // `event.id` is undefined for the synthetic control frames (no SSE
         // `id:` line, so they don't burn a slot in the resume sequence) and
         // set for ring-backed daemon events.
         conn.sendSession(
           sessionId,
           notification(`${QWEN_METHOD_NS}notify`, {
+            ...(sessionScoped ? { sessionId } : {}),
             kind: event.type,
             data: event.data,
           }),
