@@ -759,6 +759,21 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         'Unknown reasoning effort: high. Choose one of: none, low, medium, xhigh',
       );
       expect(generation.reasoning).toBeUndefined();
+
+      const remembered = (await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'none',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      })) as SetSessionConfigOptionResponse;
+      expect(
+        lastSessionMock?.persistModelReasoningPreference,
+      ).toHaveBeenCalledWith('none');
+      expect(remembered._meta).toEqual({
+        'qwenCode/reasoningSelectionPersisted': true,
+        'qwenCode/reasoningSelectionPersistedScope': 'user',
+      });
+      expect(generation.reasoning).toBe(false);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -998,6 +1013,37 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       mockConnectionState.resolve();
       await agentPromise;
     }
+  });
+
+  it('reloads sibling workspace sessions after persisting a model preference', async () => {
+    const config = await setupSessionMocks('reload-a');
+    config.getModel = vi.fn(() => 'gpt-5.5');
+    config.getReasoningEffort = vi.fn(() => 'high');
+    const { agent, agentPromise } = await bootAcpAgent();
+    const newSession = () => agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const a = (await newSession()) as { sessionId: string };
+    const reloadA = vi.fn(() => true);
+    const sessionA = lastSessionMock! as unknown as Record<string, unknown>;
+    sessionA['reloadWorkspaceModelPreferences'] = reloadA;
+    const saved = { persisted: true, scope: 'user' };
+    sessionA['persistModelReasoningPreference'] = vi.fn(() => saved);
+    Object.assign(config, { usesWorkspaceModelPreferences: () => true });
+    const bConfig = await setupSessionMocks('reload-b');
+    await newSession();
+    const reloadB = vi.fn(() => true);
+    const sessionB = lastSessionMock! as unknown as Record<string, unknown>;
+    sessionB['reloadWorkspaceModelPreferences'] = reloadB;
+    Object.assign(bConfig, { usesWorkspaceModelPreferences: () => true });
+    await agent.setSessionConfigOption({
+      sessionId: a.sessionId,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { 'qwenCode/persistModelReasoningPreference': true },
+    });
+    expect(reloadB).toHaveBeenCalledTimes(1);
+    expect(reloadA).not.toHaveBeenCalled();
+    mockConnectionState.resolve();
+    await agentPromise;
   });
 
   it.each([

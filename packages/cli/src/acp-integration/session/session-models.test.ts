@@ -218,14 +218,20 @@ describe('Session', () => {
       } = {},
     ) {
       type ReasoningSettingsLayer = {
+        path: string;
         settings: { model: { reasoningEffort?: typeof selection } };
         originalSettings: { model: { reasoningEffort?: typeof selection } };
       };
       const user: ReasoningSettingsLayer = {
+        path: (mockSettings.user as unknown as ReasoningSettingsLayer).path,
         settings: { model: { reasoningEffort: selection } },
         originalSettings: { model: { reasoningEffort: selection } },
       };
-      const workspace = structuredClone(user);
+      const workspace = {
+        ...structuredClone(user),
+        path: (mockSettings.workspace as unknown as ReasoningSettingsLayer)
+          .path,
+      };
       const live: Partial<ContentGeneratorConfig> & { model: string } = {
         model: currentModel,
         ...(options.thinkingMandatory ? { thinkingMandatory: true } : {}),
@@ -254,12 +260,14 @@ describe('Session', () => {
         (scope, key, value) => {
           if (key !== 'model.reasoningEffort') return;
           const target = scope === SettingScope.Workspace ? workspace : user;
-          target.settings.model.reasoningEffort = value as
-            | typeof selection
-            | undefined;
-          target.originalSettings.model.reasoningEffort = value as
-            | typeof selection
-            | undefined;
+          if (value === undefined) {
+            delete target.settings.model.reasoningEffort;
+            delete target.originalSettings.model.reasoningEffort;
+          } else {
+            target.settings.model.reasoningEffort = value as typeof selection;
+            target.originalSettings.model.reasoningEffort =
+              value as typeof selection;
+          }
           mockSettings.recomputeMerged();
         },
       );

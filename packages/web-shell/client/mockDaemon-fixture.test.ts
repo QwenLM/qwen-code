@@ -4,7 +4,10 @@ import type {
   DaemonSessionSummary,
   DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { createWebShellDaemonScenario } from './e2e/utils/mockDaemon';
+import {
+  createWebShellDaemonScenario,
+  handleDaemonRoute,
+} from './e2e/utils/mockDaemon';
 import { makeSidebarSession } from './test/sidebarHarness';
 
 // The e2e notification-path cases mutate scenario.sessions in place after
@@ -167,5 +170,59 @@ describe('createWebShellDaemonScenario fixture ownership', () => {
 
     expect(scenario.midTurnMessages).toHaveLength(2);
     expect(fixture).toEqual([{ messageId: 'seed', text: 'seed text' }]);
+  });
+});
+
+describe('mock daemon POST /session startupConfig validation', () => {
+  it('does not apply startupConfig or persist reasoning when workspace validation rejects the create', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen-test',
+      state: {
+        configOptions: [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select',
+            currentValue: 'xhigh',
+            options: [
+              { value: 'xhigh', name: 'Extra high' },
+              { value: 'medium', name: 'Medium' },
+            ],
+          },
+        ],
+      },
+    });
+    const before = {
+      currentModel: scenario.currentModel,
+      state: structuredClone(scenario.state),
+      providers: structuredClone(scenario.providers),
+      savedReasoningDefault: scenario.savedReasoningDefault,
+      allocatedSessions: scenario.allocatedSessions.length,
+    };
+    let response: { status?: number; body?: string } | undefined;
+    const route = {
+      fulfill: async (fulfilled: { status?: number; body?: string }) => {
+        response = fulfilled;
+      },
+    } as unknown as Parameters<typeof handleDaemonRoute>[0];
+
+    await handleDaemonRoute(route, 'POST', '/session', scenario, {
+      cwd: '/unregistered-workspace',
+      startupConfig: {
+        modelServiceId: 'qwen-test-alt',
+        reasoningEffort: 'medium',
+      },
+      persistReasoningPreference: true,
+    });
+
+    expect(response?.status).toBe(400);
+    expect(JSON.parse(response?.body ?? 'null')).toMatchObject({
+      code: 'workspace_mismatch',
+    });
+    expect(scenario.currentModel).toBe(before.currentModel);
+    expect(scenario.state).toEqual(before.state);
+    expect(scenario.providers).toEqual(before.providers);
+    expect(scenario.savedReasoningDefault).toBe(before.savedReasoningDefault);
+    expect(scenario.allocatedSessions).toHaveLength(before.allocatedSessions);
   });
 });

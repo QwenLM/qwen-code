@@ -136,10 +136,32 @@ function rejectInvalidSelection(error: unknown, sessionId: string): never {
   throw error;
 }
 
+export const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
+  'qwenCode/persistModelReasoningPreference';
+export const REASONING_SELECTION_PERSISTED_META_KEY =
+  'qwenCode/reasoningSelectionPersisted';
+export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
+  'qwenCode/reasoningSelectionPersistedScope';
+export const REASONING_SELECTION_PERSISTED_KEY_META_KEY =
+  'qwenCode/reasoningSelectionPersistedKey';
+
+export type ReasoningSelectionPersistedKey =
+  | 'model.preferences'
+  | 'model.reasoningEffort';
+
+export interface ApplySessionStartupConfigOptions {
+  persistReasoningPreference?: boolean;
+  onReasoningPersisted?: (
+    scope?: 'user' | 'workspace',
+    settingsKey?: ReasoningSelectionPersistedKey,
+  ) => void;
+}
+
 export async function applySessionStartupConfig(
   bridge: Pick<AcpSessionBridge, 'setSessionConfigOption'>,
   sessionId: string,
   config: SessionStartupConfig,
+  options?: ApplySessionStartupConfigOptions,
 ): Promise<SessionStartupConfigApplied> {
   const model = await bridge
     .setSessionConfigOption(sessionId, {
@@ -164,6 +186,9 @@ export async function applySessionStartupConfig(
       sessionId,
       configId: 'reasoning_effort',
       value: config.reasoningEffort,
+      ...(options?.persistReasoningPreference === true
+        ? { _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true } }
+        : {}),
     })
     .catch((error: unknown) => rejectInvalidSelection(error, sessionId));
   const reasoning = result.configOptions?.find(
@@ -184,6 +209,21 @@ export async function applySessionStartupConfig(
       'The session did not confirm its model and reasoning selection.',
       sessionId,
     );
+  }
+  if (
+    options?.persistReasoningPreference === true &&
+    result._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true
+  ) {
+    const rawScope =
+      result._meta?.[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY];
+    const scope =
+      rawScope === 'workspace' || rawScope === 'user' ? rawScope : undefined;
+    const settingsKey =
+      result._meta?.[REASONING_SELECTION_PERSISTED_KEY_META_KEY] ===
+      'model.reasoningEffort'
+        ? 'model.reasoningEffort'
+        : 'model.preferences';
+    options.onReasoningPersisted?.(scope, settingsKey);
   }
   const meta = reasoning?._meta?.['qwenCode/reasoning'];
   const toggleOnly =

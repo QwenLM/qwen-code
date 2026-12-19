@@ -12,8 +12,14 @@ import {
 import {
   getPersistScopeForModelSelection,
   getWritableScopes,
-} from './modelProvidersScope.js';
-import type { LoadedSettings } from './settings.js';
+} from '@qwen-code/settings/config/modelProvidersScope.js';
+import {
+  applyScopedWritesWithRollback,
+  getDefaultReasoningConfig,
+  isReasoningSelectionPolicyLocked,
+  planModelReasoningPreferenceWrites,
+} from '@qwen-code/settings/config/reasoning-preferences.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 export function saveModelPreference(
   config: Config,
@@ -21,33 +27,41 @@ export function saveModelPreference(
   modelKey: string,
   patch: { effort: ReasoningEffort } | { contextWindow: number | undefined },
 ): void {
-  const isEffort = 'effort' in patch;
+  if ('effort' in patch) {
+    if (isReasoningSelectionPolicyLocked(settings, modelKey, patch.effort)) {
+      return;
+    }
+    const { writes } = planModelReasoningPreferenceWrites(
+      settings,
+      modelKey,
+      patch.effort,
+      getDefaultReasoningConfig(config, settings),
+    );
+    applyScopedWritesWithRollback(settings, writes);
+    config.setModelPreferences(
+      settings.merged.model?.preferences ?? {},
+      'reasoning',
+    );
+    return;
+  }
+
   const existingScope = getWritableScopes(settings).find((scope) => {
     const preference =
       settings.forScope(scope).settings.model?.preferences?.[modelKey];
-    const value = isEffort
-      ? preference?.reasoning?.effort
-      : preference?.contextWindow;
-    return value !== undefined;
+    return preference?.contextWindow !== undefined;
   });
-  const value = isEffort ? patch.effort : patch.contextWindow;
-  if (value !== undefined || existingScope !== undefined) {
+  if (patch.contextWindow !== undefined || existingScope !== undefined) {
     settings.setValue(
       existingScope ?? getPersistScopeForModelSelection(settings),
-      [
-        'model',
-        'preferences',
-        modelKey,
-        ...(isEffort ? ['reasoning', 'effort'] : ['contextWindow']),
-      ],
-      value,
+      ['model', 'preferences', modelKey, 'contextWindow'],
+      patch.contextWindow,
       undefined,
       { throwOnWriteFailure: true },
     );
   }
   config.setModelPreferences(
     settings.merged.model?.preferences ?? {},
-    isEffort ? 'reasoning' : 'contextWindow',
+    'contextWindow',
   );
 }
 

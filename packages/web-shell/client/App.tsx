@@ -1842,7 +1842,6 @@ function getStandaloneRecoverySessionId(
 type PendingReasoningIntent = {
   modelId: string;
   value: ReasoningSelection;
-  fromToggle?: true;
 };
 
 const emptyComposerApi: WebShellComposerApi = {
@@ -13269,26 +13268,9 @@ export function App({
   connectionRef.current = connection;
   const selectWelcomeModel = useCallback(
     (modelId: string) => {
-      const models = connectionRef.current.models;
-      const reasoningIntent = pendingReasoningIntentRef.current;
-      const sourceReasoningIntent =
-        reasoningIntent?.modelId === currentModelRef.current
-          ? reasoningIntent
-          : undefined;
-      const reasoningPreview = models?.find(
-        (model) => model.id === modelId,
-      )?.reasoningPreview;
-      const keepReasoningIntent =
-        sourceReasoningIntent &&
-        reasoningPreview &&
-        reasoningPreviewSupports(reasoningPreview, sourceReasoningIntent.value);
-      setPendingReasoningIntent(
-        sourceReasoningIntent?.fromToggle && modelId !== currentModelRef.current
-          ? undefined
-          : sourceReasoningIntent && keepReasoningIntent
-            ? { ...sourceReasoningIntent, modelId }
-            : undefined,
-      );
+      if (modelId !== currentModelRef.current) {
+        setPendingReasoningIntent(undefined);
+      }
       setPendingModel(modelId);
       explicitWelcomeSelection.current = modelId;
     },
@@ -25407,7 +25389,7 @@ export function App({
       const model = connectionRef.current.currentModel;
       try {
         await sessionActions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         return (
@@ -25422,7 +25404,7 @@ export function App({
   );
 
   const handleWelcomeReasoningEffort = useCallback(
-    (value: ReasoningSelection, source?: 'toggle') => {
+    (value: ReasoningSelection) => {
       const activeConnection = connectionRef.current;
       if (
         sessionWriteBlockedRef.current ||
@@ -25436,13 +25418,7 @@ export function App({
         (model) => model.id === modelId,
       )?.reasoningPreview;
       if (!preview || !reasoningPreviewSupports(preview, value)) return false;
-      setPendingReasoningIntent({
-        modelId,
-        value,
-        ...(value !== 'none' && source === 'toggle'
-          ? { fromToggle: true }
-          : {}),
-      });
+      setPendingReasoningIntent({ modelId, value });
       return true;
     },
     [setPendingReasoningIntent],

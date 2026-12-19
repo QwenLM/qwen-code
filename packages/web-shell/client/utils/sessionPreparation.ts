@@ -48,6 +48,7 @@ type PromptSessionActions = {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: SessionStartupConfig;
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
@@ -223,6 +224,10 @@ export async function createAndAttachSessionForPrompt({
     planMode &&
     approvalMode !== undefined &&
     approvalMode !== 'plan';
+  const persistReasoningPreferenceAtCreate =
+    !isStandalone &&
+    !startupConfig &&
+    resolvedStartupConfig?.reasoningEffort !== undefined;
   const createDisplayName = !isStandalone
     ? sanitizeCreateDisplayName(displayName)
     : undefined;
@@ -256,6 +261,9 @@ export async function createAndAttachSessionForPrompt({
             : sendWorkspaceModelAtCreate
               ? { modelServiceId: normalizedModelId }
               : {}),
+          ...(persistReasoningPreferenceAtCreate
+            ? { persistReasoningPreference: true }
+            : {}),
           ...(approvalMode ? { approvalMode } : {}),
           ...(sendPlanModeAtCreate ? { planMode: true } : {}),
           ...(worktree ? { worktree } : {}),
@@ -409,7 +417,7 @@ export async function createAndAttachSessionForPrompt({
       preparationStep = 'set reasoning effort';
       const detachedSession = getDetachedSession();
       const reasoningOptions = {
-        persistIfUnset: sessionContext?.kind !== 'standalone',
+        persistModelPreference: sessionContext?.kind !== 'standalone',
       };
       if (detachedSession) {
         await detachedSession.setConfigOption(

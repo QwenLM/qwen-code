@@ -459,9 +459,9 @@ import {
   getModelConfiguration,
   hasTieredManifestReasoning,
   isReasoningSelectionSupported,
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
   parseReasoningSelection,
-  REASONING_SELECTION_PERSISTED_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
@@ -471,6 +471,7 @@ import {
   type ModelReasoningConfiguration,
   type ReasoningSelection,
 } from './model-configuration.js';
+import { commitSessionReasoningPersistence } from './session/reasoning-preference-persistence.js';
 import {
   deleteManagedSkill,
   installManagedSkill,
@@ -7639,6 +7640,8 @@ class QwenAgent implements Agent {
           if (
             params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !==
               undefined ||
+            params._meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] !==
+              undefined ||
             params._meta?.[SEED_REASONING_DEFAULT_META_KEY] !== undefined
           ) {
             throw RequestError.invalidParams(
@@ -7700,8 +7703,6 @@ class QwenAgent implements Agent {
             );
           }
 
-          const persist =
-            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
           const tierSelected =
             selected !== REASONING_EFFORT_NONE &&
             selected !== REASONING_EFFORT_DEFAULT;
@@ -7766,22 +7767,18 @@ class QwenAgent implements Agent {
                   : 'Reasoning effort cannot be applied while thinking is disabled',
               );
             }
-            if (persist) {
-              session.persistReasoningSelection(selected);
+            const { persisted, _meta } = commitSessionReasoningPersistence({
+              session,
+              selected,
+              meta: params._meta as Record<string, unknown> | undefined,
+              tierSelected,
+            });
+            if (persisted && config.usesWorkspaceModelPreferences?.()) {
+              this.reloadWorkspaceModelPreferences(sessionId);
             }
-            session.setSessionReasoningSelection(
-              persist ? undefined : selected,
-            );
-            const persisted =
-              persist ||
-              (tierSelected &&
-                params._meta?.[SEED_REASONING_DEFAULT_META_KEY] === true &&
-                session.seedReasoningDefault(selected));
             return {
               configOptions,
-              ...(persisted
-                ? { _meta: { [REASONING_SELECTION_PERSISTED_META_KEY]: true } }
-                : {}),
+              ...(_meta ? { _meta } : {}),
             };
           } catch (error) {
             Object.assign(generation, previous);
@@ -8085,7 +8082,7 @@ class QwenAgent implements Agent {
     return settings;
   }
 
-  private reloadWorkspaceModelPreferences(): {
+  private reloadWorkspaceModelPreferences(excludeSessionId?: string): {
     sessionsRefreshed: string[];
     sessionsSkipped: string[];
   } {
@@ -8096,6 +8093,7 @@ class QwenAgent implements Agent {
       LoadedSettings['merged']['model']
     >();
     for (const [id, session] of this.sessions) {
+      if (id === excludeSessionId) continue;
       const config = session.getConfig();
       if (!config.usesWorkspaceModelPreferences?.()) continue;
       const workspace = sessionWorkspaceRoot(config);
@@ -18870,7 +18868,7 @@ class QwenAgent implements Agent {
               sessionId,
               configId: 'reasoning_effort',
               value: effort,
-              _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+              _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
             });
             await session.sendUpdate({
               sessionUpdate: 'config_option_update',

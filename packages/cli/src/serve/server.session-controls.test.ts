@@ -379,6 +379,10 @@ describe('createServeApp', () => {
     it.each([
       [{ persist: true }, 'qwenCode/persistReasoningSelection'],
       [{ persistIfUnset: true }, 'qwenCode/seedReasoningDefault'],
+      [
+        { persistModelPreference: true },
+        'qwenCode/persistModelReasoningPreference',
+      ],
     ] as const)(
       'routes reasoning with %j to the owner',
       async (options, metadataKey) => {
@@ -394,10 +398,17 @@ describe('createServeApp', () => {
         const bridge = fakeBridge({
           setConfigOptionImpl: async () => ({
             configOptions,
-            _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+            _meta: {
+              'qwenCode/reasoningSelectionPersisted': true,
+              'qwenCode/reasoningSelectionPersistedScope': 'workspace',
+            },
           }),
         });
-        const app = createServeApp(baseOpts, undefined, { bridge });
+        const publishSpy = vi.spyOn(bridge, 'publishWorkspaceEvent');
+        const app = createServeApp(baseOpts, undefined, {
+          bridge,
+          primaryWorkspaceTrusted: true,
+        });
 
         const res = await request(app)
           .post('/session/session-A/config-option')
@@ -422,13 +433,24 @@ describe('createServeApp', () => {
             },
           },
         ]);
+        expect(publishSpy).toHaveBeenCalledWith({
+          type: 'settings_changed',
+          data: {
+            key: 'model.preferences',
+            value: undefined,
+            scope: 'workspace',
+          },
+        });
       },
     );
 
     it.each([
       { persist: 'yes' },
       { persistIfUnset: 'yes' },
+      { persistModelPreference: 'yes' },
       { persist: true, persistIfUnset: true },
+      { persist: true, persistModelPreference: true },
+      { persistIfUnset: true, persistModelPreference: true },
     ])('rejects invalid reasoning persistence options %j', async (options) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
@@ -451,7 +473,11 @@ describe('createServeApp', () => {
       const bridge = fakeBridge({
         setConfigOptionImpl: async () => ({ configOptions }),
       });
-      const app = createServeApp(baseOpts, undefined, { bridge });
+      const publishSpy = vi.spyOn(bridge, 'publishWorkspaceEvent');
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
 
       const res = await request(app)
         .post('/session/session-A/config-option')
@@ -464,6 +490,7 @@ describe('createServeApp', () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ configOptions, persisted: false });
+      expect(publishSpy).not.toHaveBeenCalled();
       expect(bridge.setConfigOptionCalls).toEqual([
         {
           sessionId: 'session-A',

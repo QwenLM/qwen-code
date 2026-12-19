@@ -225,6 +225,7 @@ import {
   SESSION_SOURCE_META_KEY,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
+import { publishReasoningSelectionPersisted } from './reasoning-selection-event.js';
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -5194,6 +5195,14 @@ export function createSessionControlPlane(
         telemetry?.metrics?.modelRouteHealth?.(event);
       },
       opts.onUpdateAutofixWatch,
+      (sessionId, scope, settingsKey, originatorClientId) =>
+        publishReasoningSelectionPersisted(
+          byId.get(sessionId),
+          scope,
+          settingsKey,
+          originatorClientId,
+          broadcastWorkspaceEvent,
+        ),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5732,8 +5741,13 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
-      worktreeInit ?? {};
+    const {
+      initialCwd,
+      onFailedSpawnTeardown,
+      planMode,
+      automaticMemory,
+      persistReasoningPreference,
+    } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -6199,6 +6213,22 @@ export function createSessionControlPlane(
             bridgeApi,
             entry.sessionId,
             startupConfig,
+            persistReasoningPreference === true
+              ? {
+                  persistReasoningPreference: true,
+                  onReasoningPersisted: (scope, key) => {
+                    bridgeApi.publishWorkspaceEvent({
+                      type: 'settings_changed',
+                      data: {
+                        key: key ?? 'model.preferences',
+                        value: undefined,
+                        scope: scope ?? 'user',
+                      },
+                      ...(clientId ? { originatorClientId: clientId } : {}),
+                    });
+                  },
+                }
+              : undefined,
           );
           modelApplied = true;
         } catch (error) {

@@ -296,11 +296,12 @@ import {
   type WorkspaceInputHistoryKind,
 } from '../workspace-input-history.js';
 import { GENERATION_MAX_PROMPT_BYTES } from '@qwen-code/serve/support/acp-integration/generation.js';
+import { REASONING_SELECTION_PERSISTED_META_KEY } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import {
-  PERSIST_REASONING_SELECTION_META_KEY,
-  REASONING_SELECTION_PERSISTED_META_KEY,
-  SEED_REASONING_DEFAULT_META_KEY,
-} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
+  parseOptionalPersistReasoningPreference,
+  parseReasoningPersistenceMetaKey,
+  publishPersistedReasoningEvent,
+} from './session-reasoning.js';
 import {
   formatGenerationSse,
   GENERATION_HEARTBEAT_MS,
@@ -2538,6 +2539,12 @@ export function registerSessionRoutes(
       sendBridgeError(res, error, { route: 'POST /session' });
       return;
     }
+    const persistReasoningPreference = parseOptionalPersistReasoningPreference(
+      body,
+      runtime,
+      res,
+    );
+    if (persistReasoningPreference === null) return;
     let modelServiceId =
       typeof body['modelServiceId'] === 'string'
         ? (body['modelServiceId'] as string)
@@ -3078,6 +3085,9 @@ export function registerSessionRoutes(
         workspaceCwd,
         modelServiceId,
         ...(startupConfig ? { startupConfig } : {}),
+        ...(persistReasoningPreference
+          ? { persistReasoningPreference: true }
+          : {}),
         ...(clientId !== undefined ? { clientId } : {}),
         ...(sessionScope !== undefined ? { sessionScope } : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
@@ -9960,8 +9970,6 @@ export function registerSessionRoutes(
         const body = safeBody(req);
         const configId = body['configId'];
         const value = body['value'];
-        const persist = body['persist'];
-        const persistIfUnset = body['persistIfUnset'];
         if (configId !== 'reasoning_effort' && configId !== 'workflow_mode') {
           res.status(400).json({
             error: '`configId` must be reasoning_effort or workflow_mode',
@@ -9977,8 +9985,9 @@ export function registerSessionRoutes(
         if (configId === 'workflow_mode') {
           if (
             (value !== 'on' && value !== 'off') ||
-            persist !== undefined ||
-            persistIfUnset !== undefined
+            body['persist'] !== undefined ||
+            body['persistIfUnset'] !== undefined ||
+            body['persistModelPreference'] !== undefined
           ) {
             res.status(400).json({
               error:
@@ -10003,29 +10012,12 @@ export function registerSessionRoutes(
             return;
           }
         }
-        if (persist !== undefined && typeof persist !== 'boolean') {
-          res.status(400).json({
-            error: '`persist` must be a boolean when provided',
-          });
-          return;
-        }
-        if (
-          (persistIfUnset !== undefined &&
-            typeof persistIfUnset !== 'boolean') ||
-          (persistIfUnset === true && persist !== undefined)
-        ) {
-          res.status(400).json({
-            error:
-              '`persistIfUnset` must be a boolean and used without `persist`',
-          });
-          return;
-        }
-        const persistenceKey =
-          persistIfUnset === true
-            ? SEED_REASONING_DEFAULT_META_KEY
-            : persist === true
-              ? PERSIST_REASONING_SELECTION_META_KEY
-              : undefined;
+        const persistenceKey = parseReasoningPersistenceMetaKey(
+          body,
+          runtime,
+          res,
+        );
+        if (persistenceKey === null) return;
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
         const assertOpen = captureRuntimeGenerationAssertion(runtime);
@@ -10041,13 +10033,17 @@ export function registerSessionRoutes(
           assertOpen,
         );
         assertOpen?.();
+        const persisted =
+          configId === 'workflow_mode' ||
+          response._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true;
+        if (configId === 'reasoning_effort' && persisted) {
+          publishPersistedReasoningEvent(runtime, response._meta, clientId);
+        }
         res.status(200).json({
           configOptions: runtime.trusted
             ? response.configOptions
             : redactWorkflowModeFromConfigOptions(response).configOptions,
-          persisted:
-            configId === 'workflow_mode' ||
-            response._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true,
+          persisted,
         });
       },
     ),

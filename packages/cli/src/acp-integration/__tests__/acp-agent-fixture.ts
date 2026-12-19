@@ -91,6 +91,7 @@ let lastSessionMock:
       getRecoveryStatusForClient: ReturnType<typeof vi.fn>;
       reloadReasoningSelection: ReturnType<typeof vi.fn>;
       persistReasoningSelection: ReturnType<typeof vi.fn>;
+      persistModelReasoningPreference: ReturnType<typeof vi.fn>;
       setSessionReasoningSelection: ReturnType<typeof vi.fn>;
       getSessionReasoningSelection: ReturnType<typeof vi.fn>;
       hardSuspendTodoStopGuard: ReturnType<typeof vi.fn>;
@@ -700,6 +701,10 @@ async function setupSessionMocks(sessionId: string) {
         ),
         reloadReasoningSelection: vi.fn(),
         persistReasoningSelection: vi.fn(),
+        persistModelReasoningPreference: vi.fn(() => ({
+          persisted: true,
+          scope: 'user',
+        })),
         setSessionReasoningSelection: vi.fn(),
         getSessionReasoningSelection: vi.fn(),
         hardSuspendTodoStopGuard: vi.fn(),

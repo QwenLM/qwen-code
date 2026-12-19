@@ -1,0 +1,118 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AuthType,
+  resolveContentGeneratorConfigWithSources,
+  type ContentGeneratorConfig,
+} from '../core/contentGenerator.js';
+import { Config, type ConfigParameters } from './config.js';
+
+vi.mock('../core/contentGenerator.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../core/contentGenerator.js')>();
+  return {
+    ...actual,
+    createContentGenerator: vi.fn().mockResolvedValue({
+      generateContent: vi.fn(),
+      generateContentStream: vi.fn(),
+      countTokens: vi.fn(),
+      embedContent: vi.fn(),
+    }),
+    resolveContentGeneratorConfigWithSources: vi.fn(),
+  };
+});
+
+type ModelRoute = NonNullable<
+  ConfigParameters['modelProvidersConfig']
+>[string][number];
+
+function route(
+  id: string,
+  baseUrl: string,
+  envKey: string,
+  extra: Partial<ModelRoute> = {},
+): ModelRoute {
+  return { id, name: id, baseUrl, envKey, ...extra };
+}
+
+function workspaceConfig(
+  authType: AuthType,
+  model: string,
+  baseUrl: string,
+  models: ModelRoute[],
+): Config {
+  return new Config({
+    sessionId: 'workspace-reasoning-switch',
+    targetDir: process.cwd(),
+    cwd: process.cwd(),
+    debugMode: false,
+    model,
+    authType,
+    workspaceModelPreferences: true,
+    modelPreferences: {},
+    initialModelRegistryBaseUrl: baseUrl,
+    modelProvidersConfig: { [authType]: models },
+  });
+}
+
+function stubResolver(baseUrl: string): void {
+  vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+    (_config, authType, generationConfig, sources) => ({
+      config: {
+        ...generationConfig,
+        authType,
+        model: generationConfig?.model ?? 'model-a',
+        apiKey: 'test-key',
+        baseUrl,
+      } as ContentGeneratorConfig,
+      sources: { ...sources },
+    }),
+  );
+}
+
+describe('Config workspace reasoning preference on model switch', () => {
+  it('uses the target model default after a full-refresh switch with empty preferences', async () => {
+    const baseUrl = 'https://workspace.example.com/v1';
+    const config = workspaceConfig(AuthType.USE_OPENAI, 'model-a', baseUrl, [
+      route('model-a', baseUrl, 'API_KEY_A', {
+        generationConfig: { reasoning: { effort: 'xhigh' } },
+      }),
+      route('model-b', baseUrl, 'API_KEY_B', {
+        generationConfig: { reasoning: { effort: 'low' } },
+      }),
+    ]);
+    stubResolver(baseUrl);
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    await config.switchModel(AuthType.USE_OPENAI, 'model-b');
+
+    expect(config.getContentGeneratorConfig().model).toBe('model-b');
+    expect(config.getReasoningEffort()).toBe('low');
+  });
+
+  it('clears the previous effort when the target model has no built-in default', async () => {
+    const baseUrl = 'https://workspace.example.com/v1';
+    const config = workspaceConfig(AuthType.USE_OPENAI, 'model-a', baseUrl, [
+      route('model-a', baseUrl, 'API_KEY_A', {
+        generationConfig: { reasoning: { effort: 'xhigh' } },
+      }),
+      route('model-b', baseUrl, 'API_KEY_B'),
+    ]);
+    stubResolver(baseUrl);
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    await config.switchModel(AuthType.USE_OPENAI, 'model-b');
+
+    expect(config.getContentGeneratorConfig().model).toBe('model-b');
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
+  });
+});

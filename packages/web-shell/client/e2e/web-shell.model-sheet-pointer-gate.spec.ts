@@ -151,7 +151,7 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   expect(daemon.configOptionRequests()[0]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await done.click();
   await expect(sheet).toBeHidden();

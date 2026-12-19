@@ -1245,6 +1245,9 @@ export class DaemonSessionClient {
         clientId: this.clientId,
         persist: opts?.persist,
         ...(opts?.persistIfUnset === true ? { persistIfUnset: true } : {}),
+        ...(opts?.persistModelPreference === true
+          ? { persistModelPreference: true }
+          : {}),
       },
     );
   }
