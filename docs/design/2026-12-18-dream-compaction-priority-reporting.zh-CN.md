@@ -56,8 +56,8 @@
 
 ### 4. 调度集成（`types.ts`、`manager.ts`、`user-dream.ts`）
 
-- 在 `AutoMemoryMetadata` 与 `UserAutoMemoryMetadata` 中新增向后兼容的可选字段（`lastDreamLibraryFingerprint`、`lastDreamActiveTopicCount` 及失败时间/次数/指纹字段）。
-- `MemoryManager.scheduleDream` 严格执行 Dream 开关、`same_session`、`min_hours` 冷却、`failure_backoff`（`1h`）与 `retry_limit`（同一指纹连续失败 `3` 次），同时允许在未达 `minSessions` 时由压缩压力触发有界后台运行。
+- 在 `AutoMemoryMetadata` 与 `UserAutoMemoryMetadata` 中新增向后兼容的可选字段（`lastDreamLibraryFingerprint`、`lastDreamActiveTopicCount`、失败时间/次数/指纹字段，以及 `UserAutoMemoryMetadata.compactionReason`）。将压缩压力触发原因独立存放在 `compactionReason` 中、保持 `pendingReason` 仅写入原有枚举值，可确保旧版本实例读取共享的 `~/.qwen/user-memory-meta.json` 时不会误判为损坏而清空重置冷却与计数状态。
+- `MemoryManager.scheduleDream` 严格执行 Dream 开关、`same_session`、`min_hours` 冷却、`failure_backoff`（`1h`）与 `retry_limit`（同一指纹连续失败 `3` 次），同时允许在未达 `minSessions` 时由压缩压力触发有界后台运行。由压缩压力触发的运行会跳过 `dream-baseline` 空增量早退，确保升级后的老实例中存量超大或索引省略文件也能被正常压缩并写入指纹。
 - `MemoryManager.scheduleUserDream` 与 `user-dream.ts` 接入相同的压缩压力触发、防抖动指纹检查与重试上限。
 
 ## 设计决策与权衡
@@ -69,7 +69,7 @@
 
 ## 约束与风险
 
-- **与同系列记忆 PR（#21232、#21233）的兼容性**：所有元数据字段与 manifest 字段（`archive`）均为向后兼容的可选字段，无需数据结构迁移。
+- **与同系列记忆 PR（#21232、#21233）及旧版本的兼容性**：所有新增元数据字段（`compactionReason`、指纹、重试计数）与 manifest 字段（`archive`）均为向后兼容的可选字段，无需数据结构迁移，也不会触发旧版本对共享元数据的重置。需注意顶层 `archive/` 目录忽略逻辑合入于 #20362（v0.30.3+），若在归档后使用早于 v0.30.3 的旧二进制混读同一记忆目录，旧版本仍会扫描 `archive/` 下的文件。
 - **单元测试不调用真实大模型**：提示词遵循度通过提示词契约测试与模拟分叉代理的确定性运行时测试验证；真实大模型的压缩质量取决于所配置的模型。
 
 ## 验证计划与验收标准

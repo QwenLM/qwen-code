@@ -429,6 +429,7 @@ async function runDreamByAgent(
     suppressChatRecording?: boolean;
     sessionIds?: readonly string[];
     projectMemoryOwner?: ProjectMemoryOwner;
+    compactionDriven?: boolean;
   } = {},
 ): Promise<AutoMemoryDreamResult> {
   const owner = options.projectMemoryOwner;
@@ -443,12 +444,12 @@ async function runDreamByAgent(
     : undefined;
   abortSignal?.throwIfAborted();
   const delta = baseline?.delta;
-  if (
-    delta &&
+  const hasEmptyDelta =
+    delta !== undefined &&
     !delta.changed.length &&
     !delta.removed.length &&
-    !delta.transcripts.length
-  ) {
+    !delta.transcripts.length;
+  if (hasEmptyDelta && !options.compactionDriven) {
     return {
       ...diffDreamSnapshots(before, before),
       dedupedEntries: 0,
@@ -468,10 +469,11 @@ async function runDreamByAgent(
       projectRoot,
       abortSignal,
       {
-        ...options,
+        suppressChatRecording: options.suppressChatRecording,
+        projectMemoryOwner: owner,
         // Planning tolerates an unmeasured library; reporting does not.
         compactionPlan: beforePlan ?? emptyCompactionPlan(),
-        ...(delta && { delta }),
+        ...(delta && !hasEmptyDelta && { delta }),
       },
     );
   } catch (error) {
@@ -627,6 +629,10 @@ export async function runManagedAutoMemoryDream(
     // scheduled gates do, or a migration that gave up for this session would
     // keep refusing /dream while pointing the user at it.
     migrationStalled?: boolean;
+    // Set when scheduled for compaction pressure (index omissions, oversized
+    // bodies, or topic growth) so an empty incremental baseline delta does not
+    // short-circuit compacting pre-existing backlog files.
+    compactionDriven?: boolean;
   } = {},
 ): Promise<AutoMemoryDreamResult> {
   const owner = options.projectMemoryOwner ?? config?.getProjectMemoryOwner?.();
@@ -680,6 +686,7 @@ export async function runManagedAutoMemoryDream(
     suppressChatRecording: options.suppressChatRecording,
     ...(options.trigger !== 'manual' &&
       options.sessionIds && { sessionIds: options.sessionIds }),
+    ...(options.compactionDriven && { compactionDriven: true }),
     projectMemoryOwner: owner,
   });
   // Cancel-aware ordering:

@@ -147,6 +147,13 @@ describe('MemoryManager Dream compaction scheduling, cooldowns, and retry limits
     });
     expect(first.status).toBe('scheduled');
     await first.promise;
+    expect(runManagedAutoMemoryDream).toHaveBeenCalledWith(
+      projectRoot,
+      t0,
+      config,
+      expect.any(AbortSignal),
+      expect.objectContaining({ compactionDriven: true }),
+    );
 
     // Respects min_hours cooldown even in a new session.
     const duringCooldown = await manager.scheduleDream({
@@ -345,6 +352,9 @@ describe('MemoryManager Dream compaction scheduling, cooldowns, and retry limits
     const transcriptDriven = await attemptAt(8);
     expect(transcriptDriven.status).toBe('scheduled');
     await transcriptDriven.promise;
+    expect(
+      vi.mocked(runManagedAutoMemoryDream).mock.lastCall?.[4]?.compactionDriven,
+    ).toBeUndefined();
   });
 
   it('triggers User Dream on oversized files and respects retry limit', async () => {
@@ -362,7 +372,8 @@ describe('MemoryManager Dream compaction scheduling, cooldowns, and retry limits
     const state = await recordUserAutoMemoryMutation(
       new Date('2026-12-18T00:00:00.000Z'),
     );
-    expect(state.metadata.pendingReason).toBe('oversized_bodies');
+    expect(state.metadata.pendingReason).toBeUndefined();
+    expect(state.metadata.compactionReason).toBe('oversized_bodies');
 
     vi.mocked(runManagedUserAutoMemoryDream).mockRejectedValue(
       new Error('user dream error'),
@@ -407,7 +418,8 @@ describe('MemoryManager Dream compaction scheduling, cooldowns, and retry limits
     const state = await recordUserAutoMemoryMutation(
       new Date('2026-12-18T00:00:00.000Z'),
     );
-    expect(state.metadata.pendingReason).toBe('oversized_bodies');
+    expect(state.metadata.pendingReason).toBeUndefined();
+    expect(state.metadata.compactionReason).toBe('oversized_bodies');
 
     vi.mocked(runManagedUserAutoMemoryDream).mockRejectedValue(
       new Error('user dream error'),

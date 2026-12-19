@@ -100,12 +100,16 @@ export type UserAutoMemoryDreamStatus =
   | 'failed'
   | 'cancelled';
 
-export type UserAutoMemoryPendingReason =
-  | 'dirty_mutations'
-  | 'document_limit'
+export type UserAutoMemoryPendingReason = 'dirty_mutations' | 'document_limit';
+
+export type UserAutoMemoryCompactionReason =
   | 'oversized_bodies'
   | 'index_omissions'
   | 'topic_growth';
+
+export type UserAutoMemorySchedulingReason =
+  | UserAutoMemoryPendingReason
+  | UserAutoMemoryCompactionReason;
 
 export interface UserAutoMemoryMetadata {
   version: typeof AUTO_MEMORY_SCHEMA_VERSION;
@@ -119,7 +123,14 @@ export interface UserAutoMemoryMetadata {
   lastFailedFingerprint?: string;
   dirtyMutations: number;
   status: UserAutoMemoryDreamStatus;
+  /**
+   * Legacy pending reason strictly validated by older releases
+   * (`dirty_mutations` | `document_limit`). Compaction-pressure reasons live
+   * in `compactionReason` so older instances reading the shared
+   * `user-memory-meta.json` never treat it as corrupted and reset it.
+   */
   pendingReason?: UserAutoMemoryPendingReason;
+  compactionReason?: UserAutoMemoryCompactionReason;
 }
 
 export interface AutoMemoryExtractCursor {

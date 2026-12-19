@@ -56,8 +56,8 @@ Add `trimIndexToBudgetWithIndices` in `index-budget.ts` and `buildManagedAutoMem
 
 ### 4. Scheduling Integration (`types.ts`, `manager.ts`, `user-dream.ts`)
 
-- Extend `AutoMemoryMetadata` and `UserAutoMemoryMetadata` with optional backward-compatible fields (`lastDreamLibraryFingerprint`, `lastDreamActiveTopicCount`, failure attempt/count/fingerprint fields).
-- `MemoryManager.scheduleDream` enforces Dream settings, `same_session`, `min_hours`, `failure_backoff` (`1h`), and `retry_limit` (`3` consecutive failures on an unchanged fingerprint), while allowing compaction pressure to schedule bounded background runs before `minSessions` is reached.
+- Extend `AutoMemoryMetadata` and `UserAutoMemoryMetadata` with optional backward-compatible fields (`lastDreamLibraryFingerprint`, `lastDreamActiveTopicCount`, failure attempt/count/fingerprint fields, and `UserAutoMemoryMetadata.compactionReason`). Keeping compaction-pressure triggers in `compactionReason` rather than widening `pendingReason` ensures older releases reading the shared `~/.qwen/user-memory-meta.json` never reject it as corrupted and reset cooldown or mutation counters.
+- `MemoryManager.scheduleDream` enforces Dream settings, `same_session`, `min_hours`, `failure_backoff` (`1h`), and `retry_limit` (`3` consecutive failures on an unchanged fingerprint), while allowing compaction pressure to schedule bounded background runs before `minSessions` is reached. Compaction-driven runs bypass the empty `dream-baseline` delta skip so pre-existing oversized or index-omitted libraries on upgraded instances are still compacted and fingerprinted.
 - `MemoryManager.scheduleUserDream` and `user-dream.ts` apply the same compaction triggers, anti-thrash fingerprint check, and retry limit.
 
 ## Design Decisions and Trade-offs
@@ -69,7 +69,7 @@ Add `trimIndexToBudgetWithIndices` in `index-budget.ts` and `buildManagedAutoMem
 
 ## Constraints and Risks
 
-- **Compatibility with sibling memory PRs (#21232, #21233)**: All metadata fields and manifest fields (`archive`) are optional and backward-compatible so existing files and downstream consumers continue to work without schema migration.
+- **Compatibility with sibling memory PRs (#21232, #21233) and older releases**: All new metadata fields (`compactionReason`, fingerprints, retry counters) and manifest fields (`archive`) are optional and backward-compatible so existing files and older releases reading shared metadata continue to work without schema migration or state reset. Note that top-level `archive/` exclusion landed in #20362 (v0.30.3+); running a pre-v0.30.3 binary against the same memory directory after archiving would re-scan files under `archive/`.
 - **No model-level verification in unit tests**: Agent prompt adherence is enforced via prompt contract tests and deterministic runtime tests with mocked forked agents; live LLM condensation quality depends on the configured model.
 
 ## Validation Plan and Acceptance Criteria

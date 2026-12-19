@@ -44,9 +44,11 @@ import { scanUserAutoMemoryTopicDocuments } from './scan.js';
 import { ensureUserAutoMemoryScaffold } from './store.js';
 import {
   AUTO_MEMORY_SCHEMA_VERSION,
+  type UserAutoMemoryCompactionReason,
   type UserAutoMemoryDreamStatus,
   type UserAutoMemoryMetadata,
   type UserAutoMemoryPendingReason,
+  type UserAutoMemorySchedulingReason,
 } from './types.js';
 import { planUserAutoMemoryDreamByAgent } from './user-dream-agent-planner.js';
 
@@ -81,10 +83,19 @@ const USER_DREAM_STATUSES = new Set<UserAutoMemoryDreamStatus>([
 const USER_DREAM_PENDING_REASONS = new Set<UserAutoMemoryPendingReason>([
   'dirty_mutations',
   'document_limit',
+]);
+
+const USER_DREAM_COMPACTION_REASONS = new Set<UserAutoMemoryCompactionReason>([
   'oversized_bodies',
   'index_omissions',
   'topic_growth',
 ]);
+
+export function getUserAutoMemorySchedulingReason(
+  metadata: Pick<UserAutoMemoryMetadata, 'pendingReason' | 'compactionReason'>,
+): UserAutoMemorySchedulingReason | undefined {
+  return metadata.pendingReason ?? metadata.compactionReason;
+}
 
 function isValidTimestamp(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
@@ -140,6 +151,8 @@ export async function readUserAutoMemoryMetadata(
     !USER_DREAM_STATUSES.has(value.status as UserAutoMemoryDreamStatus) ||
     (value.pendingReason !== undefined &&
       !USER_DREAM_PENDING_REASONS.has(value.pendingReason)) ||
+    (value.compactionReason !== undefined &&
+      !USER_DREAM_COMPACTION_REASONS.has(value.compactionReason)) ||
     (value.lastDreamAt !== undefined && !isValidTimestamp(value.lastDreamAt)) ||
     (value.lastAttemptAt !== undefined &&
       !isValidTimestamp(value.lastAttemptAt)) ||
@@ -207,21 +220,37 @@ async function countUserDocuments(): Promise<number> {
 function pendingReason(
   dirtyMutations: number,
   documentCount: number,
-  compactionPlan?: DreamCompactionPlan,
-  metadata?: Pick<
-    UserAutoMemoryMetadata,
-    'lastDreamLibraryFingerprint' | 'lastDreamActiveTopicCount'
-  >,
-): UserAutoMemoryMetadata['pendingReason'] {
+): UserAutoMemoryPendingReason | undefined {
   if (documentCount >= DEFAULT_USER_DREAM_DOCUMENT_LIMIT) {
     return 'document_limit';
   }
   if (dirtyMutations >= DEFAULT_USER_DREAM_DIRTY_MUTATIONS) {
     return 'dirty_mutations';
   }
-  if (compactionPlan && metadata) {
-    return evaluateDreamCompactionPressure(compactionPlan, metadata);
+  return undefined;
+}
+
+function applyPendingReasons(
+  metadata: UserAutoMemoryMetadata,
+  dirtyMutations: number,
+  documentCount: number,
+  compactionPlan?: DreamCompactionPlan,
+): UserAutoMemorySchedulingReason | undefined {
+  const legacyReason = pendingReason(dirtyMutations, documentCount);
+  if (legacyReason) {
+    metadata.pendingReason = legacyReason;
+    delete metadata.compactionReason;
+    return legacyReason;
   }
+  delete metadata.pendingReason;
+  const pressure = compactionPlan
+    ? evaluateDreamCompactionPressure(compactionPlan, metadata)
+    : undefined;
+  if (pressure) {
+    metadata.compactionReason = pressure;
+    return pressure;
+  }
+  delete metadata.compactionReason;
   return undefined;
 }
 
@@ -230,19 +259,19 @@ export async function recordUserAutoMemoryMutation(
 ): Promise<UserMemoryMutationState> {
   const documentCount = await countUserDocuments();
   const compactionPlan =
-    documentCount > 0
+    documentCount > 0 && documentCount < DEFAULT_USER_DREAM_DOCUMENT_LIMIT
       ? await analyzeDreamCompactionSafe(getUserAutoMemoryRoot(), 'user')
       : undefined;
   const metadata = await mutateUserMetadata(now, (current) => {
     current.dirtyMutations += 1;
-    current.pendingReason = pendingReason(
+    const activeReason = applyPendingReasons(
+      current,
       current.dirtyMutations,
       documentCount,
       compactionPlan,
-      current,
     );
     if (current.status !== 'running') {
-      current.status = current.pendingReason ? 'pending' : 'idle';
+      current.status = activeReason ? 'pending' : 'idle';
     }
   });
   return { metadata, documentCount };
@@ -285,13 +314,13 @@ export async function completeUserAutoMemoryDream(
     }
     metadata.consecutiveFailures = 0;
     delete metadata.lastFailedFingerprint;
-    metadata.pendingReason = pendingReason(
+    const activeReason = applyPendingReasons(
+      metadata,
       metadata.dirtyMutations,
       documentCount,
       compactionPlan,
-      metadata,
     );
-    metadata.status = metadata.pendingReason
+    metadata.status = activeReason
       ? 'pending'
       : result.touchedTopics.length > 0
         ? 'updated'

@@ -17,11 +17,13 @@ import {
 import {
   completeUserAutoMemoryDream,
   failUserAutoMemoryDream,
+  getUserAutoMemorySchedulingReason,
   markUserAutoMemoryDreamRunning,
   readUserAutoMemoryMetadata,
   recordUserAutoMemoryMutation,
   runManagedUserAutoMemoryDream,
 } from './user-dream.js';
+import { DREAM_OVERSIZED_HARD_BODY_CHARS } from './dream-compaction.js';
 
 vi.mock('./user-dream-agent-planner.js', () => ({
   planUserAutoMemoryDreamByAgent: vi.fn(),
@@ -446,5 +448,58 @@ describe('User Memory dream', () => {
     } finally {
       scanSpy.mockRestore();
     }
+  });
+
+  it('stores compaction pressure in compactionReason so pendingReason stays compatible with older readers', async () => {
+    const topicFile = path.join(getUserAutoMemoryRoot(), 'user', 'verbose.md');
+    await fs.mkdir(path.dirname(topicFile), { recursive: true });
+    await fs.writeFile(
+      topicFile,
+      [
+        '---',
+        'type: user',
+        'name: Verbose Prefs',
+        'description: Long preference note',
+        'category: communication_preference',
+        'keywords:',
+        '  - verbose prefs',
+        '  - writing style',
+        'usage_scenarios:',
+        '  - Formatting user responses',
+        '---',
+        '',
+        'a'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 100),
+        '',
+      ].join('\n'),
+    );
+
+    const now = new Date('2026-12-18T00:00:00.000Z');
+    const state = await recordUserAutoMemoryMutation(now);
+    expect(state.metadata.status).toBe('pending');
+    expect(state.metadata.pendingReason).toBeUndefined();
+    expect(state.metadata.compactionReason).toBe('oversized_bodies');
+    expect(getUserAutoMemorySchedulingReason(state.metadata)).toBe(
+      'oversized_bodies',
+    );
+
+    const persisted = JSON.parse(
+      await fs.readFile(getUserAutoMemoryMetadataPath(), 'utf-8'),
+    ) as Record<string, unknown>;
+    expect(persisted['pendingReason']).toBeUndefined();
+    expect(persisted['compactionReason']).toBe('oversized_bodies');
+
+    // Invalid compactionReason values are still rejected and repaired.
+    await fs.writeFile(
+      getUserAutoMemoryMetadataPath(),
+      JSON.stringify({
+        ...persisted,
+        compactionReason: 'invalid_reason',
+      }),
+    );
+    await expect(readUserAutoMemoryMetadata(now)).resolves.toMatchObject({
+      version: AUTO_MEMORY_SCHEMA_VERSION,
+      dirtyMutations: 0,
+      status: 'idle',
+    });
   });
 });

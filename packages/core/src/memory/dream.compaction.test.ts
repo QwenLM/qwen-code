@@ -14,11 +14,13 @@ import {
   getAutoMemoryIndexPath,
   getAutoMemoryRoot,
 } from './paths.js';
-import { runManagedAutoMemoryDream } from './dream.js';
+import { runManagedAutoMemoryDream, snapshotDreamFiles } from './dream.js';
+import { prepareDreamBaseline } from './dream-baseline.js';
 import {
   DREAM_OVERSIZED_HARD_BODY_CHARS,
   evaluateDreamCompactionPressure,
 } from './dream-compaction.js';
+import { Storage } from '../config/storage.js';
 import { DREAM_OPERATIONS_FILENAME } from './dream-operations.js';
 import { readProjectMemoryMetadata } from './project-commit.js';
 import * as memoryScan from './scan.js';
@@ -558,5 +560,96 @@ describe('Dream compaction acceptance and recoverability', () => {
     } finally {
       scanSpy.mockRestore();
     }
+  });
+
+  it('runs compaction-driven Dream even when the incremental baseline delta is empty', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const verboseFile = path.join(memoryRoot, 'project', 'verbose.md');
+    await fs.mkdir(path.dirname(verboseFile), { recursive: true });
+    await fs.writeFile(
+      verboseFile,
+      structuredDoc({
+        type: 'project',
+        name: 'Verbose Backlog',
+        description: 'Pre-existing oversized topic',
+        body: 'x'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 200),
+      }),
+    );
+
+    const sessionId = '11111111-1111-1111-1111-111111111111';
+    const chatDir = path.join(
+      new Storage(projectRoot).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chatDir, { recursive: true });
+    await fs.writeFile(path.join(chatDir, `${sessionId}.jsonl`), '{}\n');
+
+    // Seed dream-baseline.json so the current files and session produce an
+    // empty incremental delta (simulating an upgraded legacy instance).
+    const before = await snapshotDreamFiles(memoryRoot, 'project');
+    const baseline = await prepareDreamBaseline(
+      projectRoot,
+      undefined,
+      before,
+      [sessionId],
+    );
+    await baseline?.commit(before, new Set());
+
+    // Ordinary (non-compaction-driven) auto-dream still short-circuits on empty delta.
+    const skipped = await runManagedAutoMemoryDream(
+      projectRoot,
+      new Date('2026-12-18T15:00:00.000Z'),
+      mockConfig,
+      undefined,
+      { sessionIds: [sessionId] },
+    );
+    expect(skipped.systemMessage).toBe(
+      'Project Dream skipped: no changed topics or transcripts.',
+    );
+    expect(planManagedAutoMemoryDreamByAgent).not.toHaveBeenCalled();
+
+    // Compaction-driven auto-dream bypasses the empty-delta skip, omits the
+    // empty delta from the prompt, compacts the backlog, and returns metrics.
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async (_cfg, _root, _sig, opts) => {
+        expect(opts?.delta).toBeUndefined();
+        expect(opts?.compactionPlan?.candidates[0]?.relativePath).toBe(
+          'project/verbose.md',
+        );
+        await fs.writeFile(
+          verboseFile,
+          structuredDoc({
+            type: 'project',
+            name: 'Verbose Backlog',
+            description: 'Compacted summary',
+            body: 'Concise conclusion.',
+          }),
+        );
+        return {
+          status: 'completed',
+          filesTouched: [verboseFile],
+        };
+      },
+    );
+
+    const compacted = await runManagedAutoMemoryDream(
+      projectRoot,
+      new Date('2026-12-18T16:00:00.000Z'),
+      mockConfig,
+      undefined,
+      {
+        sessionIds: [sessionId],
+        compactionDriven: true,
+        recordMetadata: true,
+        sessionId,
+      },
+    );
+    expect(planManagedAutoMemoryDreamByAgent).toHaveBeenCalledTimes(1);
+    expect(compacted.compactionReport?.shortenedEntries).toBe(1);
+    expect(compacted.libraryFingerprint).toBeDefined();
+    const metadata = await readProjectMemoryMetadata(projectRoot);
+    expect(metadata.lastDreamLibraryFingerprint).toBe(
+      compacted.libraryFingerprint,
+    );
   });
 });

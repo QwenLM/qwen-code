@@ -124,6 +124,7 @@ import {
   DEFAULT_USER_DREAM_FAILURE_BACKOFF_HOURS,
   DEFAULT_USER_DREAM_MIN_HOURS,
   failUserAutoMemoryDream,
+  getUserAutoMemorySchedulingReason,
   markUserAutoMemoryDreamRunning,
   readUserAutoMemoryMetadata,
   recordUserAutoMemoryMutation,
@@ -2383,6 +2384,7 @@ export class MemoryManager {
         lockPath,
         sessionIds,
         owner,
+        belowMinSessions,
       ),
     );
 
@@ -2420,7 +2422,8 @@ export class MemoryManager {
 
     const now = params.now ?? new Date();
     const metadata = await readUserAutoMemoryMetadata(now);
-    if (!metadata.pendingReason) {
+    const schedulingReason = getUserAutoMemorySchedulingReason(metadata);
+    if (!schedulingReason) {
       return { status: 'skipped', skippedReason: 'not_pending' };
     }
     const elapsed = hoursSince(metadata.lastDreamAt, now);
@@ -2479,7 +2482,7 @@ export class MemoryManager {
       metadata: {
         scope: 'user',
         dirtyMutations: metadata.dirtyMutations,
-        schedulingReason: metadata.pendingReason,
+        schedulingReason,
       },
     });
 
@@ -2634,6 +2637,7 @@ export class MemoryManager {
     lockPath: string,
     sessionIds: string[],
     owner?: ProjectMemoryOwner,
+    compactionDriven = false,
   ): Promise<MemoryTaskRecord> {
     const dreamStartMs = Date.now();
     try {
@@ -2658,7 +2662,11 @@ export class MemoryManager {
           now,
           params.config,
           abortSignal,
-          { projectMemoryOwner: owner, sessionIds },
+          {
+            projectMemoryOwner: owner,
+            sessionIds,
+            ...(compactionDriven && { compactionDriven: true }),
+          },
         );
         // Defense-in-depth: runForkedAgent maps cancelled fork-agents
         // to a resolved `{status: 'cancelled'}` rather than a rejection.
@@ -2889,7 +2897,7 @@ export class MemoryManager {
   ): Promise<void> {
     try {
       const state = await recordUserAutoMemoryMutation(now);
-      if (state.metadata.pendingReason) {
+      if (getUserAutoMemorySchedulingReason(state.metadata)) {
         await this.scheduleUserDream({ projectRoot, config, now });
       }
     } catch (error) {
@@ -2974,7 +2982,7 @@ export class MemoryManager {
           split_entries: result.splitEntries,
           keyword_backfilled: result.keywordBackfilled,
           dirty_mutations: dirtyAtStart,
-          scheduling_reason: runningMetadata.pendingReason,
+          scheduling_reason: getUserAutoMemorySchedulingReason(runningMetadata),
           touched_topics: result.touchedTopics,
           duration_ms: Date.now() - startedAt,
         }),
@@ -2990,6 +2998,9 @@ export class MemoryManager {
             dirtyMutations: metadata.dirtyMutations,
             userDreamStatus: metadata.status,
             pendingReason: metadata.pendingReason,
+            ...(metadata.compactionReason !== undefined
+              ? { compactionReason: metadata.compactionReason }
+              : {}),
             lastDreamAt: metadata.lastDreamAt,
           },
         });
