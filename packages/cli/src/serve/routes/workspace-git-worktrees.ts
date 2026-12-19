@@ -7,7 +7,10 @@
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Application, RequestHandler, Response } from 'express';
-import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  GitWorktreeService,
+  isStandbyWorktreeName,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import {
   commitIsReachable,
@@ -504,9 +507,23 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           managedDir = undefined;
         }
       }
-      const worktrees = await Promise.all(
-        entries.map((entry) => toWire(entry, runtime, managedDir)),
-      );
+      const worktrees = (
+        await Promise.all(
+          entries.map(async (entry) => {
+            if (
+              !entry.isMain &&
+              isStandbyWorktreeName(path.basename(entry.path))
+            ) {
+              return null;
+            }
+            const wire = await toWire(entry, runtime, managedDir);
+            const slug = wire['slug'];
+            return typeof slug === 'string' && isStandbyWorktreeName(slug)
+              ? null
+              : wire;
+          }),
+        )
+      ).filter((entry): entry is Record<string, unknown> => entry !== null);
       // Listing a repository takes as long as git takes, and the workspace
       // can be replaced meanwhile. Answering then would describe a
       // repository this connection no longer owns.

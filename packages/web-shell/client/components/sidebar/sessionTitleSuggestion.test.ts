@@ -112,6 +112,24 @@ describe('sessionTitleSuggestion helpers', () => {
     expect(
       describeSessionTitleSuggestionFailure('transcript_too_large', t),
     ).toBe('sidebar.renameAiSuggestTooLarge');
+    expect(describeSessionTitleSuggestionFailure('no_model', t)).toBe(
+      'sidebar.renameAiSuggestNoModel',
+    );
+    expect(describeSessionTitleSuggestionFailure('rate_limited', t)).toBe(
+      'sidebar.renameAiSuggestRateLimited',
+    );
+    expect(describeSessionTitleSuggestionFailure('auth_error', t)).toBe(
+      'sidebar.renameAiSuggestAuthError',
+    );
+    expect(describeSessionTitleSuggestionFailure('network_error', t)).toBe(
+      'sidebar.renameAiSuggestNetworkError',
+    );
+    expect(describeSessionTitleSuggestionFailure('timeout', t)).toBe(
+      'sidebar.renameAiSuggestTimeout',
+    );
+    expect(describeSessionTitleSuggestionFailure('invalid_response', t)).toBe(
+      'sidebar.renameAiSuggestInvalidResponse',
+    );
     expect(describeSessionTitleSuggestionFailure('model_error', t)).toBe(
       'sidebar.renameAiSuggestFailed',
     );

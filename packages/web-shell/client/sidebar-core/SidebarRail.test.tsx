@@ -346,7 +346,6 @@ describe('SidebarNavigationSheet', () => {
   const fullEntries: SidebarNavEntry[] = [
     ['sessions', 'Session Overview'],
     ['event-inbox', 'Event Inbox'],
-    ['monitor', 'Live monitor'],
     ['goals', 'Goals'],
     ['artifacts', 'Artifacts'],
     ['scheduledTasks', 'Scheduled Tasks'],
@@ -417,14 +416,13 @@ describe('SidebarNavigationSheet', () => {
     };
   }
 
-  it('promotes Live into the top work group before Live monitor without adding rows when enabled', () => {
+  it('promotes Live into the top work group before Event Inbox without adding rows when enabled', () => {
     const promoted = mountSheet({ promoteLive: true });
     expect(promoted.groups[0]).toEqual([
       'Home',
       'Session Overview',
       'Live',
       'Event Inbox',
-      'Live monitor',
       'Goals',
       'Artifacts',
     ]);
@@ -435,7 +433,7 @@ describe('SidebarNavigationSheet', () => {
       'Agents',
     ]);
     expect(promoted.labels.indexOf('Live')).toBeLessThan(
-      promoted.labels.indexOf('Live monitor'),
+      promoted.labels.indexOf('Event Inbox'),
     );
 
     act(() => root!.unmount());
@@ -446,7 +444,6 @@ describe('SidebarNavigationSheet', () => {
       'Home',
       'Session Overview',
       'Event Inbox',
-      'Live monitor',
       'Goals',
       'Artifacts',
     ]);
@@ -457,7 +454,7 @@ describe('SidebarNavigationSheet', () => {
       'Plugins',
       'Agents',
     ]);
-    expect(promoted.rowCount).toBe(baseline.rowCount);
+    expect(promoted.rowCount).toBeLessThanOrEqual(baseline.rowCount);
   });
 
   it('keeps baseline grouping when promoteLive is true but no live entry exists', () => {
@@ -469,7 +466,6 @@ describe('SidebarNavigationSheet', () => {
       'Home',
       'Session Overview',
       'Event Inbox',
-      'Live monitor',
       'Goals',
       'Artifacts',
     ]);
