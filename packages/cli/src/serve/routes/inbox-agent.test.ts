@@ -577,4 +577,101 @@ describe('Inbox Agent HTTP', () => {
     await vi.waitFor(() => expect(signal.aborted).toBe(true));
     expect((await (await request()).json()).messages).toEqual([]);
   });
+
+  it('forwards validated optional modelServiceId on /execute and fails closed when setSessionModel fails', async () => {
+    const prUrl = gh(12);
+    const rt = mkRt({
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/1',
+      primary: true,
+      sessions: [
+        mkSum({
+          sessionId: 's1',
+          workspaceCwd: '/ws/1',
+          prs: [conflictPr(12, prUrl)],
+        }),
+      ],
+    });
+    const setSessionModel = vi
+      .fn<NonNullable<InboxExecutorDeps<WorkspaceRuntime>['setSessionModel']>>()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, reason: 'model_not_registered' });
+    const dispatchPrompt = vi.fn(async () => ({ ok: true as const }));
+    const eventId = computePrEventId('ws-1', 's1', prUrl);
+    const { request, analyze } = await start({
+      runtimes: [rt],
+      initialEvents: [
+        {
+          id: eventId,
+          version: 'v1',
+          kind: 'pr_attention',
+          workspaceId: 'ws-1',
+          sessionId: 's1',
+          summary: 'PR #12 conflict',
+          occurredAt: 1,
+        },
+      ],
+      executorDeps: mkExec(rt, { setSessionModel, dispatchPrompt }),
+    });
+    analyze.mockResolvedValue(conflictPlanReply(eventId, 12, 'Merge conflict'));
+
+    const plan1 = await (await request(input)).json();
+    const actionId1 = plan1.actions[0].actionId;
+
+    // Invalid modelServiceId rejected with 400 without executing.
+    for (const bad of ['', '   ', '\nmodel', 'bad\u0007m', 'x'.repeat(257)]) {
+      const r = await request(
+        { actionIds: [actionId1], confirmed: true, modelServiceId: bad },
+        'test',
+        undefined,
+        '/execute',
+      );
+      expect(r.status).toBe(400);
+    }
+    expect(setSessionModel).not.toHaveBeenCalled();
+
+    // Valid trimmed modelServiceId switches model before dispatchPrompt.
+    const execOk = await request(
+      {
+        actionIds: [actionId1],
+        confirmed: true,
+        modelServiceId: '  deepseek-flash(ch-a)  ',
+      },
+      'test',
+      undefined,
+      '/execute',
+    );
+    expect(execOk.status).toBe(200);
+    expect((await execOk.json()).results[0]).toMatchObject({
+      actionId: actionId1,
+      status: 'succeeded',
+    });
+    expect(setSessionModel).toHaveBeenCalledWith(
+      rt,
+      's1',
+      'deepseek-flash(ch-a)',
+    );
+    expect(dispatchPrompt).toHaveBeenCalledTimes(1);
+
+    // Failed setSessionModel reports failed item and never invokes dispatchPrompt.
+    const plan2 = await (await request(input)).json();
+    const actionId2 = plan2.actions[0].actionId;
+    const execFail = await request(
+      {
+        actionIds: [actionId2],
+        confirmed: true,
+        modelServiceId: 'missing(openai)',
+      },
+      'test',
+      undefined,
+      '/execute',
+    );
+    expect(execFail.status).toBe(200);
+    expect((await execFail.json()).results[0]).toMatchObject({
+      actionId: actionId2,
+      status: 'failed',
+      detail: 'model_not_registered',
+    });
+    expect(dispatchPrompt).toHaveBeenCalledTimes(1);
+  });
 });
