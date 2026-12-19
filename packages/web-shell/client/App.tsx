@@ -11654,9 +11654,10 @@ export function App({
     activeHostMemory,
     activeDiskSpace,
     activeResourceHealth,
-    daemonHealthStatus,
-    daemonIssueCount,
+    sidebarDaemonHealthStatus,
+    sidebarDaemonIssueCount,
     syncDaemonSummary,
+    syncManagedLocalOps,
     setStatusDialogPolling,
     mobileMenuAlert,
   } = useAppDaemonHealth({
@@ -27796,6 +27797,7 @@ export function App({
               overloadPaused && !managedMode ? overloadHintSource : undefined
             }
             onSummarySync={syncDaemonSummary}
+            onManagedLocalOpsSync={syncManagedLocalOps}
             onPollingActiveChange={setStatusDialogPolling}
             onOpenDaemonSettings={
               canOpenLocalControlSettings
@@ -28862,10 +28864,8 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
-                  daemonHealthStatus={
-                    managedMode ? undefined : daemonHealthStatus
-                  }
-                  daemonIssueCount={managedMode ? 0 : daemonIssueCount}
+                  daemonHealthStatus={sidebarDaemonHealthStatus}
+                  daemonIssueCount={sidebarDaemonIssueCount}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
