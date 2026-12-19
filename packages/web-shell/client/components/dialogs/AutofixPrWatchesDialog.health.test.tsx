@@ -11,27 +11,25 @@ import { createRoot, type Root } from 'react-dom/client';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const { actions, workspaceClient } = vi.hoisted(() => {
-  const workspaceGitHubPullRequests = vi.fn().mockResolvedValue({
-    v: 1,
-    workspaceCwd: '/w/main',
-    available: true,
-    pullRequests: [],
-  });
-  return {
-    actions: {
-      listAutofixPrWatches: vi.fn(),
-      listAutofixPrWatchesBatch: vi.fn(),
-      listScheduledTasks: vi.fn(),
-      listPrLinks: vi.fn().mockResolvedValue({ links: [], partial: false }),
-      changePrLifecycle: vi.fn(),
-    },
-    workspaceClient: {
-      workspaceByCwd: () => ({ workspaceGitHubPullRequests }),
-    },
-  };
-});
-
+const { actions, workspaceClient } = vi.hoisted(() => ({
+  actions: {
+    listAutofixPrWatches: vi.fn(),
+    listAutofixPrWatchesBatch: vi.fn(),
+    listScheduledTasks: vi.fn(),
+    listPrLinks: vi.fn().mockResolvedValue({ links: [], partial: false }),
+    changePrLifecycle: vi.fn(),
+  },
+  workspaceClient: {
+    workspaceByCwd: () => ({
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/w/main',
+        available: true,
+        pullRequests: [],
+      }),
+    }),
+  },
+}));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspaceActions: () => actions,
   useWorkspace: () => ({ client: workspaceClient }),
@@ -41,7 +39,15 @@ const { AutofixPrWatchesDialog } = await import('./AutofixPrWatchesDialog');
 const { I18nProvider } = await import('../../i18n');
 
 const SESSION = '10000000-0000-4000-8000-000000000001';
-
+const WS = [
+  {
+    id: 'main',
+    cwd: '/w/main',
+    primary: true,
+    trusted: true,
+    kind: 'ordinary' as const,
+  },
+];
 const watch = (over: Record<string, unknown> = {}) => ({
   pr: 12,
   repo: 'o/r',
@@ -64,12 +70,11 @@ const watch = (over: Record<string, unknown> = {}) => ({
   fix: null,
   ...over,
 });
-
-const task = (over: Record<string, unknown> = {}) => ({
+const task = (prompt: string) => ({
   id: 't1',
   name: null,
   cron: '*/2 * * * *',
-  prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12',
+  prompt,
   recurring: true,
   enabled: true,
   createdAt: 1,
@@ -80,36 +85,15 @@ const task = (over: Record<string, unknown> = {}) => ({
   modelServiceId: null,
   groupId: null,
   runs: [],
-  ...over,
 });
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-async function flush() {
-  for (let i = 0; i < 4; i++) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
-}
-
 async function mount(
   props: {
-    onRunPrompt?: (prompt: string, sessionId: string) => Promise<void>;
-    onStartWatch?: (request: {
-      prompt: string;
-      workspaceCwd?: string;
-      sessionTitle?: string;
-    }) => Promise<void>;
-    defaultWorkspaceCwd?: string;
-    workspaces?: Array<{
-      id: string;
-      cwd: string;
-      primary: boolean;
-      trusted: boolean;
-      kind: 'ordinary';
-    }>;
+    onRunPrompt?: ReturnType<typeof vi.fn>;
+    onStartWatch?: ReturnType<typeof vi.fn>;
   } = {},
 ) {
   container = document.createElement('div');
@@ -122,28 +106,27 @@ async function mount(
           onRunPrompt={props.onRunPrompt ?? vi.fn()}
           onOpenSession={vi.fn()}
           onStartWatch={props.onStartWatch}
-          defaultWorkspaceCwd={props.defaultWorkspaceCwd}
-          workspaces={props.workspaces as never}
+          defaultWorkspaceCwd="/w/main"
+          workspaces={WS as never}
           onError={vi.fn()}
         />
       </I18nProvider>,
     );
   });
-  await flush();
-}
-
-function expandFirst() {
-  const toggle = container!.querySelector<HTMLButtonElement>(
+  for (let i = 0; i < 4; i++)
+    await act(async () => {
+      await Promise.resolve();
+    });
+  const toggle = container.querySelector<HTMLButtonElement>(
     '[data-testid="watch-compact-toggle"]',
   );
   if (toggle) act(() => toggle.click());
 }
 
-function button(label: string) {
-  return Array.from(container!.querySelectorAll('button')).find(
+const button = (label: string) =>
+  Array.from(container!.querySelectorAll('button')).find(
     (b) => b.textContent?.trim() === label,
   );
-}
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -154,14 +137,6 @@ afterEach(() => {
 });
 
 describe('AutofixPrWatchesDialog health rows', () => {
-  const workspace = () => ({
-    id: 'main',
-    cwd: '/w/main',
-    primary: true,
-    trusted: true,
-    kind: 'ordinary' as const,
-  });
-
   it('keeps legacy task-less idle watches resumable', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,
@@ -174,15 +149,10 @@ describe('AutofixPrWatchesDialog health rows', () => {
       ],
     });
     actions.listScheduledTasks.mockResolvedValue([
-      task({ prompt: 'Run /autofix-pr tick o/r#12' }),
+      task('Run /autofix-pr tick o/r#12'),
     ]);
     const onRunPrompt = vi.fn().mockResolvedValue(undefined);
-    await mount({
-      onRunPrompt,
-      defaultWorkspaceCwd: '/w/main',
-      workspaces: [workspace()],
-    });
-    expandFirst();
+    await mount({ onRunPrompt });
     const resume = button('Resume watch');
     expect(resume).toBeDefined();
     await act(async () => resume!.click());
@@ -202,13 +172,9 @@ describe('AutofixPrWatchesDialog health rows', () => {
       ],
     });
     actions.listScheduledTasks.mockResolvedValue([
-      task({ prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12' }),
+      task('Run /autofix-pr tick o/r#12 --task feedc0ffee12'),
     ]);
-    await mount({
-      defaultWorkspaceCwd: '/w/main',
-      workspaces: [workspace()],
-    });
-    expandFirst();
+    await mount();
     expect(button('Resume watch')).toBeUndefined();
     expect(button('Restart watch')).toBeUndefined();
     expect(button('Clean up')).toBeDefined();
@@ -228,15 +194,9 @@ describe('AutofixPrWatchesDialog health rows', () => {
       ],
     });
     actions.listScheduledTasks.mockResolvedValue([
-      task({ prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12' }),
+      task('Run /autofix-pr tick o/r#12 --task feedc0ffee12'),
     ]);
-    const onStartWatch = vi.fn().mockResolvedValue(undefined);
-    await mount({
-      onStartWatch,
-      defaultWorkspaceCwd: '/w/main',
-      workspaces: [workspace()],
-    });
-    expandFirst();
+    await mount({ onStartWatch: vi.fn().mockResolvedValue(undefined) });
     expect(button('Restart watch')).toBeDefined();
   });
 });

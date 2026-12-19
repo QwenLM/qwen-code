@@ -226,4 +226,17 @@ describe('autofix-pr watch routes activity projection', () => {
     });
     expect(JSON.stringify(res.body)).not.toMatch(/"private"|"secret"/);
   });
+
+  it('omits health for a legacy watch without a task id', async () => {
+    writeState(
+      paths.statePath,
+      watchState({ watch: { every: 2, reply: true, instructions: '' } }),
+    );
+    clearAutofixPrWatchesCacheForTesting();
+    const app = express();
+    registerAutofixPrWatchesRoutes(app, { boundWorkspace: root });
+    const res = await request(app).get('/autofix-pr/watches').expect(200);
+    expect(res.body.watches).toHaveLength(1);
+    expect(res.body.watches[0]).not.toHaveProperty('health');
+  });
 });

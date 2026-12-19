@@ -829,6 +829,22 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     ).toBeNull();
   });
 
+  const renderRepoWatches = async (
+    watches: DaemonAutofixPrWatch[],
+    fleet = makeFleet(),
+  ) => {
+    await renderDialog(
+      makeCtx(new Map([['', { available: true, root: '/repo', watches }]]), {
+        fleet,
+      }),
+    );
+    expandAll();
+  };
+  const buttonsNamed = (label: string) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(
+      (b) => b.textContent === label,
+    );
+
   it.each(['degraded', 'stalled'] as const)(
     'resumes %s once, without overriding the saved mode or falling back on refusal',
     async (health) => {
@@ -849,19 +865,10 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
           sessionId: watch.session,
         },
       ]);
-      const fleet = makeFleet();
       const rejected = new Error('not admitted');
       dialogBaseProps.onRunPrompt.mockRejectedValueOnce(rejected);
-      await renderDialog(
-        makeCtx(
-          new Map([['', { available: true, root: '/repo', watches: [watch] }]]),
-          { fleet },
-        ),
-      );
-      expandAll();
-      const resume = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent === 'Resume watch',
-      )!;
+      await renderRepoWatches([watch]);
+      const resume = buttonsNamed('Resume watch')[0]!;
       await act(async () => {
         resume.click();
         resume.click();
@@ -881,23 +888,11 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
   it.each(['stalled', 'degraded'] as const)(
     'dispatches %s native recovery without a cron, without claiming success',
     async (health) => {
-      const watch = makeWatch({
-        health,
-        stopped: null,
-        nativeWorkspaceId: 'ws-main',
-      });
-      await renderDialog(
-        makeCtx(
-          new Map([['', { available: true, root: '/repo', watches: [watch] }]]),
-          { fleet: makeFleet() },
-        ),
-      );
-      expandAll();
-      const resume = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent === 'Resume watch',
-      )!;
+      await renderRepoWatches([
+        makeWatch({ health, stopped: null, nativeWorkspaceId: 'ws-main' }),
+      ]);
       await act(async () => {
-        resume.click();
+        buttonsNamed('Resume watch')[0]!.click();
       });
       expect(dialogBaseProps.onRunPrompt.mock.calls).toEqual([
         ['/autofix-pr resume 801', 'sess-801', '/repo'],
@@ -944,9 +939,7 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
         ],
       });
       expandAll();
-      const buttons = Array.from(container.querySelectorAll('button')).filter(
-        (b) => b.textContent === 'Resume watch',
-      );
+      const buttons = buttonsNamed('Resume watch');
       if (caseName !== 'same') {
         expect(buttons).toHaveLength(0);
         return;
@@ -985,13 +978,7 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
       ...(reason === 'missing task' ? { watch: null } : {}),
       ...(reason === 'wrong repo' ? { repo: 'other/widgets' } : {}),
     });
-    const watches = reason === 'duplicate' ? [watch, watch] : [watch];
-    await renderDialog(
-      makeCtx(new Map([['', { available: true, root: '/repo', watches }]]), {
-        fleet: makeFleet(),
-      }),
-    );
-    expandAll();
+    await renderRepoWatches(reason === 'duplicate' ? [watch, watch] : [watch]);
     expect(container.textContent).not.toMatch(/Resume watch|Restart watch/);
   });
 
@@ -1018,18 +1005,10 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     hoisted.actions.listScheduledTasks.mockResolvedValue(
       reason === 'duplicate task' ? [task, task] : [task],
     );
-    await renderDialog(
-      makeCtx(
-        new Map([['', { available: true, root: '/repo', watches: [watch] }]]),
-        { fleet: makeFleet() },
-      ),
+    await renderRepoWatches([watch]);
+    expect(container.textContent).toContain(
+      reason === 'paused' ? 'Paused' : 'original session',
     );
-    expandAll();
-    if (reason === 'paused') {
-      expect(container.textContent).toContain('Paused');
-    } else {
-      expect(container.textContent).toContain('original session');
-    }
     expect(container.textContent).not.toMatch(/Resume watch|Restart watch/);
   });
 
@@ -1040,28 +1019,29 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
         sessionId: 'sess-801',
       },
     ]);
-    const idleWatch = makeWatch({
-      health: 'stalled',
-      watch: { every: 2, reply: true, instructions: '', task: '123456abcdef' },
-      pr: 801,
-      url: 'https://github.com/acme/widgets/pull/801',
-      stopped: null,
-      ended: null,
-      checkedRecently: false,
-    });
-    const lists = new Map([
-      ['', { available: true, root: '/repo', watches: [idleWatch] }],
-    ]);
-    const fleet = makeFleet({
-      fleetApiAvailable: true,
-      admittedPrKeys: new Set(['github.com/acme/widgets#801']),
-    });
-    await renderDialog(makeCtx(lists, { fleet }));
-    expand(container.querySelector('[data-pr-link]')!);
-    const resumeButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((button) => button.textContent === 'Resume watch');
-    expect(resumeButton).toBeTruthy();
+    await renderRepoWatches(
+      [
+        makeWatch({
+          health: 'stalled',
+          watch: {
+            every: 2,
+            reply: true,
+            instructions: '',
+            task: '123456abcdef',
+          },
+          pr: 801,
+          url: 'https://github.com/acme/widgets/pull/801',
+          stopped: null,
+          ended: null,
+          checkedRecently: false,
+        }),
+      ],
+      makeFleet({
+        fleetApiAvailable: true,
+        admittedPrKeys: new Set(['github.com/acme/widgets#801']),
+      }),
+    );
+    const resumeButton = buttonsNamed('Resume watch')[0];
     expect(resumeButton?.disabled).toBe(true);
     await act(async () => {
       resumeButton!.click();

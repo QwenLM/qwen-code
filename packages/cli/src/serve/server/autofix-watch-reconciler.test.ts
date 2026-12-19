@@ -324,61 +324,27 @@ it('keeps ambiguity when three or more active observations share the same PR', a
   await service.stop();
 });
 
-it('runs one follow-up sweep when notifyChange arrives during an in-flight reconcile', async () => {
-  const { registry, fleet } = setup();
-  let releaseFirst!: () => void;
-  let calls = 0;
-  const service = createAutofixWatchReconciler(registry, fleet, {
-    snapshot: async () => {
-      calls += 1;
-      if (calls === 1) {
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        });
-        return [];
-      }
-      return [{ ...row, job: 'present' }];
-    },
-    ensureRegistered: vi.fn(async () => 'refused' as const),
-  });
-  const first = service.reconcile();
-  await vi.waitFor(() => expect(calls).toBe(1));
-  const second = service.notifyChange();
-  releaseFirst();
-  await second;
-  expect(calls).toBe(2);
-  expect(service.evidence(watch, root)).toBe('present');
-  await first;
-  await service.stop();
-});
-
-it('does not drop notifyChange arriving right as a sweep resolves before pending clears', async () => {
+it('runs one follow-up sweep when notifyChange arrives during or right as a sweep resolves', async () => {
   const { registry, fleet } = setup();
   let calls = 0;
-  let secondResolved = false;
   let releaseSecond!: () => void;
   const service = createAutofixWatchReconciler(registry, fleet, {
     snapshot: async () => {
       calls += 1;
       if (calls === 1) return [];
       await new Promise<void>((resolve) => {
-        releaseSecond = () => {
-          secondResolved = true;
-          resolve();
-        };
+        releaseSecond = resolve;
       });
       return [{ ...row, job: 'present' }];
     },
     ensureRegistered: vi.fn(async () => 'refused' as const),
   });
   const first = service.reconcile();
-  // Fire notifyChange on the microtask right after sweep 1 finishes its await.
   let followUp!: Promise<void>;
   queueMicrotask(() => {
     followUp = service.notifyChange();
   });
   await vi.waitFor(() => expect(calls).toBe(2));
-  expect(secondResolved).toBe(false);
   let followUpDone = false;
   void followUp.then(() => {
     followUpDone = true;

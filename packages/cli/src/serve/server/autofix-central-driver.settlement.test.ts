@@ -18,7 +18,8 @@ import {
 } from './autofix-central-driver.js';
 import type { PrWatchState } from './pr-watch-store.js';
 
-function deferred(): { promise: Promise<void>; resolve: () => void } {
+const T0 = '2026-12-15T00:00:00.000Z';
+function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((res) => {
     resolve = res;
@@ -26,68 +27,61 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
-function makeRuntime(workspaceCwd: string): WorkspaceRuntime {
+function makeRegistry(cwd: string): WorkspaceRegistry {
   const guard = createWorkspaceGenerationGuard();
-  return {
-    workspaceId: `ws-${path.basename(workspaceCwd)}`,
-    workspaceCwd,
-    sessionRuntimeBaseDir: path.join(workspaceCwd, '.qwen-runtime'),
+  const runtime = {
+    workspaceId: `ws-${path.basename(cwd)}`,
+    workspaceCwd: cwd,
+    sessionRuntimeBaseDir: path.join(cwd, '.qwen-runtime'),
     primary: true,
     trusted: true,
     env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
     bridge: { markSessionCatalogChanged: vi.fn() },
     generationGuard: guard,
   } as unknown as WorkspaceRuntime;
-}
-
-function makeRegistry(runtime: WorkspaceRuntime): WorkspaceRegistry {
   const entry: WorkspaceEntry = {
     workspaceId: runtime.workspaceId,
-    workspaceCwd: runtime.workspaceCwd,
+    workspaceCwd: cwd,
     primary: true,
     removable: false,
     internal: false,
     registrationIds: [],
     lastGenerationId: 1,
     state: 'active',
-    current: {
-      generationId: 1,
-      policyRevision: 'rev-1',
-      runtime,
-      guard: runtime.generationGuard!,
-    },
+    current: { generationId: 1, policyRevision: 'rev-1', runtime, guard },
     configuredRevision: 'rev-1',
     appliedRevision: 'rev-1',
   };
   return {
     primary: runtime,
-    getEntryByWorkspaceCwd: (cwd: string) =>
-      cwd === runtime.workspaceCwd ? entry : undefined,
+    getEntryByWorkspaceCwd: (c: string) => (c === cwd ? entry : undefined),
     listAll: () => [runtime],
   } as unknown as WorkspaceRegistry;
 }
 
-function makeWatchState(
-  prNumber: number,
+const watchState = (
+  n: number,
   pending: PrWatchState['pending'],
-  overrides: Partial<PrWatchState> = {},
-) {
-  return {
-    pr: { host: 'github.com', repo: 'org/repo', number: prNumber },
-    observedAt: '2026-12-15T00:00:00.000Z',
-    state: 'open' as const,
-    headSha: `sha-${prNumber}`,
-    headRefName: `feat/pr-${prNumber}`,
-    baseRefName: 'main',
-    checks: 'passing' as const,
-    pending,
-    ...overrides,
-  };
-}
+  over: Partial<PrWatchState> = {},
+) => ({
+  pr: { host: 'github.com', repo: 'org/repo', number: n },
+  observedAt: T0,
+  state: 'open' as const,
+  headSha: `sha-${n}`,
+  headRefName: `feat/pr-${n}`,
+  baseRefName: 'main',
+  checks: 'passing' as const,
+  pending,
+  ...over,
+});
+const recipientOf = (n: number, sessionId: string) => ({
+  sessionId,
+  workspaceCwd: '/ws/trusted',
+  url: `https://github.com/org/repo/pull/${n}`,
+});
 
 describe('AutofixCentralDriver settlement and retry', () => {
   let activeDriver: AutofixCentralDriver | undefined;
-
   afterEach(() => {
     activeDriver?.dispose();
     activeDriver = undefined;
@@ -98,8 +92,7 @@ describe('AutofixCentralDriver settlement and retry', () => {
       ConstructorParameters<typeof AutofixCentralDriver>[0]['deliverPrompt']
     >,
   ) {
-    const runtime = makeRuntime('/ws/trusted');
-    const registry = makeRegistry(runtime);
+    const registry = makeRegistry('/ws/trusted');
     activeDriver = new AutofixCentralDriver({
       config: {
         maxConcurrentRounds: 2,
@@ -116,6 +109,9 @@ describe('AutofixCentralDriver settlement and retry', () => {
     return activeDriver;
   }
 
+  const waitIdle = (d: AutofixCentralDriver) =>
+    vi.waitFor(() => expect(d.gate.getSnapshot().running).toHaveLength(0));
+
   it('does not acknowledge a central pending signal before turn settlement and retries after failure', async () => {
     const turn = deferred();
     let failed = false;
@@ -125,19 +121,15 @@ describe('AutofixCentralDriver settlement and retry', () => {
       failed: () => failed,
     }));
     const driver = makeDriver(deliverPrompt);
-    const recipient = {
-      sessionId: 'sess-settlement',
-      workspaceCwd: '/ws/trusted',
-      url: 'https://github.com/org/repo/pull/81',
-    };
+    const recipient = recipientOf(81, 'sess-settlement');
     const entry = {
       key: 'ci_failure:sha-81:unit',
       type: 'ci_failure' as const,
       summary: 'unit failed',
-      detectedAt: '2026-12-15T00:00:00.000Z',
+      detectedAt: T0,
       headSha: 'sha-81',
     };
-    const state = makeWatchState(81, [entry]);
+    const state = watchState(81, [entry]);
     const first = await driver.handlePrWatchState({
       state,
       recipient,
@@ -155,9 +147,7 @@ describe('AutofixCentralDriver settlement and retry', () => {
     expect(deliverPrompt).toHaveBeenCalledTimes(1);
     failed = true;
     turn.resolve();
-    await vi.waitFor(() =>
-      expect(driver.gate.getSnapshot().running).toHaveLength(0),
-    );
+    await waitIdle(driver);
     const retry = await driver.handlePrWatchState({
       state,
       recipient,
@@ -177,67 +167,54 @@ describe('AutofixCentralDriver settlement and retry', () => {
         cancelled: () => true,
       }));
       const driver = makeDriver(deliverPrompt);
-      const recipient = {
-        sessionId: 'sess-cancelled',
-        workspaceCwd: '/ws/trusted',
-        url: 'https://github.com/org/repo/pull/82',
-      };
-      const entries = Array.from({ length: count }, (_, index) => ({
-        key: `ci_failure:sha-82:unit-${index}`,
+      const recipient = recipientOf(82, 'sess-cancelled');
+      const entries = Array.from({ length: count }, (_, i) => ({
+        key: `ci_failure:sha-82:unit-${i}`,
         type: 'ci_failure' as const,
-        summary: `unit ${index} failed`,
-        detectedAt: '2026-12-15T00:00:00.000Z',
+        summary: `unit ${i} failed`,
+        detectedAt: T0,
         headSha: 'sha-82',
       }));
-      const state = makeWatchState(82, entries);
-      const first = await driver.handlePrWatchState({
-        state,
-        recipient,
-        pending: entries,
-      });
-      expect(first.handledPendingKeys.size).toBe(0);
-      expect(first.deferredPendingKeys.size).toBe(count);
-      await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(1));
-      await vi.waitFor(() =>
-        expect(driver.gate.getSnapshot().running).toHaveLength(0),
-      );
-      const second = await driver.handlePrWatchState({
-        state,
-        recipient,
-        pending: entries,
-      });
-      expect(second.handledPendingKeys.size).toBe(0);
-      expect(second.deferredPendingKeys.size).toBe(count);
-      await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(2));
+      const state = watchState(82, entries);
+      for (const expectedCalls of [1, 2]) {
+        const res = await driver.handlePrWatchState({
+          state,
+          recipient,
+          pending: entries,
+        });
+        expect([
+          res.handledPendingKeys.size,
+          res.deferredPendingKeys.size,
+        ]).toEqual([0, count]);
+        await vi.waitFor(() =>
+          expect(deliverPrompt).toHaveBeenCalledTimes(expectedCalls),
+        );
+        await waitIdle(driver);
+      }
     },
   );
 
   it('retries a failed merged notification and acknowledges only after settlement', async () => {
     const turn = deferred();
     let calls = 0;
-    const deliverPrompt = vi.fn(async () => {
-      calls += 1;
-      return calls === 1
+    const deliverPrompt = vi.fn(async () =>
+      ++calls === 1
         ? { deduplicated: false, settled: turn.promise, failed: () => true }
         : {
             deduplicated: false,
             settled: Promise.resolve(),
             failed: () => false,
-          };
-    });
+          },
+    );
     const driver = makeDriver(deliverPrompt);
-    const recipient = {
-      sessionId: 'sess-merged-retry',
-      workspaceCwd: '/ws/trusted',
-      url: 'https://github.com/org/repo/pull/83',
-    };
+    const recipient = recipientOf(83, 'sess-merged-retry');
     const entry = {
       key: 'state_change:merged',
       type: 'state_change' as const,
       summary: 'PR merged',
-      detectedAt: '2026-12-15T00:00:00.000Z',
+      detectedAt: T0,
     };
-    const state = makeWatchState(83, [entry], { state: 'merged' });
+    const state = watchState(83, [entry], { state: 'merged' });
     const first = await driver.handlePrWatchState({
       state,
       recipient,
@@ -247,9 +224,7 @@ describe('AutofixCentralDriver settlement and retry', () => {
     expect(first.deferredPendingKeys.has(entry.key)).toBe(true);
     await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(1));
     turn.resolve();
-    await vi.waitFor(() =>
-      expect(driver.gate.getSnapshot().running).toHaveLength(0),
-    );
+    await waitIdle(driver);
     const second = await driver.handlePrWatchState({
       state,
       recipient,
@@ -257,9 +232,7 @@ describe('AutofixCentralDriver settlement and retry', () => {
     });
     expect(second.handledPendingKeys.has(entry.key)).toBe(false);
     await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() =>
-      expect(driver.gate.getSnapshot().running).toHaveLength(0),
-    );
+    await waitIdle(driver);
     const third = await driver.handlePrWatchState({
       state,
       recipient,

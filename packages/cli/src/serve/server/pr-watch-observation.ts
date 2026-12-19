@@ -2078,12 +2078,8 @@ export async function observeWorkspacePrBindings(
               ? {
                   ...observation,
                   latestComment: detection.state.latestComment ?? null,
-                  ...(detection.state.unresolvedReviewThreads !== undefined
-                    ? {
-                        unresolvedReviewThreads:
-                          detection.state.unresolvedReviewThreads,
-                      }
-                    : {}),
+                  unresolvedReviewThreads:
+                    detection.state.unresolvedReviewThreads ?? 0,
                   ...(detection.state.unresolvedReviewThreadsTruncated
                     ? { unresolvedReviewThreadsTruncated: true }
                     : {}),

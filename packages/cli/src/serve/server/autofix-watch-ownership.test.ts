@@ -8,13 +8,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createAutofixWatchReconciler } from './autofix-watch-reconciler.js';
 import { listAutofixPrWatches } from '../routes/autofix-pr-watches.js';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { writeCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { upsertSessionPr } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  readSessionPrs,
+  upsertSessionPr,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { autofixPrPaths } from '../../commands/autofix-pr/state.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type {
@@ -125,9 +129,9 @@ async function fixture(child = true, autonomous = false) {
     viewer: 'v',
     prAuthor: 'a',
     lastKnownHeadSha: 'a'.repeat(40),
-    pushedShas: [],
-    handledCommentIds: [],
-    postedCommentIds: [],
+    pushedShas: [] as string[],
+    handledCommentIds: [] as string[],
+    postedCommentIds: [] as string[],
     authorCanPush: true,
     ...(autonomous ? { autonomous: true } : {}),
     watch: { every: 2, reply: true, instructions: '', task },
@@ -310,13 +314,13 @@ it('retains a first observed head change across the start lease and terminates o
   expect(admit).toHaveBeenCalledTimes(1);
 });
 
-it('skips a superseded legacy cron generation for the PR but rejects an active one', async () => {
+it('skips a superseded legacy cron generation, rejects active ones, and fails closed without local state', async () => {
   const { input } = await fixture(false);
-  const writeCron = (gateTask: string) =>
+  const writeCron = (gateTask: string, cwd = dir, sid: string = sessionId) =>
     Storage.runWithResolvedRuntimeBaseDir(
       input.runtime.sessionRuntimeBaseDir,
       () =>
-        writeCronTasks(dir, [
+        writeCronTasks(cwd, [
           {
             id: 'job1',
             cron: '*/2 * * * *',
@@ -324,7 +328,7 @@ it('skips a superseded legacy cron generation for the PR but rejects an active o
             recurring: true,
             createdAt: Date.now(),
             lastFiredAt: null,
-            sessionId,
+            sessionId: sid,
             gate: `qwen autofix-pr snapshot 42 --gate --repo example/fixture --host github.com --session ${sessionId} --task ${gateTask}`,
           },
         ]),
@@ -337,6 +341,36 @@ it('skips a superseded legacy cron generation for the PR but rejects an active o
   await expect(registerAutofixWatch(input)).rejects.toThrow(
     'active legacy schedule',
   );
+
+  // Without any local watch state in the checked workspace, fail closed.
+  await writeCron('111111abcdef');
+  const foreignDir = await mkdtemp(join(tmpdir(), 'waf-foreign-cron-'));
+  try {
+    const foreignRt = {
+      ...input.runtime,
+      workspaceId: 'ws-foreign',
+      workspaceCwd: foreignDir,
+      bridge: {
+        getSessionSummary: () => ({
+          workspaceCwd: foreignDir,
+          sessionId: 'foreign',
+          sourceType: 'default',
+        }),
+      },
+    } as unknown as WorkspaceRuntime;
+    await writeCron('111111abcdef', foreignDir, 'foreign');
+    await expect(
+      registerAutofixWatch({
+        ...input,
+        workspaceRegistry: {
+          ...input.workspaceRegistry,
+          list: () => [input.runtime, foreignRt],
+        } as unknown as WorkspaceRegistry,
+      }),
+    ).rejects.toThrow('active legacy schedule');
+  } finally {
+    await rm(foreignDir, { recursive: true, force: true });
+  }
 });
 
 it('retries a failed native turn and does not acknowledge signals arriving during its successor', async () => {
@@ -681,95 +715,82 @@ it('wakes a child watch when its ordinary parent is cold using persisted creatio
     .getPrSessionPathForArchiveState(parentId, 'active')
     .replace(/\.pr\.json$/, '.jsonl');
   await mkdir(join(parentFile, '..'), { recursive: true });
-  await writeFile(
-    parentFile,
-    [
-      JSON.stringify({
-        uuid: randomUUID(),
-        parentUuid: null,
-        sessionId: parentId,
-        timestamp: new Date().toISOString(),
-        type: 'system',
-        subtype: 'session_source',
-        cwd: dir,
-        version: '0.30.3',
-        systemPayload: { sourceType: 'default' },
-      }),
-      JSON.stringify({
-        uuid: randomUUID(),
-        parentUuid: null,
-        sessionId: parentId,
-        timestamp: new Date().toISOString(),
-        type: 'user',
-        cwd: dir,
-        version: '0.30.3',
-      }),
-    ].join('\n') + '\n',
-    'utf-8',
-  );
+  const writeParent = (systemPayload: Record<string, unknown>) =>
+    writeFile(
+      parentFile,
+      [
+        { type: 'system', subtype: 'session_source', systemPayload },
+        { type: 'user' },
+      ]
+        .map((row) =>
+          JSON.stringify({
+            uuid: randomUUID(),
+            parentUuid: null,
+            sessionId: parentId,
+            timestamp: new Date().toISOString(),
+            cwd: dir,
+            version: '0.30.3',
+            ...row,
+          }),
+        )
+        .join('\n') + '\n',
+      'utf-8',
+    );
+  await writeParent({ sourceType: 'default' });
   await tick('b');
   await idle();
   expect(admit).toHaveBeenCalledTimes(1);
 
   // If the cold parent was created by a channel source, reject delivery.
-  await writeFile(
-    parentFile,
-    [
-      JSON.stringify({
-        uuid: randomUUID(),
-        parentUuid: null,
-        sessionId: parentId,
-        timestamp: new Date().toISOString(),
-        type: 'system',
-        subtype: 'session_source',
-        cwd: dir,
-        version: '0.30.3',
-        systemPayload: { sourceType: 'channel', sourceId: 'chan-1' },
-      }),
-      JSON.stringify({
-        uuid: randomUUID(),
-        parentUuid: null,
-        sessionId: parentId,
-        timestamp: new Date().toISOString(),
-        type: 'user',
-        cwd: dir,
-        version: '0.30.3',
-      }),
-    ].join('\n') + '\n',
-    'utf-8',
-  );
+  await writeParent({ sourceType: 'channel', sourceId: 'chan-1' });
   await tick('c');
   await idle();
   expect(admit).toHaveBeenCalledTimes(1);
 });
 
-it('does not clobber existing review sidecars or commit on late prompt cancellation', async () => {
+it('does not clobber existing review sidecars and rolls back only created fix sidecar on late cancel', async () => {
   const { input, sidecar } = await fixture(false);
   await rm(sidecar, { force: true });
-  await upsertSessionPr(sidecar, {
-    number: 42,
-    url: prUrl,
-    role: 'review',
-  });
+  await upsertSessionPr(sidecar, { number: 42, url: prUrl, role: 'review' });
   await expect(registerAutofixWatch(input)).rejects.toThrow();
-  const afterReviewConflict = await readPrWatchState(
-    `${defaultPrWatchDir()}-autofix`,
-    pr,
-  );
-  expect(afterReviewConflict.kind).toBe('absent');
+  expect(
+    (await readPrWatchState(`${defaultPrWatchDir()}-autofix`, pr)).kind,
+  ).toBe('absent');
 
   await rm(sidecar, { force: true });
+  await upsertSessionPr(sidecar, {
+    number: 99,
+    url: 'https://github.com/example/fixture/pull/99',
+    role: 'review',
+  });
   let checks = 0;
   await expect(
     registerAutofixWatch({
       ...input,
       assertCallerPromptActive: () => {
-        checks += 1;
-        if (checks >= 2) throw new Error('late cancel');
+        if (++checks >= 2) {
+          const disk = JSON.parse(readFileSync(sidecar, 'utf8')) as {
+            prs: Array<Record<string, unknown>>;
+          };
+          disk.prs.push({
+            number: 42,
+            url: prUrl,
+            role: 'review',
+            createdAt: new Date(Date.now() + 500).toISOString(),
+          });
+          writeFileSync(sidecar, JSON.stringify(disk));
+          throw new Error('late cancel');
+        }
       },
     }),
   ).rejects.toThrow('late cancel');
   expect(await readAutofixWatch(pr)).toBeUndefined();
+  const kept = (await readSessionPrs(sidecar)) ?? [];
+  expect([
+    kept.some((e) => e.number === 42 && e.role === 'fix'),
+    kept.some((e) => e.number === 42 && e.role === 'review'),
+    kept.some((e) => e.number === 99 && e.role === 'review'),
+  ]).toEqual([false, true, true]);
 });
 
 it('tombstones an active native intent when its local watch state disappears', async () => {
@@ -857,4 +878,84 @@ it('fails closed for cross-session take-over while the recorded root is unreacha
     }),
   ).rejects.toThrow();
   expect((await readAutofixWatch(pr))?.disabled).toBe(false);
+});
+
+it('ignores informational check transitions and clears legacy pending entries without repair', async () => {
+  const { input, driver, gate, admit, idle } = await fixture(false);
+  await registerAutofixWatch(input);
+  const enqueueSpy = vi.spyOn(gate, 'enqueue');
+  let clock = Date.now() + 100_000;
+  const obs = (extra: Record<string, unknown>) =>
+    observeAutofixWatch(
+      driver,
+      input.runtime,
+      prUrl,
+      {
+        state: 'open',
+        headSha: 'a'.repeat(40),
+        unresolvedReviewThreads: 0,
+        ...extra,
+      } as never,
+      ++clock,
+    );
+  await obs({ checks: 'pending', pendingChecks: ['CI'] });
+  await obs({
+    checks: 'passing',
+    checkEntries: [{ name: 'CI', status: 'success' }],
+  });
+  await obs({
+    checks: 'pending',
+    awaitingApprovalChecks: ['Approval'],
+    checkEntries: [{ name: 'Approval', status: 'action-required' }],
+  });
+  expect(enqueueSpy).not.toHaveBeenCalled();
+  expect(admit).not.toHaveBeenCalled();
+  const dirIntent = `${defaultPrWatchDir()}-autofix`;
+  const seeded = await readPrWatchState(dirIntent, pr);
+  if (seeded.kind === 'state') {
+    seeded.state.pending = [
+      {
+        type: 'checks_passed',
+        key: 'legacy-pass',
+        summary: 'ok',
+        detectedAt: new Date(++clock).toISOString(),
+      },
+    ];
+    await writePrWatchState(dirIntent, pr, seeded.state);
+  }
+  await obs({ checks: 'passing' });
+  await idle();
+  expect(admit).not.toHaveBeenCalled();
+  const after = await readPrWatchState(dirIntent, pr);
+  expect(after.kind === 'state' ? (after.state.pending ?? []) : null).toEqual(
+    [],
+  );
+});
+
+it('drops handled comment keys on settlement so mid-round self-replies skip spare rounds', async () => {
+  const { input, tick, admit, idle, state, save } = await fixture(false);
+  await registerAutofixWatch(input);
+  let release!: () => void;
+  admit.mockImplementationOnce(async (_rt, _id, _p, _k, guard) => {
+    await guard();
+    return {
+      settled: new Promise<void>((r) => {
+        release = r;
+      }),
+    };
+  });
+  await tick('a', 'H0');
+  await tick('a', 'H1');
+  await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+  state.postedCommentIds.push('C_SELF');
+  await save();
+  await tick('a', 'C_SELF');
+  release();
+  await idle();
+  await new Promise((r) => setTimeout(r, 40));
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(1);
+  await tick('a', 'H2');
+  await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
+  await idle();
 });

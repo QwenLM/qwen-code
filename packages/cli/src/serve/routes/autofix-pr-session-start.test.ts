@@ -620,28 +620,25 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(rt.sendPrompt).toHaveBeenCalledTimes(4);
   });
 
+  const rt = (
+    id: string,
+    liveSessionIds: string[],
+    over: Partial<Parameters<typeof makeRuntime>[0]> = {},
+  ) =>
+    makeRuntime({
+      workspaceId: id,
+      workspaceCwd: `/repo/${id}`,
+      primary: false,
+      trusted: true,
+      liveSessionIds,
+      ...over,
+    });
+
   it('enforces strict zod schema, prNumber match, and workspace trust/ownership/generation boundaries without primary fallback', async () => {
-    const primary = makeRuntime({
-      workspaceId: 'ws-primary',
-      workspaceCwd: '/repo/primary',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
-    const untrusted = makeRuntime({
-      workspaceId: 'ws-untrusted',
-      workspaceCwd: '/repo/untrusted',
-      primary: false,
-      trusted: false,
-      liveSessionIds: [SESSION_B],
-    });
+    const primary = rt('ws-primary', [SESSION_A], { primary: true });
+    const untrusted = rt('ws-untrusted', [SESSION_B], { trusted: false });
     const guard = createWorkspaceGenerationGuard();
-    const closing = makeRuntime({
-      workspaceId: 'ws-closing',
-      workspaceCwd: '/repo/closing',
-      primary: false,
-      trusted: true,
-      liveSessionIds: ['44444444-4444-4444-8444-444444444444'],
+    const closing = rt('ws-closing', ['44444444-4444-4444-8444-444444444444'], {
       generationGuard: guard,
     });
     const { app, registry } = makeApp([
@@ -649,71 +646,75 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
       untrusted.runtime,
       closing.runtime,
     ]);
+    const pr1 = { prUrl: 'https://github.com/o/r/pull/1' };
+    const post = (path: string, body: Record<string, unknown> = pr1) =>
+      request(app).post(path).send(body);
 
-    // Strict zod rejects unknown keys.
-    const extraField = await request(app)
-      .post(`/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1', forcePush: true });
-    expect(extraField.status).toBe(400);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`,
+          {
+            ...pr1,
+            forcePush: true,
+          },
+        )
+      ).status,
+    ).toBe(400);
+    const mismatch = await post(
+      `/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`,
+      { ...pr1, prNumber: 2 },
+    );
+    expect([mismatch.status, mismatch.body.code]).toEqual([
+      400,
+      'pr_number_mismatch',
+    ]);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-untrusted/sessions/${SESSION_B}/autofix-pr/start`,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-closing/sessions/${SESSION_A}/autofix-pr/start`,
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-closing/sessions/${SESSION_MISSING}/autofix-pr/start`,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await post(`/sessions/${SESSION_MISSING}/autofix-pr/start`)).status,
+    ).toBe(404);
 
-    // Mismatched prNumber rejected.
-    const mismatch = await request(app)
-      .post(`/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1', prNumber: 2 });
-    expect(mismatch.status).toBe(400);
-    expect(mismatch.body.code).toBe('pr_number_mismatch');
-
-    // Untrusted workspace rejected with 403.
-    const untrustedRes = await request(app)
-      .post(`/workspaces/ws-untrusted/sessions/${SESSION_B}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(untrustedRes.status).toBe(403);
-
-    // Cross-workspace session ownership conflict rejected with 409 (never routes to primary).
-    const conflict = await request(app)
-      .post(`/workspaces/ws-closing/sessions/${SESSION_A}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(conflict.status).toBe(409);
-
-    // Missing session in selected workspace returns 404 (never falls back to primary).
-    const notFound = await request(app)
-      .post(
-        `/workspaces/ws-closing/sessions/${SESSION_MISSING}/autofix-pr/start`,
-      )
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(notFound.status).toBe(404);
-
-    // Unqualified /sessions/:id also never falls back to primary for unknown session.
-    const notFoundUnqualified = await request(app)
-      .post(`/sessions/${SESSION_MISSING}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(notFoundUnqualified.status).toBe(404);
-
-    // Closed generation fails with 503 workspace_runtime_unavailable.
     guard.close();
-    const closedGen = await request(app)
-      .post(
-        '/workspaces/ws-closing/sessions/44444444-4444-4444-8444-444444444444/autofix-pr/start',
-      )
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(closedGen.status).toBe(503);
+    expect(
+      (
+        await post(
+          '/workspaces/ws-closing/sessions/44444444-4444-4444-8444-444444444444/autofix-pr/start',
+        )
+      ).status,
+    ).toBe(503);
 
-    // Draining workspace fails with 503.
-    const secondary2 = makeRuntime({
-      workspaceId: 'ws-draining',
-      workspaceCwd: '/repo/draining',
-      primary: false,
-      trusted: true,
-      liveSessionIds: ['55555555-5555-4555-8555-555555555555'],
-    });
+    const secondary2 = rt('ws-draining', [
+      '55555555-5555-4555-8555-555555555555',
+    ]);
     registry.add(secondary2.runtime);
     registry.beginDrain(secondary2.runtime);
-    const drainingRes = await request(app)
-      .post(
-        '/workspaces/ws-draining/sessions/55555555-5555-4555-8555-555555555555/autofix-pr/start',
-      )
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(drainingRes.status).toBe(503);
+    expect(
+      (
+        await post(
+          '/workspaces/ws-draining/sessions/55555555-5555-4555-8555-555555555555/autofix-pr/start',
+        )
+      ).status,
+    ).toBe(503);
 
     expect(primary.sendPrompt).not.toHaveBeenCalled();
     expect(untrusted.sendPrompt).not.toHaveBeenCalled();
@@ -722,67 +723,42 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
   });
 
   it('rejects internal/standalone sessions with 400 unsupported_action', async () => {
-    const primary = makeRuntime({
-      workspaceId: 'ws-primary',
-      workspaceCwd: '/repo/primary',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [],
-    });
-    const standalone = makeRuntime({
-      workspaceId: 'ws-internal',
+    const primary = rt('ws-primary', [], { primary: true });
+    const standalone = rt('ws-internal', [SESSION_A], {
       workspaceCwd: '/internal/conversations',
-      primary: false,
-      trusted: true,
       provenance: 'live-conversation',
-      liveSessionIds: [SESSION_A],
     });
-    const { app } = makeApp([primary.runtime, standalone.runtime]);
-
-    const res = await request(app)
+    const res = await request(
+      makeApp([primary.runtime, standalone.runtime]).app,
+    )
       .post(`/sessions/${SESSION_A}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/9' });
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('unsupported_action');
+    expect([res.status, res.body.code]).toEqual([400, 'unsupported_action']);
     expect(standalone.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('returns 503 when another workspace runtime holding the same live session is draining', async () => {
-    const selected = makeRuntime({
-      workspaceId: 'ws-sel',
-      workspaceCwd: '/repo/sel',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
-    const draining = makeRuntime({
-      workspaceId: 'ws-drain',
-      workspaceCwd: '/repo/drain',
-      primary: false,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
+    const selected = rt('ws-sel', [SESSION_A], { primary: true });
+    const draining = rt('ws-drain', [SESSION_A]);
     const { app, registry } = makeApp([selected.runtime, draining.runtime]);
     expect(registry.beginDrain(draining.runtime)).toBe(true);
     const res = await request(app)
       .post(`/workspaces/ws-sel/sessions/${SESSION_A}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(res.status).toBe(503);
-    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect([res.status, res.body.code]).toEqual([
+      503,
+      'workspace_runtime_unavailable',
+    ]);
     expect(selected.sendPrompt).not.toHaveBeenCalled();
     expect(draining.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('enforces workspace trust on the unqualified live-session-owner route', async () => {
-    const untrustedPrimary = makeRuntime({
-      workspaceId: 'ws-primary',
-      workspaceCwd: '/repo/primary',
+    const untrustedPrimary = rt('ws-primary', [SESSION_B], {
       primary: true,
       trusted: false,
-      liveSessionIds: [SESSION_B],
     });
-    const { app } = makeApp([untrustedPrimary.runtime]);
-    const res = await request(app)
+    const res = await request(makeApp([untrustedPrimary.runtime]).app)
       .post(`/sessions/${SESSION_B}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
     expect(res.status).toBe(403);
@@ -790,48 +766,35 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
   });
 
   it('rejects ambiguous live session owner with 500 ambiguous_session_owner and invalid sessionId/headers with 400', async () => {
-    const ws1 = makeRuntime({
-      workspaceId: 'ws-1',
-      workspaceCwd: '/repo/1',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
-    const ws2 = makeRuntime({
-      workspaceId: 'ws-2',
-      workspaceCwd: '/repo/2',
-      primary: false,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
+    const ws1 = rt('ws-1', [SESSION_A], { primary: true });
+    const ws2 = rt('ws-2', [SESSION_A]);
     const { app } = makeApp([ws1.runtime, ws2.runtime]);
 
     const ambiguous = await request(app)
       .post(`/workspaces/ws-1/sessions/${SESSION_A}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(ambiguous.status).toBe(500);
-    expect(ambiguous.body.code).toBe('ambiguous_session_owner');
+    expect([ambiguous.status, ambiguous.body.code]).toEqual([
+      500,
+      'ambiguous_session_owner',
+    ]);
 
     const badSession = await request(app)
       .post('/workspaces/ws-1/sessions/not-a-valid-id!!/autofix-pr/start')
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(badSession.status).toBe(400);
-    expect(badSession.body.code).toBe('invalid_session_id');
+    expect([badSession.status, badSession.body.code]).toEqual([
+      400,
+      'invalid_session_id',
+    ]);
 
-    const wsSingle = makeRuntime({
-      workspaceId: 'ws-solo',
-      workspaceCwd: '/repo/solo',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [SESSION_B],
-    });
-    const soloApp = makeApp([wsSingle.runtime]).app;
-    const badKey = await request(soloApp)
+    const wsSingle = rt('ws-solo', [SESSION_B], { primary: true });
+    const badKey = await request(makeApp([wsSingle.runtime]).app)
       .post(`/workspaces/ws-solo/sessions/${SESSION_B}/autofix-pr/start`)
       .set('Idempotency-Key', '   ')
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(badKey.status).toBe(400);
-    expect(badKey.body.code).toBe('invalid_idempotency_key');
+    expect([badKey.status, badKey.body.code]).toEqual([
+      400,
+      'invalid_idempotency_key',
+    ]);
     expect(ws1.sendPrompt).not.toHaveBeenCalled();
     expect(ws2.sendPrompt).not.toHaveBeenCalled();
     expect(wsSingle.sendPrompt).not.toHaveBeenCalled();
