@@ -35,7 +35,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeoutException;
@@ -352,12 +351,7 @@ final class RuntimeBrokerSupport {
     }
 
     static ScheduledExecutorService newScheduler() {
-        return Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable,
-                    "qwen-runtime-broker-coordination");
-            thread.setDaemon(true);
-            return thread;
-        });
+        return new CoordinationScheduler("qwen-runtime-broker-coordination");
     }
 
     static ScheduledExecutorService newRenewalScheduler() {

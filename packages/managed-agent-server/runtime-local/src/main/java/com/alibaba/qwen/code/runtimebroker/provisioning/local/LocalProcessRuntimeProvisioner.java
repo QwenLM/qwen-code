@@ -48,6 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -68,7 +69,7 @@ public final class LocalProcessRuntimeProvisioner
     private static final Duration GRACE_BEFORE_FORCE = Duration.ofSeconds(5);
     private static final int READY_RECORD_LIMIT = 32 * 1024;
     private static final int MAXIMUM_OPERATIONS = 16;
-    private static final int MAXIMUM_READERS = 64;
+    private static final int MAXIMUM_PROBES = 64;
     private static final int MAXIMUM_STOPS = 4;
     private static final Pattern CAPABILITY_DIGEST =
             Pattern.compile("sha256:[0-9a-f]{64}");
@@ -90,7 +91,9 @@ public final class LocalProcessRuntimeProvisioner
     private String managedExtensionCacheDirectory;
     private String managedExtensionCgroupRoot;
     private final ExecutorService executor = pool("runtime-provisioner-", MAXIMUM_OPERATIONS);
-    private final ExecutorService readers = pool("runtime-ready-", MAXIMUM_READERS);
+    private final ExecutorService probes = pool("runtime-probe-", MAXIMUM_PROBES);
+    private final ExecutorService readers = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("runtime-ready-", 0).factory());
     private final ExecutorService stops = pool("runtime-stop-", MAXIMUM_STOPS);
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private final ConcurrentMap<List<Object>, OwnedProcess> owned =
@@ -131,8 +134,16 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     private <T> CompletionStage<T> submit(Supplier<T> operation) {
+        return submit(executor, operation);
+    }
+
+    private <T> CompletionStage<T> submitProbe(Supplier<T> operation) {
+        return submit(probes, operation);
+    }
+
+    private <T> CompletionStage<T> submit(ExecutorService pool, Supplier<T> operation) {
         try {
-            return CompletableFuture.supplyAsync(tracer.wrap(operation), executor);
+            return CompletableFuture.supplyAsync(tracer.wrap(operation), pool);
         } catch (RejectedExecutionException rejected) {
             return CompletableFuture.failedFuture(capacity(
                     "Managed Runtime provisioner is at capacity or closed.", rejected));
@@ -363,13 +374,13 @@ public final class LocalProcessRuntimeProvisioner
     public CompletionStage<RuntimeObservation> reconcile(
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, RuntimeLease lastLease) {
-        return submit(() -> observe(request, seed, handle, lastLease));
+        return submitProbe(() -> observe(request, seed, handle, lastLease));
     }
 
     @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request,
             RuntimeLease lease) {
-        return submit(() -> {
+        return submitProbe(() -> {
             attestOwned(request, lease);
             return null;
         });
@@ -410,7 +421,7 @@ public final class LocalProcessRuntimeProvisioner
                 || binding.getProvisionSeed() == null) {
             return OperatorRuntimeRecovery.super.stopDrained(binding);
         }
-        return submit(() -> store.locked(binding.getRequest(),
+        return submitProbe(() -> store.locked(binding.getRequest(),
                 binding.getProvisionSeed(), binding.getResourceHandle(), createIntent, (resource, registration) -> {
                 boolean originalBootStopped = trustedRebootRecovery && store.rebooted(registration);
                 if (!originalBootStopped && (!store.sameBoot(registration)
@@ -617,6 +628,7 @@ public final class LocalProcessRuntimeProvisioner
             lifecycle.unlock();
         }
         executor.shutdownNow();
+        probes.shutdownNow();
         readers.shutdownNow();
         stops.shutdownNow();
         starting.clear();
@@ -998,7 +1010,7 @@ public final class LocalProcessRuntimeProvisioner
                 || !RuntimeProviderKinds.isLocalProcessCgroup(binding.getResourceHandle())) {
             return CompletableFuture.failedFuture(LocalRuntimeStore.blocked());
         }
-        return submit(() -> store.locked(binding.getRequest(), binding.getProvisionSeed(),
+        return submitProbe(() -> store.locked(binding.getRequest(), binding.getProvisionSeed(),
                 binding.getResourceHandle(), false, (resource, registration) -> {
                     if (!store.sameBoot(registration) || registration.state() != LocalRuntimeStore.State.READY
                             || registration.process() == null
