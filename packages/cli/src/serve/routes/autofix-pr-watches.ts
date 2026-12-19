@@ -348,11 +348,8 @@ async function tryReadCachedCloneWatches(
     cloneWatchesCache.delete(commonDir);
     return null;
   }
-  if (
-    !requestedRealCwds.some((cwd) =>
-      entry.realWorktrees.some((wt) => isPathWithinOrEqual(cwd, wt)),
-    )
-  ) {
+  const matchesRequested = createRequestedCwdMatcher(requestedRealCwds);
+  if (!entry.realWorktrees.some((wt) => matchesRequested(wt))) {
     return null;
   }
 
@@ -363,14 +360,14 @@ async function tryReadCachedCloneWatches(
 
   // Always validate the caller's own worktree(s) even when they were cold and
   // skipped by the shared pass so local watch creation is observed immediately.
-  const skippedRequested = entry.worktreeRecords.filter(
-    (record) =>
-      record.realPath !== undefined &&
+  const skippedRequested = entry.worktreeRecords.filter((record) => {
+    const realPath = record.realPath;
+    return (
+      realPath !== undefined &&
       !validation.validatedRecords.has(record) &&
-      requestedRealCwds.some((cwd) =>
-        isPathWithinOrEqual(cwd, record.realPath!),
-      ),
-  );
+      matchesRequested(realPath)
+    );
+  });
   if (skippedRequested.length > 0) {
     let mismatched = false;
     await runWithConcurrency(
@@ -431,6 +428,10 @@ async function refreshCloneWatchesIncremental(params: {
   const { commonDir, worktrees, prevEntry, requestedRealCwds } = params;
   const nowMs = Date.now();
   const nextSet = new Set(worktrees);
+  const matchesRequested =
+    requestedRealCwds !== undefined
+      ? createRequestedCwdMatcher(requestedRealCwds)
+      : undefined;
 
   let needsStatusRescan = false;
   for (const [wt, prevRecord] of prevEntry.worktreeByPath.entries()) {
@@ -482,10 +483,8 @@ async function refreshCloneWatchesIncremental(params: {
 
       const isRequested =
         preResolvedRealPath !== undefined &&
-        requestedRealCwds !== undefined &&
-        requestedRealCwds.some((cwd) =>
-          isPathWithinOrEqual(cwd, preResolvedRealPath!),
-        );
+        matchesRequested !== undefined &&
+        matchesRequested(preResolvedRealPath);
 
       const candidate = cloneWorktreeRecord(prevRecord);
       if (
@@ -744,6 +743,54 @@ export interface AutofixPrWatchesBatchResponse {
   clones: Record<string, AutofixPrWatchesView>;
   /** Per-selector results in request order. */
   workspaces: AutofixPrWatchesBatchMember[];
+}
+
+/**
+ * Matches a worktree realpath against a poll's requested cwds without a
+ * `path.relative` per record x cwd pair. True when the record equals, or is an
+ * ancestor of, a requested cwd — i.e. the requested cwd sits inside the record
+ * — which is exactly the direction `isPathWithinOrEqual(cwd, record)` tests.
+ *
+ * The ancestor closure of the requested cwds is built once per poll, so each
+ * record is a single Set lookup. Inputs are `realpath` outputs: absolute and
+ * free of trailing separators except the filesystem root, which `dirname`
+ * reports as its own parent (so the walk terminates on POSIX, drive and UNC
+ * roots alike). Case sensitivity matches string equality on those canonical
+ * paths, as `path.relative` does after its own normalization.
+ */
+export function createRequestedCwdMatcher(
+  requestedRealCwds: readonly string[],
+): (realPath: string) => boolean {
+  const ancestors = new Set<string>();
+  for (const cwd of requestedRealCwds) {
+    let dir = cwd;
+    while (!ancestors.has(dir)) {
+      ancestors.add(dir);
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return (realPath) => ancestors.has(realPath);
+}
+
+/**
+ * True when `candidate` equals or sits inside some path in `roots`, walking the
+ * candidate's ancestor chain against a Set instead of a `path.relative` per
+ * pair. The `isPathWithinOrEqual(candidate, root)` direction, with the same
+ * canonical-realpath precondition as `createRequestedCwdMatcher`.
+ */
+function isWithinOrEqualAny(
+  candidate: string,
+  roots: ReadonlySet<string>,
+): boolean {
+  let dir = candidate;
+  while (true) {
+    if (roots.has(dir)) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
 }
 
 function isPathWithinOrEqual(candidate: string, ancestor: string): boolean {
@@ -1399,6 +1446,7 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
             if (cached) {
               const verified: BatchActiveTarget[] = [];
               const unverified: BatchActiveTarget[] = [];
+              const cachedWorktreeRoots = new Set(cached.realWorktrees);
               for (const member of live) {
                 if (!member.isCurrent()) {
                   results[member.index] = unavailable(
@@ -1409,9 +1457,7 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
                 }
                 if (
                   member.realCwd &&
-                  cached.realWorktrees.some((wt) =>
-                    isPathWithinOrEqual(member.realCwd!, wt),
-                  )
+                  isWithinOrEqualAny(member.realCwd, cachedWorktreeRoots)
                 ) {
                   verified.push(member);
                 } else {
@@ -1469,12 +1515,11 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
 
           const verified: BatchActiveTarget[] = [];
           const unverified: BatchActiveTarget[] = [];
+          const freshWorktreeRoots = new Set(realWorktrees);
           for (const member of stillLive) {
             if (
               member.realCwd &&
-              realWorktrees.some((wt) =>
-                isPathWithinOrEqual(member.realCwd!, wt),
-              )
+              isWithinOrEqualAny(member.realCwd, freshWorktreeRoots)
             ) {
               verified.push(member);
             } else {
