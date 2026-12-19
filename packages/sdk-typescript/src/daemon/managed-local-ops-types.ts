@@ -87,6 +87,8 @@ export interface ManagedLocalOpsStatusResponse {
   };
   storage: {
     status: 'ok' | 'unavailable';
+    databaseEngine?: 'h2' | 'mysql';
+    databaseTarget?: string;
     dataDirectoryBytes: number | null;
     dataDirectoryBytesTruncated: boolean;
     databaseBytes: number | null;

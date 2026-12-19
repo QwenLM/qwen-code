@@ -303,6 +303,30 @@ describe('managed-local-ops-diagnostics helpers', () => {
     );
   });
 
+  it('reports the MySQL backend and hides H2 backup lines in MySQL mode exports', () => {
+    const ops = makeHealthyOps({
+      storage: {
+        ...makeHealthyOps().storage,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        databaseBytes: null,
+        backupsBytes: 0,
+        backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
+      },
+    });
+    const text = formatManagedLocalOpsExportLines(
+      ops,
+      null,
+      (value) => value,
+    ).join('\n');
+
+    expect(text).toContain('databaseEngine=mysql');
+    expect(text).toContain(
+      'databaseTarget=mysql://127.0.0.1:3306/qwen_managed_agent',
+    );
+    expect(text).not.toContain('H2 backups:');
+  });
+
   it('maintains complete key parity across all five managed-local-ops locales and transcript stub', () => {
     const enKeys = Object.keys(MANAGED_LOCAL_OPS_MESSAGES_EN).sort();
     for (const catalog of [

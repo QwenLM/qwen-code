@@ -396,6 +396,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-local-database.ts',
+    {
+      reason:
+        'The foreground Managed launcher resolves deployment-owned QWEN_MANAGED_LOCAL_DB_* overrides and operator-scoped managed.database.passwordEnv variables from its process environment at startup before any Workspace exists; callers may pass deps.env explicitly.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-local-runtime.ts',
     {
       reason:

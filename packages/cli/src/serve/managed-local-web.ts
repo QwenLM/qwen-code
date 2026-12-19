@@ -29,6 +29,8 @@ export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
   javaPid?: number;
   harnessPid?: number;
+  databaseEngine?: 'h2' | 'mysql';
+  databaseTarget?: string;
   redactedSecrets?: readonly string[];
   runtimeInfo?: ManagedLocalOpsRuntimeInfo;
 }

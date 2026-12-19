@@ -2,9 +2,10 @@
 
 [English](managed-local-serve.md) | [简体中文](managed-local-serve.zh-CN.md)
 
-Managed 本地模式使用持久化嵌入式 H2 数据库。本机安装 Java 21 后，首次 Managed
+Managed 本地模式默认使用持久化嵌入式 H2 数据库，同时也支持通过显式配置连接
+已有的本机或远端 MySQL 8+ 数据库。本机安装 Java 21 后，首次 Managed
 启动会自动下载匹配的 Java 服务 JAR。复用运行本地 Qwen 的 Node、
-Hosted Harness、原生 worker 入口和生产 WebShell。用户无需安装 MySQL、Docker、
+Hosted Harness、原生 worker 入口和生产 WebShell。默认情况下用户无需安装 MySQL、Docker、
 Maven 或 systemd。可选的预装完整 runtime 包含 Java；默认下载和轻量版要求本机
 Java 21。
 
@@ -191,13 +192,95 @@ Managed 存储；如需在 Managed 侧使用本机项目，请从界面显式选
 Local 会话历史继续使用普通 Qwen 存储，与 Managed 数据目录独立，仅备份 Managed
 目录不会包含 Local 会话历史。
 
-请整体保存数据目录，包括 `state.json`、`database/`、`runtime/`、`worker-home/`
+请整体保存数据目录，包括 `state.json`、`database/`（H2 模式）、`runtime/`、`worker-home/`
 和 `workspaces/`。文件系统备份前先完成或取消活动工作、关闭相关 Session，再
 停止应用。原持久 worker 可以在控制面退出后继续存在，需要确认所有 Workspace
 写入者已停止。执行结果未知时，离线备份前应先完成现有原所有者恢复流程。
 凭据、数据库、worker 历史和 Workspace 身份属于同一次安装，仅恢复部分数据可能
 导致恢复接入关闭。启动不会
 重建丢失标记或替换损坏凭据，服务诊断日志位于 `logs/`。
+
+## 使用本机或远端 MySQL 数据库（可选）
+
+默认情况下，`qwen serve --managed` 将控制面数据保存在 `<dataDir>/database/managed.mv.db`
+的嵌入式 H2 文件库中。如果希望改用已有的本机、Docker、局域网或云上 MySQL 8+
+实例，请先准备一个专属空库与账号：
+
+```sql
+CREATE DATABASE qwen_managed_agent
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'qwen_managed'@'%' IDENTIFIED BY 'replace-with-strong-password';
+GRANT ALL PRIVILEGES ON qwen_managed_agent.* TO 'qwen_managed'@'%';
+GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen_managed'@'%';
+FLUSH PRIVILEGES;
+```
+
+然后使用**独立的 `--managed-data-dir`** 启动 `qwen serve --managed`（不要复用此前
+用于 H2 或其他 MySQL 库的数据目录）。本机与远端 `jdbc:mysql://`、`jdbc:mysql+srv://`
+地址均受支持；Java 控制面依然保持仅监听 `127.0.0.1`、`signed` 认证与私有本地
+worker 边界，并自动为连接池应用 `STRICT_TRANS_TABLES`、`READ COMMITTED`、有界
+超时与 Connector/J statement cache。
+
+### 配置入口与优先级
+
+优先级为：**CLI 参数 > 专用环境变量 > `~/.qwen/settings.json`（`managed.database`） > 默认嵌入式 H2**。
+宿主机上的 `SPRING_DATASOURCE_*` 环境变量继续被启动器清洗，避免其他 Spring 项目的
+配置误改本地模式数据库连接。
+
+1. **CLI 参数 + 环境变量（推荐用于临时或脚本启动）**：
+
+   ```sh
+   QWEN_MANAGED_LOCAL_DB_PASSWORD='replace-with-strong-password' \
+   qwen serve --managed \
+     --managed-data-dir ~/.qwen/managed-local-mysql \
+     --managed-db-url 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true' \
+     --managed-db-username qwen_managed \
+     --open
+   ```
+
+   也可以通过 `--managed-db-password-file /path/to/mysql.pw`（或环境变量
+   `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`）从仅属主可读（`chmod 600`）的私有文件
+   读取密码。虽然也支持 `--managed-db-password`，但会输出 stderr 警告提示命令行
+   参数在进程列表中可见。
+
+2. **专用环境变量**：
+   - `QWEN_MANAGED_LOCAL_DB_URL`
+   - `QWEN_MANAGED_LOCAL_DB_USERNAME`
+   - `QWEN_MANAGED_LOCAL_DB_PASSWORD`（与 `*_FILE` 互斥）
+   - `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`
+
+3. **用户/系统配置（`~/.qwen/settings.json`）**：
+
+   ```json
+   {
+     "managed": {
+       "database": {
+         "url": "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent",
+         "username": "qwen_managed",
+         "passwordEnv": "MY_MYSQL_PASSWORD"
+       }
+     }
+   }
+   ```
+
+   `managed.database` 支持 `url`、`username` 以及三选一互斥的密码字段（`passwordEnv`、
+   `passwordFile` 或 `password`）。与 `managed.javaHome` 一样，`managed.database` 仅在
+   User/System 作用域生效，写在代码仓库 `.qwen/settings.json` 中的值会被剥离并忽略。
+
+### MySQL 模式边界与备份说明
+
+- **禁止在 JDBC URL 中内嵌凭据**：`userinfo@host` 以及 `user=`/`password=` 查询参数
+  会被拒绝，请改用独立的用户名与密码配置项。
+- **禁止同一数据目录跨库混用**：`storage-meta.json` 会记录绑定的数据库引擎与脱敏
+  目标（`mysql://host:port/database`）。对已用于 H2 的目录切入 MySQL、对已绑定
+  MySQL 的目录回退 H2，或在同一 `--managed-data-dir` 下切换不同 MySQL 库都会被
+  fail-closed 拒绝，以保证工作区、`state.json` 与持久化 worker 状态一致。
+- **备份与 Schema 升级**：Flyway 会在启动时自动初始化空库并执行增量升级（不支持
+  降级）。MySQL 模式下跳过 H2 升级前文件快照；请配合 `mysqldump` 备份 MySQL 库
+  以及对应的 Managed 数据目录。
+- **不含 H2 → MySQL 自动迁移**：原有 H2 数据仍保留在各自数据目录中不受影响；
+  MySQL 模式从专属空库与独立数据目录起步。
 
 macOS 支持原生 worker 和同一次系统启动内的持久接管。本地启动器仍禁用可信
 整机重启恢复。未知工具结果沿用原所有者恢复规则，不会盲目重放。此模式不增加

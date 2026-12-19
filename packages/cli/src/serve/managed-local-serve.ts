@@ -25,6 +25,12 @@ import {
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
 import {
+  isManagedLocalDatabaseSecretEnv,
+  MANAGED_LOCAL_MYSQL_DRIVER,
+  resolveManagedLocalDatabaseConfig,
+  type ManagedLocalDatabaseConfig,
+} from './managed-local-database.js';
+import {
   buildFrontDoorRunQwenServeOptions,
   parseManagedLocalApprovalMode,
   resolveManagedLocalFrontDoorToken,
@@ -161,6 +167,7 @@ export function managedLocalJavaEnvironment(
   models: readonly ManagedLocalModel[] = [],
   approvalMode: ManagedLocalApprovalMode = 'default',
   assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
+  database: ManagedLocalDatabaseConfig = { engine: 'h2' },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
@@ -176,10 +183,12 @@ export function managedLocalJavaEnvironment(
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
+        !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !normalized.startsWith('QWEN_HOSTED_') &&
-        normalized !== 'QWEN_SERVER_TOKEN'
+        normalized !== 'QWEN_SERVER_TOKEN' &&
+        !isManagedLocalDatabaseSecretEnv(name, database)
       );
     }),
   );
@@ -191,6 +200,14 @@ export function managedLocalJavaEnvironment(
     ...environment,
     ...(gitCeilingDirectories
       ? { GIT_CEILING_DIRECTORIES: gitCeilingDirectories }
+      : {}),
+    ...(database.engine === 'mysql'
+      ? {
+          SPRING_DATASOURCE_URL: database.url,
+          SPRING_DATASOURCE_DRIVER_CLASS_NAME: MANAGED_LOCAL_MYSQL_DRIVER,
+          SPRING_DATASOURCE_USERNAME: database.username,
+          SPRING_DATASOURCE_PASSWORD: database.password,
+        }
       : {}),
     SPRING_APPLICATION_JSON: JSON.stringify({
       'server.address': '127.0.0.1',
@@ -322,12 +339,25 @@ export async function runManagedLocalServe(
     validateAndCanonicalizeWorkspaceInput(entry),
   );
   validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
+  const database = await resolveManagedLocalDatabaseConfig({
+    databaseUrl: options.databaseUrl,
+    databaseUsername: options.databaseUsername,
+    databasePassword: options.databasePassword,
+    databasePasswordFile: options.databasePasswordFile,
+  });
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
+  const databaseSecrets =
+    database.engine === 'mysql' && database.password.length > 0
+      ? [database.password]
+      : [];
   const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
+    ...(database.engine === 'mysql'
+      ? { database, redactedSecrets: databaseSecrets }
+      : {}),
     ...(runtime.serverSha256
       ? { runtimeFingerprint: `sha256:${runtime.serverSha256}` }
       : {}),
@@ -462,7 +492,11 @@ export async function runManagedLocalServe(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
       );
     }
-    writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
+    writeStdoutLine(
+      database.engine === 'mysql'
+        ? `Starting Managed local services. Data: ${directory} (MySQL: ${database.displayTarget})`
+        : `Starting Managed local services. Data: ${directory}`,
+    );
     if (local.ambientGitAncestors?.length) {
       writeStdoutLine(
         `Detected ambient Git metadata at ${local.ambientGitAncestors.map((root) => path.join(root, '.git')).join(', ')}; isolated Managed data with .gitignore and GIT_CEILING_DIRECTORIES.`,
@@ -484,7 +518,16 @@ export async function runManagedLocalServe(
       harnessDir,
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
-    const harnessBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    const harnessBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => {
+        const normalized = name.replace(/\./g, '_').toUpperCase();
+        return (
+          !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
+          !normalized.startsWith('SPRING_DATASOURCE_') &&
+          !isManagedLocalDatabaseSecretEnv(name, database)
+        );
+      }),
+    );
     const harnessGitCeilingDirectories = withGitCeilingDirectories(
       harnessBaseEnv['GIT_CEILING_DIRECTORIES'],
       directory,
@@ -617,6 +660,7 @@ export async function runManagedLocalServe(
         models,
         approvalMode,
         assetManifestPaths,
+        database,
       ),
       false,
     );
@@ -751,6 +795,10 @@ export async function runManagedLocalServe(
             get harnessPid() {
               return harnessEntry?.process.pid;
             },
+            databaseEngine: database.engine,
+            ...(database.engine === 'mysql'
+              ? { databaseTarget: database.displayTarget }
+              : {}),
             redactedSecrets: [
               state.publicToken,
               state.signingKey,
@@ -758,6 +806,7 @@ export async function runManagedLocalServe(
               state.brokerToken,
               state.writerBindingKey,
               state.runtimeCredentialKey,
+              ...databaseSecrets,
             ],
             runtimeInfo: {
               ...runtimeMetadata,

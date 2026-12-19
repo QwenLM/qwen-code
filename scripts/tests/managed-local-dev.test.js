@@ -829,6 +829,66 @@ describe.skipIf(process.platform === 'win32')(
         '--port',
         '4181',
       ]);
+
+      const secretArgs = [
+        '--managed-db-password',
+        'split-db-secret',
+        '--managed-db-password=inline-db-secret',
+        '--token',
+        'split-token-secret',
+        '--token=inline-token-secret',
+      ];
+      const redactedArgs = [
+        '--managed-db-password',
+        '[REDACTED]',
+        '--managed-db-password=[REDACTED]',
+        '--token',
+        '[REDACTED]',
+        '--token=[REDACTED]',
+      ];
+      let secretStdout = '';
+      await runManagedLocalDev(
+        ['--skip-java-build', '--skip-js-build', '--dry-run', ...secretArgs],
+        {
+          repoRoot,
+          env,
+          homeDir,
+          platform: 'linux',
+          arch: 'x64',
+          nodeVersion: '22.23.4',
+          isBun: false,
+          runCommand,
+          spawnServer,
+          log: () => {},
+          writeStdout: (chunk) => {
+            secretStdout += chunk;
+          },
+        },
+      );
+      expect(secretStdout).not.toMatch(/split-|inline-/u);
+      expect(JSON.parse(secretStdout).command.slice(-6)).toEqual(redactedArgs);
+
+      const logs = [];
+      await runManagedLocalDev(
+        ['--skip-java-build', '--skip-js-build', ...secretArgs],
+        {
+          repoRoot,
+          env,
+          homeDir,
+          platform: 'linux',
+          arch: 'x64',
+          nodeVersion: '22.23.4',
+          isBun: false,
+          runCommand,
+          spawnServer,
+          log: (line) => logs.push(line),
+          writeStdout: () => {},
+        },
+      );
+      const startLine = logs.find((line) => line.includes('Starting:'));
+      expect(startLine).toContain(redactedArgs.join(' '));
+      expect(logs.join('\n')).not.toMatch(/split-|inline-/u);
+      expect(spawned.at(-1).args.slice(-6)).toEqual(secretArgs);
     });
   },
 );

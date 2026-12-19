@@ -2,10 +2,12 @@
 
 [English](managed-local-serve.md) | [简体中文](managed-local-serve.zh-CN.md)
 
-Managed local uses a persistent embedded H2 database. With local Java 21 installed,
+Managed local uses a persistent embedded H2 database by default, and also supports
+connecting to an existing local or remote MySQL 8+ database when configured
+explicitly. With local Java 21 installed,
 the first Managed launch downloads the matching Java server JAR automatically.
 It reuses the Node executable running Qwen,
-its Hosted Harness, native worker entry and production WebShell. Users do not install
+its Hosted Harness, native worker entry and production WebShell. By default, users do not need to install
 MySQL, Docker, Maven, or systemd. An optional preinstalled bundled runtime includes
 Java; the default download and lightweight edition require local Java 21.
 
@@ -232,7 +234,7 @@ Local session history continues to use ordinary Qwen storage. It is separate
 from the Managed data directory and is not included in a Managed-only backup.
 
 Preserve the complete data directory together, including `state.json`,
-`database/`, `runtime/`, `worker-home/`, and `workspaces/`. Settle or cancel
+`database/` (H2 mode), `runtime/`, `worker-home/`, and `workspaces/`. Settle or cancel
 active work, close its Sessions, then stop the application before making a
 filesystem backup. Durable original workers can outlive a control-plane exit;
 confirm all Workspace writers have stopped. An unknown execution needs the
@@ -241,6 +243,97 @@ Credentials, database, worker history and Workspace identity belong to the same
 installation. Restoring only a subset
 can close recovery admission. Startup does not recreate a missing marker or
 replace corrupt credentials. Service diagnostics are in `logs/`.
+
+## Use an external or local MySQL database (optional)
+
+By default `qwen serve --managed` stores control-plane state in the embedded H2
+file database under `<dataDir>/database/managed.mv.db`. To use an existing local,
+Docker, LAN, or cloud MySQL 8+ instance instead, prepare a dedicated empty
+application database and user first:
+
+```sql
+CREATE DATABASE qwen_managed_agent
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'qwen_managed'@'%' IDENTIFIED BY 'replace-with-strong-password';
+GRANT ALL PRIVILEGES ON qwen_managed_agent.* TO 'qwen_managed'@'%';
+GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen_managed'@'%';
+FLUSH PRIVILEGES;
+```
+
+Then start `qwen serve --managed` with a **dedicated `--managed-data-dir`** (do
+not reuse a data directory previously initialized for H2 or a different MySQL
+catalog). Both loopback and remote `jdbc:mysql://` / `jdbc:mysql+srv://` URLs
+are supported; the Java control plane still binds only to `127.0.0.1` with
+signed authentication and local-process workers, and automatically configures
+`STRICT_TRANS_TABLES`, `READ COMMITTED`, bounded timeouts, and Connector/J
+statement caching.
+
+### Configuration sources and precedence
+
+Precedence is **CLI flags > dedicated environment variables > `~/.qwen/settings.json` (`managed.database`) > embedded H2**.
+Ambient `SPRING_DATASOURCE_*` environment variables on the host continue to be
+scrubbed so unrelated Spring projects never redirect Managed local storage.
+
+1. **CLI flags + environment variable (recommended for one-off or scripted runs)**:
+
+   ```sh
+   QWEN_MANAGED_LOCAL_DB_PASSWORD='replace-with-strong-password' \
+   qwen serve --managed \
+     --managed-data-dir ~/.qwen/managed-local-mysql \
+     --managed-db-url 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true' \
+     --managed-db-username qwen_managed \
+     --open
+   ```
+
+   Or load the password from an owner-only (`chmod 600`) file with
+   `--managed-db-password-file /path/to/mysql.pw` (or
+   `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`). `--managed-db-password` is also
+   supported, but emits a stderr warning because CLI arguments are visible in
+   process listings.
+
+2. **Dedicated environment variables**:
+   - `QWEN_MANAGED_LOCAL_DB_URL`
+   - `QWEN_MANAGED_LOCAL_DB_USERNAME`
+   - `QWEN_MANAGED_LOCAL_DB_PASSWORD` (mutually exclusive with `*_FILE`)
+   - `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`
+
+3. **Operator settings (`~/.qwen/settings.json`)**:
+
+   ```json
+   {
+     "managed": {
+       "database": {
+         "url": "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent",
+         "username": "qwen_managed",
+         "passwordEnv": "MY_MYSQL_PASSWORD"
+       }
+     }
+   }
+   ```
+
+   `managed.database` supports `url`, `username`, and one mutually exclusive
+   password source (`passwordEnv`, `passwordFile`, or `password`). Like
+   `managed.javaHome`, `managed.database` is restricted to User/System scopes
+   and ignored when set in a repository's `.qwen/settings.json`.
+
+### Guardrails and backups in MySQL mode
+
+- **Credentials must not be embedded in the JDBC URL**: `userinfo@host` and
+  `user=`/`password=` query parameters are rejected; pass credentials via the
+  dedicated username/password options instead.
+- **No H2/MySQL mixing in one data directory**: `storage-meta.json` records the
+  bound database engine and sanitized target (`mysql://host:port/database`).
+  Attempting to reopen an H2 directory in MySQL mode, reopen a MySQL directory
+  in H2 mode, or switch MySQL catalogs in the same `--managed-data-dir` fails
+  closed so workspaces, `state.json`, and durable workers stay consistent.
+- **Backups and schema upgrades**: Flyway automatically initializes an empty
+  catalog and applies incremental schema upgrades on startup (downgrades are
+  unsupported). Automatic H2 file snapshots are skipped in MySQL mode; back up
+  the MySQL catalog with `mysqldump` alongside the Managed data directory.
+- **No automatic H2 → MySQL migration**: Existing H2 data stays untouched in
+  its own data directory; MySQL starts against its own catalog and data
+  directory.
 
 macOS supports native workers and same-boot durable adoption. Trusted whole-host
 reboot recovery remains disabled in the local launcher. Unknown tool outcomes

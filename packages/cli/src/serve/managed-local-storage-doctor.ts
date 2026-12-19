@@ -46,6 +46,8 @@ export type ManagedLocalBackupReason =
 
 export interface ManagedLocalStorageMeta {
   schemaVersion: 1;
+  databaseEngine?: 'h2' | 'mysql';
+  databaseTarget?: string;
   lastSuccessfulCliVersion?: string;
   lastSuccessfulRuntimeFingerprint?: string;
   lastSuccessfulStartupAt?: string;
@@ -83,6 +85,8 @@ export interface ManagedLocalBackupInfo {
 export interface ManagedLocalStartupPrepareOptions {
   cliVersion: string;
   runtimeFingerprint?: string;
+  databaseEngine?: 'h2' | 'mysql';
+  databaseTarget?: string;
   maxBackups?: number;
   now?: () => Date;
 }
@@ -105,7 +109,11 @@ export type ManagedLocalFailureKind =
   | 'schema-validation-failed'
   | 'flyway-migration-failed'
   | 'database-locked'
-  | 'h2-file-incompatible';
+  | 'h2-file-incompatible'
+  | 'mysql-connection-failed'
+  | 'mysql-auth-failed'
+  | 'mysql-catalog-invalid'
+  | 'mysql-session-requirements';
 
 export interface ManagedLocalStorageDiagnosis {
   kind: ManagedLocalFailureKind;
@@ -124,6 +132,9 @@ export interface DiagnoseManagedLocalStartupFailureOptions {
   logStartOffset?: number;
   backupPath?: string;
   originalError?: string;
+  databaseEngine?: 'h2' | 'mysql';
+  databaseTarget?: string;
+  redactedSecrets?: readonly string[];
 }
 
 export interface RestoreManagedLocalBackupResult {
@@ -153,13 +164,62 @@ interface BackupSnapshotParams {
 interface FailurePattern {
   kind: ManagedLocalFailureKind;
   title: string;
+  mysqlTitle?: string;
+  engine?: 'h2' | 'mysql';
   patterns: RegExp[];
 }
 
 const FAILURE_PATTERNS: FailurePattern[] = [
   {
+    kind: 'mysql-auth-failed',
+    engine: 'mysql',
+    title: 'MySQL authentication or key retrieval failed',
+    patterns: [
+      /Access denied for user/i,
+      /Public Key Retrieval is not allowed/i,
+    ],
+  },
+  {
+    kind: 'mysql-catalog-invalid',
+    engine: 'mysql',
+    title:
+      'MySQL database catalog is missing, reserved, or lacks required privileges',
+    patterns: [
+      /Unknown database\s+'[^']+'/i,
+      /Managed schema requires a dedicated application catalog/i,
+      /SELECT command denied.*performance_schema/i,
+      /CREATE command denied to user/i,
+    ],
+  },
+  {
+    kind: 'mysql-session-requirements',
+    engine: 'mysql',
+    title:
+      'MySQL server session configuration does not meet Managed schema requirements',
+    patterns: [
+      /Managed schema requires strict SQL mode/i,
+      /Managed schema requires READ COMMITTED/i,
+      /Managed schema requires MariaDB CHECK enforcement/i,
+      /Managed schema requires MySQL/i,
+    ],
+  },
+  {
+    kind: 'mysql-connection-failed',
+    engine: 'mysql',
+    title: 'Cannot connect to the configured MySQL server',
+    patterns: [
+      /CommunicationsException/i,
+      /Communications link failure/i,
+      /SQLNonTransientConnectionException/i,
+      /Could not create connection to database server/i,
+      /java\.net\.ConnectException/i,
+      /java\.net\.UnknownHostException/i,
+    ],
+  },
+  {
     kind: 'flyway-checksum-mismatch',
     title: 'Local H2 database failed Flyway checksum validation',
+    mysqlTitle: 'MySQL database failed Flyway checksum validation',
     patterns: [
       /Migration checksum mismatch/i,
       /Frozen V1 Managed schema baseline digest mismatch/i,
@@ -171,6 +231,8 @@ const FAILURE_PATTERNS: FailurePattern[] = [
     kind: 'schema-version-newer',
     title:
       'Local H2 database schema version is newer than this CLI distribution',
+    mysqlTitle:
+      'MySQL database schema version is newer than this CLI distribution',
     patterns: [
       /Database schema version\s+\S+\s+is newer than or unsupported/i,
       /Detected applied migration not resolved locally/i,
@@ -179,11 +241,13 @@ const FAILURE_PATTERNS: FailurePattern[] = [
   {
     kind: 'history-only-catalog',
     title: 'Local H2 database contains only Flyway history without tables',
+    mysqlTitle: 'MySQL database contains only Flyway history without tables',
     patterns: [/A history-only catalog is not a fresh Managed database/i],
   },
   {
     kind: 'schema-validation-failed',
     title: 'Local H2 database schema does not match this server build',
+    mysqlTitle: 'MySQL database schema does not match this server build',
     patterns: [
       /Managed schema validation failed/i,
       /Managed schema must contain exactly/i,
@@ -196,6 +260,7 @@ const FAILURE_PATTERNS: FailurePattern[] = [
   {
     kind: 'flyway-migration-failed',
     title: 'Incremental Flyway migration failed on the local H2 database',
+    mysqlTitle: 'Incremental Flyway migration failed on the MySQL database',
     patterns: [
       /FlywayMigrateException/i,
       /FlywaySqlException/i,
@@ -204,11 +269,13 @@ const FAILURE_PATTERNS: FailurePattern[] = [
   },
   {
     kind: 'database-locked',
+    engine: 'h2',
     title: 'Local H2 database file is locked by another process',
     patterns: [/Database may be already in use/i],
   },
   {
     kind: 'h2-file-incompatible',
+    engine: 'h2',
     title: 'Local H2 database file format is corrupted or incompatible',
     patterns: [
       /Unsupported database file version/i,
@@ -349,6 +416,8 @@ function parseStorageMeta(raw: unknown): ManagedLocalStorageMeta | undefined {
     return typeof value === 'string' && value.length > 0 ? value : undefined;
   };
   const meta: ManagedLocalStorageMeta = { schemaVersion: 1 };
+  const databaseEngine = optionalString('databaseEngine');
+  const databaseTarget = optionalString('databaseTarget');
   const lastSuccessfulCliVersion = optionalString('lastSuccessfulCliVersion');
   const lastSuccessfulRuntimeFingerprint = optionalString(
     'lastSuccessfulRuntimeFingerprint',
@@ -358,6 +427,12 @@ function parseStorageMeta(raw: unknown): ManagedLocalStorageMeta | undefined {
   const lastBackupAt = optionalString('lastBackupAt');
   const lastBackupReason = optionalString('lastBackupReason');
   const lastArchiveResetPath = optionalString('lastArchiveResetPath');
+  if (databaseEngine === 'h2' || databaseEngine === 'mysql') {
+    meta.databaseEngine = databaseEngine;
+  }
+  if (databaseTarget) {
+    meta.databaseTarget = databaseTarget;
+  }
   if (lastSuccessfulCliVersion) {
     meta.lastSuccessfulCliVersion = lastSuccessfulCliVersion;
   }
@@ -949,11 +1024,49 @@ export async function prepareManagedLocalStorageForStartup(
   if (!Number.isInteger(maxBackups) || maxBackups < 1) {
     throw new Error('maxBackups must be a positive integer.');
   }
+  const databaseEngine = options.databaseEngine ?? 'h2';
   const canonical = await resolveSafeDataDirectory(dataDirectory);
   const dbFiles = await listDatabaseRegularFiles(canonical);
+  const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
+
+  if (databaseEngine === 'mysql') {
+    if (dbFiles.length > 0 || meta?.databaseEngine === 'h2') {
+      throw new Error(
+        `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
+      );
+    }
+    if (corrupt) {
+      throw new Error(
+        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
+      );
+    }
+    if (
+      meta?.databaseEngine === 'mysql' &&
+      meta.databaseTarget &&
+      options.databaseTarget &&
+      meta.databaseTarget !== options.databaseTarget
+    ) {
+      throw new Error(
+        `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${options.databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
+      );
+    }
+    return {
+      backupCreated: false,
+      previousCliVersion: meta?.lastSuccessfulCliVersion,
+      previousRuntimeFingerprint: meta?.lastSuccessfulRuntimeFingerprint,
+      prunedBackups: [],
+    };
+  }
+
+  if (meta?.databaseEngine === 'mysql') {
+    const targetDetail = meta.databaseTarget ? ` (${meta.databaseTarget})` : '';
+    throw new Error(
+      `Managed local data directory (${canonical}) is bound to MySQL${targetDetail}. Provide the MySQL configuration again, or use a separate --managed-data-dir for the embedded H2 database.`,
+    );
+  }
+
   await checkInterruptedDatabaseSwap(canonical, dbFiles);
   await cleanupAbandonedBackupTemps(path.join(canonical, BACKUPS_DIR));
-  const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
 
   let backupReason: ManagedLocalBackupReason | undefined;
   if (dbFiles.length > 0) {
@@ -1068,6 +1181,8 @@ export async function recordManagedLocalStorageReady(
   options: {
     cliVersion: string;
     runtimeFingerprint?: string;
+    databaseEngine?: 'h2' | 'mysql';
+    databaseTarget?: string;
     backupPath?: string;
     backupCreatedAt?: string;
     backupReason?: ManagedLocalBackupReason;
@@ -1079,8 +1194,20 @@ export async function recordManagedLocalStorageReady(
   const timestamp = (options.now ?? (() => new Date()))().toISOString();
   const resolvedRuntimeFingerprint =
     options.runtimeFingerprint ?? previous?.lastSuccessfulRuntimeFingerprint;
+  const resolvedDatabaseEngine =
+    options.databaseEngine ?? previous?.databaseEngine;
+  const resolvedDatabaseTarget =
+    resolvedDatabaseEngine === 'mysql'
+      ? (options.databaseTarget ?? previous?.databaseTarget)
+      : undefined;
   const updated: ManagedLocalStorageMeta = {
     schemaVersion: 1,
+    ...(resolvedDatabaseEngine
+      ? { databaseEngine: resolvedDatabaseEngine }
+      : {}),
+    ...(resolvedDatabaseTarget
+      ? { databaseTarget: resolvedDatabaseTarget }
+      : {}),
     lastSuccessfulCliVersion: options.cliVersion,
     ...(resolvedRuntimeFingerprint
       ? { lastSuccessfulRuntimeFingerprint: resolvedRuntimeFingerprint }
@@ -1169,13 +1296,72 @@ function extractMatchingExcerpt(logText: string, pattern: RegExp): string {
     .join('\n');
 }
 
+function redactExactSecrets(text: string, secrets?: readonly string[]): string {
+  if (!text || !secrets || secrets.length === 0) {
+    return text;
+  }
+  let sanitized = text;
+  for (const secret of secrets) {
+    if (secret && sanitized.includes(secret)) {
+      sanitized = sanitized.split(secret).join('[REDACTED]');
+    }
+  }
+  return sanitized;
+}
+
+function buildMySqlRecoverySteps(
+  kind: ManagedLocalFailureKind,
+  databaseTarget?: string,
+): string[] {
+  const target = databaseTarget ? ` (${databaseTarget})` : '';
+  if (kind === 'mysql-connection-failed') {
+    return [
+      `Verify the MySQL server${target} is running and reachable from this machine.`,
+      'Check host, port, firewall/network rules, and TLS/SSL query parameters in your JDBC URL, then retry.',
+    ];
+  }
+  if (kind === 'mysql-auth-failed') {
+    return [
+      `Verify the MySQL username and password for${target || ' your configured database'}.`,
+      'If connecting to a local MySQL 8 server without TLS and seeing "Public Key Retrieval is not allowed", enable TLS or append allowPublicKeyRetrieval=true to the JDBC URL.',
+    ];
+  }
+  if (kind === 'mysql-catalog-invalid') {
+    return [
+      `Create the target application database${target} in MySQL before starting qwen serve --managed.`,
+      'Grant privileges on that database plus SELECT on performance_schema.user_variables_by_thread to your MySQL user, then retry.',
+    ];
+  }
+  if (kind === 'mysql-session-requirements') {
+    return [
+      `Confirm the server${target} is MySQL 8+ (or a compatible server supporting STRICT_TRANS_TABLES, READ COMMITTED, and CHECK constraints).`,
+      'Review the log file for the exact server variable mismatch and adjust server configuration before retrying.',
+    ];
+  }
+  if (kind === 'schema-version-newer') {
+    return [
+      `Your MySQL database${target} was NOT modified or deleted.`,
+      'This CLI version is older than the MySQL schema. Restart with the newer Qwen Code CLI release that created this schema (downgrades are not supported).',
+    ];
+  }
+  return [
+    `Your MySQL database${target} was NOT deleted.`,
+    'Back up the catalog with mysqldump before making manual changes, inspect the log file for the failing migration/validation detail, or point a fresh --managed-data-dir at an empty MySQL database.',
+  ];
+}
+
 function buildRecoverySteps(
   kind: ManagedLocalFailureKind,
   dataDirectory: string,
   backupPath?: string,
   backupManifest?: ManagedLocalBackupManifest,
   meta?: ManagedLocalStorageMeta,
+  databaseEngine: 'h2' | 'mysql' = 'h2',
+  databaseTarget?: string,
 ): string[] {
+  if (databaseEngine === 'mysql') {
+    return buildMySqlRecoverySteps(kind, databaseTarget);
+  }
   const databasePath = path.join(dataDirectory, 'database');
   if (kind === 'database-locked') {
     return [
@@ -1254,6 +1440,7 @@ async function resolveVerifiedPreUpgradeBackup(
 export async function diagnoseManagedLocalStartupFailure(
   options: DiagnoseManagedLocalStartupFailureOptions,
 ): Promise<ManagedLocalStorageDiagnosis | undefined> {
+  const databaseEngine = options.databaseEngine ?? 'h2';
   const logSlice = await readIncrementalLogTail(
     options.logPath,
     options.logStartOffset ?? 0,
@@ -1263,6 +1450,9 @@ export async function diagnoseManagedLocalStartupFailure(
   }
   let matched: { pattern: FailurePattern; regex: RegExp } | undefined;
   for (const candidate of FAILURE_PATTERNS) {
+    if (candidate.engine && candidate.engine !== databaseEngine) {
+      continue;
+    }
     const regex = candidate.patterns.find((item) => item.test(logSlice));
     if (regex) {
       matched = { pattern: candidate, regex };
@@ -1272,10 +1462,17 @@ export async function diagnoseManagedLocalStartupFailure(
   if (!matched) {
     return undefined;
   }
-  const resolvedBackup = await resolveVerifiedPreUpgradeBackup(
-    options.dataDirectory,
-    options.backupPath,
-  );
+  const title =
+    databaseEngine === 'mysql' && matched.pattern.mysqlTitle
+      ? matched.pattern.mysqlTitle
+      : matched.pattern.title;
+  const resolvedBackup =
+    databaseEngine === 'h2'
+      ? await resolveVerifiedPreUpgradeBackup(
+          options.dataDirectory,
+          options.backupPath,
+        )
+      : undefined;
   const backupPath = resolvedBackup?.path;
   const backupManifest = resolvedBackup?.manifest;
   let meta: ManagedLocalStorageMeta | undefined;
@@ -1284,13 +1481,18 @@ export async function diagnoseManagedLocalStartupFailure(
   } catch {
     meta = undefined;
   }
-  const excerpt = extractMatchingExcerpt(logSlice, matched.regex);
+  const excerpt = redactExactSecrets(
+    extractMatchingExcerpt(logSlice, matched.regex),
+    options.redactedSecrets,
+  );
   const recoverySteps = buildRecoverySteps(
     matched.pattern.kind,
     options.dataDirectory,
     backupPath,
     backupManifest,
     meta,
+    databaseEngine,
+    options.databaseTarget,
   );
   const backupDetail =
     backupPath && backupManifest
@@ -1300,9 +1502,12 @@ export async function diagnoseManagedLocalStartupFailure(
             : ''
         })`
       : backupPath;
+  const safeOriginalError = options.originalError
+    ? redactExactSecrets(options.originalError, options.redactedSecrets)
+    : undefined;
   const lines = [
-    options.originalError ? `${options.originalError}` : matched.pattern.title,
-    `Diagnosis [${matched.pattern.kind}]: ${matched.pattern.title}.`,
+    safeOriginalError ? safeOriginalError : title,
+    `Diagnosis [${matched.pattern.kind}]: ${title}.`,
     ...(excerpt ? [`Details:\n${excerpt}`] : []),
     `Log file: ${options.logPath}`,
     ...(backupDetail ? [`Backup snapshot: ${backupDetail}`] : []),
@@ -1311,7 +1516,7 @@ export async function diagnoseManagedLocalStartupFailure(
   ];
   return {
     kind: matched.pattern.kind,
-    title: matched.pattern.title,
+    title,
     excerpt,
     dataDirectory: options.dataDirectory,
     logPath: options.logPath,

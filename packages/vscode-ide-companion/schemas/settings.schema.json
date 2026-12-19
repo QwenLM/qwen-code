@@ -235,6 +235,32 @@
         "javaHome": {
           "description": "Path to a local Java 21 installation directory (JAVA_HOME) used by `qwen serve --managed` when the JAVA_HOME environment variable is unset. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Java execution.",
           "type": "string"
+        },
+        "database": {
+          "description": "Optional MySQL database connection for `qwen serve --managed`. When omitted, Managed local uses its embedded private H2 file database. Prefer `passwordEnv` or `passwordFile` over plaintext `password`. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Managed local persistence.",
+          "type": "object",
+          "properties": {
+            "url": {
+              "description": "MySQL JDBC URL (for example `jdbc:mysql://127.0.0.1:3306/qwen_managed_agent`) for `qwen serve --managed`. Credentials must not be embedded in the URL.",
+              "type": "string"
+            },
+            "username": {
+              "description": "MySQL username for `qwen serve --managed` when `managed.database.url` is configured.",
+              "type": "string"
+            },
+            "password": {
+              "description": "MySQL password for `qwen serve --managed`. Prefer `managed.database.passwordEnv`, `managed.database.passwordFile`, or `QWEN_MANAGED_LOCAL_DB_PASSWORD` to avoid storing plaintext secrets in settings.json.",
+              "type": "string"
+            },
+            "passwordEnv": {
+              "description": "Name of an environment variable holding the MySQL password for `qwen serve --managed`. Mutually exclusive with `managed.database.password` and `managed.database.passwordFile`.",
+              "type": "string"
+            },
+            "passwordFile": {
+              "description": "Path to a private owner-only file containing the MySQL password for `qwen serve --managed` (supports `~/` prefix). Mutually exclusive with `managed.database.password` and `managed.database.passwordEnv`.",
+              "type": "string"
+            }
+          }
         }
       }
     },

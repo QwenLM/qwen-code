@@ -911,9 +911,13 @@ async function computeDirectoryBytesNoFollow(
 
 function unavailableStorage(
   error: string,
+  databaseEngine?: 'h2' | 'mysql',
+  databaseTarget?: string,
 ): ManagedLocalOpsStatusResponse['storage'] {
   return {
     status: 'unavailable',
+    ...(databaseEngine ? { databaseEngine } : {}),
+    ...(databaseEngine === 'mysql' && databaseTarget ? { databaseTarget } : {}),
     dataDirectoryBytes: null,
     dataDirectoryBytesTruncated: false,
     databaseBytes: null,
@@ -1004,14 +1008,24 @@ async function readBackupMeta(
 async function readStorageSummary(
   dataDirectory: string | undefined,
   exactSecrets: readonly string[],
+  databaseEngine: 'h2' | 'mysql' = 'h2',
+  databaseTarget?: string,
 ): Promise<ManagedLocalOpsStatusResponse['storage']> {
-  if (!dataDirectory) return unavailableStorage('data_directory_unconfigured');
+  if (!dataDirectory) {
+    return unavailableStorage(
+      'data_directory_unconfigured',
+      databaseEngine,
+      databaseTarget,
+    );
+  }
   const dirCheck = await assertNoSymlinkDir(dataDirectory);
   if (dirCheck !== 'ok') {
     return unavailableStorage(
       dirCheck === 'symlink'
         ? 'data_directory_symlink_refused'
         : 'data_directory_unavailable',
+      databaseEngine,
+      databaseTarget,
     );
   }
 
@@ -1026,9 +1040,11 @@ async function readStorageSummary(
       fsStats,
       backupMeta,
     ] = await Promise.all([
-      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
-        remaining: STORAGE_WALK_MAX_ENTRIES,
-      }),
+      databaseEngine === 'mysql'
+        ? Promise.resolve(null)
+        : computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
+            remaining: STORAGE_WALK_MAX_ENTRIES,
+          }),
       computeDirectoryBytesNoFollow(path.join(dataDirectory, 'logs'), {
         remaining: STORAGE_WALK_MAX_ENTRIES,
       }),
@@ -1050,20 +1066,20 @@ async function readStorageSummary(
       statfs(dataDirectory).catch(() => null),
       readBackupMeta(dataDirectory, exactSecrets),
     ]);
-    const databaseBytes = databaseWalk.bytes;
+    const databaseBytes = databaseWalk ? databaseWalk.bytes : null;
     const logsBytes = logsWalk.bytes;
     const backupsBytes = backupsWalk.bytes;
     const workspacesBytes = workspacesWalk.bytes;
     const runtimeBytes = runtimeWalk.bytes;
     const dataDirectoryBytes =
-      databaseBytes +
+      (databaseBytes ?? 0) +
       logsBytes +
       backupsBytes +
       workspacesBytes +
       runtimeBytes +
       otherWalk.bytes;
     const dataDirectoryBytesTruncated =
-      databaseWalk.truncated ||
+      Boolean(databaseWalk?.truncated) ||
       logsWalk.truncated ||
       backupsWalk.truncated ||
       workspacesWalk.truncated ||
@@ -1101,6 +1117,10 @@ async function readStorageSummary(
 
     return {
       status: 'ok',
+      databaseEngine,
+      ...(databaseEngine === 'mysql' && databaseTarget
+        ? { databaseTarget }
+        : {}),
       dataDirectoryBytes,
       dataDirectoryBytesTruncated,
       databaseBytes,
@@ -1114,7 +1134,11 @@ async function readStorageSummary(
       ...(backupMeta ? { backupMeta } : {}),
     };
   } catch (error) {
-    return unavailableStorage(sanitizeErrorText(error, exactSecrets));
+    return unavailableStorage(
+      sanitizeErrorText(error, exactSecrets),
+      databaseEngine,
+      databaseTarget,
+    );
   }
 }
 
@@ -1431,7 +1455,12 @@ export async function collectManagedLocalOpsStatus(
       nowMs,
       processAlive,
     ),
-    readStorageSummary(dataDirectory, exactSecrets),
+    readStorageSummary(
+      dataDirectory,
+      exactSecrets,
+      options.localOps?.databaseEngine,
+      options.localOps?.databaseTarget,
+    ),
     readRuntimeWorkersSummary(
       dataDirectory,
       exactSecrets,

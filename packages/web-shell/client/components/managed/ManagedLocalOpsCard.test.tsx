@@ -525,4 +525,48 @@ describe('ManagedLocalOpsCard', () => {
       'No persisted durable workers recorded yet.',
     );
   });
+
+  it('renders MySQL target instead of H2 database size when databaseEngine is mysql', async () => {
+    const mysqlStatus = makeStatus({
+      storage: {
+        status: 'ok',
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        dataDirectoryBytes: 2 * 1024 * 1024,
+        dataDirectoryBytesTruncated: false,
+        databaseBytes: null,
+        logsBytes: 512 * 1024,
+        backupsBytes: 0,
+        workspacesBytes: 0,
+        runtimeBytes: 0,
+        backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
+        diskFreeBytes: 42 * 1024 * 1024 * 1024,
+        diskTotalBytes: 100 * 1024 * 1024 * 1024,
+        diskUsedPercent: 58,
+      },
+    });
+    const request = vi.fn(
+      async () =>
+        new Response(JSON.stringify(mysqlStatus), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain('MySQL storage');
+    expect(container.textContent).toContain('Database');
+    expect(container.textContent).toContain(
+      'MySQL (mysql://127.0.0.1:3306/qwen_managed_agent)',
+    );
+    expect(container.textContent).not.toContain('H2 database');
+    expect(container.textContent).not.toContain('H2 storage');
+    expect(container.textContent).not.toContain('H2 backups');
+    expect(container.textContent).not.toContain('Last H2 backup');
+  });
 });

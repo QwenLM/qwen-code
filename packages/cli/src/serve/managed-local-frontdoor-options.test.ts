@@ -422,6 +422,13 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       ['tls-key', ['/k1.pem', '/k2.pem']],
       ['managed-approval-mode', ['default', 'auto-edit']],
       ['managed-data-dir', ['/d1', '/d2']],
+      [
+        'managed-db-url',
+        ['jdbc:mysql://127.0.0.1:3306/a', 'jdbc:mysql://127.0.0.1:3306/b'],
+      ],
+      ['managed-db-username', ['u1', 'u2']],
+      ['managed-db-password', ['p1', 'p2']],
+      ['managed-db-password-file', ['/f1', '/f2']],
     ] as const) {
       expect(() =>
         buildManagedLocalServeOptionsFromArgv(
@@ -429,6 +436,32 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         ),
       ).toThrow(new RegExp(`pass --${flag} once\\.`, 'u'));
     }
+  });
+
+  it('accepts --managed-db-* flags and forwards them into ManagedLocalServeOptions', () => {
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-db-url=jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        '--managed-db-username',
+        'qwen',
+        '--managed-db-password-file',
+        '/private/mysql.pw',
+      ]),
+    ).not.toThrow();
+
+    const mapped = buildManagedLocalServeOptionsFromArgv(
+      baseArgv({
+        'managed-db-url': 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        'managed-db-username': 'qwen',
+        'managed-db-password-file': '/private/mysql.pw',
+      }),
+    );
+    expect(mapped).toMatchObject({
+      databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+      databaseUsername: 'qwen',
+      databasePasswordFile: '/private/mysql.pw',
+    });
   });
 
   it('resolves rate-limit env vars through the shared validation pipeline', () => {
