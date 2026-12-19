@@ -31,11 +31,12 @@
 
 ## 3. 架构与核心决策
 
-### 3.1 可配置与自适应 Detached 热保活（`session-detached-retention.ts`、`bridgeOptions.ts`、`run-qwen-serve.ts`）
+### 3.1 可配置与自适应 Detached 热保活（`session-attach-tuning.ts`、`session-detached-retention.ts`、`bridgeOptions.ts`、`run-qwen-serve.ts`）
 
-- **自适应推导**：导出 `deriveAdaptiveMaxDetachedRetainedSessions(maxSessions)`，按 `clamp(Math.floor(maxSessions / 4), 4, 16)` 计算上限（`0` / `Infinity` 无限哨兵映射到上限 `16`）。在 `--max-sessions 64` 或默认 `128` 下为 `16`，`32` 下为 `8`，`<= 16` 下为 `4`。
+- **零依赖调优模块**：纯数值常量与校验函数（`deriveAdaptiveMaxDetachedRetainedSessions`、`resolveMaxDetachedRetainedSessions`、`DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS`、`resolveGeneratedUiRefreshCacheTtlMs`）收拢在零运行时导入的 `packages/acp-bridge/src/session-attach-tuning.ts`（子路径导出 `@qwen-code/acp-bridge/sessionAttachTuning`），避免 `qwen serve` 启动与参数校验路径拉入 `@qwen-code/qwen-code-core` 或 `node:child_process`。
+- **自适应推导**：导出 `deriveAdaptiveMaxDetachedRetainedSessions(maxSessions)`，按 `clamp(Math.floor(maxSessions / 4), 4, 16)` 计算上限（`0` / `Infinity` 无限哨兵映射到上限 `16`，其他非有限值安全回落到 `4`）。在 `--max-sessions 64` 或默认 `128` 下为 `16`，`32` 下为 `8`，`<= 16` 下为 `4`。
 - **Fail-closed 解析**：导出 `resolveMaxDetachedRetainedSessions(explicit, options)`：
-  - 显式传入非负整数（`0` 表示关闭 detached 热保活）或 `Infinity` 时原样校验返回；负数、小数、`NaN` 或 `-Infinity` 抛出 `TypeError`（在 daemon 启动期由 `validateServeTuningBounds` 与 `createPromptSettledCloseController` 严格拦截）。
+  - 显式传入非负整数（`0` 表示关闭 detached 热保活）或 `Infinity` 时原样校验返回；负数、小数、`NaN` 或 `-Infinity` 抛出 `TypeError`（在 daemon 启动期由 `validateServeTuningBounds` 与 `createPromptSettledCloseController` 严格拦截）。通过 `ServeOptions` 与 `BridgeOptions` 暴露编程接口（不额外新增 CLI flag，运维侧通过 `--max-sessions` 自动缩放）。
   - 省略 `explicit` 时：显式配置了 `maxSessions` 或启用 `adaptiveWhenUnset: true`（`runQwenServe`）的调用方走自适应上限；两者皆未传的裸 `createAcpSessionBridge` 嵌入方沿用历史默认值 `MAX_DETACHED_RETAINED_SESSIONS = 4`，确保既有单测与嵌入方契约零破坏。
 - **宽限期提升**：`run-qwen-serve.ts` 中 `DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS` 从 `90_000` 调整为 `300_000`（5 分钟），覆盖线上 5 分钟内高频重开区间，同时完整保留以下立即绕过宽限期的回收通道：
   - `maxSessions` 准入淘汰（`reclaimForCapacity`，`ignoreCloseGrace: true`）；

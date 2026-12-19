@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as acpBridge from '@qwen-code/acp-bridge/bridge';
-import { DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS } from '@qwen-code/acp-bridge/sessionAttachFastPath';
+import { DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS } from '@qwen-code/acp-bridge/sessionAttachTuning';
 import type {
   BridgeDaemonStatusSnapshot,
   HttpAcpBridge,

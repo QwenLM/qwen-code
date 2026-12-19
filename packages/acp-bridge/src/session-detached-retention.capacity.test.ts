@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { BridgeSession } from './bridgeTypes.js';
 import {
@@ -79,6 +81,15 @@ describe('detached retention capacity resolution', () => {
         TypeError,
       );
     }
+  });
+
+  it('keeps session-attach-tuning zero-dependency so serve startup/validation does not pull core or child_process', () => {
+    const sourcePath = fileURLToPath(
+      new URL('./session-attach-tuning.ts', import.meta.url),
+    );
+    const source = fs.readFileSync(sourcePath, 'utf8');
+    expect(source).not.toMatch(/^\s*import\s+/mu);
+    expect(source).not.toMatch(/require\s*\(/u);
   });
 });
 

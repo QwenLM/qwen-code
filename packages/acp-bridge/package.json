@@ -168,13 +168,9 @@
       "types": "./dist/shared-session-reaper.d.ts",
       "import": "./dist/shared-session-reaper.js"
     },
-    "./sessionDetachedRetention": {
-      "types": "./dist/session-detached-retention.d.ts",
-      "import": "./dist/session-detached-retention.js"
-    },
-    "./sessionAttachFastPath": {
-      "types": "./dist/session-attach-fast-path.d.ts",
-      "import": "./dist/session-attach-fast-path.js"
+    "./sessionAttachTuning": {
+      "types": "./dist/session-attach-tuning.d.ts",
+      "import": "./dist/session-attach-tuning.js"
     },
     "./package.json": "./package.json"
   },

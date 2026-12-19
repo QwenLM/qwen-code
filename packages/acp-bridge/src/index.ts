@@ -37,13 +37,11 @@ export * from './generation-stream.js';
 export { summarizeReplay } from './replay-summary.js';
 export { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from './session-title-suggestion.js';
 export {
+  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
   MAX_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
   MAX_DETACHED_RETAINED_SESSIONS,
   MIN_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
   deriveAdaptiveMaxDetachedRetainedSessions,
-  resolveMaxDetachedRetainedSessions,
-} from './session-detached-retention.js';
-export {
-  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
   resolveGeneratedUiRefreshCacheTtlMs,
-} from './session-attach-fast-path.js';
+  resolveMaxDetachedRetainedSessions,
+} from './session-attach-tuning.js';

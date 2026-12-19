@@ -9,22 +9,17 @@ import * as path from 'node:path';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeEvent } from './eventBus.js';
 import type { BridgeRestoredSession, BridgeSession } from './bridgeTypes.js';
+import {
+  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+  resolveGeneratedUiRefreshCacheTtlMs,
+} from './session-attach-tuning.js';
+
+export {
+  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+  resolveGeneratedUiRefreshCacheTtlMs,
+};
 
 type AttachStatusReadKind = 'context' | 'stats' | 'sources';
-
-export const DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS = 15_000;
-
-export function resolveGeneratedUiRefreshCacheTtlMs(
-  value: number | undefined,
-): number {
-  if (value === undefined) return 0;
-  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
-    throw new TypeError(
-      `Invalid generatedUiRefreshCacheTtlMs: ${value}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
-    );
-  }
-  return value;
-}
 
 export interface TranscriptFileStamp {
   readonly dev: bigint;
@@ -113,6 +108,10 @@ interface ReplayCacheKey {
   readonly rewindGeneration: number | undefined;
 }
 
+// Cached `replayFields` objects and their replay arrays are shared by reference
+// across subsequent warm-attach hits while the session remains idle and
+// unchanged. Downstream consumers (copy-on-write redaction, summary projection,
+// and JSON serialization) must treat them as immutable and never mutate in place.
 interface CachedReplayEntry<TReplay> {
   readonly key: ReplayCacheKey;
   readonly stamp: TranscriptFileStamp;
@@ -464,7 +463,8 @@ export function createSessionAttachFastPath<
     // Requiring `seqAfterEnd === seqBefore + 2` alongside unchanged generation
     // and non-undefined receipt guarantees any concurrent external invalidation
     // (workspace reload, MCP/config mutation, or overlapping refresh) fails
-    // closed and skips caching.
+    // closed and skips caching. `session-attach-fast-path.test.ts` pins this
+    // contract end-to-end against `createAcpSessionBridge`.
     const seqBefore = getContextSeq(entry.events);
     const refreshPromise = refreshFn(entry);
     const genAfterStart = entry.generatedUiRefreshGeneration;

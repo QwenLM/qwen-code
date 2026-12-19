@@ -10,7 +10,7 @@ import {
   memoryBudgetRangeError,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 import { resolveMaxSessionsPerChild } from '@qwen-code/acp-bridge/channelSharding';
-import { resolveMaxDetachedRetainedSessions } from '@qwen-code/acp-bridge/sessionDetachedRetention';
+import { resolveMaxDetachedRetainedSessions } from '@qwen-code/acp-bridge/sessionAttachTuning';
 import { normalizeMaxRingBytes } from '@qwen-code/acp-bridge/eventBus';
 import {
   normalizeCompactedReplayMaxBytes,

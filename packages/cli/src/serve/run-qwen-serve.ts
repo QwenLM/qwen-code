@@ -97,8 +97,10 @@ import {
   deriveShardRssHighWaterBytes,
   resolveMaxSessionsPerChild,
 } from '@qwen-code/acp-bridge/channelSharding';
-import { resolveMaxDetachedRetainedSessions } from '@qwen-code/acp-bridge/sessionDetachedRetention';
-import { DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS } from '@qwen-code/acp-bridge/sessionAttachFastPath';
+import {
+  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+  resolveMaxDetachedRetainedSessions,
+} from '@qwen-code/acp-bridge/sessionAttachTuning';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import {

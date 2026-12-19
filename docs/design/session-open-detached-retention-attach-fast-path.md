@@ -31,11 +31,12 @@ Production profiling of a live `qwen serve` daemon (33.1 h uptime, `--max-sessio
 
 ## 3. Architecture & Key Decisions
 
-### 3.1 Configurable & Adaptive Detached Retention (`session-detached-retention.ts`, `bridgeOptions.ts`, `run-qwen-serve.ts`)
+### 3.1 Configurable & Adaptive Detached Retention (`session-attach-tuning.ts`, `session-detached-retention.ts`, `bridgeOptions.ts`, `run-qwen-serve.ts`)
 
-- **Adaptive derivation**: Export `deriveAdaptiveMaxDetachedRetainedSessions(maxSessions)` computing `clamp(Math.floor(maxSessions / 4), 4, 16)` (mapping unlimited sentinels `0` / `Infinity` to `16`). At `--max-sessions 64` or default `128`, this yields `16`; at `32`, `8`; at `<= 16`, `4`.
+- **Zero-dependency tuning module**: Pure tuning constants and validators (`deriveAdaptiveMaxDetachedRetainedSessions`, `resolveMaxDetachedRetainedSessions`, `DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS`, `resolveGeneratedUiRefreshCacheTtlMs`) live in `packages/acp-bridge/src/session-attach-tuning.ts` (exported as `@qwen-code/acp-bridge/sessionAttachTuning`) with zero runtime imports so `qwen serve` startup/validation never pulls `@qwen-code/qwen-code-core` or `node:child_process` into the boot module graph.
+- **Adaptive derivation**: Export `deriveAdaptiveMaxDetachedRetainedSessions(maxSessions)` computing `clamp(Math.floor(maxSessions / 4), 4, 16)` (mapping unlimited sentinels `0` / `Infinity` to `16`; other non-finite inputs fail safe to `4`). At `--max-sessions 64` or default `128`, this yields `16`; at `32`, `8`; at `<= 16`, `4`.
 - **Fail-closed resolution**: Export `resolveMaxDetachedRetainedSessions(explicit, options)`:
-  - Explicit non-negative integers (`0` disables detached retention) and `Infinity` are accepted verbatim; negative, non-integer, or `NaN` values throw `TypeError` (validated at daemon boot via `validateServeTuningBounds` and in `createPromptSettledCloseController`).
+  - Explicit non-negative integers (`0` disables detached retention) and `Infinity` are accepted verbatim; negative, non-integer, or `NaN` values throw `TypeError` (validated at daemon boot via `validateServeTuningBounds` and in `createPromptSettledCloseController`). Exposed programmatically via `ServeOptions` and `BridgeOptions` (no new CLI flag is added; operators control scaling through `--max-sessions`).
   - When `explicit` is omitted: callers specifying an explicit `maxSessions` or opting into `adaptiveWhenUnset: true` (`runQwenServe`) receive the adaptive ceiling; bare `createAcpSessionBridge` embedders that omit both keep the legacy `MAX_DETACHED_RETAINED_SESSIONS = 4` contract so existing single-bridge tests and embedders are unaffected.
 - **Grace window**: `DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS` in `run-qwen-serve.ts` increases from `90_000` to `300_000` (5 min), covering the observed 5-minute reopen cluster while preserving immediate bypass on:
   - `maxSessions` admission eviction (`reclaimForCapacity`, `ignoreCloseGrace: true`),
