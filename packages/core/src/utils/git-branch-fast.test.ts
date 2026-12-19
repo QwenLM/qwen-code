@@ -545,3 +545,107 @@ describe('readGitBranchFast / getGitBranch parity without spawning git', () => {
     expect(getGitBranch(packed64Repo)).toBeUndefined();
   });
 });
+
+describe('readGitBranchFast conservative bounds', () => {
+  function expectFallback(cwd: string): void {
+    const expected = oracleGitBranch(cwd);
+    const execSpy = vi.mocked(childProcess.execFileSync);
+    execSpy.mockClear();
+    expect(readGitBranchFast(cwd)).toEqual({ resolved: false });
+    expect(getGitBranch(cwd)).toBe(expected);
+    expect(execSpy).toHaveBeenCalledTimes(1);
+  }
+
+  function expectFast(cwd: string, branch: string): void {
+    const execSpy = vi.mocked(childProcess.execFileSync);
+    execSpy.mockClear();
+    expect(oracleGitBranch(cwd)).toBe(branch);
+    execSpy.mockClear();
+    expect(readGitBranchFast(cwd)).toEqual({ resolved: true, branch });
+    expect(getGitBranch(cwd)).toBe(branch);
+    expect(execSpy).not.toHaveBeenCalled();
+  }
+
+  it('strips a CR from a CRLF gitfile pointer and still resolves without spawning', () => {
+    const repo = initCommittedRepo('main');
+    const wt = path.join(makeTempDir('git-branch-fast-crlf-'), 'wt');
+    runGit(repo, 'worktree', 'add', '-b', 'wt/crlf', wt);
+    const pointer = fs.readFileSync(path.join(wt, '.git'), 'utf8').trim();
+    fs.writeFileSync(path.join(wt, '.git'), `${pointer}\r\n`);
+    expectFast(wt, 'wt/crlf');
+  });
+
+  it('falls back for branch names beyond the length cap', () => {
+    const repo = initCommittedRepo('main');
+    const longBranch = Array.from({ length: 200 }, () => 'abcdefgh').join('/');
+    expect(longBranch.length).toBeGreaterThan(1024);
+    runGit(repo, 'checkout', '-b', longBranch);
+    expectFallback(repo);
+  });
+
+  it('falls back for HEAD targets git itself rejects (.. and .lock)', () => {
+    for (const target of ['refs/heads/a..b', 'refs/heads/foo.lock']) {
+      const repo = initCommittedRepo('main');
+      fs.writeFileSync(path.join(repo, '.git', 'HEAD'), `ref: ${target}\n`);
+      expectFallback(repo);
+    }
+  });
+
+  it('falls back when the git dir carries a reftable marker', () => {
+    const repo = initCommittedRepo('main');
+    fs.mkdirSync(path.join(repo, '.git', 'reftable'), { recursive: true });
+    expectFallback(repo);
+  });
+
+  it('falls back when HEAD points outside refs/heads/', () => {
+    const repo = initCommittedRepo('main');
+    runGit(repo, 'tag', 'main');
+    fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/tags/main\n');
+    expect(oracleGitBranch(repo)).toBe('tags/main');
+    expectFallback(repo);
+  });
+
+  function writeBigPackedRefs(repo: string, sorted: boolean): void {
+    const oid = runGit(repo, 'rev-parse', 'HEAD');
+    const lines: string[] = [];
+    for (let i = 0; i < 90_000; i++) {
+      lines.push(`${oid} refs/heads/a${String(i).padStart(6, '0')}`);
+    }
+    lines.push(`${oid} refs/heads/main`);
+    const header = sorted
+      ? '# pack-refs with: peeled fully-peeled sorted'
+      : '# pack-refs with: peeled fully-peeled';
+    const body = `${header}\n${lines.join('\n')}\n`;
+    expect(Buffer.byteLength(body)).toBeGreaterThan(4 * 1024 * 1024);
+    fs.rmSync(path.join(repo, '.git', 'refs', 'heads', 'main'));
+    fs.writeFileSync(path.join(repo, '.git', 'packed-refs'), body);
+  }
+
+  it('binary-searches a sorted packed-refs larger than the unsorted cap', () => {
+    const repo = initCommittedRepo('main');
+    writeBigPackedRefs(repo, true);
+    expectFast(repo, 'main');
+  });
+
+  it('falls back for an unsorted packed-refs larger than the scan cap', () => {
+    const repo = initCommittedRepo('main');
+    writeBigPackedRefs(repo, false);
+    expectFallback(repo);
+  });
+
+  it('resolves from the loose ref when packed-refs is empty', () => {
+    const repo = initCommittedRepo('main');
+    fs.writeFileSync(path.join(repo, '.git', 'packed-refs'), '');
+    expectFast(repo, 'main');
+  });
+
+  it('falls back when packed-refs is corrupt even though the loose ref is valid', () => {
+    const repo = initCommittedRepo('main');
+    const oid = runGit(repo, 'rev-parse', 'HEAD');
+    fs.writeFileSync(
+      path.join(repo, '.git', 'packed-refs'),
+      `# pack-refs with: peeled fully-peeled sorted\n${oid} refs/heads/main`,
+    );
+    expectFallback(repo);
+  });
+});

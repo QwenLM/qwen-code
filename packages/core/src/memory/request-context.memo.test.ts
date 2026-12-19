@@ -82,4 +82,37 @@ describe('request-context snapshot memoization and dedupe', () => {
     expect(history).toHaveLength(2);
     expect(history[0].parts).toHaveLength(2);
   });
+
+  it('refreshes recency for a non-oldest entry without evicting anything', () => {
+    for (const key of ['c0', 'c1', 'c2', 'c3']) {
+      getAutoMemorySnapshot([], key);
+    }
+    // A hit on a middle entry must reorder in place, not re-insert as a miss:
+    // a bypassed lookup would evict c0 and leave only three keys.
+    getAutoMemorySnapshot([], 'c1');
+    expect(getFormattedSnapshotCacheKeysForTesting()).toEqual([
+      'c0',
+      'c2',
+      'c3',
+      'c1',
+    ]);
+  });
+
+  it('formats the standard prefix with its trailing newline so history dedupes', () => {
+    const snapshot = getAutoMemorySnapshot([], 'catalog X')!;
+    expect(snapshot.text).toBe(
+      'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):\ncatalog X',
+    );
+    const history: Content[] = [{ role: 'user', parts: [snapshot] }];
+    expect(getAutoMemorySnapshot(history, 'catalog X')).toBeUndefined();
+  });
+
+  it('clears every cached key through the test reset helper', () => {
+    for (const key of ['x0', 'x1', 'x2']) {
+      getAutoMemorySnapshot([], key);
+    }
+    expect(getFormattedSnapshotCacheKeysForTesting()).toHaveLength(3);
+    resetFormattedSnapshotCacheForTesting();
+    expect(getFormattedSnapshotCacheKeysForTesting()).toEqual([]);
+  });
 });
