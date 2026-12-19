@@ -43,11 +43,7 @@ interface ExtensionActionsViewProps {
   onReload: () => void;
   /** Leave the detail and return to the list. */
   onExit: () => void;
-  /**
-   * Report the state an update settled on, so the parent's update-state map
-   * stops re-supplying the superseded "update available" value to a later
-   * mount of this view (leaving the detail and coming back remounts it).
-   */
+  /** Keep the list and reopened details in sync after a check or update. */
   onUpdateStateChange?: (name: string, state: ExtensionUpdateState) => void;
 }
 
@@ -202,11 +198,14 @@ export const ExtensionActionsView = ({
             const target =
               manager.getExtensionsForUpdate?.().find((e) => e.name === name) ??
               extension;
-            const checked = (await checkForExtensionUpdate(
-              target,
-              manager,
-            )) as string;
+            const checked = await checkForExtensionUpdate(target, manager);
             setCheckedUpdateState(checked);
+            if (
+              checked === ExtensionUpdateState.UP_TO_DATE ||
+              checked === ExtensionUpdateState.UPDATE_AVAILABLE
+            ) {
+              onUpdateStateChange?.(name, checked);
+            }
             if (checked === ExtensionUpdateState.UPDATE_AVAILABLE) {
               onStatus({
                 type: 'info',
