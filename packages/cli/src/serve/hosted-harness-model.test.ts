@@ -1639,6 +1639,7 @@ describe('Hosted Harness model boundary', () => {
       allowed: false,
     });
     expect(args?.[9]?.lspDisabled).toBe(true);
+    expect(args?.[9]?.localToolsDisabled).toBe(true);
   });
 
   it('returns complete no-tool model Parts without aliasing provider history', async () => {

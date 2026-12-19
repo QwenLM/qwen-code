@@ -7,26 +7,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
-import { createDebugLogger } from '../utils/debugLogger.js';
-import {
-  parseLineTolerantWithIntegrity,
-  read as readJsonl,
-} from '../utils/jsonl-utils.js';
-import {
-  isUnverifiableIdentityError,
-  openNoFollow,
-  openNoFollowWrite,
-} from '../utils/no-follow-open.js';
+import { openNoFollow, openNoFollowWrite } from '../utils/no-follow-open.js';
 import {
   buildTranscriptSummaryFromRustData,
   computeExcludedRequestIdsKey,
   usesReadlineUnicodeSeparators,
   type RustUsageTranscriptData,
 } from './usage-scanner.js';
+import {
+  loadPersistedUsageHistoryIncremental,
+  resetPersistedUsageHistoryIncrementalCacheForTesting,
+} from './usage-record-incremental-cache.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
-
-const debugLogger = createDebugLogger('USAGE_HISTORY');
 
 const version = 2;
 const filename = `usage-summary.v${version}.json`;
@@ -981,109 +973,16 @@ export async function writePersistedUsageSummaryCache(
   }
 }
 
-const history = new Map<
-  string,
-  { stamp: string; records: UsageSummaryRecord[] }
->();
 export function resetPersistedUsageHistoryCacheForTesting(): void {
-  history.clear();
+  resetPersistedUsageHistoryIncrementalCacheForTesting();
 }
-function stamp(st: fs.BigIntStats): string {
-  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-}
-/**
- * Freeze once at insert so every later hit can share the parsed rows. Cloning
- * per call would cost O(rows) of synchronous CPU on each dashboard read, which
- * dominates the cached-read budget at corpus size.
- */
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const nested of Object.values(value)) deepFreeze(nested);
-  }
-  return value;
-}
+
 export async function loadPersistedUsageHistoryCached(
   file: string,
   filter: (record: UsageSummaryRecord) => boolean,
 ): Promise<UsageSummaryRecord[]> {
-  const key = path.resolve(file);
-  let handle: fs.promises.FileHandle | undefined;
-  try {
-    handle = await openNoFollow(key, { nonBlocking: true });
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile()) {
-      // Opening a directory or FIFO read-only succeeds, so this gate is reached
-      // without an error. Base logged the EISDIR here; keep that artifact.
-      debugLogger.debug(
-        `loadPersistedUsageHistoryCached: '${key}' is not a regular file; treating the history as empty`,
-      );
-      return [];
-    }
-    const signature = stamp(before);
-    const cached = history.get(key);
-    if (cached && cached.stamp === signature) return cached.records;
-    history.delete(key);
-    const records: UsageSummaryRecord[] = [];
-    let parsedBytes = 0;
-    const stream = handle.createReadStream({ autoClose: false });
-    const reader = readline.createInterface({
-      input: stream,
-      crlfDelay: Infinity,
-    });
-    for await (const line of reader) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      parsedBytes += Buffer.byteLength(trimmed);
-      for (const row of parseLineTolerantWithIntegrity<UsageSummaryRecord>(
-        trimmed,
-        key,
-      ).records) {
-        if (filter(row)) records.push(row);
-      }
-    }
-    // The ledger is append-only and never compacted, so bound what stays
-    // resident; an oversized ledger keeps the read-and-release behaviour.
-    if (
-      before.ino !== 0n &&
-      records.length <= limits.maxEntries &&
-      parsedBytes <= maxBytes &&
-      signature === stamp(await handle.stat({ bigint: true }))
-    ) {
-      if (history.size >= 16) history.delete(history.keys().next().value!);
-      history.set(key, { stamp: signature, records: deepFreeze(records) });
-    }
-    return records;
-  } catch (error) {
-    history.delete(key);
-    // The authoritative ledger's writer follows symlinks on purpose, so a
-    // stricter read policy would leave it write-only: every load would see an
-    // empty history and re-append rebuilt records to a file it cannot read.
-    if (
-      (error as NodeJS.ErrnoException)?.code === 'ELOOP' ||
-      isUnverifiableIdentityError(error)
-    ) {
-      debugLogger.debug(
-        `loadPersistedUsageHistoryCached: '${key}' refused a no-follow open (${error}); reading it the way the writer opens it`,
-      );
-      try {
-        return (await readJsonl<UsageSummaryRecord>(key)).filter(filter);
-      } catch (fallbackError) {
-        debugLogger.debug(
-          `loadPersistedUsageHistoryCached: failed to read usage file '${key}' (${
-            (fallbackError as NodeJS.ErrnoException)?.code ?? 'unknown'
-          }): ${fallbackError}`,
-        );
-        return [];
-      }
-    }
-    debugLogger.debug(
-      `loadPersistedUsageHistoryCached: failed to read usage file '${key}' (${
-        (error as NodeJS.ErrnoException)?.code ?? 'unknown'
-      }): ${error}`,
-    );
-    return [];
-  } finally {
-    await handle?.close().catch(() => {});
-  }
+  return loadPersistedUsageHistoryIncremental(file, filter, {
+    maxEntries: limits.maxEntries,
+    maxBytes,
+  });
 }
