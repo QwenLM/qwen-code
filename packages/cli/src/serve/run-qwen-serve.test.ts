@@ -62,6 +62,12 @@ import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import * as nativeDirectoryPicker from './native-directory-picker.js';
 import * as localPathOpen from './local-path-open.js';
 import * as gitAvailability from './git-availability.js';
+import * as branchPreparation from './branch-worktree-preparation.js';
+import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
+import {
+  BASE_BRIDGE_SNAPSHOT,
+  makeRuntimeBridge,
+} from './runtime-bridge-test-fixture.js';
 import {
   loadServeFastPathEnvironment,
   resetServeFastPathHomeEnvBootstrapForTesting,
@@ -85,10 +91,7 @@ import {
   DEFAULT_MAX_JOURNAL_EVENTS,
   JOURNAL_GROWTH_HARD_CAP_BYTES,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
-import type {
-  BridgeDaemonStatusSnapshot,
-  HttpAcpBridge,
-} from '@qwen-code/acp-bridge/bridgeTypes';
+import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   ServeWorkspaceSkillsStatus,
   ServeWorkspaceSkillStatus,
@@ -177,27 +180,6 @@ afterAll(() => {
   }
   fs.rmSync(isolatedTestRuntimeDir, { recursive: true, force: true });
 });
-
-const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
-  limits: {
-    maxSessions: 20,
-    maxPendingPromptsPerSession: 5,
-    eventRingSize: 8_000,
-    eventRingMaxBytes: 8 * 1024 * 1024,
-    compactedReplayMaxBytes: 4 * 1024 * 1024,
-    maxJournalEvents: 10_000,
-    maxJournalBytes: 8 * 1024 * 1024,
-    journalGrowth: null,
-    channelIdleTimeoutMs: 0,
-    sessionIdleTimeoutMs: 1_800_000,
-    sessionPromptSettledCloseGraceMs: 0,
-  },
-  sessionCount: 0,
-  pendingPermissionCount: 0,
-  channelLive: true,
-  permissionPolicy: 'first-responder',
-  sessions: [],
-};
 
 describe('createBoundChannelDeliveryHandler', () => {
   const info = {
@@ -793,37 +775,6 @@ describe('createBoundChannelDeliveryHandler', () => {
     });
   });
 });
-
-function makeRuntimeBridge(): HttpAcpBridge {
-  return {
-    // The fake stands in for production bridges built through
-    // `createSpawnChannelFactory`, which carry the forwarding attestation.
-    mandatoryLeaseAttested: true,
-    spawnOrAttach: vi.fn(),
-    shutdown: vi.fn().mockResolvedValue(undefined),
-    killAllSync: vi.fn(),
-    getSession: vi.fn(),
-    getAllSessions: vi.fn().mockReturnValue([]),
-    publishWorkspaceEvent: vi.fn(),
-    getEventRing: vi.fn().mockReturnValue({ getAll: () => [] }),
-    resume: vi.fn(),
-    preheat: vi.fn().mockResolvedValue(undefined),
-    invokeWorkspaceCommand: vi.fn().mockResolvedValue({ configsFailed: 0 }),
-    sessionCount: 0,
-    pendingPermissionCount: 0,
-    activePromptCount: 0,
-    activeWork: false,
-    activeWorkCoverage: {
-      total: 0,
-      covered: 0,
-      onNegotiatedChannel: 0,
-      oldestCoveredReportAt: null,
-    },
-    lastActivityAt: null,
-    getDaemonStatusSnapshot: vi.fn().mockReturnValue(BASE_BRIDGE_SNAPSHOT),
-    isChannelLive: vi.fn().mockReturnValue(true),
-  } as unknown as HttpAcpBridge;
-}
 
 function makeLifecycleRuntimeBridge(): HttpAcpBridge {
   return {
@@ -8137,10 +8088,22 @@ describe('runQwenServe deployment profiles', () => {
         qwenCore.SessionService.prototype,
         'getWorktreeSessionPath',
       );
+      const recovery = vi.spyOn(
+        branchPreparation,
+        'recoverBranchWorktreePreparations',
+      );
       const attach = vi.spyOn(
         daemonHousekeeping,
         'attachServeDaemonHousekeeping',
       );
+      const createTracker = recoveryTracker.createBranchWorktreeRecoveryTracker;
+      const trackerFactory = vi
+        .spyOn(recoveryTracker, 'createBranchWorktreeRecoveryTracker')
+        .mockImplementation((options) => {
+          const tracker = createTracker(options);
+          vi.spyOn(tracker, 'schedule');
+          return tracker;
+        });
       const openaiLoggingDir = path.join(workspace, 'custom-openai-logs');
       let handle: RunHandle | undefined;
       let restoreBridge: (() => void) | undefined;
@@ -8181,17 +8144,34 @@ describe('runQwenServe deployment profiles', () => {
             bridge: makeRuntimeBridge(),
           });
         }
-        if (hosted) expect(chats).not.toHaveBeenCalled();
-        else expect(chats).toHaveBeenCalled();
         expect(attach).toHaveBeenCalledTimes(hosted ? 0 : 1);
-        if (!hosted) {
+        const tracker = trackerFactory.mock.results[0]?.value;
+        if (hosted) {
+          const scheduledCalls = tracker
+            ? vi.mocked(tracker.schedule).mock.calls.length
+            : 0;
+          expect(scheduledCalls).toBe(0);
+          await handle.close();
+          handle = undefined;
+          expect(recovery).not.toHaveBeenCalled();
+          expect(chats).not.toHaveBeenCalled();
+        } else {
+          expect(tracker).toBeDefined();
+          await vi.waitFor(() =>
+            expect(vi.mocked(tracker!.schedule)).toHaveBeenCalled(),
+          );
+          await vi.waitFor(() => expect(chats).toHaveBeenCalled());
+          expect(recovery).toHaveBeenCalled();
           expect(attach.mock.lastCall?.[3]).toBeTypeOf('function');
           expect(attach.mock.lastCall?.[4]).toBe(openaiLoggingDir);
+          expect(attach.mock.lastCall?.[5]).toBeDefined();
         }
       } finally {
         await handle?.close();
         restoreBridge?.();
+        trackerFactory.mockRestore();
         chats.mockRestore();
+        recovery.mockRestore();
         attach.mockRestore();
         fs.rmSync(workspace, { recursive: true, force: true });
       }
