@@ -435,4 +435,54 @@ describe('SessionOverviewPanel SubSessions view integration', () => {
       container!.querySelector('[data-web-shell-subsessions]'),
     ).not.toBeNull();
   });
+
+  it('keeps focus on the overview tab when switching to and from AI triage', async () => {
+    sessionsState = {
+      sessions: [makeSession('focus-session')],
+      loading: false,
+    };
+    renderPanel();
+    await flushAsync();
+    const tab = (view: string) =>
+      container!.querySelector<HTMLButtonElement>(
+        `#sessions-overview-tab-${view}`,
+      )!;
+    const selected = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-view][aria-selected="true"]',
+      );
+    const key = (view: string, keyName: string) => {
+      act(() => {
+        tab(view).focus();
+        tab(view).dispatchEvent(
+          new KeyboardEvent('keydown', { key: keyName, bubbles: true }),
+        );
+      });
+    };
+
+    key('sessions', 'ArrowRight');
+    await flushAsync();
+    expect(selected()).toBe(tab('subSessions'));
+    expect(document.activeElement).toBe(tab('subSessions'));
+
+    key('subSessions', 'ArrowRight');
+    await flushAsync();
+    expect(selected()).toBe(tab('supervisor'));
+    expect(document.activeElement).toBe(tab('supervisor'));
+
+    key('supervisor', 'ArrowLeft');
+    await flushAsync();
+    expect(selected()).toBe(tab('subSessions'));
+    expect(document.activeElement).toBe(tab('subSessions'));
+
+    act(() => click(tab('supervisor')));
+    await flushAsync();
+    expect(selected()).toBe(tab('supervisor'));
+    expect(document.activeElement).toBe(tab('supervisor'));
+
+    act(() => click(tab('sessions')));
+    await flushAsync();
+    expect(selected()).toBe(tab('sessions'));
+    expect(document.activeElement).toBe(tab('sessions'));
+  });
 });

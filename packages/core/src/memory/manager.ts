@@ -2633,6 +2633,15 @@ export class MemoryManager {
             deletedEntries: result.deletedEntries,
             dedupedEntries: result.dedupedEntries,
             splitEntries: result.splitEntries,
+            ...(result.shortenedEntries !== undefined
+              ? { shortenedEntries: result.shortenedEntries }
+              : {}),
+            ...(result.deferredEntries !== undefined
+              ? { deferredEntries: result.deferredEntries }
+              : {}),
+            ...(result.compactionReport !== undefined
+              ? { compactionReport: result.compactionReport }
+              : {}),
             keywordBackfilled: result.keywordBackfilled,
             lastDreamAt: now.toISOString(),
           },
@@ -2838,6 +2847,15 @@ export class MemoryManager {
           deletedEntries: result.deletedEntries,
           dedupedEntries: result.dedupedEntries,
           splitEntries: result.splitEntries,
+          ...(result.shortenedEntries !== undefined
+            ? { shortenedEntries: result.shortenedEntries }
+            : {}),
+          ...(result.deferredEntries !== undefined
+            ? { deferredEntries: result.deferredEntries }
+            : {}),
+          ...(result.compactionReport !== undefined
+            ? { compactionReport: result.compactionReport }
+            : {}),
           keywordBackfilled: result.keywordBackfilled,
         },
       });

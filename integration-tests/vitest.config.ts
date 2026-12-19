@@ -137,6 +137,9 @@ export default defineConfig({
         __dirname,
         '../packages/sdk-typescript/dist/index.mjs',
       ),
+      // The serve package's subpaths, as its exports map resolves them, so
+      // that a test here can mock a serve module by its package path.
+      '@qwen-code/serve': resolve(__dirname, '../packages/serve/dist'),
     },
   },
 });

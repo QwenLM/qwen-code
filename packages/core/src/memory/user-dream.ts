@@ -15,11 +15,19 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   diffDreamSnapshots,
   dreamRelativePaths,
+  restoreFailedDreamChanges,
   snapshotDreamFiles,
   validateDreamSnapshotChanges,
   type AutoMemoryDreamResult,
   type DreamSnapshotEntry,
 } from './dream.js';
+import {
+  buildDreamCompactionReport,
+  countShortenedDreamEntries,
+  emptyCompactionPlan,
+  formatDreamCompactionSummary,
+  measureDreamCompaction,
+} from './dream-compaction.js';
 import {
   applyDreamOperations,
   type AppliedDreamOperations,
@@ -274,15 +282,27 @@ export async function runManagedUserAutoMemoryDream(
     metadata.batchRound ?? 0,
     DEFAULT_USER_DREAM_DOCUMENT_LIMIT,
   );
+  const beforePlan = await measureDreamCompaction(memoryRoot, 'user');
   let agent;
   try {
     agent = await planUserAutoMemoryDreamByAgent(
       config,
       projectRoot,
       abortSignal,
-      batch.prompt,
+      {
+        batch: batch.prompt,
+        compactionPlan: beforePlan ?? emptyCompactionPlan(),
+      },
     );
   } catch (error) {
+    const partial = await snapshotDreamFiles(memoryRoot, 'user').catch(
+      () => undefined,
+    );
+    if (partial) {
+      await restoreFailedDreamChanges(memoryRoot, before, partial, undefined, {
+        skipPreviouslyInvalid: true,
+      });
+    }
     await fs
       .rm(path.join(memoryRoot, DREAM_OPERATIONS_FILENAME), { force: true })
       .catch(() => {});
@@ -296,7 +316,23 @@ export async function runManagedUserAutoMemoryDream(
   );
   try {
     const written = await snapshotDreamFiles(memoryRoot, 'user');
-    validateDreamSnapshotChanges(before, written, writtenPaths);
+    try {
+      validateDreamSnapshotChanges(before, written, writtenPaths);
+      validateDreamSnapshotChanges(before, written, undefined, {
+        skipPreviouslyInvalid: true,
+      });
+    } catch (validationError) {
+      await restoreFailedDreamChanges(
+        memoryRoot,
+        before,
+        written,
+        writtenPaths,
+      );
+      await restoreFailedDreamChanges(memoryRoot, before, written, undefined, {
+        skipPreviouslyInvalid: true,
+      });
+      throw validationError;
+    }
     abortSignal?.throwIfAborted();
     operations = await applyDreamOperations(
       memoryRoot,
@@ -319,13 +355,28 @@ export async function runManagedUserAutoMemoryDream(
   if (!abortSignal?.aborted) {
     await rebuildAutoMemoryIndexAtRoot(memoryRoot, 'user');
   }
-  const summary = agent.finalText?.trim().slice(0, 300) ?? 'completed';
   const reviewedCount = [
     ...dreamRelativePaths(memoryRoot, [
       ...(agent.filesRead ?? []),
       ...agent.filesTouched,
     ]),
   ].filter((key) => before.has(key) && !/^pinned\//i.test(key)).length;
+  const afterPlan = await measureDreamCompaction(memoryRoot, 'user');
+  const shortenedEntries = countShortenedDreamEntries(
+    before,
+    after,
+    writtenPaths,
+  );
+  const compactionReport =
+    beforePlan && afterPlan
+      ? buildDreamCompactionReport({
+          beforePlan,
+          afterPlan,
+          shortenedEntries,
+          mergedEntries: operations.dedupedEntries,
+          deletedEntries: changes.deletedEntries,
+        })
+      : undefined;
   const result: AutoMemoryDreamResult = {
     ...changes,
     ...(!batch.coversAll && {
@@ -333,7 +384,17 @@ export async function runManagedUserAutoMemoryDream(
     }),
     dedupedEntries: operations.dedupedEntries,
     splitEntries: operations.splitEntries,
-    systemMessage: `Managed User Memory dream: ${summary}`,
+    shortenedEntries,
+    ...(compactionReport && {
+      deferredEntries: compactionReport.deferredEntries,
+      compactionReport,
+    }),
+    systemMessage: compactionReport
+      ? formatDreamCompactionSummary(
+          'Managed User Memory dream',
+          compactionReport,
+        )
+      : 'Managed User Memory dream: compaction metrics unavailable.',
   };
 
   return result;

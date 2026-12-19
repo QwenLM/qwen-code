@@ -7587,10 +7587,6 @@ export function WebShellSidebar({
           hasPrBadge,
           goalMarker: activeGoalMarker,
           scheduledTaskMarker,
-          attention,
-          retryingBadge,
-          secondaryStatusBadge,
-          needsContinuation,
           worktreeLabel,
         });
       return withDetails(
