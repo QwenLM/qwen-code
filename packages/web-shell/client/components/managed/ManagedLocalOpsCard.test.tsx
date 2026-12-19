@@ -425,6 +425,25 @@ describe('ManagedLocalOpsCard', () => {
     expect(logPre).toContain('text-align: left');
   });
 
+  it('lets every ancestor of the log pane shrink so a long line scrolls inside the pane', () => {
+    const css = readFileSync(
+      resolve(__dirname, 'ManagedLocalOpsCard.module.css'),
+      'utf8',
+    );
+    const block = (selector: string) => {
+      const start = css.indexOf(selector);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf('}', start) + 1);
+    };
+    // `.logPre` is a scroll container, but a flex/grid item defaults to
+    // min-width:auto, so one long log line widens the dialog instead.
+    for (const selector of ['.panel {', '.logsSection {', '.subcard {']) {
+      expect(block(selector)).toContain('min-width: 0');
+    }
+    expect(block('.logPre {')).toContain('overflow: auto');
+    expect(block('.logPre {')).toContain('white-space: pre');
+  });
+
   it('hides cleanly when the daemon returns 404 for /managed/local/ops/status', async () => {
     const request = vi.fn(
       async () => new Response('not found', { status: 404 }),

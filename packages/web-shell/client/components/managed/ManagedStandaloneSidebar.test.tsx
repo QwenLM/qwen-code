@@ -786,6 +786,8 @@ it('hides the local service status entry on external gateways and opens ManagedL
   expect(dialog?.textContent).toContain('Local Managed runtime');
   expect(dialog?.textContent).toContain('Ready (UP)');
   expect(dialog?.textContent).toContain('Accepting work');
+  // The primitive's own sm:max-w-sm wins over an unprefixed max-w-3xl.
+  expect(dialog?.className).toContain('sm:max-w-3xl');
 
   // Close the dialog, collapse the sidebar, and verify the visible folded rail icon reopens it.
   const closeButton = Array.from(

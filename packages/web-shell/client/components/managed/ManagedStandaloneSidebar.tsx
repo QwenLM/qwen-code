@@ -383,8 +383,10 @@ export function ManagedStandaloneSidebar({
         </SidebarShell>
       </div>
       {renderLocalOps && (
+        // The primitive caps width at sm:max-w-sm, so the wider dialog has to
+        // override it at the same breakpoint rather than unprefixed.
         <Dialog open={localOpsOpen} onOpenChange={setLocalOpsOpen}>
-          <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+          <DialogContent className="max-h-[85vh] sm:max-w-3xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('managedLocalOps.title')}</DialogTitle>
               <DialogDescription>
