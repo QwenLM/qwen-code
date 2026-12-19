@@ -19,11 +19,7 @@ import {
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
-import {
-  CONTAINER_SANDBOX_NO_PROXY,
-  fakeServerHostOptions,
-  IS_CONTAINER_SANDBOX,
-} from '../test-helper.js';
+import { fakeModelOptions, fakeServerHostOptions } from '../test-helper.js';
 import {
   assertSuccessfulCompletion,
   createMCPServer,
@@ -35,27 +31,21 @@ import {
   SDKTestHelper,
 } from './test-helper.js';
 
-const LOCAL_NO_PROXY = IS_CONTAINER_SANDBOX
-  ? CONTAINER_SANDBOX_NO_PROXY
-  : '127.0.0.1,localhost';
 const RELEASE_MODEL = 'sdk-release-model';
 
 function sdkOptions(cwd: string, baseUrl: string) {
   const home = join(cwd, 'isolated-home');
+  const fake = fakeModelOptions(baseUrl);
   return {
     ...createSharedTestOptions(),
+    ...fake,
     cwd,
-    authType: 'openai' as const,
     model: RELEASE_MODEL,
     env: {
+      ...fake.env,
       QWEN_HOME: home,
       QWEN_RUNTIME_DIR: join(home, 'runtime'),
-      NO_PROXY: LOCAL_NO_PROXY,
-      no_proxy: LOCAL_NO_PROXY,
       OPENAI_API_KEY: 'sdk-release-key',
-      OPENAI_BASE_URL: baseUrl,
-      OPENAI_MODEL: 'sdk-release-default-model',
-      QWEN_MODEL: 'sdk-release-default-model',
     },
   };
 }
