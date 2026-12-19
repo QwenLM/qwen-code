@@ -247,6 +247,7 @@ test('opens PR in docked right panel from chat link, expands comments, adds to c
     .fill('Verified locally, merging shortly.');
   await panel.getByTestId('pr-discussion-composer-submit').click();
   await expect(panel).toContainText('Verified locally, merging shortly.');
+  expect(hits.commentsPost).toHaveLength(1);
   expect(hits.commentsPost[0]).toMatchObject({
     body: { body: 'Verified locally, merging shortly.' },
   });

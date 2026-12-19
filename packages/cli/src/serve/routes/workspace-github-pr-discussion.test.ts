@@ -107,15 +107,16 @@ const okResolve = (
   ...o,
 });
 
+const POSTED_COMMENT = {
+  id: '987654',
+  author: 'wenshao',
+  createdAt: '2026-12-19T12:00:00Z',
+  body: 'Posted comment',
+  url: `${PR_URL}#issuecomment-987654`,
+};
 const okComment = (): CreateGitHubPullRequestCommentResult => ({
   kind: 'ok',
-  comment: {
-    id: '987654',
-    author: 'wenshao',
-    createdAt: '2026-12-19T12:00:00Z',
-    body: 'Posted comment',
-    url: `${PR_URL}#issuecomment-987654`,
-  },
+  comment: POSTED_COMMENT,
 });
 
 function createApp(
@@ -302,6 +303,11 @@ describe('workspace-github-pr-discussion routes', () => {
     expect(refreshed.body.fetchedAt).toBe(6000);
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(2);
 
+    // A different gh env fingerprint must not reuse another token's entry.
+    secondary.env.effectiveEnv['GH_TOKEN'] = 'token-b';
+    await getD('secondary', '?repo=QwenLM/qwen-code&before=CURSOR_50');
+    expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(3);
+
     fetchWorkspaceDiscussion.mockResolvedValueOnce({
       kind: 'error',
       reason: 'timed_out',
@@ -321,22 +327,11 @@ describe('workspace-github-pr-discussion routes', () => {
       isAllowedHost: async (host) => host === 'github.com',
     });
     const base = '/workspaces/primary/github/prs';
+    const wsD = (ws: string) => `/workspaces/${ws}/github/prs/42/discussion`;
     for (const [p, status, code] of [
-      [
-        `/workspaces/${encodeURIComponent('/missing')}/github/prs/42/discussion`,
-        400,
-        'workspace_mismatch',
-      ],
-      [
-        '/workspaces/untrusted/github/prs/42/discussion',
-        403,
-        'untrusted_workspace',
-      ],
-      [
-        '/workspaces/closed/github/prs/42/discussion',
-        503,
-        'workspace_runtime_unavailable',
-      ],
+      [wsD(encodeURIComponent('/missing')), 400, 'workspace_mismatch'],
+      [wsD('untrusted'), 403, 'untrusted_workspace'],
+      [wsD('closed'), 503, 'workspace_runtime_unavailable'],
       [`${base}/0/discussion`, 400, undefined],
       [`${base}/42/discussion?before=has%20space`, 400, undefined],
       [`${base}/42/discussion?before=a&before=b`, 400, undefined],
@@ -376,17 +371,21 @@ describe('workspace-github-pr-discussion routes', () => {
         .post(`/workspaces/${ws}/github/prs/42/comments${q}`)
         .send(body);
 
+    const getD = (ws: string) =>
+      request(app).get(`/workspaces/${ws}/github/prs/42/discussion`);
     expect(mutateCalls).toEqual([{ strict: true }]);
-    expect(
-      (await request(app).get('/workspaces/secondary/github/prs/42/discussion'))
-        .status,
-    ).toBe(200);
+    expect((await getD('secondary')).status).toBe(200);
     const posted = await postC('secondary', {
       body: 'Thanks!\n\nLGTM.',
       repo: 'QwenLM/qwen-code',
     });
     expect(posted.status).toBe(201);
-    expect(posted.body.comment.id).toBe('987654');
+    expect(posted.body).toEqual({
+      v: 1,
+      workspaceCwd: secondary.workspaceCwd,
+      prNumber: 42,
+      comment: POSTED_COMMENT,
+    });
     expect(resolvePullRequestUrl).toHaveBeenCalledWith(
       secondary.workspaceCwd,
       42,
@@ -404,10 +403,7 @@ describe('workspace-github-pr-discussion routes', () => {
       }),
     );
     expect(onPrMutated).toHaveBeenCalledWith(secondary.workspaceCwd, 42);
-    expect(
-      (await request(app).get('/workspaces/secondary/github/prs/42/discussion'))
-        .status,
-    ).toBe(200);
+    expect((await getD('secondary')).status).toBe(200);
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(2);
 
     resolvePullRequestUrl.mockClear();
@@ -469,6 +465,16 @@ describe('workspace-github-pr-discussion routes', () => {
       fs.realpathSync(subDir),
       expect.objectContaining({ body: 'From subdir' }),
     );
+
+    // A resolved PR whose number differs from the request must never be written.
+    const writesBefore = createComment.mock.calls.length;
+    resolvePullRequestUrl.mockResolvedValueOnce(
+      okResolve({ number: 43, url: PR_URL.replace('/42', '/43') }),
+    );
+    const mismatch = await postC('primary', { body: 'Hi' });
+    expect(mismatch.status).not.toBe(201);
+    expect(JSON.stringify(mismatch.body)).toContain('invalid pull request URL');
+    expect(createComment.mock.calls.length).toBe(writesBefore);
 
     createComment.mockResolvedValueOnce({
       kind: 'error',

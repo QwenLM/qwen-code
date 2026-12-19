@@ -8,8 +8,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createElement } from 'react';
+import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as realPrLink from './pr-link';
 import * as stubPrLink from './pr-link.transcript-stub';
@@ -23,14 +23,9 @@ import {
   usePrChatInserter,
   usePrLinkOpener,
   type OpenPrPanelRequest,
-  type PrChatInserter,
-  type PrLinkOpener,
 } from './pr-link';
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
-const cleanups: Array<() => void> = [];
-afterEach(() => cleanups.splice(0).forEach((fn) => fn()));
+afterEach(cleanup);
 
 describe('pr-link', () => {
   it('parses canonical, normalized, /files, /commits, GHES, and fragment PR URLs', () => {
@@ -136,10 +131,7 @@ describe('pr-link', () => {
     const received: OpenPrPanelRequest[] = [];
     const onEvent = (e: Event) =>
       received.push((e as CustomEvent<OpenPrPanelRequest>).detail);
-    window.addEventListener(OPEN_PR_PANEL_EVENT, onEvent);
-    cleanups.push(() =>
-      window.removeEventListener(OPEN_PR_PANEL_EVENT, onEvent),
-    );
+    window.addEventListener(OPEN_PR_PANEL_EVENT, onEvent, { once: true });
     const req: OpenPrPanelRequest = {
       prNumber: 21419,
       prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
@@ -171,42 +163,31 @@ describe('pr-link', () => {
       expect(shouldInterceptPrLinkClick({ ...base, ...mod })).toBe(false);
     }
 
-    let opener: PrLinkOpener | null = null;
-    let inserter: PrChatInserter | null = null;
-    function Probe() {
-      opener = usePrLinkOpener();
-      inserter = usePrChatInserter();
-      return null;
-    }
-    const mount = (node: ReturnType<typeof createElement>) => {
-      const el = document.createElement('div');
-      document.body.appendChild(el);
-      const r = createRoot(el);
-      act(() => r.render(node));
-      cleanups.push(() => {
-        act(() => r.unmount());
-        el.remove();
-      });
-    };
-    mount(createElement(Probe));
-    expect(opener).toBeNull();
-    expect(inserter).toBeNull();
+    const useProbe = () => ({
+      opener: usePrLinkOpener(),
+      inserter: usePrChatInserter(),
+    });
+    const bare = renderHook(useProbe);
+    expect(bare.result.current.opener).toBeNull();
+    expect(bare.result.current.inserter).toBeNull();
+    bare.unmount();
 
     const openerFn = vi.fn(() => true);
     const inserterFn = vi.fn();
-    mount(
-      createElement(
-        PrLinkOpenerContext.Provider,
-        { value: openerFn },
+    const wired = renderHook(useProbe, {
+      wrapper: ({ children }) =>
         createElement(
-          PrChatInsertContext.Provider,
-          { value: inserterFn },
-          createElement(Probe),
+          PrLinkOpenerContext.Provider,
+          { value: openerFn },
+          createElement(
+            PrChatInsertContext.Provider,
+            { value: inserterFn },
+            children,
+          ),
         ),
-      ),
-    );
-    expect(opener).toBe(openerFn);
-    expect(inserter).toBe(inserterFn);
+    });
+    expect(wired.result.current.opener).toBe(openerFn);
+    expect(wired.result.current.inserter).toBe(inserterFn);
 
     expect(Object.keys(stubPrLink).sort()).toEqual(
       Object.keys(realPrLink).sort(),

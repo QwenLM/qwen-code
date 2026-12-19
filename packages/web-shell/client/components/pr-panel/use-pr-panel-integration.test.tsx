@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
@@ -49,6 +50,10 @@ import {
 } from '../../test/pr-panel-fixtures';
 
 afterEach(cleanup);
+
+const enTree = (node: ReactNode) => (
+  <I18nProvider initialLanguage="en">{node}</I18nProvider>
+);
 
 const mockWorkspaceJsonRequest = vi.fn();
 const mockWorkspaceGitHubPullRequestFiles = vi.fn();
@@ -294,13 +299,13 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     );
 
     const { unmount } = render(
-      <I18nProvider initialLanguage="en">
+      enTree(
         <PrChatInsertContext.Provider value={insertChatText}>
           <PrPanelTabMetaContext.Provider value={updateTabMeta}>
             <PrPanelTabHost tab={tab} />
           </PrPanelTabMetaContext.Provider>
-        </PrChatInsertContext.Provider>
-      </I18nProvider>,
+        </PrChatInsertContext.Provider>,
+      ),
     );
     await waitFor(() =>
       expect(screen.getByText('Newest S2 comment.')).toBeTruthy(),
@@ -353,11 +358,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       features: [WORKSPACE_GITHUB_PR_DECISION_CAPABILITY],
     };
     mockWorkspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
-    render(
-      <I18nProvider initialLanguage="en">
-        <PrPanelTabHost tab={tab} />
-      </I18nProvider>,
-    );
+    render(enTree(<PrPanelTabHost tab={tab} />));
     await waitFor(() =>
       expect(screen.getByText('Fallback recent comment.')).toBeTruthy(),
     );
@@ -401,8 +402,8 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       opener?: PrLinkOpener,
       readOnly?: boolean,
       onActionTriggered?: () => void,
-    ) => (
-      <I18nProvider initialLanguage="en">
+    ) =>
+      enTree(
         <PrLinkOpenerContext.Provider value={opener ?? null}>
           <SessionDetailsContent
             session={session}
@@ -411,9 +412,8 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
             readOnly={readOnly}
             onActionTriggered={onActionTriggered}
           />
-        </PrLinkOpenerContext.Provider>
-      </I18nProvider>
-    );
+        </PrLinkOpenerContext.Provider>,
+      );
     const { rerender, unmount } = render(
       renderSession(openPrLink, false, onAction),
     );
@@ -437,7 +437,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     unmount();
 
     render(
-      <I18nProvider initialLanguage="en">
+      enTree(
         <PrLinkOpenerContext.Provider value={openPrLink}>
           <GitHubPrDetailView
             pr={{
@@ -461,8 +461,8 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
             onBack={vi.fn()}
             onActionTriggered={onAction}
           />
-        </PrLinkOpenerContext.Provider>
-      </I18nProvider>,
+        </PrLinkOpenerContext.Provider>,
+      ),
     );
     fireEvent.click(await screen.findByTestId('pr-detail-open-in-panel'));
     expect(openPrLink).toHaveBeenLastCalledWith({

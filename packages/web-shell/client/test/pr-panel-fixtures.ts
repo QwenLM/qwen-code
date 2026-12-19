@@ -20,7 +20,7 @@ export const SAMPLE_HEAD_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
 const isoAgo = (sec: number) =>
   new Date((SAMPLE_NOW_SECONDS - sec) * 1000).toISOString();
 
-export const makeSampleDecision = (
+const sampleDecision = (
   o: Partial<DaemonGitHubPrDecision> = {},
 ): DaemonGitHubPrDecision => ({
   viewerPermission: 'maintain',
@@ -106,7 +106,7 @@ export const makeSampleDecisionResponse = (
   v: 1,
   workspaceCwd: '/repo',
   fetchedAt: SAMPLE_NOW_SECONDS * 1000,
-  decision: makeSampleDecision(d),
+  decision: sampleDecision(d),
   automationReports: [
     {
       id: 'rule:verifier',

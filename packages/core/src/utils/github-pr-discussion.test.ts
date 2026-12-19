@@ -190,8 +190,9 @@ describe('github-pr-discussion', () => {
   });
 
   it('parses metadata, merges sorted comments+reviews, skips empty/PENDING reviews, and parses threads', () => {
+    // createdAt stays distinct from submittedAt so precedence is observable.
     const review = (
-      id: string,
+      id: string | undefined,
       state: string,
       author: string,
       ts: string,
@@ -201,7 +202,7 @@ describe('github-pr-discussion', () => {
       id,
       state,
       author: { login: author },
-      createdAt: ts,
+      createdAt: '2026-12-17T00:00:00Z',
       submittedAt: ts,
       body,
       ...extra,
@@ -211,6 +212,14 @@ describe('github-pr-discussion', () => {
         reviews: {
           pageInfo: { hasPreviousPage: false },
           nodes: [
+            review(
+              undefined,
+              'APPROVED',
+              'erin',
+              '2026-12-17T08:00:00Z',
+              'db-id review',
+              { fullDatabaseId: 90210 },
+            ),
             review('PRR_1', 'APPROVED', 'alice', '2026-12-17T09:00:00Z', '', {
               authorAssociation: 'OWNER',
               url: `${PR_URL}#pullrequestreview-101`,
@@ -242,6 +251,14 @@ describe('github-pr-discussion', () => {
                 commit: { oid: HEAD_SHA },
               },
             ),
+            review(
+              'PRR_NO_SUBMIT',
+              'APPROVED',
+              'frank',
+              '',
+              'created fallback',
+              { submittedAt: undefined, createdAt: '2026-12-17T11:00:00Z' },
+            ),
           ],
         },
       }),
@@ -264,19 +281,25 @@ describe('github-pr-discussion', () => {
     expect(d.bodyTruncated).toBeUndefined();
     expect(d.reviewsTruncated).toBeUndefined();
     expect(d.reviewThreadsTruncated).toBeUndefined();
-    // Chronological merge with id tie-break at 10:00Z.
+    // Chronological merge with id tie-break at 10:00Z; id falls back to
+    // fullDatabaseId when the GraphQL node id is absent.
     expect(d.comments.map((c) => [c.id, c.kind, c.state])).toEqual([
+      ['90210', 'review', 'APPROVED'],
       ['PRR_1', 'review', 'APPROVED'],
       ['IC_2', 'issue_comment', undefined],
       ['PRR_COMMENT_TEXT', 'review', 'COMMENTED'],
+      ['PRR_NO_SUBMIT', 'review', 'APPROVED'],
     ]);
-    expect(d.comments[0]).toMatchObject({
+    // submittedAt (09:00Z) wins over createdAt (00:00Z).
+    expect(d.comments[1]).toMatchObject({
       author: 'alice',
       authorAssociation: 'OWNER',
       createdAt: '2026-12-17T09:00:00Z',
       commitOid: HEAD_SHA,
       body: '',
     });
+    // Without submittedAt, createdAt is the fallback.
+    expect(d.comments[4]?.createdAt).toBe('2026-12-17T11:00:00Z');
     expect(d.reviewThreads).toEqual([
       {
         id: 'PRRT_1',
