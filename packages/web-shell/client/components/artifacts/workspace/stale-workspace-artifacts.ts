@@ -1,5 +1,11 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
-import type { ArtifactPanelTab } from './ArtifactPanel';
+import type { ArtifactPanelTab } from '../ArtifactPanel';
 
 /**
  * Drops cached workspace artifact rows that a refreshed listing no longer
