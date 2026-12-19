@@ -18,6 +18,7 @@ export function createInteractionCompletion({
   agentOutput,
   endInteractionSpan,
   getActiveInteractionSpan,
+  finishTiming,
   deferTruncated,
   clearStart,
   hasStructuredOutputSchema,
@@ -29,6 +30,7 @@ export function createInteractionCompletion({
   agentOutput: Pick<AgentOutputMessageCapture, 'writeToSpan'>;
   endInteractionSpan: typeof EndInteractionSpan;
   getActiveInteractionSpan: typeof GetActiveInteractionSpan;
+  finishTiming?: (status: 'ok' | 'error' | 'cancelled') => void;
   deferTruncated?: boolean;
   clearStart: () => void;
   hasStructuredOutputSchema: () => boolean;
@@ -44,6 +46,11 @@ export function createInteractionCompletion({
       clearStart();
       return;
     }
+    const structuredOutputMissing =
+      status === 'ok' &&
+      hasStructuredOutputContract() &&
+      hasStructuredOutputSchema();
+    finishTiming?.(structuredOutputMissing ? 'error' : status);
     const interactionOwner = getInteractionOwner();
     if (
       interactionOwner &&
@@ -51,14 +58,9 @@ export function createInteractionCompletion({
     ) {
       return;
     }
-    const ownsStructuredOutputContract = hasStructuredOutputContract();
     clearStart();
     if (!interactionOwner) return;
-    if (
-      status === 'ok' &&
-      ownsStructuredOutputContract &&
-      hasStructuredOutputSchema()
-    ) {
+    if (structuredOutputMissing) {
       endInteractionSpan('error', {
         promptId,
         errorMessage: 'model did not produce structured output',

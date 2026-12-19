@@ -58,6 +58,7 @@ import {
   dedupeManagedRuntimesByBridge,
   type DaemonMetricsBucket,
   type DaemonSlowRouteSummary,
+  type DaemonTurnTimingSummary,
 } from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
@@ -73,6 +74,10 @@ import {
   applyHostMemoryToIssues,
   type HostMemorySnapshot,
 } from './host-memory-monitor.js';
+import {
+  buildHostResourceIssues,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -98,7 +103,11 @@ export {
 // Re-export so downstream consumers (server.ts, routes, the SDK type mirror)
 // import the bucket shape from the status module alongside the rest of the
 // response contract, matching how DaemonPerfSnapshot is sourced.
-export type { DaemonMetricsBucket, DaemonSlowRouteSummary };
+export type {
+  DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
+  DaemonTurnTimingSummary,
+};
 
 const DEFAULT_LISTENER_MAX_CONNECTIONS = 256;
 const SECTION_TIMEOUT_MS = 1_000;
@@ -155,6 +164,13 @@ export interface DaemonStatusIssue {
     | 'daemon_host_memory_critical'
     | 'daemon_disk_low'
     | 'daemon_disk_critical'
+    | 'daemon_fd_high'
+    | 'daemon_fd_critical'
+    | 'daemon_inotify_high'
+    | 'daemon_inotify_critical'
+    | 'daemon_process_tree_memory_high'
+    | 'daemon_process_tree_memory_critical'
+    | 'daemon_acp_rpc_timeouts_high'
     | 'system_overloaded'
     | 'native_scanner_unavailable';
   severity: IssueSeverity;
@@ -222,7 +238,8 @@ export interface BuildDaemonStatusOptions {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
-  /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
+  getTurnTiming?: () => DaemonTurnTimingSummary;
+  /** When false, omit `runtime.metrics` (`series`, `slowRoutes`, `turnTiming`). Defaults to true. */
   includeMetrics?: boolean;
   /**
    * Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`.
@@ -233,6 +250,7 @@ export interface BuildDaemonStatusOptions {
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot | undefined;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
@@ -605,6 +623,7 @@ interface DaemonStatusRuntime {
   loadAdmission?: LoadAdmissionSnapshot;
   hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
@@ -616,6 +635,7 @@ interface DaemonStatusRuntime {
   metrics?: {
     series: DaemonMetricsBucket[];
     slowRoutes?: DaemonSlowRouteSummary[];
+    turnTiming?: DaemonTurnTimingSummary;
   };
   activity: {
     activePrompts: number;
@@ -1369,6 +1389,13 @@ export async function buildDaemonStatusResponse(
     // in sync with daemon_disk_low / daemon_disk_critical.
     issues.push(diskSpaceIssue);
   }
+  const rawHostResourceLimitsSnapshot = input.getHostResourceLimitsSnapshot?.();
+  const hostResourceLimitsSnapshot = rawHostResourceLimitsSnapshot?.enabled
+    ? rawHostResourceLimitsSnapshot
+    : undefined;
+  if (hostResourceLimitsSnapshot) {
+    issues.push(...buildHostResourceIssues(hostResourceLimitsSnapshot));
+  }
 
   const activity: DaemonStatusRuntime['activity'] = {
     activePrompts:
@@ -1402,6 +1429,7 @@ export async function buildDaemonStatusResponse(
       loadAdmission: loadAdmissionSnapshot,
       hostMemory: hostMemorySnapshot,
       diskSpace: diskSpaceSnapshot,
+      hostResources: hostResourceLimitsSnapshot,
     });
   }
 
@@ -1604,7 +1632,14 @@ export async function buildDaemonStatusResponse(
       ...(() => {
         if (input.includeMetrics === false) return {};
         const slowRoutes = input.getSlowRoutes?.();
-        if (!input.getMetricsSeries && slowRoutes === undefined) return {};
+        const turnTiming = input.getTurnTiming?.();
+        if (
+          !input.getMetricsSeries &&
+          slowRoutes === undefined &&
+          turnTiming === undefined
+        ) {
+          return {};
+        }
         const rawSeries = input.getMetricsSeries
           ? input.getMetricsSeries()
           : [];
@@ -1618,6 +1653,7 @@ export async function buildDaemonStatusResponse(
           metrics: {
             series,
             ...(slowRoutes !== undefined ? { slowRoutes } : {}),
+            ...(turnTiming !== undefined ? { turnTiming } : {}),
           },
         };
       })(),
@@ -1629,6 +1665,9 @@ export async function buildDaemonStatusResponse(
         : {}),
       ...(hostMemorySnapshot ? { hostMemory: hostMemorySnapshot } : {}),
       ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
+      ...(hostResourceLimitsSnapshot
+        ? { hostResources: hostResourceLimitsSnapshot }
+        : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }
         : {}),

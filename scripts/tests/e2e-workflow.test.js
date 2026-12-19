@@ -203,11 +203,35 @@ describe('TUI product evidence', () => {
       ['component', 'render'],
     ],
     [
+      'packages/serve/src/support/utils/terminal-text.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/terminal-text.test.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/export-transcript-document.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/markdown.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ['component'],
+    ],
+    [
       'packages/serve/src/support/ui/voice/voice-stream-session.ts',
       ['component', 'recovery'],
     ],
     [
       'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.test.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/history-gap-notice.ts',
       ['component', 'recovery'],
     ],
     [

@@ -641,7 +641,7 @@ integration-tests/fixtures/chat-transcript-contract/v1/
     └── manifest.schema.json
 ```
 
-V1 schema 的唯一生产副本仍位于 `packages/cli/src/ui/utils/export/export-transcript-document-v1.schema.json`。integration gate 直接读取该文件；fixture 不再复制第二份容易漂移的 schema。该文件不被改写；V2 schema 在导出工厂中从它派生，区分版本标识并仅对既有 `userBlock` 增加受限的 `meta.source`，其余结构与安全策略继承不变。
+V1 schema 的唯一生产副本仍位于 `packages/serve/src/support/ui/utils/export/export-transcript-document-v1.schema.json`。integration gate 直接读取该文件；fixture 不再复制第二份容易漂移的 schema。该文件不被改写；V2 schema 在导出工厂中从它派生，区分版本标识并仅对既有 `userBlock` 增加受限的 `meta.source`，其余结构与安全策略继承不变。
 
 规则：
 

@@ -1143,6 +1143,20 @@ describe('qwen-triage tmux workflow', () => {
     expect(
       matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
     ).toBe(true);
+    // So do the text helpers that moved out of textUtils.
+    expect(matches(['packages/serve/src/support/utils/terminal-text.ts'])).toBe(
+      true,
+    );
+    // So does the history gap notice, which moved with the ACP history replay.
+    expect(
+      matches(['packages/serve/src/support/ui/utils/history-gap-notice.ts']),
+    ).toBe(true);
+    // So do the session export modules.
+    expect(
+      matches([
+        'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ]),
+    ).toBe(true);
     // So do the moved voice modules.
     for (const file of [
       'packages/serve/src/support/ui/voice/voice-stream-session.ts',

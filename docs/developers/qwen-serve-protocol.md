@@ -1133,6 +1133,39 @@ sidecar runtime token. It exits `1` when the report carries errors or when every
 requested category was skipped, and prints `Daemon cleanup incomplete (every
 category was skipped)` in that case rather than claiming a completed reclaim.
 
+### `GET /daemon/storage/inventory`
+
+Read-only, bounded inventory of daemon-managed storage and reclaimable space
+under global `~/.qwen` and every registered workspace. Ownership is
+process-global; like `/daemon/cleanup`, it carries no capability tag and is
+restricted to the primary listener and its daemon runtime credential (any other
+listener or credential returns `403 storage_inventory_connection_unsupported`).
+Not registered under the `hosted-harness` profile.
+
+Query parameters:
+
+- `topN` (optional integer `1`–`100`, default `10`): maximum entries returned per
+  ranked list (`worktrees`, `largeTranscripts`, `backups`).
+- `maxDurationMs` (optional integer `1`–`60000`, default `3000`): time budget
+  for the walk; when the time, entry, or depth budget is hit (or the client
+  disconnects), the scan stops early and sets `truncated: true`.
+
+Unknown query keys or out-of-range values return
+`400 invalid_storage_inventory_query`. An unexpected failure returns
+`500 daemon_storage_inventory_failed`. Responses set `Cache-Control: no-store`
+and return `{ generatedAt, truncated, qwenHome, topLevelDirs, worktrees,
+largeTranscripts, backups, reclaimableSummary }`. Each `worktrees[]` entry
+separates total bytes from `reclaimableBytes` (`node_modules` and `dist`) and
+marks `inUse` (`registered-workspace` / `active-session`).
+
+### `POST /workspaces/:workspaceId/session-supervisor/triage` and `POST /workspaces/:workspaceId/session-supervisor/follow-up`
+
+Both require strict mutation authorization and the primary daemon credential on the primary listener (or open primary mode). They operate only on the selected trusted runtime, never on a fallback. Responses are `no-store`.
+
+Triage accepts `{ modelServiceId: string, registryRouteKey: string, sessionIds: string[], roundId?: string }` (1–24 distinct IDs). Pin the registered endpoint with the `registryRouteKey` shown by the selected workspace's providers response; a changed endpoint requires a new selection. Only on explicit request, complete idle evidence can be sent to the selected compatible model without tools or Inbox history. Returns `{ items: { workspaceId: string, sessionId: string, version: string, category: 'decision' | 'followup' | 'waiting' | 'running' | 'completed' | 'unknown', reason: string, diagnostic?: 'insufficient' | 'uncertain' | 'rateLimited' | 'timeout' | 'unavailable' | 'invalid', excerpted?: true, canFollowUp?: true, followUpIntent?: 'clarify_blocker' | 'check_delivery' }[], roundId?: string }`. Reasons are display data only. Omit `roundId` for a single request; for multi-batch rounds pass `roundId: 'new'` and echo the returned UUID on later batches (15-minute expiry, up to 100 distinct IDs, only retryable failures reopen). Invalid input: 400; unavailable selection: 403; changed evidence or round: 409; overlapping analysis: 429; analysis failure: 502; timeout: 504.
+
+Follow-up accepts `{ sessionId: string, version: string, prompt: string, confirmed: true }` only after explicit human confirmation of the target and user-entered text (1–4000 trimmed UTF-16 units). Require `canFollowUp` and the latest single-use version. A new analysis or daemon restart invalidates it. The target must still be uniquely live, idle, unwatched and unchanged. `{ status: 'sent' }` means ordinary prompt admission, not completion or read-only execution. Existing session permissions apply. Stale, duplicate or ineligible attempts return 409 `stale`; unavailable admission returns 503 `unavailable`. Do not automatically retry.
+
 ### `GET /daemon/inbox/agent` and `POST /daemon/inbox/agent`
 
 Process-global, primary daemon operator only. Both methods require the runtime credential (or trusted primary loopback in open mode). Responses are `no-store`. GET returns `{ models: { id: string, label: string }[], messages: { role: 'user' | 'assistant', text: string }[] }` without contacting a model. Dialogue is volatile and shared by clients of this operator, not workspace session history.
@@ -1347,6 +1380,8 @@ runtime routes return `503`.
 `limits.maxTotalSessions` is additive. `null` means the effective daemon-wide fresh-session cap is disabled. When the resolved registration capacity (default 256, configurable through `QWEN_SERVE_MAX_WORKSPACES` or embedded `maxRegisteredWorkspaces`) exceeds 25 and `--max-total-sessions` is omitted, the standard daemon uses a fixed total of 800, even with one startup workspace. At registration capacities of 25 or less, several startup/restored workspaces with a finite `maxSessionsPerWorkspace` derive the effective total once as `maxSessionsPerWorkspace * workspaceCount` over that same startup-plus-restored count; one startup or restored workspace retains an unlimited default. Explicit total limits, including disabled values, take precedence. Later dynamic registration does not recompute the total. Direct `createServeApp` embeds must supply their own shared admission policy. When set, it limits fresh session creation across the daemon and reports total-limit failures with the existing `session_limit_exceeded` error shape plus `scope: "total"`.
 
 `runtime.cleanup` is additive and reports the background disk-reclaim controller: `enabled` (the resolved `serve.cleanup.enabled`), `running` (a pass is in flight), `intervalMs` (the resolved scheduled interval), and `lastRun` — `null` until a pass that did work finishes, then `reason` (`scheduled`, `manual`, or `pressure`), `startedAt`, `finishedAt`, `durationMs`, `totalRemoved`, `totalReclaimedBytes`, and `totalErrors`. A pass whose every category was skipped leaves `lastRun` unchanged, so a stale `lastRun` never reads as a fresh reclaim. The block is present on ready responses when the controller is wired; the bootstrap projection and the hosted-harness profile omit it, so its absence is not "cleanup disabled" — read `enabled` when the block is present. The same projection is returned as `cleanupStatus` by [`GET /daemon/cleanup`](#get-daemoncleanup-and-post-daemoncleanup), which also documents the categories, scheduling, and throttle contract. The SDK mirror carries it as an additive optional member.
+
+`runtime.hostResources` is additive and reports the asynchronous host resource-limit monitor (default 30s background sampling with a 1s `/proc` scan budget; user-inotify and process-tree scans alternate first position across ticks; gracefully degrades to `null` fields on non-Linux hosts): `fd` (open file descriptors vs. soft limit), `inotify` (daemon and same-UID inotify watches vs. `max_user_watches`), `processTree` (daemon process-tree count and RSS vs. total memory capacity, i.e. host `MemTotal` capped by cgroup v2 `memory.max` or cgroup v1 `memory/memory.limit_in_bytes`), and `acpControlRpc` (60s sliding-window timeout rate over ACP control-plane RPCs, minimum 5 samples). Crossing hysteresis thresholds emits `issues[]` entries with codes `daemon_fd_high`, `daemon_fd_critical`, `daemon_inotify_high`, `daemon_inotify_critical`, `daemon_process_tree_memory_high`, `daemon_process_tree_memory_critical`, and `daemon_acp_rpc_timeouts_high`. Both `detail=health` and full/summary responses include `runtime.hostResources` when the monitor is enabled. The SDK mirror carries it as `DaemonHostResourceLimitsSnapshot`.
 
 `runtime.channel.live` reports the ACP bridge channel inside the daemon. When
 one or more managed workspace runtimes (including draining, transitioning, and

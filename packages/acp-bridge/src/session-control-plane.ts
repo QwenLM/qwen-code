@@ -99,6 +99,11 @@ import {
   DAEMON_TRACESTATE_META_KEY,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
+  TURN_TIMING_META_KEY,
+  TURN_TIMING_REQUEST_META_KEY,
+  parseTurnTimingMeta,
+} from '@qwen-code/qwen-code-core/telemetry/turn-timing.js';
+import {
   PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
 } from '@qwen-code/qwen-code-core/utils/conversations-runtime-marker.js';
@@ -3000,6 +3005,7 @@ export function createSessionControlPlane(
     isStandaloneSourceType: isReservedStandaloneSessionSourceType,
     onDiagnostic: (line) =>
       opts.onDiagnosticLine?.(`qwen serve: ${line}`, 'warn'),
+    onControlRpcOutcome: opts.onControlRpcOutcome,
   });
 
   // Per-workspace bridge model: the bridge hosts AT MOST one
@@ -4447,6 +4453,7 @@ export function createSessionControlPlane(
   const byId = new Map<string, SessionEntry>();
   const { sessionReaper, capacityEviction } = createSessionIdleControls({
     maxSessions,
+    sharedSessionReaper: opts.sharedSessionReaper,
     sessionReapIntervalMs,
     sessionIdleTimeoutMs,
     isStopped: () => shuttingDown || Boolean(runtimeStop),
@@ -4467,6 +4474,7 @@ export function createSessionControlPlane(
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
   });
+
   const forwardRunningPromptCancel = async (
     entry: SessionEntry,
     pending: PendingPromptEntry,
@@ -5187,6 +5195,10 @@ export function createSessionControlPlane(
         }
       },
       opts.onQuerySubSessions,
+      (event) => {
+        telemetry?.metrics?.modelRouteHealth?.(event);
+      },
+      opts.onUpdateAutofixWatch,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5364,6 +5376,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      sessionReaper.start();
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
           `qwen serve: failed to close attachments for closed channel session ${JSON.stringify(sid)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -7596,6 +7609,7 @@ export function createSessionControlPlane(
     }).setLastUserPromptAt(entry.sessionId, undefined);
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
+    sessionReaper.start();
     // A legitimate owner supersedes any abandoned-restore fence on this id.
     // The fence has no TTL by design, and it silently drops session updates,
     // guardrail events, and notifications — so leaving it standing would hand
@@ -9882,6 +9896,7 @@ export function createSessionControlPlane(
         const restoreEntry = byId.get(req.sessionId);
         if (restoreEntry?.events === restoreEvents) {
           byId.delete(req.sessionId);
+          sessionReaper.start();
           await restoreEntry.attachments.close().catch((error) => {
             writeStderrLine(
               `qwen serve: failed to close attachments after restoring session ${JSON.stringify(req.sessionId)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -10185,6 +10200,7 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    sessionReaper.start();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
       type: 'removed',
@@ -12158,6 +12174,10 @@ export function createSessionControlPlane(
                   delete meta[DAEMON_RETRY_META_KEY];
                   delete meta[INVOCATION_CONTEXT_META_KEY];
                   delete meta[PRIVATE_PARENT_CAPABILITY_META_KEY];
+                  delete meta[TURN_TIMING_REQUEST_META_KEY];
+                  if (telemetry.metrics?.turnTiming) {
+                    meta[TURN_TIMING_REQUEST_META_KEY] = true;
+                  }
                   // External prompt callers cannot self-trigger a continuation;
                   // only `continueSession` (via the trusted `isContinue` flag
                   // below) re-arms it after this strip.
@@ -12585,6 +12605,19 @@ export function createSessionControlPlane(
       // close-on-prompt-complete in `result.finally`.
       result.then(
         (promptResult) => {
+          if (telemetry.metrics?.turnTiming) {
+            const rawTurnTiming = (
+              promptResult._meta as Record<string, unknown> | undefined
+            )?.[TURN_TIMING_META_KEY];
+            const parsedTurnTiming = parseTurnTimingMeta(rawTurnTiming);
+            if (parsedTurnTiming) {
+              try {
+                telemetry.metrics.turnTiming(parsedTurnTiming);
+              } catch {
+                // Telemetry must never affect prompt settlement.
+              }
+            }
+          }
           publishPromptTerminal(entry, pendingEntry, {
             kind: 'complete',
             result: promptResult,
@@ -14136,7 +14169,13 @@ export function createSessionControlPlane(
         validateSessionDisplayName(metadata.displayName);
         const nextDisplayName = metadata.displayName || undefined;
         const titleSource = metadata.titleSource ?? 'manual';
-        if (entry.displayName !== nextDisplayName) {
+        const wasUntitled = entry.displayName === undefined;
+        // A folded initial automatic title must never clobber a title that
+        // already exists (for example a manual rename that landed while the
+        // fresh spawn was still attaching).
+        const skipInitialTitleClobber =
+          metadata.initialTitle === true && !wasUntitled;
+        if (!skipInitialTitleClobber && entry.displayName !== nextDisplayName) {
           entry.displayName = nextDisplayName;
           // The catalog exposes display names; an actual rename is a
           // static-metadata change. Mark before the SSE publish so the
@@ -14151,11 +14190,16 @@ export function createSessionControlPlane(
           );
           if (nextDisplayName) {
             entry.connection
-              .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-                sessionId,
-                displayName: nextDisplayName,
-                titleSource,
-              })
+              .extMethod(
+                SERVE_CONTROL_EXT_METHODS.sessionTitle,
+                metadata.initialTitle === true && wasUntitled
+                  ? { sessionId, initialDisplayName: nextDisplayName }
+                  : {
+                      sessionId,
+                      displayName: nextDisplayName,
+                      titleSource,
+                    },
+              )
               .then((res: unknown) => {
                 const r = res as { persisted?: boolean } | undefined;
                 if (r && r.persisted === false) {
@@ -18274,6 +18318,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      sessionReaper.start();
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({
         type: 'removed',

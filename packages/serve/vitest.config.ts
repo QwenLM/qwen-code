@@ -9,9 +9,11 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
-    // Core, the bridge and settings are read from source, as in
-    // packages/cli/vitest.config.ts, so these tests need no build. A named
-    // core subpath comes before the wildcard, which would otherwise claim it.
+    // Core, the bridge, the SDK and settings are read from source, as in
+    // packages/cli/vitest.config.ts; the SDK's protocol package and the HTML
+    // templates come from their builds, as they do for the CLI's tests. A
+    // named core subpath comes before the wildcard, which would otherwise
+    // claim it.
     alias: [
       {
         find: '@qwen-code/qwen-code-core/subSessionConstants',
@@ -46,9 +48,66 @@ export default defineConfig({
           '../core/src/utils/conversations-runtime-marker.ts',
         ),
       },
+      // Named subpaths the ACP history replay imports, itself or through the
+      // bridge modules it imports.
+      {
+        find: '@qwen-code/qwen-code-core/shellResult',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/shell-result.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/qwen-code-core/transcriptRecords',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/transcript-records.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/qwen-code-core/telemetryConstants',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/telemetry/constants.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/qwen-code-core/goalWire',
+        replacement: path.resolve(__dirname, '../core/src/goals/goal-wire.ts'),
+      },
+      {
+        find: '@qwen-code/qwen-code-core/noFollowOpen',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/no-follow-open.ts',
+        ),
+      },
       {
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
+      },
+      // SDK subpaths that the session export and the history replay
+      // conformance test import.
+      {
+        find: '@qwen-code/sdk/daemon/ui/transcript',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/ui/transcript.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon/transcript',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/transcript.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/index.ts',
+        ),
       },
       {
         find: /^@qwen-code\/settings\/(.*)$/,
@@ -100,6 +159,27 @@ export default defineConfig({
           '../acp-bridge/src/spawnChannel.ts',
         ),
       },
+      {
+        find: '@qwen-code/acp-bridge/bridgeClient',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/bridgeClient.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/bridgeTypes',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/bridgeTypes.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/transcriptReplay',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/transcript-replay.ts',
+        ),
+      },
     ],
   },
   test: {
@@ -112,8 +192,16 @@ export default defineConfig({
       enabled: !process.env['CI'] || process.env['QWEN_CI_COVERAGE'] === '1',
       provider: 'v8',
       include: [
+        'src/support/acp-integration/session/acp-tool-result-text-projection.ts',
+        'src/support/acp-integration/session/emitters/PlanEmitter.ts',
+        'src/support/acp-integration/session/emitters/base-emitter.ts',
+        'src/support/acp-integration/session/emitters/tool-call-emitter.ts',
+        'src/support/acp-integration/session/history-replay-page.ts',
+        'src/support/acp-integration/session/history-replayer.ts',
+        'src/support/acp-integration/session/types.ts',
         'src/support/config/advisor-model.ts',
         'src/support/config/approval-project-root.ts',
+        'src/support/config/hook-approvals.ts',
         'src/support/config/mcpApprovals.ts',
         'src/support/config/mcpServers.ts',
         'src/support/config/normalizeDisabledTools.ts',
@@ -123,13 +211,32 @@ export default defineConfig({
         'src/support/i18n/languageUtils.ts',
         'src/support/i18n/mustTranslateKeys.ts',
         'src/support/i18n/translationDict.ts',
+        'src/support/nonInteractive/tool-result-boundary-diagnostics.ts',
+        'src/support/nonInteractive/types.ts',
         'src/support/services/voice-keyterms.ts',
         'src/support/services/voice-model.ts',
         'src/support/services/voice-service.ts',
         'src/support/services/voice-transcriber.ts',
+        'src/support/ui/utils/export/collect.ts',
+        'src/support/ui/utils/export/export-transcript-document.ts',
+        'src/support/ui/utils/export/formatters/html.ts',
+        'src/support/ui/utils/export/formatters/json.ts',
+        'src/support/ui/utils/export/formatters/jsonl.ts',
+        'src/support/ui/utils/export/formatters/markdown.ts',
+        'src/support/ui/utils/export/html-script-data.ts',
+        'src/support/ui/utils/export/index.ts',
+        'src/support/ui/utils/export/markdown-document-policy.ts',
+        'src/support/ui/utils/export/normalize.ts',
+        'src/support/ui/utils/export/types.ts',
+        'src/support/ui/utils/export/utils.ts',
+        'src/support/ui/utils/history-gap-notice.ts',
+        'src/support/utils/chat-record-tool-call-id.ts',
         'src/support/utils/container-installation.ts',
+        'src/support/utils/json-string-byte-projection.ts',
         'src/support/utils/resolvePath.ts',
         'src/support/utils/runBudget.ts',
+        'src/support/utils/terminal-text.ts',
+        'src/support/utils/truncatedDiffPreview.ts',
       ],
       reporter: [
         ['text', { file: 'full-text-summary.txt' }],

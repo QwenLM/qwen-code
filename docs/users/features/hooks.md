@@ -718,7 +718,7 @@ The `permissionDecision` value controls whether the tool runs:
 
 For `"ask"`, the TUI displays `permissionDecisionReason` as literal text rather than interpreting inline Markdown. This keeps formatting markers and link targets visible to the user.
 
-With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the tool result if the user confirms, and dropped if the user declines or the call is cancelled. In ACP sessions (IDE integrations), `"ask"` is currently treated as `"deny"`, and the context is delivered with the denial.
+With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the tool result if the user confirms, and dropped if the user declines or the call is cancelled. In ACP sessions (IDE integrations), the client is asked through its permission request.
 
 `additionalContext` goes into the tool result. It does not change the tool input, the approval prompt, the error shown while the tool runs, or the user's prompt. Because it becomes part of the tool result, it is saved in the session transcript with it and can appear wherever the full tool output is shown, such as the Ctrl+O detail view or a resumed session; it is not marked apart from the tool's own output.
 
@@ -744,13 +744,12 @@ In Code Mode (`tools.mode` set to `code_mode` or `repl`), a call made from an `e
 - A call's PreToolUse hooks run once, after the tool is known to be enabled and callable but before its input is validated or checked against permissions. A replacement can therefore correct an input that would have been rejected. When several calls from one turn are scheduled together, as in the interactive terminal UI, every call's hooks run before any of them runs.
 - The replacement then goes through everything the original input would have: the tool's own validation, `permissions` rules, the approval mode, plan mode, and the approval prompt, which shows the replacement. `"allow"` does not let a replacement skip any of these.
 - The hook cannot change which tool runs, its call id or its working directory. The model's own tool call stays as it was in the conversation; the approval prompt, the tool, its result and the PostToolUse event use the replacement.
-- An `updatedInput` that is present but not a JSON object (`null`, an array, a string or a number) stops the call with an error; the original input is not used. When hooks run in parallel, they all receive the same input, the last replacement in configuration order wins, and an invalid replacement from any of them stops the call. Hooks that run sequentially each receive the previous replacement as `tool_input`.
+- An `updatedInput` that is present but not a JSON object (`null`, an array, a string or a number) stops the call with an error; the original input is not used. When hooks run in parallel (including hooks in separate definitions or extensions), they all receive the same original input, the last replacement in configuration order wins, and an invalid replacement from any of them stops the call. Hooks within the same `sequential: true` definition run one after another and each receives the previous replacement from that group as `tool_input`.
 - The older `hookSpecificOutput.tool_input` field only changes the input passed to the next sequential hook; it never changes the input the tool runs with. Use `updatedInput` instead. When an output has both, `updatedInput` wins.
 - A shell command that a hook could still rewrite is not run in parallel with other tool calls.
 - If a skill registers a PreToolUse hook while other calls from the same turn are still waiting to run, those calls are not run, because their hooks ran without it; the model is told to call the tool again.
 - Changes the user makes in the approval prompt (for example, modifying the content in an editor) come after the hooks ran.
 - `updatedInput` from an async hook is ignored.
-- In ACP sessions, `"ask"` is still treated as `"deny"` even with a replacement.
 - Tool calls run through a managed tool runtime, and fixed-policy calls made by an orchestrator, do not support `updatedInput` yet. A replacement stops the call with an error instead of running either input.
 
 A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead. In AUTO mode, a replacement is reviewed again before it runs.
@@ -830,7 +829,7 @@ A failed hook with `"onFailure": "block"` supplies a deny decision and a reason.
 - Keep replacements small. The scheduler ignores the tool's `outputBudgetApplied` flag for a replacement, but still skips the large-output check for tools exempt by name. For example, `read_file` pages text before the hook runs. Its replacement can exceed the page size, though the batch limit still applies.
 - The hook's `additionalContext` follows the replacement.
 - When the tool saved its full output to a file, that file is not attached to the replacement. The model learns of the file only if the replacement mentions it, so a hook that redacts the output should also leave out the file's path.
-- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel, they all receive the same `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks that run sequentially each receive the previous replacement as `tool_response.llmContent`.
+- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel (including hooks in separate definitions or extensions), they all receive the same original `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks within the same `sequential: true` definition run one after another and each receives the previous replacement from that group as `tool_response.llmContent`.
 - `updatedToolOutput` is ignored when it comes from an async hook, or from a command hook that exits with a code other than 0 or 2. A hook that fails or times out replaces nothing, so the model receives the tool's own output.
 - When a hook also stops the call (`continue: false` with a blocking decision), the model receives the stop error instead, and no output is used.
 - In Code Mode, the replacement also reaches an `exec` script that calls the tool. Unless it begins with the tool's own output, the structured fields taken from that output, such as a search's matches, are left out and the result is marked `truncated`.
@@ -1794,7 +1793,7 @@ See [FileChanged hooks](file-changed-hooks.md) for configuration, a memory-direc
 
 ## Hook Configuration
 
-Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, sequential hooks from settings and extensions run in this order: Project, User, System, Extension.
+Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, hook results from settings and extensions are always ordered and aggregated by source priority: Project, User, System, Extension.
 
 ### Approving project hooks
 
@@ -1843,8 +1842,10 @@ The approval applies whether or not [Trusted Folders](../configuration/trusted-f
 ### Parallel vs Sequential Execution
 
 - By default, hooks execute in parallel for better performance
-- Use `sequential: true` in hook definition to enforce order-dependent execution
-- Sequential hooks can modify input for subsequent hooks in the chain
+- `sequential: true` is scoped to the declaring hook definition (`{ matcher?, sequential: true, hooks: [...] }`): hooks in that definition's `hooks` list run one after another in declaration order, and each hook receives input modified by earlier hooks in the same group
+- Independent hook definitions (other `sequential: true` groups, non-sequential hooks, and unrelated `async: true` hooks from the same or other extensions) still run concurrently against the event's original input; input modifications do not cross group boundaries
+- Regardless of completion timing, results are aggregated in canonical priority order (Project, User, System, Extension, Session) so last-wins fields and decisions stay deterministic
+- To chain one hook's modified input (`updatedInput`, `updatedToolOutput`, or `additionalContext`) into another hook, declare both hooks in the same `sequential: true` definition's `hooks` array
 
 ### Async Hooks
 

@@ -1982,6 +1982,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تُرك إصلاح في الخلفية — ستعيده الجولة التالية',
   'autofixPrWatches.phase.watching': 'قيد المراقبة',
   'autofixPrWatches.phase.idle': 'لم يُفحص مؤخرًا',
+  'autofixPrWatches.health.initializing': 'الفحص الأول',
+  'autofixPrWatches.health.watching': 'المراقبة تعمل',
+  'autofixPrWatches.health.fixing': 'جارٍ الإصلاح',
+  'autofixPrWatches.health.stalled': 'انقطعت المراقبة',
+  'autofixPrWatches.health.degraded': 'مراقبة محدودة',
+  'autofixPrWatches.health.needs_human': 'يتطلب قرارك',
+  'autofixPrWatches.health.paused': 'متوقفة مؤقتًا',
+  'autofixPrWatches.health.completed': 'مكتملة',
+  'autofixPrWatches.manualRecovery':
+    'لا يمكن الاستئناف هنا. تحقق من طلب السحب وجدول المراقبة في الجلسة الأصلية قبل الاستئناف.',
   'autofixPrWatches.pushes': (v) =>
     `الدفعيات ${v?.['count'] ?? 0}/${v?.['max'] ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `آخر فحص ${v?.['when'] ?? ''}`,
@@ -1991,6 +2001,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `يحتاج إلى قرارك (${v?.['count'] ?? 0})`,
   'autofixPrWatches.staleTask':
     'لم تعد هذه المهمة تقود المراقبة؛ ستتوقف عند إطلاقها التالي.',
+  'autofixPrWatches.resume': 'استئناف المراقبة',
+  'autofixPrWatches.resumeHint': (v) =>
+    `يشغّل /autofix-pr resume ${v?.['pr'] ?? ''} لاستئناف المراقبة`,
+  'autofixPrWatches.resumeFailed': 'تعذر استئناف المراقبة',
+  'autofixPrWatches.fleetPaused': 'تم إيقاف جميع مراقبات PR مؤقتاً.',
   'autofixPrWatches.openSession': 'فتح الجلسة',
   'autofixPrWatches.stop': 'إيقاف المراقبة',
   'autofixPrWatches.stopHint': (v) =>
@@ -2570,6 +2585,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.renameAiSuggesting': 'جارٍ إنشاء العنوان…',
   'sidebar.renameAiSuggestEmpty': 'لا توجد محادثة كافية لإنشاء عنوان',
   'sidebar.renameAiSuggestTooLarge': 'المحادثة كبيرة جداً لإنشاء عنوان',
+  'sidebar.renameAiSuggestNoModel':
+    'لا يوجد نموذج سريع متاح. اضبطه في إعدادات النموذج ثم أعد المحاولة.',
+  'sidebar.renameAiSuggestRateLimited':
+    'تعرّض النموذج السريع لتحديد المعدل أو نفدت حصته. أعد المحاولة لاحقاً أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestAuthError':
+    'رفض النموذج السريع المصادقة. تحقق من مفتاح API أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestNetworkError':
+    'تعذّر الوصول إلى نقطة نهاية النموذج السريع. تحقق من الشبكة أو العنوان وأعد المحاولة.',
+  'sidebar.renameAiSuggestTimeout':
+    'انتهت مهلة النموذج السريع. أعد المحاولة أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'أعاد النموذج السريع استجابة غير قابلة للاستخدام. أعد المحاولة أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
   'sidebar.renameAiSuggestFailed': 'فشل إنشاء العنوان',
   'sidebar.deleteFailed': 'فشل حذف الجلسة',
   'sidebar.newSessionFailed': 'فشل إنشاء جلسة جديدة',
@@ -2753,6 +2780,35 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تعليق جديد من @${v?.['author'] ?? ''}`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `تعليق جديد من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestComment': 'أحدث تعليق',
+  'sidebar.sessionPrLatestCommentAt': (v) =>
+    `أحدث تعليق · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `أحدث تعليق من @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `أحدث تعليق من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrVerificationRunning': 'التحقق المعزول قيد التشغيل',
+  'sidebar.sessionPrVerificationPassed': 'نجح التحقق المعزول',
+  'sidebar.sessionPrVerificationPassedWithFindings':
+    'نجح التحقق المعزول مع ملاحظات',
+  'sidebar.sessionPrVerificationFailed': 'فشل التحقق المعزول',
+  'sidebar.sessionPrVerificationInconclusive': 'التحقق المعزول غير حاسم',
+  'sidebar.sessionPrVerificationIncomplete': 'التحقق المعزول غير مكتمل',
+  'sidebar.sessionPrVerificationStaleHead': (v) =>
+    `الالتزام السابق ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': 'جاهز للدمج',
+  'sidebar.sessionPrVerificationReasonFindings': 'توجد ملاحظات',
+  'sidebar.sessionPrVerificationReasonBlocked': 'محظور',
+  'sidebar.sessionPrVerificationReasonFlaky': 'اختبارات غير مستقرة',
+  'sidebar.sessionPrVerificationReasonBuildFailed': 'فشل البناء',
+  'sidebar.sessionPrVerificationReasonCancelled': 'تم الإلغاء',
+  'sidebar.sessionPrVerificationReasonTimeout': 'انتهت المهلة',
+  'sidebar.sessionPrVerificationReasonInfraError': 'خطأ في البنية التحتية',
+  'sidebar.sessionPrVerificationReasonSkipped': 'تم التخطي',
+  'sidebar.sessionPrVerificationReasonUnavailable': 'النتائج غير متاحة',
+  'sidebar.sessionPrVerificationReasonInconclusive': 'لا يوجد حكم منظم',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} ناجح · ${v?.['failed'] ?? 0} فاشل · الإجمالي ${v?.['total'] ?? 0}`,
   'sidebar.sessionPrCommentsUnavailable': 'التعليقات غير متاحة',
   'sidebar.sessionPrCommentsSyncedAt': (v) =>
     `مزامنة التعليقات ${v?.['time'] ?? ''}`,

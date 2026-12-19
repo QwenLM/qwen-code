@@ -10,6 +10,7 @@ import { act } from 'react';
 import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
 import {
   flush,
+  mockWorkspace,
   overloadPauseStub,
   renderApp,
   testState,
@@ -266,6 +267,34 @@ describe('App daemon health wiring', () => {
     expect(overloadPauseStub.suspendedHistory[0]).toBe(true);
     expect(overloadPauseStub.lastSuspended).toBe(true);
   });
+
+  it.each([
+    [undefined, false, false],
+    [false, false, false],
+    [true, false, true],
+    [true, true, false],
+  ] as const)(
+    'gates model health requests for effective=%s, managed=%s',
+    async (effective, managed, enabled) => {
+      const loadDaemonModelHealth = vi.fn().mockResolvedValue({ routes: [] });
+      const actions = { ...mockWorkspace.actions, loadDaemonModelHealth };
+      testState.workspaceRuntime = { ...mockWorkspace, actions };
+      testState.settings =
+        effective === undefined
+          ? []
+          : [
+              {
+                ...sidebarSetting('ui.showModelHealth', effective),
+                default: false,
+              },
+            ];
+      renderApp(
+        managed ? { managedAgentProvider: managedProviderFixture() } : {},
+      );
+      await flush();
+      expect(loadDaemonModelHealth).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    },
+  );
 
   it('keeps the sidebar resource strip off by default and gates resource pass-through in managed mode', async () => {
     overloadPauseStub.loadAdmission = healthyLoadAdmission;

@@ -111,6 +111,10 @@ import { ModSession, type ModTurn } from './services/mod-session.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
+import {
+  finishTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
@@ -779,12 +783,14 @@ export async function runNonInteractive(
     const startTime = Date.now();
     let activeInteractionPromptId = prompt_id;
     let activeInteractionOwner: ReturnType<typeof getActiveInteractionSpan>;
+    let activeTurnTimingOwner: ReturnType<typeof getActiveTurnTiming>;
     const selectActiveInteraction = (
       promptId: string,
       startsInteraction = false,
     ) => {
       if (startsInteraction || activeInteractionPromptId !== promptId) {
         activeInteractionOwner = undefined;
+        activeTurnTimingOwner = undefined;
       }
       activeInteractionPromptId = promptId;
     };
@@ -792,6 +798,7 @@ export async function runNonInteractive(
       activeInteractionOwner ??= getActiveInteractionSpan(
         activeInteractionPromptId,
       );
+      activeTurnTimingOwner ??= getActiveTurnTiming(activeInteractionPromptId);
       return activeInteractionOwner;
     };
     const endActiveInteraction = (
@@ -802,6 +809,11 @@ export async function runNonInteractive(
       } = {},
     ) => {
       const owner = captureActiveInteractionOwner();
+      if (activeTurnTimingOwner) {
+        finishTurnTiming(activeInteractionPromptId, status, {
+          expectedOwner: activeTurnTimingOwner,
+        });
+      }
       if (
         !owner ||
         getActiveInteractionSpan(activeInteractionPromptId) !== owner

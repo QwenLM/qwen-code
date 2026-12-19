@@ -73,6 +73,14 @@ vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
   },
 }));
 
+vi.mock('@qwen-code/qwen-code-core/skills/skill-curator.js', () => ({
+  recordAutoSkillUsage: recordAutoSkillUsageMock,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/ide/ide-installer.js', () => ({
+  getIdeInstaller: vi.fn().mockReturnValue(null),
+}));
+
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const original =
     await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
