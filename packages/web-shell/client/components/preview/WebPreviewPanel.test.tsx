@@ -133,6 +133,48 @@ describe('WebPreviewPanel', () => {
     });
   });
 
+  it('waits for the newest registration before remounting the preview iframe', async () => {
+    const settled: Array<() => void> = [];
+    const invoke = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settled.push(resolve);
+        }),
+    );
+    (window as TauriWindow).__TAURI__ = { core: { invoke } };
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(renderPanel('http://localhost:4000'));
+    });
+    await act(async () => {
+      settled[0]!();
+    });
+    expect(container.querySelector('iframe')).not.toBeNull();
+
+    await act(async () => {
+      root!.render(renderPanel('http://localhost:5173/app'));
+    });
+    expect(container.querySelector('iframe')).toBeNull();
+
+    // Switching back before the replacement settles must not reuse the
+    // readiness the first registration left behind.
+    await act(async () => {
+      root!.render(renderPanel('http://localhost:4000'));
+    });
+    expect(container.querySelector('iframe')).toBeNull();
+
+    await act(async () => {
+      settled[2]!();
+    });
+    const iframe = container.querySelector('iframe');
+    expect(iframe).not.toBeNull();
+    expect(iframe!.getAttribute('srcdoc')).toContain('http://localhost:4000/');
+  });
+
   it('falls back to mounting the iframe if the desktop shell rejects set_web_preview_origin', async () => {
     const invoke = vi
       .fn()

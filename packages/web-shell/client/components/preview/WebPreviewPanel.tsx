@@ -72,8 +72,10 @@ export function WebPreviewPanel({
       return;
     }
     const request = ++registerRequestRef.current;
+    // Readiness granted by a superseded registration must not survive it, or
+    // switching back to an earlier URL mounts before that URL re-registers.
+    setAllowedDesktopHref(undefined);
     if (!urlHref) {
-      setAllowedDesktopHref(undefined);
       void invokeDesktopPreviewOrigin(panelId, null)?.catch(() => {});
       return;
     }
