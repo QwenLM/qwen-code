@@ -3,7 +3,7 @@
 [English](bun-aot-evaluation.md) | [简体中文](bun-aot-evaluation.zh-CN.md)
 
 - **关联 Issue：** [#21268](https://github.com/QwenLM/qwen-code/issues/21268)（[#11607](https://github.com/QwenLM/qwen-code/issues/11607) 的定向跟进）
-- **评估提交：** `d3691a9c7d77108638beaff5db0f9b1440800c86`（分支创建时的 `main`，即本 PR 的 merge-base；此后 `main` 已前进，下文所有测量均针对该提交）
+- **评估提交：** `d3691a9c7d77108638beaff5db0f9b1440800c86`（本次测量使用的源码版本，后续同步 `main` 未重跑基准测试）
 - **测试主机：** Linux x64（`5.10.134-19.3.1.al8.x86_64`），4 vCPU（`Intel(R) Xeon(R) Platinum 8369B @ 2.70GHz`），16 GB 内存
 - **固定运行时版本：**
   - Node.js `v24.22.3`
@@ -14,7 +14,7 @@
 
 ## 结论摘要与建议
 
-**性能收益达到全部预期目标的 2–3 倍，且没有任何 P95 回退；但未修改的 `main` 存在 5 个明确的单文件可执行兼容阻塞项，当前不能直接发布 opt-in AOT 预览包。**
+**Linux x64 实验中，AOT 的启动耗时和就绪内存降幅均超过预设目标，但仍有五项兼容性问题阻碍预览发布。** 交互式启动需要临时绕过 ICU 探测才能测得 283 ms 的可输入时间。直接启动 ACP worker 到创建会话耗时 172.5 ms，但通过未修改的 AOT daemon 调用 `POST /session` 返回 HTTP 500。
 
 | 指标（20 轮交错运行）                           | 相对 Node 目标 | Node `v24.22.3` P50 | Bun canary JIT P50 | Bun canary bytecode P50 | Bun canary AOT P50 |         AOT 对比 Node | AOT 对比 Bun JIT |
 | ----------------------------------------------- | -------------: | ------------------: | -----------------: | ----------------------: | -----------------: | --------------------: | ---------------: |
@@ -27,11 +27,11 @@
 | 冷 ACP worker `initialize` RSS（31 资源夹具）   |              — |            239.2 MB |           211.2 MB |                197.1 MB |       **118.0 MB** |            **-50.7%** |       **-44.2%** |
 | 等效安装体积（可执行文件 + 配套资产）           |              — |            287.0 MB |           319.7 MB |                496.9 MB |       **426.0 MB** | **+48.4%**（+139 MB） |           +33.3% |
 
-\* _Bun bytecode 与 Bun AOT 的交互式指标在复制出的实验 `dist/` 副本中对 `icuSmallNeedsProbe` 做了 1 行仅限实验的绕过，以测量真实交互式启动耗时与内存；未修改的 `origin/main` 在独立可执行模式下会中止交互式启动（见检查点 2）。所有 `-p` 与 ACP 数据均使用未修改的 `origin/main`。_
+\* _Bun bytecode 与 Bun AOT 的交互式指标在复制出的实验 `dist/` 副本中对 `icuSmallNeedsProbe` 做了 1 行仅限实验的绕过，以测量真实交互式启动耗时与内存；未修改的 `d3691a9c` 在独立可执行模式下会中止交互式启动（见检查点 2）。所有 `-p` 与 ACP 数据均使用未修改的 `d3691a9c`。_
 
 **结论建议（检查点 5 — 有条件推进）：**
 
-1. **值得面向 opt-in 独立构建推进**：冷启动延迟下降约 82%–92%，就绪 RSS 下降约 50%–54%，远超 20–40% / 15–30% 目标线。在 31 资源 / 90 技能夹具上，冷启动 Bun AOT ACP worker 从拉起到完成 `session/new` 仅需 **172.5 ms**，在数值上接近 Node 热 standby 命中（**178 ms**），且无需常驻 standby 内存。两者并非同一口径：`172.5 ms` 计的是直接拉起 worker 到 `session/new` 的耗时，而 `178 ms` 是 daemon `POST /session` 由预热 standby worker 直接应答的耗时；并且 AOT 分组没有端到端的 daemon 路径可测——未修改的 AOT daemon 返回 HTTP 500（见检查点 3）。
+1. **值得面向 opt-in 独立构建推进**：所测启动延迟下降约 82%–92%，就绪 RSS 下降约 50%–54%，远超 20–40% / 15–30% 目标线。在 31 资源 / 90 技能夹具上，冷启动 Bun AOT ACP worker 从拉起到完成 `session/new` 仅需 **172.5 ms**，在数值上接近 Node 热 standby 命中（**178 ms**），且无需常驻 standby 内存。两者并非同一口径：`172.5 ms` 计的是直接拉起 worker 到 `session/new` 的耗时，而 `178 ms` 是 daemon `POST /session` 由预热 standby worker 直接应答的耗时；并且 AOT 分组没有端到端的 daemon 路径可测——未修改的 AOT daemon 返回 HTTP 500（见检查点 3）。
 2. **当前不应直接发布**，需先满足以下前提：
    - 修复检查点 2–3 暴露的 5 个独立可执行文件兼容阻塞项（ICU 探测、`resolveBundleDir` 对配套资产 / Rust 扫描器 / ripgrep 的解析、daemon 拉起 ACP 子进程参数、CLI relaunch 参数，以及 `dist/chunks/` 下的 JS Worker 加载）。
    - 等待上游 Bun 在稳定版发布 `--aot`（`bun compile`）（目前仅存在于 `1.5.0-canary.1`，稳定版 `1.4.5` 与仓库固定的 `1.4.4` 均未包含）。
@@ -88,7 +88,7 @@ node scripts/startup-benchmark/benchmark.mjs \
 
 按上述分组定义，复现步骤如下：
 
-1. 用检查点 2 中记录的完全相同的命令与参数，从同一份 `dist/` 构建各编译分组，并把 `qwen-bytecode`、`qwen-aot` 放在其同级资源目录旁。需要构建两套产物：`-p` 与 ACP 场景使用未修改的 `dist/`，交互式场景使用做了 ICU 绕过的 `dist/` 副本（见检查点 2），因为未修改的 `origin/main` 在独立可执行文件下会直接中止交互式启动。
+1. 用检查点 2 中记录的完全相同的命令与参数，从同一份 `dist/` 构建各编译分组，并把 `qwen-bytecode`、`qwen-aot` 放在其同级资源目录旁。需要构建两套产物：`-p` 与 ACP 场景使用未修改的 `dist/`，交互式场景使用做了 ICU 绕过的 `dist/` 副本（见检查点 2），因为未修改的 `d3691a9c` 在独立可执行文件下会直接中止交互式启动。
 2. 每个场景跑 2 轮预热 + 20 轮计数，每轮把五组顺序整体左移一位（例如第 `i` 轮从第 `i % 5` 组开始；数据集只记录各组每轮数值，未记录当轮顺序），固定 `QWEN_TUI_RENDERER=ink`，并按数据集记录的缓存策略执行：热缓存场景使用每组独立且持久的 `BUN_RUNTIME_TRANSPILER_CACHE_PATH`；`headlessCold` 使用每轮全新的 `TMPDIR` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`；两个 ACP 场景使用每轮全新的 `NODE_COMPILE_CACHE` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`。
 3. ACP 场景直接以 `--acp --experimental-acp` 加 `QWEN_CODE_NO_RELAUNCH=true` 启动每组（绕开 `spawnChannel.ts`，见检查点 3），计时 `initialize`、`session/new` 与 spawn → `session/new`，并在 `initialize` 时刻采样进程树 RSS。夹具分组用 `scripts/benchmarks/acp-first-session/fixture.mjs` 构造工作区；两个 ACP 场景均为 0 次 standby 命中。
 4. 所有指标用 `lib.mjs` 的 `quantiles()` 归约（对每组 20 轮取 P50/P75/P95），并记录各组失败数；交互式 bytecode 与 AOT 分组使用第 1 步中做过 ICU 绕过的那套产物。
@@ -109,7 +109,7 @@ node scripts/startup-benchmark/benchmark.mjs \
 
 Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189）、`TS100150` 可选依赖未解析如 `@qwen-code/audio-capture`（24）、`TS100064` 动态 `import()`（20）、`TS100096` 动态 `createRequire`（8）、`TS100080` `Module.prototype.require` / `_resolveFilename` 钩子（8）、`TS100082` 无法静态分析的 `new Worker(...)` 路径（7）。
 
-### 干净安装兼容性矩阵（未修改的 `origin/main`，仓库外独立目录）
+### 干净安装兼容性矩阵（未修改的 `d3691a9c`，仓库外独立目录）
 
 | 检查项                                                                   | Node `v24.22.3`            | Bun canary JIT             | Bun AOT（单文件）                                                  | Bun AOT（同级复制资产）                                            | 实际观察现象与根因                                                                                                                                                                                                                |
 | ------------------------------------------------------------------------ | -------------------------- | -------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -165,7 +165,7 @@ Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189�
 | **Bun `1.5.0-canary.1` AOT\***             | **283.1 / 536.0 ms** |        **99.7 / 169.4 ms** | **168.3 / 170.9 MB** |        **5/20** |  **0** |
 
 - **P95 排查：** 第 10–11 轮是幅度最大的宿主机负载突增，5 组同时受影响（Node 从 ~1,550 ms 升至 2,826 ms；AOT 从 ~280 ms 升至 532–611 ms）。第 7 轮是同一形态但幅度较小的突增——各组相对自身中位数同步上升（Node +13%、Bun 1.4.5 +49%、Bun canary JIT +27%、bytecode +42%、AOT 376 ms 即 +33%），因此更像宿主机竞争而非 AOT 独有的长尾。即便在 P95 上，Bun AOT 仍比 Node 快 **80.8%**、比 Bun canary JIT 快 **78.5%**；其余 17 轮中 Bun AOT 稳定在 274–305 ms。这里的竞争判断来自各组同轮同步抬升，数据集本身没有记录宿主机负载监控。
-- **`screenChanged` 说明：** Bun bytecode（4/20）与 AOT（5/20）在提示框可输入后出现界面刷新，而 Node 为 0/20，原因是 AOT 在 ~283 ms 就完成可输入就绪，早于部分异步挂载后 UI 更新完成（Node 在 1,556 ms 就绪前这些异步更新早已落定）。
+- **`screenChanged` 说明：** 提示框可输入后，Bun bytecode 有 4/20 次、AOT 有 5/20 次出现屏幕文字替换，Node 为 0/20。基准脚本只记录是否发生替换，无法确定原因或对用户输入的影响。
 
 ### 无头模式 `qwen -p "say hi"`（热缓存与冷缓存各 20 轮）
 

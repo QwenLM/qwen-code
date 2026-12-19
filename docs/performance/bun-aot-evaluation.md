@@ -3,7 +3,7 @@
 [English](bun-aot-evaluation.md) | [简体中文](bun-aot-evaluation.zh-CN.md)
 
 - **Issue:** [#21268](https://github.com/QwenLM/qwen-code/issues/21268) (follow-up to [#11607](https://github.com/QwenLM/qwen-code/issues/11607))
-- **Evaluated commit:** `d3691a9c7d77108638beaff5db0f9b1440800c86` (`main` at branch time, i.e. this PR's merge-base; `main` has advanced since, and every measurement below is against this commit)
+- **Evaluated commit:** `d3691a9c7d77108638beaff5db0f9b1440800c86` (source revision for all measurements, which predate the subsequent sync with `main`)
 - **Host:** Linux x64 (`5.10.134-19.3.1.al8.x86_64`), 4 vCPUs (`Intel(R) Xeon(R) Platinum 8369B @ 2.70GHz`), 16 GB RAM
 - **Pinned runtimes:**
   - Node.js `v24.22.3`
@@ -14,7 +14,7 @@
 
 ## Executive summary & recommendation
 
-**Performance exceeds every proposed target by 2x–3x, with zero P95 regressions, but five concrete standalone-executable compatibility blockers prevent shipping an opt-in AOT preview directly from unmodified `main`.**
+**The Linux x64 experiment beat the startup and memory targets, but five compatibility issues still block a preview.** Reaching an interactive prompt in 283 ms required an experimental ICU workaround. A directly launched ACP worker reached `session/new` in 172.5 ms, but `POST /session` through the unmodified AOT daemon returned HTTP 500.
 
 | Metric (20 interleaved rounds)                   | Target vs Node | Node `v24.22.3` P50 | Bun canary JIT P50 | Bun canary bytecode P50 | Bun canary AOT P50 |          AOT vs Node | AOT vs Bun JIT |
 | ------------------------------------------------ | -------------: | ------------------: | -----------------: | ----------------------: | -----------------: | -------------------: | -------------: |
@@ -27,11 +27,11 @@
 | Cold ACP worker RSS at `initialize` (fixture)    |              — |            239.2 MB |           211.2 MB |                197.1 MB |       **118.0 MB** |           **-50.7%** |     **-44.2%** |
 | Installed equivalent size (binary + assets)      |              — |            287.0 MB |           319.7 MB |                496.9 MB |       **426.0 MB** | **+48.4%** (+139 MB) |         +33.3% |
 
-\* _Interactive measurements for Bun bytecode and Bun AOT use a 1-line experiment-only bypass in the copied `dist/` chunk for `icuSmallNeedsProbe` so the interactive UI can launch; unmodified `origin/main` aborts interactive startup under standalone executables (see Checkpoint 2). All `-p` and ACP numbers use unmodified `origin/main`._
+\* _Interactive measurements for Bun bytecode and Bun AOT use a 1-line experiment-only bypass in the copied `dist/` chunk for `icuSmallNeedsProbe` so the interactive UI can launch; unmodified `d3691a9c` aborts interactive startup under standalone executables (see Checkpoint 2). All `-p` and ACP numbers use unmodified `d3691a9c`._
 
 **Recommendation (Checkpoint 5 — conditional GO):**
 
-1. **Worth pursuing as an opt-in standalone preview**, because cold startup drops by ~82%–92% and readiness RSS drops by ~50%–54%, far beyond the 20–40% / 15–30% bar. A cold Bun AOT ACP worker reaches `session/new` in **172.5 ms** on the 31-resource / 90-skill fixture, numerically close to a warm Node standby hit (**178 ms**) without standby memory overhead. The two figures are not the same measurement — `172.5 ms` times a direct worker spawn to `session/new`, while `178 ms` is the daemon's `POST /session` response served from a preheated standby worker — and no end-to-end AOT daemon path was measured, because the unmodified AOT daemon returns HTTP 500 (Checkpoint 3).
+1. **Worth pursuing as an opt-in standalone preview**, because measured startup latency drops by ~82%–92% and readiness RSS drops by ~50%–54%, far beyond the 20–40% / 15–30% bar. A cold Bun AOT ACP worker reaches `session/new` in **172.5 ms** on the 31-resource / 90-skill fixture, numerically close to a warm Node standby hit (**178 ms**) without standby memory overhead. The two figures are not the same measurement — `172.5 ms` times a direct worker spawn to `session/new`, while `178 ms` is the daemon's `POST /session` response served from a preheated standby worker — and no end-to-end AOT daemon path was measured, because the unmodified AOT daemon returns HTTP 500 (Checkpoint 3).
 2. **Do not ship yet** until:
    - All five standalone-executable compatibility blockers documented in Checkpoints 2–3 are fixed (ICU probe, `resolveBundleDir` for sibling assets / Rust scanner / ripgrep, daemon ACP child spawn, CLI relaunch argv, and JS worker loading from `dist/chunks/`).
    - Upstream Bun ships `--aot` (`bun compile`) in a stable release (currently experimental on `1.5.0-canary.1`, absent in stable `1.4.5` and the repo's pinned `1.4.4`).
@@ -88,7 +88,7 @@ The Checkpoint 3–4 measurements additionally need five arms rotated inside one
 
 With those arms, reproduce the dataset as follows:
 
-1. Build the compiled arms from the same `dist/` using the exact commands and flags in Checkpoint 2, keeping `qwen-bytecode` and `qwen-aot` next to their sibling assets. Build two artifact sets: unmodified `dist/` for the `-p` and ACP scenarios, and the ICU-bypassed copy of `dist/` (Checkpoint 2) for the interactive scenario, because unmodified `origin/main` aborts interactive startup under a standalone executable.
+1. Build the compiled arms from the same `dist/` using the exact commands and flags in Checkpoint 2, keeping `qwen-bytecode` and `qwen-aot` next to their sibling assets. Build two artifact sets: unmodified `dist/` for the `-p` and ACP scenarios, and the ICU-bypassed copy of `dist/` (Checkpoint 2) for the interactive scenario, because unmodified `d3691a9c` aborts interactive startup under a standalone executable.
 2. Run 2 warmup plus 20 measured rounds per scenario, rotating all five arms left by one position each round (for example, round `i` starts at arm `i % 5`; the dataset records per-arm round values but not the order used), pinned to `QWEN_TUI_RENDERER=ink`, and apply each scenario's recorded cache policy: a persistent per-arm `BUN_RUNTIME_TRANSPILER_CACHE_PATH` for the warm scenarios, a fresh per-run `TMPDIR` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for `headlessCold`, and a fresh per-run `NODE_COMPILE_CACHE` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for both ACP scenarios.
 3. Measure the ACP scenarios by spawning each arm directly with `--acp --experimental-acp` and `QWEN_CODE_NO_RELAUNCH=true` (bypassing `spawnChannel.ts`, see Checkpoint 3), timing `initialize`, `session/new` and spawn → `session/new`, and sampling process-tree RSS at `initialize`. The fixture arm builds its workspace with `scripts/benchmarks/acp-first-session/fixture.mjs`; both ACP scenarios run with 0 standby hits.
 4. Reduce every metric with `quantiles()` from `lib.mjs` (P50/P75/P95 over each arm's 20 rounds) and record per-arm failures, running the interactive bytecode and AOT arms against the ICU-bypassed artifacts from step 1.
@@ -109,7 +109,7 @@ With those arms, reproduce the dataset as follows:
 
 Notable Bun AOT build warnings (269 total): `TS100058` dynamic regex (189), `TS100150` optional unresolved imports such as `@qwen-code/audio-capture` (24), `TS100064` dynamic `import()` (20), `TS100096` dynamic `createRequire` (8), `TS100080` `Module.prototype.require` / `_resolveFilename` hooks in telemetry/tsx (8), `TS100082` unanalyzable `new Worker(...)` paths (7).
 
-### Clean-install compatibility matrix (unmodified `origin/main` outside checkout)
+### Clean-install compatibility matrix (unmodified `d3691a9c` outside checkout)
 
 | Surface                                                                         | Node `v24.22.3`           | Bun canary JIT            | Bun AOT (standalone)                                                     | Bun AOT (+ sibling assets)                                               | Exact observed failure / root cause                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------- | ------------------------- | ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -165,7 +165,7 @@ Every scenario ran **20 interleaved rounds** across all 5 arms (`node`, `bun-1.4
 | **Bun `1.5.0-canary.1` AOT\***            | **283.1 / 536.0 ms** |        **99.7 / 169.4 ms** | **168.3 / 170.9 MB** |        **5/20** |    **0** |
 
 - **P95 investigation:** Rounds 10–11 were the largest shared host load burst across all five arms (Node spiked from ~1,550 ms to 2,826 ms; AOT spiked from ~280 ms to 532–611 ms). Round 7 was a milder burst of the same shape — every arm rose together relative to its own median (Node +13%, Bun 1.4.5 +49%, Bun canary JIT +27%, bytecode +42%, AOT 376 ms = +33%) — so it reads as host contention rather than an AOT-specific tail. Even at P95, Bun AOT remained **80.8% faster than Node** and **78.5% faster than Bun canary JIT**. Across the other 17 rounds, Bun AOT stayed within 274–305 ms. Contention here is inferred from the synchronized per-round rise across arms; the dataset records no host load monitor.
-- **`screenChanged` note:** Bun bytecode (4/20) and AOT (5/20) showed post-prompt screen updates that Node (0/20) did not, because reaching a typeable prompt in ~283 ms outruns async post-mount UI updates that already settled before Node's 1,556 ms TTI.
+- **`screenChanged` note:** The harness detected text replacement after the prompt became typeable in 4/20 bytecode runs, 5/20 AOT runs and 0/20 Node runs. The flag alone cannot tell us what caused the change or whether it affected user input.
 
 ### Headless `qwen -p "say hi"` (20 rounds each, warm and cold cache)
 
