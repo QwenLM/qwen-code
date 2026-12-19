@@ -1438,6 +1438,7 @@ async function sweepWorktreeRetentionOnceInStorage(
     report.skipped.push('runtime is not trusted');
     return report;
   }
+  await runtime.waitForBranchWorktreeRecovery?.();
   if (!assertCurrentRuntime(registry, runtime, canContinue)) {
     const entry = registry.getManagedEntryByWorkspaceId(runtime.workspaceId);
     writeStderrLine(
@@ -1698,6 +1699,12 @@ async function sweepWorktreeRetentionOnceInStorage(
   }
 }
 
+export const DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS = 30_000;
+
+export interface StartWorktreeRetentionOptions {
+  initialDelayMs?: number;
+}
+
 export interface WorktreeRetentionController {
   stop: () => Promise<void>;
   readonly activeWork: boolean;
@@ -1707,8 +1714,18 @@ export function startWorktreeRetention(
   runtime: WorkspaceRuntime,
   registry: WorkspaceRegistry,
   coordinator: SessionArchiveCoordinator,
-  intervalMs = RETENTION_INTERVAL_MS,
+  intervalMsOrOptions:
+    | number
+    | StartWorktreeRetentionOptions = RETENTION_INTERVAL_MS,
 ): WorktreeRetentionController {
+  const intervalMs =
+    typeof intervalMsOrOptions === 'number'
+      ? intervalMsOrOptions
+      : RETENTION_INTERVAL_MS;
+  const resolvedOptions =
+    intervalMsOrOptions !== null && typeof intervalMsOrOptions === 'object'
+      ? intervalMsOrOptions
+      : undefined;
   writeStderrLine(
     `qwen serve: worktree retention scheduler start workspace=${safeLogValue(runtime.workspaceCwd)}`,
   );
@@ -1760,6 +1777,7 @@ export function startWorktreeRetention(
         }),
       snapshotPruneIntervalMs: SNAPSHOT_PRUNE_INTERVAL_MS,
     },
+    resolvedOptions,
   );
   return {
     get activeWork() {

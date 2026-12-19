@@ -52,6 +52,8 @@ import {
 } from './workspaceExpansion';
 import { sshWorkspaceLabel, workspaceLabel } from '../../utils/workspace';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
+import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
+import { shouldShowWorkspaceSessionsSkeleton } from './sidebar-workspace-priority';
 import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
 import { SessionGroupSection } from './SessionGroupSection';
@@ -446,6 +448,7 @@ export function WorkspaceSection({
   const headerExpanded = expanded && !temporarilyCollapsed;
   const readOnly = !workspace.primary && !workspace.trusted;
   const disabled = workspace.primary && !workspace.trusted;
+  const headerSticky = headerExpanded && !hideHeader && !disabled;
   const searchActive = searchQuery.trim().length > 0;
 
   // Uncontrolled workspace rows restore the user's last choice.
@@ -1513,8 +1516,26 @@ export function WorkspaceSection({
           (section) => section.sessions.length > 0,
         ))
     );
+  // A source switch or initial live-state catalog sync leaves sessionsPage
+  // undefined until the first page settles; render an accessible skeleton
+  // instead of a blank void or a flashed empty notice.
+  const showsSkeleton =
+    !loadError &&
+    emptyCondition &&
+    !pendingSession &&
+    shouldShowWorkspaceSessionsSkeleton({
+      hasPage: sessionsPage !== undefined,
+      error: Boolean(loadError),
+      loading: sessionsLoading,
+      liveStateEnabled: sessionLiveStateEnabled,
+      liveStateAvailable: available,
+      catalogRequestsEnabled: sessionCatalogRequestsEnabled,
+    });
   const canShowLoadMoreServerPage =
-    !searchActive && !loadError && pagedWorkspaceSessions.hasMore;
+    !searchActive &&
+    !loadError &&
+    !showsSkeleton &&
+    pagedWorkspaceSessions.hasMore;
   // A source switch swaps the query key; until the new source's page
   // settles there is no data yet, so the "no sessions" notice would flash
   // for a whole fetch round-trip.
@@ -1524,6 +1545,7 @@ export function WorkspaceSection({
     !canShowLoadMoreServerPage &&
     !pending &&
     !pendingSession &&
+    !showsSkeleton &&
     !(sessionsLoading && sessionsPage === undefined);
   const showsDirectList =
     !loadError &&
@@ -1562,6 +1584,14 @@ export function WorkspaceSection({
       renderHeader={renderHeader ?? renderDefaultHeader}
       headerActions={headerActionsNode}
       headerRowProps={{
+        className: [
+          isTouchActions && styles.headerRowTouch,
+          renderSessions && headerSticky && styles.stickyHeader,
+        ]
+          .filter(Boolean)
+          .join(' '),
+        'data-web-shell-workspace-header-sticky':
+          renderSessions && headerSticky ? '' : undefined,
         onClick: (event) => {
           if (event.target === event.currentTarget) toggleExpanded();
         },
@@ -1573,6 +1603,13 @@ export function WorkspaceSection({
             setActionsVisible(false);
           }
         },
+      }}
+      sectionProps={{
+        className: [!renderSessions && headerSticky && styles.stickyHeader]
+          .filter(Boolean)
+          .join(' '),
+        'data-web-shell-workspace-header-sticky':
+          !renderSessions && headerSticky ? '' : undefined,
       }}
       dragHandleProps={dragHandleProps}
       wrapHeader={wrapHeader}
@@ -1641,7 +1678,11 @@ export function WorkspaceSection({
             {loadErrorLabel}
           </div>
         </>
-      ) : emptyCondition ? null : channelGroupEntries ? (
+      ) : emptyCondition ? (
+        showsSkeleton ? (
+          <WorkspaceSessionsSkeleton />
+        ) : null
+      ) : channelGroupEntries ? (
         <>
           {channelGroupEntries.map(({ group, tree, preview, groupLimited }) => (
             <SessionGroupSection
