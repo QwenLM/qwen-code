@@ -54,6 +54,13 @@ const analyzeBody = z.strictObject({
 const executeBody = z.strictObject({
   actionIds: z.array(z.string().min(1).max(256)).min(1).max(100),
   confirmed: z.literal(true),
+  modelServiceId: z
+    .string()
+    .max(512)
+    .refine((value) => !/\p{Cc}/u.test(value))
+    .transform((value) => value.trim())
+    .pipe(z.string().min(1).max(256))
+    .optional(),
 });
 
 const undoBody = z.strictObject({
@@ -89,6 +96,7 @@ function createFailClosedExecutorDeps(
     archiveSession: unavailable,
     unarchiveSession: unavailable,
     dispatchPrompt: unavailable,
+    setSessionModel: unavailable,
   };
 }
 
