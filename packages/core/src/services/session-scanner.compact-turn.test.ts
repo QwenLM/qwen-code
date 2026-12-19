@@ -317,7 +317,7 @@ describe('compact-turn native protocol', () => {
   );
 
   // On targets that ship a prebuilt helper a missing binary is a degraded
-  // install and must fail loudly; ripgrep-only targets (darwin-x64, win32-x64)
+  // install and must fail loudly; targets outside the native platform matrix
   // skip visibly instead of reporting a vacuous pass.
   it.skipIf(
     !inspectSessionScannerHealth().sessionScanShipped ||

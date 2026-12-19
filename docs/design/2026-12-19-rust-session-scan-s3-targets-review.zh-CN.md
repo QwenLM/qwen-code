@@ -1,0 +1,109 @@
+# Rust Session Scan S3：x64-darwin / x64-win32 预编译覆盖与延后评审项
+
+[English](2026-12-19-rust-session-scan-s3-targets-review.md) | [简体中文](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)
+
+- **状态：** 已实现；六枚预编译二进制均已提交，内嵌源码摘要 `ff0869ab37ea`（见 §6）
+- **日期：** 2026-12-19
+- **基线提交：** `f35841226fd2d6877de95daf32ed306289c032f8`
+- **承接：** [#21164 常驻 worker](rust-session-scan-persistent-worker.zh-CN.md)、[#21165 walk-contained](2026-12-17-rust-walk-contained-managed-glob.zh-CN.md)
+
+---
+
+## 1. 问题背景与现状
+
+两个性能 PR 已落地 Rust session-scan helper 的常驻 `worker` 生命周期（#21164）与用于受限原生 glob 路径的 `walk-contained` 算子（#21165）。位于 `packages/core/vendor/session-scan` 的零依赖 vendored crate 目前为四个 target（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）发货预编译二进制；`x64-darwin` 与 `x64-win32` 此前仅含 ripgrep，因此这两类安装会静默回退到 JavaScript 扫描器。
+
+维护者评审留下了四项延后的 Rust 意见。它们之所以被延后，正是因为**任何** Rust 源码改动都会移动内嵌源码摘要（`--source-sha256`），从而强制重编**每一枚**已提交二进制——这项工作只有与本就触发全量重编的 target 覆盖改动一起做才划算。本切片（S3）将两者合并完成。
+
+## 2. 目标与范围边界
+
+### 目标
+
+1. 将预编译 target 覆盖扩展至 `x64-darwin` 与 `x64-win32`，使这两个平台获得真实二进制并接受与既有四枚相同的 digest/parity 验证，同时在 release 矩阵中为其发货 `session-scan`。
+2. 落实四项延后的 Rust 评审项（§3.2 的 a–d）。
+
+### 非目标与严格边界
+
+- 不触碰由 #21376 负责的 TypeScript 侧评审跟进（`session-scanner-worker-lifecycle.ts`、`glob-contained-native.ts`、`run-qwen-serve.ts`、其测试以及 persistent-worker 设计文档）。
+- 本切片不新增 `walk-contained` parity battery；那仍是独立后续事项（既有 battery 适用于新 target）。
+- crate 保持零依赖。宿主机不安装任何交叉工具链；无法本机交叉编译的二进制一律从 CI 回填，绝不伪造。
+
+## 3. 方案与设计决策
+
+### 3.1 预编译 target 覆盖（第一部分）
+
+- **CI 矩阵**（`.github/workflows/verify-session-scan-helper.yml`）：新增 `x64-darwin`（`macos-15-intel`，原生）与 `x64-win32`（`windows-2022`，原生 MSVC）。`x64-darwin` 原生跑 Rust 单测；`x64-win32` 原生构建并以 digest + parity battery 门禁（其原生 `cargo test` 被跳过——见 §4 既有的 Windows 测试死代码约束，与 `riscv64-linux` 跳过原生单测同理）。job 级 `defaults.run.shell: bash` 让既有 bash run 块在 Windows runner（git-bash）上可用。每条目新增 `binary_suffix`（`''` / `'.exe'`），把 Windows `.exe` 名贯穿重编路径、工件上传路径与提交二进制路径；`file` 诊断用 `command -v` 守卫，使其在 Windows 上缺失也无害。
+- **parity battery**（`.github/scripts/verify-session-scan-helper-parity.cjs`）：单一 `isUnix = process.platform !== 'win32'` 守卫跳过 Windows 无法表达的 Unix-only 夹具（`mkfifo` 造 FIFO、nofollow 软链拒绝）。digest 检查与全部跨平台行为 parity 仍在每个 target 上运行。Unix 路径逐字节不变（其上 `isUnix` 为真）。
+- **Release 发货**：`scripts/release-packages.mjs` 为 `darwin-x64` 与 `win32-x64` 的 `requiredTools` 加入 `session-scan`；`.github/scripts/sdk-release-package.mjs` 补两条对应的 `REQUIRED_SDK_NATIVE_BINARIES`。`packages/core/src/services/session-scanner.ts` 把两个 target 加入 `PREBUILT_SESSION_SCAN_TARGETS`，使 `inspectSessionScannerHealth` 将其报告为已发货（helper 缺失时为 `missing_package`），而非 ripgrep-only。
+- **守卫**：`session-scan-prebuilt-targets.test.js` 现钉住「每个原生平台都发货 session-scan」且 `PREBUILT_SESSION_SCAN_TARGETS` 等于 release 发货集；`verify-session-scan-helper-workflow.test.js` 钉住每个发货 target 一个矩阵 job 及 Windows `.exe` 后缀；`package-scripts.test.js` 更新历史 5 包清单的 Unix 可执行文件计数（9 → 10，darwin-x64 新增 session-scan）。release 打包夹具按 `requiredTools` 动态迭代，自动适配。
+
+### 3.2 延后的 Rust 评审项（第二部分，`src/walk_contained.rs`）
+
+- **(a) 移除冗余的逐子目录 `canonicalize`。** 对真目录条目（`ft.is_dir() && !ft.is_symlink()`），`item.abs_dir` 按归纳法已是规范路径：根目录只规范化一次，每个下探子目录都是接在规范父路径上的真目录。额外的 `fs::canonicalize(&entry_path)` 会重解析每个路径分量，在热路径上每目录付出 O(depth) 次额外 syscall。现子目录直接使用 `entry_path` 并保留既有 `is_within_canonical_root`（`starts_with`）前缀判定，保持相同 containment 保证。软链分支不变。
+- **(b) 钉住 `OpaqueFallback` fail-open 分支。** 软链/超限/非 UTF-8/不可读的 ignore 文件映射为 `NegateAll`；此处的过度剪枝无法由 TypeScript 后验过滤恢复。新增 Unix-only Rust 夹具：根 `.gitignore` 忽略 `build/`，一个**软链**的 `packages/a/.gitignore`（其目标含 `!build/`），断言 `packages/a/build/keep.ts` 存活而根 `build/root.o` 仍被剪枝。
+- **(c) 合并并扩展 soundness 夹具。** 独立的 `a[*]b/` 夹具与 `[!a]dir/` 命中同一 `line.contains('[')` fail-open 守卫；现并入 `conservative_soundness_fails_open_on_bracket_escape_tab_and_non_ascii_rules`，并扩展一条 tab 规则（`tab\tdir/`）与一条否定非 ASCII 规则（嵌套 `.gitignore` 中的 `!数据/`，行使 `NegateAll` 路径）。每个被保留的目录若其规则被按字面解释都会被剪枝，故存活即钉住该守卫。
+- **(d) parser 级标志测试。** `parse_args_sets_fallback_on_dir_symlink_flag` 断言 `--fallback-on-dir-symlink` 会在解析后的参数上置位 `fallback_on_dir_symlink`（且默认为 false），使 parser 回归无需端到端 TypeScript parity 测试即可被捕获。
+
+## 4. 约束、风险与缓解
+
+| 风险 / 约束                                                                                       | 缓解                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 宿主机仅能交叉编译 `x64-linux` 与 `riscv64-linux`（无 arm64/darwin/win32 交叉链接器或 macOS SDK） | 本机重编这两枚；从 `Verify Session Scan helper` CI 工件回填 `arm64-linux`、`arm64-darwin`、`x64-darwin`、`x64-win32`（§6）。绝不伪造二进制。                                                                                                                                          |
+| 移动摘要会使已提交二进制在回填前过期                                                              | 回填已完成：六枚二进制均内嵌 `ff0869ab37ea`；digest 守卫（`session-scan-build.test.js`）现从 release 矩阵推导 target 列表，而非硬编码四个，未来新增 target 不会再绕过它。                                                                                                             |
+| 为两个新平台要求 `session-scan`，会让「打包已发布 CLI 包」的路径失败                              | `release-sdk.yml` 默认 `npm_latest`，打包的是已发布 stable CLI（0.30.6 在这两个平台只有 ripgrep）。`nativeToolShipsAtVersion` 对所有读取已发布包的消费者按 0.30.7 门控这两个晚到 target；从工作树构建的路径仍无条件严格。                                                             |
+| Windows 无法表达 FIFO / nofollow 软链夹具                                                         | `isUnix` 守卫在 Windows 上恰好跳过这些夹具；digest + 跨平台 parity 仍门禁 Windows 二进制。Unix 路径不变并已本机复验。                                                                                                                                                                 |
+| 共享路径的 Rust 改动可能破坏非宿主 target                                                         | `cargo check --release -D warnings`（生产、非测试）在全部 6 个 target 通过，含新增 `x86_64-apple-darwin` 与 `x86_64-pc-windows-msvc`。                                                                                                                                                |
+| 既有 Windows 测试死代码阻塞原生 `cargo test`                                                      | `search_text.rs` / `dir_fingerprint.rs` / `usage.rs` 中 `cfg(unix)` 测试辅助函数在 `not(unix)` 下成死代码并触发 `-D warnings`（超出本切片 `walk_contained.rs` 范围）。Windows job 跳过原生 `cargo test`，以 digest + parity 门禁，与 `riscv64-linux` 同理；修复这些测试门控为后续项。 |
+| 字面 tab（0x09）在 Windows 文件名中被禁止                                                         | 钉住 tab fail-open 分支的 tab 命名目录按 `#[cfg(unix)]` 门控；tab 规则本身仍在每个平台 fail-open。                                                                                                                                                                                    |
+
+## 5. 验证
+
+- **Rust 单测：** `QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 CARGO_ENCODED_RUSTFLAGS="-D\x1fwarnings" cargo test --offline` → **180 过，0 败**（原 178；+2 新夹具，−1 合并）。
+- **6 target 生产交叉检查：** `cargo check --release --offline --target <t>` 配 `-D warnings` 对 `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`aarch64-apple-darwin`、`riscv64gc-unknown-linux-musl`、`x86_64-pc-windows-msvc`、`x86_64-apple-darwin` 全部通过。（Windows *测试*模块有既有死代码——见 §4——故 `--all-targets` 在其上并不干净；工作流的 Windows 交叉类型检查步跑的是生产检查。）
+- **变异见证（均 KILLED 后还原）：**
+  - (b) `OpaqueFallback => parent`（当作 Missing）→ `symlinked_nested_gitignore_fails_open_and_keeps_root_ignored_build` 失败（keep.ts 被剪）。
+  - (c) 禁用 `unsafe_syntax` 守卫 → `conservative_soundness_fails_open_on_bracket_escape_tab_and_non_ascii_rules` 失败（`a[x]b/f.ts` 被剪）。
+  - (d) `--fallback-on-dir-symlink` arm 置 `false` → `parse_args_sets_fallback_on_dir_symlink_flag` 失败。
+  - (a) 为行为保持改动：containment 逃逸 / 兄弟前缀 / 软链死循环用例原样通过（`walk_contained` 12/12）。
+- **脚本守卫：** `session-scan-build.test.js`（14/14，现覆盖全部六个发货 target）、`session-scan-prebuilt-targets.test.js`（1/1）、`verify-session-scan-helper-workflow.test.js`（10/10）、`sdk-release-package.test.js`（12/12）、`sdk-release-package.published-compat.test.js`（2/2，S3 前已发布包回归与门槛镜像一致性）、`macos-native-helpers.test.js`（4/4）、`package-scripts.test.js`（75 过 1 跳过）。
+- **发布兼容回归：** 为两个新平台把 `session-scan` 加入 `requiredTools`，最初使 `macos-native-helpers.test.js` 3/4 报红，并让 `bundle-cli-from-npm` 与 version-only `validateSdkTarball` 拒收 S3 前的已发布包。两者均已修复：签名/exec-bit 夹具补齐新成员，两个读取已发布包的消费者按 CLI 版本门控晚到 target。回归用例钉住 0.30.6 接受、0.30.7 fail-closed。
+- **Unix parity battery：** `node .github/scripts/verify-session-scan-helper-parity.cjs <已提交 x64-linux> <本机新重编 x64-linux>` 退出 0——用的是真实重编件而非同一文件自比；重编件与已提交件字节一致。负向控制：把 rebuilt 侧换成 `/bin/false` 退出 1，证明 battery 非空真。
+- **守卫变异见证（均 KILLED 后字节级还原）：** 仅清掉 `x64-win32/qwen-session-scan.exe` 的内嵌摘要，digest 守卫即报红并点名 `x64-win32`；把 `scripts/release-packages.mjs` 的门槛从 0.30.7 降到 0.30.6，S3 前回归用例报红；只让内联镜像漂移，一致性用例报红。
+- **工作树严格性探针：** 真实 `packages/core/vendor` 树配 0.30.6（及 0.30.6-nightly）dist manifest 时，`detectRequiredSdkNativeBinaries` 仍要求两枚晚到 helper（13/13）；从树中删掉其中一枚，恰好只掉那一枚（12/13），证明该要求由磁盘存在性驱动而非恒量。
+- **Core/CLI 单测：** `session-scanner-health.test.ts`（4/4）、`session-scanner.test.ts` + `session-scanner.compact-turn.test.ts`（81/81）、`daemon-status.native-scanner.test.ts`（9/9）。
+- **构建与类型检查：** `npm run build` 与 `npm run typecheck` 干净。
+
+## 6. 验收清单与回填后续
+
+- [x] CI 矩阵以相同 digest/parity battery 构建并验证 `x64-darwin` 与 `x64-win32`；release 矩阵与 `PREBUILT_SESSION_SCAN_TARGETS` 均发货两者。
+- [x] Rust 评审项 (a)–(d) 落地并附变异/夹具证据；6 target `-D warnings` 交叉检查干净。
+- [x] 六枚二进制均内嵌源码摘要 `ff0869ab37eab8680f72c8368092f7f872a9f50866cd13f6395bda17fc998b1e`：`x64-linux` 与 `riscv64-linux` 本机重编，其余四枚在校验格式与内嵌摘要后从 `Verify Session Scan helper` run `50471494666` 回填。
+- [x] digest 守卫覆盖每个发货 target：列表从 `NATIVE_PLATFORM_SPECS` 推导（`.exe` 叶名取自 `NATIVE_VENDOR_TOOLS`），不再硬编码四个。
+- [x] 已发布包兼容性保持：`macos-native-helpers` 夹具补齐新成员，`nativeToolShipsAtVersion` 在 `bundle-cli-from-npm` 与 SDK tarball 校验器中按 0.30.7 门控两个晚到 target。
+- [x] `x64-win32/qwen-session-scan.exe` 提交权限位为 `100644`，与 `ripgrep/x64-win32/rg.exe` 及下方步骤一致。出于同一原因，helper 工作流对已提交二进制的断言改为按平台分支（win32 用 `test -f`，其余用 `test -x`），与本就排除 `-win32` 的 `check-release-tarball-exec-bits.mjs` 对齐；该分支由工作流用例钉住。
+- [ ] **后续：** 为 `search_text.rs` / `dir_fingerprint.rs` / `usage.rs` 中既有的 `cfg(unix)` 测试辅助函数加门控，使 Windows 测试模块在 `-D warnings` 下可编译，再为 `x64-win32` 恢复原生 `cargo test`；在 helper battery 中补充 `walk-contained` parity 门禁。
+
+### 回填步骤
+
+工作流把每枚重编二进制上传为工件 `qwen-session-scan-<target>`（上传步骤 `if: always()`，故即使 committed-vs-rebuilt 步因过期/缺失二进制报红，工件仍存在）。对每个待回填 target：
+
+```bash
+gh run download <run-id> -p 'qwen-session-scan-arm64-*' -p 'qwen-session-scan-x64-darwin' -p 'qwen-session-scan-x64-win32' -D <dir>
+# 每个工件下载为名为 qwen-session-scan-<target> 的目录。
+# 落盘前先校验内嵌摘要等于当前源码摘要：
+SRC=$(node scripts/build_session_scan.mjs --print-source-sha256)
+grep -aF "$SRC" <dir>/qwen-session-scan-<target>/qwen-session-scan[.exe]
+# 然后安装（win32 保留 .exe 叶名）：
+install -m 0755 <dir>/qwen-session-scan-arm64-linux/qwen-session-scan-arm64-linux packages/core/vendor/session-scan/arm64-linux/qwen-session-scan
+install -m 0755 <dir>/qwen-session-scan-arm64-darwin/qwen-session-scan-arm64-darwin packages/core/vendor/session-scan/arm64-darwin/qwen-session-scan
+install -m 0755 <dir>/qwen-session-scan-x64-darwin/qwen-session-scan-x64-darwin packages/core/vendor/session-scan/x64-darwin/qwen-session-scan
+install -m 0644 <dir>/qwen-session-scan-x64-win32/qwen-session-scan-x64-win32.exe packages/core/vendor/session-scan/x64-win32/qwen-session-scan.exe
+```
+
+`session-scan-build.test.js`（"embed the current source digest in every shipped target"）的 digest 守卫从 release 矩阵读取 target 列表，未来新增 target 无需改测试即被覆盖。任何回填后复跑 session-scan 脚本守卫与 helper 工作流。
+
+### 已发布包的版本门槛
+
+`requiredTools` 描述的是「正在构建的树」，但有两个消费者读的是**已发布**的 CLI 包：`bundle-cli-from-npm.js`（`release-sdk.yml` 默认 `npm_latest` 模式使用）与 `detectRequiredSdkNativeBinaries`（manifest 推导与 version-only 推断）。两者都会索要 0.30.6 及更早在 Intel Mac / Windows 上从未发货的 helper。`nativeToolShipsAtVersion(tool, vendorDir, cliVersion)` 仅在 `session-scan` 落在 `x64-darwin`/`x64-win32` 且版本低于 0.30.7 时返回 false；由于 `release-sdk.yml` 以单文件方式拉取 `.github/scripts/sdk-release-package.mjs`，该判定在其内联镜像一份，并由一致性用例在版本网格上把镜像钉在导出原型上。
+
+门槛比较数字主干，因此本次落地后发布的 `0.30.6-nightly.*` 不被**要求**携带这两枚 helper。这是刻意取舍：它只放松一条断言，绝不伪造断言；而从工作树构建的路径仍然严格，因为 `collectLegacySourceBinaries` 要求 `packages/core/vendor` 中每枚 helper 真实存在。

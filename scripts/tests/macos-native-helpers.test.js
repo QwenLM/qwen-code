@@ -43,6 +43,7 @@ const DARWIN_HELPERS = [
   'ripgrep/arm64-darwin/rg',
   'ripgrep/x64-darwin/rg',
   'session-scan/arm64-darwin/qwen-session-scan',
+  'session-scan/x64-darwin/qwen-session-scan',
 ];
 
 function seedSignedDir(tag = 'signed') {
@@ -127,10 +128,14 @@ describe('macos-native-helpers', () => {
 
       packArchive('qwen-code-0.29.9-darwin-x64.tar.gz', [
         ['lib/vendor/ripgrep/x64-darwin/rg', 'signed:ripgrep/x64-darwin/rg\n'],
+        [
+          'lib/vendor/session-scan/x64-darwin/qwen-session-scan',
+          'signed:session-scan/x64-darwin/qwen-session-scan\n',
+        ],
       ]);
       expect(
         verifyStandaloneDarwinArchives({ standaloneDir: outDir, signedDir }),
-      ).toHaveLength(3);
+      ).toHaveLength(4);
 
       // Swapping in unsigned bytes must fail.
       packArchive('qwen-code-0.29.9-darwin-x64.tar.gz', [
@@ -223,7 +228,10 @@ describe('macos-native-helpers', () => {
         '@qwen-code/native-win32-x64',
         'win32',
         'x64',
-        [['vendor/ripgrep/x64-win32/rg.exe', 'MZ', 0o644]],
+        [
+          ['vendor/ripgrep/x64-win32/rg.exe', 'MZ', 0o644],
+          ['vendor/session-scan/x64-win32/qwen-session-scan.exe', 'MZ', 0o644],
+        ],
       );
       writeNativePkg(
         'darwin-arm64',
@@ -252,6 +260,11 @@ describe('macos-native-helpers', () => {
           [
             'vendor/ripgrep/x64-darwin/rg',
             'signed:ripgrep/x64-darwin/rg\n',
+            0o755,
+          ],
+          [
+            'vendor/session-scan/x64-darwin/qwen-session-scan',
+            'signed:session-scan/x64-darwin/qwen-session-scan\n',
             0o755,
           ],
         ],
