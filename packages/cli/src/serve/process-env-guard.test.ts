@@ -463,6 +463,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-workspace-github.ts',
+    {
+      reason:
+        'The shared Workspace GitHub worker defaults its env argument to process.env so local_gh mode passes the daemon ambient environment through to gh; token mode instead builds an isolated env from a safe passthrough subset and never reads the whole environment for the token path.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/session-agents/adapters/claude-cli.ts',
     {
       reason:
