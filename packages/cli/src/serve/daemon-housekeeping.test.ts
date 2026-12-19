@@ -1021,6 +1021,7 @@ describe('daemon-housekeeping', () => {
         Parameters<typeof attachServeDaemonHousekeeping>[2]['listManaged']
       >[number];
 
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     const controller = attachServeDaemonHousekeeping(
       app,
       lifecycle,
@@ -1029,6 +1030,11 @@ describe('daemon-housekeeping', () => {
       overrideDir,
     );
     try {
+      await waitForRealIo(() =>
+        timerSpy.mock.calls.some(
+          (call) => call[1] === STARTUP_DELAY_CATCHUP_MS,
+        ),
+      );
       await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS + 1_000);
       await waitForRealIo(() => !fs.existsSync(overrideLog));
       // The override replaces the configured default rather than adding to it.
