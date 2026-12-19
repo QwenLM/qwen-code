@@ -46,6 +46,40 @@ describe('Session', () => {
   setupSessionTests();
 
   describe('setModel', () => {
+    it('switches a sandboxed model without persisting the provider or default', async () => {
+      const model = {
+        id: 'qwen-selected',
+        label: 'Selected',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+        subscriptionChatModel: true,
+      };
+      vi.mocked(mockConfig.getShellExecutionSandbox).mockReturnValue({
+        workspace: '/project',
+        installation: '/usr/lib/qwen',
+        state: '/tmp/qwen-state',
+        filesystem: 'workspace-write',
+        network: 'closed',
+        requestedBackend: 'auto',
+        effectiveBackend: 'bwrap',
+        enforcement: 'full',
+      });
+      vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([model]);
+      vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        model: model.id,
+      } as ReturnType<Config['getContentGeneratorConfig']>);
+      await session.setModel(
+        {
+          sessionId: 'test-session-id',
+          modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+        },
+        { persistDefault: true },
+      );
+      expect(mockConfig.switchModel).toHaveBeenCalled();
+      expect(mockSettings.setValue).not.toHaveBeenCalled();
+    });
+
     it('discovers an explicitly selected subscription model for a normal new session before saving it', async () => {
       const model = {
         id: 'new-session-model',

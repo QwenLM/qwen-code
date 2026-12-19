@@ -18,7 +18,9 @@ import {
   SERVE_EXECUTION_SANDBOX_BINDING_ENV,
   type ExecutionSandboxSettings,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
+  sessionModelRequest,
   applyServeSandboxWsRoutes,
   assertServeExecutionSandboxPolicyMatches,
   assertServeExecutionSandboxStartupAllowed,
@@ -123,6 +125,22 @@ function makeFakeBridge(): AcpSessionBridge {
     ownsSession: vi.fn(() => true),
   } as unknown as AcpSessionBridge;
 }
+
+it('overrides model persistence only in the sandbox and keeps other metadata', () => {
+  const body = {
+    _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true, caller: 'test' },
+  };
+  expect(
+    sessionModelRequest(WORKSPACE_WRITE_POLICY, 's', 'm', body)._meta,
+  ).toEqual({
+    [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+    caller: 'test',
+  });
+  expect(sessionModelRequest(undefined, 's', 'm', body)._meta).toEqual({
+    [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+    caller: 'test',
+  });
+});
 
 describe('serve execution-sandbox guards', () => {
   const tempDirs: string[] = [];

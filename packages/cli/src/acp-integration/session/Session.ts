@@ -13266,12 +13266,17 @@ export class Session implements SessionContext {
               : {}),
           }
         : undefined;
-    prepareSubscriptionModelPersistence(
-      this.settings,
-      this.config,
-      `${selectedAuthType}:${parsed.modelId}`,
-      getPersistScopeForModelSelection(this.settings),
-    );
+    // Subscription discovery also saves provider settings independently of
+    // persistDefault. Keep sandboxed model switches local to the session.
+    const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
+    if (!sandboxed) {
+      prepareSubscriptionModelPersistence(
+        this.settings,
+        this.config,
+        `${selectedAuthType}:${parsed.modelId}`,
+        getPersistScopeForModelSelection(this.settings),
+      );
+    }
     try {
       await this.config.switchModel(
         selectedAuthType,
@@ -13297,15 +13302,18 @@ export class Session implements SessionContext {
       resolvedRoute?.isRuntime ??
       rawModelId.startsWith(RUNTIME_SNAPSHOT_PREFIX);
     const persistDefault =
+      !sandboxed &&
       !this.requiresManagedConversationBinding &&
       (options.persistDefault ?? true);
     try {
-      persistSubscriptionModel(
-        this.settings,
-        this.config,
-        `${effectiveAuthType}:${effectiveModelId}`,
-        getPersistScopeForModelSelection(this.settings),
-      );
+      if (!sandboxed) {
+        persistSubscriptionModel(
+          this.settings,
+          this.config,
+          `${effectiveAuthType}:${effectiveModelId}`,
+          getPersistScopeForModelSelection(this.settings),
+        );
+      }
     } catch (error) {
       if (previousAuthType && previousModelId) {
         try {

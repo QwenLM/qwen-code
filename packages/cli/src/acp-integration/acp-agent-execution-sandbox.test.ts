@@ -124,6 +124,7 @@ vi.mock('./session/Session.js', () => ({
   registerCreateSubSessionTool: vi.fn().mockResolvedValue(undefined),
 }));
 
+import * as languageUtils from '@qwen-code/serve/support/i18n/languageUtils.js';
 import { runAcpAgent } from './acpAgent.js';
 import { loadCliConfig } from '../config/config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
@@ -317,6 +318,39 @@ describe('ACP agent under tools.executionSandbox', () => {
 
     transport.close();
     await runPromise;
+  });
+
+  it('switches UI language without writing user settings or output files', async () => {
+    const write = vi
+      .spyOn(languageUtils, 'writeOutputLanguageAndRegisterPath')
+      .mockImplementation(() => {});
+    try {
+      const run = runAcpAgent(bootstrap.config, settings, {
+        acp: true,
+      } as CliArgs);
+      await vi.waitFor(() => expect(transport.agent).toBeDefined());
+      const agent = transport.agent!;
+      await agent.initialize({ protocolVersion: 1 });
+      const { sessionId } = await agent.newSession({ cwd, mcpServers: [] });
+      vi.mocked(settings.setValue).mockClear();
+      await expect(
+        agent.extMethod!(SERVE_CONTROL_EXT_METHODS.sessionLanguage, {
+          sessionId,
+          language: 'en',
+          syncOutputLanguage: true,
+        }),
+      ).resolves.toMatchObject({
+        language: 'en',
+        outputLanguage: null,
+        refreshed: false,
+      });
+      expect(settings.setValue).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      transport.close();
+      await run;
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it('rejects session MCP servers, blocked ext-methods, and file rewind while permitting conversation-only rewind', async () => {

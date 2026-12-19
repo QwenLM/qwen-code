@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SetSessionModelRequest } from '@agentclientprotocol/sdk';
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { Application, RequestHandler } from 'express';
 import type { ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import {
@@ -242,6 +244,23 @@ export function isServeExecutionSandboxHttpRequestAllowed(
 
 export function isServeSandboxAcpMethodAllowed(method: string): boolean {
   return SANDBOX_ACP_METHODS.has(method);
+}
+
+/** Keep the bridge from announcing a settings change for an in-memory switch. */
+export function sessionModelRequest(
+  sandbox: ExecutionSandboxSettings | undefined,
+  sessionId: string,
+  modelId: string,
+  body: Record<string, unknown> = {},
+): SetSessionModelRequest {
+  const request: SetSessionModelRequest = { ...body, sessionId, modelId };
+  if (sandbox) {
+    request._meta = {
+      ...request._meta,
+      [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+    };
+  }
+  return request;
 }
 
 export function getServeSandboxAcpRejection(

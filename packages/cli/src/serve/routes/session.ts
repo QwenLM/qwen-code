@@ -5,7 +5,10 @@
  */
 
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
-import { getServeSandboxSessionRequestError } from '../execution-sandbox/guards.js';
+import {
+  getServeSandboxSessionRequestError,
+  sessionModelRequest,
+} from '../execution-sandbox/guards.js';
 import {
   createsThreadSession,
   isWebShellSessionSource,
@@ -9934,11 +9937,7 @@ export function registerSessionRoutes(
         if (clientId === null) return;
         const response = await runtime.bridge.setSessionModel(
           sessionId,
-          {
-            ...(body as object),
-            sessionId,
-            modelId,
-          } as Parameters<AcpSessionBridge['setSessionModel']>[1],
+          sessionModelRequest(deps.executionSandbox, sessionId, modelId, body),
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(response);

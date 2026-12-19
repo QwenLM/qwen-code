@@ -8,6 +8,7 @@ import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execut
 import {
   getServeSandboxAcpRejection,
   isServeSandboxAcpMethodAllowed,
+  sessionModelRequest,
 } from '../execution-sandbox/guards.js';
 import {
   parseSessionStartupConfig,
@@ -3419,9 +3420,7 @@ export class AcpDispatcher {
             if (configId === 'model') {
               await this.bridge.setSessionModel(
                 sessionId,
-                { modelId: rawValue } as unknown as Parameters<
-                  HttpAcpBridge['setSessionModel']
-                >[1],
+                sessionModelRequest(this.executionSandbox, sessionId, rawValue),
                 ctx,
               );
             } else if (configId === 'mode') {
@@ -3585,7 +3584,7 @@ export class AcpDispatcher {
             const ctx = this.sessionCtx(conn, sessionId, loopback);
             await this.bridge.setSessionModel(
               sessionId,
-              { modelId, sessionId },
+              sessionModelRequest(this.executionSandbox, sessionId, modelId),
               ctx,
             );
             this.replySession(conn, sessionId, id, {});
