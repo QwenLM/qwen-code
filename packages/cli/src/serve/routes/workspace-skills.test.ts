@@ -361,8 +361,17 @@ describe('workspace Skill management routes', () => {
     expect(h.bridge.publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 
-  it('accepts and broadcasts to draining clients until removal', async () => {
+  it('broadcasts every changed User Skill setting to active and draining workspaces until removal', async () => {
     const h = createHarness(false);
+    const settingsChanges: PersistUserSkillsActivationResult['settingsChanges'] =
+      [
+        { key: 'skills.disabled', value: undefined },
+        { key: 'skills.enabled', value: ['future'] },
+      ];
+    h.persistUserSkillsActivation.mockResolvedValue({
+      outcomes: [{ skillName: 'future', changed: true }],
+      settingsChanges,
+    });
     const secondaryBridge = {
       ...h.bridge,
       knownClientIds: () => new Set(['draining-client']),
@@ -383,13 +392,16 @@ describe('workspace Skill management routes', () => {
       .set('X-Qwen-Client-Id', 'draining-client')
       .send({ skillNames: ['future'], state: 'enabled' })
       .expect(200);
-    expect(secondaryBridge.publishWorkspaceEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'settings_changed',
-        data: expect.objectContaining({ scope: 'user' }),
-        originatorClientId: 'draining-client',
-      }),
-    );
+    for (const bridge of [h.bridge, secondaryBridge]) {
+      expect(bridge.publishWorkspaceEvent).toHaveBeenCalledTimes(2);
+      for (const change of settingsChanges) {
+        expect(bridge.publishWorkspaceEvent).toHaveBeenCalledWith({
+          type: 'settings_changed',
+          data: { scope: 'user', ...change },
+          originatorClientId: 'draining-client',
+        });
+      }
+    }
     expect(h.invalidateSkillsConfigStatus).toHaveBeenCalledWith('/secondary');
     h.workspaceRegistry.completeDrain(secondary);
     await request(h.app)
