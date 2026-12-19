@@ -67,11 +67,7 @@ import {
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
-import {
-  acquireSessionScannerWorkerMode,
-  hasActiveSessionScannerWorkerOwners,
-  shutdownSessionScannerWorkers,
-} from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
+import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
@@ -4518,7 +4514,7 @@ async function runQwenServeImpl(
   const hostResources = createManagedHostResourceLimitsSource(
     deps.getHostResourceLimitsSnapshot,
   );
-  const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
+  const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     hostMemory.dispose();
@@ -4526,12 +4522,7 @@ async function runQwenServeImpl(
     autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
-  serveAppLifecycle.addAppDrain(async () => {
-    releaseScannerWorkerMode();
-    if (!hasActiveSessionScannerWorkerOwners()) {
-      await shutdownSessionScannerWorkers();
-    }
-  });
+  serveAppLifecycle.addAppDrain(releaseScannerWorkerMode);
   let runtimeStartupError: string | undefined;
   let runtimeStarting: Promise<void> | undefined;
   let sharedSessionReaper: SharedSessionReaper | undefined;
