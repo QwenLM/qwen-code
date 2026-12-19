@@ -792,7 +792,60 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // onto the abd3cf4b3e6a row plus this PR keeps 2,178,341 injected JS bytes on
 // Node 26.12.1 (component CSS 2,019,375), +0 over the 2,178,341 row above.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_341;
+// Merging main f2f7374f503a, which carries the rows above, with this PR's
+// remote-connection diagnostics i18n keys (EN in i18n.tsx, ZH-CN in
+// i18n-zh-cn.ts, both inlined into the transcript export) measures 2,174,965
+// injected JS bytes on Node 26.12.1 (component CSS 2,016,787; forbidden-input
+// guard passes). Re-track with the same 713 / 1,713 margins.
+// Merging main 70193acd5036 (through #21322's live-discovery fixture fix and
+// the wave-4 core-barrel migration) measures 2,174,836 injected JS bytes on
+// Node 26.12.1 (component CSS 2,016,849), -129 under the 2,174,965 row because
+// main shrank both arms. Re-track with the same 713 / 1,713 margins.
+// Merging main 67a30d848534 (20 commits, zero overlap with this PR's 25 files)
+// measures 2,174,801 injected JS bytes on Node 26.12.1 (component CSS
+// 2,017,159), -35 under the 2,174,836 row. Re-track with the same 713 / 1,713
+// margins.
+// Merging main 37cfe766aaae (through #20957's PR-watch health labels) measures
+// 2,177,483 injected JS bytes on Node 26.12.1 (component CSS 2,017,159). The
+// +2,682 growth over the 2,174,801 row is main's (main's own recorded 2,174,220
+// was stale and main itself exceeds its ceiling). The renderer does inline the
+// translation table: reverse-applying this PR's i18n net diff on the merged
+// head measured 2,175,707, so this PR's keys contribute 1,776 bytes (an earlier
+// note claiming 0 bytes came from a scratch control whose symlinked node_modules
+// resolved workspace packages into this tree). Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 2756126b48e2 (32 commits) with this PR measures 2,177,687
+// injected JS bytes on Node 26.12.1 (component CSS 2,017,159); reverse-applying
+// this PR's i18n net diff on this merged head measures 2,175,911, again a
+// 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 225788e7a341 (12 commits, including #20570's compression
+// feedback/cancel work) with this PR measures 2,177,750 injected JS bytes on
+// Node 26.12.1 (component CSS 2,017,014); reverse-applying this PR's i18n net
+// diff on this merged head measures 2,175,974, again a 1,776-byte contribution
+// from this PR's keys. Re-track with the same 713 / 1,713 margins.
+// Merging main 243f26e6195b (9 commits, including #21380's sidebar palette
+// polish and #21394's nightly budget refresh) with this PR measures 2,177,748
+// injected JS bytes on Node 26.12.1 (component CSS 2,017,537); reverse-applying
+// this PR's i18n net diff on this merged head measures 2,175,972, again a
+// 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
+// 1,713 margins.
+// Merging main b953622852f2 (24 commits, including #21185's Session Supervisor
+// AI triage view and #21420's Managed detail toggle spec fix) with this PR
+// measures 2,177,884 injected JS bytes on Node 26.12.1 (component CSS
+// 2,018,203); reverse-applying this PR's i18n net diff on this merged head
+// measures 2,176,108, again a 1,776-byte contribution from this PR's keys.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main ae885622fe4a (341 files: #21368 serve executionSandbox, #21516
+// hosted input store perf, #21515 web-shell public declarations, #21465
+// internal Live workspace polling, #21509 procedural agent loop removal,
+// #21493 serve review library move, #21486 Project Dream capacity, #21466
+// archive refusal work state, #21189 remote-connection diagnostics, #21427
+// stale workspace previews, etc.) onto the fbaeb287a8c4 row plus this PR
+// measures 2,180,117 injected JS bytes on Node 26.12.1 (component CSS
+// 2,019,375), +1,776 over the 2,178,341 row above. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_117;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

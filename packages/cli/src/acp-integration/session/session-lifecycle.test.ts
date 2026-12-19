@@ -47,8 +47,6 @@ import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 
-import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-
 import type { Content, FunctionCall, Part } from '@google/genai';
 import type { Config, RequestLifecycleEvent } from '@qwen-code/qwen-code-core';
 import { ApprovalMode, AuthType } from '@qwen-code/qwen-code-core';
@@ -88,25 +86,20 @@ import {
 describe('Session', () => {
   setupSessionTests();
 
-  describe('agent loop diagnostic entry marker', () => {
-    it('logs the acp loop entry marker on a prompt', async () => {
-      const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
-      vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
-        createEmptyStream(),
-      );
-      await session.prompt(
-        {
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text' as const, text: 'hello' }],
-        },
-        { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
-      );
-      expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
-      const [turn] = session.usageHistory.snapshot().usageHistory.turns;
-      expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
-      expect(turn.turnId).not.toBe('dp-1');
-      entrySpy.mockRestore();
-    });
+  it('records the daemon prompt id on the usage turn of a prompt', async () => {
+    vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
+      createEmptyStream(),
+    );
+    await session.prompt(
+      {
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text' as const, text: 'hello' }],
+      },
+      { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
+    );
+    const [turn] = session.usageHistory.snapshot().usageHistory.turns;
+    expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
+    expect(turn.turnId).not.toBe('dp-1');
   });
 
   describe('async hook output delivery', () => {
@@ -5138,7 +5131,7 @@ describe('Session', () => {
       );
     });
 
-    it('passes retractToolCallsOnRetry on the unified agent loop path', async () => {
+    it('passes retractToolCallsOnRetry on the shared agent loop', async () => {
       const sendSpy = vi.fn(async function* () {
         yield {
           type: core.LlmEventType.Finished,
@@ -5150,7 +5143,6 @@ describe('Session', () => {
         admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
         sendMessageStream: sendSpy,
       });
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
 
       await session.prompt({
         sessionId: 'test-session-id',
