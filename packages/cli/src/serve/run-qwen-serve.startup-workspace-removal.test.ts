@@ -13,7 +13,7 @@ import type {
   BridgeDaemonStatusSnapshot,
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as telemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
 import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
@@ -81,7 +81,7 @@ describe('runQwenServe startup workspace runtime removal', () => {
     vi.stubEnv('QWEN_SERVER_TOKEN', '');
     resetHomeEnvBootstrapForTesting();
     resetServeFastPathHomeEnvBootstrapForTesting();
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(telemetryConfig, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
