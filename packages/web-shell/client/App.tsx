@@ -913,6 +913,7 @@ import {
   type FloatingTodosState,
 } from './utils/todos';
 import { ThemeProvider, type ThemePresetOptions } from './themeContext';
+import { createSettingsResetHandler } from './settings-reset-effects';
 import { resolvePreset, editStyle, syncPortalPreset } from './themes/presets';
 import { BrowserAppearanceContext } from './themes/useBrowserAppearance';
 import {
@@ -4788,6 +4789,7 @@ export function App({
     setValue: setWorkspaceSetting,
     unsetValue: unsetWorkspaceSetting,
     reload: reloadWorkspaceSettings,
+    reloadWithOutcome: reloadWorkspaceSettingsWithOutcome,
   } = workspaceSettingsState;
   const workspaceSettings = useMemo(
     () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
@@ -11656,6 +11658,7 @@ export function App({
     activeHostMemory,
     activeDiskSpace,
     activeResourceHealth,
+    daemonIssues,
     sidebarDaemonHealthStatus,
     sidebarDaemonIssueCount,
     syncDaemonSummary,
@@ -17347,6 +17350,23 @@ export function App({
       t,
     ],
   );
+
+  const handleSettingsSettingReset = createSettingsResetHandler({
+    localAppearance: hasBrowserAppearance,
+    providedTheme,
+    providedLanguage,
+    handleThemeChange,
+    handleLanguageChange,
+    setSelectedTheme,
+    setSelectedLanguage,
+    onThemeResolvedRef,
+    onLanguageResolvedRef,
+    connectionRef,
+    sessionActions,
+    reloadWorkspaceSettings: reloadWorkspaceSettingsWithOutcome,
+    reportError,
+    sessionOwnerGuard,
+  });
 
   const handleSettingsOutputLanguageChange = useCallback(
     async (language: string): Promise<boolean> => {
@@ -27733,6 +27753,9 @@ export function App({
             onOutputLanguageChange={handleSettingsOutputLanguageChange}
             workspaceSettingsWritable={!sessionIsStandalone}
             onThemeChange={handleThemeChange}
+            onSettingReset={handleSettingsSettingReset}
+            captureResetOwner={sessionOwnerGuard.capture}
+            isSecondaryWorkspace={Boolean(secondarySettingsWorkspaceCwd)}
             chatWidthMode={chatWidthMode}
             onChatWidthModeChange={handleChatWidthModeChange}
             connections={
@@ -28892,6 +28915,10 @@ export function App({
                   overloadDetail={overloadDetail}
                   daemonHealthStatus={sidebarDaemonHealthStatus}
                   daemonIssueCount={sidebarDaemonIssueCount}
+                  // Unlike the health props above, the Event Inbox itself is
+                  // not managed-gated: it reconciles the same daemon issues in
+                  // every mode, so the badge has to count them here too.
+                  daemonIssues={daemonIssues}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({

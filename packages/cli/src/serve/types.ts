@@ -528,9 +528,16 @@ export interface ServeOptions {
    * a session rebuild, unless released early by hard/critical memory pressure
    * (in `observe` mode), `maxSessions` admission eviction, worktree reset,
    * condemned-channel drain, or explicit close/kill/shutdown.
-   * Default: `90000` for `runQwenServe` (bare Bridge embedders retain `0`).
+   * Default: `300000` (5 min) for `runQwenServe` (bare Bridge embedders retain `0`).
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum detached idle sessions retained hot within
+   * `sessionPromptSettledCloseGraceMs` per workspace bridge. `0` disables
+   * detached retention; `Infinity` allows retention up to `maxSessions - 1`.
+   * Default: adaptive `clamp(Math.floor(maxSessions / 4), 4, 16)`.
+   */
+  maxDetachedRetainedSessions?: number;
   /**
    * Maximum concurrent live sessions hosted by a single ACP child process per
    * workspace before overflowing to a new ACP child shard. `0` disables

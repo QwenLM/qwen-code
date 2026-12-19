@@ -8,8 +8,8 @@ import type { ExecutionEnvironmentFactory } from '@qwen-code/qwen-code-core/serv
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { join } from 'node:path';
 import { isFileSourcedEnvKey } from './environment.js';
-import { getPackageJson } from '../utils/package.js';
-import { CUSTOM_SANDBOX_IMAGE_ENV_VAR } from '../utils/processUtils.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
+import { CUSTOM_SANDBOX_IMAGE_ENV_VAR } from '@qwen-code/serve/support/utils/process-env-vars.js';
 import { containerTrustedDirectories } from '../utils/container-installation.js';
 import {
   CONTAINER_HOME,
@@ -65,8 +65,8 @@ export function agentExecutionFactory(
     const { ContainerExecutionEnvironment } = await import(
       '@qwen-code/qwen-code-core/services/container-execution-environment.js'
     );
-    const packageJson = await getPackageJson();
-    const image = imageOverride || packageJson?.config?.sandboxImageUri;
+    const defaultImage = await getServeHost().getDefaultSandboxImage?.();
+    const image = imageOverride || defaultImage;
     if (!image) throw new Error('No container execution image is configured.');
     const bundleDirectory = resolveBundleDir(import.meta.url);
     const trustedDirectories = await containerTrustedDirectories(
