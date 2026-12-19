@@ -86,6 +86,8 @@ const expectedDistTargets = {
     'packages/core/dist/src/utils/transcript-records.js',
   '@qwen-code/qwen-code-core/telemetryConstants':
     'packages/core/dist/src/telemetry/constants.js',
+  '@qwen-code/qwen-code-core/userPromptSubmitContext':
+    'packages/core/dist/src/hooks/user-prompt-submit-context.js',
 };
 
 function probe(specifier) {
@@ -139,6 +141,8 @@ const expectedSrcTargets = {
   '@qwen-code/qwen-code-core/conversationsRuntimeMarker':
     'packages/core/src/utils/conversations-runtime-marker.ts',
   '@qwen-code/qwen-code-core/goalWire': 'packages/core/src/goals/goal-wire.ts',
+  '@qwen-code/qwen-code-core/userPromptSubmitContext':
+    'packages/core/src/hooks/user-prompt-submit-context.ts',
 };
 
 describe('core subpath specifiers bundle from the core src tree', () => {
