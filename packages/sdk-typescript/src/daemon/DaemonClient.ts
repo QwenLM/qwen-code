@@ -436,7 +436,12 @@ import type {
   DaemonWorkspaceTrustStatusV2,
   DaemonUnarchiveSessionsResult,
 } from './types.js';
-import { parseNamedSseStream, parseSseStream, SseFramingError } from './sse.js';
+import {
+  isEventStreamContentType,
+  parseNamedSseStream,
+  parseSseStream,
+  SseFramingError,
+} from './sse.js';
 import {
   parseArtifactLibraryStreamEvent,
   parseSessionSearchStreamEvent,
@@ -1370,11 +1375,11 @@ export class DaemonClient {
       },
     );
     if (!res.ok) throw await this.failOnError(res, label);
-    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    if (!contentType.includes('text/event-stream')) {
+    const contentType = res.headers.get('content-type');
+    if (!isEventStreamContentType(contentType ?? '')) {
       void discardResponseBody(res);
       throw new SseFramingError(
-        `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
+        `${label}: expected text/event-stream response, got ${contentType ?? '(missing)'}`,
       );
     }
     if (!res.body) {
@@ -4083,11 +4088,11 @@ export class DaemonClient {
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (!res.ok) throw await this.failOnError(res, label);
-    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    if (!contentType.includes('text/event-stream')) {
+    const contentType = res.headers.get('content-type');
+    if (!isEventStreamContentType(contentType ?? '')) {
       void discardResponseBody(res);
       throw new SseFramingError(
-        `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
+        `${label}: expected text/event-stream response, got ${contentType ?? '(missing)'}`,
       );
     }
     if (!res.body) {

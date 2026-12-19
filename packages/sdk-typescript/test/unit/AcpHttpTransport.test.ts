@@ -509,6 +509,107 @@ describe('AcpHttpTransport', () => {
       transport.dispose();
     });
 
+    it('releases the body of an HTTP error from a connection reply stream', async () => {
+      const cancel = vi.fn();
+      const error = new Response(new ReadableStream({ cancel }), {
+        status: 503,
+      });
+      const { fetch } = initAwareFetch({
+        connectionIdHeader: 'conn-1',
+        subsequentReply: (req) =>
+          req.method === 'POST' ? new Response(null, { status: 202 }) : error,
+      });
+      const transport = new AcpHttpTransport('http://d', undefined, fetch);
+
+      try {
+        await expect(
+          transport.fetch('http://d/session', { method: 'POST', body: '{}' }),
+        ).rejects.toThrow('Connection SSE stream failed: HTTP 503');
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        transport.dispose();
+      }
+    });
+
+    it.each(['application/json', 'application/json, text/event-stream'])(
+      'rejects connection replies with content type %s after a 202 request',
+      async (contentType) => {
+        const cancel = vi.fn();
+        const response = new Response(
+          new ReadableStream<Uint8Array>({ cancel }),
+          {
+            headers: { 'content-type': contentType },
+          },
+        );
+        const { fetch } = initAwareFetch({
+          connectionIdHeader: 'conn-1',
+          subsequentReply: (req) =>
+            req.method === 'POST'
+              ? new Response(null, { status: 202 })
+              : response,
+        });
+        const transport = new AcpHttpTransport('http://d', undefined, fetch);
+
+        try {
+          await expect(
+            transport.fetch('http://d/session', { method: 'POST', body: '{}' }),
+          ).rejects.toThrow(
+            `expected content-type text/event-stream, got "${contentType}"`,
+          );
+          expect(cancel).toHaveBeenCalledOnce();
+        } finally {
+          transport.dispose();
+        }
+      },
+    );
+
+    it.each([
+      'text/event-stream',
+      'text/event-stream; charset=utf-8',
+      'text/event-stream, text/event-stream',
+    ])(
+      'rejects only connection requests on EOF and reopens with %s',
+      async (contentType) => {
+        let id: number;
+        let streams = 0;
+        const { fetch } = initAwareFetch({
+          connectionIdHeader: 'conn-1',
+          subsequentReply: (req) => {
+            if (req.method === 'POST') {
+              id = JSON.parse(req.body!).id;
+              return new Response(null, { status: 202 });
+            }
+            if (++streams === 1) return sseResponse([]);
+            const reply = { jsonrpc: '2.0', id, result: { sessionId: 's2' } };
+            const response = sseResponse([
+              `data: ${JSON.stringify(reply)}\n\n`,
+            ]);
+            response.headers.set('content-type', contentType);
+            return response;
+          },
+        });
+        const transport = new AcpHttpTransport('http://d', undefined, fetch);
+        const create = () =>
+          transport.fetch('http://d/session', { method: 'POST', body: '{}' });
+
+        const session = { sessionId: 's1', resolve: vi.fn(), reject: vi.fn() };
+        transport['pending'].set(-1, session);
+
+        try {
+          await expect(create()).rejects.toThrow(
+            'Connection SSE stream closed',
+          );
+          expect(transport['pending'].get(-1)).toBe(session);
+          expect(session.reject).not.toHaveBeenCalled();
+
+          const response = await create();
+          expect(await response.json()).toEqual({ sessionId: 's2' });
+        } finally {
+          transport.dispose();
+        }
+      },
+    );
+
     it('overrides authorization case-insensitively at the request boundary', async () => {
       const { fetch } = initAwareFetch({ connectionIdHeader: 'conn-1' });
       let rawHeaders: Record<string, string> | undefined;
@@ -1568,6 +1669,7 @@ describe('AcpHttpTransport — session-reply pump (no-subscriber session RPC)', 
   });
 
   it('rejects (does not parse garbage / hang) a no-subscriber session/prompt when the reply pump GET returns a non-SSE content-type (M3pAM)', async () => {
+    const cancel = vi.fn();
     const fetchImpl = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
@@ -1611,8 +1713,7 @@ describe('AcpHttpTransport — session-reply pump (no-subscriber session RPC)', 
           method === 'GET' &&
           headers['acp-session-id']
         ) {
-          return new Response('<html>error</html>', {
-            status: 200,
+          return new Response(new ReadableStream<Uint8Array>({ cancel }), {
             headers: { 'content-type': 'text/html' },
           });
         }
@@ -1632,6 +1733,7 @@ describe('AcpHttpTransport — session-reply pump (no-subscriber session RPC)', 
         body: JSON.stringify({ prompt: [{ type: 'text', text: 'hi' }] }),
       }),
     ).rejects.toThrow(/expected content-type/i);
+    expect(cancel).toHaveBeenCalledOnce();
     t.dispose();
   });
 
