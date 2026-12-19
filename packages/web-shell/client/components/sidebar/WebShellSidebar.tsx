@@ -232,6 +232,7 @@ import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
 import { useEventInboxAttentionCount } from '../event-inbox/event-inbox-attention';
 import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
+import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
   SessionPrBadge,
   describeSessionWatch,
@@ -2224,20 +2225,8 @@ export function WebShellSidebar({
   const [standaloneSessionIds, setStandaloneSessionIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
-  // Standalone summaries reported upward by the Recent list's existing fetch,
-  // fed to the Event Inbox attention badge so standalone blockers count too.
-  const [standaloneAttentionSessions, setStandaloneAttentionSessions] =
-    useState<readonly DaemonSessionSummary[]>([]);
-  const standaloneAttentionKeyRef = useRef('[]');
-  const handleStandaloneAttentionSessions = useCallback(
-    (sessions: readonly DaemonSessionSummary[]) => {
-      const key = JSON.stringify(sessions);
-      if (key === standaloneAttentionKeyRef.current) return;
-      standaloneAttentionKeyRef.current = key;
-      setStandaloneAttentionSessions(sessions);
-    },
-    [],
-  );
+  const { standaloneAttentionSessions, handleStandaloneAttentionSessions } =
+    useStandaloneAttentionSessions();
   const [creatingSession, setCreatingSession] = useState(false);
   const creatingSessionRef = useRef(false);
   // The workspace whose header menu is open: its action wrapper must stay
