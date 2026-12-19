@@ -163,8 +163,17 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
     });
   });
 
-  it('keeps the compact ActionSheet entry and opens the console from its PR row', () => {
-    const onOpenPrConsole = vi.fn(() => true);
+  it('keeps the compact ActionSheet entry and opens the console from its PR row without stealing focus back', async () => {
+    const dialogFocusTarget = document.createElement('button');
+    dialogFocusTarget.textContent = 'Dialog focus target';
+    document.body.appendChild(dialogFocusTarget);
+    const onOpenPrConsole = vi.fn(() => {
+      // Real React dialogs mount and claim focus on the post-commit render
+      // after the sheet transitions to closed; FocusScope blocks synchronous
+      // focus outside the sheet inside the click handler itself.
+      queueMicrotask(() => dialogFocusTarget.focus());
+      return true;
+    });
     const { container, portalRoot } = renderStatus({
       compact: true,
       onOpenPrConsole,
@@ -188,10 +197,15 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
     ).not.toBeNull();
 
     act(() => rowLink!.click());
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
     expect(onOpenPrConsole).toHaveBeenCalledTimes(1);
     expect(onOpenPrConsole).toHaveBeenCalledWith(
       expect.objectContaining({ number: 42, url: pr.url }),
     );
     expect(openerState.calls).toHaveLength(0);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(dialogFocusTarget);
   });
 });
