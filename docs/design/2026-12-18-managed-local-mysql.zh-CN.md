@@ -134,11 +134,15 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
   `parseInfoCacheFactory`、`queryInfoCacheFactory`、`exceptionInterceptors`、
   `connectionLifecycleInterceptors`、`propertiesTransform`、
   `loadBalanceExceptionChecker`、`loadBalanceStrategy`、
-  `ha.loadBalanceStrategy`、`haLoadBalanceStrategy`）。两份黑名单共同钉在同一个
+  `ha.loadBalanceStrategy`、`haLoadBalanceStrategy`、
+  `serverRSAPublicKeyFile`、`trustCertificateKeyStoreUrl`、
+  `clientCertificateKeyStoreUrl`、`ociConfigFile`、`idTokenFile`）。两份黑名单共同钉在同一个
   共享夹具
   `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`
   上；CLI 与 Java 两侧测试都断言与它集合相等、且其中每一项都被拒绝，两份副本
   不会悄悄漂移。
+- 两侧对 catalog 与查询参数名的 percent 解码都采用严格 UTF-8：畸形、过长、
+  截断或代理项 UTF-8 字节序列一律拒绝而非替换，与 `decodeURIComponent` 保持一致。
 - `application-managed-local.yml` 移除硬编码的 `driver-class-name`，并把用户名
   `qwen`（它同时也是从 `application.yml` 继承来的 MySQL 默认值）显式覆盖为空；
   `ManagedLocalConfiguration` 只在 H2 分支套用 `qwen` / 空密码这组 H2 凭据，

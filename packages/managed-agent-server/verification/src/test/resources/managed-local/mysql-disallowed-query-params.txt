@@ -24,3 +24,8 @@ loadbalanceexceptionchecker
 loadbalancestrategy
 ha.loadbalancestrategy
 haloadbalancestrategy
+serverrsapublickeyfile
+trustcertificatekeystoreurl
+clientcertificatekeystoreurl
+ociconfigfile
+idtokenfile

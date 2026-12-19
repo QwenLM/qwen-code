@@ -168,6 +168,31 @@ describe('managed-local MySQL database configuration', () => {
       ['fragment', 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent#frag'],
       ['whitespace', 'jdbc:mysql://127.0.0.1:3306/qwen managed'],
       ['bad percent escape', 'jdbc:mysql://127.0.0.1:3306/qwen%ZZ'],
+      [
+        'malformed UTF-8 byte in catalog',
+        'jdbc:mysql://127.0.0.1:3306/qwen%FFbad',
+      ],
+      [
+        'overlong UTF-8 in catalog',
+        'jdbc:mysql://127.0.0.1:3306/qwen%C0%AFslash',
+      ],
+      [
+        'UTF-8 surrogate in catalog',
+        'jdbc:mysql://127.0.0.1:3306/qwen%ED%A0%80surrogate',
+      ],
+      ['truncated UTF-8 in catalog', 'jdbc:mysql://127.0.0.1:3306/qwen%C3%28'],
+      [
+        'malformed UTF-8 byte in query key',
+        'jdbc:mysql://127.0.0.1:3306/qwen?%FF=x',
+      ],
+      [
+        'UTF-8 surrogate in query key',
+        'jdbc:mysql://127.0.0.1:3306/qwen?%ED%A0%80=x',
+      ],
+      [
+        'overlong UTF-8 in query key',
+        'jdbc:mysql://127.0.0.1:3306/qwen?%C0%AF=x',
+      ],
     ])('rejects %s', (_label, badUrl) => {
       expect(() => validateAndFormatMySqlJdbcUrl(badUrl)).toThrow();
     });

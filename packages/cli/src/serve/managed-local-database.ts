@@ -52,6 +52,11 @@ export const DISALLOWED_MYSQL_QUERY_PARAMS: ReadonlySet<string> = new Set([
   'loadbalancestrategy',
   'ha.loadbalancestrategy',
   'haloadbalancestrategy',
+  'serverrsapublickeyfile',
+  'trustcertificatekeystoreurl',
+  'clientcertificatekeystoreurl',
+  'ociconfigfile',
+  'idtokenfile',
 ]);
 const HOST_PORT_PATTERN = /^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$/u;
 const IPV6_PORT_PATTERN = /^\[[0-9A-Fa-f:.]+\](?::([0-9]{1,5}))?$/u;

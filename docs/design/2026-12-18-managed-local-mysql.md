@@ -153,11 +153,16 @@ Both the CLI (`managed-local-database.ts`) and Java
   `parseInfoCacheFactory`, `queryInfoCacheFactory`, `exceptionInterceptors`,
   `connectionLifecycleInterceptors`, `propertiesTransform`,
   `loadBalanceExceptionChecker`, `loadBalanceStrategy`,
-  `ha.loadBalanceStrategy`, `haLoadBalanceStrategy`). Both copies of the
+  `ha.loadBalanceStrategy`, `haLoadBalanceStrategy`,
+  `serverRSAPublicKeyFile`, `trustCertificateKeyStoreUrl`,
+  `clientCertificateKeyStoreUrl`, `ociConfigFile`, `idTokenFile`). Both copies of the
   denylist are pinned to one shared fixture,
   `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`;
   the CLI and Java test suites each assert set equality with it and that every
   entry is rejected, so the two copies cannot drift silently.
+- Percent-decoding in the catalog and query parameter names is strict UTF-8 on
+  both sides: malformed, overlong, truncated, or surrogate UTF-8 byte sequences
+  are rejected instead of being replaced, matching `decodeURIComponent`.
 - `application-managed-local.yml` drops its hardcoded `driver-class-name` and
   replaces the `qwen` username (also the MySQL default inherited from
   `application.yml`) with an explicit blank username; `ManagedLocalConfiguration`

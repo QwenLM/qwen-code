@@ -9,9 +9,12 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
-import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -58,7 +61,12 @@ public class ManagedLocalConfiguration {
             "loadbalanceexceptionchecker",
             "loadbalancestrategy",
             "ha.loadbalancestrategy",
-            "haloadbalancestrategy");
+            "haloadbalancestrategy",
+            "serverrsapublickeyfile",
+            "trustcertificatekeystoreurl",
+            "clientcertificatekeystoreurl",
+            "ociconfigfile",
+            "idtokenfile");
     private static final Pattern HOST_PORT_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$");
     private static final Pattern IPV6_PORT_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\](?::([0-9]{1,5}))?$");
 
@@ -271,12 +279,62 @@ public class ManagedLocalConfiguration {
     }
 
     private static String decodePercentStrict(String value, String label) {
-        try {
-            return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException invalid) {
-            throw new IllegalStateException(
-                    "Managed local MySQL URL has invalid percent-encoding in " + label, invalid);
+        StringBuilder out = new StringBuilder(value.length());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch != '%') {
+                flushPercentBytes(bytes, out, label);
+                out.append(ch);
+                continue;
+            }
+            if (i + 2 >= value.length()) {
+                throw invalidPercentEncoding(label, null);
+            }
+            int high = hexValue(value.charAt(i + 1));
+            int low = hexValue(value.charAt(i + 2));
+            if (high < 0 || low < 0) {
+                throw invalidPercentEncoding(label, null);
+            }
+            bytes.write((high << 4) | low);
+            i += 2;
         }
+        flushPercentBytes(bytes, out, label);
+        return out.toString();
+    }
+
+    private static void flushPercentBytes(ByteArrayOutputStream bytes,
+            StringBuilder out, String label) {
+        if (bytes.size() == 0) {
+            return;
+        }
+        try {
+            out.append(StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes.toByteArray())));
+        } catch (CharacterCodingException invalid) {
+            throw invalidPercentEncoding(label, invalid);
+        }
+        bytes.reset();
+    }
+
+    private static int hexValue(char ch) {
+        if (ch >= '0' && ch <= '9') {
+            return ch - '0';
+        }
+        if (ch >= 'a' && ch <= 'f') {
+            return ch - 'a' + 10;
+        }
+        if (ch >= 'A' && ch <= 'F') {
+            return ch - 'A' + 10;
+        }
+        return -1;
+    }
+
+    private static IllegalStateException invalidPercentEncoding(String label, Throwable cause) {
+        return new IllegalStateException(
+                "Managed local MySQL URL has invalid percent-encoding in " + label, cause);
     }
 
     private static void requirePrivateDirectory(Path directory) throws IOException {

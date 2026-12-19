@@ -306,7 +306,15 @@ class ManagedLocalConfigurationTest {
                 "jdbc:mysql://127.0.0.1:70000/qwen_managed_agent",
                 "jdbc:mysql+srv://mysql.example.internal:3306/qwen_managed_agent",
                 "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent#fragment",
-                "jdbc:mysql://127.0.0.1:3306/qwen managed"
+                "jdbc:mysql://127.0.0.1:3306/qwen managed",
+                "jdbc:mysql://127.0.0.1:3306/qwen%FFbad",
+                "jdbc:mysql://127.0.0.1:3306/qwen%C0%AFslash",
+                "jdbc:mysql://127.0.0.1:3306/qwen%ED%A0%80surrogate",
+                "jdbc:mysql://127.0.0.1:3306/qwen%C3%28",
+                "jdbc:mysql://127.0.0.1:3306/qwen%E2%82",
+                "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?%FF=x",
+                "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?%ED%A0%80=x",
+                "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?%C0%AF=x"
         }) {
             var dsProps = new DataSourceProperties();
             dsProps.setUrl(badUrl);
