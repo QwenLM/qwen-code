@@ -11,6 +11,13 @@ import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { Part } from '@google/genai';
 import { JsonOutputAdapter } from './JsonOutputAdapter.js';
+import { USAGE_STATISTICS_NOTICE_SUBTYPE } from '../usage-statistics-notice.js';
+
+const mockRecordUsageStatisticsNoticeShown = vi.hoisted(() => vi.fn());
+vi.mock('../usage-statistics-notice.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../usage-statistics-notice.js')>()),
+  recordUsageStatisticsNoticeShown: mockRecordUsageStatisticsNoticeShown,
+}));
 import {
   HEADLESS_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
   HEADLESS_TOOL_RESULT_TEXT_TRUNCATION_MARKER,
@@ -337,6 +344,65 @@ describe('JsonOutputAdapter', () => {
         value: 'Response text',
       });
       adapter.finalizeAssistantMessage();
+    });
+
+    it.each([false, true])(
+      'records a usage statistics notice after writing JSON (isError=%s)',
+      (isError) => {
+        mockRecordUsageStatisticsNoticeShown.mockClear();
+        adapter.emitSystemMessage(USAGE_STATISTICS_NOTICE_SUBTYPE, {
+          notice: 'Usage statistics disclosure',
+        });
+        adapter.emitResult({
+          isError,
+          durationMs: 1,
+          apiDurationMs: 1,
+          numTurns: 1,
+        });
+        expect(JSON.parse(stdoutWriteSpy.mock.calls[0][0])).toContainEqual(
+          expect.objectContaining({
+            type: 'system',
+            subtype: USAGE_STATISTICS_NOTICE_SUBTYPE,
+            data: { notice: 'Usage statistics disclosure' },
+          }),
+        );
+        expect(mockRecordUsageStatisticsNoticeShown).toHaveBeenCalledTimes(1);
+        expect(
+          mockRecordUsageStatisticsNoticeShown.mock.invocationCallOrder[0],
+        ).toBeGreaterThan(stdoutWriteSpy.mock.invocationCallOrder[0]);
+      },
+    );
+
+    it('leaves an undisclosed notice pending when an early error flushes JSON', () => {
+      mockRecordUsageStatisticsNoticeShown.mockClear();
+      const failingAdapter = new JsonOutputAdapter(mockConfig);
+      failingAdapter.emitResult({
+        isError: true,
+        errorMessage: 'Startup failed',
+        durationMs: 1,
+        apiDurationMs: 0,
+        numTurns: 0,
+      });
+
+      expect(JSON.parse(stdoutWriteSpy.mock.calls[0][0])).toEqual([
+        expect.objectContaining({ type: 'result', is_error: true }),
+      ]);
+      expect(mockRecordUsageStatisticsNoticeShown).not.toHaveBeenCalled();
+    });
+
+    it('does not record the notice in text mode', () => {
+      mockRecordUsageStatisticsNoticeShown.mockClear();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.TEXT);
+      adapter.emitSystemMessage(USAGE_STATISTICS_NOTICE_SUBTYPE, {
+        notice: 'Usage statistics disclosure',
+      });
+      adapter.emitResult({
+        isError: false,
+        durationMs: 1,
+        apiDurationMs: 1,
+        numTurns: 1,
+      });
+      expect(mockRecordUsageStatisticsNoticeShown).not.toHaveBeenCalled();
     });
 
     it('should emit success result as JSON array', () => {
