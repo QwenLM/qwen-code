@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { isWithinRoot } from './path-comparison.js';
+import { bootstrapWatchFilter, isWithinRoot } from './path-comparison.js';
 
 describe('isWithinRoot', () => {
   const root = path.resolve('work', 'project');
@@ -28,5 +28,22 @@ describe('isWithinRoot', () => {
     expect(isWithinRoot(path.resolve('work', 'sibling'), root)).toBe(false);
     expect(isWithinRoot(path.resolve('work'), root)).toBe(false);
     expect(isWithinRoot(path.resolve('elsewhere'), root)).toBe(false);
+  });
+});
+
+describe('bootstrapWatchFilter', () => {
+  const root = path.resolve('/home/user/.qwen');
+  const ignored = bootstrapWatchFilter(root, 'extensions');
+
+  it('keeps the root however chokidar spells it', () => {
+    expect(ignored(root)).toBe(false);
+    expect(ignored(root.split(path.sep).join('/'))).toBe(false);
+    expect(ignored(`${root}${path.sep}`)).toBe(false);
+  });
+
+  it('keeps only the awaited entry under the root', () => {
+    expect(ignored(path.join(root, 'extensions'))).toBe(false);
+    expect(ignored(path.join(root, 'settings.json'))).toBe(true);
+    expect(ignored(path.join(root, 'other'))).toBe(true);
   });
 });
