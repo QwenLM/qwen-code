@@ -2968,27 +2968,38 @@ export async function connectToMcpServer(
 
             if (accessToken) {
               // Create transport with runtime OAuth silent refresh
-              const oauthTransport = await createTransportWithOAuth(
-                mcpServerName,
-                mcpServerConfig,
-                {
-                  ...mcpServerConfig.oauth,
-                  clientId:
-                    mcpServerConfig.oauth?.clientId ?? credentials.clientId,
-                },
-                tokenStorage,
-                authProvider,
-              );
+              const createOAuthTransport = () =>
+                createTransportWithOAuth(
+                  mcpServerName,
+                  mcpServerConfig,
+                  {
+                    ...mcpServerConfig.oauth,
+                    clientId:
+                      mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                  },
+                  tokenStorage,
+                  authProvider,
+                );
+              const oauthTransport = await createOAuthTransport();
               if (oauthTransport) {
                 unlistenDirectories = bindWorkspaceRoots(
                   mcpClient,
                   workspaceContext,
                 );
                 try {
-                  await mcpClient.connect(oauthTransport, {
-                    timeout:
-                      mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
-                  });
+                  await connectWithLegacyFallback(
+                    mcpClient,
+                    oauthTransport,
+                    {
+                      timeout:
+                        mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
+                    },
+                    async (probeError) => {
+                      const fresh = await createOAuthTransport();
+                      if (!fresh) throw probeError;
+                      return fresh;
+                    },
+                  );
                   // Connection successful with OAuth
                   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                   return mcpClient;

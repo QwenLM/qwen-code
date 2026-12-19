@@ -146,6 +146,7 @@ The command connects through the same helper, so a server that needs the fallbac
 - **Buffering proxy:** a proxy that buffers server-sent events holds back the listen acknowledgement. A 2026-07-28 connect then waits for the acknowledgement until it times out (the server's `timeout`, or the SDK's 60 s) and continues without the stream.
 - **SDK message dependency:** the fallback rule reads the SDK's message for the probe timeout. A test with the real SDK pins it.
 - **Graceful shutdown:** a server that shuts down gracefully can keep its listen stream open while it drains. Requests fail meanwhile; the module notices only when the stream ends.
+- **Short outages:** a 2026-07-28 server that cannot be reached for about 7 s after its listen stream ends (reopen attempts at 1, 3 and 7 s) is marked disconnected. The standalone manager's health check reconnects it later. A pooled entry fails, reports the cause to its sessions and leaves the pool, as it does when a stdio server exits.
 - **Untested servers:** hosted third-party servers were not sampled. A failure of theirs is expected to land in the fallback rows.
 
 ## Validation plan
@@ -159,10 +160,11 @@ Unit tests:
   - A slow `initialize` after the SDK chose the 2025 handshake fails without a second attempt.
   - `disconnect()` or a newer `connect()` during the probe, or while the fresh transport is created, makes no second attempt.
   - The statuses are exactly connecting, connected.
+  - The exported `connectToMcpServer()` falls back too.
 - **Listen module (fake timers):** reopening after `remote` and `graceful`; the refresh after reopening; stopping on a refusal; three failures mark the connection lost; the waits and their reset; stopping cancels a pending reopen and closes a stream that opens afterwards; nothing happens while inactive.
 - **`McpClient` against a scripted 2026-07-28 HTTP server:**
   - The stream ends, a tool is added meanwhile, the stream is reopened and the new tool is applied. This fails without `cacheMode: 'refresh'`.
-  - The server goes away: the status turns disconnected with the cause recorded.
+  - The server drops every new listen request: the status turns disconnected with the cause recorded. (Dropped requests fail at once on every platform; refused connections can take seconds on Windows.)
 - **`qwen mcp list`:** connects through the helper and closes the transport in use.
 
 E2E (`.qwen/e2e-tests/mcp-remote-negotiation.md`), with the CLI run from source:

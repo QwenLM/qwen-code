@@ -11,7 +11,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
-import { McpClient, MCPServerStatus } from './mcp-client.js';
+import {
+  connectToMcpServer,
+  McpClient,
+  MCPServerStatus,
+} from './mcp-client.js';
 import {
   addMCPStatusChangeListener,
   getMCPServerLastError,
@@ -45,6 +49,7 @@ async function startServer(discover: 'answer' | 'silent') {
   const methods: string[] = [];
   const tools = ['a'];
   const streams = new Set<ServerResponse>();
+  let dropListen = false;
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST') return void response.writeHead(405).end();
     let raw = '';
@@ -85,6 +90,7 @@ async function startServer(discover: 'answer' | 'silent') {
           },
         });
       case 'subscriptions/listen':
+        if (dropListen) return void response.destroy();
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         streams.add(response);
         response.on('close', () => streams.delete(response));
@@ -130,6 +136,10 @@ async function startServer(discover: 'answer' | 'silent') {
     count: (method: string) => methods.filter((m) => m === method).length,
     endStreams: () => {
       for (const stream of streams) stream.end();
+    },
+    /** Drops every later listen request without an answer. */
+    dropListenRequests: () => {
+      dropListen = true;
     },
     close,
   };
@@ -179,6 +189,29 @@ describe('McpClient with a remote server that opts into negotiation', () => {
       MCPServerStatus.CONNECTED,
     ]);
     expect(client.getDirectClient().getProtocolEra()).toBe('legacy');
+    expect(server.methods).toEqual([
+      'server/discover',
+      'initialize',
+      'notifications/initialized',
+    ]);
+  });
+
+  it('falls back in the exported connectToMcpServer() too', async () => {
+    const server = await startServer('silent');
+
+    const client = await connectToMcpServer(
+      `remote-negotiation-${serverCount++}`,
+      {
+        httpUrl: server.url,
+        versionNegotiation: 'auto',
+        ...SHORT_PROBE,
+      } as MCPServerConfig,
+      false,
+      workspaceContext,
+    );
+    cleanups.push(() => client.close());
+
+    expect(client.getProtocolEra()).toBe('legacy');
     expect(server.methods).toEqual([
       'server/discover',
       'initialize',
@@ -263,13 +296,16 @@ describe('McpClient with a remote server that opts into negotiation', () => {
     expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
   });
 
+  // A dropped request fails at once on every platform; a refused connection
+  // can take seconds on Windows.
   it('marks the server disconnected when its listen stream cannot be reopened', async () => {
     const server = await startServer('answer');
     const { client, serverName } = newClient(server.url);
     await client.connect();
     expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
 
-    await server.close();
+    server.dropListenRequests();
+    server.endStreams();
 
     await vi.waitFor(
       () => expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED),
