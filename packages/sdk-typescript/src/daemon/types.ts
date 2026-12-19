@@ -2277,6 +2277,8 @@ export interface DaemonUnarchiveSessionsResult {
 export interface SessionMetadataResult {
   displayName?: string;
   prs?: DaemonSessionPrInfo[];
+  /** Present when an `unbindPr` request removed a binding; omitted when nothing matched. */
+  unboundPr?: DaemonSessionPrInfo;
 }
 
 type OpenStringUnion<T extends string> = T | (string & {});

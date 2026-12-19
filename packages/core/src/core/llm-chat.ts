@@ -88,6 +88,7 @@ import {
   tryRecoverXmlToolCalls,
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
+import { StalledToolGuard } from './stalled-tool-guard.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
   fitRestoredStartupContext,
@@ -804,6 +805,7 @@ export const userContentPushSnapshotKey = Symbol(
 );
 
 interface TryCompressOptions extends rr.RepetitiveCompactionOptions {
+  stalledTools?: boolean;
   /**
    * Explicit original token count for this attempt, with its provenance.
    * Only a provider-reported count (e.g. `actualTokens` parsed from a
@@ -2505,6 +2507,7 @@ export class LlmChat {
   private hardRescueFailureCount = 0;
   /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
   private repetitiveToolCallsRecoveryBlocked = false;
+  private readonly toolProgress = new StalledToolGuard();
 
   /**
    * Partial-push markers — index of the in-memory `model[partial fc]`
@@ -3172,7 +3175,8 @@ export class LlmChat {
       trigger: options?.trigger,
       customInstructions: options?.customInstructions,
       requestPayloadTooLarge: options?.requestPayloadTooLarge,
-      repetitiveToolCalls: options?.repetitiveToolCalls,
+      repetitiveToolCalls:
+        options?.stalledTools || options?.repetitiveToolCalls,
       sourceHistory: excludeTrailing
         ? extractCuratedHistory(this.curatedBaseHistory().slice(0, -1))
         : undefined,
@@ -3676,6 +3680,7 @@ export class LlmChat {
     this.clearPendingPartialState();
 
     let compressionInfo: ChatCompressionInfo;
+    let stalledError: string | undefined;
     let requestContents: Content[];
     let userContentAdded = false;
     let manualPlanExitNoticeVersion: number | undefined;
@@ -4144,13 +4149,20 @@ export class LlmChat {
         // failures fall through to reactive overflow after a few strikes.
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
+        const stall = exactRoute
+          ? undefined
+          : this.toolProgress.observe(this.history.at(-1), userContent);
+        const recover = stall?.action === 'compact';
+        if (stall?.action === 'stop')
+          stalledError = `Stopped repeated tool calls after automatic compaction. ${stall.reason}`;
         const effectiveTokens = estimatePendingPrompt(userContent);
         const isHardTier = effectiveTokens >= hard;
-        const shouldForceFromHard =
-          !exactRoute &&
-          isHardTier &&
-          this.hardRescueFailureCount < MAX_CONSECUTIVE_FAILURES;
-        const historyBeforeHardRescue = shouldForceFromHard
+        const forceRescue =
+          recover ||
+          (!exactRoute &&
+            isHardTier &&
+            this.hardRescueFailureCount < MAX_CONSECUTIVE_FAILURES);
+        const historyBeforeHardRescue = forceRescue
           ? this.getHistoryShallow()
           : undefined;
         const completedToolCallIdsBeforeHardRescue = this.completedToolCallIds;
@@ -4190,7 +4202,7 @@ export class LlmChat {
         );
         const hardRescueFailureCountBeforeHardRescue =
           this.hardRescueFailureCount;
-        if (shouldForceFromHard) {
+        if (forceRescue && isHardTier) {
           debugLogger.warn(
             `[compaction] hard-tier rescue triggered: prompt_id=${prompt_id}, effectiveTokens=${effectiveTokens}, hard=${hard}, hardRescueAttempt=${this.hardRescueFailureCount + 1}, consecutiveFailures=${this.consecutiveFailures}.`,
           );
@@ -4205,7 +4217,7 @@ export class LlmChat {
         if (options?.deliveredNotificationTurn) {
           markApiHistoryDeliveredNotificationTurn(userContent);
         }
-        if (exactRoute || (isHardTier && !shouldForceFromHard)) {
+        if (exactRoute || stalledError || (isHardTier && !forceRescue)) {
           compressionInfo = {
             originalTokenCount: effectiveTokens,
             newTokenCount: effectiveTokens,
@@ -4218,7 +4230,7 @@ export class LlmChat {
             () =>
               this.tryCompress(
                 prompt_id,
-                shouldForceFromHard,
+                forceRescue,
                 params.config?.abortSignal,
                 {
                   pendingUserMessage: userContent,
@@ -4226,16 +4238,28 @@ export class LlmChat {
                   requestGenerationConfig: params.config,
                   requestRouteKey,
                   deferChatCompressionRecord:
-                    shouldForceFromHard || canDeferAttachments,
-                  // Hard-rescue is force=true to bypass the cheap-gate breaker
-                  // but it remains a semantically AUTOMATIC trigger. Tag the
-                  // compactTrigger explicitly as 'auto' so PostCompact hooks are
-                  // classified correctly while the pending user message preserves
-                  // any active tool-call / response pairing.
-                  trigger: shouldForceFromHard ? 'auto' : undefined,
+                    forceRescue || canDeferAttachments,
+                  trigger: forceRescue ? 'auto' : undefined,
+                  stalledTools: recover,
+                  customInstructions: recover ? stall.instructions : undefined,
                 },
               ),
           );
+        }
+        if (recover) {
+          if (
+            compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
+          ) {
+            compressionInfo.triggerReason = 'stalled_tool_calls';
+            // The summary already contains the completed batch. Its tool calls
+            // were folded, so sending their responses again would orphan them.
+            userContent = {
+              ...userContent,
+              parts: [{ text: stall.continuation }],
+            };
+          } else {
+            stalledError = `Stopped repeated tool calls because automatic compaction could not recover. ${stall.reason}`;
+          }
         }
         if (
           options?.suppressedHookContext &&
@@ -4266,12 +4290,12 @@ export class LlmChat {
                 : 0),
           );
         }
-        const localPromptTokensAfterCompression = shouldForceFromHard
+        const localPromptTokensAfterCompression = forceRescue
           ? estimatePendingPrompt(userContent)
           : 0;
         if (
           shouldStopAfterHardRescue(
-            shouldForceFromHard,
+            forceRescue,
             hard,
             localPromptTokensAfterCompression,
           )
@@ -4282,7 +4306,7 @@ export class LlmChat {
             compressionInfo,
             localPromptTokensAfterCompression,
           );
-          if (shouldForceFromHard) {
+          if (forceRescue) {
             this.hardRescueFailureCount =
               hardRescueFailureCountBeforeHardRescue + 1;
           }
@@ -4347,7 +4371,7 @@ export class LlmChat {
           throw new Error(message);
         }
         if (
-          (shouldForceFromHard || canDeferAttachments) &&
+          (forceRescue || canDeferAttachments) &&
           compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
         ) {
           // Keep the pending question with the compressed answer on resume.
@@ -4526,6 +4550,7 @@ export class LlmChat {
         'Qwen Code is streaming a model response',
       );
       try {
+        if (stalledError) throw new Error(stalledError);
         // Surface a successful auto-compression to the caller as the first
         // event in the stream. Failed/skipped compaction attempts are silent.
         // Must be inside the try so that a consumer abandoning the stream
@@ -5346,7 +5371,9 @@ export class LlmChat {
                 reactiveCompressionAttempted,
                 isRepetitiveToolCalls:
                   repetitiveToolCalls.isRepetitiveToolCalls,
-                recoveryBlocked: self.repetitiveToolCallsRecoveryBlocked,
+                recoveryBlocked:
+                  self.repetitiveToolCallsRecoveryBlocked ||
+                  compressionInfo.triggerReason === 'stalled_tool_calls',
                 safeRepetitiveRetry,
               });
               if (canAttemptReactive) {
@@ -7123,6 +7150,7 @@ export class LlmChat {
    * Clears the chat history.
    */
   clearHistory(): void {
+    this.toolProgress.reset();
     this.rejectedPromptCuts.clear();
     this.toolBudgetUsageAnchor = undefined;
     this.toolBudgetFixedInputVersion++;

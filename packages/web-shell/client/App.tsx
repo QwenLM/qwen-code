@@ -22978,9 +22978,7 @@ export function App({
               capabilities: workspace.capabilities,
               t,
               onBoundPrs: () => {
-                sessionCatalogController.invalidateWorkspace(
-                  targetWorkspaceCwd,
-                );
+                sessionCatalogController.refreshWorkspace(targetWorkspaceCwd);
               },
               dispatchStatus: (message, localCommandId) => {
                 dispatchReadOnlyStatus(message, undefined, localCommandId);
