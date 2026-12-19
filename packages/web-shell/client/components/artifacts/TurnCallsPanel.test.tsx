@@ -1760,6 +1760,7 @@ it('puts prompt selection before the count without All and loads only the select
     'record-2',
     'prompt-2',
     'Second prompt',
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(client.getSessionToolCalls.mock.calls).toEqual([
     ['session', 'record-1'],
@@ -1777,6 +1778,7 @@ it('puts prompt selection before the count without All and loads only the select
     undefined,
     'prompt-live',
     'Running prompt',
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(client.getSessionToolCalls).toHaveBeenCalledTimes(2);
   expect(client.getSessionTranscriptPage).not.toHaveBeenCalled();
@@ -2378,6 +2380,7 @@ it('adopts the sender prompt identity and retains live calls until one settled h
     undefined,
     'sender-prompt',
     undefined,
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(container!.textContent).toContain('Live sender call');
   expect(client.getSessionToolCalls).not.toHaveBeenCalled();
@@ -2435,6 +2438,7 @@ it('adopts the settled sender record identity from its live navigation location'
     'sender-record',
     undefined,
     undefined,
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
 });
 

@@ -658,6 +658,7 @@ const {
     liveSetupStatus: vi
       .fn()
       .mockResolvedValue({ enabled: false, install: { state: 'missing' } }),
+    fileStat: vi.fn(),
     workspaceAcpPreheat: vi.fn().mockResolvedValue({ ready: true }),
     workspaceByCwd: vi.fn(() => ({
       modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
@@ -4596,6 +4597,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ enabled: false, install: { state: 'missing' } });
   approvalModesProbe.setting = undefined;
+  mockWorkspace.client.fileStat.mockReset();
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
