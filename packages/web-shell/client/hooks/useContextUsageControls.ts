@@ -444,6 +444,7 @@ export function useContextUsageControls({
       !supportsCancel ||
       latest.current.scope !== scope ||
       pending.current !== scope ||
+      activePromptDispatch.current !== scope ||
       cancelRequest.current !== undefined
     ) {
       return;
