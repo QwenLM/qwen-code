@@ -1032,6 +1032,7 @@ export function createManager(config, dependencies = {}) {
         let stoppedByExit = false;
         let exitCode;
         let waitWarningLogged = false;
+        let observationFailures = 0;
         // `docker top` observes processes, not the assignment queue, so an
         // idle probe alone cannot prove GitHub will not hand this online
         // runner a job in the gap before the container is removed. Deleting
@@ -1094,23 +1095,30 @@ export function createManager(config, dependencies = {}) {
               }
             } catch {
               // Docker being unavailable is not proof of container exit.
+              return { unconfirmed: true, unavailable: true };
             }
             return { unconfirmed: true };
           }
         };
-        const watch = () =>
+        const watch = () => {
+          const observation = {};
           run('docker', ['wait', id], {
             timeout: 0,
             signal: controller.signal,
           }).then(
             (output) => {
               const status = output.trim();
-              return /^\d+$/.test(status) && Number(status) <= 255
-                ? { code: Number(status) }
-                : {};
+              observation.result =
+                /^\d+$/.test(status) && Number(status) <= 255
+                  ? { code: Number(status) }
+                  : {};
             },
-            () => ({}),
+            () => {
+              observation.result = {};
+            },
           );
+          return observation;
+        };
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
         try {
@@ -1137,10 +1145,9 @@ export function createManager(config, dependencies = {}) {
                 }
               }
             } else {
-              const result = await Promise.race([
-                watching,
-                wait(1000).then(() => null),
-              ]);
+              // Subscribe once per wait client so polling retains no extra reactions.
+              if (!watching.result) await wait(1000);
+              const result = watching.result;
               if (result) {
                 if (result.code !== undefined) {
                   exitCode = result.code;
@@ -1160,8 +1167,21 @@ export function createManager(config, dependencies = {}) {
                   );
                   waitWarningLogged = true;
                 }
-                await wait(1000);
-                watching = watch();
+                observationFailures = inspected.unavailable
+                  ? observationFailures + 1
+                  : 0;
+                let delay = 1000;
+                if (observationFailures) {
+                  const ceiling = Math.min(
+                    1000 * 2 ** Math.min(observationFailures - 1, 6),
+                    60000,
+                  );
+                  delay = Math.round(ceiling / 2 + Math.random() * (ceiling / 2));
+                }
+                await interruptibleWait(delay);
+                // A drain still needs a poll cadence after backoff is interrupted.
+                if (stopping && Date.now() < stopAt) await wait(1000);
+                if (Date.now() < stopAt) watching = watch();
               }
             }
             if (Date.now() >= nextHealthCheck) {
