@@ -12,7 +12,6 @@ import type {
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core/models/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { resolveVoiceTransport } from '@qwen-code/serve/support/services/voice-model.js';
 import { buildAcpModelOptions } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { z } from 'zod';
 
@@ -141,7 +140,7 @@ function buildEndpoint(
 }
 
 const NON_CHAT_MODEL_ID_PATTERN =
-  /(?:^|[-_/.:])(?:realtime|whisper|transcribe|tts)(?:$|[-_/.:])/i;
+  /(?:^|[-_/.:])(?:realtime|whisper|transcribe|tts|asr|paraformer|sensevoice|cosyvoice|sambert|gummy)(?:$|[-_/.:])/i;
 
 export function inboxRoutes({
   modelProviders,
@@ -158,9 +157,6 @@ export function inboxRoutes({
     if (
       !protocol ||
       model.visionOnly ||
-      model.voiceOnly ||
-      model.imageOnly ||
-      resolveVoiceTransport(id) !== 'unsupported' ||
       NON_CHAT_MODEL_ID_PATTERN.test(id) ||
       !baseUrl ||
       !envKey ||

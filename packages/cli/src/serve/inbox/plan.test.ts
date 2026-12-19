@@ -780,45 +780,74 @@ describe('planInboxActions', () => {
       reason: 'Session already has a queued archive action',
     });
 
-    // Same playbook across multiple PRs on one session merges PR numbers into one prompt
+    // Same playbook across multiple PRs on one session merges up to 8 PR numbers and defers the rest
+    const capPrompt = renderPlaybookPrompt('investigate_pr_ci', {
+      prNumbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    });
+    expect(capPrompt).toContain(
+      'PR #1, PR #2, PR #3, PR #4, PR #5, PR #6, PR #7, PR #8',
+    );
+    expect(capPrompt).not.toContain('PR #9');
+    const ninePrs = Array.from({ length: 9 }, (_, i) =>
+      mkPr(`e-ci-${i + 1}`, {
+        number: 101 + i,
+        url: gh(101 + i),
+        role: 'create',
+        signal: 'failingCi',
+      }),
+    );
     const samePb = await runPlan({
-      events: [
-        ev('e-ci-1', 'pr_attention', 's-multi', { occurredAt: 300 }),
-        ev('e-ci-2', 'pr_attention', 's-multi', { occurredAt: 200 }),
-      ],
-      inspect: async () =>
-        mkEv({ sessionId: 's-multi', prs: sharedPrs.slice(0, 2) }),
+      events: ninePrs.map((pr, i) =>
+        ev(pr.eventId, 'pr_attention', 's-multi', { occurredAt: 900 - i }),
+      ),
+      inspect: async () => mkEv({ sessionId: 's-multi', prs: ninePrs }),
       run: async () =>
         reply(
           'Merged CI.',
-          [grp('CI', 'watch', ['e-ci-1', 'e-ci-2'])],
           [
-            pbProp('e-ci-1', 'investigate_pr_ci'),
-            pbProp('e-ci-2', 'investigate_pr_ci'),
+            grp(
+              'CI',
+              'watch',
+              ninePrs.map((pr) => pr.eventId),
+            ),
           ],
+          ninePrs.map((pr) => pbProp(pr.eventId, 'investigate_pr_ci')),
         ),
     });
-    const p1 = samePb.actions.find((a) => a.eventId === 'e-ci-1');
-    const p2 = samePb.actions.find((a) => a.eventId === 'e-ci-2');
-    expect(p1).toMatchObject({
+    const bySamePb = new Map(samePb.actions.map((a) => [a.eventId, a]));
+    const firstEight = [101, 102, 103, 104, 105, 106, 107, 108];
+    expect(bySamePb.get('e-ci-1')).toMatchObject({
       kind: 'dispatch_playbook',
       executable: true,
-      prNumbers: [101, 102],
+      prNumbers: firstEight,
       promptPreview: renderPlaybookPrompt('investigate_pr_ci', {
-        prNumbers: [101, 102],
+        prNumbers: firstEight,
       }),
     });
-    expect(p1?.promptPreview).toContain('PR #101, PR #102');
-    expect(p2).toMatchObject({
+    expect(bySamePb.get('e-ci-1')?.promptPreview).toContain('PR #108');
+    expect(bySamePb.get('e-ci-1')?.promptPreview).not.toContain('PR #109');
+    expect(bySamePb.get('e-ci-2')).toMatchObject({
       ...DEF,
       reason: 'Merged into the queued session playbook',
     });
+    expect(bySamePb.get('e-ci-8')).toMatchObject({
+      ...DEF,
+      reason: 'Merged into the queued session playbook',
+    });
+    expect(bySamePb.get('e-ci-9')).toMatchObject({
+      ...DEF,
+      reason: 'Same session already has a queued playbook action',
+    });
 
-    // Archive + playbook on the same session: playbook wins and archive defers regardless of order
+    // Archive + playbook on the same session: playbook wins and archive defers in both orders
     const archVsPb = await runPlan({
       events: [
         ev('t-arch', 'turn_completed', 's-both', { occurredAt: 300 }),
         ev('t-pb', 'sub_session_completed', 's-both', { occurredAt: 200 }),
+        ev('t-pb-first', 'sub_session_completed', 's-pb-first', {
+          occurredAt: 400,
+        }),
+        ev('t-arch-after', 'turn_completed', 's-pb-first', { occurredAt: 100 }),
         ev('m-arch', 'pr_merged_cleanup', 's-l0-pb', { occurredAt: 300 }),
         ev('m-pb', 'sub_session_completed', 's-l0-pb', { occurredAt: 200 }),
       ],
@@ -840,10 +869,20 @@ describe('planInboxActions', () => {
       run: async () =>
         reply(
           'Both.',
-          [grp('Work', 'info', ['t-arch', 't-pb', 'm-pb'])],
+          [
+            grp('Work', 'info', [
+              't-arch',
+              't-pb',
+              't-pb-first',
+              't-arch-after',
+              'm-pb',
+            ]),
+          ],
           [
             prop('t-arch', 'archive_session'),
             pbProp('t-pb', 'summarize_sub_session'),
+            pbProp('t-pb-first', 'summarize_sub_session'),
+            prop('t-arch-after', 'archive_session'),
             pbProp('m-pb', 'summarize_sub_session'),
           ],
         ),
@@ -854,6 +893,14 @@ describe('planInboxActions', () => {
       executable: true,
     });
     expect(byBoth.get('t-arch')).toMatchObject({
+      ...DEF,
+      reason: 'Session has a queued playbook action',
+    });
+    expect(byBoth.get('t-pb-first')).toMatchObject({
+      kind: 'dispatch_playbook',
+      executable: true,
+    });
+    expect(byBoth.get('t-arch-after')).toMatchObject({
       ...DEF,
       reason: 'Session has a queued playbook action',
     });

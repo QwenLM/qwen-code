@@ -68,7 +68,7 @@
   - **可执行建议操作**（`action.executable && (kind === 'archive_session' || kind === 'dispatch_playbook')`）：每项配 shadcn `Checkbox`（单页默认展示 20 条，支持“展开其余 N 项”按需翻页，同时“全选可执行项 / 批准并执行 (N)”始终覆盖全部可执行项），头部右侧提供“全选可执行项 / 清空选择”，展示动作类型与风险徽章；`dispatch_playbook` 以紧凑纯文本块渲染 `promptPreview`；授权工作区事件提供只读会话预览入口；主按钮明确标出精确待执行数量（如 `Approve & run (N)` / `批准并执行 (N)`）。
   - **需人工决策（只读升级项）**（`kind === 'escalate_human'`）：可折叠分区（超过 10 条默认折叠，每页展示 20 条），无勾选框、不可执行，事件位于可信工作区时支持只读 `SourcePreview`。
   - **延后或不可执行项**（`defer` 或 `executable: false`）：可折叠分区（超过 10 条默认折叠，每页展示 20 条），紧凑只读展示，无勾选框。
-  - 原有 `human`/`watch`/`info` 分组继续渲染在下方（当存在操作计划时提供分区折叠、组内事件总数超过 10 条默认折叠，且单组默认展示前 10 条事件并支持展开）；旧版响应无 `actions` 时保持原样布局。
+  - 原有 `human`/`watch`/`info` 分组继续渲染在下方，且无论是否存在 `actions`，单组超过 10 条事件时均默认展示前 10 条并提供“展开其余 N 项”按钮；当存在操作计划时，外层还会渲染可折叠的“分组（N）”顶层开关（组内事件总数超过 10 条默认折叠），旧版响应无 `actions` 时不渲染该顶层开关以直接呈现原有的 `human`/`watch`/`info` 标题序列。
 - **执行与结果反馈：** 点击批准执行时先获取同步 ref 锁（`AbortController`），调用 `client.executeInboxActions({ actionIds, confirmed: true })`（超过 100 项时按每批 100 个 `actionIds` 自动顺序分块提交以遵守服务端单批上限）；每批返回后按 `executionId` 去重合并进审计列表，将已执行 ID 从勾选集中移除，禁用已落定（`succeeded` / `undone`）项的勾选框，并展示逐项状态徽章。若某块 RPC 报错，展示 `role="alert"` 提示且保留剩余未执行项的勾选状态便于重试。
 - **已执行审计记录与独立撤销：** 当存在 `audit` 记录时渲染可折叠、限高滚动（`max-h-48 overflow-y-auto`）的审计区。通过 `useInboxAgent` 的 `mergeAudit` 回写合并结果，关闭再打开助手浮层时无需额外请求即可保留最新审计与撤销状态。仅当 `entry.canUndo === true && entry.status === 'succeeded'` 且 `client.undoInboxAction` 存在时展示撤销按钮；使用按 `executionId` 索引的 `AbortController` Map 加锁，单条撤销进行中不会阻塞其他条目的撤销操作。
 
