@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { performance } from 'node:perf_hooks';
 import { isKeytermEcho } from './voice-transcriber.js';
 
 describe('voice-transcriber keyterm echo', () => {
@@ -327,5 +328,42 @@ describe('voice-transcriber keyterm echo', () => {
     expect(isKeytermEcho(`${matched14} ${filler(12)}`, floorKeyset)).toBe(
       false,
     );
+  });
+
+  // ReDoS guards: the echo regexes run on raw ASR content before any ratio
+  // gate, so a code-shaped hallucination (or hostile endpoint) must not be
+  // able to stall the shared serve event loop. Each input below took seconds
+  // to minutes on the pre-fix regexes; the bound separates linear from
+  // catastrophic with a wide margin even on a loaded runner.
+  it('bounds union-star backtracking on a generic pipe chain with no terminator', () => {
+    const keyterms = 'foo bar baz qux const x a b';
+    const unionChain = '{ f: ' + Array(24).fill('Foo<Bar>').join('|') + ' z';
+    const t0 = performance.now();
+    const result = isKeytermEcho(unionChain, keyterms);
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(result).toBe(true);
+    // Nested generics carry no union operator inside the brackets and must
+    // still be recognized after the generic body excluded | and &.
+    expect(
+      isKeytermEcho(
+        '{ a: Foo<Bar<Baz>>; b: Foo<Bar<Baz>>; }',
+        'foo bar baz a b',
+      ),
+    ).toBe(true);
+  });
+
+  it('bounds const-annotation backtracking on a long whitespace run', () => {
+    const keyterms = 'foo bar baz qux const x a b';
+    const wsRun = '{ const x: ' + ' '.repeat(2000) + ' a b';
+    const t0 = performance.now();
+    isKeytermEcho(wsRun, keyterms);
+    expect(performance.now() - t0).toBeLessThan(1000);
+    // A genuine annotated const arrow is still detected.
+    expect(
+      isKeytermEcho(
+        "{ const mapIt: Mapper = (items) => items; qwen: 'mcp'; grep: 'regex'; }",
+        'qwen mcp grep regex mapit mapper items const',
+      ),
+    ).toBe(true);
   });
 });

@@ -444,6 +444,7 @@ export async function assertVoiceBaseUrlNetworkAllowed(
   abortSignal?: AbortSignal,
 ): Promise<void> {
   const hostname = normalizeHostname(new URL(voiceConfig.baseUrl).hostname);
+  const dnsFailureMessage = `Voice model '${voiceConfig.model}': DNS lookup failed for ${hostname}. Cannot verify network safety.`;
   if (isLoopbackHost(hostname)) {
     return;
   }
@@ -490,17 +491,13 @@ export async function assertVoiceBaseUrlNetworkAllowed(
         ? abortSignal.reason
         : new Error('Voice request was aborted.');
     }
-    throw new Error(
-      `Voice model '${voiceConfig.model}': DNS lookup failed for ${hostname}. Cannot verify network safety.`,
-    );
+    throw new Error(dnsFailureMessage);
   } finally {
     if (onAbort) abortSignal?.removeEventListener('abort', onAbort);
   }
   const records = Array.isArray(result) ? result : [result];
   if (records.length === 0) {
-    throw new Error(
-      `Voice model '${voiceConfig.model}': DNS lookup failed for ${hostname}. Cannot verify network safety.`,
-    );
+    throw new Error(dnsFailureMessage);
   }
   if (
     records.some(
@@ -779,7 +776,7 @@ export function isKeytermEcho(
   const knownTypeAtom =
     '(?:readonly[ \\t]+)?(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|null|undefined)(?:\\[\\])?';
   const customTypeAtom =
-    '(?:readonly[ \\t]+)?[A-Z][A-Za-z0-9_$]*(?:<[^;{}\\n]*>)?(?:\\[\\])?';
+    '(?:readonly[ \\t]+)?[A-Z][A-Za-z0-9_$]*(?:<[^;{}\\n|&]*>)?(?:\\[\\])?';
   const anyTypeAtom = `(?:${knownTypeAtom}|${customTypeAtom})`;
   const fieldRe = (firstType: string) =>
     new RegExp(
@@ -818,18 +815,20 @@ export function isKeytermEcho(
     /\{[^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}][^{}]*(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}]/.test(
       transcript,
     );
-  const unquotedFieldValues =
+  // Counts `key: 'value'` / `key = "value"` assignments: an unquoted key with a
+  // quoted value, terminated by ; } or ]. Two or more read as a code manifest.
+  const quotedValueAssignments =
     transcript.match(
       /(?:^|[\s;{,])[A-Za-z_$][\w$]*\s*[:=]\s*['"`][^'"`\n]+['"`]\s*[;}\]]/g,
     )?.length ?? 0;
   const hasCodeSyntax =
     /[{}[\]]/.test(transcript) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:\s*[^=\n]+)?\s*=\s*(?:async\s+)?(?:<[^>\n]*>\s*)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\bexport\s+default\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|[=:(,]\s*\([^)\n]*\)\s*=>[^\n;]*;|=>\s*[{[])/.test(
+    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:\s*[^=\n\s][^=\n]*)?\s*=\s*(?:async\s+)?(?:<[^>\n]*>\s*)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\bexport\s+default\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|[=:(,]\s*\([^)\n]*\)\s*=>[^\n;]*;|=>\s*[{[])/.test(
       transcript,
     ) ||
       hasFieldDeclarations ||
       objectLiteralPairs ||
-      unquotedFieldValues >= 2 ||
+      quotedValueAssignments >= 2 ||
       /(?:^|[^:\w])\/[/*][^\n]*;/.test(transcript));
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&

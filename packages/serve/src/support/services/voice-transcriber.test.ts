@@ -1950,6 +1950,13 @@ describe('voice-transcriber', () => {
       baseUrl: 'https://host-0.example/v1',
     });
     expect(dnsLookupMock).toHaveBeenCalledTimes(66);
+    // Single-entry eviction, not a wholesale clear: a host that was never
+    // evicted must still be cached and must not trigger another lookup.
+    await assertVoiceBaseUrlNetworkAllowed({
+      model: 'qwen3-asr-flash',
+      baseUrl: 'https://host-64.example/v1',
+    });
+    expect(dnsLookupMock).toHaveBeenCalledTimes(66);
   });
 
   it('never caches DNS failures, blocked addresses, or aborts, and bypasses cache for custom lookupHost', async () => {
@@ -2020,6 +2027,14 @@ describe('voice-transcriber', () => {
     await expect(
       assertVoiceBaseUrlNetworkAllowed(cfg, undefined, controller.signal),
     ).rejects.toThrow('aborted before cache hit');
+    expect(dnsLookupMock).toHaveBeenCalledTimes(2);
+    // A non-Error abort reason is wrapped in a stable message, and the abort
+    // still wins over the warm cache hit (no extra lookup).
+    const stringAbort = new AbortController();
+    stringAbort.abort('cancelled');
+    await expect(
+      assertVoiceBaseUrlNetworkAllowed(cfg, undefined, stringAbort.signal),
+    ).rejects.toThrow('Voice request was aborted.');
     expect(dnsLookupMock).toHaveBeenCalledTimes(2);
   });
 
