@@ -139,6 +139,9 @@ function buildEndpoint(
   }
 }
 
+const NON_CHAT_MODEL_ID_PATTERN =
+  /(?:^|[-_/.:])(?:realtime|whisper|transcribe|tts|asr|paraformer|sensevoice|cosyvoice|sambert|gummy|embedding|embeddings|rerank|moderation)(?:$|[-_/.:])/i;
+
 export function inboxRoutes({
   modelProviders,
   providerProtocol,
@@ -154,6 +157,7 @@ export function inboxRoutes({
     if (
       !protocol ||
       model.visionOnly ||
+      NON_CHAT_MODEL_ID_PATTERN.test(id) ||
       !baseUrl ||
       !envKey ||
       !Object.hasOwn(env, envKey) ||

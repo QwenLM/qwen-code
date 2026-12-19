@@ -42,7 +42,7 @@ Daemons whose primary or fast models use Anthropic Messages (`AuthType.USE_ANTHR
 
 - **ACP ID compatibility:** `buildAcpModelOptions` formats unique routes as `${modelId}(${authType})` (for example `demo(openai)`, `claude-haiku(anthropic)`, `gemini-flash(gemini)`) and assigns distinct `qwen-route:v1:<hash>` opaque IDs when duplicate `(modelId, authType)` entries exist. Models sharing the same name across different auth types remain distinct.
 - **Safety gates (unchanged across all protocols):**
-  - Skip `model.visionOnly`, missing `registryBaseUrl` (no implicit default `baseUrl` fallback), missing `envKey`, `!Object.hasOwn(env, envKey)`, unparseable `baseUrl`, and empty/whitespace-only resolved `apiKey`.
+  - Skip non-chat modality models (`voiceOnly`/`imageOnly` filtered upstream by `buildAcpModelOptions`, `model.visionOnly`, and non-chat model IDs matching delimited segments `realtime`, `whisper`, `transcribe`, `tts`, `asr`, `paraformer`, `sensevoice`, `cosyvoice`, `sambert`, `gummy`, `embedding`, `embeddings`, `rerank`, or `moderation`), missing `registryBaseUrl` (no implicit default `baseUrl` fallback), missing `envKey`, `!Object.hasOwn(env, envKey)`, unparseable `baseUrl`, and empty/whitespace-only resolved `apiKey`.
   - Resolve `apiKey` through `resolveModelConfig` with only `{ [envKey]: env[envKey] }` so ambient `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` variables are never silently used when not declared by the model's `envKey`.
   - Reject any URL containing `username`, `password`, `search`, or `hash`.
   - Allow only `url.protocol === 'https:'` or (`url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)`). Reject external plaintext `http://` and `http://localhost`.
