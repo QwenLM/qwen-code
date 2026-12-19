@@ -201,13 +201,45 @@ async function canonicalizePath(
   value: string,
   throwOnError = false,
 ): Promise<string> {
-  try {
-    return await realpath(value);
-  } catch (error) {
-    if (throwOnError && !(isNodeError(error) && error.code === 'ENOENT')) {
-      throw error;
+  const resolved = path.resolve(value);
+  let candidate = resolved;
+  const suffix: string[] = [];
+  while (true) {
+    try {
+      const canonical = await realpath(candidate);
+      return suffix.length > 0 ? path.join(canonical, ...suffix) : canonical;
+    } catch (error) {
+      if (throwOnError && !(isNodeError(error) && error.code === 'ENOENT')) {
+        throw error;
+      }
+      if (!(isNodeError(error) && error.code === 'ENOENT')) {
+        return resolved;
+      }
+      const parent = path.dirname(candidate);
+      if (parent === candidate) return resolved;
+      suffix.unshift(path.basename(candidate));
+      candidate = parent;
     }
-    return path.resolve(value);
+  }
+}
+
+function canonicalizePathSync(value: string): string {
+  const resolved = path.resolve(value);
+  let candidate = resolved;
+  const suffix: string[] = [];
+  while (true) {
+    try {
+      const canonical = fs.realpathSync(candidate);
+      return suffix.length > 0 ? path.join(canonical, ...suffix) : canonical;
+    } catch (error) {
+      if (!(isNodeError(error) && error.code === 'ENOENT')) {
+        return resolved;
+      }
+      const parent = path.dirname(candidate);
+      if (parent === candidate) return resolved;
+      suffix.unshift(path.basename(candidate));
+      candidate = parent;
+    }
   }
 }
 
@@ -328,17 +360,34 @@ interface GitMarker {
   markerKind: 'directory' | 'file';
 }
 
-function splitGitCeilingDirectories(): string[] {
+interface GitCeilingEntry {
+  path: string;
+  resolveSymlinks: boolean;
+}
+
+function splitGitCeilingDirectories(): GitCeilingEntry[] {
   const raw = process.env[GIT_CEILING_DIRECTORIES_ENV];
   if (!raw) return [];
-  return raw.split(path.delimiter).filter(Boolean);
+  const entries: GitCeilingEntry[] = [];
+  let resolveSymlinks = true;
+  for (const entry of raw.split(path.delimiter)) {
+    if (!entry) {
+      // Git treats an empty entry as a marker that later entries are not
+      // symlinks and must not be resolved.
+      resolveSymlinks = false;
+      continue;
+    }
+    entries.push({ path: entry, resolveSymlinks });
+  }
+  return entries;
 }
 
 async function loadGitCeilingDirectories(): Promise<Set<string>> {
   const ceilings = new Set<string>();
   for (const entry of splitGitCeilingDirectories()) {
-    const resolved = path.resolve(entry);
+    const resolved = path.resolve(entry.path);
     ceilings.add(resolved);
+    if (!entry.resolveSymlinks) continue;
     try {
       ceilings.add(await realpath(resolved));
     } catch {
@@ -351,8 +400,9 @@ async function loadGitCeilingDirectories(): Promise<Set<string>> {
 function loadGitCeilingDirectoriesSync(): Set<string> {
   const ceilings = new Set<string>();
   for (const entry of splitGitCeilingDirectories()) {
-    const resolved = path.resolve(entry);
+    const resolved = path.resolve(entry.path);
     ceilings.add(resolved);
+    if (!entry.resolveSymlinks) continue;
     try {
       ceilings.add(fs.realpathSync(resolved));
     } catch {
@@ -726,7 +776,7 @@ export async function readGitHead(
 export function isGitRepository(directory: string): boolean {
   try {
     const ceilings = loadGitCeilingDirectoriesSync();
-    let currentDir = path.resolve(directory);
+    let currentDir = canonicalizePathSync(directory);
 
     while (true) {
       const gitDir = path.join(currentDir, '.git');
@@ -762,7 +812,7 @@ export function isGitRepository(directory: string): boolean {
 export function findGitRoot(directory: string): string | null {
   try {
     const ceilings = loadGitCeilingDirectoriesSync();
-    let currentDir = path.resolve(directory);
+    let currentDir = canonicalizePathSync(directory);
 
     while (true) {
       const gitDir = path.join(currentDir, '.git');

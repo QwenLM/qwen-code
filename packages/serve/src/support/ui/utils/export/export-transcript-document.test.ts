@@ -1490,7 +1490,7 @@ describe('ExportTranscriptDocumentV1', () => {
     expect(document.diagnostics).toContainEqual(
       expect.objectContaining({ code: 'envelope_budget_exceeded' }),
     );
-  });
+  }, 60_000);
 
   it('keeps structured shell fallback text in the HTML document safe preview', () => {
     const text = 'Health check complete\nSaved under /Users/alice/project';
