@@ -2080,6 +2080,7 @@ describe('AppContainer State Management', () => {
         kind: 'built-in';
         canRunDuringStreaming?: boolean;
       }>,
+      streamingState: 'idle' | 'responding' = 'responding',
     ) => {
       const handleSlashCommand = vi.fn();
       const submitQuery = vi.fn();
@@ -2096,7 +2097,7 @@ describe('AppContainer State Management', () => {
         confirmationRequest: null,
       });
       mockedUseLlmStream.mockReturnValue({
-        streamingState: 'responding',
+        streamingState,
         submitQuery,
         initError: null,
         pendingHistoryItems: [],
@@ -3679,6 +3680,34 @@ describe('AppContainer State Management', () => {
         false,
       );
     });
+
+    const wtNotice = 'Active worktree: "wt-1" at /tmp/wt-1.';
+    const wtReminder = `<system-reminder>\n${wtNotice}\n</system-reminder>\n\n`;
+    const btw = '?btw side question';
+    const slash = '/btw side question';
+    const next = `${wtReminder}continue`;
+    it.each([
+      ['idle', false, false, btw, [], [wtReminder + btw, 'continue']],
+      ['responding', false, false, btw, [btw], [next]],
+      ['responding', true, false, btw, [], [wtReminder + btw, 'continue']],
+      ['responding', false, true, btw, [btw], [wtReminder + btw, 'continue']],
+      ['responding', false, true, slash, [slash], [slash, next]],
+    ] as const)(
+      'sends the worktree reminder with the main turn (%s, deferred %s, refused %s, %s)',
+      async (state, deferUntilIdle, refused, input, submitted, queued) => {
+        vi.spyOn(
+          mockConfig,
+          'consumePendingStartupWorktreeNotice',
+        ).mockReturnValue(wtNotice);
+        const { submitQuery, addMessage } = renderRespondingInput([], state);
+        await flushConfigInitialization();
+        capturedUIActions.handleFinalSubmit(input, { deferUntilIdle });
+        if (refused) submitQuery.mock.calls[0][3].onAdmissionFailed();
+        capturedUIActions.handleFinalSubmit('continue', {});
+        expect(submitQuery.mock.calls.map((c) => c[0])).toEqual(submitted);
+        expect(addMessage.mock.calls.map((c) => c[0])).toEqual(queued);
+      },
+    );
 
     it('runs opted-in slash commands outside the active turn while responding', () => {
       const { handleSlashCommand, submitQuery, addMessage } =

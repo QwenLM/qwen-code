@@ -3484,24 +3484,22 @@ export const AppContainer = (props: AppContainerProps) => {
           `<system-reminder>\n${recoveredAgentsNotice}\n</system-reminder>\n\n` +
           submittedValue;
       }
-      // Phase C: one-shot worktree restore reminder. Set during --resume
-      // when the persisted sidecar names a live worktree. We only inject
-      // on top-level user prompts (not btw-during-response, not slash
-      // commands, not shell-mode commands — those go through different
-      // paths). Once consumed, clear the ref so subsequent prompts aren't
-      // repeatedly prefixed; a skipped shell-mode submission leaves the
-      // ref armed for the next model-bound prompt (#11626).
-      const worktreeNotice = pendingWorktreeNoticeRef.current;
-      if (
-        worktreeNotice &&
-        !shellModeActive &&
-        !isSlashCommand(submittedValue)
-      ) {
+      // Phase C: the one-shot worktree reminder rides the next prompt that
+      // starts a main turn; slash, shell-mode (#11626) and concurrent ?btw
+      // submissions leave it armed, and a refused ?btw takes it when queued.
+      const takeWorktreeNotice = (text: string) => {
+        const notice = pendingWorktreeNoticeRef.current;
+        if (!notice || shellModeActive || isSlashCommand(userPromptText)) {
+          return text;
+        }
         pendingWorktreeNoticeRef.current = null;
-        submittedValue =
-          `<system-reminder>\n${worktreeNotice}\n</system-reminder>\n\n` +
-          submittedValue;
-      }
+        return `<system-reminder>\n${notice}\n</system-reminder>\n\n${text}`;
+      };
+      const asideBtw =
+        streamingState === StreamingState.Responding &&
+        !options?.deferUntilIdle &&
+        isBtwCommand(userPromptText);
+      if (!asideBtw) submittedValue = takeWorktreeNotice(submittedValue);
       // The Workflow tool description states the size guideline it was built
       // with. When the user changes the setting mid-session, say so on the next
       // prompt the model reads, and move the runtime thresholds with it.
@@ -3582,7 +3580,7 @@ export const AppContainer = (props: AppContainerProps) => {
             ...(pasteExpansions?.size ? { pasteExpansions } : {}),
             onAdmissionFailed: () => {
               addMessage(
-                submittedValue,
+                takeWorktreeNotice(submittedValue),
                 true,
                 submittedPrompt,
                 shellModeActive,
