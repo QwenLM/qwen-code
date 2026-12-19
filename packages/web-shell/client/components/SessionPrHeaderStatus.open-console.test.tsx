@@ -109,6 +109,29 @@ afterEach(() => {
 });
 
 describe('SessionPrHeaderStatus in-app console entry', () => {
+  it('still refreshes on hover-open and reports the open state while the console owns plain clicks', async () => {
+    const onOpen = vi.fn();
+    const { container } = renderStatus({
+      onOpen,
+      onOpenPrConsole: vi.fn(() => true),
+    });
+
+    const trigger = summary(container);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      trigger.dispatchEvent(
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      document.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+  });
+
   it('opens the decision console on a plain click and keeps the external link icon and modified clicks external', () => {
     const onOpenPrConsole = vi.fn(() => true);
     const onOpen = vi.fn();

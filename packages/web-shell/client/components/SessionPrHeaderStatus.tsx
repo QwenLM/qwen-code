@@ -568,6 +568,8 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
       prActions={prActions}
       onOpenPrConsole={resolvedOpenPrConsole}
       details={readOnly ? undefined : prDetails}
+      open={detailsOpen}
+      onOpenChange={handleOpenChange}
       side="bottom"
     >
       <span className="inline-flex items-center gap-1">
@@ -584,6 +586,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
           data-pr-summary-terminal={isTerminal ? '' : undefined}
           aria-label={ariaLabel}
           aria-haspopup="dialog"
+          aria-expanded={detailsOpen}
           onClick={handleSummaryClick}
           onAuxClick={(event) => {
             if (event.button !== 1) return;
