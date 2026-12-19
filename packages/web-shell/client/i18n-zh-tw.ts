@@ -794,6 +794,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.cron_list': '定時任務列表',
   'toolName.cron_delete': '刪除定時任務',
   'toolName.autofix_pr': 'PR 自動修復',
+  'toolName.autofix_ci': 'CI 自動修復',
   'toolName.task_create': '建立任務',
   'toolName.task_update': '更新任務',
   'toolName.task_list': '任務列表',
