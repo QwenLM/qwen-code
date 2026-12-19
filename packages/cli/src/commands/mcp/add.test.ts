@@ -749,4 +749,125 @@ describe('mcp add command', () => {
       );
     });
   });
+
+  describe('input validation', () => {
+    it.each([
+      [
+        'unknown flag before command',
+        ['add', 'srvA', '--command', '/bin/echo'],
+      ],
+      [
+        'unknown flag with value before command',
+        ['add', 'srvB', '--bogusflag', 'somevalue', '/bin/echo'],
+      ],
+      ['unknown flag alone after name', ['add', 'srvY', '--foo']],
+      ['explicit empty commandOrUrl', ['add', 'srvE', '']],
+      ['whitespace-only commandOrUrl', ['add', 'srvW', '   ']],
+      [
+        'http transport with unknown flag before URL',
+        ['add', 'srvH', '--transport', 'http', '--command', 'x'],
+      ],
+      [
+        'sse transport with unknown flag before URL',
+        ['add', 'srvS', '--transport', 'sse', '--command', 'x'],
+      ],
+    ])('should reject empty commandOrUrl when %s', async (_label, argv) => {
+      const mockProcessExit = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((() => {
+          throw new Error('process.exit called');
+        }) as typeof process.exit);
+
+      try {
+        await expect(parser.parseAsync(argv)).rejects.toThrow(
+          'process.exit called',
+        );
+
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          expect.stringContaining('command or URL'),
+        );
+        expect(mockProcessExit).toHaveBeenCalledWith(1);
+        expect(mockSetValue).not.toHaveBeenCalled();
+      } finally {
+        mockProcessExit.mockRestore();
+      }
+    });
+
+    it.each([
+      ['unknown flag before name', ['add', '--bogus', 'srvC', '/bin/echo']],
+      ['whitespace-only name', ['add', '   ', '/bin/echo']],
+    ])('should reject empty server name when %s', async (_label, argv) => {
+      const mockProcessExit = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((() => {
+          throw new Error('process.exit called');
+        }) as typeof process.exit);
+
+      try {
+        await expect(parser.parseAsync(argv)).rejects.toThrow(
+          'process.exit called',
+        );
+
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          expect.stringContaining('Server name'),
+        );
+        expect(mockProcessExit).toHaveBeenCalledWith(1);
+        expect(mockSetValue).not.toHaveBeenCalled();
+      } finally {
+        mockProcessExit.mockRestore();
+      }
+    });
+
+    it.each(['abc', '-5', '0', '1.5', 'Infinity'])(
+      'should reject invalid --timeout value (%s)',
+      async (badTimeout) => {
+        const mockProcessExit = vi
+          .spyOn(process, 'exit')
+          .mockImplementation((() => {
+            throw new Error('process.exit called');
+          }) as typeof process.exit);
+
+        try {
+          await expect(
+            parser.parseAsync([
+              'add',
+              'my-server',
+              '/bin/echo',
+              '--timeout',
+              badTimeout,
+            ]),
+          ).rejects.toThrow('process.exit called');
+
+          expect(mockWriteStderrLine).toHaveBeenCalledWith(
+            expect.stringContaining('--timeout'),
+          );
+          expect(mockProcessExit).toHaveBeenCalledWith(1);
+          expect(mockSetValue).not.toHaveBeenCalled();
+        } finally {
+          mockProcessExit.mockRestore();
+        }
+      },
+    );
+
+    it('should accept a positive integer --timeout value', async () => {
+      await parser.parseAsync([
+        'add',
+        'my-server',
+        '/bin/echo',
+        '--timeout',
+        '5000',
+      ]);
+
+      expect(mockSetValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'mcpServers',
+        {
+          'my-server': expect.objectContaining({
+            command: '/bin/echo',
+            timeout: 5000,
+          }),
+        },
+      );
+    });
+  });
 });
