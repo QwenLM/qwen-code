@@ -8507,8 +8507,9 @@ describe('useLlmStream', () => {
     expect(mockSendMessageStream).toHaveBeenCalledOnce();
   });
 
-  it('records mid-turn queued user messages after tool results accept them', async () => {
-    const queuedPrompt = 'save the logs locally first';
+  it('echoes and records the display text of accepted mid-turn messages', async () => {
+    const displayText = 'save the logs locally first';
+    const modelText = `<system-reminder>internal context</system-reminder>\n${displayText}`;
     const recordMidTurnUserMessage = vi.fn();
     mockConfig.getChatRecordingService = vi.fn().mockReturnValue({
       recordMidTurnUserMessage,
@@ -8549,7 +8550,13 @@ describe('useLlmStream', () => {
     const midTurnDrainRef = {
       current: vi
         .fn<() => QueuedMessage[]>()
-        .mockReturnValueOnce(queuedSteers(queuedPrompt))
+        .mockReturnValueOnce([
+          {
+            ...queuedSteers(modelText)[0],
+            submittedPrompt: 'original submitted text',
+            displayText,
+          },
+        ])
         .mockReturnValue([]),
     };
 
@@ -8599,13 +8606,13 @@ describe('useLlmStream', () => {
       expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
     });
 
-    const expectedMidTurnMessage = { text: queuedPrompt };
+    const expectedMidTurnMessage = { text: modelText };
     expect(recordMidTurnUserMessage).toHaveBeenCalledWith(
       [expectedMidTurnMessage],
-      queuedPrompt,
+      displayText,
     );
     const queuedPromptAddItemIndex = mockAddItem.mock.calls.findIndex(
-      ([item]) => item.type === MessageType.USER && item.text === queuedPrompt,
+      ([item]) => item.type === MessageType.USER && item.text === displayText,
     );
     expect(queuedPromptAddItemIndex).toBeGreaterThanOrEqual(0);
     expect(recordMidTurnUserMessage.mock.invocationCallOrder[0]).toBeLessThan(
@@ -8615,7 +8622,7 @@ describe('useLlmStream', () => {
       recordMidTurnUserMessage.mock.invocationCallOrder[0],
     );
     expect(mockAddItem).toHaveBeenCalledWith(
-      { type: MessageType.USER, text: queuedPrompt, sentToModel: false },
+      { type: MessageType.USER, text: displayText, sentToModel: false },
       expect.any(Number),
     );
     expect(mockSendMessageStream).toHaveBeenCalledWith(
