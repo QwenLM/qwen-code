@@ -7,7 +7,7 @@
 - **Host:** Linux x64 (`5.10.134-19.3.1.al8.x86_64`), 4 vCPUs (`Intel(R) Xeon(R) Platinum 8369B @ 2.70GHz`), 16 GB RAM
 - **Pinned runtimes:**
   - Node.js `v24.22.3`
-  - Bun `1.4.5+a7733435c` (latest stable release; does not ship `--aot` / `bun compile`)
+  - Bun `1.4.5+a7733435c` (stable JIT baseline without `--aot` / `bun compile`)
   - Bun `1.5.0-canary.1+9749a871a` (experimental AOT compiler via `bun compile` / `bun build --compile --aot`)
 - **Renderer:** `ink` (pinned via `QWEN_TUI_RENDERER=ink`)
 - **Raw dataset:** [bun-aot-evaluation-results.json](https://github.com/user-attachments/files/36580572/bun-aot-evaluation-results.json) · [#21268](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7861813986)
@@ -34,7 +34,7 @@
 1. **Worth pursuing as an opt-in standalone preview**, because measured startup latency drops by ~82%–92% and readiness RSS drops by ~50%–54%, far beyond the 20–40% / 15–30% bar. A cold Bun AOT ACP worker reaches `session/new` in **172.5 ms** on the 31-resource / 90-skill fixture, numerically close to a warm Node standby hit (**178 ms**) without standby memory overhead. The two figures are not the same measurement — `172.5 ms` times a direct worker spawn to `session/new`, while `178 ms` is the daemon's `POST /session` response served from a preheated standby worker — and no end-to-end AOT daemon path was measured, because the unmodified AOT daemon returns HTTP 500 (Checkpoint 3).
 2. **Do not ship yet** until:
    - All five standalone-executable compatibility blockers documented in Checkpoints 2–3 are fixed (ICU probe, `resolveBundleDir` for sibling assets / Rust scanner / ripgrep, daemon ACP child spawn, CLI relaunch argv, and JS worker loading from `dist/chunks/`).
-   - Upstream Bun ships `--aot` (`bun compile`) in a stable release (currently experimental on `1.5.0-canary.1`, absent in stable `1.4.5` and the repo's pinned `1.4.4`).
+   - Validate Qwen Code with a pinned stable Bun release. [Bun 1.5.0](https://github.com/oven-sh/bun/releases/tag/bun-v1.5.0) shipped after the original run. Its experimental `bun compile` command compiled and ran a minimal Linux x64 program. The Qwen Code measurements below use the canary.
    - Follow-up validation repeats this suite on **macOS arm64**, tests clean install / upgrade / rollback, and evaluates profile-guided layout (`--aot-record-order` / `--aot-order`) separately against plain AOT.
 3. Keep npm installation and the default Node.js runtime unchanged.
 
@@ -231,7 +231,7 @@ Given the three differences above, read the bytecode share (**58.2%–89.4%**) a
 
 ## Checkpoint 5 — Decision & follow-up plan
 
-**Decision: Proceed toward an opt-in standalone AOT preview only after closing the five standalone-executable compatibility blockers and waiting for a stable Bun release with `--aot`.**
+**Decision: Resolve the five compatibility blockers and verify the standalone CLI on stable Bun before offering an opt-in AOT preview.**
 
 Concrete follow-up sequence (keeping npm installation and default Node.js unchanged):
 
@@ -241,6 +241,6 @@ Concrete follow-up sequence (keeping npm installation and default Node.js unchan
    - Teach `packages/acp-bridge/src/spawnChannel.ts`, `packages/cli/src/serve/acp-standby-controller.ts`, and `packages/cli/src/utils/relaunch.ts` to omit Node/Bun exec flags and `argv[1]` (`/$bunfs/...`) when `process.execPath` is a compiled standalone executable.
    - Resolve JS worker scripts (`glob-search-worker.js`, `fzfWorker.js`, `mod-worker.js`) explicitly for compiled builds (either static entrypoints or disk workers with `--aot-allow-code-from-disk`).
 2. **Upstream pin & platform expansion (remaining Checkpoint 5 work):**
-   - Pin to a stable Bun release that ships `bun compile --aot` (no canary binaries in release pipelines).
+   - Pin a stable Bun version and rerun the compatibility and performance checks with `bun compile`. Keep canary binaries out of release pipelines.
    - Repeat the 20-round paired evaluation on **macOS arm64**, verify clean install / upgrade / rollback, and benchmark profile-guided layout (`--aot-record-order` / `--aot-order`) separately against plain AOT.
    - Evaluate whether the **+139 MB (+48.4%)** installed-size tradeoff (426.0 MB vs 287.0 MB) is acceptable for an opt-in standalone artifact.

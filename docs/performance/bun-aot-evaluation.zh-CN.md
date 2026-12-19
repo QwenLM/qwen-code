@@ -7,7 +7,7 @@
 - **测试主机：** Linux x64（`5.10.134-19.3.1.al8.x86_64`），4 vCPU（`Intel(R) Xeon(R) Platinum 8369B @ 2.70GHz`），16 GB 内存
 - **固定运行时版本：**
   - Node.js `v24.22.3`
-  - Bun `1.4.5+a7733435c`（最新稳定版；不含 `--aot` / `bun compile`）
+  - Bun `1.4.5+a7733435c`（稳定版 JIT 基线，不含 `--aot` / `bun compile`）
   - Bun `1.5.0-canary.1+9749a871a`（通过 `bun compile` / `bun build --compile --aot` 提供实验性 AOT 编译器）
 - **渲染器：** `ink`（通过 `QWEN_TUI_RENDERER=ink` 固定）
 - **原始数据集：** [bun-aot-evaluation-results.json](https://github.com/user-attachments/files/36580572/bun-aot-evaluation-results.json) · [#21268](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7861813986)
@@ -34,7 +34,7 @@
 1. **值得面向 opt-in 独立构建推进**：所测启动延迟下降约 82%–92%，就绪 RSS 下降约 50%–54%，远超 20–40% / 15–30% 目标线。在 31 资源 / 90 技能夹具上，冷启动 Bun AOT ACP worker 从拉起到完成 `session/new` 仅需 **172.5 ms**，在数值上接近 Node 热 standby 命中（**178 ms**），且无需常驻 standby 内存。两者并非同一口径：`172.5 ms` 计的是直接拉起 worker 到 `session/new` 的耗时，而 `178 ms` 是 daemon `POST /session` 由预热 standby worker 直接应答的耗时；并且 AOT 分组没有端到端的 daemon 路径可测——未修改的 AOT daemon 返回 HTTP 500（见检查点 3）。
 2. **当前不应直接发布**，需先满足以下前提：
    - 修复检查点 2–3 暴露的 5 个独立可执行文件兼容阻塞项（ICU 探测、`resolveBundleDir` 对配套资产 / Rust 扫描器 / ripgrep 的解析、daemon 拉起 ACP 子进程参数、CLI relaunch 参数，以及 `dist/chunks/` 下的 JS Worker 加载）。
-   - 等待上游 Bun 在稳定版发布 `--aot`（`bun compile`）（目前仅存在于 `1.5.0-canary.1`，稳定版 `1.4.5` 与仓库固定的 `1.4.4` 均未包含）。
+   - 固定 Bun 稳定版并验证 Qwen Code。原始测量结束后发布的 [Bun 1.5.0](https://github.com/oven-sh/bun/releases/tag/bun-v1.5.0) 已提供实验性的 `bun compile`，在 Linux x64 上已成功编译并运行最小示例。下文的 Qwen Code 测量仍使用 canary。
    - 在 **macOS arm64** 上重复配对验证，补齐干净安装 / 升级 / 回滚检查，并将 profile-guided 布局优化（`--aot-record-order` / `--aot-order`）与普通 AOT 分开测量。
 3. 整个评估与后续演进期间保持 npm 安装链路与默认 Node.js 运行时不变。
 
@@ -231,7 +231,7 @@ Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189�
 
 ## 检查点 5 — 决策与后续计划
 
-**决策：先修复 5 个独立可执行文件兼容阻塞项，并待 Bun 稳定版发布 `--aot` 后，再推进 opt-in 独立 AOT 预览包。**
+**决策：先修复 5 个兼容阻塞项，并使用 Bun 稳定版验证独立 CLI，再提供可选的 AOT 预览包。**
 
 后续步骤（保持 npm 安装链路与默认 Node.js 运行时不变）：
 
@@ -241,6 +241,6 @@ Bun AOT 编译期主要告警（共 269 条）：`TS100058` 动态正则（189�
    - 让 `packages/acp-bridge/src/spawnChannel.ts`、`packages/cli/src/serve/acp-standby-controller.ts` 与 `packages/cli/src/utils/relaunch.ts` 在 `process.execPath` 为编译产物时省略 Node/Bun 解释器参数及 `argv[1]`（`/$bunfs/...`）。
    - 显式处理编译产物中的 JS Worker（`glob-search-worker.js`、`fzfWorker.js`、`mod-worker.js`），采用静态入口或 `--aot-allow-code-from-disk`。
 2. **上游版本固定与跨平台验证（检查点 5 剩余项）：**
-   - 等待并固定包含 `bun compile --aot` 的 Bun 稳定版（发布流水线不依赖 canary）。
+   - 固定 Bun 稳定版，使用 `bun compile` 重跑兼容性和性能检查，发布流水线不依赖 canary。
    - 在 **macOS arm64** 上重复 20 轮配对测量，验证干净安装 / 升级 / 回滚，并将 profile-guided 布局优化（`--aot-record-order` / `--aot-order`）与普通 AOT 分开评估。
    - 评估 **+139 MB（+48.4%）** 的安装体积增量（426.0 MB vs 287.0 MB）对于 opt-in 独立构建是否可接受。
