@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { createMockCommandContext } from '../test-utils/mockCommandContext.js';
 import { setLanguageAsync } from '../i18n/index.js';
 import { createSlashCommandFromDefinition } from './command-factory.js';
@@ -17,10 +17,17 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+    >()),
+    checkCommandPermissions: mocks.permissions,
+  }),
+);
+vi.mock('@qwen-code/qwen-code-core/utils/pathReader.js', () => ({
   readPathFromWorkspace: mocks.read,
-  checkCommandPermissions: mocks.permissions,
 }));
 vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: mocks.execute,
@@ -107,6 +114,18 @@ describe('custom command file contents', () => {
     });
     return { command, context };
   }
+
+  it('submits the exact typed replacement tokens through the custom command action', async () => {
+    const args =
+      "costs $$5 and $& with $` or $'; $ARGUMENTS {{args}} !{echo ARGS}";
+    const { command, context } = setup('Review {{args}}.', args);
+    await expect(command.action!(context, args)).resolves.toEqual({
+      type: 'submit_prompt',
+      content: [{ text: `Review ${args}.` }],
+    });
+    expect(mocks.permissions).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
 
   it.each([
     { kind: 'string', content: 'Literal {{args}} !{echo FROM_FILE}' },

@@ -16,12 +16,12 @@ const BASE_PROPS = {
 let root: Root;
 let container: HTMLDivElement;
 
-function renderHeader(name?: string) {
+function renderHeader(name?: string, brandOnly = false) {
   act(() => {
     root.render(
       <I18nProvider language="en">
         <BrandProvider value={name === undefined ? {} : { name }}>
-          <WelcomeHeader {...BASE_PROPS} />
+          <WelcomeHeader {...BASE_PROPS} brandOnly={brandOnly} />
         </BrandProvider>
       </I18nProvider>,
     );
@@ -41,6 +41,11 @@ afterEach(() => {
 });
 
 describe('WelcomeHeader brand', () => {
+  it('keeps only the configured name in the brand-only layout', () => {
+    renderHeader('QiuQiu Code', true);
+    expect(container.textContent).toBe('QiuQiu Code');
+  });
+
   it('renders the configured brand name as the welcome title', () => {
     renderHeader('QiuQiu Code');
 

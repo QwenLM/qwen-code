@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -28,23 +29,23 @@ class WorkspaceCreationAdmissionLockTest {
     protected StoreLockTrace trace;
     protected JdbcTemplate jdbc;
     protected TransactionTemplate transactions;
-    protected ManagedWorkspaceRegistry registry;
+    protected JdbcManagedWorkspaceRegistry registry;
 
     protected DataSource dataSource() {
         var data = new JdbcDataSource();
         data.setURL("jdbc:h2:mem:workspace-admission-lock-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(data);
         return data;
     }
 
     @BeforeEach
     void setup() {
         source = dataSource();
-        ManagedSchema.initialize(source);
         trace = new StoreLockTrace(source);
         jdbc = new ManagedSchemaJdbcTemplate(trace);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(trace));
-        registry = new ManagedWorkspaceRegistry(jdbc);
+        registry = new JdbcManagedWorkspaceRegistry(jdbc);
         register("chosen", true);
         register("unselected", false);
         trace.clear();
@@ -53,7 +54,7 @@ class WorkspaceCreationAdmissionLockTest {
     @Test
     void defaultSelectionReadsTheChosenWorkspaceOnce() {
         var resolved = transactions.execute(status -> {
-            WorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
+            JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
             return registry.resolveForCreation("tenant", "actor", null);
         });
         assertThat(resolved.binding().getWorkspaceId()).isEqualTo("chosen");
@@ -65,7 +66,7 @@ class WorkspaceCreationAdmissionLockTest {
     @Test
     void explicitSelectionReadsTheChosenWorkspaceOnce() {
         var resolved = transactions.execute(status -> {
-            WorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
+            JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
             return registry.resolveForCreation("tenant", "actor", new WorkspaceSelection("unselected", "child"));
         });
         assertThat(resolved.binding().getWorkspaceId()).isEqualTo("unselected");
@@ -104,7 +105,9 @@ class WorkspaceCreationAdmissionLockTest {
     @ParameterizedTest
     @ValueSource(strings = {"default", "grant", "inactive", "registration"})
     void lockingResolutionSeesChangesAfterAnEarlierReadView(String mutation) {
-        transactions.executeWithoutResult(status -> {
+        var readView = new TransactionTemplate(transactions.getTransactionManager());
+        readView.setIsolationLevel(readViewIsolation());
+        readView.executeWithoutResult(status -> {
             boolean mysql = Boolean.TRUE.equals(jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection -> {
                 boolean isMySql = "MySQL".equals(connection.getMetaData().getDatabaseProductName());
                 if (isMySql) {
@@ -126,6 +129,10 @@ class WorkspaceCreationAdmissionLockTest {
             }
             assertCurrentResolution(mutation);
         });
+    }
+
+    protected int readViewIsolation() {
+        return TransactionDefinition.ISOLATION_DEFAULT;
     }
 
     protected void assertCurrentResolution(String mutation) {
@@ -165,7 +172,7 @@ class WorkspaceCreationAdmissionLockTest {
 
     private static void update(java.sql.Connection connection, String sql, String workspace) throws SQLException {
         try (var statement = connection.prepareStatement(sql)) {
-            statement.setBytes(1, workspace.getBytes(StandardCharsets.UTF_8));
+            statement.setString(1, workspace);
             assertThat(statement.executeUpdate()).isEqualTo(1);
         }
     }

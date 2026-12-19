@@ -82,6 +82,21 @@ class SessionStoreDefaultsTest {
         assertBaseUrl("", "server.ssl.bundle=web");
         assertBaseUrl("", "qwen.managed-agent.internal-server.port=4190",
                 "qwen.managed-agent.internal-server.address=10.0.0.5");
+        assertBaseUrl("", "qwen.managed-agent.internal-server.port=4190",
+                "qwen.managed-agent.internal-server.ssl.bundle=internal");
+        context.withPropertyValues(
+                        "qwen.managed-agent.client-files.enabled=true",
+                        "qwen.managed-agent.internal-server.port=4190",
+                        "qwen.managed-agent.internal-server.ssl.bundle=internal")
+                .run(started -> assertThat(started).hasFailed().getFailure()
+                        .hasRootCauseMessage("client-files.enabled requires client-files.relay-url"
+                                + " (or an internal listener to derive it from)"));
+        context.withPropertyValues(
+                        "qwen.managed-agent.client-files.enabled=true",
+                        "qwen.managed-agent.client-files.relay-url=https://internal.example:4190",
+                        "qwen.managed-agent.internal-server.port=4190",
+                        "qwen.managed-agent.internal-server.ssl.bundle=internal")
+                .run(started -> assertThat(started).hasNotFailed());
         ManagedAgentProperties plain = enabledStore();
         plain.validateWorkspaceFiles();
         assertThat(plain.getSessionStore().getBaseUrl()).isEmpty();
@@ -110,18 +125,12 @@ class SessionStoreDefaultsTest {
         Path link = Files.createSymbolicLink(workspace.resolve("link"), Files.createDirectory(workspace.resolve("real")));
         String expected = DigestUtils.sha256Hex(link.toRealPath().toString().getBytes(StandardCharsets.UTF_8))
                 .substring(0, 16);
-        for (String provisioner : new String[] {"local-process", "kubernetes"}) {
-            ManagedAgentProperties derived = enabledStore();
-            derived.getRuntimeBroker().setProvisioner(provisioner);
-            derived.getRuntimeBroker().setWorkspaceCwd(
-                    "kubernetes".equals(provisioner) ? "/workspace" : link.toString());
-            derived.validateWorkspaceFiles();
-            assertThat(derived.getSessionStore().getWorkspaceId()).as(provisioner)
-                    .isEqualTo(EmbeddedRuntimeBroker.workspaceId(derived.getRuntimeBroker()));
-            if ("local-process".equals(provisioner)) {
-                assertThat(derived.getSessionStore().getWorkspaceId()).isEqualTo(expected);
-            }
-        }
+        ManagedAgentProperties derived = enabledStore();
+        derived.getRuntimeBroker().setWorkspaceCwd(link.toString());
+        derived.validateWorkspaceFiles();
+        assertThat(derived.getSessionStore().getWorkspaceId())
+                .isEqualTo(EmbeddedRuntimeBroker.workspaceId(derived.getRuntimeBroker()))
+                .isEqualTo(expected);
     }
 
     @Test

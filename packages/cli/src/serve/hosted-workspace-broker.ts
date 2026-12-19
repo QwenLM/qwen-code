@@ -4,15 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
+import {
+  parseManagedDeliveryEntry,
+  type ManagedDeliveryEntry,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
 import {
   parseManagedRuntimeProviderResult,
-  type ManagedWorkspaceContextFile,
+  type DeliverableFileChunkOperation,
+  type DeliverableFileChunkResult,
 } from './managed-runtime-provider-protocol.js';
 import type {
   RawFileHistoryOperation,
   HostedFileHistoryState,
 } from './hosted-file-history-protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { getInternalTracePropagationHeaders } from '@qwen-code/qwen-code-core/telemetry/trace-context.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type {
@@ -22,10 +29,18 @@ import type {
 import { parseToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { LocalShellReceipt } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-session.js';
 import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.js';
+import {
+  parseManagedToolMeasurements,
+  type ManagedToolMeasurements,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-measurements.js';
 import { resolveManagedRuntimeBrokerBaseUrl } from './managed-runtime-broker-url.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
+  MEASURED_WORKSPACE_CAPABILITY_DIGEST,
+  MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+  isMeasuredWorkspaceCapability,
 } from './managed-workspace-activation.js';
 import type {
   ManagedMcpControl,
@@ -49,6 +64,7 @@ import type {
   ManagedMonitorOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-monitor-protocol.js';
 import type { ManagedExtensionRuntimeControl } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
+import type { ManagedRuntimeSkillControl } from './managed-runtime-skill-source.js';
 import {
   MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST,
   MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
@@ -58,9 +74,38 @@ import type { ManagedSessionLifecycleAuthority } from '@qwen-code/qwen-code-core
 export interface HostedWorkspaceBrokerOptions {
   baseUrl: string;
   token: string;
+  requireTls?: boolean;
   lifecycleAuthority?: () => ManagedSessionLifecycleAuthority | undefined;
   /** Stops for the daemon's owed mount handbacks (#13800). */
   mountHandbacks?: Set<() => void>;
+}
+
+const BROKER_REQUEST_TIMEOUT_MS = 30_000;
+const CONTENTION_RETRY_DELAY_MS = 250;
+/**
+ * A retry is only worth issuing if the remaining budget covers a whole
+ * contention attempt. The broker's own guard answers inside
+ * `JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS = 5`, so a request admitted
+ * with less than that left aborts on its own timeout before the broker can
+ * return the contended 503 — turning a settled refusal into an unrelated
+ * `TimeoutError` and an uncertain start.
+ */
+const CONTENTION_ATTEMPT_MARGIN_MS = 5_000;
+
+function waitContentionRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -78,6 +123,21 @@ export class HostedWorkspaceBrokerRejection extends Error {
   ) {
     super(`Runtime Broker returned HTTP ${status} (${String(code)}).`);
   }
+}
+
+export class HostedWorkspaceBrokerTransportError extends Error {
+  constructor(cause: TypeError | DOMException) {
+    super(`Runtime Broker execution poll failed: ${cause.message}`, { cause });
+  }
+}
+
+function isBrokerTransportFailure(
+  cause: unknown,
+): cause is TypeError | DOMException {
+  return (
+    cause instanceof TypeError ||
+    (cause instanceof DOMException && cause.name === 'TimeoutError')
+  );
 }
 
 export function isHostedFileHistoryRefusal(
@@ -107,6 +167,19 @@ export type HostedBrokerExecutionState =
   | 'abandoned'
   | 'unknown';
 
+/** Whether a reported execution state accounts for the outcome: a batch may
+ * settle without a live writer only once every record reached `settled` or
+ * `abandoned`. The live states (`prepared`, `executing`, `cancel_requested`)
+ * and the still-reconcilable `unknown` gap are never accounted; a read that
+ * returned nothing is the caller's own concern. Every site that answers "is
+ * this outcome established" must go through this predicate so the set stays
+ * in sync. */
+export function isExecutionOutcomeAccounted(
+  state: HostedBrokerExecutionState,
+): state is 'settled' | 'abandoned' {
+  return state === 'settled' || state === 'abandoned';
+}
+
 /** The Broker fences a record ABANDONED on loss evidence alone and marks the
  * terminal answer with details.terminal; the record proves no stop, it only
  * proves the outcome can never be observed again. */
@@ -118,6 +191,37 @@ export function isTerminalUnknownRejection(
     cause.status === 409 &&
     cause.code === 'runtime_broker_execution_unknown' &&
     cause.details?.['terminal'] === true
+  );
+}
+
+/**
+ * The release-mount handback sweeps nothing (unlike the drain release), so it
+ * refuses while any work is still live or unproven — background processes
+ * included. Those refusals are the handback's "keep it attached, retry once it
+ * settles" fence (R14-2): an owner closing non-terminally names them as
+ * recovery-required instead of letting a raw rejection escape as a generic
+ * close failure. The codes are the documented release-mount refusals
+ * (docs/design/workspace-execution-mount-recovery-block-release.md). The 503
+ * reconciliation answer joins them (R15-2): a Broker that restarted beside the
+ * Harness holds no resident Session Context, so it proves nothing was handed
+ * back — name it recovery-required (attached/retryable), exactly as the close's
+ * held-Runtime drain already tolerates it, never read it as a successful handback.
+ * The 409 admission_closed joins them (R15-2): a close, archive or delete racing
+ * the handback owns the mount release through its own drain, so the detach backs
+ * off attached/retryable instead of escaping as a generic close failure.
+ */
+export function fencedMountHandback(
+  cause: unknown,
+): cause is HostedWorkspaceBrokerRejection {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    ((cause.status === 409 &&
+      (cause.code === 'runtime_session_busy' ||
+        cause.code === 'runtime_session_conflict' ||
+        cause.code === 'workspace_writer_unproven' ||
+        cause.code === 'runtime_admission_closed')) ||
+      (cause.status === 503 &&
+        cause.code === 'runtime_reconciliation_required'))
   );
 }
 
@@ -135,8 +239,51 @@ export class HostedWorkspaceBroker {
   private readonly baseUrl: URL;
   private leaseAcquired = false;
   private capability?: string;
+  private workspaceIsolated = false;
+  private dispatchRuntime?: {
+    initialBindingId: string;
+    initialGeneration: string;
+  };
+  private readonly measuredResults = new Map<
+    string,
+    { measurements: ManagedToolMeasurements | null; resultDigest: string }
+  >();
+
+  releaseToolMeasurements(id: string): void {
+    this.measuredResults.delete(id);
+  }
+
+  toolMeasurements(id: string) {
+    return this.measuredResults.get(id);
+  }
+
+  private readToolResult(id: string, value: unknown): Record<string, unknown> {
+    const result = object(value);
+    const { diagnostics, ...base } = result;
+    if (diagnostics !== undefined) {
+      const metadata = object(diagnostics);
+      if (
+        metadata['protocolVersion'] !== 4 ||
+        ![2, 3].includes(metadata['executionProtocol'] as number) ||
+        Object.keys(metadata).sort().join(',') !==
+          'executionProtocol,measurements,protocolVersion,resultDigest' ||
+        typeof metadata['resultDigest'] !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(metadata['resultDigest'])
+      )
+        throw new Error('Invalid measured tool result.');
+      this.measuredResults.set(id, {
+        measurements:
+          metadata['measurements'] === null
+            ? null
+            : parseManagedToolMeasurements(metadata['measurements']),
+        resultDigest: metadata['resultDigest'],
+      });
+    }
+    return base;
+  }
   private capabilityResolution?: Promise<void>;
   provisionerKind?: string;
+  mcpParkable = false;
   private readonly identity: {
     harnessSessionId: string;
     runtimeSessionId: string;
@@ -146,6 +293,18 @@ export class HostedWorkspaceBroker {
     generation: string;
     workspaceGeneration: string;
   };
+
+  get sharedLocalRuntime(): boolean {
+    return this.workspaceIsolated && this.provisionerKind === 'local-process';
+  }
+
+  get externalPackageProcessRuntime(): boolean {
+    return (
+      this.workspaceIsolated &&
+      this.provisionerKind === 'external-workspace' &&
+      this.capability === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST
+    );
+  }
 
   get runtimeSessionId(): string {
     return this.identity.runtimeSessionId;
@@ -170,7 +329,10 @@ export class HostedWorkspaceBroker {
     private readonly key: ManagedSessionKey,
     runtimeSessionId: string,
   ) {
-    this.baseUrl = resolveManagedRuntimeBrokerBaseUrl(options.baseUrl);
+    this.baseUrl = resolveManagedRuntimeBrokerBaseUrl(
+      options.baseUrl,
+      options.requireTls,
+    );
     this.identity = { harnessSessionId: key.sessionId, runtimeSessionId };
   }
 
@@ -205,22 +367,64 @@ export class HostedWorkspaceBroker {
     });
   }
 
-  /** The Session's project instruction files, read outside the execution ledger. */
-  async workspaceContext(): Promise<ManagedWorkspaceContextFile[]> {
-    const operation = { kind: 'workspace-context' } as const;
+  /** Reads one bounded chunk of a Workspace deliverable file outside the execution ledger. */
+  async readDeliverableFileChunk(
+    input: Omit<DeliverableFileChunkOperation, 'kind'>,
+    signal?: AbortSignal,
+  ): Promise<DeliverableFileChunkResult> {
+    const operation: DeliverableFileChunkOperation = {
+      kind: 'deliverable-file-chunk',
+      ...input,
+    };
     const response = await this.request(
       `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
       { operation },
+      false,
+      undefined,
+      signal,
+      signal,
     );
     return parseManagedRuntimeProviderResult(operation, response['result'], {
       ...this.identity,
       turnKind: 'bootstrap',
-    }) as ManagedWorkspaceContextFile[];
+    }) as DeliverableFileChunkResult;
   }
 
+  /** The binding the latest warm selected; each warm replaces it. */
+  warmedRuntime?: { initialBindingId: string; initialGeneration: string };
+
   async warm(): Promise<void> {
+    this.warmedRuntime = undefined;
     const response = await this.harnessRequest('/runtimes:warm', {});
-    if (response['runtime'] !== undefined) this.readRuntime(response);
+    if (response['runtime'] === undefined) return;
+    this.readRuntime(response);
+    this.warmedRuntime = {
+      initialBindingId: this.runtime!.bindingId,
+      initialGeneration: this.runtime!.generation,
+    };
+  }
+
+  async recordChildDispatch(promptId: string): Promise<void> {
+    const runtime = this.runtime;
+    if (!runtime) throw new Error('Missing child dispatch Runtime.');
+    const response = await this.harnessRequest(
+      '/runtimes:confirm-child-dispatch',
+      {
+        childPromptId: promptId,
+        expectedBindingId: runtime.bindingId,
+        expectedGeneration: runtime.generation,
+      },
+    );
+    if (
+      response['childPromptId'] !== promptId ||
+      response['bindingId'] !== runtime.bindingId ||
+      response['generation'] !== runtime.generation
+    )
+      throw new Error('The child dispatch Runtime was not recorded.');
+    this.dispatchRuntime = {
+      initialBindingId: runtime.bindingId,
+      initialGeneration: runtime.generation,
+    };
   }
 
   async resolveCapabilities(): Promise<void> {
@@ -234,6 +438,35 @@ export class HostedWorkspaceBroker {
         this.capabilityResolution = undefined;
         throw cause;
       }));
+  }
+
+  async readWorkspaceContext(): Promise<{
+    cwdRelative: string;
+    contextRevision: string;
+  } | null> {
+    const response = await this.harnessRequest('/runtimes:capabilities', {});
+    this.readRuntime(response);
+    if (response['workspaceContext'] == null) return null;
+    const context = object(response['workspaceContext']);
+    const cwd = context['cwdRelative'];
+    const revision = context['contextRevision'];
+    if (
+      typeof cwd === 'string' &&
+      [...cwd].some((character) => character.codePointAt(0)! < 32)
+    )
+      throw new Error('Invalid saved Workspace context.');
+    if (
+      typeof cwd !== 'string' ||
+      !cwd ||
+      cwd.startsWith('/') ||
+      cwd.includes('\\') ||
+      cwd.includes('://') ||
+      cwd.split('/').some((part) => !part || part === '..') ||
+      typeof revision !== 'string' ||
+      !/^[1-9][0-9]{0,18}$/.test(revision)
+    )
+      throw new Error('Invalid saved Workspace context.');
+    return { cwdRelative: cwd, contextRevision: revision };
   }
 
   async mcpDefinitions(
@@ -279,24 +512,35 @@ export class HostedWorkspaceBroker {
     return this.claim;
   }
 
-  async acquire(expected?: {
-    runtimeBindingId: string;
-    generation: string;
-  }): Promise<void> {
+  async acquire(
+    expected?:
+      | { runtimeBindingId: string; generation: string }
+      | { initialBindingId: string; initialGeneration: string },
+  ): Promise<void> {
+    // A child must run on the generation it acknowledged, even when a later
+    // warm selected another.
+    if (!expected || 'initialBindingId' in expected)
+      expected = this.dispatchRuntime ?? expected;
     this.claim = randomUUID();
     const response = await this.request('/tool-sessions:acquire', {
       turnKind: 'bootstrap',
       mountClaimId: this.claim,
-      ...(expected
+      ...(expected && 'initialBindingId' in expected
         ? {
-            recoveryBindingId: expected.runtimeBindingId,
-            recoveryGeneration: expected.generation,
+            expectedBindingId: expected.initialBindingId,
+            expectedGeneration: expected.initialGeneration,
           }
-        : {}),
+        : expected
+          ? {
+              recoveryBindingId: expected.runtimeBindingId,
+              recoveryGeneration: expected.generation,
+            }
+          : {}),
     });
     if (response['acquired'] !== true)
       throw new Error('Runtime did not acquire the Session.');
     this.readRuntime(response);
+    this.mcpParkable = response['mcpParkable'] === true;
     this.leaseAcquired = true;
   }
 
@@ -306,10 +550,18 @@ export class HostedWorkspaceBroker {
       scope['tenantId'] !== this.key.tenantId ||
       scope['workspaceId'] !== this.key.workspaceId ||
       (scope['capabilityDigest'] !== WORKSPACE_CAPABILITY_DIGEST &&
+        scope['capabilityDigest'] !== MEASURED_WORKSPACE_CAPABILITY_DIGEST &&
+        scope['capabilityDigest'] !==
+          MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST &&
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST &&
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST &&
+        !(
+          (scope['capabilityDigest'] === PRIVATE_ROOT_CAPABILITY_DIGEST ||
+            scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST) &&
+          scope['isolationClass'] === 'session'
+        ) &&
         !(
           scope['capabilityDigest'] === RESIDENT_WORKSPACE_CAPABILITY_DIGEST &&
           scope['isolationClass'] === 'workspace'
@@ -344,16 +596,28 @@ export class HostedWorkspaceBroker {
       )
         throw new Error('Runtime Broker provider is invalid.');
       this.provisionerKind = binding['provisionerKind'] as string | undefined;
+      this.workspaceIsolated = scope['isolationClass'] === 'workspace';
     }
   }
 
-  async registerPublisher(publisher: {
-    url: string;
-    token: string;
-  }): Promise<string> {
+  /** Phase 3b: set by the latest registerPublisher when the worker signals
+   * it owns the background capture and Monitor policy. */
+  observationOwned = false;
+  observedRuns: Readonly<Record<string, number>> = {};
+
+  async registerPublisher(
+    publisher: {
+      url: string;
+      token: string;
+    },
+    writerGeneration?: number,
+  ): Promise<string> {
     const response = await this.request(
       `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}:publisher`,
-      { publisher },
+      {
+        publisher,
+        ...(writerGeneration !== undefined ? { writerGeneration } : {}),
+      },
     );
     const generation = response['bindingGeneration'];
     if (
@@ -364,7 +628,81 @@ export class HostedWorkspaceBroker {
     ) {
       throw new Error('Runtime did not install the original Shell publisher.');
     }
+    this.observationOwned = response['observation'] === true;
+    const rawRuns = response['observedRuns'];
+    if (rawRuns && typeof rawRuns === 'object' && !Array.isArray(rawRuns)) {
+      const parsed: Record<string, number> = {};
+      for (const [id, seq] of Object.entries(
+        rawRuns as Record<string, unknown>,
+      )) {
+        const value = Number(seq);
+        if (Number.isSafeInteger(value) && value >= 0) {
+          parsed[id] = value;
+        }
+      }
+      this.observedRuns = parsed;
+    } else {
+      this.observedRuns = {};
+    }
     return generation;
+  }
+
+  async detachPublisher(
+    writerGeneration: number,
+    appliedThrough?: Readonly<Record<string, number>>,
+  ): Promise<void> {
+    const response = await this.request(
+      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/publisher/detach`,
+      {
+        writerGeneration,
+        ...(appliedThrough ? { appliedThrough } : {}),
+      },
+    );
+    if (response['detached'] !== true) {
+      throw new Error('Runtime did not detach the Shell publisher.');
+    }
+  }
+
+  async listStagedDeliveries(writer: {
+    readonly writerId: string;
+    readonly writerGeneration: number;
+  }): Promise<ManagedDeliveryEntry[]> {
+    const response = await this.request(
+      `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/list`,
+      {
+        writerId: writer.writerId,
+        writerGeneration: writer.writerGeneration,
+      },
+      true,
+      16 * 1024 * 1024,
+    );
+    const entries = response['entries'];
+    if (!Array.isArray(entries)) {
+      throw new Error('Runtime Broker staged deliveries response is invalid.');
+    }
+    return entries.map(parseManagedDeliveryEntry);
+  }
+
+  async acknowledgeStagedDeliveries(
+    writer: {
+      readonly writerId: string;
+      readonly writerGeneration: number;
+    },
+    executionCallId: string,
+    throughSeq: number,
+  ): Promise<void> {
+    const response = await this.harnessRequest(
+      `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/acknowledge`,
+      {
+        writerId: writer.writerId,
+        writerGeneration: writer.writerGeneration,
+        executionCallId,
+        throughSeq,
+      },
+    );
+    if (response['acknowledged'] !== true) {
+      throw new Error('Runtime Broker did not acknowledge staged deliveries.');
+    }
   }
 
   async prepare(
@@ -383,6 +721,9 @@ export class HostedWorkspaceBroker {
         promptId: turnId,
         callId,
         argsDigest: digest,
+        ...(isMeasuredWorkspaceCapability(this.capability ?? '')
+          ? { resultProtocol: 4 }
+          : {}),
         ...(inputDigest ? { runtimeProtocol: 3, inputDigest } : {}),
       },
     };
@@ -452,7 +793,13 @@ export class HostedWorkspaceBroker {
     const status = object(response['status']);
     if (status['state'] === 'prepared') return { executionCallId: id };
     if (status['state'] === 'settled') {
-      return { executionCallId: id, settled: settledResult(status) };
+      return {
+        executionCallId: id,
+        settled: settledResult({
+          ...status,
+          result: this.readToolResult(id, status['result']),
+        }),
+      };
     }
     throw new Error(
       'Hosted Workspace Broker answered a reservation that is neither fresh nor settled.',
@@ -487,6 +834,9 @@ export class HostedWorkspaceBroker {
         promptId: turnId,
         callId,
         argsDigest,
+        ...(isMeasuredWorkspaceCapability(this.capability ?? '')
+          ? { resultProtocol: 4 }
+          : {}),
       },
     });
     const executionCallId = response['executionCallId'];
@@ -522,15 +872,24 @@ export class HostedWorkspaceBroker {
       failure instanceof HostedWorkspaceBrokerRejection &&
       ([400, 401, 403, 404, 409].includes(failure.status) ||
         (failure.status === 501 &&
-          failure.code === 'runtime_tool_v3_unsupported'));
+          failure.code === 'runtime_tool_v3_unsupported') ||
+        (!signal.aborted &&
+          failure.status === 503 &&
+          failure.code === 'tenant_guard_contended'));
     if (!signal.aborted) {
       startAttempts++;
       try {
-        response = await this.request(`${path}:start`, {
-          payloadJson,
-          publicationId,
-          publicationToken,
-        });
+        response = await this.request(
+          `${path}:start`,
+          {
+            payloadJson,
+            publicationId,
+            publicationToken,
+          },
+          false,
+          undefined,
+          signal,
+        );
       } catch (failure) {
         if (definiteStartFailure(failure)) throw failure;
         startUncertain = true;
@@ -542,12 +901,12 @@ export class HostedWorkspaceBroker {
         cancellationSent = true;
         response = await this.request(`${path}:cancel`, {});
       }
-      response ??= await this.request(path);
+      response ??= await this.pollExecution(path);
       if (response['executionCallId'] !== id)
         throw new Error('Tool v3 execution identity changed.');
       const status = object(response['status']);
       if (status['state'] === 'settled') {
-        const result = object(status['result']);
+        const result = this.readToolResult(id, status['result']);
         if (
           !['success', 'error', 'cancelled', 'not_started'].includes(
             String(result['executionStatus']),
@@ -565,11 +924,17 @@ export class HostedWorkspaceBroker {
           startAttempts++;
           preparedObservations = 0;
           try {
-            response = await this.request(`${path}:start`, {
-              payloadJson,
-              publicationId,
-              publicationToken,
-            });
+            response = await this.request(
+              `${path}:start`,
+              {
+                payloadJson,
+                publicationId,
+                publicationToken,
+              },
+              false,
+              undefined,
+              signal,
+            );
             startUncertain = false;
           } catch (failure) {
             if (definiteStartFailure(failure)) throw failure;
@@ -606,7 +971,13 @@ export class HostedWorkspaceBroker {
     let reconciledUnknown = false;
     if (!signal.aborted) {
       try {
-        response = await this.request(`${path}:start`, { payloadJson });
+        response = await this.request(
+          `${path}:start`,
+          { payloadJson },
+          false,
+          undefined,
+          signal,
+        );
       } catch (error) {
         if (
           error instanceof HostedWorkspaceBrokerRejection &&
@@ -615,7 +986,11 @@ export class HostedWorkspaceBroker {
               error.code === 'runtime_execution_conflict')) ||
             // A payload the Broker refused to parse never became an
             // invocation, so no poll can turn it into a reply.
-            (error.status === 400 && error.code === 'runtime_payload_invalid'))
+            (error.status === 400 &&
+              error.code === 'runtime_payload_invalid') ||
+            (!signal.aborted &&
+              error.status === 503 &&
+              error.code === 'tenant_guard_contended'))
         )
           throw error;
         // A lost start reply is not permission to start another invocation.
@@ -629,13 +1004,13 @@ export class HostedWorkspaceBroker {
           cancellationSent = true;
           response = await this.request(`${path}:cancel`, {});
         }
-        response ??= await this.request(
+        response ??= await this.pollExecution(
           waitForUnknown ? `${path}?reconcile=true` : path,
         );
       } catch (cause) {
         const transportFailed =
-          cause instanceof TypeError ||
-          (cause instanceof DOMException && cause.name === 'TimeoutError');
+          cause instanceof HostedWorkspaceBrokerTransportError ||
+          isBrokerTransportFailure(cause);
         if (cancelling && transportFailed) cancellationSent = false;
         const stillUnknown =
           cause instanceof HostedWorkspaceBrokerRejection &&
@@ -650,7 +1025,7 @@ export class HostedWorkspaceBroker {
           // again.
           reconciledUnknown = true;
           try {
-            response = await this.request(`${path}?reconcile=true`);
+            response = await this.pollExecution(`${path}?reconcile=true`);
           } catch (asked) {
             if (
               asked instanceof HostedWorkspaceBrokerRejection &&
@@ -675,7 +1050,7 @@ export class HostedWorkspaceBroker {
         throw new Error('Runtime execution identity changed.');
       const status = object(response['status']);
       if (status['state'] === 'settled') {
-        const result = object(status['result']);
+        const result = this.readToolResult(id, status['result']);
         if (
           !['success', 'error', 'cancelled', 'not_started'].includes(
             String(result['executionStatus']),
@@ -683,7 +1058,9 @@ export class HostedWorkspaceBroker {
           (result['executionStatus'] === 'success' &&
             !Array.isArray(result['responseParts'])) ||
           (result['responseParts'] !== undefined &&
-            !Array.isArray(result['responseParts']))
+            !Array.isArray(result['responseParts'])) ||
+          (result['artifacts'] !== undefined &&
+            !Array.isArray(result['artifacts']))
         )
           throw new Error('Runtime execution result is invalid.');
         return {
@@ -725,7 +1102,13 @@ export class HostedWorkspaceBroker {
     const status = object(response['status']);
     const state = String(status['state']);
     return state === 'settled'
-      ? { state, settled: settledResult(status) }
+      ? {
+          state,
+          settled: settledResult({
+            ...status,
+            result: this.readToolResult(id, status['result']),
+          }),
+        }
       : { state };
   }
 
@@ -773,6 +1156,18 @@ export class HostedWorkspaceBroker {
 
   async extensionControl(
     operation: ManagedExtensionRuntimeControl,
+  ): Promise<Record<string, unknown>> {
+    return this.runtimeMetadataControl(operation);
+  }
+
+  async skillControl(
+    operation: ManagedRuntimeSkillControl,
+  ): Promise<Record<string, unknown>> {
+    return this.runtimeMetadataControl(operation);
+  }
+
+  private async runtimeMetadataControl(
+    operation: ManagedExtensionRuntimeControl | ManagedRuntimeSkillControl,
   ): Promise<Record<string, unknown>> {
     const envelope = await this.request(
       `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/extensions/control`,
@@ -881,11 +1276,12 @@ export class HostedWorkspaceBroker {
    */
   async status(
     id: string,
-    options: { reconcile?: boolean } = {},
+    options: { reconcile?: boolean; includeResult?: boolean } = {},
   ): Promise<
     | {
         state: HostedBrokerExecutionState;
         executionStatus?: string;
+        settled?: ManagedToolResultPayload;
       }
     | undefined
   > {
@@ -924,6 +1320,20 @@ export class HostedWorkspaceBroker {
     )
       throw new Error('Runtime execution outcome is unknown.');
     const result = status['result'];
+    if (state === 'settled' && options.includeResult) {
+      const settled = settledResult({
+        result: this.readToolResult(id, result),
+      });
+      return { state, executionStatus: settled.executionStatus, settled };
+    }
+    if (
+      state === 'settled' &&
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result)
+    ) {
+      this.readToolResult(id, result);
+    }
     const executionStatus =
       state === 'settled' &&
       typeof result === 'object' &&
@@ -973,7 +1383,7 @@ export class HostedWorkspaceBroker {
         'Original Shell result is not settled under its binding.',
       );
     }
-    const result = object(status['result']);
+    const result = this.readToolResult(id, status['result']);
     if (!('capture' in result)) {
       const error = 'error' in result ? object(result['error']) : undefined;
       if (
@@ -1124,82 +1534,132 @@ export class HostedWorkspaceBroker {
     return this.request(path, body, true);
   }
 
+  private async pollExecution(path: string): Promise<Record<string, unknown>> {
+    try {
+      return await this.request(path);
+    } catch (cause) {
+      if (isBrokerTransportFailure(cause))
+        throw new HostedWorkspaceBrokerTransportError(cause);
+      throw cause;
+    }
+  }
+
   private async request(
     path: string,
     body?: Record<string, unknown>,
     harnessScoped = false,
     maximumResponseBytes = 2 * 1024 * 1024,
+    retrySignal?: AbortSignal,
+    requestSignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
-    const fields = {
-      protocolVersion: 1,
-      requestId: randomUUID(),
-      ...(harnessScoped
-        ? { harnessSessionId: this.identity.harnessSessionId }
-        : this.identity),
-      ...body,
-    };
-    if (!body)
-      for (const [key, value] of Object.entries(fields))
-        url.searchParams.set(key, String(value));
-    const authority = this.options.lifecycleAuthority?.();
-    const response = await fetch(url, {
-      method: body ? 'POST' : 'GET',
-      headers: {
-        Authorization: `Bearer ${this.options.token}`,
-        'Content-Type': 'application/json',
-        ...(authority
-          ? {
-              'X-Qwen-Lifecycle-Operation-Id': authority.operationId,
-              'X-Qwen-Lifecycle-Claim-Generation': String(
-                authority.claimGeneration,
-              ),
-            }
-          : {}),
-      },
-      ...(body ? { body: JSON.stringify(fields) } : {}),
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.body) throw new Error('Runtime Broker returned no body.');
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let length = 0;
-    try {
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        length += chunk.value.length;
-        if (length > maximumResponseBytes) {
-          await reader.cancel();
-          throw new Error('Runtime Broker response exceeds its limit.');
+    const deadline = Date.now() + BROKER_REQUEST_TIMEOUT_MS;
+    for (;;) {
+      requestSignal?.throwIfAborted();
+      const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
+      const fields = {
+        protocolVersion: 1,
+        requestId: randomUUID(),
+        ...(harnessScoped
+          ? { harnessSessionId: this.identity.harnessSessionId }
+          : this.identity),
+        ...body,
+      };
+      if (!body)
+        for (const [key, value] of Object.entries(fields))
+          url.searchParams.set(key, String(value));
+      const authority = this.options.lifecycleAuthority?.();
+      const response = await fetch(url, {
+        method: body ? 'POST' : 'GET',
+        headers: {
+          Authorization: `Bearer ${this.options.token}`,
+          'Content-Type': 'application/json',
+          ...getInternalTracePropagationHeaders(),
+          ...(authority
+            ? {
+                'X-Qwen-Lifecycle-Operation-Id': authority.operationId,
+                'X-Qwen-Lifecycle-Claim-Generation': String(
+                  authority.claimGeneration,
+                ),
+              }
+            : {}),
+        },
+        ...(body ? { body: JSON.stringify(fields) } : {}),
+        redirect: 'error',
+        signal: requestSignal
+          ? AbortSignal.any([
+              AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+              requestSignal,
+            ])
+          : AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+      });
+      if (!response.body) throw new Error('Runtime Broker returned no body.');
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      try {
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          length += chunk.value.length;
+          if (length > maximumResponseBytes) {
+            await reader.cancel();
+            throw new Error('Runtime Broker response exceeds its limit.');
+          }
+          chunks.push(chunk.value);
         }
-        chunks.push(chunk.value);
+      } finally {
+        reader.releaseLock();
       }
-    } finally {
-      reader.releaseLock();
+      const parsed = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      if (!response.ok) {
+        const details = parsed['details'];
+        const rejection = new HostedWorkspaceBrokerRejection(
+          response.status,
+          parsed['code'],
+          details && typeof details === 'object' && !Array.isArray(details)
+            ? (details as Record<string, unknown>)
+            : undefined,
+          typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
+        );
+        const contended =
+          response.status === 503 &&
+          parsed['code'] === 'tenant_guard_contended' &&
+          parsed['retryable'] === true;
+        if (
+          contended &&
+          !retrySignal?.aborted &&
+          !requestSignal?.aborted &&
+          deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
+        ) {
+          const sleepSignal =
+            retrySignal && requestSignal
+              ? AbortSignal.any([retrySignal, requestSignal])
+              : (retrySignal ?? requestSignal);
+          await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, sleepSignal);
+          // A late retry timer can also leave too little budget for the next
+          // attempt to be answered inside the broker's guard window, where it
+          // would abort on its own timeout and turn a confirmed refusal into
+          // an uncertain start.
+          if (
+            !retrySignal?.aborted &&
+            !requestSignal?.aborted &&
+            deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
+          ) {
+            continue;
+          }
+        }
+        throw rejection;
+      }
+      if (
+        parsed['protocolVersion'] !== 1 ||
+        parsed['harnessSessionId'] !== this.key.sessionId ||
+        // Harness-scoped routes answer no Runtime Session identity.
+        (!harnessScoped &&
+          parsed['runtimeSessionId'] !== this.identity.runtimeSessionId)
+      )
+        throw new Error('Runtime Broker response identity changed.');
+      return parsed;
     }
-    const parsed = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-    if (!response.ok) {
-      const details = parsed['details'];
-      throw new HostedWorkspaceBrokerRejection(
-        response.status,
-        parsed['code'],
-        details && typeof details === 'object' && !Array.isArray(details)
-          ? (details as Record<string, unknown>)
-          : undefined,
-        typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
-      );
-    }
-    if (
-      parsed['protocolVersion'] !== 1 ||
-      parsed['harnessSessionId'] !== this.key.sessionId ||
-      // Harness-scoped routes answer no Runtime Session identity.
-      (!harnessScoped &&
-        parsed['runtimeSessionId'] !== this.identity.runtimeSessionId)
-    )
-      throw new Error('Runtime Broker response identity changed.');
-    return parsed;
   }
 }
 
@@ -1213,7 +1673,8 @@ function settledResult(
       String(result['executionStatus']),
     ) ||
     (result['responseParts'] !== undefined &&
-      !Array.isArray(result['responseParts']))
+      !Array.isArray(result['responseParts'])) ||
+    (result['artifacts'] !== undefined && !Array.isArray(result['artifacts']))
   )
     throw new Error('Runtime execution result is invalid.');
   return {

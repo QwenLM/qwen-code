@@ -869,6 +869,54 @@ describe('ChannelEventsPage', () => {
     expect(rows[0]?.textContent).toContain('watch_reconcile_recovered');
   });
 
+  it('labels the watch-budget recovery edge as recovered, not degraded', async () => {
+    eventsState.current.data = {
+      truncated: false,
+      events: [
+        {
+          at: '2026-11-02T02:00:00.000Z',
+          channel: 'bot',
+          type: 'poll',
+          outcome: 'degraded',
+          reason: 'watch_budget_recovered',
+        },
+      ],
+    };
+
+    await renderPage();
+
+    const rows = container.querySelectorAll('li');
+    expect(rows[0]?.textContent).toContain('Recovered');
+    expect(rows[0]?.textContent).not.toContain('Degraded');
+    expect(rows[0]?.textContent).toContain('watch_budget_recovered');
+  });
+
+  it('renders the low-budget numbers so a near-boundary trip is distinguishable', async () => {
+    // 199/200 (another consumer on a shared token) and 12/200 (mentions about
+    // to starve) must not look identical, and the reserve shown confirms what
+    // is actually in force after an operator edits it.
+    eventsState.current.data = {
+      truncated: false,
+      events: [
+        {
+          at: '2026-11-02T02:00:00.000Z',
+          channel: 'bot',
+          type: 'poll',
+          outcome: 'degraded',
+          reason: 'watch_budget_low',
+          detail: { remaining: 12, reserve: 200 },
+        },
+      ],
+    };
+
+    await renderPage();
+
+    const rows = container.querySelectorAll('li');
+    expect(rows[0]?.textContent).toContain('watch_budget_low');
+    expect(rows[0]?.textContent).toContain('12');
+    expect(rows[0]?.textContent).toContain('200');
+  });
+
   it('shows which session a private delivery reached', async () => {
     eventsState.current.data = {
       truncated: false,
@@ -1070,5 +1118,45 @@ describe('ChannelEventsPage', () => {
     expect(link?.getAttribute('aria-label')).toBe(
       '在 GitHub 上打开 owner/repo#42',
     );
+  });
+
+  it('omits the standalone header when embedded and clears the seeded channel filter on workspace switch', async () => {
+    workspaceState.current.capabilities.workspaces = [
+      { id: 'ws-a', cwd: '/workspace/a', primary: true, trusted: true },
+      { id: 'ws-b', cwd: '/workspace/b', primary: false, trusted: true },
+    ];
+    eventsState.current.data = { truncated: false, events: [] };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage
+            embedded
+            workspaceCwd="/workspace/b"
+            initialChannel="fresh-bot"
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('h1')).toBeNull();
+    expect(eventsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/workspace/b',
+        channel: 'fresh-bot',
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage embedded workspaceCwd="/workspace/a" />
+        </I18nProvider>,
+      );
+    });
+
+    const lastCall = eventsMock.mock.calls.at(-1)?.[0];
+    expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/a' });
+    expect(lastCall?.channel).toBeUndefined();
   });
 });

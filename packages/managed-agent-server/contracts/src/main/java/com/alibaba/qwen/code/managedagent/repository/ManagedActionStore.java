@@ -12,8 +12,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 public interface ManagedActionStore {
+    String ACTION_ID_PATTERN = "(?:tool_approval_[0-9a-f]{32}|command_approval_[0-9a-f]{48})";
+    Pattern ACTION_ID = Pattern.compile(ACTION_ID_PATTERN);
+
     public record Action(
             String id,
             String state,
@@ -29,6 +33,10 @@ public interface ManagedActionStore {
     public Optional<Action> find(String tenantId, String sessionId, String id);
 
     public record ScopedAction(String sessionId, Action action) { }
+
+    record PackageChildGrant(String parentTurnId, String parentChildRunId, String childPromptId) { }
+
+    Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child);
 
     public List<ScopedAction> listWithChildren(String tenant, String parent, Long before,
             String beforeSession, String beforeId, int limit);

@@ -5,11 +5,13 @@
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_SKILL_LISTING_CHARS } from '../core/environmentContext.js';
 import {
+  buildSkillLlmContent,
   renderAvailableSkillsBlock,
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
@@ -44,7 +46,7 @@ describe('bundled SKILL.md files', () => {
     expect(skillNames.length).toBeGreaterThan(0);
   });
 
-  it.each(['browser-use', 'computer-use'])(
+  it.each(['browser-use', 'computer-use', 'new-app'])(
     'keeps retired %s documentation out of the bundled skill catalog',
     async (name) => {
       expect(skillNames).not.toContain(name);
@@ -66,19 +68,49 @@ describe('bundled SKILL.md files', () => {
     }
   });
 
+  it.each([
+    ['a relative QWEN_HOME', 'profile with spaces $&'],
+    ['the default home', undefined],
+  ])('gives qc-helper the user settings path for %s', async (_, qwenHome) => {
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    try {
+      const config = makeFakeConfig();
+      const manager = new SkillManager(config);
+      const skill = await manager.loadSkill('qc-helper', 'bundled');
+      expect(skill).not.toBeNull();
+      vi.stubEnv('QWEN_HOME', path.resolve('another profile'));
+      const content = buildSkillLlmContent(
+        path.dirname(skill!.filePath),
+        skill!.body,
+        skill!,
+        config,
+      );
+      const userSettings = path.join(
+        qwenHome === undefined
+          ? path.join(os.homedir(), '.qwen')
+          : path.resolve(qwenHome),
+        'settings.json',
+      );
+
+      expect(content).toContain(JSON.stringify(userSettings));
+      expect(content).not.toContain('{{userSettingsPath}}');
+      expect(content).not.toContain('~/.qwen/settings.json');
+      expect(content).toContain('`.qwen/settings.json`');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // Every model-invocable bundled skill's `description` and `when_to_use` are
   // rendered into the session-start <available_skills> listing and charged on
   // every request. The listing is simplified once it passes
   // MAX_SKILL_LISTING_CHARS, but that trim keeps bundled entries verbatim, so
   // whatever the bundled entries take is taken from the room left for the
   // user's project, user and extension skills and model-invocable commands
-  // (#12472). At 6,986 characters, that room is about 1,010. The last raise,
-  // 6,800 → 7,050, paid for the `auto-memory` entry (233 characters), which
-  // took about 11,000 characters of memory guidance out of every main-session
-  // request (#16291).
+  // (#12472). At 6,742 characters for 14 entries, that room is about 1,250.
   // A failure here means compress a bundled frontmatter, or raise this number
   // as a decision about how much of the listing bundled skills may take.
-  const BUNDLED_LISTING_BUDGET = 7_050;
+  const BUNDLED_LISTING_BUDGET = 6_800;
 
   it(`renders the model-invocable bundled listing within ${BUNDLED_LISTING_BUDGET} characters`, () => {
     const entries: AvailableSkillEntry[] = skillNames

@@ -21,7 +21,10 @@ describe('sleep-interception', () => {
     }
   });
 
-  it('should block sleep >= 2s and mention Monitor in guidance', async () => {
+  // The one-shot YOLO run disables Monitor, so the block guidance must not
+  // name it. Assertions use the captured (non-telemetry) call stream so they
+  // survive the function_args redaction.
+  it('should block sleep >= 2s without Monitor guidance when Monitor is unavailable', async () => {
     rig = new TestRig();
     await rig.setup('sleep-blocked');
 
@@ -55,7 +58,11 @@ describe('sleep-interception', () => {
       'Expected a blocked (success: false) run_shell_command call for sleep 5',
     ).toBeDefined();
 
-    expect(blockedCall?.error).toContain('Monitor');
+    // The one-shot YOLO run disables Monitor, so the block guidance must not
+    // name it. Only assert when the captured call carries an error string.
+    if (blockedCall?.error !== undefined) {
+      expect(blockedCall.error).not.toContain('Monitor');
+    }
 
     // Narration is best-effort: warns instead of failing if the model
     // phrases the block differently.

@@ -30,8 +30,14 @@ import {
   getBuiltinDeepSeekReasoning,
   isDeepSeekEstablishedHost,
 } from '../../deepseek-reasoning.js';
+import {
+  isQwen4NativeEffortModel,
+  isTieredEffortWireModel,
+} from '../../modalityDefaults.js';
 import { createDebugLogger } from '../../../utils/debugLogger.js';
+import { wrapFetchForRequestDispatch } from '../../loggingContentGenerator/request-dispatch.js';
 import { buildSessionAwareFetch } from '../../outbound-session-id.js';
+import { filterIsolatedModelOverrides } from './utils.js';
 
 const debugLogger = createDebugLogger('DefaultOpenAICompatibleProvider');
 
@@ -43,6 +49,12 @@ const debugLogger = createDebugLogger('DefaultOpenAICompatibleProvider');
 const OPENAI_COMPATIBLE_EFFORTS: readonly ReasoningEffort[] = [
   'low',
   'medium',
+  'high',
+  'xhigh',
+];
+
+const QWEN4_NATIVE_EFFORTS: readonly ReasoningEffort[] = [
+  'low',
   'high',
   'xhigh',
 ];
@@ -133,14 +145,20 @@ export class DefaultOpenAICompatibleProvider
     return new OpenAI({
       apiKey,
       baseURL: baseUrl,
+      ...(this.contentGeneratorConfig.isolatedRoute && {
+        organization: null,
+        project: null,
+      }),
       timeout,
       maxRetries,
       defaultHeaders,
       ...(runtimeOptions || {}),
-      fetch: buildSessionAwareFetch(
-        runtimeOptions?.fetch,
-        this.cliConfig,
-        this.contentGeneratorConfig.customHeaders,
+      fetch: wrapFetchForRequestDispatch(
+        buildSessionAwareFetch(
+          runtimeOptions?.fetch,
+          this.cliConfig,
+          this.contentGeneratorConfig.customHeaders,
+        ),
       ),
     });
   }
@@ -158,8 +176,12 @@ export class DefaultOpenAICompatibleProvider
     model: string | undefined,
   ): readonly ReasoningEffort[] {
     const configured = this.getReasoningCapabilities(model);
-    if (!configured?.profile && !getGptReasoningCapabilities(model))
+    if (!configured?.profile && !getGptReasoningCapabilities(model)) {
+      if (!configured && isQwen4NativeEffortModel(model)) {
+        return QWEN4_NATIVE_EFFORTS;
+      }
       return OPENAI_COMPATIBLE_EFFORTS;
+    }
     if (configured && !configured.toggleOnly) return configured.efforts;
     return (
       getGptReasoningCapabilities(model)?.efforts ?? OPENAI_COMPATIBLE_EFFORTS
@@ -229,7 +251,9 @@ export class DefaultOpenAICompatibleProvider
     request: OpenAI.Chat.ChatCompletionCreateParams,
     _userPromptId: string,
   ): OpenAI.Chat.ChatCompletionCreateParams {
-    const extraBody = this.contentGeneratorConfig.extra_body;
+    const extraBody = filterIsolatedModelOverrides(
+      this.contentGeneratorConfig.extra_body,
+    );
 
     // Apply output token limits to ensure max_tokens is set appropriately
     // This prevents occupying too much context window with output reservation
@@ -306,10 +330,14 @@ export class DefaultOpenAICompatibleProvider
   }
 
   protected flattenGptReasoningEffort(body: Record<string, unknown>): void {
+    const model = body['model'] as string | undefined;
+    const capabilities = this.getReasoningCapabilities(model);
+    const shouldFlatten =
+      Boolean(getGptReasoningCapabilities(model)) ||
+      (!capabilities && isTieredEffortWireModel(model));
     if (
-      this.getReasoningCapabilities(body['model'] as string | undefined)
-        ?.profile ||
-      !getGptReasoningCapabilities(body['model'] as string | undefined) ||
+      capabilities?.profile ||
+      !shouldFlatten ||
       isOpenRouterHostname(this.contentGeneratorConfig) ||
       this.contentGeneratorConfig.samplingParams?.['reasoning'] !== undefined ||
       this.contentGeneratorConfig.extra_body?.['reasoning'] !== undefined

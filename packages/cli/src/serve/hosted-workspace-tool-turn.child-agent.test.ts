@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookDescriptor } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import { HostedHookSession } from './hosted-hook-session.js';
+import type { HostedMcpSession } from './hosted-mcp-session.js';
 import {
   HostedWorkspaceToolTurn,
   HOSTED_AGENT_TOOL,
@@ -40,6 +41,11 @@ import {
 } from './hosted-workspace-tool-turn.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedApprovalWaiters } from './hosted-tool-approval.js';
+import {
+  enableManagedExecutionDiagnostics,
+  parseManagedExecutionEvidence,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-execution-diagnostics.js';
+import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import {
   hostedShellLaneAttachesChildAgents,
@@ -56,6 +62,8 @@ import {
 // constructor warms it.
 const broker = vi.hoisted(() => ({
   capabilityDigest: '',
+  sharedLocalRuntime: false,
+  recordChildDispatch: vi.fn(),
   fileHistory: vi.fn(),
   warm: vi.fn().mockResolvedValue(undefined),
   acquire: vi.fn().mockResolvedValue(undefined),
@@ -79,6 +87,15 @@ vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
     get capabilityDigest() {
       return broker.capabilityDigest;
     }
+    get externalPackageProcessRuntime() {
+      return (
+        this.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST
+      );
+    }
+    get sharedLocalRuntime() {
+      return broker.sharedLocalRuntime;
+    }
+    recordChildDispatch = broker.recordChildDispatch;
     acquired = false;
     runtime = {
       bindingId: 'binding',
@@ -113,6 +130,7 @@ let session: ManagedSession;
 let children: HostedChildAgentSession;
 let sessionKey: { tenantId: string; workspaceId: string; sessionId: string };
 let consumption: string[];
+let childWaits: string[];
 
 const messageFitsInline = vi.fn<
   ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
@@ -145,31 +163,40 @@ function createTurn(
   launchEnabled: () => boolean = () => true,
   extensionExtras: Pick<
     NonNullable<ConstructorParameters<typeof HostedWorkspaceToolTurn>[9]>,
-    'extensionAgents' | 'extensionConfig' | 'mcp' | 'hooks'
+    | 'extensionAgents'
+    | 'extensionConfig'
+    | 'mcp'
+    | 'hooks'
+    | 'clientFiles'
+    | 'processChildMember'
   > = {},
+  externalPackageChildren = false,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
     session,
     createManagedHarnessHandle(session),
     promptName,
-    async (type, messageParts, model, identity) => {
+    async (type, messageParts, model, identity, diagnostics) => {
       const uuid = identity?.uuid ?? randomUUID();
-      await session.sink.write({
-        uuid,
-        parentUuid: null,
-        sessionId: sessionKey.sessionId,
-        timestamp: identity?.timestamp ?? new Date().toISOString(),
-        model,
-        type,
-        cwd: root,
-        version: 'test',
-        daemonPromptId: promptName,
-        message: {
-          role: type === 'assistant' ? 'model' : 'user',
-          parts: messageParts,
+      await session.sink.write(
+        {
+          uuid,
+          parentUuid: null,
+          sessionId: sessionKey.sessionId,
+          timestamp: identity?.timestamp ?? new Date().toISOString(),
+          model,
+          type,
+          cwd: root,
+          version: 'test',
+          daemonPromptId: promptName,
+          message: {
+            role: type === 'assistant' ? 'model' : 'user',
+            parts: messageParts,
+          },
         },
-      });
+        diagnostics,
+      );
       return uuid;
     },
     messageFitsInline,
@@ -186,6 +213,7 @@ function createTurn(
             childAgents: {
               funnel: children,
               publicChildren,
+              externalPackageChildren,
               launchEnabled,
               snapshot: async (
                 sourcePromptId,
@@ -207,6 +235,10 @@ function createTurn(
               childWorkspaces,
               childSnapshots,
               queueConsumption: (childRunId) => consumption.push(childRunId),
+              childWait: () => {
+                childWaits.push('start');
+                return () => childWaits.push('end');
+              },
             },
           }
         : {}),
@@ -274,6 +306,7 @@ function cancelWhenChildWaits(abort: AbortController): void {
 beforeEach(async () => {
   vi.resetAllMocks();
   broker.capabilityDigest = '';
+  broker.sharedLocalRuntime = false;
   for (const method of [
     broker.warm,
     broker.acquire,
@@ -323,11 +356,276 @@ beforeEach(async () => {
   // basis the real driver provides.
   await createManagedHarnessHandle(session).ensureCheckpoint();
   consumption = [];
+  childWaits = [];
 });
 
 afterEach(async () => {
   await session?.close();
   await rm(root, { recursive: true, force: true });
+});
+
+it.each(['local-process', 'external-workspace'])(
+  'records the admitted text-only child prompt without claiming a %s mount',
+  async (provider) => {
+    const external = provider === 'external-workspace';
+    broker.sharedLocalRuntime = !external;
+    broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+    const turn = createTurn(
+      1,
+      undefined,
+      'prompt',
+      false,
+      false,
+      true,
+      undefined,
+      'hosted-workspace-shell/1',
+      false,
+      false,
+      undefined,
+      { processChildMember: external },
+    );
+    await turn.declarations(new AbortController().signal);
+    await turn.finish();
+    expect(broker.recordChildDispatch).toHaveBeenCalledWith('prompt');
+    expect(broker.acquire).not.toHaveBeenCalled();
+  },
+);
+
+it('refuses inference when the child dispatch generation is unacknowledged', async () => {
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  broker.recordChildDispatch.mockRejectedValueOnce(
+    new Error('selected generation moved'),
+  );
+  const turn = createTurn(
+    1,
+    undefined,
+    'prompt',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    false,
+    undefined,
+    { processChildMember: true },
+  );
+  await expect(
+    turn.declarations(new AbortController().signal),
+  ).rejects.toThrow();
+  await expect(turn.finish()).rejects.toThrow();
+  expect(broker.recordChildDispatch).toHaveBeenCalledTimes(1);
+});
+
+it('launches only a named, model-bound package agent on an admitted external workspace', async () => {
+  const pin = {
+    extensionId: 'review',
+    packageRevision: 1,
+    packageDigest: 'a'.repeat(64),
+  };
+  const descriptor = {
+    configRevision: 1,
+    bundleRef: await session.resources.publish(
+      'managed-extension-config-bundle',
+      Buffer.from('{}'),
+    ),
+    pin,
+    contributionsRef: await session.resources.publish(
+      'managed-extension-contributions',
+      Buffer.from('{}'),
+    ),
+    agentName: 'review:auditor',
+    toolNames: [],
+  };
+  const alias = `mcp_${'1'.repeat(32)}`;
+  const grant = {
+    serverName: 'demo',
+    operationName: 'echo',
+    configurationId: 'active-config',
+    definitionDigest: 'c'.repeat(64),
+    inputSchemaDigest: 'd'.repeat(64),
+    catalogRef: await session.resources.publish(
+      'managed-mcp-catalog',
+      Buffer.from('{}'),
+    ),
+  };
+  const mcp = {
+    broker: new HostedWorkspaceBroker(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      sessionKey,
+      'parent-mcp',
+    ),
+    ensureReady: async () => undefined,
+    refresh: async () => undefined,
+    tools: () => [{ name: alias }],
+    toolInput: () => undefined,
+    packageTool: vi.fn(() => ({ alias, grant })),
+  };
+  const agent = {
+    name: descriptor.agentName,
+    descriptor,
+    model: 'model',
+    tools: [
+      'read_file',
+      'run_shell_command',
+      'mcp__demo__echo',
+      'mcp__demo__erase',
+      'mcp__other__echo',
+    ],
+    disallowedTools: ['run_shell_command', 'mcp__demo__erase'],
+    mcpServers: [
+      { serverName: 'demo', definitionDigest: grant.definitionDigest },
+    ],
+  };
+  const turn = createTurn(
+    0,
+    undefined,
+    'prompt',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    true,
+    () => true,
+    {
+      extensionAgents: [agent],
+      extensionConfig: {
+        revision: 1,
+        packages: [{ pin, assetRoot: 'extension://review/' }],
+      },
+      mcp: mcp as unknown as HostedMcpSession,
+    },
+    true,
+  );
+  const signal = new AbortController().signal;
+  expect(
+    (await turn.declarations(signal)).map((tool) => tool.name),
+  ).not.toContain('agent');
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  expect(
+    (await turn.declarations(signal)).find((tool) => tool.name === 'agent')
+      ?.parametersJsonSchema,
+  ).toMatchObject({
+    required: ['description', 'prompt', 'subagent_type'],
+    properties: { subagent_type: { enum: ['review:auditor'] } },
+  });
+  const task = { description: 'audit', prompt: 'review' };
+  const named = { ...task, subagent_type: descriptor.agentName };
+  const route = {
+    authType: 'openai',
+    endpointDigest: 'a'.repeat(64),
+    providerPin: 'b'.repeat(64),
+  };
+  const resolver = vi.fn();
+  turn.setChildModelResolver(resolver);
+  turn.setChildModelRoute('other', route);
+  expect(
+    JSON.stringify(await executeAgent(turn, call(task, 'anonymous'))),
+  ).toContain('named extension agent');
+  expect(
+    JSON.stringify(await executeAgent(turn, call(named, 'model-mismatch'))),
+  ).toContain('active parent model');
+  expect(children.launchedChildRunsOf(sessionKey.sessionId)).toEqual([]);
+  agent.model = 'inherit';
+  turn.setChildModelRoute('model', route);
+  await executeAgent(turn, call(named, 'matched'));
+  expect(await children.publicLaunchSnapshot('prompt:matched')).toMatchObject({
+    version: 2,
+    modelId: 'model',
+    modelRoute: route,
+    extensionAgent: {
+      ...descriptor,
+      toolNames: ['read_file'],
+      mcpGrants: [grant],
+    },
+  });
+  expect(mcp.packageTool.mock.calls).toEqual([
+    ['review', 'demo', 'echo', grant.definitionDigest],
+  ]);
+  expect(resolver).not.toHaveBeenCalled();
+});
+
+it('declares ordinary public child tools without waiting for runtime warmup, while external package children await warmup', async () => {
+  broker.warm.mockReturnValueOnce(new Promise(() => {}));
+  const ordinaryPublic = createTurn(
+    0,
+    undefined,
+    'prompt',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    true,
+    () => true,
+  );
+  const ordinaryNames = (
+    await ordinaryPublic.declarations(new AbortController().signal)
+  ).map((tool) => tool.name);
+  expect(ordinaryNames).toContain('agent');
+
+  let resolveWarmGate!: () => void;
+  const warmGate = {
+    promise: new Promise<void>((resolve) => {
+      resolveWarmGate = resolve;
+    }),
+    resolve: () => resolveWarmGate(),
+  };
+  broker.warm.mockReturnValueOnce(warmGate.promise);
+  const externalPublic = createTurn(
+    0,
+    undefined,
+    'prompt-ext',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    true,
+    () => true,
+    {
+      extensionAgents: [
+        {
+          name: 'review:auditor',
+          descriptor: {
+            configRevision: 1,
+            bundleRef: await session.resources.publish(
+              'managed-extension-config-bundle',
+              Buffer.from('{}'),
+            ),
+            pin: {
+              extensionId: 'review',
+              packageRevision: 1,
+              packageDigest: 'a'.repeat(64),
+            },
+            contributionsRef: await session.resources.publish(
+              'managed-extension-contributions',
+              Buffer.from('{}'),
+            ),
+            agentName: 'review:auditor',
+            toolNames: [],
+          },
+        },
+      ],
+    },
+    true,
+  );
+  let settled = false;
+  const pending = externalPublic
+    .declarations(new AbortController().signal)
+    .then((tools) => {
+      settled = true;
+      return tools;
+    });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  warmGate.resolve();
+  expect((await pending).map((tool) => tool.name)).toContain('agent');
 });
 
 it('advertises child agents only on a shell lane that public admission has not suppressed', () => {
@@ -905,6 +1203,7 @@ it('says the outcome is unavailable for a worktree receipt off the shape', async
 });
 
 it('keeps the merge outcome when it folds an oversized worktree answer', async () => {
+  await enableManagedExecutionDiagnostics(session);
   messageFitsInline.mockImplementation(
     (_type, parts, _model) => JSON.stringify(parts).length < 65536,
   );
@@ -918,6 +1217,19 @@ it('keeps the merge outcome when it folds an oversized worktree answer', async (
   expect(answer).toMatch(
     /\[child workspace\] merged into this Workspace as uncommitted changes\.$/,
   );
+  const event = session.authority.lastEventOfKind('message.committed')!;
+  const evidence = parseManagedExecutionEvidence(
+    await session.resources.read(
+      assertManagedSessionDurableRef(
+        event.payload['diagnosticsRef'],
+        'diagnosticsRef',
+      ),
+    ),
+  );
+  expect(evidence.observations[0]).toMatchObject({
+    execution: 'success',
+    delivery: 'partial',
+  });
 });
 
 it('refuses v1-unsupported agent arguments with a named scope', async () => {
@@ -999,6 +1311,7 @@ it('commits the launch intent on the sent arm and answers with the task id', asy
 });
 
 it('refuses a fifth concurrent launch with the count limit', async () => {
+  await enableManagedExecutionDiagnostics(session);
   const turn = createTurn();
   for (let index = 0; index < 4; index++) {
     await executeAgent(
@@ -1014,6 +1327,19 @@ it('refuses a fifth concurrent launch with the count limit', async () => {
     call({ description: 'task 5', prompt: 'work 5' }, 'call-5'),
   );
   expect(JSON.stringify(responses)).toContain('count_limit');
+  const event = session.authority.lastEventOfKind('message.committed')!;
+  const evidence = parseManagedExecutionEvidence(
+    await session.resources.read(
+      assertManagedSessionDurableRef(
+        event.payload['diagnosticsRef'],
+        'diagnosticsRef',
+      ),
+    ),
+  );
+  expect(evidence.observations[0]).toMatchObject({
+    admission: 'denied',
+    execution: 'not_started',
+  });
   expect(session.authority.extensionRecordsInDomain('child_run')).toHaveLength(
     4,
   );
@@ -1315,6 +1641,8 @@ it('answers the tool arm from the committed acceptance, accepting it', async () 
       if (children.record(childRunId) !== undefined) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+    // The parent gives up its Turn slot for as long as it waits.
+    await vi.waitFor(() => expect(childWaits).toEqual(['start']));
     await children.dispatchStarted(childRunId, {
       dispatchId: 'dispatch-1',
       runtime: { runtimeBindingId: 'binding-1', generation: '1' },
@@ -1340,6 +1668,7 @@ it('answers the tool arm from the committed acceptance, accepting it', async () 
     ])
   )[0];
   expect(JSON.stringify(responses)).toContain('审阅通过');
+  expect(childWaits).toEqual(['start', 'end']);
   // An agent-only batch never takes the mount: a turn that would mount
   // against its own Session is exactly the deadlock a shared Workspace
   // creates between the waiting parent and the child's first tool call.
@@ -1448,6 +1777,7 @@ it('a cancelled turn abandons the answer but never the committed child', async (
     abort.signal,
   );
   expect(JSON.stringify(responses)).toContain('cancelled');
+  expect(childWaits).toEqual(['start', 'end']);
   const record = children.record(childRunId)!;
   expect(record.run.state).toBe('admitted');
   expect(record.run.execution).toBe('intent');
@@ -1749,6 +2079,123 @@ it.each([
     }
   },
 );
+
+it('keeps generation-scoped client-files names out of the durable extension launch pin', async () => {
+  // The launch pin is compared with isDeepStrictEqual on every re-drive; a
+  // generation-scoped client-files tool name must not enter it, or a reconnect
+  // that rotates the generation would change the descriptor and throw
+  // stale-config. Pin both the exclusion and the cross-generation stability.
+  broker.capabilityDigest = MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST;
+  const pin = {
+    extensionId: 'review',
+    packageRevision: 1,
+    packageDigest: 'a'.repeat(64),
+  };
+  const descriptor = {
+    configRevision: 1,
+    bundleRef: await session.resources.publish(
+      'managed-extension-config-bundle',
+      Buffer.from('{}'),
+    ),
+    pin,
+    contributionsRef: await session.resources.publish(
+      'managed-extension-contributions',
+      Buffer.from('{}'),
+    ),
+    agentName: 'review:auditor',
+    toolNames: [],
+  };
+  let cfToolName = 'mcp_' + '1'.repeat(32);
+  const clientFiles = {
+    tools: () => [
+      {
+        name: cfToolName,
+        description: 'MCP tool: "read_file"',
+        parametersJsonSchema: { type: 'object' },
+      },
+    ],
+    catalogs: () => [
+      {
+        serverId: 'local-files',
+        generation: 1,
+        tools: [{ name: 'read_file', inputSchema: {} }],
+      },
+    ],
+    resolve: (name: string) =>
+      name === cfToolName ? { name: 'read_file', inputSchema: {} } : undefined,
+    invoke: vi.fn(async () => ({ content: [] })),
+  } as unknown as import('./hosted-client-files-session.js').HostedClientFilesSession;
+  const extensionExtras = {
+    extensionAgents: [{ name: descriptor.agentName, descriptor }],
+    extensionConfig: {
+      revision: 1,
+      packages: [{ pin, assetRoot: 'extension://review/' }],
+    },
+    clientFiles,
+  };
+  const launchToolNames = async (callId: string) => {
+    const turn = createTurn(
+      0,
+      undefined,
+      'prompt',
+      true,
+      false,
+      true,
+      undefined,
+      'hosted-workspace-shell/1',
+      false,
+      true,
+      () => true,
+      extensionExtras,
+    );
+    turn.setChildModelRoute('model', {
+      authType: 'openai',
+      endpointDigest: 'a'.repeat(64),
+      providerPin: 'b'.repeat(64),
+    });
+    const running = executeAgent(
+      turn,
+      call(
+        {
+          description: 'extension audit',
+          prompt: 'review the package',
+          subagent_type: descriptor.agentName,
+          run_in_background: false,
+        },
+        callId,
+      ),
+    );
+    await vi.waitFor(
+      () => expect(children.record(`prompt:${callId}`)).toBeDefined(),
+      { timeout: 10_000 },
+    );
+    const launch = await children.publicLaunchSnapshot(`prompt:${callId}`);
+    expect(launch?.version).toBe(2);
+    const toolNames =
+      launch?.version === 2 ? launch.extensionAgent?.toolNames : undefined;
+    await children.dispatchStarted(`prompt:${callId}`, {
+      dispatchId: `dispatch-${callId}`,
+      runtime: { runtimeBindingId: `binding-${callId}`, generation: '1' },
+    });
+    await children.attach(`prompt:${callId}`, randomUUID());
+    await children.settleCompleted(`prompt:${callId}`, {
+      result: Buffer.from('extension child result'),
+      receipt: Buffer.from('{"outcome":"settled"}'),
+    });
+    await children.accept(`prompt:${callId}`);
+    await running;
+    return toolNames;
+  };
+  const first = await launchToolNames('call-1');
+  expect(first).toContain('read_file');
+  expect(first).not.toContain(cfToolName);
+  // Rotate the registration's generation: the advertised tool name changes,
+  // but the durable pin must be identical (no ephemeral name, no stale-config).
+  cfToolName = 'mcp_' + '2'.repeat(32);
+  const second = await launchToolNames('call-2');
+  expect(second).not.toContain(cfToolName);
+  expect(second).toEqual(first);
+});
 
 // The wake-turn id already embeds its commissioning run id
 // (`<childRunId>:accept:notify`); using it verbatim as the launch base

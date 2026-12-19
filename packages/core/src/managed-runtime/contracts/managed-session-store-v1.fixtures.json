@@ -26,6 +26,7 @@
     "tool.intent",
     "action.changed",
     "tool.receipt",
+    "tool.measured",
     "checkpoint.committed",
     "context.compacted",
     "cancel.requested",
@@ -139,6 +140,10 @@
     "writerConflict": {
       "status": 409,
       "code": "managed_session_writer_conflict"
+    },
+    "writerBootLapsed": {
+      "status": 409,
+      "code": "managed_session_writer_boot_lapsed"
     },
     "idempotencyConflict": {
       "status": 409,

@@ -14,7 +14,8 @@ import {
   openNoFollow,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
-import { getGlobalQwenDirLite } from '../config/storage-paths-lite.js';
+import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   MAX_REGISTERED_WORKSPACES,
   MAX_CONFIGURED_REGISTERED_WORKSPACES,
@@ -24,6 +25,7 @@ import {
 const SCHEMA_VERSION = 1;
 const MAX_SECONDARY_WORKSPACES = MAX_CONFIGURED_REGISTERED_WORKSPACES - 1;
 const MAX_STORE_BYTES = 8 * 1024 * 1024;
+export const MAX_SNAPSHOT_CONSUMER_DIRECTORIES = 256;
 export const MAX_WORKSPACE_DISPLAY_NAME_LENGTH = 256;
 const LOCK_OPTIONS: lockfile.LockOptions = {
   realpath: false,
@@ -38,11 +40,24 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
   },
 };
 
+export interface SnapshotConsumerDirectory {
+  repoCommonDir: string;
+  activeDir: string;
+  archivedDir: string;
+}
+
+export interface SnapshotConsumerHistory {
+  complete: boolean;
+  directories: SnapshotConsumerDirectory[];
+}
+
 export interface WorkspaceRegistrationSnapshot {
   schemaVersion: 1;
   primaryWorkspace: string;
   workspaces: string[];
   displayNames?: Record<string, string>;
+  workspaceOrder?: string[];
+  snapshotConsumerHistory?: SnapshotConsumerHistory;
 }
 
 export class WorkspaceDisplayNameValidationError extends Error {
@@ -94,6 +109,36 @@ export class WorkspaceRegistrationStoreLimitError extends WorkspaceRegistrationS
 export class WorkspaceRegistrationStoreTooLargeError extends WorkspaceRegistrationStoreError {}
 
 export class WorkspaceRegistrationStoreCommittedError extends WorkspaceRegistrationStoreError {}
+
+export class WorkspaceOrderValidationError extends WorkspaceRegistrationStoreError {}
+
+export function normalizeWorkspaceOrder(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_CONFIGURED_REGISTERED_WORKSPACES
+  ) {
+    throw new WorkspaceOrderValidationError(
+      'Workspace order must be an array of at most 256 paths',
+    );
+  }
+  const seen = new Set<string>();
+  return Array.from(value, (entry, index) => {
+    let cwd: string;
+    try {
+      cwd = validateWorkspacePath(entry, `workspaceOrder[${index}]`);
+    } catch (err) {
+      throw new WorkspaceOrderValidationError((err as Error).message);
+    }
+    const key = normalizedScopePath(cwd);
+    if (seen.has(key)) {
+      throw new WorkspaceOrderValidationError(
+        'Workspace order contains duplicate paths',
+      );
+    }
+    seen.add(key);
+    return cwd;
+  });
+}
 
 function normalizedScopePath(primaryWorkspace: string): string {
   return os.platform() === 'win32'
@@ -184,6 +229,87 @@ function setSnapshotDisplayName(
   snapshot.displayNames ??= {};
   snapshot.displayNames[registrationId] = displayName;
   return true;
+}
+
+function validateSnapshotConsumerDirectory(
+  repoCommonDir: unknown,
+  activeDir: unknown,
+  archivedDir: unknown,
+  label: string,
+): SnapshotConsumerDirectory {
+  const validatedRepoCommonDir = validateWorkspacePath(
+    repoCommonDir,
+    `${label}.repoCommonDir`,
+  );
+  const validatedActiveDir = validateWorkspacePath(
+    activeDir,
+    `${label}.activeDir`,
+  );
+  const validatedArchivedDir = validateWorkspacePath(
+    archivedDir,
+    `${label}.archivedDir`,
+  );
+  if (
+    path.dirname(validatedArchivedDir) !== validatedActiveDir ||
+    path.basename(validatedArchivedDir) !== 'archive'
+  ) {
+    throw new WorkspaceRegistrationStoreError(
+      'Workspace snapshot consumer directories must be an active/archive pair',
+    );
+  }
+  return {
+    repoCommonDir: validatedRepoCommonDir,
+    activeDir: validatedActiveDir,
+    archivedDir: validatedArchivedDir,
+  };
+}
+
+function parseSnapshotConsumerHistory(value: unknown): SnapshotConsumerHistory {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new WorkspaceRegistrationStoreError(
+      'Workspace snapshot consumer history must be an object',
+    );
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record['complete'] !== 'boolean' ||
+    !Array.isArray(record['directories'])
+  ) {
+    throw new WorkspaceRegistrationStoreError(
+      'Workspace snapshot consumer history has invalid fields',
+    );
+  }
+  if (record['directories'].length > MAX_SNAPSHOT_CONSUMER_DIRECTORIES) {
+    throw new WorkspaceRegistrationStoreError(
+      `Workspace snapshot consumer history exceeds ${MAX_SNAPSHOT_CONSUMER_DIRECTORIES} directories`,
+    );
+  }
+  const directories = record['directories'].map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new WorkspaceRegistrationStoreError(
+        `Workspace snapshot consumer directory ${index} is invalid`,
+      );
+    }
+    const directory = entry as Record<string, unknown>;
+    return validateSnapshotConsumerDirectory(
+      directory['repoCommonDir'],
+      directory['activeDir'],
+      directory['archivedDir'],
+      `snapshotConsumerHistory.directories[${index}]`,
+    );
+  });
+  return {
+    complete: record['complete'],
+    directories,
+  };
+}
+
+function activeDirMatchesWorkspace(
+  activeDir: string,
+  workspaceCwd: string,
+): boolean {
+  const suffix = path.join('projects', sanitizeCwd(workspaceCwd), 'chats');
+  return activeDir === suffix || activeDir.endsWith(`${path.sep}${suffix}`);
 }
 
 function parseSnapshot(
@@ -278,6 +404,16 @@ function parseSnapshot(
     primaryWorkspace,
     workspaces,
     ...(displayNames ? { displayNames } : {}),
+    ...(record['workspaceOrder'] !== undefined
+      ? { workspaceOrder: normalizeWorkspaceOrder(record['workspaceOrder']) }
+      : {}),
+    ...(record['snapshotConsumerHistory'] !== undefined
+      ? {
+          snapshotConsumerHistory: parseSnapshotConsumerHistory(
+            record['snapshotConsumerHistory'],
+          ),
+        }
+      : {}),
   };
 }
 
@@ -345,6 +481,64 @@ export class WorkspaceRegistrationStore {
       primaryWorkspace,
       qwenHome,
     );
+  }
+
+  private async writeSnapshotConsumerHistoryMarker(
+    atomicWriteFile: typeof import('@qwen-code/qwen-code-core/atomicFileWrite').atomicWriteFile,
+    state: 'pending' | 'legacy' | 'recorded',
+  ): Promise<void> {
+    await atomicWriteFile(
+      `${this.filePath}.consumer-history-initialized`,
+      `${JSON.stringify({ schemaVersion: 1, state })}\n`,
+      { mode: 0o600, forceMode: true, noFollow: true },
+    );
+  }
+
+  private async reserveFirstSnapshotConsumerHistory(
+    atomicWriteFile: typeof import('@qwen-code/qwen-code-core/atomicFileWrite').atomicWriteFile,
+    freshStore: boolean,
+    legacyHistory: boolean,
+  ): Promise<boolean> {
+    const markerPath = `${this.filePath}.consumer-history-initialized`;
+    try {
+      const entry = await fs.lstat(markerPath);
+      if (entry.isSymbolicLink() || !entry.isFile()) {
+        throw new WorkspaceRegistrationStoreError(
+          'Consumer history initialization marker must be a regular file',
+        );
+      }
+      let markerState: unknown;
+      try {
+        const value: unknown = JSON.parse(
+          await fs.readFile(markerPath, 'utf8'),
+        );
+        if (
+          typeof value === 'object' &&
+          value !== null &&
+          !Array.isArray(value) &&
+          (value as Record<string, unknown>)['schemaVersion'] === 1
+        ) {
+          markerState = (value as Record<string, unknown>)['state'];
+        }
+      } catch {
+        // Unknown marker state never authorizes first-history initialization.
+      }
+      if ((freshStore || legacyHistory) && markerState === 'pending') {
+        await this.writeSnapshotConsumerHistoryMarker(
+          atomicWriteFile,
+          'legacy',
+        );
+      }
+      return !freshStore && !legacyHistory && markerState === 'pending';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    if (freshStore && !legacyHistory) {
+      // Fresh provenance is provisional until a mutation writes the store.
+      return true;
+    }
+    await this.writeSnapshotConsumerHistoryMarker(atomicWriteFile, 'legacy');
+    return false;
   }
 
   /** Returns an unlocked point-in-time snapshot; mutations re-read under lock. */
@@ -487,6 +681,86 @@ export class WorkspaceRegistrationStore {
     return (await this.removeByIds([id])) > 0;
   }
 
+  async readSnapshotConsumerHistory(): Promise<SnapshotConsumerHistory> {
+    try {
+      await fs.lstat(this.filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { complete: false, directories: [] };
+      }
+      throw error;
+    }
+    return (
+      (await this.read()).snapshotConsumerHistory ?? {
+        complete: false,
+        directories: [],
+      }
+    );
+  }
+
+  async recordSnapshotConsumerDirectories(
+    repoCommonDir: string,
+    directories: readonly [activeDir: string, archivedDir: string],
+  ): Promise<void> {
+    const directory = validateSnapshotConsumerDirectory(
+      repoCommonDir,
+      directories[0],
+      directories[1],
+      'snapshotConsumerDirectories',
+    );
+    await this.update((snapshot, { initializeConsumerHistory }) => {
+      const previous = snapshot.snapshotConsumerHistory;
+      const existing = previous?.directories ?? [];
+      const nextKey = JSON.stringify([
+        directory.repoCommonDir,
+        directory.activeDir,
+        directory.archivedDir,
+      ]);
+      const known = new Set(
+        existing.map((entry) =>
+          JSON.stringify([
+            entry.repoCommonDir,
+            entry.activeDir,
+            entry.archivedDir,
+          ]),
+        ),
+      );
+      if (known.has(nextKey)) return false;
+      let directories = [...existing, directory];
+      let complete = previous?.complete || initializeConsumerHistory;
+      if (directories.length > MAX_SNAPSHOT_CONSUMER_DIRECTORIES) {
+        const registered = [snapshot.primaryWorkspace, ...snapshot.workspaces];
+        const retained = directories.filter(
+          (entry) =>
+            entry === directory ||
+            registered.some((cwd) =>
+              activeDirMatchesWorkspace(entry.activeDir, cwd),
+            ),
+        );
+        directories = retained.slice(
+          Math.max(0, retained.length - MAX_SNAPSHOT_CONSUMER_DIRECTORIES),
+        );
+        complete = false;
+      }
+      snapshot.snapshotConsumerHistory = { complete, directories };
+      return true;
+    });
+  }
+
+  async recordSnapshotConsumerHistoryUnavailable(): Promise<void> {
+    await this.update((snapshot, { freshStore }) => {
+      // A failed first registration has not created legacy consumer history.
+      // Leave the first-success initialization marker available for a retry.
+      if (freshStore) return false;
+      if (snapshot.snapshotConsumerHistory?.complete === false) return false;
+      snapshot.snapshotConsumerHistory = {
+        complete: false,
+        directories: snapshot.snapshotConsumerHistory?.directories ?? [],
+      };
+      return true;
+    }, true);
+  }
+
   async setDisplayNameByIds(
     ids: readonly string[],
     displayName?: string,
@@ -539,11 +813,25 @@ export class WorkspaceRegistrationStore {
     return removed;
   }
 
+  async setWorkspaceOrder(cwds: readonly string[]): Promise<void> {
+    const order = normalizeWorkspaceOrder(cwds);
+    await this.update((snapshot) => {
+      if (JSON.stringify(snapshot.workspaceOrder) === JSON.stringify(order))
+        return false;
+      snapshot.workspaceOrder = order;
+      return true;
+    });
+  }
+
   private async update(
-    mutate: (snapshot: WorkspaceRegistrationSnapshot) => boolean,
+    mutate: (
+      snapshot: WorkspaceRegistrationSnapshot,
+      context: { freshStore: boolean; initializeConsumerHistory: boolean },
+    ) => boolean,
+    retireConsumerHistoryPending = false,
   ): Promise<boolean> {
     const { atomicWriteFile } = await import(
-      '../utils/deferred-core-runtime.js'
+      '@qwen-code/qwen-code-core/atomicFileWrite'
     );
     return withInProcessLock(this.filePath, async () => {
       const lock = await acquireFileLock(this.filePath);
@@ -551,9 +839,30 @@ export class WorkspaceRegistrationStore {
       let changed = false;
       let workError: unknown;
       try {
+        let freshStore = false;
+        try {
+          await fs.lstat(this.filePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          freshStore = true;
+        }
         const snapshot = await this.read();
+        if (freshStore && snapshot.snapshotConsumerHistory === undefined) {
+          snapshot.snapshotConsumerHistory = {
+            complete: false,
+            directories: [],
+          };
+        }
+        const initializeConsumerHistory =
+          !(freshStore && retireConsumerHistoryPending) &&
+          (await this.reserveFirstSnapshotConsumerHistory(
+            atomicWriteFile,
+            freshStore,
+            retireConsumerHistoryPending ||
+              (!freshStore && snapshot.snapshotConsumerHistory === undefined),
+          ));
         lock.assertOwned();
-        changed = mutate(snapshot);
+        changed = mutate(snapshot, { freshStore, initializeConsumerHistory });
         if (changed) {
           const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
           if (Buffer.byteLength(serialized, 'utf8') > MAX_STORE_BYTES) {
@@ -568,6 +877,20 @@ export class WorkspaceRegistrationStore {
             noFollow: true,
           });
           committed = true;
+          if (initializeConsumerHistory) {
+            if (snapshot.snapshotConsumerHistory?.complete) {
+              // A pending first record must never be replayed after store loss.
+              await this.writeSnapshotConsumerHistoryMarker(
+                atomicWriteFile,
+                'recorded',
+              );
+            } else if (freshStore) {
+              await this.writeSnapshotConsumerHistoryMarker(
+                atomicWriteFile,
+                'pending',
+              );
+            }
+          }
         }
       } catch (err) {
         workError = err;

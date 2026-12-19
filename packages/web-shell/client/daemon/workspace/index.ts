@@ -19,6 +19,7 @@ export type {
   DaemonGoal,
   DaemonGoalList,
   DaemonAutofixPrWatch,
+  DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
   DaemonScheduledTask,
   DaemonScheduledTaskGateStatus,
@@ -28,12 +29,19 @@ export type {
   DaemonResourceOptions,
   DaemonChannelPairingActions,
   DaemonChannelsResource,
+  DaemonChannelObservedContacts,
   DaemonChannelEventEntry,
   DaemonChannelEventList,
   DaemonWorkspaceActions,
   DaemonWorkspaceContextValue,
+  DaemonInitialCapabilities,
   DaemonWorkspaceProviderProps,
   DaemonWorkspaceStatus,
+  DaemonArtifactLibraryMemberError,
+  DaemonArtifactLibrarySessionEnvelope,
+  DaemonArtifactLibrarySessionMetadata,
+  DaemonWorkspaceArtifactLibraryResult,
+  DaemonWorkspaceArtifactLibraryStreamEvent,
   ResourceResult,
   ResourceState,
 } from './types.js';
@@ -56,6 +64,9 @@ export {
   useDaemonTools,
   useDaemonSettings,
   useDaemonProviders,
+  useDaemonModelHealth,
+  mapDaemonModelHealthById,
 } from './hooks/index.js';
+export type { UseDaemonModelHealthOptions } from './hooks/index.js';
 export type { DaemonStatusReportOptions } from './hooks/index.js';
 export type { DaemonUsageDashboardOptions } from './hooks/index.js';

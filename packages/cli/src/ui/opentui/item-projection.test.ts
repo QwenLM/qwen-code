@@ -16,12 +16,9 @@ import {
   type UiEvent,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { ApiResponseEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
-import {
-  CompressionStatus,
-  ToolDisplayNames,
-  type Config,
-  type SessionMetrics,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SessionMetrics } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   extractPromptText,
   projectAbout,
@@ -63,14 +60,19 @@ import type {
 // R1-93 tests the cached-items upgrade from the DISCONNECTED base state;
 // the real registry reports unknown servers as disconnected anyway, but the
 // mock makes that independent of core's global state.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    getMCPServerStatus: () => actual.MCPServerStatus.DISCONNECTED,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-status.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >();
+    return {
+      ...actual,
+      getMCPServerStatus: () => actual.MCPServerStatus.DISCONNECTED,
+    };
+  },
+);
 
 function makeMetrics(): SessionMetrics {
   return {
@@ -850,6 +852,25 @@ describe('projectAbout proxy redaction (R1-6)', () => {
   });
 });
 
+describe('projectAbout agent loop (slice 3 parity with AboutBox)', () => {
+  it('shows the Agent Loop line right after Fast Model', () => {
+    const text = projectAbout({
+      modelVersion: 'qwen3',
+      agentLoop: 'opentui: legacy',
+    });
+    const lines = text.split('\n');
+    expect(lines).toContain('Agent Loop: opentui: legacy');
+    expect(lines.indexOf('Agent Loop: opentui: legacy')).toBe(
+      lines.indexOf('Fast Model: qwen3') + 1,
+    );
+  });
+
+  it('omits the Agent Loop line when the value is empty', () => {
+    const text = projectAbout({ modelVersion: 'qwen3' });
+    expect(text).not.toContain('Agent Loop');
+  });
+});
+
 describe('projectExtensionsList resolved settings (R1-8)', () => {
   it('lists resolved setting names and values from the array', () => {
     const config = {
@@ -916,6 +937,26 @@ describe('projectCompression (CompressionMessage parity, R1-7/76)', () => {
           CompressionStatus.COMPRESSION_FAILED_TOKEN_COUNT_ERROR,
       }),
     ).toBe('Could not compress chat history due to a token counting error.');
+    expect(
+      projectCompression({
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE,
+      }),
+    ).toBe(
+      'Could not compress chat history because it is too large for the context window.',
+    );
+    expect(
+      projectCompression({
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+      }),
+    ).toBe('Could not compress chat history due to an API error.');
+    expect(
+      projectCompression({
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      }),
+    ).toBe(
+      'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
+    );
     expect(
       projectCompression({ compressionStatus: CompressionStatus.NOOP }),
     ).toBe('Nothing to compress.');
@@ -1140,13 +1181,24 @@ describe('projectItemToStreamEvent (U-28 project-on-write)', () => {
       { type: 'gemini_thought', text: 'g' },
       { type: 'gemini_thought_content', text: 'g' },
       { type: 'help', timestamp: new Date() },
-      { type: 'notification', text: 'n' },
       { type: 'tool_use_summary', text: 't' },
       { type: 'diff_stats', text: 'd' },
     ] as unknown as HistoryItemWithoutId[];
     for (const item of noOps) {
       expect(projectItemToStreamEvent(item, ctx)).toBeNull();
     }
+  });
+
+  it('draws a notice as an info row, as ink does', () => {
+    expect(
+      projectItemToStreamEvent(
+        {
+          type: 'notification',
+          text: 'Mod followup-mod: List the TODOs',
+        },
+        ctx,
+      ),
+    ).toEqual({ type: 'info', text: 'Mod followup-mod: List the TODOs' });
   });
 
   it('carries the user_shell command row structurally (U-33)', () => {

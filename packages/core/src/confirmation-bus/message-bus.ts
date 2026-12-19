@@ -6,7 +6,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { MessageBusType, type Message } from './types.js';
+import {
+  MessageBusType,
+  type HookExecutionResponse,
+  type Message,
+} from './types.js';
+import type { HookOutput } from '../hooks/types.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
@@ -101,12 +106,45 @@ export class MessageBus extends EventEmitter {
         return;
       }
 
+      let getTimeoutOutput: (() => HookOutput | undefined) | undefined;
+      let waiting = true;
+      const message = { ...request, correlationId } as TRequest;
+      if (
+        message.type === MessageBusType.HOOK_EXECUTION_REQUEST &&
+        responseType === MessageBusType.HOOK_EXECUTION_RESPONSE &&
+        (message.eventName === 'PreToolUse' ||
+          message.eventName === 'PermissionRequest')
+      ) {
+        message.registerTimeoutOutput = (getOutput) => {
+          if (waiting) getTimeoutOutput = getOutput;
+        };
+      }
+
       const timeoutId = setTimeout(() => {
+        const readOutput = getTimeoutOutput;
         cleanup();
+        try {
+          const output = readOutput?.();
+          if (output) {
+            const response: HookExecutionResponse = {
+              type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+              correlationId,
+              success: true,
+              output: { ...output },
+            };
+            resolve(response as TResponse);
+            return;
+          }
+        } catch (error) {
+          reject(error);
+          return;
+        }
         reject(new Error(`Request timed out waiting for ${responseType}`));
       }, timeoutMs);
 
       const cleanup = () => {
+        waiting = false;
+        getTimeoutOutput = undefined;
         clearTimeout(timeoutId);
         this.unsubscribe(responseType, responseHandler);
         if (signal) {
@@ -138,7 +176,7 @@ export class MessageBus extends EventEmitter {
       this.subscribe<TResponse>(responseType, responseHandler);
 
       // Publish the request with correlation ID
-      this.publish({ ...request, correlationId } as TRequest);
+      this.publish(message);
     });
   }
 }

@@ -48,6 +48,24 @@ describe('Managed transcript projection', () => {
       expect(mergeManagedEvents([first], [second])).toEqual([second]);
     },
   );
+  it('preserves the failed event code as errorKind data for retry classification', () => {
+    const messages = managedEventsToMessages([
+      event(1, 'failed', {
+        message: 'Stopped for loop protection',
+        code: 'loop_detected',
+      }),
+    ]);
+    expect(messages).toEqual([
+      expect.objectContaining({
+        role: 'system',
+        variant: 'error',
+        source: 'turn_error',
+        content: 'Stopped for loop protection',
+        data: { errorKind: 'loop_detected' },
+      }),
+    ]);
+  });
+
   it('keeps distinct Items separate even when their tool call id matches', () => {
     const messages = managedEventsToMessages(
       [
@@ -85,6 +103,30 @@ describe('Managed transcript projection', () => {
         endTime: 300,
       },
     ]);
+  });
+
+  it('trims padded provider call ids on tool rows', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'tool_started', {
+          itemId: 'item_tool_1',
+          toolCallId: '  call-1  ',
+          toolName: 'read_file',
+        }),
+      ],
+      '[truncated]',
+    );
+    expect(messages[0]).toMatchObject({
+      role: 'tool_group',
+      sourceRecordIds: ['item_tool_1'],
+      tools: [
+        {
+          callId: 'p1:item_tool_1',
+          toolCallId: 'call-1',
+          sourceRecordIds: ['item_tool_1'],
+        },
+      ],
+    });
   });
 
   it('retains completed Turn duration when replayed text parts share their Item creation time', () => {
@@ -562,6 +604,30 @@ describe('Managed transcript projection', () => {
           status: 'completed',
           rawOutput: 'contents\n[truncated]',
           endTime: 300,
+        },
+      ],
+    });
+  });
+
+  it('names a title-only tool row from its title', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'tool_started', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+      ],
+      '[truncated]',
+    );
+    expect(messages[0]).toMatchObject({
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'p1:item-1',
+          toolCallId: 'call-title',
+          toolName: 'Read spec.md',
+          title: 'Read spec.md',
+          status: 'in_progress',
         },
       ],
     });
@@ -1113,3 +1179,85 @@ it.each([{}, 'abc', { truncated: true }, { text: 1 }])(
     expect(tools[0].toolResult).toBeDefined();
   },
 );
+
+it.each([
+  [0, false, false, 'completed'],
+  [7, false, false, 'failed'],
+  [124, true, false, 'timed_out'],
+  [-1, false, true, 'aborted'],
+])(
+  'projects managed user-shell result (exitCode=%s, timedOut=%s, aborted=%s) as structured status',
+  (exitCode, timedOut, aborted, expectedStatus) => {
+    const userShell = event(1, 'user_shell', {
+      command: 'pwd',
+      output: '/workspace',
+      exitCode,
+      timedOut,
+      aborted,
+      truncated: true,
+      durationMs: 1234,
+      // Java `user_shell.completed` carries the execution id as `id`.
+      id: 'exec-managed-1',
+    });
+    const [message] = managedEventsToMessages([userShell], '[truncated]');
+    expect(message).toMatchObject({
+      role: 'user_shell',
+      command: 'pwd',
+      output: '/workspace',
+      status: expectedStatus,
+      exitCode,
+      truncated: true,
+      executionId: 'exec-managed-1',
+      ...(timedOut ? { timedOut: true } : {}),
+      ...(aborted ? { aborted: true } : {}),
+    });
+    expect(message).not.toHaveProperty('durationMs');
+  },
+);
+
+it('reads managed user-shell executionId from id or executionId, preferring executionId', () => {
+  const project = (extra: Record<string, unknown>) => {
+    const [message] = managedEventsToMessages(
+      [
+        event(1, 'user_shell', {
+          command: 'pwd',
+          output: '/workspace',
+          exitCode: 0,
+          ...extra,
+        }),
+      ],
+      '[truncated]',
+    );
+    return message;
+  };
+  expect(project({ id: 'exec-java' })).toMatchObject({
+    role: 'user_shell',
+    executionId: 'exec-java',
+  });
+  expect(project({ executionId: 'exec-camel' })).toMatchObject({
+    role: 'user_shell',
+    executionId: 'exec-camel',
+  });
+  expect(project({ executionId: 'exec-camel', id: 'exec-java' })).toMatchObject(
+    {
+      role: 'user_shell',
+      executionId: 'exec-camel',
+    },
+  );
+});
+
+it('re-projects when the truncated label changes', () => {
+  const truncatedTool = event(1, 'tool_completed', {
+    output: 'abc',
+    truncated: true,
+  });
+  const projector = createManagedMessageProjector();
+  const tagged = mergeManagedEvents([], [truncatedTool]);
+  const outputOf = (label: string) => {
+    const messages = projector(tagged, label);
+    const tool = messages.find((message) => message.role === 'tool_group');
+    return tool?.role === 'tool_group' ? tool.tools[0]?.rawOutput : undefined;
+  };
+  expect(outputOf('отрезано')).toBe('abc\nотрезано');
+  expect(outputOf('[truncated]')).toBe('abc\n[truncated]');
+});

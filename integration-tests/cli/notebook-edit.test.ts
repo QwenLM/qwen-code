@@ -68,6 +68,12 @@ const expectReadThenNotebookEdit = (
       call.success === true &&
       capturedToolCallPathMatches(call, 'file_path', notebookFileName),
   );
+  // Upstream added a tool_search ordering guard; keep it on the captured
+  // (non-telemetry) call stream this PR switched to, so the guard survives
+  // the function_args redaction.
+  const searchIndex = toolCalls.findIndex(
+    (call) => call.name === 'tool_search',
+  );
   const notebookEditIndex = toolCalls.findIndex(
     (call, index) =>
       index > readIndex &&
@@ -88,6 +94,11 @@ const expectReadThenNotebookEdit = (
     notebookEditIndex,
     createToolCallErrorMessage('notebook_edit', foundTools, result),
   ).toBeGreaterThan(readIndex);
+  expect(
+    searchIndex,
+    createToolCallErrorMessage('tool_search', foundTools, result),
+  ).toBeGreaterThanOrEqual(0);
+  expect(notebookEditIndex).toBeGreaterThan(searchIndex);
 };
 
 const expectNoSuccessfulRawNotebookWrites = (
@@ -147,7 +158,7 @@ describe('notebook_edit integration', () => {
     );
 
     const prompt = `Read the notebook at ${promptPath(notebookPath)} with read_file first.
-Then use notebook_edit, not edit or write_file, to replace the code cell whose id is load-data.
+Find notebook_edit with tool_search using select:notebook_edit, then invoke it through tool_call to replace the code cell whose id is load-data.
 Set the new source exactly to:
 
 result = 41 + 1
@@ -213,7 +224,7 @@ Do not change any other cell.`;
     const insertedMarkdown =
       '## Inserted Note\nThis cell was inserted by NotebookEdit.';
     const prompt = `Read the notebook at ${promptPath(notebookPath)} with read_file first.
-Then use notebook_edit, not edit or write_file, for both changes:
+Find notebook_edit with tool_search using select:notebook_edit, then invoke it through tool_call for both changes:
 1. Insert a markdown cell after the cell whose id is intro. Its source must be exactly:
 
 ${insertedMarkdown}

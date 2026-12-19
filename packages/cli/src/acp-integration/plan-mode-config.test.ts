@@ -8,7 +8,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, AgentSideConnection } from '@agentclientprotocol/sdk';
-import { ApprovalMode, Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -46,16 +47,22 @@ vi.mock('@agentclientprotocol/sdk', async (importOriginal) => ({
   },
 }));
 
-vi.mock('./acp-output.js', () => ({
+vi.mock('./acp-output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./acp-output.js')>()),
   createAcpOutput: () => ({
     stream: new WritableStream<Uint8Array>(),
     close: () => Promise.resolve(),
   }),
 }));
 
-vi.mock('@qwen-code/acp-bridge/ndJsonStream', () => ({
-  ndJsonStream: vi.fn(),
-}));
+vi.mock('@qwen-code/acp-bridge/ndJsonStream', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@qwen-code/acp-bridge/ndJsonStream')>();
+  return {
+    ...actual,
+    ndJsonStream: vi.fn(),
+  };
+});
 
 it('carries real Config Plan policy through ACP control, context and mode notifications', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'acp-plan-config-'));

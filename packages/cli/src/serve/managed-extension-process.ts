@@ -24,6 +24,74 @@ export type ManagedExtensionProcessMode =
   | 'linux-cgroup'
   | 'developer-process-group';
 
+/**
+ * The mode this host admits for the configured mode, or undefined when it
+ * admits none. Linux admits developer process groups, so the platform this lane
+ * was extended to can be proven without a Linux host.
+ */
+export function admittedManagedExtensionProcessMode(
+  platform: string,
+  mode: ManagedExtensionProcessMode,
+  hasLedger: boolean,
+): ManagedExtensionProcessMode | undefined {
+  if (mode === 'linux-cgroup') {
+    return platform === 'linux' ? 'linux-cgroup' : undefined;
+  }
+  return ['darwin', 'linux'].includes(platform) && hasLedger
+    ? 'developer-process-group'
+    : undefined;
+}
+
+/**
+ * Resolves once a cgroup launcher reports `joined` on fd 3, the moment the
+ * command it launches may receive its input. Refuses when the launcher reports
+ * `unavailable`, exits without joining, or stays silent for `timeoutMs`.
+ */
+export function waitForManagedExtensionMembership(
+  child: ChildProcess,
+  timeoutMs = 2_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    let decided = false;
+    const fd3 = child.stdio[3];
+    const decide = (joined: boolean) => {
+      if (decided) return;
+      decided = true;
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      fd3?.off('data', onData);
+      fd3?.off('close', onClose);
+      if (joined) resolve();
+      else reject(new Error('Extension process membership is unproven.'));
+    };
+    const check = () => {
+      if (output.includes('joined\n')) decide(true);
+      else if (output.includes('unavailable\n')) decide(false);
+    };
+    const onData = (chunk: Buffer) => {
+      output += chunk.toString();
+      check();
+    };
+    const onClose = () => {
+      check();
+      decide(false);
+    };
+    // The exit can be handled before the read of fd 3 that became ready in
+    // the same loop turn, so the membership proof is checked once more after.
+    const onExit = () =>
+      setImmediate(() => {
+        check();
+        decide(false);
+      });
+    const timer = setTimeout(() => decide(false), timeoutMs);
+    fd3?.on('data', onData);
+    fd3?.once('close', onClose);
+    child.once('exit', onExit);
+    if (child.exitCode !== null || child.signalCode !== null) onExit();
+  });
+}
+
 export interface ManagedExtensionProcessReceipt {
   readonly ownerId: string;
   readonly sessionId: string;
@@ -92,9 +160,11 @@ export class ManagedExtensionProcessOwners {
     },
   ) {
     if (
-      (mode === 'linux-cgroup' && process.platform !== 'linux') ||
-      (mode === 'developer-process-group' &&
-        (process.platform !== 'darwin' || !options.ledger))
+      admittedManagedExtensionProcessMode(
+        process.platform,
+        mode,
+        options.ledger !== undefined,
+      ) === undefined
     )
       throw new Error('Extension process mode is unavailable on this Runtime.');
     if (options.directory) {
@@ -123,7 +193,14 @@ export class ManagedExtensionProcessOwners {
     readonly args: readonly string[];
     readonly env: NodeJS.ProcessEnv;
     readonly cwd: string;
-  }): Promise<{ ownerId: string; child: ChildProcess }> {
+    readonly prereadOutput?: boolean;
+    readonly onSpawned?: () => void;
+  }): Promise<{
+    ownerId: string;
+    child: ChildProcess;
+    preread?: { stdout: Buffer[]; stderr: Buffer[]; overflow: boolean };
+    detachPreread?: () => void;
+  }> {
     await this.recovering;
     if (
       !input.sessionId ||
@@ -158,6 +235,54 @@ export class ManagedExtensionProcessOwners {
     );
     child.on('error', () => undefined);
     child.stdio[3]?.on('error', () => undefined);
+    // Attach the fd-3 listener before yielding for saveOwner: a fast launcher
+    // can write `joined\n` and exit while the owner record is written, and
+    // Node discards unread bytes on a child pipe once the process exits.
+    const membership = unit
+      ? waitForManagedExtensionMembership(child)
+      : undefined;
+    void membership?.catch(() => undefined);
+    // Capture output from the instant the child exists: the membership wait
+    // below (and the durable save before it) yields the event loop, so a fast
+    // command can write and exit before the caller installs its own listeners.
+    // Attaching here, synchronously after spawn, leaves no window for bytes to
+    // be drained unread; the caller detaches and replays these buffers before
+    // wiring its live capture.
+    let preread:
+      | { stdout: Buffer[]; stderr: Buffer[]; overflow: boolean }
+      | undefined;
+    let detachPreread: (() => void) | undefined;
+    if (input.prereadOutput) {
+      const buffers = {
+        stdout: [] as Buffer[],
+        stderr: [] as Buffer[],
+        overflow: false,
+      };
+      // Bound the preread against the shell's own 1 MiB capture budget. Keep
+      // draining once the budget is spent (the listener stays attached) so the
+      // child never blocks on a full pipe, but flag the overflow so the shell
+      // can report outputCaptureLimitExceeded truthfully instead of silently
+      // dropping bytes.
+      let retained = 0;
+      const capture = (id: 'stdout' | 'stderr') => (chunk: Buffer) => {
+        const remaining = Math.max(0, 1024 * 1024 - retained);
+        if (chunk.length > remaining) buffers.overflow = true;
+        if (remaining) {
+          const prefix = chunk.subarray(0, remaining);
+          buffers[id].push(prefix);
+          retained += prefix.length;
+        }
+      };
+      const onStdout = capture('stdout');
+      const onStderr = capture('stderr');
+      child.stdout?.on('data', onStdout);
+      child.stderr?.on('data', onStderr);
+      preread = buffers;
+      detachPreread = () => {
+        child.stdout?.off('data', onStdout);
+        child.stderr?.off('data', onStderr);
+      };
+    }
     const owner = {
       ownerId,
       sessionId: input.sessionId,
@@ -170,27 +295,10 @@ export class ManagedExtensionProcessOwners {
     };
     this.owners.set(ownerId, owner);
     try {
+      input.onSpawned?.();
       await this.saveOwner(owner);
-      if (unit) {
-        let joined = '';
-        child.stdio[3]?.on('data', (chunk: Buffer) => {
-          joined += chunk.toString();
-        });
-        for (
-          let attempt = 0;
-          attempt < 40 && !joined.includes('joined\n');
-          attempt++
-        ) {
-          if (
-            joined.includes('unavailable\n') ||
-            child.exitCode !== null ||
-            child.signalCode !== null
-          )
-            throw new Error('Extension process membership is unproven.');
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        if (!joined.includes('joined\n'))
-          throw new Error('Extension process membership is unproven.');
+      if (membership) {
+        await membership;
       } else {
         if (!child.pid) throw new Error('Extension process failed to start.');
         this.options.ledger!.addGroup({
@@ -202,8 +310,22 @@ export class ManagedExtensionProcessOwners {
           `${JSON.stringify({ executable: input.executable, args: input.args, env: input.env })}\n`,
         );
       }
-      return { ownerId, child };
+      return {
+        ownerId,
+        child,
+        ...(preread && detachPreread ? { preread, detachPreread } : {}),
+      };
     } catch (error) {
+      // A failed startup never hands detachPreread to a caller. Release the
+      // early listeners and their buffers here: the stopped child stays in the
+      // owner map, so otherwise child -> listener -> buffer would retain every
+      // preread byte for the lifetime of this instance, accumulating across
+      // repeated failed starts.
+      detachPreread?.();
+      if (preread) {
+        preread.stdout.length = 0;
+        preread.stderr.length = 0;
+      }
       // Unknown cleanup keeps the owner: nobody can reinterpret a failed
       // startup as permission to discard its process identity.
       child.stdio[3]?.destroy();

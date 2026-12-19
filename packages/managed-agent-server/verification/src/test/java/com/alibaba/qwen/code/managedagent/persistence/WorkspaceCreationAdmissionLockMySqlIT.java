@@ -1,13 +1,16 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.transaction.TransactionDefinition;
 
 import javax.sql.DataSource;
 
@@ -19,20 +22,20 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class WorkspaceCreationAdmissionLockMySqlIT extends WorkspaceCreationAdmissionLockTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
+        return database.initializedSource();
     }
 
-    @AfterEach
-    void closeDatabase() {
-        if (database != null) {
-            database.close();
-        }
+    // Managed sessions run READ COMMITTED; only REPEATABLE READ keeps the earlier read view this test needs.
+    @Override
+    protected int readViewIsolation() {
+        return TransactionDefinition.ISOLATION_REPEATABLE_READ;
     }
 
     @Test
@@ -43,7 +46,7 @@ class WorkspaceCreationAdmissionLockMySqlIT extends WorkspaceCreationAdmissionLo
         var observer = new JdbcTemplate(source);
         try (var pool = Executors.newFixedThreadPool(2)) {
             var admission = pool.submit(() -> transactions.execute(status -> {
-                WorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
+                JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
                 var selected = registry.resolveForCreation("tenant", "actor", new WorkspaceSelection("chosen", "."));
                 assertThat(selected.binding().getWorkspaceId()).isEqualTo("chosen");
                 resolved.countDown();
@@ -110,7 +113,7 @@ class WorkspaceCreationAdmissionLockMySqlIT extends WorkspaceCreationAdmissionLo
         var observer = new JdbcTemplate(source);
         try (var pool = Executors.newFixedThreadPool(2)) {
             var admission = pool.submit(() -> transactions.executeWithoutResult(status -> {
-                WorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
+                JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, "tenant");
                 var selected = registry.resolveForCreation("tenant", "actor", null).binding();
                 assertThat(selected.getWorkspaceId()).isEqualTo("chosen");
                 assertThat(selected.getWorkspaceGeneration()).isEqualTo(1);

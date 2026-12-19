@@ -9,7 +9,10 @@
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   box-shadow:
     0 2px 4px -2px rgba(0, 0, 0, 0.1),
     0 4px 6px -1px rgba(0, 0, 0, 0.1);
@@ -35,8 +38,7 @@
    buttons out of it. */
 .floating > .header,
 .floating > .desc,
-.floating > .explainRow,
-.floating > .options {
+.floating > .footer {
   flex-shrink: 0;
 }
 
@@ -83,10 +85,23 @@
   overflow-y: auto;
 }
 
-.explainRow {
-  margin: 16px 0 0 24px;
+.footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.footerWithExplanation {
+  margin-block: 16px 0;
+  margin-inline: 24px 0;
   padding-top: 12px;
   border-top: 1px dashed var(--border);
+}
+
+.explainRow {
+  flex: 0 0 auto;
 }
 
 .explainButton {
@@ -124,24 +139,30 @@
 
 .icon {
   display: inline-flex;
-  width: 16px;
-  height: 16px;
+  width: calc(16px * var(--web-shell-font-scale, 1));
+  height: calc(16px * var(--web-shell-font-scale, 1));
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   border: 1px solid currentColor;
   border-radius: 50%;
   color: #fbbf24;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   line-height: 1;
 }
 
 .name {
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.55;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -150,11 +171,13 @@
 
 .desc {
   margin-top: 4px;
-  padding-left: 24px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
-  line-height: 18px;
+  line-height: 1.5;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -166,11 +189,13 @@
 
 .content {
   margin: 10px 0 0;
-  margin-left: 24px;
   padding: 6px 10px;
   background: var(--secondary);
   border-radius: 7px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
   white-space: pre-wrap;
   word-break: break-word;
@@ -191,7 +216,6 @@
   display: flex;
   flex-direction: column;
   margin: 10px 0 0;
-  margin-left: 24px;
   padding: 8px 12px;
   background: var(--secondary);
   border-radius: 7px;
@@ -200,8 +224,12 @@
 
 .codeBlock {
   margin: 0;
+  direction: ltr;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-code,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
   white-space: pre-wrap;
   word-break: break-word;
@@ -211,6 +239,17 @@
      inline variant. */
   max-height: 300px;
   overflow-y: auto;
+}
+
+/* Says the daemon takes approvals only on its own machine. */
+.localOnly {
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
 }
 
 /* Kept in the accessibility tree (used as the alertdialog's aria-describedby
@@ -230,20 +269,25 @@
 
 .options {
   display: flex;
+  flex: 0 1 auto;
   flex-direction: row;
   justify-content: flex-end;
-  gap: 16px;
-  margin-top: 24px;
-  padding-left: 0;
   flex-wrap: wrap;
+  gap: 16px;
+  min-width: 0;
+  margin-block: 0;
+  margin-inline: auto 0;
+  padding-inline-start: 0;
 }
 
-.option {
+/* Keep action styles above the scoped preflight reset even if it loads later. */
+button.option {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 0;
   min-height: 36px;
+  height: auto;
   padding: 6px 12px;
   border: 1px solid transparent;
   border-radius: 7px;
@@ -251,9 +295,12 @@
   cursor: pointer;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.5;
   white-space: nowrap;
   appearance: none;
 }
@@ -263,28 +310,69 @@
   outline-offset: 2px;
 }
 
-.optionPlain {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--secondary-foreground);
-  font-size: 12px;
-  font-weight: 500;
-  box-shadow: none;
-}
-
-.optionSecondary {
+button.optionSecondary {
   border-color: var(--border);
   background: var(--background);
   color: var(--foreground);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 
-.optionPrimary {
+button.optionPrimary {
   border-color: transparent;
   background: var(--primary);
   color: var(--primary-foreground);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.splitAction {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.splitAction > .option:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  white-space: normal;
+}
+
+button.menuTrigger {
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.splitAction > .menuTrigger {
+  padding-inline: 8px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start-color: color-mix(
+    in srgb,
+    var(--primary-foreground) 30%,
+    transparent
+  );
+}
+
+.splitAction > .option:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+.approvalMenu {
+  /* The floating approval sits 10 layers above the dialog backdrop. */
+  z-index: calc(var(--web-shell-dialog-backdrop-z-index, 50) + 11);
+  width: max-content;
+  max-width: min(22rem, var(--radix-dropdown-menu-content-available-width));
+  font-family: var(--font-sans, system-ui, sans-serif);
+  overflow-wrap: anywhere;
+}
+
+.approvalMenu .approvalMenuItem {
+  font-family: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.5;
 }
 
 .option:hover {
@@ -296,25 +384,14 @@
   cursor: not-allowed;
 }
 
-.optionActive {
-  border-color: transparent;
-}
-
-.pointer {
-  display: none;
-}
-
-.num {
-  display: none;
-}
-
 .label {
   flex: 1;
 }
 
 @media (max-width: 760px) {
   .options {
-    justify-content: flex-start;
+    flex: 1 0 100%;
+    margin-inline-start: 0;
   }
 }
 
@@ -326,7 +403,7 @@
 }
 
 .goalApproval > .header,
-.goalApproval > .options,
+.goalApproval > .footer,
 .goalHint,
 .goalFeedback {
   flex-shrink: 0;
@@ -371,7 +448,10 @@
 
 .goalSection h3 {
   margin: 0 0 4px;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
 }
 
@@ -380,18 +460,27 @@
   padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
 }
 
 .goalFeedback {
-  min-height: 18px;
-  font-size: 12px;
-  line-height: 18px;
+  min-height: calc(18px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
 }
 
-.goalApproval > .options {
+.goalApproval > .footer {
   margin-top: 8px;
+}
+
+.goalApproval .options {
   gap: 12px;
 }
 

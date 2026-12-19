@@ -16,13 +16,17 @@ public final class CreateHarnessSession {
     private final Long captureBytes;
     private final Map<String, Object> agentDefinition;
     private final String modelConfigDigest;
+    private final String memoryStoreId;
     private final Map<String, Object> sessionSkillsRef;
+    private final Map<String, Object> workspaceInstructionsRef;
+    private final Map<String, Object> userInstructionsRef;
     private final Map<String, Object> initialSelection;
     private final List<Map<String, Object>> mcpServers;
     private final Map<String, Object> hookCatalog;
     private final Map<String, Object> lineage;
     private final boolean suppressChildAgents;
     private final int publicChildAgentsVersion;
+    private final boolean externalPackageChildren;
     private final Map<String, Object> publicChildModelRoute;
     private final Map<String, Object> publicChildExtensionAgent;
     private final boolean childWorkspaces;
@@ -40,16 +44,23 @@ public final class CreateHarnessSession {
         this.captureBytes = builder.captureBytes;
         this.agentDefinition = builder.agentDefinition;
         this.modelConfigDigest = builder.modelConfigDigest;
+        this.memoryStoreId = builder.memoryStoreId;
+        if (memoryStoreId != null && managedSessionStore == null) {
+            throw new IllegalArgumentException("Personal memory requires a Managed Session Store");
+        }
         if (modelConfigDigest != null && managedSessionStore == null) {
             throw new IllegalArgumentException("Session model configuration requires a Managed Session Store");
         }
         this.sessionSkillsRef = builder.sessionSkillsRef;
+        this.workspaceInstructionsRef = builder.workspaceInstructionsRef;
+        this.userInstructionsRef = builder.userInstructionsRef;
         this.initialSelection = builder.initialSelection;
         this.mcpServers = builder.mcpServers;
         this.hookCatalog = builder.hookCatalog;
         this.lineage = builder.lineage;
         this.suppressChildAgents = builder.suppressChildAgents;
         this.publicChildAgentsVersion = builder.publicChildAgentsVersion;
+        this.externalPackageChildren = builder.externalPackageChildren;
         this.publicChildModelRoute = builder.publicChildModelRoute;
         this.publicChildExtensionAgent = builder.publicChildExtensionAgent;
         this.childWorkspaces = builder.childWorkspaces;
@@ -90,6 +101,9 @@ public final class CreateHarnessSession {
         if (publicChildAgentsVersion != 0) {
             result.put("publicChildAgentsVersion", publicChildAgentsVersion);
         }
+        if (externalPackageChildren) {
+            result.put("externalPackageChildren", true);
+        }
         if (suppressChildAgents) {
             result.put("suppressChildAgents", true);
         }
@@ -105,11 +119,20 @@ public final class CreateHarnessSession {
         if (modelConfigDigest != null) {
             result.put("modelConfigDigest", modelConfigDigest);
         }
+        if (memoryStoreId != null) {
+            result.put("memoryStoreId", memoryStoreId);
+        }
         if (initialSelection != null) {
             result.put("initialSelection", initialSelection);
         }
         if (sessionSkillsRef != null) {
             result.put("sessionSkillsRef", sessionSkillsRef);
+        }
+        if (workspaceInstructionsRef != null) {
+            result.put("workspaceInstructionsRef", workspaceInstructionsRef);
+        }
+        if (userInstructionsRef != null) {
+            result.put("userInstructionsRef", userInstructionsRef);
         }
         if (mcpServers != null) {
             result.put("mcpServers", mcpServers);
@@ -142,13 +165,17 @@ public final class CreateHarnessSession {
         private Long captureBytes;
         private Map<String, Object> agentDefinition;
         private String modelConfigDigest;
+        private String memoryStoreId;
         private Map<String, Object> sessionSkillsRef;
+        private Map<String, Object> workspaceInstructionsRef;
+        private Map<String, Object> userInstructionsRef;
         private Map<String, Object> initialSelection;
         private List<Map<String, Object>> mcpServers;
         private Map<String, Object> hookCatalog;
         private Map<String, Object> lineage;
         private boolean suppressChildAgents;
         private int publicChildAgentsVersion;
+        private boolean externalPackageChildren;
         private Map<String, Object> publicChildModelRoute;
         private Map<String, Object> publicChildExtensionAgent;
         private boolean childWorkspaces;
@@ -185,6 +212,14 @@ public final class CreateHarnessSession {
 
         public Builder agentDefinition(Map<String, Object> value) {
             this.agentDefinition = Map.copyOf(value);
+            return this;
+        }
+
+        public Builder memoryStoreId(String value) {
+            if (value != null && !value.matches("[A-Za-z0-9_-]{1,128}")) {
+                throw new IllegalArgumentException("Invalid memoryStoreId");
+            }
+            this.memoryStoreId = value;
             return this;
         }
 
@@ -266,6 +301,18 @@ public final class CreateHarnessSession {
             return this;
         }
 
+        /** The Workspace instruction layer the Session pins; null for an empty layer, which is omitted. */
+        public Builder workspaceInstructionsRef(Map<String, Object> value) {
+            this.workspaceInstructionsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
+        /** The user instruction layer the Session pins; null for an empty layer, which is omitted. */
+        public Builder userInstructionsRef(Map<String, Object> value) {
+            this.userInstructionsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
         public Builder toolProfile(String toolProfile) {
             this.toolProfile = toolProfile;
             return this;
@@ -286,6 +333,11 @@ public final class CreateHarnessSession {
                 throw new IllegalArgumentException("Invalid public child agents version");
             }
             this.publicChildAgentsVersion = value;
+            return this;
+        }
+
+        public Builder externalPackageChildren(boolean value) {
+            this.externalPackageChildren = value;
             return this;
         }
 

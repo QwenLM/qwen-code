@@ -21,6 +21,7 @@ import {
   userTextEvent,
   type WebShellDaemonScenario,
 } from '../utils/mockDaemon';
+import { openModelActions } from '../utils/modelSettings';
 import {
   captureScreenshot,
   completeReplay,
@@ -564,8 +565,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await expect(
         panel.getByRole('button', { name: 'Compress context', exact: true }),
       ).toBeEnabled();
@@ -628,8 +629,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await panel
         .locator('summary')
         .filter({ hasText: 'Instruction files' })
@@ -767,6 +768,42 @@ for (const theme of THEMES) {
       await captureScreenshot(page, `session-overview-details-${theme}`);
     });
 
+    test('sidebar continuation badge', async ({ page }, testInfo) => {
+      const workspaceCwd = '/workspace/continuation-badge';
+      const scenario = createWebShellDaemonScenario({
+        workspaceCwd,
+        sessions: [
+          {
+            sessionId: 'cut-off',
+            displayName: 'Refactor the config loader',
+            needsContinuation: true,
+          },
+          {
+            sessionId: 'running',
+            displayName: 'Run the browser tests',
+            hasActivePrompt: true,
+          },
+          { sessionId: 'clean', displayName: 'Update session documentation' },
+        ].map((session) => ({
+          ...session,
+          workspaceCwd,
+          updatedAt: '2026-07-01T12:00:00.000Z',
+        })),
+      });
+      const daemon = await installScenario(
+        page,
+        scenario,
+        resolveBaseURL(testInfo),
+      );
+      await gotoSession(page, scenario, daemon, theme);
+      const badge = page
+        .locator(`[data-sidebar-workspace="${workspaceCwd}"]`)
+        .locator('[data-web-shell-session-continuation]');
+      await expect(badge).toBeVisible();
+      await expect(badge).toHaveText('Continue');
+      await captureScreenshot(page, `sidebar-continuation-badge-${theme}`);
+    });
+
     test('session overview bulk delete batches at the route limit', async ({
       page,
     }, testInfo) => {
@@ -809,7 +846,10 @@ for (const theme of THEMES) {
       await page.route('**/workspace/models', (route) =>
         route.fulfill({ json: { models: [] } }),
       );
-      await page.route('**/daemon/status?*', (route) =>
+      // Only the full-detail request needs this fixture. A bare `?*` glob also
+      // captures the App-level lightweight `?metrics=0` health poll (Playwright
+      // treats `?` literally) and would answer it without a `runtime` block.
+      await page.route('**/daemon/status?detail=*', (route) =>
         route.fulfill({
           json: {
             v: 1,
@@ -885,7 +925,7 @@ for (const theme of THEMES) {
       await page.locator('[data-slot="alert-dialog-action"]').click();
       await expect(
         panel
-          .getByText('No data', { exact: true })
+          .getByText('No matching sessions', { exact: true })
           .or(panel.getByText(/Failed to delete session/)),
       ).toBeVisible();
       await captureScreenshot(
@@ -899,7 +939,9 @@ for (const theme of THEMES) {
       expect(scenario.sessions.map((session) => session.sessionId)).toEqual([
         scenario.sessionId,
       ]);
-      await expect(panel.getByText('No data', { exact: true })).toBeVisible();
+      await expect(
+        panel.getByText('No matching sessions', { exact: true }),
+      ).toBeVisible();
       await expect(panel).not.toContainText('Failed to delete session');
       expect(browserErrors).toEqual([]);
     });
@@ -970,6 +1012,104 @@ for (const theme of THEMES) {
       await captureScreenshot(page, `session-transcript-${theme}`);
     });
 
+    test(`bidirectional Markdown`, async ({ page }, testInfo) => {
+      const response = [
+        'שלום, פתחו את `/workspace/docs/readme.md` ואת https://example.com/docs.',
+        '',
+        '```ts',
+        '// שלום path = "/workspace/logs/app.log";',
+        'const status = "ready";',
+        '```',
+      ].join('\n');
+      const scenario = createWebShellDaemonScenario();
+      const daemon = await installScenario(
+        page,
+        scenario,
+        resolveBaseURL(testInfo),
+      );
+      await gotoSession(page, scenario, daemon, theme);
+
+      await fillComposer(page, 'Render mixed-direction Markdown.');
+      await page.locator('[data-web-shell-composer-submit]').click();
+      await expect.poll(() => daemon.promptRequests().length).toBe(1);
+      await daemon.sse.split(assistantTextEvent(response, { id: 10 }));
+
+      const markdown = page.locator(
+        '[data-web-shell-message-list] [data-markdown-source="assistant"]',
+      );
+      const inlineCode = markdown.locator('p code').first();
+      const streamingCode = markdown.locator('pre').first();
+      await expect(markdown).toHaveAttribute('dir', 'auto');
+      await expect(inlineCode).toHaveAttribute('dir', 'auto');
+      await expect(streamingCode).toHaveAttribute('dir', 'auto');
+      await expect(markdown.locator('pre.shiki')).toHaveCount(0);
+      await expect
+        .poll(async () => ({
+          message: await markdown.evaluate(
+            (element) => window.getComputedStyle(element).unicodeBidi,
+          ),
+          messageDirection: await markdown.evaluate(
+            (element) => window.getComputedStyle(element).direction,
+          ),
+          inline: await inlineCode.evaluate(
+            (element) => window.getComputedStyle(element).unicodeBidi,
+          ),
+          inlineDirection: await inlineCode.evaluate(
+            (element) => window.getComputedStyle(element).direction,
+          ),
+          code: await streamingCode.evaluate(
+            (element) => window.getComputedStyle(element).unicodeBidi,
+          ),
+        }))
+        .toEqual({
+          message: 'plaintext',
+          messageDirection: 'rtl',
+          inline: 'isolate',
+          inlineDirection: 'ltr',
+          code: 'plaintext',
+        });
+      await captureScreenshot(
+        page,
+        `markdown-bidirectional-streaming-${theme}`,
+      );
+
+      await daemon.sendEvent(turnCompleteEvent('prompt-e2e', { id: 11 }));
+      const highlightedCode = markdown.locator('pre.shiki').first();
+      await expect(highlightedCode).toBeVisible();
+      const highlightedWrapper = highlightedCode.locator('..');
+      await expect(highlightedWrapper).toHaveAttribute('dir', 'auto');
+      await expect
+        .poll(async () => ({
+          wrapper: await highlightedWrapper.evaluate(
+            (element) => window.getComputedStyle(element).unicodeBidi,
+          ),
+          code: await highlightedCode.evaluate(
+            (element) => window.getComputedStyle(element).unicodeBidi,
+          ),
+        }))
+        .toEqual({ wrapper: 'plaintext', code: 'plaintext' });
+      const lineInsets = await highlightedCode
+        .locator('code .line')
+        .evaluateAll((lines) => {
+          const container = lines[0]?.closest('pre');
+          if (!container) return [];
+          const containerRect = container.getBoundingClientRect();
+          return lines.slice(0, 2).map((line) => {
+            const range = document.createRange();
+            range.selectNodeContents(line);
+            const lineRect = range.getBoundingClientRect();
+            return {
+              left: lineRect.left - containerRect.left,
+              right: containerRect.right - lineRect.right,
+            };
+          });
+        });
+      expect(lineInsets).toHaveLength(2);
+      expect(lineInsets[0]!.right).toBeLessThanOrEqual(1);
+      expect(lineInsets[1]!.left).toBeLessThanOrEqual(1);
+      await captureScreenshot(page, `markdown-bidirectional-settled-${theme}`);
+    });
+
     test(`usage-limited goal status`, async ({ page }, testInfo) => {
       // Seed the compatibility card together with its canonical V2 state, as
       // emitted by both live goal updates and transcript replay.
@@ -994,6 +1134,10 @@ for (const theme of THEMES) {
 
       const messageList = page.locator('[data-web-shell-message-list]');
       await expect(messageList).toContainText('Goal usage limited');
+      await expect(messageList).not.toContainText('Token budget reached');
+      await messageList
+        .getByRole('button', { name: 'Expand details', exact: true })
+        .click();
       await expect(messageList).toContainText('Token budget reached');
       await captureScreenshot(page, `goal-usage-limited-${theme}`);
     });
@@ -1020,6 +1164,10 @@ for (const theme of THEMES) {
 
       const messageList = page.locator('[data-web-shell-message-list]');
       await expect(messageList).toContainText('Goal blocked');
+      await expect(messageList).not.toContainText('User authority is required');
+      await messageList
+        .getByRole('button', { name: 'Expand details', exact: true })
+        .click();
       await expect(messageList).toContainText('User authority is required');
       await expect(messageList).not.toContainText('Goal aborted');
       await captureScreenshot(page, `goal-blocked-${theme}`);
@@ -1474,7 +1622,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       const configuredChannels = page.getByLabel('Configured channels');
       await expect(
@@ -1796,9 +1944,10 @@ for (const theme of THEMES) {
       });
       await gotoSession(page, scenario, daemon, theme);
 
-      await page.getByRole('button', { name: 'Channel events' }).click();
+      await page.getByRole('button', { name: 'Channels' }).click();
+      await page.getByRole('tab', { name: 'Activity logs' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Channel events', level: 1 }),
+        page.getByRole('tab', { name: 'Activity logs', selected: true }),
       ).toBeVisible();
       const list = page.getByTestId('channel-events-list');
       await expect(list).toBeVisible();
@@ -1950,7 +2099,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       await page.getByRole('button', { name: 'Configure GitHub' }).click();
       await expect(
@@ -2698,7 +2847,9 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'PR watches' }).first().click();
       const watchesPage = page.getByTestId('pr-watches-page');
-      await expect(watchesPage.getByTestId('autofix-pr-watch')).toHaveCount(3);
+      await expect(
+        watchesPage.locator('article[data-kind="watch"]'),
+      ).toHaveCount(3);
       await watchesPage.getByText('Needs your decision (1)').click();
       await captureScreenshot(page, `pr-watches-${theme}`);
 
@@ -2873,22 +3024,18 @@ for (const theme of THEMES) {
       await expect(
         models.getByText('Qwen Test', { exact: true }),
       ).toBeVisible();
-      await expect(models.getByText('Current', { exact: true })).toBeVisible();
+      await expect(
+        models.getByRole('radio', { name: 'Qwen Test · Default' }),
+      ).toBeChecked();
       await expect(
         models.getByRole('button', { name: '+ Add Model', exact: true }),
       ).toHaveCount(0);
+      const actions = await openModelActions(page, 'Managed Test Model');
+      await expect(actions).toHaveText(['Provider configuration']);
+      await actions.click();
       await expect(
-        models.getByRole('button', { name: /^Delete / }),
-      ).toHaveCount(0);
-      await expect(
-        models.getByRole('button', {
-          name: 'Set current Managed Test Model',
-          exact: true,
-        }),
-      ).toBeVisible();
-      await expect(
-        models.getByRole('button', {
-          name: 'Edit context window Managed Test Model',
+        page.getByRole('button', {
+          name: 'Provider window limit Managed Test Model',
           exact: true,
         }),
       ).toBeVisible();

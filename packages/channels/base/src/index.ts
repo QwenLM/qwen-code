@@ -28,6 +28,11 @@ export {
   CHANNEL_TASK_RESULT_META_KEY,
   CHANNEL_TASK_RESULT_PARTIAL_META_KEY,
   CHANNEL_TURN_NOTICE_META_KEY,
+  CHANNEL_WORKFLOW_ORIGIN_META_KEY,
+  MID_TURN_DRAIN_BATCH,
+  MID_TURN_QUEUE_MAX_CHARS,
+  MID_TURN_QUEUE_MAX_MESSAGES,
+  parseChannelWorkflowOrigin,
 } from './ChannelAgentBridge.js';
 export type {
   AvailableCommand,
@@ -40,6 +45,7 @@ export type {
   ChannelLoopToolResult,
   ChannelToolContext,
   ChannelToolDefinition,
+  ChannelWorkflowOrigin,
   PermissionRequestEvent,
   PermissionResolvedEvent,
   SessionDiedEvent,
@@ -79,6 +85,8 @@ export {
   BOUND_ACTION_VARIABLE_MAX_CODE_POINTS,
   BOUND_EVENT_PLATFORMS,
   BOUND_PROMPT_BODY_MAX_CODE_POINTS,
+  DEFAULT_BOUND_ROLE_GUIDANCE,
+  DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE,
   boundActionTemplateEntries,
   buildBoundEventPrompt,
   isBoundActionKey,
@@ -92,6 +100,7 @@ export type {
   BoundActionValues,
   BoundEventPlatform,
   BoundEventPromptParts,
+  BoundPromptLanguage,
 } from './bound-session-prompt.js';
 export type {
   ChannelBaseOptions,
@@ -101,7 +110,10 @@ export type {
   ChannelLoopController,
 } from './ChannelBase.js';
 export { ChannelLoopScheduler } from './ChannelLoopScheduler.js';
-export { CHANNEL_LOOP_MCP_SERVER_NAME } from './ChannelLoopTools.js';
+export {
+  CHANNEL_LOOP_MCP_SERVER_NAME,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
+} from './ChannelLoopTools.js';
 export type {
   ChannelLoopSchedulerOptions,
   ChannelLoopRunner,
@@ -125,6 +137,10 @@ export type {
   ChannelLoopStatus,
   ChannelLoopStoreOptions,
 } from './ChannelLoopStore.js';
+export {
+  formatChannelRecommendedLabel,
+  stripTrailingRecommendedMarkers,
+} from './recommended-label.js';
 export { resolvePrivatePolicy } from './private-policy.js';
 export { PairingStore } from './PairingStore.js';
 export type {
@@ -194,6 +210,8 @@ export type {
   ChannelPlugin,
   ChannelPromptOwner,
   ChannelProactiveTarget,
+  ChannelQrLoginDescriptor,
+  ChannelQrLoginHandlers,
   ChannelRuntimeIdentity,
   ChannelRuntimeMemoryScope,
   ChannelTaskCancellationReason,
@@ -230,3 +248,40 @@ export type {
 } from './types.js';
 export { matchMessageRoute } from './message-routes.js';
 export type { MatchedMessageRoute } from './message-routes.js';
+export type {
+  ManagedChannelAdapter,
+  ManagedChannelCapabilities,
+  ManagedChannelPolicy,
+  ManagedInboundEvent,
+  ManagedClaimedDelivery,
+  ManagedReceipt,
+  ManagedChannelControlPlane,
+} from './managed-channel.js';
+export {
+  MANAGED_OUTBOUND_LIMIT,
+  validManagedReceipt,
+  CHANNEL_INBOUND_TRUNCATION_NOTICE,
+  fitInboundText,
+} from './managed-channel.js';
+// Only the surface the provider packages actually consume is re-exported here; the
+// driver's internal classifiers, batch/drop bounds and structural record types stay
+// module-local so the barrel does not carry API no caller reads.
+export {
+  ManagedLedgerStore,
+  countUnsettledManagedOutbound,
+  isManagedLegacyLedgerShape,
+  managedChannelEntryDir,
+} from './managed-ledger-store.js';
+export {
+  MANAGED_MAX_POLL_INTERVAL,
+  MANAGED_MIN_POLL_INTERVAL,
+  MANAGED_PENDING_LIMIT,
+  MANAGED_RECENT_LIMIT,
+  ManagedChannelDriver,
+  isManagedSenderAllowed,
+  isValidManagedCredential,
+  managedPersistErrorText,
+  managedSettledDeliveryState,
+  resolveManagedPollInterval,
+  resolveManagedPrivatePolicy,
+} from './managed-channel-driver.js';

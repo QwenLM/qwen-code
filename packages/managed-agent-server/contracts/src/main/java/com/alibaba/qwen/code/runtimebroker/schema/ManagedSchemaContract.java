@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.runtimebroker.schema;
 
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Closed persistence domains of the fresh Managed Agent schema. */
 public final class ManagedSchemaContract {
-    public static final Set<String> TABLES =
+    public static final Set<String> TABLES_V1 =
             Set.of(
                     "ma_session",
                     "ma_session_worktree",
@@ -20,13 +22,20 @@ public final class ManagedSchemaContract {
                     "ma_session_record",
                     "ma_agent_definition",
                     "ma_extension_package",
+                    "ma_extension_source_import",
                     "ma_extension_settings",
                     "ma_extension_operation",
+                    "ma_journal_pack",
                     "ma_resource",
                     "ma_resource_ref",
                     "ma_output_capture",
                     "ma_artifact",
                     "ma_request_receipt",
+                    "ma_memory_store",
+                    "ma_memory_entry",
+                    "ma_user_instructions",
+                    "ma_default_user_instructions",
+                    "ma_side_query",
                     "ma_operation",
                     "ma_operation_work",
                     "ma_workspace",
@@ -36,14 +45,36 @@ public final class ManagedSchemaContract {
                     "ma_runtime_binding",
                     "ma_runtime_session",
                     "ma_tool_execution",
+                    "ma_runtime_stage",
                     "ma_tenant_guard",
                     "ma_storage_owner",
                     "ma_read_lease",
                     "ma_channel_instance",
                     "ma_channel_binding",
+                    "ma_pr_watch_binding",
                     "ma_delivery",
+                    "ma_channel_segment",
                     "ma_schedule",
-                    "ma_schedule_occurrence");
+                    "ma_schedule_occurrence",
+                    "ma_client_files_binding",
+                    "ma_client_files_request",
+                    "ma_terminal_ticket",
+                    "ma_harness_request",
+                    "ma_harness_contract",
+                    "ma_harness_boot",
+                    "ma_acp_connection",
+                    "ma_acp_session_binding",
+                    "ma_acp_control_request",
+                    "ma_acp_ticket",
+                    "ma_hosted_cleanup_retry",
+                    "ma_wake_recovery_proof",
+                    "ma_recovery_image");
+
+    public static final Set<String> TABLES =
+            Stream.concat(
+                            TABLES_V1.stream(),
+                            Stream.of("ma_session_deliverable", "ma_session_deliverable_turn"))
+                    .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
 
@@ -71,10 +102,10 @@ public final class ManagedSchemaContract {
         WORKSPACE_OPERATOR_RECOVERY,
         WORKSPACE_RECOVERY,
         STORAGE_MIGRATION,
-        CSI_RETIREMENT,
         WORKSPACE_RETIREMENT,
         WORKSPACE_UPLOAD,
         CHANNEL_INGRESS,
+        PR_WATCH_INJECT,
         SUBMIT_INPUT,
         CANCEL
     }
@@ -84,11 +115,17 @@ public final class ManagedSchemaContract {
         SESSION_CREATE_MODE,
         SESSION_CREATE_ACTOR,
         AGENT_DEFINITION,
+        SOURCE_DEFINITION_PREPARATION,
         AUTOMATION,
         CHANNEL_INGRESS,
+        PR_WATCH_INJECT,
         ACTION_DECISION,
         WORKSPACE_CREATE,
-        EXTERNAL_STORAGE
+        EXTERNAL_STORAGE,
+        EXTERNAL_WORKSPACE,
+        MEMORY,
+        SIDE_QUERY,
+        RESOURCE_ALLOCATE
     }
 
     public enum ReceiptScope {
@@ -103,10 +140,7 @@ public final class ManagedSchemaContract {
         RESOURCE,
         EXECUTION_ACK,
         RUNTIME_BINDING,
-        CSI_WORKER_ACK,
-        RECOVERY_EVIDENCE,
-        POD_DELETE_ATTEMPT,
-        POD_FINALIZER_ATTEMPT
+        RECOVERY_EVIDENCE
     }
 
     public enum ResourceOwnerKind {
@@ -120,7 +154,9 @@ public final class ManagedSchemaContract {
         OPERATION,
         OPERATION_WORK,
         RECOVERY,
-        HOSTED_CLEANUP
+        HOSTED_CLEANUP,
+        SIDE_QUERY,
+        RUNTIME_STAGE
     }
 
     public enum DeliveryKind {
@@ -135,8 +171,8 @@ public final class ManagedSchemaContract {
     }
 
     public enum GuardDomain {
-        RUNTIME_PLACEMENT("runtime_placement"),
-        OUTPUT_PUBLICATION("output_publication");
+        RUNTIME_PLACEMENT("placement"),
+        OUTPUT_PUBLICATION("publication");
 
         private final String value;
 

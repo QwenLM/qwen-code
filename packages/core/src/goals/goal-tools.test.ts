@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  runWithCodeModeFields,
+  getCodeModeResultProjection,
+} from '../code-mode/tool-call-runtime.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { ToolDisplayNames, ToolNames } from '../tools/tool-names.js';
@@ -206,6 +210,7 @@ describe('GetGoalTool', () => {
       getDisabledTools: () => new Set<string>(),
       getVisibleTools: () => visibleTools,
       getGoalRuntime: () => undefined as never,
+      getGoalProposalHostSupported: () => false,
       isGoalProposalAvailable: () => true,
     } as unknown as Config & GoalToolConfig;
     const registry = new ToolRegistry(config);
@@ -353,24 +358,31 @@ describe('GetGoalTool', () => {
   });
 
   it('keeps the objective and the evidence checkpoint behind the permit', async () => {
-    const result = await readStopped({
-      revision: 1,
-      objective: 'SECRET_OBJECTIVE',
-      status: 'complete',
-      turnCount: 2,
-      activeTimeMs: 10,
-      evidenceCheckpoint: {
-        checkpointId: 'checkpoint-1',
-        createdAt: 2,
-        claims: [
-          {
-            id: 'checkpoint-1:1',
-            proofKind: 'delivered_output' as const,
-            claim: 'SECRET_CLAIM',
-            sourceRefs: ['record-1'],
-          },
-        ],
-      },
+    const result = await runWithCodeModeFields(() =>
+      readStopped({
+        revision: 1,
+        objective: 'SECRET_OBJECTIVE',
+        status: 'complete',
+        turnCount: 2,
+        activeTimeMs: 10,
+        evidenceCheckpoint: {
+          checkpointId: 'checkpoint-1',
+          createdAt: 2,
+          claims: [
+            {
+              id: 'checkpoint-1:1',
+              proofKind: 'delivered_output' as const,
+              claim: 'SECRET_CLAIM',
+              sourceRefs: ['record-1'],
+            },
+          ],
+        },
+      }),
+    );
+    const output = String(result.llmContent);
+    expect(getCodeModeResultProjection(result)?.(output)).toEqual({
+      ...JSON.parse(output),
+      output,
     });
 
     expect(String(result.llmContent)).not.toContain('SECRET_OBJECTIVE');
@@ -577,30 +589,22 @@ describe('UpdateGoalTool', () => {
   });
 
   it('carries the blocker rules into the code-mode declaration', () => {
-    // The predicate is production's `isDeferredAndHidden`, true for this tool.
-    // With `tool_search` unavailable the exec declaration is the model's only
-    // surface, so the signature and its blocker rules have to survive there.
     const plan = planCodeModeBindings(
       [new UpdateGoalTool(makeConfig({}))],
-      () => true,
+      () => false,
     );
     const declaration = buildExecDescription(plan);
     expect(declaration).toContain('three consecutive Goal turns');
     expect(declaration).toContain('never for difficulty');
   });
 
-  it('routes the deferred Goal tool to the bridge in a default code-mode session', () => {
-    // The other corner, and the one production defaults to: the tool is
-    // deferred and `tool_search` is available, so the exec declaration drops
-    // its signature and points at the discovery path instead.
+  it('routes the deferred Goal tool to the catalog in a default code-mode session', () => {
     const plan = planCodeModeBindings(
       [new UpdateGoalTool(makeConfig({}))],
       () => true,
     );
-    const declaration = buildExecDescription(plan, true);
-    expect(declaration).toContain(
-      'Deferred tool signatures and descriptions are omitted below',
-    );
+    const declaration = buildExecDescription(plan);
+    expect(declaration).toContain('ALL_TOOLS.filter');
     expect(declaration).not.toContain('three consecutive Goal turns');
   });
 
@@ -1059,6 +1063,8 @@ describe('ProposeGoalTool', () => {
       getGoalRuntimeReady: async () => getGoalRuntime(),
       isTrustedFolder: () => true,
       getApprovalMode: () => ApprovalMode.DEFAULT,
+      getGoalProposalHostSupported: () => false,
+      isGoalProposalAvailable: () => true,
       hasPendingGoalProposal: () => parked !== undefined,
       setPendingGoalProposal,
       pending: () => parked,
@@ -1103,11 +1109,35 @@ describe('ProposeGoalTool', () => {
       .build(params)
       .getConfirmationDetails(new AbortController().signal);
 
+  it('declares ACP proposals up front but checks the turn before and after approval', async () => {
+    let armed = false;
+    const config = proposeConfig(idleRuntime().runtime, {
+      getGoalProposalHostSupported: () => true,
+      isGoalProposalAvailable: () => armed,
+    });
+    const tool = new ProposeGoalTool(config);
+    expect(tool.shouldDefer).toBe(false);
+    await expect(openDialog(config)).rejects.toThrow(
+      PROPOSE_GOAL_NO_TURN_MESSAGE,
+    );
+    armed = true;
+    const { invocation } = await confirm(
+      tool,
+      ToolConfirmationOutcome.ProceedOnce,
+    );
+    armed = false;
+    expect((await execute(invocation)).llmContent).toBe(
+      PROPOSE_GOAL_NO_TURN_MESSAGE,
+    );
+    expect(config.pending()).toBeUndefined();
+  });
+
   it('uses the canonical name, stays deferred, and always goes through the dialog', async () => {
     const tool = new ProposeGoalTool(proposeConfig(idleRuntime().runtime));
     expect(tool.name).toBe(ToolNames.PROPOSE_GOAL);
     expect(tool.displayName).toBe(ToolDisplayNames.PROPOSE_GOAL);
     expect(tool.shouldDefer).toBe(true);
+    expect(tool.alwaysListsWhenToUse).toBe(true);
 
     const invocation = tool.build({ objective });
     // Consent for an autonomous loop cannot come from a rule or an approval
@@ -1137,18 +1167,16 @@ describe('ProposeGoalTool', () => {
     ]) {
       expect(tool.description).toContain(fragment);
     }
-    const plan = planCodeModeBindings([tool], () => true);
+    const plan = planCodeModeBindings([tool], () => false);
     const declaration = buildExecDescription(plan);
     expect(declaration).toContain('Done when');
     expect(declaration).toContain(
       String(PROPOSE_GOAL_OBJECTIVE_MAX_CHARACTERS),
     );
-    // A default code-mode session has the bridge, so the signature moves out
-    // of the exec declaration and the discovery path is announced instead.
-    const bridged = buildExecDescription(plan, true);
-    expect(bridged).toContain(
-      'Deferred tool signatures and descriptions are omitted below',
+    const bridged = buildExecDescription(
+      planCodeModeBindings([tool], () => true),
     );
+    expect(bridged).toContain('ALL_TOOLS.filter');
     expect(bridged).not.toContain('Done when');
   });
 
