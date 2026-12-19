@@ -8,6 +8,7 @@ import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
   stageTranscriptRecency,
+  captureTranscriptIdentity,
   initializeSessionRecency,
   readSessionRecency,
   readSessionRecencyOutcomeAsync,
@@ -3765,6 +3766,12 @@ export class SessionService {
       options.onSidecarRead?.();
       return lookup.value;
     }
+    const transcript = this.getSessionFilePath(sessionId, state);
+    const staged = isBunRuntime() && lookup.kind === 'missing';
+    // Captured before the reads below; stageTranscriptRecency fences on it.
+    const observed = staged
+      ? await captureTranscriptIdentity(transcript)
+      : undefined;
     const item = await this.getSessionListItem(sessionId, state, false);
     signal?.throwIfAborted();
     if (!item) return undefined;
@@ -3776,18 +3783,17 @@ export class SessionService {
       item.startTime,
       prompt,
       options,
-      (fallback) => {
-        if (!isBunRuntime() || lookup.kind !== 'missing') {
-          return this.initializeSessionRecencyAt(sessionId, fallback, state);
-        }
-        return stageTranscriptRecency(
-          file,
-          fallback,
-          this.getSessionFilePath(sessionId, state),
-          this.getSessionFilePath(sessionId, 'active'),
-          signal,
-        );
-      },
+      (fallback) =>
+        staged
+          ? stageTranscriptRecency(
+              file,
+              fallback,
+              transcript,
+              this.getSessionFilePath(sessionId, 'active'),
+              observed,
+              signal,
+            )
+          : this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
   }
 

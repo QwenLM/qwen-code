@@ -233,16 +233,27 @@ function publishRecency(
   return readSessionRecency(filePath);
 }
 
+/**
+ * Identity of a transcript that a fallback timestamp will be derived from.
+ * Capture it before that read: {@link stageTranscriptRecency} fences on it.
+ */
+export async function captureTranscriptIdentity(
+  transcript: string,
+): Promise<fs.Stats | undefined> {
+  const stats = await fs.promises.lstat(transcript).catch(() => undefined);
+  return stats?.isFile() && stats.size ? stats : undefined;
+}
+
 export async function stageTranscriptRecency(
   filePath: string,
   timestamp: string,
   transcript: string,
   activeTranscript: string,
+  observed: fs.Stats | undefined,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const original = await fs.promises.lstat(transcript).catch(() => undefined);
   signal?.throwIfAborted();
-  if (!original?.isFile() || !original.size) return undefined;
+  if (!observed) return undefined;
   return stageSessionRecency(
     filePath,
     timestamp,
@@ -252,8 +263,8 @@ export async function stageTranscriptRecency(
         if (
           !current?.isFile() ||
           !current.size ||
-          current.ino !== original.ino ||
-          current.dev !== original.dev
+          current.ino !== observed.ino ||
+          current.dev !== observed.dev
         ) {
           return undefined;
         }
