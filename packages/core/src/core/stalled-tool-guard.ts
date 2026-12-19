@@ -105,11 +105,12 @@ export class StalledToolGuard {
         this.waitStarted = now;
         return;
       }
+      // A shell command prints the same thing while its side effects advance,
+      // so only a tool that reports status gives evidence here.
       if (
         started !== undefined &&
         now - started < 10_000 &&
-        (/(?:^|__)(?:get_status|check_status|check_progress)$/.test(name) ||
-          name === ToolNames.SHELL)
+        /(?:^|__)(?:get_status|check_status|check_progress)$/.test(name)
       ) {
         const next = { name, args, output };
         this.lastStatusAt = now;
@@ -167,13 +168,17 @@ export class StalledToolGuard {
       ];
       return { action: 'warn', reason };
     }
-    if (this.rounds === WARNING_ROUNDS + RECOVERY_ROUNDS)
+    if (this.rounds === WARNING_ROUNDS + RECOVERY_ROUNDS) {
+      // Summarizing takes far longer than the polling gap, so forgetting the
+      // last check keeps recovery latency from clearing the escalation.
+      this.lastStatusAt = undefined;
       return {
         action: 'compact',
         reason,
         instructions: `Preserve the original task, latest useful results and remaining blocker. Record why this sequence stalled. ${reason}`,
         continuation: `<system-reminder>Automatic compaction interrupted a stalled tool sequence. ${reason} Answer from the summary, change approach or explain the blocker.</system-reminder>`,
       };
+    }
     if (this.rounds >= WARNING_ROUNDS + 2 * RECOVERY_ROUNDS)
       return { action: 'stop', reason };
     return;

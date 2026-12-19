@@ -35,6 +35,24 @@ function sequence() {
   };
 }
 
+function waitSequence() {
+  const send = sequence();
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const launch = () =>
+    send(
+      'run_shell_command',
+      { command: 'sleep 295', is_background: true },
+      'Background shell started.\nid: ' + now,
+    );
+  const poll = (delay: number, status: string) => {
+    launch();
+    now += delay;
+    return send('get_status', { job: 'demo' }, status);
+  };
+  return { send, launch, poll, elapse: (ms: number) => (now += ms), clock };
+}
+
 it('only counts growing limits for the same complete search', () => {
   const send = sequence();
   const match = 'Found 1 match for pattern "log" in /src:\n---\na.ts:4: log()';
@@ -75,19 +93,8 @@ it('allows pagination and changes at already covered positions', () => {
 });
 
 it('recognizes immediate background waits with fresh IDs and allows paced checks', () => {
-  let now = 0;
-  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const { poll, clock } = waitSequence();
   try {
-    const send = sequence();
-    const poll = (delay: number, status: string) => {
-      send(
-        'run_shell_command',
-        { command: 'sleep 295', is_background: true },
-        'Background shell started.\nid: ' + now,
-      );
-      now += delay;
-      return send('get_status', { job: 'demo' }, status);
-    };
     for (let i = 0; i < 12; i++)
       expect(poll(30_000, 'running')).toBeUndefined();
     for (let i = 0; i < 12; i++) expect(poll(100, 'step ' + i)).toBeUndefined();
@@ -95,6 +102,34 @@ it('recognizes immediate background waits with fresh IDs and allows paced checks
       Array.from({ length: 7 }, () => poll(100, 'running')).filter(Boolean),
     ).toEqual(['warn']);
     expect(poll(100, 'done')).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('leaves a productive shell command after a rapid wait alone', () => {
+  const { send, launch, elapse, clock } = waitSequence();
+  try {
+    const actions = Array.from({ length: 12 }, () => {
+      launch();
+      elapse(100);
+      return send('run_shell_command', { command: 'node next.js' }, 'success');
+    });
+    expect(actions.filter(Boolean)).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('stops an unchanged wait loop even when the forced summary is slow', () => {
+  const { poll, elapse, clock } = waitSequence();
+  try {
+    expect(
+      Array.from({ length: 9 }, () => poll(100, 'running')).filter(Boolean),
+    ).toEqual(['warn', 'compact']);
+    elapse(30_000);
+    expect(poll(100, 'running')).toBeUndefined();
+    expect(poll(100, 'running')).toBe('stop');
   } finally {
     clock.mockRestore();
   }

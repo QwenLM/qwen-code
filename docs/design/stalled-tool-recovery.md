@@ -12,7 +12,7 @@ The shared chat checks a completed batch before automatic compaction. It pairs c
 
 - Reads must match the file, position and text of every line previously returned. New positions and changed lines break the streak. Changing a line invalidates earlier coverage of that file. The cache resets at a weighted size of 2,000,000 characters, charging 64 per line in addition to text and path. Individual outputs over 256,000 characters are skipped.
 - Searches require a larger limit, identical remaining arguments and the same complete match report. Truncation or an incomplete search gives no evidence.
-- A background sleep or explicit background wait must alternate with an unchanged status check. A gap of 10 seconds between the check and the next launch, or between launch and check, breaks the streak. Status checks alone do not qualify.
+- A background sleep or explicit background wait must alternate with an unchanged status check. Only a tool that reports status counts, so a command that does work is never read as a repeated check however stable its output is. A gap of 10 seconds between the check and the next launch, or between launch and check, breaks the streak; time spent summarizing inside the forced compaction does not count toward that gap. Status checks alone do not qualify.
 
 ## Recovery and acceptance
 
