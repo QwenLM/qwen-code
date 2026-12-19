@@ -627,12 +627,21 @@ describe('standalone-update', () => {
           recursive: true,
         });
         fs.mkdirSync(path.join(fixture, 'qwen-code', 'lib'));
+        // Run the real interpreter without packing its entire binary into every archive.
+        const interpreter = options.interpreterPath
+          ? `#!/bin/sh\nexec '${options.interpreterPath.replaceAll("'", "'\\''")}' "$@"\n`
+          : `#!/bin/sh\nif [ "$1" = "-e" ]; then\n  printf '%s\\n' '${options.interpreterIdentity ?? JSON.stringify({ runtime, platform: fixtureTarget.split('-')[0], arch: fixtureTarget.split('-')[1] })}'\n  exit ${options.interpreterExitCode ?? 0}\nfi\n${aot ? 'exit 1' : `printf '%s\\n' '${options.reportedVersion ?? '1.2.3'}'`}\n`;
         fs.writeFileSync(
           path.join(fixture, 'qwen-code', runtime, 'bin', runtime),
-          `#!/bin/sh\nif [ "$1" = "-e" ]; then\n  printf '%s\\n' '${options.interpreterIdentity ?? JSON.stringify({ runtime, platform: fixtureTarget.split('-')[0], arch: fixtureTarget.split('-')[1] })}'\n  exit ${options.interpreterExitCode ?? 0}\nfi\n${aot ? 'exit 1' : `printf '%s\\n' '${options.reportedVersion ?? '1.2.3'}'`}\n`,
+          interpreter,
           { mode: 0o755 },
         );
-        fs.writeFileSync(path.join(fixture, 'qwen-code', 'lib', 'cli.js'), '');
+        fs.writeFileSync(
+          path.join(fixture, 'qwen-code', 'lib', 'cli.js'),
+          options.interpreterPath
+            ? (options.cliSource ?? 'console.log("1.2.3");')
+            : '',
+        );
         // The shipped launcher execs lib/cli-entry.js; `entryless` stages a
         // repacked archive without it.
         if (!options.entryless) {
@@ -674,32 +683,10 @@ describe('standalone-update', () => {
           );
         }
       }
-      if (options.interpreterPath) {
-        const interpreter = path.join(
-          fixture,
-          'qwen-code',
-          runtime,
-          'bin',
-          runtime,
-        );
-        fs.copyFileSync(options.interpreterPath, interpreter);
-        fs.chmodSync(interpreter, 0o755);
-        fs.writeFileSync(
-          path.join(fixture, 'qwen-code', 'lib', 'cli.js'),
-          options.cliSource ?? 'console.log("1.2.3");',
-        );
-      }
       const archivePath = path.join(tempDir, 'release.tar.gz');
-      // Keep a real gzip stream without recompressing the host executable
-      // for every smoke case. Stream the larger fixture from disk.
-      await tar.c(
-        {
-          gzip: options.interpreterPath ? { level: 0 } : true,
-          cwd: fixture,
-          file: archivePath,
-        },
-        ['qwen-code'],
-      );
+      await tar.c({ gzip: true, cwd: fixture, file: archivePath }, [
+        'qwen-code',
+      ]);
       const hash = createHash('sha256');
       for await (const chunk of fs.createReadStream(archivePath)) {
         hash.update(chunk);
