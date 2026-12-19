@@ -329,6 +329,7 @@ describe('settings presentation aliases', () => {
       'setting:image-model': 'imageModel',
       'setting:worktree-root': 'worktree.root',
       'setting:worktree-retention': 'worktree.maxRetained',
+      'setting:worktree-clean-archived': 'worktree.cleanArchived',
     } satisfies Record<string, string>;
     const settingIds = WEB_SHELL_SETTING_ITEM_IDS.filter((id) =>
       id.startsWith('setting:'),

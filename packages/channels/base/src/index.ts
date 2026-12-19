@@ -273,11 +273,15 @@ export {
   managedChannelEntryDir,
 } from './managed-ledger-store.js';
 export {
+  MANAGED_INSTANCE_REFUSAL_DROP_LIMIT,
+  MANAGED_INSTANCE_SCOPED_REFUSALS,
   MANAGED_MAX_POLL_INTERVAL,
   MANAGED_MIN_POLL_INTERVAL,
   MANAGED_PENDING_LIMIT,
   MANAGED_RECENT_LIMIT,
   ManagedChannelDriver,
+  isManagedDeterministicInboundRefusal,
+  isManagedRegistrationRefusal,
   isManagedSenderAllowed,
   isValidManagedCredential,
   managedPersistErrorText,
