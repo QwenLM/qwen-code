@@ -138,6 +138,8 @@ import {
   DaemonStatusWorkspaceDiagnosticsSwitch,
   resolveDiagnosticsWorkspaceId,
 } from './DaemonStatusAcpDiagnostics';
+import { DaemonPerfSummaryCard } from './DaemonPerfSummaryCard';
+import type { DaemonWorkspaceRuntimeStopClient } from './daemon-ops/WorkspaceRuntimeStopAction';
 import { Card, Row, levelClass } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
@@ -1253,6 +1255,9 @@ function DaemonStatusDialogInner({
     ? undefined
     : (workspace as { client?: DaemonUpdateStatusClient }).client;
   const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const runtimeStopClient = (
+    workspace as { client?: DaemonWorkspaceRuntimeStopClient }
+  ).client;
   const mountedRef = useRef(true);
   useEffect(() => {
     // Reset on mount: StrictMode replays mount→unmount→mount and the ref
@@ -1494,7 +1499,8 @@ function DaemonStatusDialogInner({
     fullReport !== undefined &&
     (!summaryReport ||
       isFullReportFresher(summaryTs, fullTs, Boolean(summary.error)));
-  const overloadReport = fullFresherThanSummary ? fullReport : report;
+  const overloadReport =
+    fullFresherThanSummary && fullTargetMatchesSelection ? fullReport : report;
   const liveLoadAdmission = overloadReport?.runtime.loadAdmission;
 
   // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
@@ -2530,9 +2536,15 @@ function DaemonStatusDialogInner({
             />
 
             <MemoryPressureCard
-              processMemory={runtime.process}
-              runtimeMemory={runtime.memory}
-              hostMemory={runtime.hostMemory}
+              processMemory={
+                resolvedOverloadReport.runtime.process ?? runtime.process
+              }
+              runtimeMemory={
+                resolvedOverloadReport.runtime.memory ?? runtime.memory
+              }
+              hostMemory={
+                resolvedOverloadReport.runtime.hostMemory ?? runtime.hostMemory
+              }
               memoryLimits={limits.memory}
             />
 
@@ -2629,7 +2641,11 @@ function DaemonStatusDialogInner({
               </div>
             </Card>
 
-            <WorkspacesCard workspaces={report.workspaces} />
+            <WorkspacesCard
+              workspaces={report.workspaces}
+              runtimeStopClient={runtimeStopClient}
+              onRuntimeStopped={refreshAll}
+            />
 
             <ChannelWorkersCard
               workers={runtime.channelWorkers}
@@ -2711,6 +2727,9 @@ function DaemonStatusDialogInner({
                 />
               </Card>
             )}
+          <DaemonPerfSummaryCard
+            perf={resolvedOverloadReport.runtime.perf ?? report.runtime.perf}
+          />
           <MetricsCharts
             series={report.runtime.metrics?.series ?? []}
             requestedGroup={metricsGroupRequest}

@@ -110,7 +110,7 @@ import {
   rejectPendingSkill,
   type PendingSkill,
 } from './pending-skills.js';
-import type { AutoMemoryDocumentCache } from './scan.js';
+import { getSharedAutoMemoryDocumentCache } from './recall-scan-cache.js';
 import type { MemoryBodyCoverage } from './search-memory.js';
 import {
   runMemoryMetadataMigration,
@@ -786,7 +786,6 @@ export class MemoryManager {
   >();
   private readonly exhaustedBodyRefsInCurrentTurn = new Set<string>();
   private readonly searchMemoryRequestsInCurrentTurn = new Set<string>();
-  private readonly recallDocumentCache: AutoMemoryDocumentCache = new Map();
 
   constructor(sessionScanner: SessionScannerFn = defaultSessionScanner) {
     this.sessionScanner = sessionScanner;
@@ -3070,7 +3069,8 @@ export class MemoryManager {
   ): Promise<RelevantAutoMemoryPromptResult> {
     return resolveRelevantAutoMemoryPromptForQuery(projectRoot, query, {
       ...options,
-      documentCache: this.recallDocumentCache,
+      documentCache:
+        options.documentCache ?? getSharedAutoMemoryDocumentCache(),
     });
   }
 
@@ -3149,7 +3149,6 @@ export class MemoryManager {
   resetMemoryBodyStateForSession(): void {
     this.bodyPresentVersionsInHistory.clear();
     this.bodyCoverageInHistory.clear();
-    this.recallDocumentCache.clear();
     this.resetExhaustedBodyRefsForCurrentTurn();
   }
 
