@@ -96,6 +96,16 @@ export function mergePrSessionLinkMaps(
   return merged;
 }
 
+function mergeDefinedActivityFields(
+  base: DaemonSessionPrActivity,
+  overlay: DaemonSessionPrActivity,
+): DaemonSessionPrActivity {
+  const definedOverlay = Object.fromEntries(
+    Object.entries(overlay).filter(([, value]) => value !== undefined),
+  ) as Partial<DaemonSessionPrActivity>;
+  return { ...base, ...definedOverlay };
+}
+
 function pickNewerActivity(
   current: DaemonSessionPrActivity | undefined,
   candidate: DaemonSessionPrActivity,
@@ -103,11 +113,16 @@ function pickNewerActivity(
   if (!current) return candidate;
   const currentTs = Date.parse(current.observedAt ?? '');
   const candidateTs = Date.parse(candidate.observedAt ?? '');
-  if (
-    !Number.isNaN(candidateTs) &&
-    (Number.isNaN(currentTs) || candidateTs > currentTs)
-  ) {
+  if (Number.isNaN(candidateTs)) {
+    return Number.isNaN(currentTs)
+      ? mergeDefinedActivityFields(current, candidate)
+      : current;
+  }
+  if (Number.isNaN(currentTs) || candidateTs > currentTs) {
     return candidate;
+  }
+  if (candidateTs === currentTs) {
+    return mergeDefinedActivityFields(current, candidate);
   }
   return current;
 }

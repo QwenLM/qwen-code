@@ -115,14 +115,33 @@ export function enrichGitHubPullRequestsWithActivity(
       activityMatchesHead &&
       typeof activity.unresolvedReviewThreads === 'number'
         ? activity.unresolvedReviewThreads
-        : undefined;
+        : pr.unresolvedReviewThreads;
 
-    const verification =
+    const existingVerification =
+      pr.verification &&
+      effectiveHead &&
+      matchesHexShaPrefix(pr.verification.headSha, effectiveHead)
+        ? pr.verification
+        : undefined;
+    const candidateVerification =
       activity.verification &&
       effectiveHead &&
       matchesHexShaPrefix(activity.verification.headSha, effectiveHead)
         ? activity.verification
         : undefined;
+    const verification = (() => {
+      if (!candidateVerification) return existingVerification;
+      if (!existingVerification) return candidateVerification;
+      const existingTs = Date.parse(existingVerification.updatedAt ?? '');
+      const candidateTs = Date.parse(candidateVerification.updatedAt ?? '');
+      if (
+        !Number.isNaN(candidateTs) &&
+        (Number.isNaN(existingTs) || candidateTs >= existingTs)
+      ) {
+        return candidateVerification;
+      }
+      return existingVerification;
+    })();
 
     return {
       ...pr,

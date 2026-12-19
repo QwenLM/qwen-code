@@ -79,6 +79,8 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
     const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
     const HEAD_B = 'b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3';
     const HEAD_C = 'c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+    const HEAD_D = 'd4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5';
+    const SAME_TS = '2026-12-19T00:05:00Z';
 
     const openPrs: DaemonGitHubPullRequest[] = [
       {
@@ -93,7 +95,7 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
         state: 'open',
         reviewDecision: 'approved',
         checks: 'passing',
-        updatedAt: 1_700_000_300,
+        updatedAt: 1_700_000_400,
       },
       {
         number: 502,
@@ -107,11 +109,11 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
         state: 'open',
         reviewDecision: 'approved',
         checks: 'passing',
-        updatedAt: 1_700_000_200,
+        updatedAt: 1_700_000_300,
       },
       {
         number: 503,
-        title: 'Sandboxed verification failed PR',
+        title: 'Session-linked verification failed PR',
         url: 'https://github.com/o/r/pull/503',
         author: 'carol',
         headRefName: 'feat/verify-fail',
@@ -121,7 +123,26 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
         state: 'open',
         reviewDecision: 'approved',
         checks: 'passing',
+        updatedAt: 1_700_000_200,
+      },
+      {
+        number: 504,
+        title: 'Unbound PR enriched server-side from PR watch store',
+        url: 'https://github.com/o/r/pull/504',
+        author: 'dave',
+        headRefName: 'feat/unbound-verify-fail',
+        baseRefName: 'main',
+        headSha: HEAD_D,
+        mergeable: 'mergeable',
+        state: 'open',
+        reviewDecision: 'approved',
+        checks: 'passing',
         updatedAt: 1_700_000_100,
+        verification: {
+          status: 'failed',
+          headSha: HEAD_D.slice(0, 7),
+          updatedAt: SAME_TS,
+        },
       },
     ];
 
@@ -143,7 +164,7 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
             : openPrs,
       }),
     );
-    listWorkspaceSessions.mockResolvedValue([]);
+    // Realistic production payload: stripped legacy /pr-links entry and full /sessions entry share identical observedAt.
     listPrLinks.mockResolvedValue({
       partial: false,
       links: [
@@ -153,17 +174,38 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
           kind: 'binding',
           role: 'fix',
           activity: {
-            observedAt: '2026-12-19T00:05:00Z',
-            headSha: HEAD_C,
-            verification: {
-              status: 'failed',
-              headSha: HEAD_C.slice(0, 7),
-              updatedAt: '2026-12-19T00:05:00Z',
-            },
+            observedAt: SAME_TS,
+            checks: 'passing',
+            mergeable: 'mergeable',
           },
         },
       ],
     });
+    listWorkspaceSessions.mockResolvedValue([
+      {
+        sessionId: 'sess-503',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 503,
+            url: 'https://github.com/o/r/pull/503',
+            state: 'open',
+            activity: {
+              observedAt: SAME_TS,
+              headSha: HEAD_C,
+              checks: 'passing',
+              mergeable: 'mergeable',
+              unresolvedReviewThreads: 1,
+              verification: {
+                status: 'failed',
+                headSha: HEAD_C.slice(0, 7),
+                updatedAt: SAME_TS,
+              },
+            },
+          },
+        ],
+      },
+    ]);
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -177,13 +219,18 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
     });
     await flush();
 
-    // Badges render directly on affected rows.
+    // Badges render directly on affected rows (wire conflict, equal-timestamp session verification, and unbound server-enriched verification).
     expect(
       container.querySelector('[data-testid="github-pr-conflict-badge-502"]'),
     ).not.toBeNull();
     expect(
       container.querySelector(
         '[data-testid="github-pr-verification-failed-badge-503"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="github-pr-verification-failed-badge-504"]',
       ),
     ).not.toBeNull();
     expect(
@@ -203,18 +250,18 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
       ).map((el) => el.getAttribute('data-testid')),
     ).toEqual(['github-pr-row-501']);
 
-    // Needs attention includes both #502 (conflicting) and #503 (verification failed).
+    // Needs attention includes #502 (conflicting), #503 (session verification failed), and #504 (unbound watch-store verification failed).
     const attentionFilter = container.querySelector<HTMLButtonElement>(
       '[data-testid="github-prs-filter-attention"]',
     )!;
-    expect(attentionFilter.textContent).toContain('2');
+    expect(attentionFilter.textContent).toContain('3');
     act(() => attentionFilter.click());
     await flush();
     expect(
       Array.from(
         container.querySelectorAll('[data-testid^="github-pr-row-"]'),
       ).map((el) => el.getAttribute('data-testid')),
-    ).toEqual(['github-pr-row-502', 'github-pr-row-503']);
+    ).toEqual(['github-pr-row-502', 'github-pr-row-503', 'github-pr-row-504']);
 
     // Switching from ready_to_merge to Merged state resets quickFilter to all so merged PRs stay visible.
     act(() => readyFilter.click());

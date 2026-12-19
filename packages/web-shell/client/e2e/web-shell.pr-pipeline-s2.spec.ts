@@ -384,7 +384,7 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
         },
         {
           number: 603,
-          title: 'Verification failed PR',
+          title: 'Verification failed PR (session-linked, equal-ts tie)',
           url: 'https://github.com/o/r/pull/603',
           author: 'carol',
           headRefName: 'feat/verify-fail',
@@ -395,6 +395,25 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
           reviewDecision: 'approved',
           checks: 'passing',
           updatedAt: 1_800_000_100,
+        },
+        {
+          number: 604,
+          title: 'Unbound PR enriched from watch store',
+          url: 'https://github.com/o/r/pull/604',
+          author: 'dave',
+          headRefName: 'feat/unbound-verify-fail',
+          baseRefName: 'main',
+          headSha: '4444444444444444444444444444444444444444',
+          mergeable: 'mergeable',
+          state: 'open',
+          reviewDecision: 'approved',
+          checks: 'passing',
+          updatedAt: 1_800_000_050,
+          verification: {
+            status: 'failed',
+            headSha: '4444444',
+            updatedAt: now,
+          },
         },
       ],
     },
@@ -407,6 +426,8 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
       activity: {
         observedAt: now,
         headSha: HEAD_3,
+        checks: 'passing',
+        mergeable: 'mergeable',
         verification: {
           status: 'failed',
           headSha: HEAD_3.slice(0, 7),
@@ -419,6 +440,7 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
+  // Mirror stripped legacy /pr-links payload sharing identical observedAt with session summary.
   await page.route(/\/workspaces\/[^/]+\/pr-links(?:\?.*)?$/, (route) =>
     route.fulfill({
       json: {
@@ -429,7 +451,11 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
             sessionId: scenario.sessionId,
             kind: 'binding',
             role: 'fix',
-            activity: scenario.sessions[0]!.prs![0]!.activity,
+            activity: {
+              observedAt: now,
+              checks: 'passing',
+              mergeable: 'mergeable',
+            },
           },
         ],
       },
@@ -448,15 +474,20 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
   await expect(
     page.getByTestId('github-pr-verification-failed-badge-603'),
   ).toBeVisible();
+  await expect(
+    page.getByTestId('github-pr-verification-failed-badge-604'),
+  ).toBeVisible();
 
   await page.getByTestId('github-prs-filter-ready_to_merge').click();
   await expect(page.getByTestId('github-pr-row-601')).toBeVisible();
   await expect(page.getByTestId('github-pr-row-602')).toHaveCount(0);
   await expect(page.getByTestId('github-pr-row-603')).toHaveCount(0);
+  await expect(page.getByTestId('github-pr-row-604')).toHaveCount(0);
 
   await page.getByTestId('github-prs-filter-attention').click();
   await expect(page.getByTestId('github-pr-row-602')).toBeVisible();
   await expect(page.getByTestId('github-pr-row-603')).toBeVisible();
+  await expect(page.getByTestId('github-pr-row-604')).toBeVisible();
   await expect(page.getByTestId('github-pr-row-601')).toHaveCount(0);
 
   expect(pageErrors).toEqual([]);

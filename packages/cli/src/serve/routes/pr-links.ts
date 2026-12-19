@@ -48,8 +48,10 @@ export function safePrLink(
     url: `${url.origin}/${match[1]}/pull/${pr.number}`,
     activity: activity && {
       observedAt: activity.observedAt,
+      ...(activity.headSha ? { headSha: activity.headSha } : {}),
       checks: activity.checks,
       mergeable: activity.mergeable,
+      ...(activity.verification ? { verification: activity.verification } : {}),
       ...(activity.commentsObservedAt &&
       activity.commentsObservedAt === activity.observedAt
         ? {

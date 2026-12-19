@@ -79,6 +79,29 @@ it('restores an omitted zero only for a current thread sample', () => {
   expect(count(undefined, 3)).toBeUndefined();
 });
 
+it('forwards headSha and verification in safePrLink activity when present', () => {
+  const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const verification = {
+    status: 'failed' as const,
+    reason: 'findings' as const,
+    headSha: 'a1b2c3d',
+    updatedAt: '2026-12-19T00:05:00.000Z',
+  };
+  const link = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: {
+      observedAt: '2026-12-19T00:05:00.000Z',
+      headSha,
+      checks: 'passing',
+      mergeable: 'mergeable',
+      verification,
+    },
+  });
+  expect(link?.activity?.headSha).toBe(headSha);
+  expect(link?.activity?.verification).toEqual(verification);
+});
+
 describe('Verify-only links', () => {
   let root: string;
   beforeEach(async () => {

@@ -154,4 +154,73 @@ describe('github-prs-session-links', () => {
       merged.get('https://github.com/o/r/pull/50')?.verification?.status,
     ).toBe('failed');
   });
+
+  it('merges defined fields on an equal observedAt timestamp tie so stripped pr-links entries never erase session verification or unresolved threads', () => {
+    const sameTs = '2026-12-19T00:05:00Z';
+    const headSha = 'a'.repeat(40);
+    // Realistic legacy safePrLink shape: omits headSha, verification, unresolvedReviewThreads.
+    const fromStrippedLinks = indexPrActivitiesFromLinks([
+      {
+        url: 'https://github.com/o/r/pull/51',
+        sessionId: 's1',
+        activity: {
+          observedAt: sameTs,
+          checks: 'passing',
+          mergeable: 'mergeable',
+        },
+      },
+    ]);
+    const fromFullSessions = indexPrActivitiesFromSessions([
+      {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 51,
+            url: 'https://github.com/o/r/pull/51',
+            state: 'open',
+            activity: {
+              observedAt: sameTs,
+              headSha,
+              checks: 'passing',
+              unresolvedReviewThreads: 2,
+              verification: {
+                status: 'failed',
+                headSha: headSha.slice(0, 7),
+                updatedAt: sameTs,
+              },
+            },
+          },
+        ],
+      },
+    ]);
+
+    const mergedLinksFirst = mergePrActivityMaps(
+      fromStrippedLinks,
+      fromFullSessions,
+    );
+    expect(
+      mergedLinksFirst.get('https://github.com/o/r/pull/51'),
+    ).toMatchObject({
+      observedAt: sameTs,
+      headSha,
+      mergeable: 'mergeable',
+      unresolvedReviewThreads: 2,
+      verification: expect.objectContaining({ status: 'failed' }),
+    });
+
+    const mergedSessionsFirst = mergePrActivityMaps(
+      fromFullSessions,
+      fromStrippedLinks,
+    );
+    expect(
+      mergedSessionsFirst.get('https://github.com/o/r/pull/51'),
+    ).toMatchObject({
+      observedAt: sameTs,
+      headSha,
+      mergeable: 'mergeable',
+      unresolvedReviewThreads: 2,
+      verification: expect.objectContaining({ status: 'failed' }),
+    });
+  });
 });

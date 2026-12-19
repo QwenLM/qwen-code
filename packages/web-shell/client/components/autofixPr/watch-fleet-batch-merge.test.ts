@@ -487,12 +487,14 @@ describe('watch-fleet-batch-merge', () => {
   });
 
   it('refuses Auto-Merge fallback when repo disallows it or merge error is non-fallback-eligible', async () => {
+    // Include overlap messages containing both an eligible keyword (405/blocked/protected branch/not mergeable)
+    // and an excluded reason so exclusion branches are load-bearing.
     const nonEligibleErrors = [
-      'Merge conflict in src/app.ts',
-      'Head branch was modified since review',
-      'Expected head SHA mismatch',
-      'Pull request is still draft',
-      'Pull request is not open',
+      '405 Merge conflict on protected branch',
+      'blocked: Head branch was modified since review',
+      'protected branch: Expected head SHA mismatch',
+      'not mergeable: Pull request is still draft',
+      '405 blocked: Pull request is not open',
       '500 Internal server error',
     ];
     const client: BatchMergeClient = {

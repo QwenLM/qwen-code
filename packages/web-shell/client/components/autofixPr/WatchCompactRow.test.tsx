@@ -484,11 +484,10 @@ describe('WatchCompactRow', () => {
     expect(details()).toBeNull();
   });
 
-  it('includes Verification failed text in catalog-only activity summary when hasFailingVerification is set', async () => {
+  it('includes Verification failed text in collapsed catalog-only activity meta when hasFailingVerification is set', async () => {
     await render(
       <WatchCompactRow
         kind="catalog-only"
-        defaultExpanded
         item={makeCatalogItem({
           bucket: 'needs_human',
           hasFailingVerification: true,
@@ -500,7 +499,8 @@ describe('WatchCompactRow', () => {
         })}
       />,
     );
+    // Collapsed row has no expanded WatchFleetPrBadges, so text must come from activityParts meta.
+    expect(details()).toBeNull();
     expect(row()?.textContent).toContain('Verification failed');
-    expect(details()?.textContent).toContain('Verification failed');
   });
 });
