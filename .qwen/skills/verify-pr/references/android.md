@@ -192,6 +192,15 @@ matrix row. Without run evidence, label the coverage assessment as inferred.
   the legacy `shared_prefs` file with `run-as … cp` and launch once), then
   `adb install -r` the head APK over it. `-r` keeps the app data.
 
+## Measured emulator and instrumentation tips
+
+- After connecting, check `getprop ro.boot.qemu.avd_name`. An occupied `-port`
+  makes the emulator bind a random port silently (#12127).
+- Under host load use `-no-window -gpu host -cores 4` and hide error dialogs
+  (#12126).
+- Run `svc power stayon true` before a long `am instrument`.
+- Pass `adb shell "run-as <pkg> sh -c '…'"` as one string (#12130 round 3).
+
 ## Mutation runs
 
 Reuse one dedicated scratch checkout for incremental builds. Before each row,

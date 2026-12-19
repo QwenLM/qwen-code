@@ -3123,6 +3123,19 @@ or contract version too.
   finding. Probe the **default** path of manual dispatch/config combinations
   (what happens when an operator submits the pre-filled form as-is), not
   just the documented happy path.
+- **Managed Agent / Hosted stack (`packages/managed-agent-server/`)**: read
+  [the Managed Agent verification recipe](references/managed-agent.md) for the
+  fat-jar broker identity check, private Maven repositories, local durable
+  stack flags, proxy/JDI/JFR taps, MySQL/MariaDB differences, and
+  cross-language contract sweeps.
+- **Daemon, ACP, and CLI rigs**: read
+  [the daemon verification recipes](references/daemon-rigs.md) for capturing
+  ACP child traffic, injecting into unbundled daemon services, proxy allowlist
+  fakes, headless stdin, and scripted fake-model rules.
+- **Windows-specific PRs**: read
+  [the Windows verification recipe](references/windows.md) for the Windows CI
+  trigger gap, fork-based `windows-2022` A/B probes, ConPTY quoting, and
+  environment-name lookup behavior.
 - **Web Shell (`packages/web-shell/`)**: read
   [the Web Shell verification recipes](references/web-shell.md) for daemon
   capability fallbacks, partial settings writes, channel sessions, and model
