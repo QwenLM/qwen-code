@@ -14,6 +14,7 @@ import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
 import { strictWatchCheckout } from './strict-watch-owner.js';
 
 const readGhConfiguredHostsMock = vi.hoisted(() => vi.fn());
+const readGhConfiguredUsersMock = vi.hoisted(() => vi.fn());
 const scanWorkspaceBindingsMock = vi.hoisted(() => vi.fn());
 const admitSessionPromptMock = vi.hoisted(() => vi.fn());
 const cloneWorktreesOfMock = vi.hoisted(() => vi.fn());
@@ -35,6 +36,8 @@ const changeLinkMock = vi.hoisted(() =>
 
 vi.mock('./pr-watch-gh-hosts.js', () => ({
   readGhConfiguredHosts: readGhConfiguredHostsMock,
+  readGhConfiguredUsers: (...args: unknown[]) =>
+    readGhConfiguredUsersMock(...args),
 }));
 vi.mock('../routes/session-pr-bindings.js', () => ({
   scanWorkspaceBindings: scanWorkspaceBindingsMock,
@@ -155,6 +158,7 @@ describe('createPrWatchDeps', () => {
     coordinator = new SessionArchiveCoordinator();
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pr-watch-deps-'));
     readGhConfiguredHostsMock.mockReturnValue(new Set<string>());
+    readGhConfiguredUsersMock.mockReturnValue(new Map<string, string>());
     scanWorkspaceBindingsMock.mockResolvedValue(false);
     cloneWorktreesOfMock.mockResolvedValue([]);
     // Identity: for the single-root fixtures this matches the real fallback,
@@ -283,6 +287,62 @@ describe('createPrWatchDeps', () => {
     expect(depsA.watch.watchDir).not.toBe(depsB.watch.watchDir);
     expect(depsA.watch.watchDir).not.toBe(subscribed.watch.watchDir);
     expect(depsB.watch.watchDir).not.toBe(subscribed.watch.watchDir);
+  });
+
+  it('wires resolveSelfComments to gh hosts user and local autofix state', async () => {
+    const workspaceCwd = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'pr-watch-deps-self-'),
+    );
+    try {
+      readGhConfiguredUsersMock.mockReturnValue(
+        new Map([['github.com', 'gh-viewer']]),
+      );
+      const sessionRuntimeBaseDir = path.join(workspaceCwd, '.qwen-runtime');
+      const autofixState = state({
+        viewer: 'state-viewer',
+        postedCommentIds: ['IC_local_posted'],
+        preparedAt: '2026-12-17T10:00:00.000Z',
+        watch: {
+          every: 10,
+          reply: true,
+          instructions: '',
+          task: 'a1b2c3d4e5f6',
+        },
+      });
+      const paths = autofixPrPaths(workspaceCwd, 42);
+      await fs.mkdir(path.dirname(paths.statePath), { recursive: true });
+      await fs.writeFile(paths.statePath, JSON.stringify(autofixState));
+      const expected = expectedAutofixTask(autofixState, autofixState.watch!)!;
+      await Storage.runWithResolvedRuntimeBaseDir(sessionRuntimeBaseDir, () =>
+        writeCronTasks(workspaceCwd, [
+          {
+            id: 'cron-autofix-42',
+            cron: '*/10 * * * *',
+            prompt: expected.prompt,
+            gate: expected.gate,
+            recurring: true,
+            enabled: true,
+            sessionId: autofixState.sessionId,
+            createdAt: Date.parse('2026-12-17T10:00:00.000Z'),
+            lastFiredAt: null,
+          },
+        ]),
+      );
+      const deps = build({
+        runtimes: [runtime({ workspaceCwd, sessionRuntimeBaseDir })],
+      });
+      const ctx = await deps.watch.resolveSelfComments?.({
+        host: 'github.com',
+        repo: 'o/r',
+        number: 42,
+      });
+      expect(ctx?.logins).toEqual(
+        expect.arrayContaining(['gh-viewer', 'state-viewer']),
+      );
+      expect(ctx?.commentIds.has('IC_local_posted')).toBe(true);
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+    }
   });
 
   it('maps a channel base URL to the bare web host', () => {
