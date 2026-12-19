@@ -48,6 +48,7 @@ import {
   type EditableNotebookCellType,
   type NotebookCell,
   type NotebookCellType,
+  type NotebookNumberSources,
 } from '../utils/notebook.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { ToolErrorType } from './tool-error.js';
@@ -213,9 +214,10 @@ export function applyNotebookEdit(
   rawContent: string,
   params: NotebookEditToolParams,
 ): NotebookEditResult {
+  const numberSources: NotebookNumberSources = new Map();
   let notebook: ReturnType<typeof parseNotebook>;
   try {
-    notebook = parseNotebook(rawContent);
+    notebook = parseNotebook(rawContent, numberSources);
   } catch (error) {
     throw new NotebookEditError(
       error instanceof Error ? error.message : String(error),
@@ -239,7 +241,11 @@ export function applyNotebookEdit(
     const structuralEdit = mode === 'insert' || mode === 'delete';
     return {
       ...result,
-      updatedContent: serializeNotebook(updatedNotebook, jsonFormat),
+      updatedContent: serializeNotebook(
+        updatedNotebook,
+        jsonFormat,
+        numberSources,
+      ),
       requiresReadAfterWrite:
         structuralEdit &&
         !(originalHasStableCellIds && hasStableCellIds(updatedNotebook)),
