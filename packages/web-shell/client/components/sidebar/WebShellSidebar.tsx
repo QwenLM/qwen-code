@@ -9475,6 +9475,8 @@ export function WebShellSidebar({
       {statusBadge}
     </button>
   );
+  const searchManagedSnapshot =
+    managedWorkspaces && !sectionView ? managedSidebarSnapshot : undefined;
   const phoneDrawerClose = phoneNav && !moreOpen && collapseControl && (
     <span className={styles.mobileDrawerClose}>{collapseControl}</span>
   );
@@ -9498,11 +9500,14 @@ export function WebShellSidebar({
           qualified={workspaceQualifiedRestCoreEnabled}
           restoreFocus={searchTriggerRef.current}
           customContent={sessionContent}
-          managedCandidates={
-            managedWorkspaces && !sectionView
-              ? managedSidebarSnapshot?.searchCandidates
-              : undefined
-          }
+          managedCandidates={searchManagedSnapshot?.searchCandidates}
+          managedActive={Boolean(
+            searchManagedSnapshot && !currentSessionActive,
+          )}
+          activeManagedWorkspaceId={searchManagedSnapshot?.activeWorkspaceId}
+          managedLoading={searchManagedSnapshot?.searchLoading}
+          managedFailed={searchManagedSnapshot?.searchFailed}
+          onRetryManaged={searchManagedSnapshot?.onRetrySearch}
           additionalContent={
             managedWorkspaces && !sectionView && !managedSidebarSnapshot ? (
               <div ref={setManagedSearchSlot} />
