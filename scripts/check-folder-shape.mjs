@@ -554,10 +554,7 @@ function collectNetAddedDirectories(statuses, extraAdded = []) {
     if (!isMeasuredProductionFile(filePath)) continue;
     const status = statuses.get(filePath);
     if (status === 'D') {
-      const bucket = byDir.get(repoDirOf(filePath));
-      if (bucket) {
-        bucket.deletedFiles = bucket.deletedFiles.filter((p) => p !== filePath);
-      }
+      bucketFor(repoDirOf(filePath)).addedFiles.push(filePath);
       continue;
     }
     if (!status) bucketFor(repoDirOf(filePath)).addedFiles.push(filePath);
@@ -754,7 +751,14 @@ export async function main({
       failUsage(`--report cannot be combined with ${conflicting.join(', ')}`);
       return;
     }
-    const report = buildRepoReport(scanProductionDirectories(repoRoot));
+    let report;
+    try {
+      report = buildRepoReport(scanProductionDirectories(repoRoot));
+    } catch (error) {
+      const reason = String(error?.message ?? error).split('\n')[0];
+      failUsage(`could not build report (${reason})`);
+      return;
+    }
     console.log(
       args.json ? JSON.stringify(report, null, 2) : renderReport(report),
     );

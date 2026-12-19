@@ -906,6 +906,39 @@ describe('check-folder-shape boundary and review regressions', () => {
     }
   });
 
+  it('flags a deleted tracked symlink recreated as an untracked regular file', () => {
+    if (process.platform === 'win32') return;
+    const { tmp, git, runCli } = createTempGitFixture(
+      'folder-shape-wt-symlink-',
+    );
+    try {
+      const dir = join(tmp, 'packages/core/src/d');
+      mkdirSync(dir, { recursive: true });
+      for (let i = 1; i <= HARD_DIR_FILES; i++) {
+        writeFileSync(join(dir, `h${i}.ts`), `export const h${i} = ${i};\n`);
+      }
+      symlinkSync('h1.ts', join(dir, 'link.ts'));
+      git('add', '.');
+      git('commit', '-m', 'base');
+
+      git('rm', '--cached', 'packages/core/src/d/link.ts');
+      rmSync(join(dir, 'link.ts'));
+      writeFileSync(join(dir, 'link.ts'), 'export const link = 1;\n');
+
+      const res = runCli(['--strict', '--json']);
+      expect(res.status, res.stderr).toBe(1);
+      expect(JSON.parse(res.stdout).hard).toEqual([
+        expect.objectContaining({
+          dir: 'packages/core/src/d',
+          fileCount: HARD_DIR_FILES + 1,
+          netAdded: 1,
+        }),
+      ]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('runs --report and --report --json on the live repository within 2 seconds', () => {
     const t0 = performance.now();
     const textRes = spawnSync(
