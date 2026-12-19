@@ -674,7 +674,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,176,421 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,014),
 // +591 over the 2,175,830 row above. Third-party inputs are unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_176_421;
+// Keep the higher main 5e4f5f11656 measurement of 2,175,911 JS bytes on
+// Node 22.24.0. The nightly version added 26 bytes, taking #21393 four
+// bytes over the former 2,175,933 ceiling.
+// Merging main babde7e5d8fb on top of the Web Shell model-scope slice (four
+// model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
+// slice's component modules staying out of the document entry) measures
+// 2,176,419 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,861),
+// +508 over the 2,175,911 row above. Third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_176_419;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
