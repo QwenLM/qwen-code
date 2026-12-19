@@ -1737,6 +1737,7 @@ describe('OpenTuiEffortDialog', () => {
     expect(harness.notify).toHaveBeenCalledTimes(1);
     expect(harness.notify).toHaveBeenCalledWith(
       'Reasoning effort: high (requested; the effective tier depends on the active provider/model).',
+      'info',
     );
   });
 

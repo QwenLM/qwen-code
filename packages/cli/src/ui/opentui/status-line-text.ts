@@ -89,3 +89,45 @@ export function statusLineStyledText(
   }
   return new StyledText(chunks);
 }
+
+/**
+ * Split a styled status line at visible character offsets, preserving each
+ * chunk's SGR state. The footer needs independent before/effort/after runs so
+ * only the tier is clickable without cutting an escape sequence.
+ */
+export function splitStyledText(
+  styled: StyledText,
+  start: number,
+  end: number,
+): [StyledText, StyledText, StyledText] {
+  const before: TextChunk[] = [];
+  const effort: TextChunk[] = [];
+  const after: TextChunk[] = [];
+  let offset = 0;
+  for (const chunk of styled.chunks) {
+    const chunkStart = offset;
+    const chunkEnd = offset + chunk.text.length;
+    offset = chunkEnd;
+    const slice = (target: TextChunk[], from: number, to: number) => {
+      const sliceStart = Math.max(from, chunkStart);
+      const sliceEnd = Math.min(to, chunkEnd);
+      if (sliceStart < sliceEnd) {
+        target.push({
+          ...chunk,
+          text: chunk.text.slice(
+            sliceStart - chunkStart,
+            sliceEnd - chunkStart,
+          ),
+        });
+      }
+    };
+    slice(before, 0, start);
+    slice(effort, start, end);
+    slice(after, end, Number.POSITIVE_INFINITY);
+  }
+  return [
+    new StyledText(before),
+    new StyledText(effort),
+    new StyledText(after),
+  ];
+}
