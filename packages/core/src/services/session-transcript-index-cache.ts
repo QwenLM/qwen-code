@@ -42,6 +42,7 @@ import {
   type FinalizedPrefixHashState,
   type PrefixChunkDigest,
 } from './session-transcript-prefix-hash.js';
+import { runOrSchedulePersistedTranscriptWrite } from './session-transcript-persist-scheduler.js';
 import type { SessionTurnRecordHint } from './session-turn-state.js';
 
 export type PersistedTranscriptNavigationTurnKind =
@@ -3151,6 +3152,23 @@ export async function publishPersistedCacheFile(params: {
       activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
     }
   }
+}
+
+export function persistTranscriptIndex(params: {
+  runtimeBaseDir: string;
+  index: PersistedTranscriptIndex;
+  incrementalState?: PersistedIncrementalIndexState;
+  estimatedIndexBytes?: number;
+}): Promise<void> {
+  return runOrSchedulePersistedTranscriptWrite({
+    runtimeBaseDir: params.runtimeBaseDir,
+    filePath: params.index.filePath,
+    kind: 'index',
+    snapshotSize: params.index.snapshotSize,
+    lastUpdated: params.index.lastUpdated,
+    fileIdentity: params.index.fileIdentity,
+    run: () => writePersistedTranscriptIndex(params),
+  });
 }
 
 export async function writePersistedTranscriptIndex(params: {

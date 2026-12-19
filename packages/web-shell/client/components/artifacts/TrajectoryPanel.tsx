@@ -58,6 +58,7 @@ import {
 import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
+import { formatTurnPhaseNote } from './turn-phase-detail';
 import { TrajectoryTrends } from './TrajectoryTrends';
 import {
   trajectoryTarget,
@@ -240,6 +241,9 @@ function metricsOf(
     }
     return parts;
   }
+  if (row.kind === 'phase') {
+    return [formatDuration(row.timing.durationMs)];
+  }
   return [];
 }
 
@@ -302,6 +306,15 @@ function labelOf(
         badge: row.block.toolName ?? t('trajectory.badge.tool'),
         ...(toolStatusTone(row) ? { badgeTone: toolStatusTone(row)! } : {}),
         text: `${row.block.title || (row.block.toolName ?? '')}${toolStatusTone(row) === styles.toneError ? ` · ${t('trajectory.toolFailed')}` : ''}`,
+      };
+    case 'phase':
+      return {
+        badge: t('trajectory.badge.env'),
+        ...(row.status === 'failed' ? { badgeTone: styles.toneError } : {}),
+        text:
+          row.status === 'failed'
+            ? `${t('trajectory.phase.environment')} · ${t('trajectory.phase.failed')}`
+            : t('trajectory.phase.environment'),
       };
     default:
       return otherLabel(row.block, t);
@@ -370,6 +383,7 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
   return trajectory.rows.some(
     (row) =>
       row.kind === 'request' ||
+      row.kind === 'phase' ||
       (row.kind === 'tool' && row.timing !== undefined),
   );
 }
@@ -1495,7 +1509,9 @@ export function TrajectoryPanel({
     (span: TimelineSpan) => {
       const parts = [labelOf(span.row, t).text];
       const startedAt =
-        span.row.kind === 'request' || span.row.kind === 'tool'
+        span.row.kind === 'request' ||
+        span.row.kind === 'tool' ||
+        span.row.kind === 'phase'
           ? span.row.timing?.startedAt
           : undefined;
       if (startedAt !== undefined) {
@@ -2189,6 +2205,10 @@ function TurnHeaderRow({
             turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
         };
   const fullSummary = t(summaryKey, summaryVars);
+  const phaseNote = formatTurnPhaseNote(turn.phaseTimings, t);
+  const fullSummaryTitle = phaseNote
+    ? `${fullSummary} · ${phaseNote}`
+    : fullSummary;
   const summaryText = compactSummary
     ? t(compactSummaryKey, summaryVars)
     : fullSummary;
@@ -2227,9 +2247,19 @@ function TurnHeaderRow({
           {t('trajectory.collapsed', { count: hiddenCount })}
         </span>
       )}
-      <span className={styles.turnSummary} title={fullSummary}>
+      <span className={styles.turnSummary} title={fullSummaryTitle}>
         {summaryText}
       </span>
+      {phaseNote && (
+        <span
+          className={styles.turnPhaseNote}
+          data-testid="trajectory-turn-phase-note"
+          title={phaseNote}
+        >
+          {' · '}
+          {phaseNote}
+        </span>
+      )}
     </div>
   );
 }

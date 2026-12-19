@@ -35,6 +35,7 @@ import {
   planManagedRequestTimingInsertions,
   readManagedTrajectoryStats,
 } from './managed-trajectory-stats';
+import { planManagedPhaseInsertions } from './managed-trajectory-phases';
 
 type Schemas = components['schemas'];
 
@@ -551,6 +552,19 @@ async function readManagedTrajectoryPage(
           },
         },
       ],
+    });
+  }
+
+  const phaseInsertions = planManagedPhaseInsertions(
+    sessionId,
+    transcript.events,
+    emittedIndexByTranscriptIndex,
+  );
+  for (const insertion of phaseInsertions) {
+    plannedInsertions.push({
+      afterIndex: insertion.afterEventIndex,
+      order: -1,
+      frames: insertion.frames,
     });
   }
 
