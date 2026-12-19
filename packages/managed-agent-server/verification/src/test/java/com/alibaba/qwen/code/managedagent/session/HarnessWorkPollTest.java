@@ -23,6 +23,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.web.context.WebServerGracefulShutdownLifecycle;
+import org.springframework.context.SmartLifecycle;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -1102,6 +1104,30 @@ class HarnessWorkPollTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void stopReleasesOpenLongPollsBeforeWebServerGracefulShutdown() throws Exception {
+        assertThat(work.getPhase()).isEqualTo(SmartLifecycle.DEFAULT_PHASE);
+        assertThat(work.getPhase()).isGreaterThan(WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE);
+        assertThat(work.isRunning()).isTrue();
+        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(placements.findClaimCandidates(anyInt())).thenReturn(List.of());
+
+        var held = work.poll("test-token", poll(1, 20_000));
+        assertThat(held).isNotDone();
+
+        work.stop();
+
+        assertThat(work.isRunning()).isFalse();
+        assertThat(held.get(1, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+
+        var afterStop = work.poll("test-token", poll(1, 20_000));
+        assertThat(afterStop).isDone();
+        assertThat(afterStop.get(1, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+        assertThatThrownBy(() -> work.poll("wrong-token", poll(1, 0)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code").isEqualTo("harness_work_poller_refused");
     }
 
     @Test
