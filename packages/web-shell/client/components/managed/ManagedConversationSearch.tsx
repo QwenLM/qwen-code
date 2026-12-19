@@ -17,7 +17,7 @@ import type { Message } from '../../adapters/types';
 import {
   createConversationSearchSnippet,
   type ConversationSearchMatch,
-} from '../../daemon/session/turn-navigation-store';
+} from '../../utils/conversation-search-snippet';
 import { useConversationSearchI18n } from '../conversation-search-i18n';
 import { DialogShell } from '../dialogs/DialogShell';
 import type { MessageListHandle } from '../MessageList';
