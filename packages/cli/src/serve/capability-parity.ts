@@ -110,6 +110,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_parent_activity_sort: LEGACY_ONLY(
+    'no parent activity sort in Managed',
+  ),
   session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_archived_at_sort: LEGACY_ONLY(
     'no archived-time or alphabetical sorting in Managed',
@@ -467,6 +470,12 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR resolve route',
   ),
+  workspace_github_pr_decision: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR decision route',
+  ),
+  workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR maintainer actions route',
+  ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
   ),
@@ -671,6 +680,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   restart_recovery: NO_MANAGED_EQUIVALENT(
     'no Managed restart recovery surface',
   ),
+  restart_recovery_dismiss: NO_MANAGED_EQUIVALENT(
+    'no Managed restart recovery surface',
+  ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
@@ -753,6 +765,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'SESSION_OPTIONS',
   'ITEM_LIST',
   'TOOL_RESULT_GET',
+  'DELIVERABLE_LIST',
+  'DELIVERABLE_GET',
+  'DELIVERABLE_CREATE',
+  'DELIVERABLE_DELETE',
+  'DELIVERABLE_CONTENT',
   'TURN_LIST',
   'TASK_GET',
   'TASK_CANCEL',
@@ -824,6 +841,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',
   'STORE_RESOURCE_FINALIZE',
+  'STORE_DELIVERABLE_RECORD',
+  'STORE_DELIVERABLE_UPLOAD',
   'STORE_RESTORE',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',

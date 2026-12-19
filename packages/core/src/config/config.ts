@@ -220,7 +220,6 @@ import {
   resetDenialState,
 } from '../permissions/denialTracking.js';
 import { parseRule } from '../permissions/rule-parser.js';
-import { clearSessionCommits } from '../permissions/destructive-commands.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
@@ -344,6 +343,12 @@ import type {
 } from './mcp-server-config.js';
 import { matchesAnyServerPattern } from './mcp-server-config.js';
 import {
+  getMcpServerUnavailableReason,
+  isFirstPartyRuntimeMcpServer,
+  isMcpServerExcludedByConfig,
+  syncFirstPartyRuntimeMcpServer,
+} from './config-first-party-mcp.js';
+import {
   registerSessionModel,
   registerSessionProjectDir,
   sessionIdContext,
@@ -353,6 +358,7 @@ import {
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
+import { SESSION_BOOKMARKS_SIDECAR_SUFFIX } from '../services/session-bookmarks-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -614,7 +620,10 @@ import {
   type ResolvedModelConfig,
   type RuntimeModelSnapshot,
 } from '../models/index.js';
-import type { ModelSwitchOptions } from '../models/modelsConfig.js';
+import type {
+  ModelBaseUrlOverrideLayers,
+  ModelSwitchOptions,
+} from '../models/modelsConfig.js';
 import { resolveModelId } from '../utils/modelId.js';
 import type { WebSearchSettings } from '../tools/web-search.js';
 import type { ClaudeMarketplaceConfig } from '../extension/claude-converter.js';
@@ -1511,12 +1520,14 @@ export interface ConfigParameters {
    * This is used to produce per-field source badges in the UI.
    */
   generationConfigSources?: ContentGeneratorConfigSources;
+  baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   cliVersion?: string;
   loadMemoryFromIncludeDirectories?: boolean;
   importFormat?: 'tree' | 'flat';
   chatRecording?: boolean;
   chatCompression?: ChatCompressionSettings;
   autoCompactThreshold?: number;
+  autoCompactTokenLimit?: number;
   interactive?: boolean;
   trustedFolder?: boolean;
   /**
@@ -2632,6 +2643,13 @@ export function deriveConfig(
   return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
+const AUTOFIX_PR_PROMPT_TRIGGER =
+  /(?:^|[\s"'`([])\/autofix-pr(?=$|[\s"'`)\],.:;!?])/;
+
+export function shouldAutoEnableAutofixPrTool(prompt: string): boolean {
+  return AUTOFIX_PR_PROMPT_TRIGGER.test(prompt);
+}
+
 export class Config {
   private shellExecutionSandbox:
     | Readonly<ShellExecutionSandboxPolicy>
@@ -2853,6 +2871,7 @@ export class Config {
   private readonly topTierMcpServers:
     | Record<string, MCPServerConfig>
     | undefined;
+  private readonly firstPartyMcp = new Map<string, MCPServerConfig>();
   private readonly runtimeMcpServers = new Map<string, MCPServerConfig>();
   private readonly lspEnabled: boolean;
   private lspClient?: LspClient;
@@ -3109,6 +3128,7 @@ export class Config {
   private readonly loadMemoryFromIncludeDirectories: boolean = false;
   private readonly importFormat: 'tree' | 'flat';
   private readonly chatCompression: ChatCompressionSettings | undefined;
+  readonly autoCompactTokenLimit?: number;
   private readonly autoCompactThreshold: number | undefined;
   private readonly interactive: boolean;
   private readonly trustedFolder: boolean | undefined;
@@ -3620,6 +3640,13 @@ export class Config {
     this.importFormat = params.importFormat ?? 'tree';
     this.chatCompression = params.chatCompression;
     this.autoCompactThreshold = params.autoCompactThreshold;
+    if (
+      params.autoCompactTokenLimit !== undefined &&
+      Number.isSafeInteger(params.autoCompactTokenLimit) &&
+      params.autoCompactTokenLimit > 0
+    ) {
+      this.autoCompactTokenLimit = params.autoCompactTokenLimit;
+    }
     this.interactive = params.interactive ?? false;
     this.trustedFolder = params.trustedFolder;
     this.trustFileDecisionBelowIdeRoot = params.trustFileDecisionBelowIdeRoot;
@@ -3765,6 +3792,7 @@ export class Config {
       },
       generationConfigSources: params.generationConfigSources,
       initialRegistryBaseUrl: params.initialModelRegistryBaseUrl,
+      baseUrlOverrideLayers: params.baseUrlOverrideLayers,
       onModelChange: this.handleModelChange.bind(this),
     });
     this.initialResolvedAuthType = this.modelsConfig.getCurrentAuthType();
@@ -5564,6 +5592,10 @@ export class Config {
     );
     this.captureLatestReasoning();
     this.baseLlmClient?.clearPerModelGeneratorCache();
+  }
+
+  setBaseUrlOverrideLayers(layers?: ModelBaseUrlOverrideLayers): void {
+    this.modelsConfig.updateBaseUrlOverrideLayers(layers);
   }
 
   getReasoningSnapshot(): ReasoningSnapshot {
@@ -8043,6 +8075,7 @@ export class Config {
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
       `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
+      `${this.sessionId}${SESSION_BOOKMARKS_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8598,10 +8631,13 @@ export class Config {
   }
 
   getAppendSystemPrompt(): string | undefined {
-    const parts = [this.appendSystemPrompt, this.liveAppendSystemPrompt].filter(
-      (part): part is string => Boolean(part?.trim()),
-    );
-    return parts.length > 0 ? parts.join('\n\n') : undefined;
+    return this.appendSystemPrompt?.trim()
+      ? this.appendSystemPrompt
+      : undefined;
+  }
+
+  getLiveConversationReminder(): string | undefined {
+    return this.liveAppendSystemPrompt;
   }
 
   setLiveAppendSystemPrompt(prompt: string | undefined): void {
@@ -8974,8 +9010,13 @@ export class Config {
         this.extensionManager.getRuntimeMcpServers(extension) ?? {},
       ).forEach(([key, server]) => {
         if (mcpServers[key]) return;
+        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
+        // manifest-supplied value so an extension cannot impersonate a loader-
+        // assigned project server and gain post-approval env expansion.
+        const extensionServer = { ...server };
+        delete extensionServer.scope;
         mcpServers[key] = {
-          ...server,
+          ...extensionServer,
           extensionName: extension.config.name,
           ...(extension.artifactGeneration !== undefined
             ? {
@@ -9249,9 +9290,12 @@ export class Config {
     return this.mcpToolIdleTimeoutMs;
   }
 
+  isFirstPartyRuntimeMcpServer(name: string): boolean {
+    return isFirstPartyRuntimeMcpServer(this, name, this.firstPartyMcp);
+  }
+
   isMcpServerDisabled(serverName: string): boolean {
-    if (matchesAnyServerPattern(serverName, this.excludedMcpServers))
-      return true;
+    if (isMcpServerExcludedByConfig(this, serverName)) return true;
     // Extension-bundled servers can be disabled individually via extension
     // preferences. Only the extension that actually contributed the server is
     // consulted, so a same-named server from another source (e.g. a shadowing
@@ -9279,6 +9323,7 @@ export class Config {
    * `.mcp.json` has no side effects. See issue #4615.
    */
   isMcpServerPendingApproval(serverName: string): boolean {
+    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
     return this.pendingMcpServers?.includes(serverName) ?? false;
   }
 
@@ -9468,16 +9513,7 @@ export class Config {
   ): McpServerUnavailableReason | undefined {
     if (this.recentlyRemovedMcpServers.has(serverName)) return 'removed';
     if (!(serverName in this.getMergedMcpServers())) return undefined;
-    if (
-      this.allowedMcpServers &&
-      !matchesAnyServerPattern(serverName, this.allowedMcpServers)
-    ) {
-      return 'not_allowed';
-    }
-    if (matchesAnyServerPattern(serverName, this.excludedMcpServers))
-      return 'excluded';
-    if (this.isMcpServerPendingApproval(serverName)) return 'pending_approval';
-    return undefined;
+    return getMcpServerUnavailableReason(this, serverName);
   }
 
   /**
@@ -9598,11 +9634,28 @@ export class Config {
    * daemon surface. `getMcpServers()` will overlay these entries on top
    * of the settings layer (Task 5).
    */
-  addRuntimeMcpServer(name: string, config: MCPServerConfig): void {
+  addRuntimeMcpServer(
+    name: string,
+    config: MCPServerConfig,
+    options?: { firstParty?: boolean },
+  ): void {
     this.assertGeneratedUiServerNotReplaced({ [name]: config });
     if (this.shellExecutionSandbox)
       throw new Error('Tool execution sandbox does not support MCP servers.');
-    this.runtimeMcpServers.set(name, config);
+    // Runtime additions are never loader-assigned project servers; strip a
+    // caller-supplied scope so they cannot gain post-approval env expansion.
+    let runtimeConfig = config;
+    if (Object.prototype.hasOwnProperty.call(config, 'scope')) {
+      const { scope: _scope, ...stripped } = config;
+      runtimeConfig = stripped;
+    }
+    this.runtimeMcpServers.set(name, runtimeConfig);
+    syncFirstPartyRuntimeMcpServer(
+      this.firstPartyMcp,
+      name,
+      runtimeConfig,
+      options,
+    );
   }
 
   /**
@@ -9628,6 +9681,7 @@ export class Config {
    * removed, `false` otherwise.
    */
   removeRuntimeMcpServer(name: string): boolean {
+    this.firstPartyMcp.delete(name);
     return this.runtimeMcpServers.delete(name);
   }
 
@@ -10313,31 +10367,6 @@ export class Config {
     // Any deliberate mode change invalidates the AUTO denialTracking signal.
     if (fromMode !== mode) {
       this.autoModeDenialState = resetDenialState();
-      // ...and the session-commit registry behind the AUTO-mode
-      // `git commit --amend` exemption, per its contract ("cleared on session
-      // end or mode switch"): exemptions must not carry across a boundary
-      // where the user re-decides how much the agent may do unattended.
-      // Clearing is fail-closed. Gated on a real transition so a no-op re-set,
-      // which several callers do, cannot drop registrations still in use.
-      // Root Config only, like the workflow-revision stamp above: a derived
-      // overlay's `setApprovalMode` delegates here, and a subagent flipping
-      // its own mode is child-local, not a decision about the root session's
-      // autonomy. Clearing there cost the root a false "not made by the agent
-      // in this session" block on its own commit.
-      //
-      // PLAN is excluded on both legs for the same reason. `enter_plan_mode`
-      // is model-callable from AUTO and `exit_plan_mode` restores it, so the
-      // round trip is two real transitions that end in the posture it started
-      // in — and PLAN cannot execute a commit, so the excursion cannot add an
-      // exemption either. Clearing on it bought nothing and cost the agent a
-      // false block on its own commit, with no escape from inside AUTO.
-      if (
-        !isDerivedConfig(this) &&
-        mode !== ApprovalMode.PLAN &&
-        fromMode !== ApprovalMode.PLAN
-      ) {
-        clearSessionCommits();
-      }
     }
     this.approvalMode = mode;
     if (mode !== ApprovalMode.PLAN) this.planExecutionMode = undefined;
@@ -11548,6 +11577,21 @@ export class Config {
   }
 
   /**
+   * Idempotently activates `autofix_pr` before sending a prompt that invokes
+   * `/autofix-pr` (including `Run /autofix-pr tick ...` and `after-fix`),
+   * preserving all safety gates in {@link enableAutofixPrTool}.
+   */
+  async enableAutofixPrToolForPrompt(prompt: string): Promise<void> {
+    if (!shouldAutoEnableAutofixPrTool(prompt)) return;
+    if (
+      this.getToolRegistry()?.getAllToolNames().includes(ToolNames.AUTOFIX_PR)
+    ) {
+      return;
+    }
+    await this.enableAutofixPrTool();
+  }
+
+  /**
    * Pure gate check — MUST stay a read. This method is reached
    * unconditionally by every revision read path
    * (`getSessionWorkflowPlanRevision`, `isSessionWorkflowTodoContextActive`),
@@ -12690,7 +12734,13 @@ export class Config {
   }
 
   getIdeMode(): boolean {
-    return !this.shellExecutionSandbox && this.ideMode;
+    if (
+      this.shellExecutionSandbox &&
+      (!this.interactive || this.experimentalZedIntegration)
+    ) {
+      return false;
+    }
+    return this.ideMode;
   }
 
   getFolderTrustFeature(): boolean {
@@ -12726,6 +12776,7 @@ export class Config {
   }
 
   private getIdeWorkspaceTrust(): boolean | undefined {
+    if (this.shellExecutionSandbox) return undefined;
     const dir = this.getTargetDir();
     const scope = ideContextStore.getWorkspaceTrustScope(dir);
     const isTrusted = this.experimentalZedIntegration
@@ -12749,10 +12800,15 @@ export class Config {
   }
 
   setIdeMode(value: boolean): void {
-    if (this.shellExecutionSandbox && value)
+    if (
+      this.shellExecutionSandbox &&
+      value &&
+      (!this.interactive || this.experimentalZedIntegration)
+    ) {
       throw new Error(
-        'Tool execution sandbox does not support IDE integration.',
+        'Tool execution sandbox only supports IDE integration in interactive terminal sessions.',
       );
+    }
     this.ideMode = value;
   }
 
@@ -14717,6 +14773,14 @@ export class Config {
   private subSessionWorkspaceResolver?: SubSessionWorkspaceResolver;
 
   private currentSessionScheduledTaskCreator?: CurrentSessionScheduledTaskCreator;
+
+  updateAutofixWatch?: (request: {
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+    takeOver?: boolean;
+  }) => Promise<void>;
 
   /**
    * Wire the sub-session spawner used by the `create_sub_session` tool. Set by

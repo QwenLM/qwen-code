@@ -20,7 +20,12 @@ import * as core from '@qwen-code/qwen-code-core';
 
 import { SettingScope } from '../../../config/settings.js';
 import * as settingsModule from '../../../config/settings.js';
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  AgentSideConnection,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionNotification,
+} from '@agentclientprotocol/sdk';
 
 import type { LoadedSettings } from '../../../config/settings.js';
 import * as nonInteractiveCliCommands from '../../../nonInteractiveCliCommands.js';
@@ -184,16 +189,19 @@ vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   handleSlashCommand: vi.fn(),
 }));
 
-vi.mock('../../../services/voice-transcriber.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../../../services/voice-transcriber.js')
-    >();
-  return {
-    ...actual,
-    transcribeVoiceAudio: transcribeVoiceAudioSpy,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/services/voice-transcriber.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/services/voice-transcriber.js')
+      >();
+    return {
+      ...actual,
+      transcribeVoiceAudio: transcribeVoiceAudioSpy,
+    };
+  },
+);
 
 function chatRecord(overrides: Record<string, unknown>): ChatRecord {
   return {
@@ -370,7 +378,37 @@ function expectCompressBeforeSend(
 
 let mockChat: LlmChat;
 let mockConfig: Config;
-let mockClient: AgentSideConnection;
+type SessionTestClient = AgentSideConnection & {
+  requestPermission(params: RequestPermissionRequest): Promise<
+    RequestPermissionResponse & {
+      answers?: Record<string, string>;
+    }
+  >;
+  sessionUpdate(
+    params: SessionNotification & {
+      update: {
+        _meta?: {
+          availableSkills?: string[];
+          availableSkillDetails?: Array<{ name: string }>;
+          backgroundTask?: {
+            kind?: string;
+            status?: string;
+            taskId?: string;
+            turnId?: string;
+            turnComplete?: boolean;
+          };
+          backgroundTurn?: { kind: string; label?: string };
+          goalState?: { activity: string };
+          source?: string;
+          provenance?: string;
+          subagentProgress?: boolean;
+          toolLifecycle?: unknown;
+        };
+      };
+    },
+  ): Promise<void>;
+};
+let mockClient: SessionTestClient;
 let mockSettings: LoadedSettings;
 let session: Session;
 let currentModel: string;
@@ -409,6 +447,7 @@ let mockChatRecordingService: {
   getRewindTurnIndex: ReturnType<typeof vi.fn>;
   getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
   rewindRecording: ReturnType<typeof vi.fn>;
+  setSummaryCountChangedCallback: ReturnType<typeof vi.fn>;
   setTitleRecordedCallback: ReturnType<typeof vi.fn>;
   setLastUserPromptRecordedCallback: ReturnType<typeof vi.fn>;
   getBranchCheckpointCursor: ReturnType<typeof vi.fn>;
@@ -1180,6 +1219,7 @@ export function setupSessionTests() {
       ),
       getRewindDaemonPromptId: vi.fn(),
       rewindRecording: vi.fn(),
+      setSummaryCountChangedCallback: vi.fn(),
       setTitleRecordedCallback: vi.fn(),
       setLastUserPromptRecordedCallback: vi.fn(),
       getBranchCheckpointCursor: vi.fn().mockReturnValue({
@@ -1452,6 +1492,9 @@ export function setupSessionTests() {
       requestPermission: vi.fn().mockResolvedValue({
         outcome: { outcome: 'selected', optionId: 'proceed_once' },
       }),
+      unstable_createElicitation: vi.fn().mockResolvedValue({
+        action: 'decline',
+      }),
       extMethod: vi
         .fn()
         .mockImplementation(async (method: string) =>
@@ -1460,7 +1503,7 @@ export function setupSessionTests() {
             : { messages: [], hasQueuedPrompt: false },
         ),
       extNotification: vi.fn().mockResolvedValue(undefined),
-    } as unknown as AgentSideConnection;
+    } as unknown as SessionTestClient;
 
     mockSettings = {
       merged: {},
@@ -1506,7 +1549,7 @@ export function setupSessionTests() {
     session = undefined as unknown as Session;
     mockChat = undefined as unknown as LlmChat;
     mockConfig = undefined as unknown as Config;
-    mockClient = undefined as unknown as AgentSideConnection;
+    mockClient = undefined as unknown as SessionTestClient;
     mockSettings = undefined as unknown as LoadedSettings;
     mockLlmClient = undefined as unknown as typeof mockLlmClient;
     currentLlmClient = undefined;

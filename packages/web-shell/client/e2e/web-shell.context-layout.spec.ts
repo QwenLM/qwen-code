@@ -110,6 +110,10 @@ for (const theme of ['light', 'dark']) {
       (document.activeElement as HTMLElement | null)?.blur(),
     );
     await expect(composer).toHaveCSS('border-top-color', restingColor);
+    await expect(composer).toHaveCSS(
+      'box-shadow',
+      theme === 'dark' ? 'none' : 'rgba(23, 43, 80, 0.06) 0px 2px 9px 0px',
+    );
     for (const trigger of [
       page.locator('[data-web-shell-mode-button]'),
       page.locator('[data-web-shell-model-button]'),

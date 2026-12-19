@@ -22,6 +22,8 @@ import {
   mockToolRegistry,
   mockConfirmingTool,
   firstSentMessage,
+  countChatPushes,
+  reportLastPromptTokens,
   textParts,
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
@@ -420,7 +422,6 @@ describe('Session', () => {
     it.each(['retry', 'continue'] as const)(
       'preserves the stripped prompt identity when resending through %s',
       async (mode) => {
-        pinLegacyLoop();
         const promptId = 'test-session-id########7';
         const orphan: Content = {
           role: 'user',
@@ -428,9 +429,9 @@ describe('Session', () => {
         };
         markApiHistoryPrompt(orphan, promptId);
         vi.mocked(mockChat.getHistory).mockReturnValue([orphan]);
-        vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue(
-          [orphan],
-        );
+        vi.mocked(
+          mockChat.stripOrphanedUserEntriesFromHistory,
+        ).mockReturnValueOnce([orphan]);
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -451,7 +452,14 @@ describe('Session', () => {
           expect.any(Object),
           expect.any(String),
           undefined,
-          { isSessionTurn: true, retractToolCallsOnRetry: true, promptId },
+          // Both re-enter the turn, so the model-availability ledger treats
+          // the request as an explicit retry.
+          {
+            isSessionTurn: true,
+            retractToolCallsOnRetry: true,
+            promptId,
+            isExplicitRetry: true,
+          },
         );
         expect(
           mockChatRecordingService.recordUserMessage,
@@ -460,7 +468,6 @@ describe('Session', () => {
     );
 
     it('preserves the orphaned turn when a continuation send fails (no data loss)', async () => {
-      pinLegacyLoop();
       // An interrupted prompt: an orphaned user turn the model never answered.
       const promptId = 'test-session-id########7';
       const orphan: Content = {
@@ -469,17 +476,13 @@ describe('Session', () => {
       };
       markApiHistoryPrompt(orphan, promptId);
       vi.mocked(mockChat.getHistory).mockReturnValue([orphan]);
-      vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue([
-        orphan,
-      ]);
-      // Force the continuation send to fail NON-cancelled (session token limit)
-      // so it hits the `!responseStream` branch — the data-loss window.
+      vi.mocked(
+        mockChat.stripOrphanedUserEntriesFromHistory,
+      ).mockReturnValueOnce([orphan]);
+      // Force the continuation send to fail NON-cancelled (session token
+      // limit): the request never reaches history — the data-loss window.
       mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-      mockLlmClient.tryCompressChat.mockResolvedValue({
-        originalTokenCount: 999,
-        newTokenCount: 999,
-        compressionStatus: core.CompressionStatus.NOOP,
-      });
+      reportLastPromptTokens(999);
 
       const continueRequest = {
         prompt: [],
@@ -514,8 +517,12 @@ describe('Session', () => {
         .mockReturnValue([{ role: 'user', parts: [{ text: 'unanswered' }] }]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([{ role: 'user', parts: [{ text: 'unanswered' }] }]);
-      // No token limit, so we reach the send; the send then throws.
+        .mockReturnValueOnce([
+          { role: 'user', parts: [{ text: 'unanswered' }] },
+        ]);
+      // No token limit, so we reach the send; the send then throws before
+      // its request reaches history.
+      Object.assign(mockChat, { getUserContentPushCount: vi.fn(() => 0) });
       mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(0);
       mockChat.sendMessageStream = vi
         .fn()
@@ -542,36 +549,36 @@ describe('Session', () => {
       );
     });
 
+    // The request stays in preparation, short of history, until the cancel.
+    function holdRequestUntilCancel(): void {
+      Object.assign(mockChat, { getUserContentPushCount: vi.fn(() => 0) });
+      mockChat.sendMessageStream = vi.fn().mockImplementation(
+        (_model: string, request: { config: { abortSignal: AbortSignal } }) =>
+          new Promise((_resolve, reject) => {
+            request.config.abortSignal.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError')),
+            );
+          }),
+      );
+    }
+
     it('keeps a fresh turn rewindable when it is cancelled before the send', async () => {
-      pinLegacyLoop();
       // A fresh turn's mark used to be delegated to the send
       // (llm-chat.ts markApiHistoryPrompt), so a cancellation arriving
       // before the send left the pushed history entry unmarked — the turn
       // stayed unrewindable for the rest of the session (R1-3).
-      let releaseCompression!: () => void;
-      const compressionGate = new Promise<void>((resolve) => {
-        releaseCompression = resolve;
-      });
-      mockLlmClient.tryCompressChat.mockImplementation(async () => {
-        await compressionGate;
-        return {
-          originalTokenCount: 1,
-          newTokenCount: 1,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-      });
+      holdRequestUntilCancel();
 
       const prompt = session.prompt({
         sessionId: 'test-session-id',
         prompt: [{ type: 'text', text: 'hello' }],
       });
       await vi.waitFor(() =>
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalled(),
+        expect(mockChat.sendMessageStream).toHaveBeenCalled(),
       );
-      // Cancel while the turn is still in pre-send compression: the send is
-      // never reached, so the send-path mark never runs either.
+      // Cancel while the request is still in preparation: it never reaches
+      // history, so the send-path mark never runs either.
       await session.cancelPendingPrompt();
-      releaseCompression();
       await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
 
       expect(mockChat.addHistory).toHaveBeenCalled();
@@ -605,7 +612,6 @@ describe('Session', () => {
     });
 
     it("keeps a continued turn's stripped identity when cancelled before the send", async () => {
-      pinLegacyLoop();
       // A retry/continuation reuses the identity of the entries it stripped.
       // The pre-send cancel path used to re-stamp that entry with the
       // transport id — the previous turn's mark — which duplicated an earlier
@@ -621,20 +627,9 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([previous]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([orphan]);
+        .mockReturnValueOnce([orphan]);
 
-      let releaseCompression!: () => void;
-      const compressionGate = new Promise<void>((resolve) => {
-        releaseCompression = resolve;
-      });
-      mockLlmClient.tryCompressChat.mockImplementation(async () => {
-        await compressionGate;
-        return {
-          originalTokenCount: 1,
-          newTokenCount: 1,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-      });
+      holdRequestUntilCancel();
 
       const prompt = session.prompt({
         prompt: [],
@@ -642,10 +637,9 @@ describe('Session', () => {
         _meta: { 'qwen.daemon.continueLastTurn': true },
       } as unknown as Parameters<typeof session.prompt>[0]);
       await vi.waitFor(() =>
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalled(),
+        expect(mockChat.sendMessageStream).toHaveBeenCalled(),
       );
       await session.cancelPendingPrompt();
-      releaseCompression();
       await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
 
       const pushed = vi.mocked(mockChat.addHistory).mock.calls.at(-1)![0];
@@ -653,7 +647,6 @@ describe('Session', () => {
     });
 
     it('does not lend a live prompt id to a retry that stripped nothing', async () => {
-      pinLegacyLoop();
       // A retry whose history tail is a model entry strips nothing, so it has
       // no identity of its own to reuse. Lending the last live id would stamp
       // a second entry with the previous turn's mark, and the unique-match
@@ -668,7 +661,7 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([]);
+        .mockReturnValueOnce([]);
       mockChat.sendMessageStream = vi.fn().mockResolvedValue(
         createStreamWithChunks([
           {
@@ -692,11 +685,11 @@ describe('Session', () => {
       expect(sendOptions).toEqual({
         isSessionTurn: true,
         retractToolCallsOnRetry: true,
+        isExplicitRetry: true,
       });
     });
 
     it('does not re-lend an id that is still live after a retry strips only a continuation', async () => {
-      pinLegacyLoop();
       // A fresh turn cancelled between tool laps pushes a continuation
       // stamped with the turn's own id. A retry then strips that trailing
       // continuation only: the prompt entry carrying the same id survives,
@@ -719,7 +712,7 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([promptEntry]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([continuation]);
+        .mockReturnValueOnce([continuation]);
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -736,11 +729,11 @@ describe('Session', () => {
       expect(sendOptions).toEqual({
         isSessionTurn: true,
         retractToolCallsOnRetry: true,
+        isExplicitRetry: true,
       });
     });
 
     it('re-lends the newest stripped id when a retry strips two orphans', async () => {
-      pinLegacyLoop();
       // Two turns cancelled before their send leave an orphan run that the
       // strip hands back in history order, so the first dead id belongs to an
       // older turn. The recorder keys the retried turn by its newest id;
@@ -757,7 +750,7 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([settled]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([older, newer]);
+        .mockReturnValueOnce([older, newer]);
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -775,11 +768,11 @@ describe('Session', () => {
         isSessionTurn: true,
         retractToolCallsOnRetry: true,
         promptId: 'test-session-id########7',
+        isExplicitRetry: true,
       });
     });
 
     it('associates a recording-disabled fresh prompt with its admitted daemon identity', async () => {
-      pinLegacyLoop();
       vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
       const snapshots: core.FileHistorySnapshot[] = [];
       vi.mocked(mockFileHistoryService.getSnapshots).mockImplementation(
@@ -794,18 +787,7 @@ describe('Session', () => {
           });
         },
       );
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      mockLlmClient.tryCompressChat.mockImplementation(async () => {
-        await gate;
-        return {
-          originalTokenCount: 1,
-          newTokenCount: 1,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-      });
+      holdRequestUntilCancel();
       const pending = session.prompt(
         {
           sessionId: 'test-session-id',
@@ -814,10 +796,9 @@ describe('Session', () => {
         { version: 1, sessionId: 'test-session-id', promptId: 'daemon-fresh' },
       );
       await vi.waitFor(() =>
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalled(),
+        expect(mockChat.sendMessageStream).toHaveBeenCalled(),
       );
       await session.cancelPendingPrompt();
-      release();
       await expect(pending).resolves.toMatchObject({ stopReason: 'cancelled' });
       const snapshot = snapshots.at(-1)!;
       expect(snapshot.promptId).toMatch(/^test-session-id########\d+$/);
@@ -1725,7 +1706,7 @@ describe('Session', () => {
       );
     });
 
-    describe.each([false, true])('legacy restored question: %s', (restored) => {
+    describe.each([false, true])('restored question: %s', (restored) => {
       it.each([
         ['direct decline control', undefined, false, true],
         ['direct decline then interrupt', undefined, true, true],
@@ -1778,7 +1759,6 @@ describe('Session', () => {
           cancellation: 'stop' | 'escalate' | undefined = undefined,
         ) => {
           const admission = new AbortController();
-          pinLegacyLoop();
           const functionCalls = Array.from(
             { length: questionCount },
             (_, i) => ({
@@ -1857,11 +1837,15 @@ describe('Session', () => {
           );
           try {
             await emitting;
-            expect(onConfirm).toHaveBeenCalledOnce();
-            expect(onConfirm).toHaveBeenCalledWith(
-              core.ToolConfirmationOutcome.Cancel,
-              expect.anything(),
-            );
+            // A live question's batch stops on the decline before the tool's
+            // own confirmation runs; a restored one still runs it.
+            if (restored) {
+              expect(onConfirm).toHaveBeenCalledOnce();
+              expect(onConfirm).toHaveBeenCalledWith(
+                core.ToolConfirmationOutcome.Cancel,
+                expect.anything(),
+              );
+            }
             if (cancellation === 'stop') {
               await session.cancelPendingPrompt('qwen:user-cancel');
             } else if (cancellation === 'escalate') {
@@ -1948,7 +1932,7 @@ describe('Session', () => {
     });
 
     it('carries a pending worktree notice on the post-answer model message', async () => {
-      pinLegacyLoop();
+      countChatPushes();
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2040,8 +2024,12 @@ describe('Session', () => {
       ).toBe(true);
     });
 
-    it('does not take the active-todo reminder on the restore turn', async () => {
-      pinLegacyLoop();
+    it('delivers the active-todo reminder its restore turn takes', async () => {
+      countChatPushes();
+      const reminder = 'ACTIVE TODO REMINDER';
+      vi.mocked(mockConfig.takeActiveTodoReminder).mockReturnValueOnce(
+        reminder,
+      );
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2073,14 +2061,11 @@ describe('Session', () => {
         _meta: { 'qwen.daemon.restoreAskUserQuestion': true },
       } as unknown as Parameters<typeof session.prompt>[0]);
 
-      // The forced take (second arg `true`) burns the reminder and resets its
-      // refresh counter; the restore turn discards `parts`, so it must never
-      // force-take. The post-answer message may still pick the reminder up
-      // via the non-forced take in #buildNextMessageAfterToolRun.
-      expect(mockConfig.takeActiveTodoReminder).not.toHaveBeenCalledWith(
-        expect.anything(),
-        true,
-      );
+      // A restore re-enters the interrupted turn as a retry, which takes the
+      // reminder: it goes out with the answer instead of being dropped.
+      expect(
+        textParts(firstSentMessage()).filter((text) => text === reminder),
+      ).toHaveLength(1);
     });
 
     it('keeps the worktree notice and emits conversation_finished on cancel', async () => {
@@ -2253,16 +2238,14 @@ describe('Session', () => {
           outcome: { outcome: 'selected', optionId: 'proceed_once' },
           answers: { '0': 'Polling' },
         } as const,
-        reject: false,
       },
       {
         label: 'rejects after the abort',
         permissionResult: new Error('permission transport closed'),
-        reject: true,
       },
     ])(
       'does not persist a restored ask_user_question whose permission wait is aborted ($label)',
-      async ({ permissionResult, reject }) => {
+      async ({ permissionResult }) => {
         mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool('ask_user_question', vi.fn()),
@@ -2270,7 +2253,7 @@ describe('Session', () => {
         vi.mocked(mockClient.requestPermission).mockImplementation(async () => {
           // Lifecycle interruption carries no permissionCancelReason meta.
           await session.cancelPendingPrompt('qwen:prompt-interrupted');
-          if (reject) throw permissionResult;
+          if (permissionResult instanceof Error) throw permissionResult;
           return permissionResult;
         });
 
@@ -2330,7 +2313,7 @@ describe('Session', () => {
     });
 
     it('carries a pending recovered-agents notice on the post-answer message', async () => {
-      pinLegacyLoop();
+      countChatPushes();
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2509,7 +2492,6 @@ describe('Session', () => {
     it.each([undefined, ApprovalMode.YOLO])(
       'consumes a missing or stale DAC policy (%s) as a tool error and keeps Plan',
       async (expectedPlanExecutionMode) => {
-        pinLegacyLoop();
         vi.mocked(mockClient.requestPermission).mockImplementationOnce(
           async () => {
             policy = ApprovalMode.AUTO_EDIT;
@@ -3103,7 +3085,6 @@ describe('Session', () => {
     }
 
     it('sends the active style reminder with every ACP prompt', async () => {
-      pinLegacyLoop();
       armStyle('Concise');
 
       await session.prompt({
@@ -3111,11 +3092,15 @@ describe('Session', () => {
         prompt: [{ type: 'text', text: 'hi' }],
       });
 
-      expect(textParts(firstSentMessage())).toContainEqual(
+      expect(
+        textParts(firstSentMessage()).filter((text) =>
+          text.includes('output style is active'),
+        ),
+      ).toEqual([
         expect.stringMatching(
           /^<system-reminder>\nConcise output style is active\. Be concise:.*\n<\/system-reminder>$/s,
         ),
-      );
+      ]);
     });
 
     it('sends nothing when no style is active', async () => {
@@ -3418,6 +3403,32 @@ describe('Session', () => {
   });
 
   describe('rewindToTurn', () => {
+    it('rewinds an input rejection without a recorded transcript', () => {
+      const history: Content[] = [
+        { role: 'user', parts: [{ text: 'A' }] },
+        { role: 'model', parts: [{ text: 'answer' }] },
+      ];
+      identifyPrompts(history, [0]);
+      vi.mocked(mockFileHistoryService.getSnapshots).mockReturnValue(
+        ['p1', 'p2'].map((promptId) => ({
+          promptId,
+          timestamp: new Date(),
+          trackedFileBackups: {},
+        })),
+      );
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
+      Object.assign(mockChat, {
+        getRejectedPromptCutPoint: (id: string) =>
+          id === 'p2' ? 2 : undefined,
+      });
+      expect(session.getRewindCutPoint('p2')).toBe(2);
+      expect(
+        session.rewindToTurn(1, { rewindFiles: false }).apiTruncateIndex,
+      ).toBe(2);
+      expect(mockChat.truncateHistory).toHaveBeenCalledWith(2);
+    });
+
     it('uses the recorded boundary rather than an extra retry snapshot index', () => {
       const history: Content[] = [
         { role: 'user', parts: [{ text: 'retry A' }] },

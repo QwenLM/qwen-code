@@ -4,7 +4,6 @@ import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublishe
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
-import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.CwdChangeOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
@@ -25,7 +24,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResul
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
@@ -35,6 +33,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SyncRename;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -44,6 +43,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,6 +54,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 @Repository
@@ -105,6 +106,19 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
                 creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords, modelConfigs, null, null, null);
     }
 
+    public ManagedAgentStore(JdbcTemplate jdbc, ObjectMapper objectMapper,
+            Clock clock, CommittedEventPublisher eventPublisher,
+            JdbcManagedWorkspaceRegistry workspaces, ManagedAgentSettings properties, HarnessRules harnessRules,
+            WorktreeFiles worktreeFiles, JdbcManagedSessionSkills creationSkills, ExtensionPackages extensionPackages,
+            JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
+            JdbcSessionWorktreeStore sessionWorktrees,
+            JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
+            JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics) {
+        this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules, worktreeFiles,
+                creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords,
+                modelConfigs, journalPacks, tracer, actionParkingMetrics, null);
+    }
+
     @Autowired
     public ManagedAgentStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper,
             @Qualifier("managedAgentClock") Clock clock, CommittedEventPublisher eventPublisher,
@@ -113,15 +127,17 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             @Nullable JdbcWorkspaceLifecycleStore lifecycle, @Nullable JdbcManagedAgentDefinitionStore definitions,
             @Nullable JdbcSessionWorktreeStore sessionWorktrees,
             @Lazy @Nullable JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
-            @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer, @Nullable ActionParkingMetrics actionParkingMetrics) {
+            @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer, @Nullable ActionParkingMetrics actionParkingMetrics,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager) {
         this(new ManagedStoreAssembly(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
                 worktreeFiles, creationSkills, extensionPackages, lifecycle, definitions,
-                sessionWorktrees, configRecords, modelConfigs, journalPacks, tracer, actionParkingMetrics));
+                sessionWorktrees, configRecords, modelConfigs, journalPacks, tracer, actionParkingMetrics, transactionManager));
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
         super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
-                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows());
+                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
+                assembly.sessionPolicies(), assembly.lifecycleOperations(), assembly.executionOperations());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
@@ -215,6 +231,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
+    public Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
+            List<Map<String, Object>> packages) {
+        return sessionPolicies.externalPackageChildMcpServers(session, binding, packages);
+    }
+
+    @Override
     @Transactional
     public Admission replayChildSessionCommand(String tenantId,
             String parentSessionId, String idempotencyKey,
@@ -227,16 +249,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public WebShellSessionOptions workspaceSessionOptions(
             String tenantId, String agentId) {
         return sessionPolicies.workspaceSessionOptions(tenantId, agentId);
-    }
-
-    @Override
-    public boolean supportsPlanMode(SessionRecord session) {
-        return sessionPolicies.supportsPlanMode(session);
-    }
-
-    @Override
-    public boolean hasMcpServers(SessionRecord session) {
-        return sessionPolicies.hasMcpServers(session);
     }
 
     @Override
@@ -262,9 +274,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public SessionRecord requireExtensionManagement(String tenantId, String actorId, String sessionId, String operationId, boolean mutation) {
         return sessionPolicies.requireExtensionManagement(tenantId, actorId, sessionId, operationId, mutation);
     }
-
-    @Override
-    public boolean canApplyExtensions(SessionRecord session) { return sessionPolicies.canApplyExtensions(session); }
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
@@ -346,16 +355,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public boolean workspaceFilesEnabled() {
-        return sessionPolicies.workspaceFilesEnabled();
-    }
-
-    @Override
-    public boolean workspaceShellEnabled() {
-        return sessionPolicies.workspaceShellEnabled();
-    }
-
-    @Override
     @Transactional
     public String creationToolProfile(String tenantId, String actorId,
             String agentId, String requestedRevision, String workspaceId) {
@@ -378,6 +377,14 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Transactional
     public OperationAdmission beginWorkspaceLifecycle(String tenantId, String sessionId, OperationKind kind, String actorId, String actorDigest, String key, String digest, boolean supported, int protocolVersion) {
         return lifecycleOperations.beginWorkspaceLifecycle(tenantId, sessionId, kind, actorId, actorDigest, key, digest, supported, protocolVersion);
+    }
+
+    @Override
+    @Transactional
+    public OperationAdmission beginRetiredWorkspaceDelete(String tenantId, String sessionId, String actorId,
+            String actorDigest, String key, String digest, boolean supported, int protocolVersion, RetiredWorkspace retired) {
+        return lifecycleOperations.beginLifecycle(tenantId, sessionId, OperationKind.DELETE, actorDigest, key, digest,
+                actorId, supported, protocolVersion, true, false, Objects.requireNonNull(retired));
     }
 
     @Override
@@ -407,34 +414,9 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public ContextCompressionState contextCompressionState(String tenantId, String sessionId) {
-        return executionOperations.contextCompressionState(tenantId, sessionId);
-    }
-
-    @Override
-    public Map<String, ContextCompressionState> contextCompressionStates(String tenantId, List<String> sessionIds) {
-        return executionOperations.contextCompressionStates(tenantId, sessionIds);
-    }
-
-    @Override
-    public Map<String, Object> contextCompressionRequest(String tenantId, String sessionId, String operationId) {
-        return executionOperations.contextCompressionRequest(tenantId, sessionId, operationId);
-    }
-
-    @Override
-    public List<OperationTarget> findContextCompressions(int limit) {
-        return executionOperations.findContextCompressions(limit);
-    }
-
-    @Override
     @Transactional
     public Optional<OperationRecord> claimContextCompression(String tenantId, String sessionId, String operationId, String owner, Duration duration) {
         return executionOperations.claimContextCompression(tenantId, sessionId, operationId, owner, duration);
-    }
-
-    @Override
-    public void requireContextCompressionCommit(String tenantId, String sessionId, String operationId) {
-        executionOperations.requireContextCompressionCommit(tenantId, sessionId, operationId);
     }
 
     @Override
@@ -486,24 +468,9 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public List<OperationTarget> findDeliverableTaskCancels(int limit) {
-        return executionOperations.findDeliverableTaskCancels(limit);
-    }
-
-    @Override
-    public List<ParkedOperation> findParkedOperations(int limit) {
-        return executionOperations.findParkedOperations(limit);
-    }
-
-    @Override
     @Transactional
     public boolean settleParkedOperation(ParkedOperation parked, AcceptanceVerdict verdict, long retryAt) {
         return executionOperations.settleParkedOperation(parked, verdict, retryAt);
-    }
-
-    @Override
-    public AcceptanceVerdict turnInputAcceptance(String tenantId, String sessionId, String operationId) {
-        return executionOperations.turnInputAcceptance(tenantId, sessionId, operationId);
     }
 
     @Override
@@ -512,16 +479,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String operationId, String owner, long claimGeneration,
             TaskCancelOutcome outcome, long retryAt) {
         return executionOperations.settleTaskCancel(tenantId, sessionId, operationId, owner, claimGeneration, outcome, retryAt);
-    }
-
-    @Override
-    public Optional<OperationRecord> findOperation(String tenantId, String sessionId, String operationId) {
-        return lifecycleOperations.findOperation(tenantId, sessionId, operationId);
-    }
-
-    @Override
-    public List<OperationTarget> findDeliverableOperations(int limit) {
-        return lifecycleOperations.findDeliverableOperations(limit);
     }
 
     @Override
@@ -673,12 +630,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
         turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
     }
@@ -748,7 +703,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.bindRecoveredHarness(tenantId, sessionId, turnId, owner, expectedHarnessBootId, harnessBootId);
     }
 
-    @Transactional
     public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
         turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
     }
@@ -867,6 +821,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String turnId, String type, Map<String, Object> data,
             boolean terminal, String sourceKey) {
         eventJournal.appendPublicEventIfAbsent(tenantId, sessionId, turnId, type, data, terminal, sourceKey);
+    }
+
+    @Override
+    @Transactional
+    public void appendPublicEventsIfAbsent(String tenantId, String sessionId,
+            List<com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore.PublicEventWrite> entries) {
+        eventJournal.appendPublicEventsIfAbsent(tenantId, sessionId, entries);
     }
 
     @Transactional

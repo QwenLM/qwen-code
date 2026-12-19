@@ -252,9 +252,9 @@ describe('Session', () => {
       return vi
         .mocked(mockClient.sessionUpdate)
         .mock.calls.map(([params]) => params.update)
+        .filter((update) => update.sessionUpdate === 'tool_call_update')
         .filter(
           (update) =>
-            update.sessionUpdate === 'tool_call_update' &&
             update.status === 'failed' &&
             JSON.stringify(update.content).includes(
               'Skipped because loop detection stopped the current turn',
@@ -727,11 +727,8 @@ describe('Session', () => {
       const guardUpdates = vi
         .mocked(mockClient.sessionUpdate)
         .mock.calls.map(([params]) => params.update)
-        .filter(
-          (update) =>
-            update.sessionUpdate === 'agent_message_chunk' &&
-            update._meta?.['source'] === 'todo_stop_guard',
-        );
+        .filter((update) => update.sessionUpdate === 'agent_message_chunk')
+        .filter((update) => update._meta?.['source'] === 'todo_stop_guard');
       expect(guardUpdates).toHaveLength(3);
       expect(guardUpdates.map((update) => update._meta?.['attempt'])).toEqual([
         1, 2, 2,
@@ -5672,19 +5669,15 @@ describe('Session', () => {
       const guardUpdates = vi
         .mocked(mockClient.sessionUpdate)
         .mock.calls.map(([params]) => params.update)
-        .filter(
-          (update) =>
-            update.sessionUpdate === 'agent_message_chunk' &&
-            update._meta?.['source'] === 'todo_stop_guard',
-        );
+        .filter((update) => update.sessionUpdate === 'agent_message_chunk')
+        .filter((update) => update._meta?.['source'] === 'todo_stop_guard');
       expect(guardUpdates.map((update) => update._meta?.['attempt'])).toEqual([
         1, 2, 2,
       ]);
-      expect(
-        guardUpdates.at(-1)?.content.type === 'text'
-          ? guardUpdates.at(-1)?.content.text
-          : '',
-      ).toContain('Automatic continuation stopped after 2 attempts');
+      const lastContent = guardUpdates.at(-1)?.content;
+      expect(lastContent?.type === 'text' ? lastContent.text : '').toContain(
+        'Automatic continuation stopped after 2 attempts',
+      );
     });
 
     it('resets consecutive Stop-hook blocks after a nonblocking allow', async () => {

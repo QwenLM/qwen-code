@@ -744,7 +744,7 @@ In Code Mode (`tools.mode` set to `code_mode` or `repl`), a call made from an `e
 - A call's PreToolUse hooks run once, after the tool is known to be enabled and callable but before its input is validated or checked against permissions. A replacement can therefore correct an input that would have been rejected. When several calls from one turn are scheduled together, as in the interactive terminal UI, every call's hooks run before any of them runs.
 - The replacement then goes through everything the original input would have: the tool's own validation, `permissions` rules, the approval mode, plan mode, and the approval prompt, which shows the replacement. `"allow"` does not let a replacement skip any of these.
 - The hook cannot change which tool runs, its call id or its working directory. The model's own tool call stays as it was in the conversation; the approval prompt, the tool, its result and the PostToolUse event use the replacement.
-- An `updatedInput` that is present but not a JSON object (`null`, an array, a string or a number) stops the call with an error; the original input is not used. When hooks run in parallel, they all receive the same input, the last replacement in configuration order wins, and an invalid replacement from any of them stops the call. Hooks that run sequentially each receive the previous replacement as `tool_input`.
+- An `updatedInput` that is present but not a JSON object (`null`, an array, a string or a number) stops the call with an error; the original input is not used. When hooks run in parallel (including hooks in separate definitions or extensions), they all receive the same original input, the last replacement in configuration order wins, and an invalid replacement from any of them stops the call. Hooks within the same `sequential: true` definition run one after another and each receives the previous replacement from that group as `tool_input`.
 - The older `hookSpecificOutput.tool_input` field only changes the input passed to the next sequential hook; it never changes the input the tool runs with. Use `updatedInput` instead. When an output has both, `updatedInput` wins.
 - A shell command that a hook could still rewrite is not run in parallel with other tool calls.
 - If a skill registers a PreToolUse hook while other calls from the same turn are still waiting to run, those calls are not run, because their hooks ran without it; the model is told to call the tool again.
@@ -830,7 +830,7 @@ A failed hook with `"onFailure": "block"` supplies a deny decision and a reason.
 - Keep replacements small. The scheduler ignores the tool's `outputBudgetApplied` flag for a replacement, but still skips the large-output check for tools exempt by name. For example, `read_file` pages text before the hook runs. Its replacement can exceed the page size, though the batch limit still applies.
 - The hook's `additionalContext` follows the replacement.
 - When the tool saved its full output to a file, that file is not attached to the replacement. The model learns of the file only if the replacement mentions it, so a hook that redacts the output should also leave out the file's path.
-- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel, they all receive the same `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks that run sequentially each receive the previous replacement as `tool_response.llmContent`.
+- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel (including hooks in separate definitions or extensions), they all receive the same original `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks within the same `sequential: true` definition run one after another and each receives the previous replacement from that group as `tool_response.llmContent`.
 - `updatedToolOutput` is ignored when it comes from an async hook, or from a command hook that exits with a code other than 0 or 2. A hook that fails or times out replaces nothing, so the model receives the tool's own output.
 - When a hook also stops the call (`continue: false` with a blocking decision), the model receives the stop error instead, and no output is used.
 - In Code Mode, the replacement also reaches an `exec` script that calls the tool. Unless it begins with the tool's own output, the structured fields taken from that output, such as a search's matches, are left out and the result is marked `truncated`.
@@ -1090,7 +1090,8 @@ A command hook that exits 0 with plain-text `stdout` has that text treated as `a
 - `hookSpecificOutput.watchPaths`: absolute files or recursive directories to watch for `FileChanged`, from synchronous output with `hookEventName: "SessionStart"`. See [FileChanged path registration](file-changed-hooks.md#watch-directories-and-paths-outside-cwd) for replacement, clearing, and validation rules.
 - `hookSpecificOutput.sessionTitle`: names the session, with the same effect as `/rename`. It applies when `source` is `startup`, `resume` or `branch` and replaces any existing title, so check `session_title` first to keep a name the user chose. When several hooks return one, the last in hook order wins. A title longer than 200 characters is ignored.
 - `hookSpecificOutput.reloadSkills`: `true` scans the skill directories again after the SessionStart hooks finish. Skills are discovered before the hooks run, so without it a skill a hook installs is not available until the skill watcher or a restart picks it up.
-- A hook that fails sets neither `sessionTitle` nor `reloadSkills`.
+- `hookSpecificOutput.initialUserMessage`: the first user message of a headless run (`-p`, piped input or `--input-format stream-json`), when `source` is `startup` or `resume`. It is handled like a typed prompt, so `UserPromptSubmit` hooks see it. With a prompt as well, the hook's message runs first and the prompt follows as the next turn. Text and JSON output then show only the prompt's turn; if the hook's turn fails, the run ends with its error and the prompt is not sent. Without a prompt, the hook's message is the run's only turn, so `qwen < /dev/null` runs it instead of stopping for missing input. In stream-json mode it runs before any message the client sends. When several hooks return one, the last in hook order wins; a message longer than 10,000 characters is cut to that length. Interactive sessions ignore it.
+- A hook that fails sets none of `sessionTitle`, `reloadSkills` and `initialUserMessage`.
 - Standard hook output fields
 
 **Example Output**:
@@ -1793,7 +1794,7 @@ See [FileChanged hooks](file-changed-hooks.md) for configuration, a memory-direc
 
 ## Hook Configuration
 
-Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, sequential hooks from settings and extensions run in this order: Project, User, System, Extension.
+Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, hook results from settings and extensions are always ordered and aggregated by source priority: Project, User, System, Extension.
 
 ### Approving project hooks
 
@@ -1842,8 +1843,10 @@ The approval applies whether or not [Trusted Folders](../configuration/trusted-f
 ### Parallel vs Sequential Execution
 
 - By default, hooks execute in parallel for better performance
-- Use `sequential: true` in hook definition to enforce order-dependent execution
-- Sequential hooks can modify input for subsequent hooks in the chain
+- `sequential: true` is scoped to the declaring hook definition (`{ matcher?, sequential: true, hooks: [...] }`): hooks in that definition's `hooks` list run one after another in declaration order, and each hook receives input modified by earlier hooks in the same group
+- Independent hook definitions (other `sequential: true` groups, non-sequential hooks, and unrelated `async: true` hooks from the same or other extensions) still run concurrently against the event's original input; input modifications do not cross group boundaries
+- Regardless of completion timing, results are aggregated in canonical priority order (Project, User, System, Extension, Session) so last-wins fields and decisions stay deterministic
+- To chain one hook's modified input (`updatedInput`, `updatedToolOutput`, or `additionalContext`) into another hook, declare both hooks in the same `sequential: true` definition's `hooks` array
 
 ### Async Hooks
 

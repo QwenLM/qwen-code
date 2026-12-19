@@ -307,44 +307,50 @@ test('S2: mobile composer exposes inline Live button on welcome and wide active 
     path: testInfo.outputPath('s2-active-390-inline-live.png'),
   });
 
-  const rowCheck390 = await page.evaluate(() => {
-    const add = document.querySelector<HTMLElement>(
-      '[data-testid="composer-add-menu-trigger"]',
-    )!;
-    const live = document.querySelector<HTMLElement>(
-      '[data-web-shell-live-inline-trigger]',
-    )!;
-    const send = document.querySelector<HTMLElement>(
-      '[data-web-shell-composer-submit]',
-    )!;
-    const addRect = add.getBoundingClientRect();
-    const liveRect = live.getBoundingClientRect();
-    const sendRect = send.getBoundingClientRect();
-    return {
-      sameRow:
-        Math.abs(addRect.top - liveRect.top) <= 2 &&
-        Math.abs(liveRect.top - sendRect.top) <= 2,
-      liveWidth: liveRect.width,
-      liveHeight: liveRect.height,
-      scrollWidth: document.documentElement.scrollWidth,
-    };
-  });
-  expect(rowCheck390.sameRow).toBe(true);
-  expect(rowCheck390.liveWidth).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
-  expect(rowCheck390.liveHeight).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
-  expect(rowCheck390.scrollWidth).toBe(390);
+  for (const width of [390, 375]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 667 });
+    await expect(inlineLive).toBeVisible();
+    const rowCheck = await page.evaluate(() => {
+      const add = document.querySelector<HTMLElement>(
+        '[data-testid="composer-add-menu-trigger"]',
+      )!;
+      const live = document.querySelector<HTMLElement>(
+        '[data-web-shell-live-inline-trigger]',
+      )!;
+      const send = document.querySelector<HTMLElement>(
+        '[data-web-shell-composer-submit]',
+      )!;
+      const addRect = add.getBoundingClientRect();
+      const liveRect = live.getBoundingClientRect();
+      const sendRect = send.getBoundingClientRect();
+      return {
+        sameRow:
+          Math.abs(addRect.top - liveRect.top) <= 2 &&
+          Math.abs(liveRect.top - sendRect.top) <= 2,
+        liveWidth: liveRect.width,
+        liveHeight: liveRect.height,
+        scrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+    expect(rowCheck.sameRow).toBe(true);
+    expect(rowCheck.liveWidth).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
+    expect(rowCheck.liveHeight).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
+    expect(rowCheck.scrollWidth).toBe(width);
+  }
 
-  // 3) Narrowing active session to 375px where 6 buttons (Add, Mode, Model,
-  // Context, Voice, Send) leave <46px: inline Live retreats cleanly rather than
-  // wrapping, while + menu still keeps Open Live Voice first.
-  await page.setViewportSize({ width: 375, height: 667 });
+  // 3) With 12px gutters the active toolbar fits Live at 375px, but not at 360px.
+  await page.setViewportSize({ width: 360, height: 667 });
   await expect(inlineLive).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
-    375,
+    360,
   );
   await page.getByTestId('composer-add-menu-trigger').tap();
   await expect(page.getByTestId('composer-add-menu-live-voice')).toBeVisible();
   await page.keyboard.press('Escape');
+
+  // Grow from the hidden state so the 375px check cannot pass on a stale 390px render.
+  await page.setViewportSize({ width: 375, height: 667 });
+  await expect(inlineLive).toBeVisible();
 
   // 4) Running active session with draft at 390px: submitting a turn and typing
   // a follow-up draft mounts Stop + Send together; inline Live trigger retreats
@@ -377,12 +383,12 @@ test('S2: mobile composer exposes inline Live button on welcome and wide active 
   expect(runningRowCheck.scrollWidth).toBe(390);
 });
 
-test('S4: phone navigation sheet promotes Live before Live monitor only when Live is enabled @smoke', async ({
+test('S4: phone navigation sheet promotes Live before Event Inbox only when Live is enabled @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
 
-  // Enabled arm: Live moves into the first group before Live monitor and Channels.
+  // Enabled arm: Live moves into the first group before Event Inbox and Channels.
   await installLiveScenario(page, testInfo, { liveEnabled: true });
   await page.goto('/?language=en-US');
   await expect(
@@ -399,15 +405,15 @@ test('S4: phone navigation sheet promotes Live before Live monitor only when Liv
       buttons.map((b) => b.getAttribute('aria-label') ?? ''),
     );
   expect(enabledLabels.indexOf('Live')).toBeGreaterThan(-1);
-  expect(enabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+  expect(enabledLabels.indexOf('Live monitor')).toBe(-1);
   expect(enabledLabels.indexOf('Live')).toBeLessThan(
-    enabledLabels.indexOf('Live monitor'),
+    enabledLabels.indexOf('Event Inbox'),
   );
   expect(enabledLabels.indexOf('Live')).toBeLessThan(
     enabledLabels.indexOf('Channels'),
   );
 
-  // Disabled arm: Live remains in the tools section below Live monitor and Channels.
+  // Disabled arm: Live remains in the tools section below Channels.
   await installLiveScenario(page, testInfo, { liveEnabled: false });
   await page.goto('/?language=en-US');
   await expect(
@@ -421,9 +427,7 @@ test('S4: phone navigation sheet promotes Live before Live monitor only when Liv
     .evaluateAll((buttons) =>
       buttons.map((b) => b.getAttribute('aria-label') ?? ''),
     );
-  expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
-    disabledLabels.indexOf('Live monitor'),
-  );
+  expect(disabledLabels.indexOf('Live monitor')).toBe(-1);
   expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
     disabledLabels.indexOf('Channels'),
   );

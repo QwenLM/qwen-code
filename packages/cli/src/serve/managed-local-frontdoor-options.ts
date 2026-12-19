@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import type { ChildHeapMode } from '@qwen-code/acp-bridge/childHeapPolicy';
 import type { ServeArgs, ServeOptions } from './types.js';
 import {
@@ -45,6 +46,7 @@ export interface ManagedLocalFrontDoorTuningOptions {
   promptDeadlineMs?: number;
   writerIdleTimeoutMs?: number;
   channelIdleTimeoutMs?: number;
+  idleAcpReclaimAfterMs?: number;
   initializeTimeoutMs?: number;
   sessionRestoreTimeoutMs?: number;
   sessionReapIntervalMs?: number;
@@ -126,6 +128,7 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--session-prompt-settled-close-grace-ms',
   '--writer-idle-timeout-ms',
   '--channel-idle-timeout-ms',
+  '--idle-acp-reclaim-after-ms',
   '--prompt-deadline-ms',
   '--permission-response-timeout-ms',
   '--mcp-client-budget',
@@ -281,6 +284,9 @@ export function normalizeManagedLocalDataDirectory(
   const trimmed = dataDirectory.trim();
   if (!trimmed) {
     throw new Error('--managed-data-dir must not be empty.');
+  }
+  if (trimmed.includes(path.delimiter)) {
+    throw new Error(`--managed-data-dir must not contain "${path.delimiter}".`);
   }
   return trimmed;
 }
@@ -524,6 +530,9 @@ export function buildManagedLocalServeOptionsFromArgv(
     ...(argv['channel-idle-timeout-ms'] !== undefined
       ? { channelIdleTimeoutMs: argv['channel-idle-timeout-ms'] }
       : {}),
+    ...(argv['idle-acp-reclaim-after-ms'] !== undefined
+      ? { idleAcpReclaimAfterMs: argv['idle-acp-reclaim-after-ms'] }
+      : {}),
     ...(argv['initialize-timeout-ms'] !== undefined
       ? { initializeTimeoutMs: argv['initialize-timeout-ms'] }
       : {}),
@@ -609,6 +618,7 @@ const FRONTDOOR_TUNING_KEYS: ReadonlyArray<
   'promptDeadlineMs',
   'writerIdleTimeoutMs',
   'channelIdleTimeoutMs',
+  'idleAcpReclaimAfterMs',
   'initializeTimeoutMs',
   'sessionRestoreTimeoutMs',
   'sessionReapIntervalMs',

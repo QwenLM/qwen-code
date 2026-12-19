@@ -346,6 +346,33 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  // `المخرجات` is already the panel title (`environment.artifacts`), so reuse
+  // the `workflow.deliverables.title` term to keep the two headings apart.
+  'managed.deliverables.groupDeliverables': (v) =>
+    `مخرجات الجلسة (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `المراجع (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `عرض أول ${arPlural(
+      v?.count,
+      '0 مخرجات',
+      'مخرج واحد',
+      'مخرجان',
+      `${v?.count ?? 0} مخرجات`,
+      `${v?.count ?? 0} مخرجًا`,
+      `${v?.count ?? 0} مخرج`,
+    )}؛ تم إخفاء العناصر الأقدم.`,
+  'managed.deliverables.previewTooLarge':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم المعاينة المضمنة.',
+  'managed.deliverables.noticeOversized':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم التنزيل؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeUnavailable':
+    'محتوى المخرج غير متاح حالياً؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeManaged':
+    'مخرج منطقي مُدار (بيانات وصفية فقط، لا يوجد محتوى ثنائي قابل للتنزيل).',
+  'managed.deliverables.field.id': 'المعرّف',
+  'managed.deliverables.field.path': 'المسار',
+  'managed.deliverables.field.managedId': 'المعرّف المُدار',
+  'managed.deliverables.turnHistory': 'سجل الأدوار',
   'managed.phase.created': 'تم الإنشاء',
   'managed.creationSkillsFromSettings':
     'تُضاف المهارات المفعّلة في صفحة المهارات إلى الجلسات المُدارة الجديدة. تحتفظ الجلسات الحالية بمهاراتها الأصلية.',
@@ -1099,6 +1126,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'common.all': 'الكل',
   'common.add': 'إضافة',
   'common.close': 'إغلاق',
+  'common.done': 'تم',
   'common.continue': 'متابعة',
   'common.current': 'الحالي',
   'common.disabled': 'معطّل',
@@ -1274,9 +1302,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.unattributed': 'غير منسوب',
   'contextUsage.noSession':
     'لا توجد جلسة نشطة بعد. أرسل رسالتك الأولى قبل عرض استخدام السياق.',
-  'contextUsage.accessibleUsage': (v) =>
-    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'daemon.title': 'حالة الخدمة الخلفية',
   'daemon.connection.title': 'الاتصالات',
   'daemon.connection.target': 'الهدف الحالي',
@@ -1369,6 +1394,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
   'daemon.transport.restSse': 'تدفقات REST SSE',
+  'daemon.transport.sseAdmission': 'قبول SSE (المستخدم / الحد)',
   'daemon.transport.acpDisabled': 'نقل ACP معطّل',
   'daemon.transport.acpConnections': 'اتصالات ACP',
   'daemon.transport.acpStreams': 'تدفقات ACP (جلسة/SSE/WS)',
@@ -1628,6 +1654,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyCancel': 'إلغاء',
   'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
   'editor.historyDeleteConfirm': 'إزالة',
+  'editor.longSessionHintShort': 'جرّب محادثة جديدة',
+  'editor.longSessionHint':
+    'المحادثة طويلة. قد تحصل على نتائج أفضل في محادثة جديدة.',
+  'editor.continuationTitle':
+    'متابعة المهمة في محادثة جديدة مع الإشارة إلى هذه المحادثة',
+  'editor.continuationPrompt': 'اقرأ المحادثة السابقة ثم تابع من حيث توقفنا.',
+  'editor.continuationUnavailable':
+    'تعذرت قراءة المحادثة السابقة. أعد المحاولة أو أزل الإشارة.',
+  'editor.continuationAttachments':
+    'يمكن نقل النص ومراجع الملفات فقط. راجع المرفقات الأخرى أولا.',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -1946,6 +1982,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تُرك إصلاح في الخلفية — ستعيده الجولة التالية',
   'autofixPrWatches.phase.watching': 'قيد المراقبة',
   'autofixPrWatches.phase.idle': 'لم يُفحص مؤخرًا',
+  'autofixPrWatches.health.initializing': 'الفحص الأول',
+  'autofixPrWatches.health.watching': 'المراقبة تعمل',
+  'autofixPrWatches.health.fixing': 'جارٍ الإصلاح',
+  'autofixPrWatches.health.stalled': 'انقطعت المراقبة',
+  'autofixPrWatches.health.degraded': 'مراقبة محدودة',
+  'autofixPrWatches.health.needs_human': 'يتطلب قرارك',
+  'autofixPrWatches.health.paused': 'متوقفة مؤقتًا',
+  'autofixPrWatches.health.completed': 'مكتملة',
+  'autofixPrWatches.manualRecovery':
+    'لا يمكن الاستئناف هنا. تحقق من طلب السحب وجدول المراقبة في الجلسة الأصلية قبل الاستئناف.',
   'autofixPrWatches.pushes': (v) =>
     `الدفعيات ${v?.['count'] ?? 0}/${v?.['max'] ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `آخر فحص ${v?.['when'] ?? ''}`,
@@ -1955,6 +2001,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `يحتاج إلى قرارك (${v?.['count'] ?? 0})`,
   'autofixPrWatches.staleTask':
     'لم تعد هذه المهمة تقود المراقبة؛ ستتوقف عند إطلاقها التالي.',
+  'autofixPrWatches.resume': 'استئناف المراقبة',
+  'autofixPrWatches.resumeHint': (v) =>
+    `يشغّل /autofix-pr resume ${v?.['pr'] ?? ''} لاستئناف المراقبة`,
+  'autofixPrWatches.resumeFailed': 'تعذر استئناف المراقبة',
+  'autofixPrWatches.fleetPaused': 'تم إيقاف جميع مراقبات PR مؤقتاً.',
   'autofixPrWatches.openSession': 'فتح الجلسة',
   'autofixPrWatches.stop': 'إيقاف المراقبة',
   'autofixPrWatches.stopHint': (v) =>
@@ -2150,7 +2201,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.more': 'المزيد',
   'sidebar.navigation': 'التنقل الرئيسي',
   'sidebar.toggleMenu': 'تبديل القائمة',
-  'sidebar.newChat': 'دردشة جديدة',
   'sidebar.newTask': 'جلسة جديدة',
   'sidebar.newWorktreeTask': 'جلسة شجرة عمل جديدة',
   'sidebar.moveWorkspaceUp': 'تحريك لأعلى',
@@ -2535,6 +2585,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.renameAiSuggesting': 'جارٍ إنشاء العنوان…',
   'sidebar.renameAiSuggestEmpty': 'لا توجد محادثة كافية لإنشاء عنوان',
   'sidebar.renameAiSuggestTooLarge': 'المحادثة كبيرة جداً لإنشاء عنوان',
+  'sidebar.renameAiSuggestNoModel':
+    'لا يوجد نموذج سريع متاح. اضبطه في إعدادات النموذج ثم أعد المحاولة.',
+  'sidebar.renameAiSuggestRateLimited':
+    'تعرّض النموذج السريع لتحديد المعدل أو نفدت حصته. أعد المحاولة لاحقاً أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestAuthError':
+    'رفض النموذج السريع المصادقة. تحقق من مفتاح API أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestNetworkError':
+    'تعذّر الوصول إلى نقطة نهاية النموذج السريع. تحقق من الشبكة أو العنوان وأعد المحاولة.',
+  'sidebar.renameAiSuggestTimeout':
+    'انتهت مهلة النموذج السريع. أعد المحاولة أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'أعاد النموذج السريع استجابة غير قابلة للاستخدام. أعد المحاولة أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
   'sidebar.renameAiSuggestFailed': 'فشل إنشاء العنوان',
   'sidebar.deleteFailed': 'فشل حذف الجلسة',
   'sidebar.newSessionFailed': 'فشل إنشاء جلسة جديدة',
@@ -2555,6 +2617,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} عميل`,
     ),
   'sidebar.running': 'قيد التشغيل',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `إعادة المحاولة (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'عمل نشط',
   'sidebar.activityUnknown': 'نشاط الخلفية غير معروف',
   'sidebar.waitingForApproval': 'في انتظار الموافقة',
@@ -2714,6 +2780,35 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تعليق جديد من @${v?.['author'] ?? ''}`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `تعليق جديد من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestComment': 'أحدث تعليق',
+  'sidebar.sessionPrLatestCommentAt': (v) =>
+    `أحدث تعليق · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `أحدث تعليق من @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `أحدث تعليق من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrVerificationRunning': 'التحقق المعزول قيد التشغيل',
+  'sidebar.sessionPrVerificationPassed': 'نجح التحقق المعزول',
+  'sidebar.sessionPrVerificationPassedWithFindings':
+    'نجح التحقق المعزول مع ملاحظات',
+  'sidebar.sessionPrVerificationFailed': 'فشل التحقق المعزول',
+  'sidebar.sessionPrVerificationInconclusive': 'التحقق المعزول غير حاسم',
+  'sidebar.sessionPrVerificationIncomplete': 'التحقق المعزول غير مكتمل',
+  'sidebar.sessionPrVerificationStaleHead': (v) =>
+    `الالتزام السابق ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': 'جاهز للدمج',
+  'sidebar.sessionPrVerificationReasonFindings': 'توجد ملاحظات',
+  'sidebar.sessionPrVerificationReasonBlocked': 'محظور',
+  'sidebar.sessionPrVerificationReasonFlaky': 'اختبارات غير مستقرة',
+  'sidebar.sessionPrVerificationReasonBuildFailed': 'فشل البناء',
+  'sidebar.sessionPrVerificationReasonCancelled': 'تم الإلغاء',
+  'sidebar.sessionPrVerificationReasonTimeout': 'انتهت المهلة',
+  'sidebar.sessionPrVerificationReasonInfraError': 'خطأ في البنية التحتية',
+  'sidebar.sessionPrVerificationReasonSkipped': 'تم التخطي',
+  'sidebar.sessionPrVerificationReasonUnavailable': 'النتائج غير متاحة',
+  'sidebar.sessionPrVerificationReasonInconclusive': 'لا يوجد حكم منظم',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} ناجح · ${v?.['failed'] ?? 0} فاشل · الإجمالي ${v?.['total'] ?? 0}`,
   'sidebar.sessionPrCommentsUnavailable': 'التعليقات غير متاحة',
   'sidebar.sessionPrCommentsSyncedAt': (v) =>
     `مزامنة التعليقات ${v?.['time'] ?? ''}`,
@@ -3631,7 +3726,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.recent': 'المستخدمة مؤخرًا',
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
-  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
@@ -3645,8 +3739,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.effort.high': 'مرتفع',
   'reasoning.effort.xhigh': 'فائق الارتفاع',
   'reasoning.effort.max': 'الأقصى',
-  'reasoning.effort.hint':
-    'فعّل التفكير الموسع قبل الإجابة. اختر «إيقاف» للحصول على ردود أسرع.',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
@@ -3994,6 +4086,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'status.disconnected': 'غير متصل',
   'stream.cancel': 'esc للإلغاء',
   'stream.cancelArmed': 'اضغط Esc مرة أخرى للإيقاف',
+  'stream.retryNow': 'أعد المحاولة الآن',
+  'stream.retryStatus': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0}/${v?.['maxRetries'] ?? 0} · ${v?.['remaining'] ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0} من ${v?.['maxRetries'] ?? 0} خلال ${v?.['remaining'] ?? '0s'}`,
   'stream.tokens': (v) => `${v?.['count'] ?? 0} رمز`,
   'waitingGame.title': 'استرخِ قليلًا',
   'waitingGame.activityTitle': 'نشاط الأسئلة والأجوبة',
@@ -5211,6 +5308,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.dismissAll': 'تجاهل الكل',
+  'restartRecovery.dismissFailed': 'تعذر التجاهل',
+  'restartRecovery.dismissBatchStopped':
+    'لا يوجد رد من daemon. قد تكون عمليات التجاهل السابقة قد حُفظت بالفعل؛ حدّث القائمة قبل إعادة المحاولة.',
   'markdownTable.readability.cellDialogTitle': (v) =>
     v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };

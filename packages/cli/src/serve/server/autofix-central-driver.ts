@@ -11,6 +11,7 @@ import type {
 } from '../workspace-registry.js';
 import {
   AutofixConcurrencyGate,
+  type AutofixFleetCollisionGroupSummary,
   type AutofixGateEnqueueResult,
   type AutofixGateLease,
 } from './autofix-concurrency-gate.js';
@@ -27,6 +28,8 @@ import {
   type AuditSessionRunner,
   type AutofixAuditEvent,
   type AutofixAuditPipelineSnapshot,
+  type AutofixAuditScheduleTarget,
+  type ObserveAuditOutcome,
 } from './autofix-post-fix-audit.js';
 import {
   DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
@@ -46,6 +49,7 @@ export type AutofixCentralEventReason =
   | 'head_change'
   | 'review_change'
   | 'state_change'
+  | 'merge_queue_removed'
   | 'audit_findings';
 
 export interface AutofixCentralEvent {
@@ -59,6 +63,7 @@ export interface AutofixCentralEvent {
   worktreePath?: string;
   reason: AutofixCentralEventReason;
   fingerprint: string;
+  batchKeys?: string[];
   summary: string;
   /** Optional pre-formatted bounded prompt for `audit_findings` repair rounds. */
   auditFindingsPrompt?: string;
@@ -90,6 +95,8 @@ export interface CentralDriverPromptDeliveryResult {
   deduplicated: boolean;
   /** Resolves once the admitted turn settles so the gate bounds full rounds. */
   settled?: Promise<void>;
+  failed?: () => boolean;
+  cancelled?: () => boolean;
 }
 
 export interface AutofixCentralDriverDeps {
@@ -110,6 +117,8 @@ export interface AutofixCentralDriverDeps {
     sessionId: string;
     promptText: string;
     idempotencyKey: string;
+    assertCurrent?: () => void;
+    prUrl?: string;
   }) => Promise<CentralDriverPromptDeliveryResult>;
   archiveCoordinator?: () => SessionArchiveCoordinator | undefined;
   ghCwd?: string;
@@ -155,6 +164,7 @@ export interface AutofixPrWatchStateRecipient {
 }
 
 export interface AutofixPrWatchStateObservation {
+  strict?: boolean;
   state: PrWatchState;
   recipient: AutofixPrWatchStateRecipient;
   pending: readonly PrWatchPendingEntry[];
@@ -345,10 +355,21 @@ function formatMergedNotificationPrompt(input: {
   return lines.join('\n');
 }
 
-function buildIdempotencyKey(event: AutofixCentralEvent): string {
-  const digest = createHash('sha256')
-    .update(`${event.prKey}\u0000${event.sessionId}\u0000${event.fingerprint}`)
-    .digest('hex');
+function roundScope(
+  prKey: string,
+  recipient: Pick<AutofixCentralEvent, 'workspaceCwd' | 'sessionId'>,
+  task?: string,
+): string {
+  return JSON.stringify([
+    prKey,
+    recipient.workspaceCwd,
+    recipient.sessionId,
+    task,
+  ]);
+}
+
+function buildIdempotencyKey(dedupeKey: string): string {
+  const digest = createHash('sha256').update(dedupeKey).digest('hex');
   return `autofix-central:${digest}`;
 }
 
@@ -419,6 +440,15 @@ export class AutofixCentralDriver {
     Promise<AutofixPostMergeCloseoutReport | undefined>
   >();
   private readonly goneSessions = new Map<string, number>();
+  private readonly lastObserved = new Map<
+    string,
+    {
+      state: PrWatchState;
+      recipient: AutofixPrWatchStateRecipient;
+      strict?: boolean;
+    }
+  >();
+  private collisionGroupByPrKey = new Map<string, string>();
 
   constructor(deps: AutofixCentralDriverDeps) {
     this.deps = deps;
@@ -514,6 +544,33 @@ export class AutofixCentralDriver {
     return this.auditPipeline.getSnapshot();
   }
 
+  /** Latest observed watch state + recipient for a canonical `prKey`. */
+  getObservedPrWatch(prKey: string):
+    | {
+        state: PrWatchState;
+        recipient: AutofixPrWatchStateRecipient;
+        strict?: boolean;
+      }
+    | undefined {
+    return this.lastObserved.get(prKey);
+  }
+
+  /** Updates detected hotspot collision clusters on both driver and gate. */
+  updateHotspotCollisions(
+    groupKeyByPrKey: ReadonlyMap<string, string>,
+    collisionGroups: readonly AutofixFleetCollisionGroupSummary[],
+  ): void {
+    this.collisionGroupByPrKey = new Map(groupKeyByPrKey);
+    this.gate.setCollisionGroups(collisionGroups);
+  }
+
+  /** Requests an on-demand post-fix audit via the underlying audit pipeline. */
+  triggerManualAudit(
+    input: AutofixAuditScheduleTarget & { readonly force: boolean },
+  ): ObserveAuditOutcome {
+    return this.auditPipeline.triggerManualAudit(input);
+  }
+
   /** Waits until all active/queued audits and persistence writes settle. */
   waitForAuditIdle(): Promise<void> {
     return this.auditPipeline.waitForIdle();
@@ -561,12 +618,14 @@ export class AutofixCentralDriver {
     },
     runner: (lease: AutofixGateLease) => Promise<void>,
   ): AutofixCentralSubmitResult {
+    const collisionGroupKey = this.collisionGroupByPrKey.get(request.prKey);
     const gateResult = this.gate.enqueue(
       {
         prKey: request.prKey,
         sessionId: request.sessionId,
         workspaceCwd: request.workspaceCwd,
         reason: request.reason,
+        ...(collisionGroupKey ? { collisionGroupKey } : {}),
       },
       runner,
     );
@@ -605,7 +664,9 @@ export class AutofixCentralDriver {
       return { status: 'disabled' };
     }
 
-    const dedupeKey = `${event.prKey}\u0000${event.sessionId}\u0000${event.fingerprint}`;
+    const task = this.gate.registeredOwner?.(event.prKey)?.task;
+    const scope = roundScope(event.prKey, event, task);
+    const dedupeKey = `${scope}\u0000${event.fingerprint}`;
     if (this.deliveredFingerprints.has(dedupeKey)) {
       return { status: 'already_delivered' };
     }
@@ -632,8 +693,28 @@ export class AutofixCentralDriver {
       };
     }
 
+    const isCurrent = () => {
+      if (!this.gate.registeredOwner) return true;
+      const owner = this.gate.registeredOwner(event.prKey);
+      if (!owner) return task === undefined;
+      return (
+        owner.scheduler === 'central' &&
+        owner.task === task &&
+        owner.workspaceId === preCheck.runtime.workspaceId &&
+        owner.sessionId === event.sessionId
+      );
+    };
+    if (!isCurrent()) return { status: 'disabled' };
     return this.enqueueEvent(event, async (lease) => {
-      await this.executeBoundedRound(event, dedupeKey, lease);
+      const assertCurrent = () => {
+        preCheck.runtime.generationGuard?.assertOpen();
+        if (lease.isReleased() || !isCurrent()) {
+          throw new Error(
+            'Autofix deferred: stale round or different scheduler',
+          );
+        }
+      };
+      await this.executeBoundedRound(event, scope, assertCurrent);
     });
   }
 
@@ -703,6 +784,12 @@ export class AutofixCentralDriver {
         }
         const runtime = resolved.runtime;
         runtime.generationGuard?.assertOpen();
+        const assertCurrent = () => {
+          runtime.generationGuard?.assertOpen();
+          if (lease.isReleased()) {
+            throw new Error('Autofix deferred: stale merged notification');
+          }
+        };
 
         let wakeRelease: (() => Promise<void>) | undefined;
         try {
@@ -748,8 +835,8 @@ export class AutofixCentralDriver {
             );
           if (lease.isReleased()) return;
 
-          runtime.generationGuard?.assertOpen();
-          await this.deps.deliverPrompt({
+          assertCurrent();
+          const delivery = await this.deps.deliverPrompt({
             runtime,
             sessionId: recipient.sessionId,
             promptText: formatMergedNotificationPrompt({
@@ -763,7 +850,11 @@ export class AutofixCentralDriver {
               recipient.sessionId,
               state.headSha,
             ),
+            assertCurrent,
+            prUrl: recipient.url,
           });
+          await delivery.settled;
+          if (delivery.failed?.()) return;
           rememberBounded(
             this.deliveredFingerprints,
             markerKey,
@@ -933,6 +1024,7 @@ export class AutofixCentralDriver {
 
     if (mergedState || hasMergedTransition) {
       this.auditPipeline.cancelForPr(prKey, 'pr_merged');
+      this.lastObserved.delete(prKey);
       this.fireCloseout(state, recipient, prKey);
       this.reviewCursors.delete(prKey);
       if (!this.config.centralDriver) {
@@ -1006,6 +1098,7 @@ export class AutofixCentralDriver {
 
     if (state.state === 'closed') {
       this.auditPipeline.cancelForPr(prKey, 'pr_closed');
+      this.lastObserved.delete(prKey);
       if (this.config.centralDriver) {
         for (const entry of pending) {
           suppressedPendingKeys.add(entry.key);
@@ -1020,6 +1113,13 @@ export class AutofixCentralDriver {
       };
     }
 
+    rememberBounded(
+      this.lastObserved,
+      prKey,
+      { state, recipient, ...(observation.strict ? { strict: true } : {}) },
+      MAX_REVIEW_CURSORS,
+    );
+
     if (!this.config.centralDriver) {
       return {
         handledPendingKeys,
@@ -1029,48 +1129,30 @@ export class AutofixCentralDriver {
       };
     }
 
+    const batch: Array<
+      Omit<PrWatchPendingEntry, 'type'> & { type: AutofixCentralEventReason }
+    > = [];
+    const scope = roundScope(
+      prKey,
+      recipient,
+      this.gate.registeredOwner?.(prKey)?.task,
+    );
+    const delivered = (key: string) =>
+      this.deliveredFingerprints.has(`${scope}\u0000${key}`);
     for (const entry of pending) {
-      const result = this.submitEvent({
-        prKey,
-        prNumber: state.pr.number,
-        prUrl: recipient.url,
-        host: state.pr.host,
-        repo: state.pr.repo,
-        sessionId: recipient.sessionId,
-        workspaceCwd: recipient.workspaceCwd,
-        worktreePath: recipient.worktreePath,
-        reason: entry.type,
-        fingerprint: entry.key,
-        summary: entry.summary,
-        headSha: entry.headSha ?? state.headSha,
-        headRefName: state.headRefName,
-        baseRefName: state.baseRefName,
-        prState: state.state,
-        detectedAt: entry.detectedAt,
-      });
-      if (result.status === 'already_delivered') {
-        handledPendingKeys.add(entry.key);
-      } else if (
-        result.status === 'started' ||
-        result.status === 'queued' ||
-        result.status === 'deduplicated' ||
-        result.status === 'disposed'
+      // Informational check states do not start automated repair rounds:
+      // approval-gated workflows wait on a human maintainer rather than code
+      // fixes, and green/no-checks transitions have nothing to repair.
+      if (
+        entry.type === 'checks_awaiting_approval' ||
+        entry.type === 'checks_passed' ||
+        entry.type === 'no_checks'
       ) {
-        // Keep pending until prompt admission actually lands; the delivered
-        // fingerprint flips this entry to handled on a later tick.
-        deferredPendingKeys.add(entry.key);
-      } else if (result.status === 'refused') {
-        if (isTransientRefusal(result.code)) {
-          deferredPendingKeys.add(entry.key);
-        } else {
-          suppressedPendingKeys.add(entry.key);
-        }
-      } else if (
-        result.status === 'disabled' ||
-        result.status === 'closeout_dispatched'
-      ) {
-        deferredPendingKeys.add(entry.key);
+        suppressedPendingKeys.add(entry.key);
+        continue;
       }
+      if (delivered(entry.key)) handledPendingKeys.add(entry.key);
+      else batch.push({ ...entry, type: entry.type });
     }
 
     // Detect substantive review / unresolved-thread changes for open PRs
@@ -1094,7 +1176,25 @@ export class AutofixCentralDriver {
           `unresolvedReviewThreads=${prevCursor.unresolvedReviewThreads}->${nextCursor.unresolvedReviewThreads}`,
         );
       }
-      const reviewResult = this.submitEvent({
+      const key = `review:${state.headSha ?? ''}:${nextCursor.digest}`;
+      if (!delivered(key)) {
+        rememberReviewCursor = false;
+        batch.push({
+          type: 'review_change',
+          key,
+          summary:
+            reviewSummaryParts.join(', ') || 'PR review activity updated',
+          detectedAt:
+            state.commentsObservedAt ??
+            state.observedAt ??
+            new Date(this.now()).toISOString(),
+        });
+      }
+    }
+    const first = batch[0];
+    if (first) {
+      const keys = batch.map((entry) => entry.key);
+      const result = this.submitEvent({
         prKey,
         prNumber: state.pr.number,
         prUrl: recipient.url,
@@ -1103,27 +1203,34 @@ export class AutofixCentralDriver {
         sessionId: recipient.sessionId,
         workspaceCwd: recipient.workspaceCwd,
         worktreePath: recipient.worktreePath,
-        reason: 'review_change',
-        fingerprint: `review:${nextCursor.digest}`,
-        summary: reviewSummaryParts.join(', ') || 'PR review activity updated',
-        headSha: state.headSha,
+        reason: first.type,
+        fingerprint: keys.length === 1 ? first.key : JSON.stringify(keys),
+        batchKeys: keys,
+        summary: batch
+          .map((entry) => `${entry.type}: ${entry.summary}`)
+          .join('; '),
+        headSha: state.headSha ?? first.headSha,
         headRefName: state.headRefName,
         baseRefName: state.baseRefName,
         prState: state.state,
-        detectedAt:
-          state.commentsObservedAt ??
-          state.observedAt ??
-          new Date(this.now()).toISOString(),
+        detectedAt: first.detectedAt,
       });
+      const permanent =
+        result.status === 'refused' && !isTransientRefusal(result.code);
       reviewTriggered =
-        reviewResult.status === 'started' || reviewResult.status === 'queued';
-      // Commit the cursor only after delivery, or on a permanent refusal to
-      // avoid log spam. In-flight/transient outcomes keep the old cursor so
-      // the delta retries until admitted.
-      rememberReviewCursor =
-        reviewResult.status === 'already_delivered' ||
-        (reviewResult.status === 'refused' &&
-          !isTransientRefusal(reviewResult.code));
+        !rememberReviewCursor &&
+        (result.status === 'started' || result.status === 'queued');
+      if (permanent) rememberReviewCursor = true;
+      for (const entry of pending) {
+        if (
+          !handledPendingKeys.has(entry.key) &&
+          !suppressedPendingKeys.has(entry.key)
+        ) {
+          (permanent ? suppressedPendingKeys : deferredPendingKeys).add(
+            entry.key,
+          );
+        }
+      }
     }
     if (rememberReviewCursor) {
       rememberBounded(
@@ -1151,6 +1258,7 @@ export class AutofixCentralDriver {
       state.checks === 'failing' ||
       state.mergeable === 'conflicting';
     this.auditPipeline.observePrState({
+      ...(observation.strict ? { strict: true } : {}),
       prKey,
       state,
       recipient,
@@ -1191,10 +1299,11 @@ export class AutofixCentralDriver {
 
   private async executeBoundedRound(
     event: AutofixCentralEvent,
-    dedupeKey: string,
-    lease: AutofixGateLease,
+    scope: string,
+    assertCurrent: () => void,
   ): Promise<void> {
-    if (lease.isReleased()) return;
+    assertCurrent();
+    const dedupeKey = `${scope}\u0000${event.fingerprint}`;
     if (this.deliveredFingerprints.has(dedupeKey)) return;
 
     const resolved = this.deps.resolveWorkspaceRuntime(event.workspaceCwd);
@@ -1234,22 +1343,16 @@ export class AutofixCentralDriver {
         wakeRelease = wake.release;
       }
 
-      if (lease.isReleased()) return;
       runtime.generationGuard?.assertOpen();
-
+      assertCurrent();
       const delivery = await this.deps.deliverPrompt({
         runtime,
+        assertCurrent,
         sessionId: event.sessionId,
         promptText: formatAutofixCentralPrompt(event),
-        idempotencyKey: buildIdempotencyKey(event),
+        idempotencyKey: buildIdempotencyKey(dedupeKey),
+        prUrl: event.prUrl,
       });
-
-      rememberBounded(
-        this.deliveredFingerprints,
-        dedupeKey,
-        this.now(),
-        MAX_DELIVERED_FINGERPRINTS,
-      );
 
       if (
         event.reason === 'ci_failure' ||
@@ -1275,8 +1378,24 @@ export class AutofixCentralDriver {
         await releaseFn().catch(() => {});
       }
 
-      if (delivery.settled && !lease.isReleased()) {
-        await delivery.settled;
+      await delivery.settled;
+      if (delivery.failed?.()) {
+        this.deliveredFingerprints.delete(dedupeKey);
+        return;
+      }
+      rememberBounded(
+        this.deliveredFingerprints,
+        dedupeKey,
+        this.now(),
+        MAX_DELIVERED_FINGERPRINTS,
+      );
+      for (const key of event.batchKeys ?? [event.fingerprint]) {
+        rememberBounded(
+          this.deliveredFingerprints,
+          `${scope}\u0000${key}`,
+          this.now(),
+          MAX_DELIVERED_FINGERPRINTS,
+        );
       }
     } finally {
       if (wakeRelease) {

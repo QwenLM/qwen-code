@@ -34,6 +34,7 @@ import type {
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
 import type { PromptLedgerRecord } from './prompt-ledger.js';
+import type { SharedSessionReaper } from './shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
@@ -352,6 +353,11 @@ export interface BridgeOptions {
    * lifecycle operations.
    */
   sessionLifecycle?: BridgeSessionLifecycle;
+  /**
+   * Optional diagnostic callback invoked when an ACP control-plane status/RPC
+   * call settles or times out. Callback errors are ignored.
+   */
+  onControlRpcOutcome?: (outcome: { timedOut: boolean }) => void;
   /**
    * Per-session SSE replay ring depth. Sets `ringSize` on every
    * `new EventBus(...)` the bridge constructs (both fresh sessions
@@ -685,6 +691,12 @@ export interface BridgeOptions {
    */
   sessionReapIntervalMs?: number;
   /**
+   * Optional daemon-wide shared session reaper scheduler. When provided,
+   * the bridge participates in the shared timer only while it holds one or
+   * more active sessions, avoiding per-workspace idle timers.
+   */
+  sharedSessionReaper?: SharedSessionReaper;
+  /**
    * A session with zero SSE subscribers and no active prompt that has
    * not received a heartbeat for this many milliseconds is reaped.
    * Note: `clientIds.size` is intentionally NOT checked — the reaper
@@ -784,6 +796,15 @@ export interface BridgeOptions {
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
+  onUpdateAutofixWatch?: (request: {
+    callerSessionId: string;
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+    takeOver?: boolean;
+    assertCallerPromptActive: () => void;
+  }) => Promise<void>;
   /** Handles one child-initiated Channel delivery attempt. The bridge
    * authenticates the session and publishes the sanitized result event. */
   onChannelDelivery?: ChannelDeliveryHandler;

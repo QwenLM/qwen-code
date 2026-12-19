@@ -20,6 +20,7 @@ import {
   ChevronUpIcon,
   ExternalLinkIcon,
   Maximize2Icon,
+  MoreHorizontalIcon,
   PanelRightIcon,
   XIcon,
 } from 'lucide-react';
@@ -42,8 +43,14 @@ import { randomUUID } from '../../utils/random-uuid.js';
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ChatPane } from '../ChatPane';
 import { ErrorBoundary } from '../ErrorBoundary';
-import { SessionPrBadge } from '../SessionPrBadge';
+import { openableSessionPrs, SessionPrBadge } from '../SessionPrBadge';
 import { Button } from '../ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
 import {
   isCurrentSession,
   openSessionContext,
@@ -51,6 +58,7 @@ import {
 } from './overview-model';
 import type { OverviewSideSessionNavigation } from './overview-side-session-model';
 import type { OverviewSideSessionHost } from './overview-side-session-types';
+import { OverviewSideStackBar } from './OverviewSideStackBar';
 import styles from './OverviewSideSessionPane.module.css';
 
 function SidePaneLiveReporter({
@@ -156,23 +164,30 @@ function shouldIgnoreSidePaneShortcut(
 export function OverviewSidePanelToggle({
   enabled,
   onToggle,
+  compact = false,
 }: {
   enabled: boolean;
   onToggle: () => void;
+  compact?: boolean;
 }) {
   const { t } = useI18n();
+  const label = t('sessionsOverview.sidePanelToggle');
   return (
     <Button
       type="button"
       size="sm"
       variant={enabled ? 'secondary' : 'outline'}
       aria-pressed={enabled}
+      aria-label={label}
       title={t('sessionsOverview.sidePanelToggleHint')}
+      className={
+        compact ? 'min-h-11 min-w-11 px-2 sm:min-h-7 sm:min-w-7' : undefined
+      }
       data-web-shell-overview-side-toggle
       onClick={onToggle}
     >
       <PanelRightIcon data-icon="inline-start" />
-      {t('sessionsOverview.sidePanelToggle')}
+      {compact ? <span className="hidden sm:inline">{label}</span> : label}
     </Button>
   );
 }
@@ -181,6 +196,7 @@ export interface OverviewSideSessionPaneProps {
   card: SessionCard;
   identity: string;
   sessionSummary?: DaemonSessionSummary;
+  cardsById: ReadonlyMap<string, SessionCard>;
   registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
   scopeByWorkspace: boolean;
   overlay: boolean;
@@ -197,6 +213,7 @@ export function OverviewSideSessionPane({
   card,
   identity,
   sessionSummary,
+  cardsById,
   registeredWorkspaces,
   scopeByWorkspace,
   overlay,
@@ -354,6 +371,14 @@ export function OverviewSideSessionPane({
   const workspaceDisplayLabel = sessionContext
     ? t('sidebar.noWorkspace')
     : workspaceLabelForCwd(card.workspaceCwd, registeredWorkspaces);
+  const hasOverlayPr = overlay && openableSessionPrs(card.prs ?? []).length > 0;
+  const counterText = overlay
+    ? navigation.position !== null
+      ? `${navigation.position}/${navigation.total}`
+      : `–/${navigation.total}`
+    : navigation.position !== null
+      ? `${navigation.position} / ${navigation.total}`
+      : `– / ${navigation.total}`;
 
   const chatPane = (
     <ChatPane
@@ -394,7 +419,13 @@ export function OverviewSideSessionPane({
       data-web-shell-overview-side-session-id={card.sessionId}
       data-web-shell-overview-side-mode={overlay ? 'overlay' : 'split'}
     >
-      <header className={styles.paneHeader}>
+      <header
+        className={
+          overlay
+            ? `${styles.paneHeader} ${styles.paneHeaderOverlay}`
+            : styles.paneHeader
+        }
+      >
         {overlay && (
           <Button
             type="button"
@@ -417,36 +448,93 @@ export function OverviewSideSessionPane({
             >
               {card.label}
             </span>
-            <SessionPrBadge prs={card.prs ?? []} sessionId={card.sessionId} />
-          </div>
-          <div className={styles.paneMeta}>
-            <span
-              className={styles.paneMetaText}
-              title={sessionContext ? workspaceDisplayLabel : card.workspaceCwd}
-            >
-              {workspaceDisplayLabel}
-            </span>
-            {card.gitBranch && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className={styles.paneMetaText} title={card.gitBranch}>
-                  {card.gitBranch}
-                </span>
-              </>
+            {!overlay && (
+              <SessionPrBadge prs={card.prs ?? []} sessionId={card.sessionId} />
             )}
           </div>
+          {overlay ? (
+            <div className={`${styles.paneMeta} ${styles.paneMetaOverlay}`}>
+              <span
+                className={styles.paneMetaWorkspace}
+                title={
+                  sessionContext ? workspaceDisplayLabel : card.workspaceCwd
+                }
+              >
+                {workspaceDisplayLabel}
+              </span>
+              {hasOverlayPr && (
+                <span className={styles.paneMetaPr}>
+                  <SessionPrBadge
+                    prs={card.prs ?? []}
+                    sessionId={card.sessionId}
+                  />
+                </span>
+              )}
+              {navigation.total > 0 && (
+                <>
+                  {!hasOverlayPr && (
+                    <span className={styles.paneMetaSep} aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span
+                    className={styles.queueCounter}
+                    data-web-shell-overview-side-counter
+                  >
+                    {counterText}
+                  </span>
+                </>
+              )}
+              {card.gitBranch && (
+                <span
+                  className={styles.paneMetaBranchGroup}
+                  data-secondary={hasOverlayPr ? 'true' : undefined}
+                  data-web-shell-overview-side-branch
+                >
+                  <span className={styles.paneMetaSep} aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    className={styles.paneMetaBranch}
+                    title={card.gitBranch}
+                  >
+                    {card.gitBranch}
+                  </span>
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className={styles.paneMeta}>
+              <span
+                className={styles.paneMetaText}
+                title={
+                  sessionContext ? workspaceDisplayLabel : card.workspaceCwd
+                }
+              >
+                {workspaceDisplayLabel}
+              </span>
+              {card.gitBranch && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={styles.paneMetaText} title={card.gitBranch}>
+                    {card.gitBranch}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
         </div>
         <div className={styles.paneActions}>
           {navigation.total > 0 && (
             <>
-              <span
-                className={styles.queueCounter}
-                data-web-shell-overview-side-counter
-              >
-                {navigation.position !== null
-                  ? `${navigation.position} / ${navigation.total}`
-                  : `– / ${navigation.total}`}
-              </span>
+              {!overlay && (
+                <span
+                  className={styles.queueCounter}
+                  data-web-shell-overview-side-counter
+                >
+                  {counterText}
+                </span>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -477,42 +565,77 @@ export function OverviewSideSessionPane({
               </Button>
             </>
           )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => onOpenFullScreen(card)}
-            aria-label={t('sessionsOverview.sidePaneOpenFull')}
-            title={t('sessionsOverview.sidePaneOpenFull')}
-            data-web-shell-overview-side-open-full
-          >
-            <Maximize2Icon className="size-3.5" />
-          </Button>
-          {canOpenInNewTab && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => onOpenInNewTab(card.sessionId)}
-              aria-label={t('sessionsOverview.sidePaneOpenNewTab')}
-              title={t('sessionsOverview.sidePaneOpenNewTab')}
-              data-web-shell-overview-side-open-tab
-            >
-              <ExternalLinkIcon className="size-3.5" />
-            </Button>
-          )}
-          {!overlay && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={onClose}
-              aria-label={t('sessionsOverview.sidePaneClose')}
-              title={t('sessionsOverview.sidePaneClose')}
-              data-web-shell-overview-side-close
-            >
-              <XIcon className="size-4" />
-            </Button>
+          {overlay ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t('sessionsOverview.sidePaneMoreActions')}
+                  title={t('sessionsOverview.sidePaneMoreActions')}
+                  data-web-shell-overview-side-more
+                >
+                  <MoreHorizontalIcon className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-auto min-w-44">
+                <DropdownMenuItem
+                  data-web-shell-overview-side-open-full
+                  onSelect={() => onOpenFullScreen(card)}
+                >
+                  <Maximize2Icon className="size-3.5" aria-hidden="true" />
+                  {t('sessionsOverview.sidePaneOpenFull')}
+                </DropdownMenuItem>
+                {canOpenInNewTab && (
+                  <DropdownMenuItem
+                    data-web-shell-overview-side-open-tab
+                    onSelect={() => onOpenInNewTab(card.sessionId)}
+                  >
+                    <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+                    {t('sessionsOverview.sidePaneOpenNewTab')}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => onOpenFullScreen(card)}
+                aria-label={t('sessionsOverview.sidePaneOpenFull')}
+                title={t('sessionsOverview.sidePaneOpenFull')}
+                data-web-shell-overview-side-open-full
+              >
+                <Maximize2Icon className="size-3.5" />
+              </Button>
+              {canOpenInNewTab && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => onOpenInNewTab(card.sessionId)}
+                  aria-label={t('sessionsOverview.sidePaneOpenNewTab')}
+                  title={t('sessionsOverview.sidePaneOpenNewTab')}
+                  data-web-shell-overview-side-open-tab
+                >
+                  <ExternalLinkIcon className="size-3.5" />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={onClose}
+                aria-label={t('sessionsOverview.sidePaneClose')}
+                title={t('sessionsOverview.sidePaneClose')}
+                data-web-shell-overview-side-close
+              >
+                <XIcon className="size-4" />
+              </Button>
+            </>
           )}
         </div>
       </header>
@@ -523,6 +646,32 @@ export function OverviewSideSessionPane({
           data-web-shell-overview-side-archived
         >
           {t('sessionsOverview.sidePaneArchivedNotice')}
+        </div>
+      )}
+      <OverviewSideStackBar
+        card={card}
+        cardsById={cardsById}
+        onNavigate={onNavigate}
+        t={t}
+      />
+      {navigation.departed && navigation.total === 0 && (
+        <div
+          className={styles.queueDoneBanner}
+          role="status"
+          data-web-shell-overview-side-queue-done
+        >
+          <span className={styles.queueDoneText}>
+            {t('sessionsOverview.sidePaneQueueDone')}
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={onClose}
+            data-web-shell-overview-side-queue-done-back
+          >
+            {t('sessionsOverview.sidePaneBack')}
+          </Button>
         </div>
       )}
       <div className={styles.paneBody}>

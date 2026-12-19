@@ -129,7 +129,7 @@ import {
 } from '../telemetry/tool-duration.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { InputFormat } from '../output/types.js';
-import { ToolErrorType } from '../tools/tool-error.js';
+import { ToolErrorType, thrownToolErrorType } from '../tools/tool-error.js';
 import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
@@ -159,7 +159,7 @@ import {
 } from '../tools/skill-utils.js';
 import { escapeSystemReminderTags } from '../utils/xml.js';
 import {
-  promptIdContext,
+  runInToolCallContext,
   todoWorkChainContext,
 } from '../utils/promptIdContext.js';
 import {
@@ -248,6 +248,7 @@ import levenshtein from 'fast-levenshtein';
 import { ShellToolInvocation } from '../tools/shell.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { IdeClient } from '../ide/ide-client.js';
+import { isShellSandboxWritablePath } from '../sandbox/runtime-shell-policy.js';
 import {
   getPlanRequiredTeammatePreApprovalMessage,
   isPlanRequiredTeammateAwaitingApproval,
@@ -300,8 +301,11 @@ import {
   TOOL_SPAN_STATUS_TOOL_ERROR,
   TOOL_SPAN_STATUS_TOOL_EXCEPTION,
   TOOL_SPAN_STATUS_TOOL_TIMEOUT,
+  applyApprovalErrorToolSpanStatus,
   applyEarlyTerminalToolSpanStatus,
+  applyExecutionErrorToolSpanStatus,
   buildSchedulerToolSpanAttrs,
+  mapCancelToBlockedDecision,
   mapConfirmationOutcomeToApproval,
   mapConfirmationOutcomeToBlockedDecision,
   setToolSpanApprovalFailure,
@@ -1634,6 +1638,8 @@ interface CoreToolSchedulerOptions {
    * `awaiting_approval`.
    */
   readOnlyRefusalMessage?: string;
+  /** Source recorded for the answers to confirmation requests. */
+  confirmationSource?: ToolBlockedSource;
   /** Whether the batch still accepts terminal output from its permission hook. */
   shouldEmitPermissionPromptTerminalSequence?: () => boolean;
 }
@@ -2731,7 +2737,8 @@ export class CoreToolScheduler {
    * can drill into the trace if they need finer-grained attribution.
    */
   private getBlockedSource(): ToolBlockedSource {
-    return this.config.getIdeMode?.() ? 'ide' : 'cli';
+    const { confirmationSource } = this.schedulerOptions;
+    return confirmationSource ?? (this.config.getIdeMode?.() ? 'ide' : 'cli');
   }
 
   /**
@@ -2876,7 +2883,15 @@ export class CoreToolScheduler {
     opts: StartHookSpanOptions,
     fn: () => Promise<T>,
     toEndMeta: (result: T) => HookSpanMetadata,
+    toolCallContext?: { promptId: string; callId: string },
   ): Promise<T> {
+    if (toolCallContext) {
+      return runInToolCallContext(
+        toolCallContext.promptId,
+        toolCallContext.callId,
+        () => this.withHookSpan(opts, fn, toEndMeta),
+      );
+    }
     const hookSpan = startHookSpan(opts);
     // Default endMeta carries an `error` so OTel maps the span to ERROR
     // status if `fn()` ever throws (today unreachable — hook helpers
@@ -3487,8 +3502,7 @@ export class CoreToolScheduler {
           response: createErrorResponse(
             request,
             normalizedError,
-            (error as { errorType?: ToolErrorType } | undefined)?.errorType ??
-              ToolErrorType.UNHANDLED_EXCEPTION,
+            thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
             'not_started',
           ),
           ...(tool ? { tool } : {}),
@@ -4848,7 +4862,7 @@ export class CoreToolScheduler {
                   ? planShellDecision.noApprovalMessage
                   : modAsk
                     ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
-                    : `Qwen Code requires permission to use "${reqInfo.name}", but that permission was declined (non-interactive mode cannot prompt for confirmation).`;
+                    : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
               if (planShellDecision.classification === 'unknown') {
                 rejectPlanShell(errorMessage);
                 continue;
@@ -4895,18 +4909,23 @@ export class CoreToolScheduler {
                       shouldAllow: true,
                       updatedPermissions: permissionRequestGrant,
                     }
-                  : await this.withToolApiTiming(reqInfo, () =>
-                      runInRequestGoalContext(reqInfo, () =>
-                        firePermissionRequestHook(
-                          messageBus,
-                          canonicalName,
-                          (reqInfo.args as Record<string, unknown>) || {},
-                          permissionMode,
-                          undefined,
-                          signal,
-                          this.hookOwners.get(reqInfo.callId),
+                  : await runInToolCallContext(
+                      reqInfo.prompt_id,
+                      reqInfo.callId,
+                      () =>
+                        this.withToolApiTiming(reqInfo, () =>
+                          runInRequestGoalContext(reqInfo, () =>
+                            firePermissionRequestHook(
+                              messageBus,
+                              canonicalName,
+                              (reqInfo.args as Record<string, unknown>) || {},
+                              permissionMode,
+                              undefined,
+                              signal,
+                              this.hookOwners.get(reqInfo.callId),
+                            ),
+                          ),
                         ),
-                      ),
                     );
               if (
                 this.cancelPreExecutionIfAborted(
@@ -5406,9 +5425,7 @@ export class CoreToolScheduler {
           // tools/priorReadEnforcement.ts). When present, surface
           // that code instead of collapsing every confirmation-time
           // failure into UNHANDLED_EXCEPTION.
-          const explicitErrorType = (
-            error as { errorType?: ToolErrorType } | undefined
-          )?.errorType;
+          const explicitErrorType = thrownToolErrorType(error);
           this.setStatusInternal(
             reqInfo.callId,
             'error',
@@ -5420,15 +5437,10 @@ export class CoreToolScheduler {
             ),
           );
           // Non-aborted catch is a system error (e.g. getConfirmationDetails
-          // threw). 'error' decision keeps it distinct from user 'cancel'
-          // counts in dashboards.
+          // threw) unless the tool threw a structured denial. 'error' keeps it
+          // distinct from user 'cancel' counts in dashboards.
           this.finalizeBlockedSpan(reqInfo.callId, 'error', 'system');
-          setToolSpanApproval(toolSpan, 'error', 'system');
-          setToolSpanFailure(
-            toolSpan,
-            TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-            error instanceof Error ? error.message : String(error),
-          );
+          applyApprovalErrorToolSpanStatus(toolSpan, error);
           this.finalizeToolSpan(reqInfo.callId);
         }
       }
@@ -5581,24 +5593,18 @@ export class CoreToolScheduler {
           createErrorResponse(
             toolCall.request,
             error instanceof Error ? error : new Error(String(error)),
-            ToolErrorType.UNHANDLED_EXCEPTION,
+            thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
             'not_started',
           ),
         );
       }
       this.finalizeBlockedSpan(callId, aborted ? 'aborted' : 'error', 'system');
       const toolSpan = this.toolSpans.get(callId);
-      if (toolSpan) {
-        setToolSpanApproval(toolSpan, aborted ? 'aborted' : 'error', 'system');
-        if (aborted) {
-          setToolSpanCancelled(toolSpan);
-        } else {
-          setToolSpanFailure(
-            toolSpan,
-            TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-            error instanceof Error ? error.message : String(error),
-          );
-        }
+      if (toolSpan && aborted) {
+        setToolSpanApproval(toolSpan, 'aborted', 'system');
+        setToolSpanCancelled(toolSpan);
+      } else if (toolSpan) {
+        applyApprovalErrorToolSpanStatus(toolSpan, error);
       }
       this.finalizeToolSpan(callId);
       // Surface the failure in application logs even though we re-throw.
@@ -5692,16 +5698,12 @@ export class CoreToolScheduler {
       if (toolSpan) {
         setToolSpanCancelled(toolSpan);
       }
-      // Explicit user Cancel takes precedence over a concurrent global
-      // abort: when both are true, treat it as an explicit cancel so
-      // dashboards counting `decision: 'aborted'` aren't polluted by
-      // benign user actions that race with shutdown.
-      const explicitCancel = outcome === ToolConfirmationOutcome.Cancel;
-      this.finalizeBlockedSpan(
-        callId,
-        explicitCancel ? 'cancel' : 'aborted',
-        explicitCancel ? this.getBlockedSource() : 'system',
+      const { decision, source } = mapCancelToBlockedDecision(
+        outcome,
+        payload?.cancelReason,
+        this.getBlockedSource(),
       );
+      this.finalizeBlockedSpan(callId, decision, source);
       this.finalizeToolSpan(callId);
     } else if (outcome === ToolConfirmationOutcome.ModifyWithEditor) {
       const waitingToolCall = toolCall as WaitingToolCall;
@@ -5870,17 +5872,22 @@ export class CoreToolScheduler {
     callId: string,
     signal: AbortSignal,
   ) {
+    const shellSandbox = this.config.getShellExecutionSandbox?.();
     if (
       confirmationDetails.type !== 'edit' ||
       !this.config.getIdeMode() ||
-      this.config.getExecutionEnvironment?.()
+      this.config.getExecutionEnvironment?.() ||
+      (shellSandbox &&
+        !isShellSandboxWritablePath(shellSandbox, confirmationDetails.filePath))
     ) {
       return;
     }
 
     let resolution: Awaited<ReturnType<IdeClient['openDiff']>>;
     try {
-      const ideClient = await IdeClient.getInstance();
+      const ideClient = await IdeClient.getInstance({
+        sandboxed: Boolean(shellSandbox),
+      });
       if (!ideClient.isDiffingEnabled()) return;
 
       resolution = await ideClient.openDiff(
@@ -6341,6 +6348,7 @@ export class CoreToolScheduler {
                   blockType: r.shouldProceed ? undefined : r.blockType,
                   hasAdditionalContext: !!r.additionalContext,
                 },
+          { promptId: reqInfo.prompt_id, callId },
         ),
       ),
     );
@@ -6918,7 +6926,7 @@ export class CoreToolScheduler {
         };
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
+          runInToolCallContext(scheduledCall.request.prompt_id, callId, () => {
             // Keep this transition and execution span at the invocation
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
@@ -6968,7 +6976,7 @@ export class CoreToolScheduler {
       } else {
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
+          runInToolCallContext(scheduledCall.request.prompt_id, callId, () => {
             // Keep this transition and execution span at the invocation
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
@@ -7316,6 +7324,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -7445,6 +7454,7 @@ export class CoreToolScheduler {
                   ),
               ),
             postToolUseEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished()) return;
           if (postHookResult.endsTurn) {
@@ -8020,6 +8030,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished()) return;
           if (failureHookResult.endsTurn) {
@@ -8372,9 +8383,7 @@ export class CoreToolScheduler {
       // differ.
       const executionThrew =
         !executionSettled && executionStatus !== 'not_started';
-      const explicitErrorType = (
-        executionError as { errorType?: ToolErrorType } | undefined
-      )?.errorType;
+      const explicitErrorType = thrownToolErrorType(executionError);
       const executionTimedOut =
         executionThrew && explicitErrorType === ToolErrorType.EXECUTION_TIMEOUT;
       const aborted = signal.aborted && !executionTimedOut;
@@ -8457,6 +8466,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -8509,6 +8519,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
           if (failureHookResult.endsTurn) {
@@ -8560,11 +8571,7 @@ export class CoreToolScheduler {
         // it must not inherit the producer's raw size or budget attribution.
         observeProducerOutput(errorResponse, true);
         this.setStatusInternal(callId, 'error', errorResponse);
-        setToolSpanFailure(
-          span,
-          TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-          TOOL_SPAN_STATUS_TOOL_EXCEPTION,
-        );
+        applyExecutionErrorToolSpanStatus(span, exceptionErrorType);
       }
     } finally {
       if (preDispatched && !preDispatchedCommitted) {

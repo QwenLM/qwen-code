@@ -56,6 +56,7 @@ type SchedulerOptions = {
   ) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  confirmationSource?: string;
   shouldEmitPermissionPromptTerminalSequence?: () => boolean;
   beforeHookContexts?: () => Promise<void>;
 };
@@ -417,6 +418,121 @@ describe('runAcpToolBatch', () => {
       }
     },
   );
+
+  it('uses form elicitation for ask_user_question in shared-loop batches and falls back on non-abort error', async () => {
+    const question: ToolCallRequestInfo = {
+      ...read,
+      callId: 'call-batch-elicit',
+      name: 'ask_user_question',
+      args: {
+        questions: [
+          {
+            header: 'Approach',
+            question: 'Which approaches?',
+            options: [
+              { label: 'Polling', description: 'Poll the API' },
+              { label: 'Webhook', description: 'Use a webhook' },
+            ],
+            multiSelect: true,
+          },
+        ],
+      },
+    };
+    const requestElicitation = vi.fn().mockResolvedValueOnce({
+      action: 'accept',
+      content: { q0: ['Polling', 'Webhook'] },
+    });
+    const elicitationHost: AcpToolBatchHost = {
+      ...host,
+      ctx: {
+        ...host.ctx,
+        clientCapabilities: { elicitation: { form: {} } },
+      },
+      requestElicitation,
+    };
+    const confirmed = deferred<void>();
+    const onConfirm = vi.fn(async () => {
+      confirmed.resolve();
+    });
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: question,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: {
+            type: 'ask_user_question',
+            title: 'Choose approaches',
+            questions: question.args['questions'],
+            onConfirm,
+          },
+        },
+      ]);
+      await confirmed.promise;
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(elicitationHost, {
+      requests: [question],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(requestElicitation).toHaveBeenCalledOnce();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(onConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      { answers: { '0': 'Polling, Webhook' } },
+    );
+
+    // Non-abort elicitation error falls back to requestPermission.
+    requestElicitation.mockRejectedValueOnce(new Error('Method not found'));
+    requestPermission.mockResolvedValueOnce({
+      outcome: {
+        outcome: 'selected',
+        optionId: ToolConfirmationOutcome.ProceedOnce,
+      },
+      answers: { '0': 'Polling' },
+    });
+    const fallbackConfirmed = deferred<void>();
+    const fallbackOnConfirm = vi.fn(async () => {
+      fallbackConfirmed.resolve();
+    });
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: question,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: {
+            type: 'ask_user_question',
+            title: 'Choose approaches',
+            questions: question.args['questions'],
+            onConfirm: fallbackOnConfirm,
+          },
+        },
+      ]);
+      await fallbackConfirmed.promise;
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(elicitationHost, {
+      requests: [question],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(requestElicitation).toHaveBeenCalledTimes(2);
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(fallbackOnConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      { answers: { '0': 'Polling' } },
+    );
+  });
 
   beforeEach(() => {
     batch.execute = undefined;
@@ -1060,6 +1176,102 @@ describe('runAcpToolBatch', () => {
         new Error('Tool "write_file" was canceled by the user.'),
       ],
     ]);
+  });
+
+  it.each([
+    ['the user refuses it', undefined, undefined],
+    ['a voting client declines it', 'agent_cancelled', undefined],
+    ['the daemon times it out', 'timeout', 'expired'],
+    ['the daemon closes its session', 'session_closed', 'aborted'],
+    ['the request fails', new Error('client went away'), 'error'],
+  ])(
+    'tells the scheduler why an approval ended when %s',
+    async (_case, answer, cancelReason) => {
+      if (answer instanceof Error) requestPermission.mockRejectedValue(answer);
+      else
+        requestPermission.mockResolvedValue({
+          outcome: { outcome: 'cancelled' },
+          ...(answer && {
+            _meta: { 'qwen.daemon.permissionCancelReason': answer },
+          }),
+        });
+      const onConfirm = vi.fn().mockResolvedValue(undefined);
+      batch.run = async () => {
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'awaiting_approval',
+            request: write,
+            tool: { kind: 'edit' },
+            invocation,
+            confirmationDetails: editDetails(onConfirm),
+          },
+        ]);
+        await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+        return { parts: [] };
+      };
+
+      await runAcpToolBatch(host, {
+        requests: [write],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+
+      expect(batch.options.confirmationSource).toBe('user');
+      expect(onConfirm).toHaveBeenCalledWith(
+        ToolConfirmationOutcome.Cancel,
+        cancelReason
+          ? expect.objectContaining({ cancelReason })
+          : expect.not.objectContaining({ cancelReason: expect.anything() }),
+      );
+    },
+  );
+
+  it('tells the scheduler the system withdrew an approval whose plan went stale while it was asked', async () => {
+    const exitPlan: ToolCallRequestInfo = {
+      callId: 'call_exit',
+      name: 'exit_plan_mode',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'prompt',
+    };
+    let stale = false;
+    host.todoPlanApproval = () => ({
+      revision: { planId: 'plan', sourceCallId: 'call_todo' },
+      generation: 1,
+    });
+    host.isTodoPlanApprovalStale = () => stale;
+    requestPermission.mockImplementation(async () => {
+      stale = true;
+      return { outcome: { outcome: 'selected', optionId: 'proceed_once' } };
+    });
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: exitPlan,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: editDetails(onConfirm),
+        },
+      ]);
+      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [exitPlan],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
+      cancelMessage:
+        'Plan approval is stale because its Session Workflow revision changed. No action was taken.',
+      cancelReason: 'aborted',
+    });
   });
 
   it('stops the batch at a call whose plan approval went stale before its launch', async () => {

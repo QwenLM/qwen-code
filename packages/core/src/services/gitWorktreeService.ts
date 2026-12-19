@@ -19,12 +19,14 @@ import { Storage } from '../config/storage.js';
 import { isCommandAvailable } from '../utils/shell-utils.js';
 import { isNodeError } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { withExcludeMutationLock } from './git-worktree-exclude-lock.js';
 import { fileExists, isWithinRoot } from '../utils/fileUtils.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit, runGitCapture } from '../utils/git-branches.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
+import { GitRepoLayout } from './git-repo-layout.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import {
@@ -48,13 +50,24 @@ import {
   type WorktreeGitLockDetails,
 } from './git-index-lock.js';
 
+import {
+  STANDBY_WORKTREE_PREFIX,
+  isStandbyWorktreeName,
+  parseGitConfigHooksPath,
+  readLocalGitHooksPathFast,
+} from './git-worktree-hooks-fastpath.js';
+
 export {
   DISPOSABLE_IGNORED_ROOTS,
   DISPOSABLE_IGNORED_SUBPATHS,
+  STANDBY_WORKTREE_PREFIX,
   WORKTREE_GIT_LOCKED_CODE,
   disposableSubpathsUnderIgnoredDir,
   isCollapsedIgnoredDirOnlyDisposable,
   isDisposableIgnoredEntry,
+  isStandbyWorktreeName,
+  parseGitConfigHooksPath,
+  readLocalGitHooksPathFast,
   type WorktreeGitLockDetails,
 };
 
@@ -1157,31 +1170,33 @@ export async function ensureWorktreeSessionMarkerExcluded(
     const excludePath = path.isAbsolute(gitDir)
       ? path.join(gitDir, 'info', 'exclude')
       : path.join(worktreePath, gitDir, 'info', 'exclude');
-    await fs.mkdir(path.dirname(excludePath), { recursive: true });
-    let existing = '';
-    try {
-      existing = await fs.readFile(excludePath, 'utf8');
-    } catch {
-      // File missing — fall through to fresh write.
-    }
-    // The second rule covers the sibling temp file `atomicWriteFile` stages
-    // next to the marker during an ownership transfer
-    // (`<worktree>/.qwen-session.<hex>.tmp`). Anchor both rules at the
-    // worktree root so nested user files with the same name stay visible.
-    const rules = [
-      `/${WORKTREE_SESSION_FILE}`,
-      `/${WORKTREE_SESSION_FILE}.*.tmp`,
-    ];
-    let next = existing;
-    for (const rule of rules) {
-      if (!next.split(/\r?\n/).includes(rule)) {
-        const sep = next.length === 0 || next.endsWith('\n') ? '' : '\n';
-        next = `${next}${sep}${rule}\n`;
+    await withExcludeMutationLock(excludePath, async () => {
+      await fs.mkdir(path.dirname(excludePath), { recursive: true });
+      let existing = '';
+      try {
+        existing = await fs.readFile(excludePath, 'utf8');
+      } catch {
+        // File missing — fall through to fresh write.
       }
-    }
-    if (next !== existing) {
-      await fs.writeFile(excludePath, next, 'utf8');
-    }
+      // The second rule covers the sibling temp file `atomicWriteFile` stages
+      // next to the marker during an ownership transfer
+      // (`<worktree>/.qwen-session.<hex>.tmp`). Anchor both rules at the
+      // worktree root so nested user files with the same name stay visible.
+      const rules = [
+        `/${WORKTREE_SESSION_FILE}`,
+        `/${WORKTREE_SESSION_FILE}.*.tmp`,
+      ];
+      let next = existing;
+      for (const rule of rules) {
+        if (!next.split(/\r?\n/).includes(rule)) {
+          const sep = next.length === 0 || next.endsWith('\n') ? '' : '\n';
+          next = `${next}${sep}${rule}\n`;
+        }
+      }
+      if (next !== existing) {
+        await fs.writeFile(excludePath, next, 'utf8');
+      }
+    });
   } catch {
     // Best-effort: ownership validation remains authoritative even if the
     // ignore rule cannot be written.
@@ -1947,6 +1962,8 @@ export interface GitWorktreeServiceOptions {
 export class GitWorktreeService {
   private sourceRepoPath: string;
   private gitPromise: Promise<SimpleGit> | undefined;
+  private readonly repoLayout: GitRepoLayout;
+  private repoTopLevelPromise: Promise<string | null> | undefined;
   private readonly customBaseDir?: string;
   private readonly userWorktreeRoot: ParsedWorktreeRoot;
 
@@ -1955,6 +1972,9 @@ export class GitWorktreeService {
     optionsOrCustomBaseDir?: string | GitWorktreeServiceOptions,
   ) {
     this.sourceRepoPath = path.resolve(sourceRepoPath);
+    this.repoLayout = new GitRepoLayout(this.sourceRepoPath, () =>
+      this.getGit(),
+    );
     if (typeof optionsOrCustomBaseDir === 'string') {
       this.customBaseDir = optionsOrCustomBaseDir;
       this.userWorktreeRoot = parseWorktreeRoot(undefined);
@@ -2035,6 +2055,19 @@ export class GitWorktreeService {
    * cwd is not inside a git repo (caller should error).
    */
   async getRepoTopLevel(): Promise<string | null> {
+    if (!this.repoTopLevelPromise) {
+      const pending = this.computeRepoTopLevel();
+      this.repoTopLevelPromise = pending;
+      void pending.then((top) => {
+        if (top === null && this.repoTopLevelPromise === pending) {
+          this.repoTopLevelPromise = undefined;
+        }
+      });
+    }
+    return this.repoTopLevelPromise;
+  }
+
+  private async computeRepoTopLevel(): Promise<string | null> {
     try {
       // `raw` rather than `revparse`: the latter trims the output, silently
       // mutating a path that legitimately carries leading/trailing whitespace
@@ -2312,9 +2345,14 @@ export class GitWorktreeService {
   }> {
     // NOTE: `git stash create` does NOT support --include-untracked;
     // untracked files are handled separately via file copy.
+    const layout = await this.repoLayout.get().catch(() => null);
+    const repoTop = await this.getRepoTopLevel().catch(() => null);
     const captured = await captureStashCreateSafe(
       this.sourceRepoPath,
       carryApplyErrorDetection,
+      layout
+        ? { knownIndexPath: layout.indexPath, knownRepoTop: repoTop }
+        : { knownRepoTop: repoTop },
     );
     const { stashCommit, captureError } = captured;
     let { gitLock } = captured;
@@ -2367,7 +2405,6 @@ export class GitWorktreeService {
     // cannot be resolved, skip the untracked overlay rather than pair
     // repo-relative paths with a subdirectory base (every copy would miss
     // and be swallowed); the tracked stash carry still applies.
-    const repoTop = await this.getRepoTopLevel().catch(() => null);
     let untrackedFiles: string[] = [];
     let removedPaths: string[] = [];
     if (repoTop === null) {
@@ -2994,7 +3031,7 @@ export class GitWorktreeService {
       const worktrees: WorktreeInfo[] = [];
 
       for (const entry of entries) {
-        if (entry.isDirectory()) {
+        if (entry.isDirectory() && !isStandbyWorktreeName(entry.name)) {
           const worktreePath = path.join(worktreesDir, entry.name);
 
           // Read the actual branch from the worktree
@@ -4002,12 +4039,16 @@ export class GitWorktreeService {
 
       const git = await raceWithAbort(signal, () => this.getGit());
       signal?.throwIfAborted();
-      const rawGitDir = await raceWithAbort(signal, () =>
-        git
-          .raw(['rev-parse', '--absolute-git-dir'])
-          .then((out) => out.trim())
-          .catch(() => ''),
-      );
+      const layout = await raceWithAbort(signal, () => this.repoLayout.get());
+      signal?.throwIfAborted();
+      const rawGitDir =
+        layout?.gitDir ??
+        (await raceWithAbort(signal, () =>
+          git
+            .raw(['rev-parse', '--absolute-git-dir'])
+            .then((out) => out.trim())
+            .catch(() => ''),
+        ));
       signal?.throwIfAborted();
       try {
         await assertWorktreeRootContainment(
@@ -4033,9 +4074,7 @@ export class GitWorktreeService {
         const preflightRefusal = await raceWithAbort(signal, () =>
           probeWorktreeCarryPreflightRefusal(dirtySource, {
             knownGitDir:
-              dirtySource === this.sourceRepoPath && rawGitDir
-                ? rawGitDir
-                : undefined,
+              dirtySource === this.sourceRepoPath ? rawGitDir : undefined,
           }),
         );
         if (preflightRefusal !== null) return preflightRefusal;
@@ -4084,110 +4123,25 @@ export class GitWorktreeService {
       let carriedPaths: string[] | undefined;
       let carriedEntries: CarriedEntry[] | undefined;
       if (options?.carryDirtyState === true) {
-        const captureService =
-          options.dirtyStateSource !== undefined &&
-          options.dirtyStateSource !== this.sourceRepoPath
-            ? new GitWorktreeService(options.dirtyStateSource)
-            : this;
-        const dirtyState = await captureService.captureDirtyState();
-        if (dirtyState.captureError !== null) {
-          // Capturing the tracked overlay failed. An empty carry here is NOT
-          // a clean source: refuse and remove the worktree rather than
-          // relocate the session without the user's tracked edits. Scoped to
-          // carry-requesting callers — setupWorktrees ignores captureError
-          // and keeps its fail-open degrade.
+        const carryOutcome = await this.carryDirtyStateToWorktree(
+          worktreePath,
+          {
+            slug,
+            dirtyStateSource: options.dirtyStateSource,
+            maxCarriedPathsBytes: options.maxCarriedPathsBytes,
+          },
+        );
+        if (!carryOutcome.success) {
           await this.removeWorktree(worktreePath).catch(() => undefined);
           if (customExcludeRuleAdded) {
             await this.removeCustomWorktreeExcludeRule(slug).catch(
               () => undefined,
             );
           }
-          if (dirtyState.unmergedIndex) {
-            // An in-progress merge/rebase (unmerged index) is a state the
-            // user can clear, not a daemon fault: surface a typed refusal the
-            // route maps to a readable 409 instead of a 500 (R12-1).
-            return {
-              success: false,
-              code: 'worktree_merge_in_progress',
-              error:
-                'The workspace has an in-progress merge or rebase (unmerged files). ' +
-                'Resolve or abort it before starting a worktree session.',
-            };
-          }
-          if (dirtyState.gitLock !== null) {
-            return buildWorktreeGitLockedRefusal(dirtyState.gitLock);
-          }
-          // A genuine environment fault (read-only git dir, unwritable objects)
-          // keeps the hard refusal so a session is never relocated without
-          // the user's tracked edits.
-          return {
-            success: false,
-            error: `Failed to capture the source checkout's dirty state: ${dirtyState.captureError}`,
-          };
+          return carryOutcome;
         }
-        const overlay = [
-          ...dirtyState.trackedFiles,
-          ...dirtyState.removedPaths,
-          ...dirtyState.untrackedFiles,
-        ];
-        // Byte length, not character count: the journal is written as
-        // UTF-8 and its cap is in bytes, so non-ASCII paths must be
-        // measured the way the reader will refuse them. Only journal-backed
-        // callers set a bound; the handoff and POST /session carry any size.
-        const bound = options.maxCarriedPathsBytes;
-        if (
-          bound !== undefined &&
-          Buffer.byteLength(JSON.stringify(overlay), 'utf8') > bound
-        ) {
-          // Too large to persist in the preparation journal: skip the
-          // carry rather than create a worktree no rollback can reap.
-          debugLogger.warn(
-            `createUserWorktree: dirty overlay too large to record for ${slug} ` +
-              `(${overlay.length} paths); starting from committed state`,
-          );
-        } else {
-          let createdUntracked: string[];
-          try {
-            createdUntracked = await this.applyDirtyState(
-              worktreePath,
-              dirtyState,
-            );
-          } catch (error) {
-            if (error instanceof WorktreeDirtyCarryConflictError) {
-              // The worktree was restored to committed state; remove it so
-              // a failed carry leaves no checkout behind, and fail closed
-              // rather than relocate the session without the user's work.
-              await this.removeWorktree(worktreePath).catch(() => undefined);
-              if (customExcludeRuleAdded) {
-                await this.removeCustomWorktreeExcludeRule(slug).catch(
-                  () => undefined,
-                );
-              }
-              return { success: false, error: error.message };
-            }
-            throw error;
-          }
-          // Record only what the carry actually applied: every tracked path
-          // (the apply succeeded) plus the paths applyDirtyState created or
-          // explicitly removed (untracked copies and file→directory deletions).
-          // A skipped untracked entry (pre-existing destination or escaping
-          // ancestor symlink) is not part of the overlay the rollback exempts.
-          carriedPaths = [...dirtyState.trackedFiles, ...createdUntracked];
-          // Content identities for the managed-session gate. A failure here
-          // leaves carriedEntries absent (the gate then treats the overlay as
-          // work and snapshots it) without affecting the prepared rollback,
-          // which exempts by path in its never-attached context.
-          carriedEntries = await computeCarriedIdentities(
-            worktreePath,
-            carriedPaths,
-          ).catch((error) => {
-            debugLogger.warn(
-              `createUserWorktree: carried identity computation failed for ${slug}; ` +
-                `the reaper will snapshot the overlay: ${error}`,
-            );
-            return undefined;
-          });
-        }
+        carriedPaths = carryOutcome.carriedPaths;
+        carriedEntries = carryOutcome.carriedEntries;
       }
 
       const worktree: WorktreeInfo = {
@@ -4675,8 +4629,89 @@ export class GitWorktreeService {
    * directly to avoid even that, but the read runs once per worktree
    * creation so the extra ~14ms isn't worth the file-parsing complexity).
    */
-  private async configureHooksPath(worktreePath: string): Promise<void> {
-    // .husky/ is the convention for JS projects; check it first.
+  async carryDirtyStateToWorktree(
+    worktreePath: string,
+    options: {
+      slug: string;
+      dirtyStateSource?: string;
+      maxCarriedPathsBytes?: number;
+    },
+  ): Promise<
+    | {
+        success: true;
+        carriedPaths?: string[];
+        carriedEntries?: CarriedEntry[];
+      }
+    | {
+        success: false;
+        error: string;
+        code?: CreateWorktreeResult['code'];
+        gitLock?: CreateWorktreeResult['gitLock'];
+      }
+  > {
+    const captureService =
+      options.dirtyStateSource !== undefined &&
+      options.dirtyStateSource !== this.sourceRepoPath
+        ? new GitWorktreeService(options.dirtyStateSource)
+        : this;
+    const dirtyState = await captureService.captureDirtyState();
+    if (dirtyState.captureError !== null) {
+      if (dirtyState.unmergedIndex) {
+        return {
+          success: false,
+          code: 'worktree_merge_in_progress',
+          error:
+            'The workspace has an in-progress merge or rebase (unmerged files). ' +
+            'Resolve or abort it before starting a worktree session.',
+        };
+      }
+      if (dirtyState.gitLock !== null) {
+        return buildWorktreeGitLockedRefusal(dirtyState.gitLock);
+      }
+      return {
+        success: false,
+        error: `Failed to capture the source checkout's dirty state: ${dirtyState.captureError}`,
+      };
+    }
+    const overlay = [
+      ...dirtyState.trackedFiles,
+      ...dirtyState.removedPaths,
+      ...dirtyState.untrackedFiles,
+    ];
+    const bound = options.maxCarriedPathsBytes;
+    if (
+      bound !== undefined &&
+      Buffer.byteLength(JSON.stringify(overlay), 'utf8') > bound
+    ) {
+      debugLogger.warn(
+        `createUserWorktree: dirty overlay too large to record for ${options.slug} (${overlay.length} paths); starting from committed state`,
+      );
+      return { success: true };
+    }
+    let createdUntracked: string[];
+    try {
+      createdUntracked = await this.applyDirtyState(worktreePath, dirtyState);
+    } catch (error) {
+      if (error instanceof WorktreeDirtyCarryConflictError) {
+        return { success: false, error: error.message };
+      }
+      throw error;
+    }
+    const carriedPaths = [...dirtyState.trackedFiles, ...createdUntracked];
+    const carriedEntries = await computeCarriedIdentities(
+      worktreePath,
+      carriedPaths,
+    ).catch((error) => {
+      debugLogger.warn(
+        `createUserWorktree: carried identity computation failed for ${options.slug}; the reaper will snapshot the overlay: ${error}`,
+      );
+      return undefined;
+    });
+    return { success: true, carriedPaths, carriedEntries };
+  }
+
+  async configureHooksPath(worktreePath: string): Promise<void> {
+    const fastRead = await readLocalGitHooksPathFast(worktreePath);
     const huskyPath = path.join(this.sourceRepoPath, '.husky');
     let hooksPath: string | null = null;
     try {
@@ -4690,20 +4725,23 @@ export class GitWorktreeService {
       }
     }
 
-    // Fall back to the canonical hooks dir. Construct `<sourceRepoPath>/.git/hooks`
-    // assumes `.git` is a directory — but when Qwen itself is launched
-    // from a linked worktree, `.git` is a FILE pointing at the real
-    // gitdir, and the constructed path ENOTDIRs. Use `git rev-parse
-    // --git-common-dir` to get the canonical hooks parent regardless
-    // of worktree/non-worktree shape. (PR #4174 review #3259975237.)
     if (!hooksPath) {
       try {
-        const commonDir = (
-          await (await this.getGit()).raw(['rev-parse', '--git-common-dir'])
-        ).trim();
-        const resolvedCommonDir = path.isAbsolute(commonDir)
-          ? commonDir
-          : path.resolve(this.sourceRepoPath, commonDir);
+        // Use the lexical `<sourceRepoPath>/.git` spelling when it is a real
+        // directory so the written value matches `git rev-parse
+        // --git-common-dir` from sourceRepoPath (the fast read's realpath
+        // commonDir would change the configured value on macOS) without
+        // spawning git; linked worktrees/separate gitdirs fall back to layout.
+        let resolvedCommonDir: string | null = null;
+        const sourceGitDir = path.join(this.sourceRepoPath, '.git');
+        try {
+          if ((await fs.stat(sourceGitDir)).isDirectory()) {
+            resolvedCommonDir = sourceGitDir;
+          }
+        } catch {
+          resolvedCommonDir = null;
+        }
+        resolvedCommonDir ??= await this.repoLayout.getCommonDir();
         const candidate = path.join(resolvedCommonDir, 'hooks');
         await fs.stat(candidate);
         hooksPath = candidate;
@@ -4717,33 +4755,34 @@ export class GitWorktreeService {
     }
     if (!hooksPath) return;
 
+    if (fastRead.value !== null && fastRead.value !== '') {
+      if (fastRead.value !== hooksPath) {
+        debugLogger.debug(
+          `configureHooksPath: preserving existing core.hooksPath=${fastRead.value} (Qwen would have set it to ${hooksPath})`,
+        );
+      }
+      return;
+    }
+
     const { simpleGit } = await loadSimpleGit();
     const worktreeGit = simpleGit(worktreePath, {
       unsafe: { allowUnsafeHooksPath: true },
     });
     let existing = '';
-    try {
-      // Saves the write subprocess when value already matches. The probe
-      // read is also a subprocess — claude-code skips even that via
-      // parseGitConfigValue, but the read runs once per worktree
-      // creation so the extra ~14ms isn't worth the file-parser tax.
-      existing = (
-        await worktreeGit.raw(['config', '--local', 'core.hooksPath'])
-      ).trim();
-    } catch {
-      // Key not set — empty string means "proceed with the write".
+    if (fastRead.value === null) {
+      try {
+        existing = (
+          await worktreeGit.raw(['config', '--local', 'core.hooksPath'])
+        ).trim();
+      } catch {
+        // Key not set — empty string means "proceed with the write".
+      }
     }
-    // Only write when the key is unset. A non-empty existing value is
-    // either inherited (system / global / local config from the user
-    // or from a previous Qwen run) or an explicit user policy override
-    // — in both cases overwriting silently replaces the user's choice.
-    // (PR #4174 review #3259975242.)
     if (existing === '') {
       await worktreeGit.raw(['config', 'core.hooksPath', hooksPath]);
     } else if (existing !== hooksPath) {
       debugLogger.debug(
-        `configureHooksPath: preserving existing core.hooksPath=${existing} ` +
-          `(Qwen would have set it to ${hooksPath})`,
+        `configureHooksPath: preserving existing core.hooksPath=${existing} (Qwen would have set it to ${hooksPath})`,
       );
     }
   }
@@ -4772,7 +4811,7 @@ export class GitWorktreeService {
    *
    * Mirrors claude-code's `symlinkDirectories` helper (utils/worktree.ts).
    */
-  private async symlinkConfiguredDirectories(
+  async symlinkConfiguredDirectories(
     worktreePath: string,
     configured: readonly string[],
   ): Promise<void> {
@@ -5094,7 +5133,7 @@ export class GitWorktreeService {
    * root, so the rule is computed relative to the repository top — a
    * service rooted at a subdirectory ignores its own `.qwen/worktrees`.
    */
-  private async ensureWorktreesGitignored(slug?: string): Promise<boolean> {
+  async ensureWorktreesGitignored(slug?: string): Promise<boolean> {
     try {
       const result = await this.ensureWorktreesExcludeRule(slug);
       if (this.userWorktreeRoot.isDefault) {
@@ -5125,11 +5164,7 @@ export class GitWorktreeService {
     rule: string;
     targetSegments: readonly string[];
   } | null> {
-    const git = await this.getGit();
-    const excludeRel = (
-      await git.raw(['rev-parse', '--git-path', 'info/exclude'])
-    ).trim();
-    const excludePath = path.resolve(this.sourceRepoPath, excludeRel);
+    const excludePath = await this.repoLayout.getExcludePath();
     const realRoot = await fs
       .realpath(this.sourceRepoPath)
       .catch(() => this.sourceRepoPath);
@@ -5178,32 +5213,21 @@ export class GitWorktreeService {
     try {
       const target = await this.computeWorktreeExcludeTarget(slug);
       if (!target) return;
-      // Re-read immediately before writing so a concurrent create's appended
-      // rule is not silently dropped by a stale snapshot.
-      let existing: string;
-      try {
-        existing = await fs.readFile(target.excludePath, 'utf8');
-      } catch (error) {
-        if (isNodeError(error) && error.code === 'ENOENT') return;
-        throw error;
-      }
-      const lines = existing.split('\n');
-      const filtered = lines.filter((line) => line.trim() !== target.rule);
-      if (filtered.length === lines.length) return;
-      // Second read narrows the race window: a concurrent append between the
-      // first read and here is preserved.
-      let latest: string;
-      try {
-        latest = await fs.readFile(target.excludePath, 'utf8');
-      } catch {
-        latest = existing;
-      }
-      const latestLines = latest.split('\n');
-      const latestFiltered = latestLines.filter(
-        (line) => line.trim() !== target.rule,
-      );
-      if (latestFiltered.length === latestLines.length) return;
-      await atomicWriteFile(target.excludePath, latestFiltered.join('\n'));
+      await withExcludeMutationLock(target.excludePath, async () => {
+        // The lock serializes in-process exclude mutations (marker writes, rule
+        // appends, removals); cross-process writers are out of scope.
+        let existing: string;
+        try {
+          existing = await fs.readFile(target.excludePath, 'utf8');
+        } catch (error) {
+          if (isNodeError(error) && error.code === 'ENOENT') return;
+          throw error;
+        }
+        const lines = existing.split('\n');
+        const filtered = lines.filter((line) => line.trim() !== target.rule);
+        if (filtered.length === lines.length) return;
+        await atomicWriteFile(target.excludePath, filtered.join('\n'));
+      });
     } catch (error) {
       debugLogger.warn(
         `removeCustomWorktreeExcludeRule failed (non-fatal): ${error}`,
@@ -5228,20 +5252,22 @@ export class GitWorktreeService {
       return { active: false, added: false };
     }
     const { excludePath, repoTop, realRoot, rule, targetSegments } = target;
-    let existing = '';
-    try {
-      existing = await fs.readFile(excludePath, 'utf8');
-    } catch (error) {
-      if (!isNodeError(error) || error.code !== 'ENOENT') throw error;
-    }
     let added = false;
-    if (!existing.split('\n').some((line) => line.trim() === rule)) {
-      await fs.mkdir(path.dirname(excludePath), { recursive: true });
-      const prefix =
-        existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
-      await fs.appendFile(excludePath, `${prefix}${rule}\n`, 'utf8');
-      added = true;
-    }
+    await withExcludeMutationLock(excludePath, async () => {
+      let existing = '';
+      try {
+        existing = await fs.readFile(excludePath, 'utf8');
+      } catch (error) {
+        if (!isNodeError(error) || error.code !== 'ENOENT') throw error;
+      }
+      if (!existing.split('\n').some((line) => line.trim() === rule)) {
+        await fs.mkdir(path.dirname(excludePath), { recursive: true });
+        const prefix =
+          existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+        await fs.appendFile(excludePath, `${prefix}${rule}\n`, 'utf8');
+        added = true;
+      }
+    });
     const probe = path
       .join(realRoot, ...targetSegments, 'probe')
       .split(path.sep)

@@ -22,6 +22,7 @@ import type {
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
 import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
+import { parseDaemonRetryStatusEvent } from './retry-status.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -103,6 +104,15 @@ export function mapProviderStatus(
           : {}),
         ...(model.baseUrl !== undefined ? { baseUrl: model.baseUrl } : {}),
         ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
+        ...(model.preferenceKey !== undefined
+          ? { preferenceKey: model.preferenceKey }
+          : {}),
+        ...(model.registryRouteKey !== undefined
+          ? { registryRouteKey: model.registryRouteKey }
+          : {}),
+        ...(model.endpointHost !== undefined
+          ? { endpointHost: model.endpointHost }
+          : {}),
         ...(model.isRuntime ? { isRuntime: true } : {}),
         ...(reasoningPreview ? { reasoningPreview } : {}),
       });
@@ -346,24 +356,48 @@ export function mergeModelMetadata(
   }
   const byId = new Map<string, DaemonModelInfo>();
   for (const candidate of fallbackModels) {
-    if (!candidate.reasoningPreview && !candidate.description) continue;
+    if (
+      !candidate.reasoningPreview &&
+      !candidate.description &&
+      !candidate.preferenceKey &&
+      !candidate.registryRouteKey &&
+      !candidate.endpointHost
+    ) {
+      continue;
+    }
     const existing = byId.get(candidate.id);
     if (!existing) {
       byId.set(candidate.id, candidate);
       continue;
     }
-    if (!existing.reasoningPreview && candidate.reasoningPreview) {
-      byId.set(candidate.id, {
-        ...existing,
-        reasoningPreview: candidate.reasoningPreview,
-      });
+    const nextReasoningPreview =
+      existing.reasoningPreview ?? candidate.reasoningPreview;
+    const nextDescription = existing.description ?? candidate.description;
+    const nextPreferenceKey = existing.preferenceKey ?? candidate.preferenceKey;
+    const nextRegistryRouteKey =
+      existing.registryRouteKey ?? candidate.registryRouteKey;
+    const nextEndpointHost = existing.endpointHost ?? candidate.endpointHost;
+    if (
+      nextReasoningPreview === existing.reasoningPreview &&
+      nextDescription === existing.description &&
+      nextPreferenceKey === existing.preferenceKey &&
+      nextRegistryRouteKey === existing.registryRouteKey &&
+      nextEndpointHost === existing.endpointHost
+    ) {
+      continue;
     }
-    if (!existing.description && candidate.description) {
-      byId.set(candidate.id, {
-        ...byId.get(candidate.id)!,
-        description: candidate.description,
-      });
-    }
+    byId.set(candidate.id, {
+      ...existing,
+      ...(nextReasoningPreview
+        ? { reasoningPreview: nextReasoningPreview }
+        : {}),
+      ...(nextDescription ? { description: nextDescription } : {}),
+      ...(nextPreferenceKey ? { preferenceKey: nextPreferenceKey } : {}),
+      ...(nextRegistryRouteKey
+        ? { registryRouteKey: nextRegistryRouteKey }
+        : {}),
+      ...(nextEndpointHost ? { endpointHost: nextEndpointHost } : {}),
+    });
   }
   if (byId.size === 0) return models;
   return models.map((model) => {
@@ -372,9 +406,16 @@ export function mergeModelMetadata(
     const description = model.description ?? fallback.description;
     const reasoningPreview =
       model.reasoningPreview ?? fallback.reasoningPreview;
+    const preferenceKey = model.preferenceKey ?? fallback.preferenceKey;
+    const registryRouteKey =
+      model.registryRouteKey ?? fallback.registryRouteKey;
+    const endpointHost = model.endpointHost ?? fallback.endpointHost;
     if (
       description === model.description &&
-      reasoningPreview === model.reasoningPreview
+      reasoningPreview === model.reasoningPreview &&
+      preferenceKey === model.preferenceKey &&
+      registryRouteKey === model.registryRouteKey &&
+      endpointHost === model.endpointHost
     ) {
       return model;
     }
@@ -382,6 +423,9 @@ export function mergeModelMetadata(
       ...model,
       ...(description ? { description } : {}),
       ...(reasoningPreview ? { reasoningPreview } : {}),
+      ...(preferenceKey ? { preferenceKey } : {}),
+      ...(registryRouteKey ? { registryRouteKey } : {}),
+      ...(endpointHost ? { endpointHost } : {}),
     };
   });
 }
@@ -550,13 +594,44 @@ export function mergeCommands(
   return [...byName.values()];
 }
 
+function clearConnectionRetryStatus(
+  setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
+): void {
+  setConnection((current) =>
+    current.retryStatus === undefined
+      ? current
+      : { ...current, retryStatus: null },
+  );
+}
+
 export function updateConnectionFromDaemonEvent(
   event: DaemonEvent,
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
 ): void {
   if (event.type === 'session_update') {
     const update = getRecord(getRecord(event.data)?.['update']);
+    const sessionUpdateType = getString(update, 'sessionUpdate');
+    if (
+      sessionUpdateType === 'agent_message_chunk' ||
+      sessionUpdateType === 'agent_thought_chunk' ||
+      sessionUpdateType === 'tool_call' ||
+      sessionUpdateType === 'tool_call_update'
+    ) {
+      clearConnectionRetryStatus(setConnection);
+    }
     const meta = getRecord(update?.['_meta']);
+    if (
+      update?.['sessionUpdate'] === 'session_info_update' &&
+      meta?.['parentToolCallId'] === undefined
+    ) {
+      const count = getNumber(meta, 'contextSummaryCount');
+      if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
+        setConnection((current) => ({
+          ...current,
+          contextSummaryCount: count,
+        }));
+      }
+    }
     const backgroundTurn = parseDaemonBackgroundTurn(meta?.['backgroundTurn']);
     if (
       backgroundTurn &&
@@ -599,7 +674,7 @@ export function updateConnectionFromDaemonEvent(
         goalState: selectGoalState(current.goalState, goalState),
       }));
     }
-    if (getString(update, 'sessionUpdate') === 'available_commands_update') {
+    if (sessionUpdateType === 'available_commands_update') {
       const { commands, skills } = mapAvailableCommandsUpdate(update);
       // An available_commands_update is the daemon's authoritative snapshot of
       // the current slash commands, so assign it directly (matching `skills`)
@@ -616,6 +691,31 @@ export function updateConnectionFromDaemonEvent(
   }
 
   switch (event.type) {
+    case 'retry_status': {
+      const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
+      setConnection((current) => {
+        if (
+          eventSessionId &&
+          current.sessionId &&
+          eventSessionId !== current.sessionId
+        ) {
+          return current;
+        }
+        const parsed = parseDaemonRetryStatusEvent(data);
+        if (!parsed) return current;
+        if (!parsed.active) {
+          return current.retryStatus === null
+            ? current
+            : { ...current, retryStatus: null };
+        }
+        return { ...current, retryStatus: parsed.status };
+      });
+      break;
+    }
+    case 'prompt_cancelled':
+      clearConnectionRetryStatus(setConnection);
+      break;
     case 'turn_complete':
     case 'turn_error': {
       const data = getRecord(event.data);
@@ -626,9 +726,11 @@ export function updateConnectionFromDaemonEvent(
           : undefined;
       setConnection((current) => {
         const clearBackground = current.backgroundTurn?.turnId === promptId;
-        if (!clearBackground && !usageUpdate) return current;
+        const clearRetry = current.retryStatus !== undefined;
+        if (!clearBackground && !usageUpdate && !clearRetry) return current;
         return {
           ...current,
+          ...(clearRetry ? { retryStatus: null } : {}),
           ...(clearBackground
             ? {
                 backgroundTurn: undefined,

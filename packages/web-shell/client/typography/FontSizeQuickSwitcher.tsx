@@ -5,7 +5,9 @@
  */
 
 import * as React from 'react';
+import { ALargeSmallIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { CARE_MODE_MIN_FONT_SCALE } from '../care-mode/care-mode';
 import { useI18n } from '../i18n';
 import {
   cycleFontScalePreference,
@@ -19,6 +21,8 @@ export interface FontSizeQuickSwitcherProps {
   compact?: boolean;
   /** Render a leading label beside the A-/A+ controls (for wide footers & sheets). */
   showLabel?: boolean;
+  /** Render as a borderless popover menu row aligned with surrounding icon+label items. */
+  menuRow?: boolean;
   /** Optional button class used in compact mode to match surrounding icon buttons. */
   buttonClassName?: string;
   className?: string;
@@ -41,18 +45,35 @@ export const FontSizeQuickSwitcher = React.forwardRef<
   HTMLDivElement,
   FontSizeQuickSwitcherProps
 >(function FontSizeQuickSwitcher(
-  { compact = false, showLabel = false, buttonClassName, className },
+  {
+    compact = false,
+    showLabel = false,
+    menuRow = false,
+    buttonClassName,
+    className,
+  },
   ref,
 ) {
   const { t } = useI18n();
-  const { preference, scale, step, cycle, canDecrease, canIncrease } =
-    useFontScale();
+  const {
+    preference,
+    scale,
+    careModeActive,
+    step,
+    cycle,
+    canDecrease,
+    canIncrease,
+  } = useFontScale();
 
   const percent = formatFontScalePercent(scale);
   const currentLabel = t(OPTION_LABEL_KEYS[preference]);
 
   if (compact) {
-    const nextPref = cycleFontScalePreference(preference, scale);
+    const nextPref = cycleFontScalePreference(
+      preference,
+      scale,
+      careModeActive ? CARE_MODE_MIN_FONT_SCALE : undefined,
+    );
     const nextLabel = t(OPTION_LABEL_KEYS[nextPref]);
     const cycleLabel = t('fontScale.quick.cycle', {
       label: currentLabel,
@@ -95,19 +116,38 @@ export const FontSizeQuickSwitcher = React.forwardRef<
       aria-label={t('fontScale.quick.label')}
       data-web-shell-font-scale-switcher="full"
       className={cn(
-        'flex min-w-0 items-center gap-1.5',
-        showLabel &&
-          'w-full justify-between rounded-lg border border-sidebar-border/70 bg-sidebar-accent/30 px-2.5 py-1.5',
+        'flex min-w-0 items-center',
+        menuRow
+          ? 'min-h-9 w-full gap-2 rounded-md px-2 py-1 text-foreground'
+          : cn(
+              'gap-1.5',
+              showLabel &&
+                'w-full justify-between rounded-lg border border-sidebar-border/70 bg-sidebar-accent/30 px-2.5 py-1.5',
+            ),
         className,
       )}
     >
-      {showLabel && (
-        <span
-          className="min-w-0 truncate font-medium text-sidebar-foreground"
-          style={{ fontSize: 'var(--web-shell-text-xs, 12px)' }}
-        >
-          {t('fontScale.quick.label')}
-        </span>
+      {menuRow ? (
+        <>
+          <ALargeSmallIcon
+            size={16}
+            strokeWidth={1.2}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          <span className="min-w-0 flex-1 truncate text-start">
+            {t('fontScale.quick.label')}
+          </span>
+        </>
+      ) : (
+        showLabel && (
+          <span
+            className="min-w-0 truncate font-medium text-sidebar-foreground"
+            style={{ fontSize: 'var(--web-shell-text-xs, 12px)' }}
+          >
+            {t('fontScale.quick.label')}
+          </span>
+        )
       )}
       <div className="inline-flex shrink-0 items-center rounded-md border border-sidebar-border bg-background/80 p-0.5">
         <button

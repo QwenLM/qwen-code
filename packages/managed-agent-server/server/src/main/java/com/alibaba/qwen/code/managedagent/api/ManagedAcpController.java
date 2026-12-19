@@ -517,7 +517,7 @@ public class ManagedAcpController {
                 "session/resume", targetSessionId, ws.workspaceId(), ws.cwdRelative());
         TenantContext tenant = connection.tenant();
         try {
-            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            PublicSession session = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), targetSessionId);
             var stored = session.workspace();
             if (stored == null || !ws.workspaceId().equals(stored.workspaceId())
                     || !ws.cwdRelative().equals(stored.cwdRelative())) {
@@ -763,7 +763,7 @@ public class ManagedAcpController {
             PublicSession updated = requestedName != null
                     ? sessions.renameSession(tenant.tenantId(), tenant.actorId(), reservation.requestKey(),
                             targetSessionId, requestedName).body()
-                    : sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+                    : sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), targetSessionId);
             ObjectNode result = ManagedAcpFrames.object();
             if (updated != null && updated.metadata() != null
                     && updated.metadata().get("title") instanceof String title && !title.isBlank()) {
@@ -794,7 +794,7 @@ public class ManagedAcpController {
                     break;
                 }
                 try {
-                    PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
+                    PublicSession current = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), sid);
                     if ("archived".equalsIgnoreCase(current.status())) {
                         alreadyArchived.add(sid);
                         continue;
@@ -837,7 +837,7 @@ public class ManagedAcpController {
                     break;
                 }
                 try {
-                    PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
+                    PublicSession current = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), sid);
                     if ("active".equalsIgnoreCase(current.status()) || "closed".equalsIgnoreCase(current.status())) {
                         alreadyActive.add(sid);
                         continue;
@@ -872,7 +872,7 @@ public class ManagedAcpController {
                     break;
                 }
                 try {
-                    PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
+                    PublicSession current = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), sid);
                     if (requireIdle && current.activeTurn() != null) {
                         addBulkError(errors, sid, "Session has an active turn.");
                         continue;
@@ -897,7 +897,7 @@ public class ManagedAcpController {
             String rpcIdJson) throws IOException {
         runControlRequest(connection, rpcIdJson, "_qwen/session/context", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
-            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            PublicSession session = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), targetSessionId);
             return ManagedAcpFrames.sessionContextResult(targetSessionId, session.workspace(),
                     loadConfigOptions(tenant, targetSessionId));
         });
@@ -908,7 +908,7 @@ public class ManagedAcpController {
         boolean detail = optionalBoolean(params.get("detail"), "detail");
         runControlRequest(connection, rpcIdJson, "_qwen/session/context_usage", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
-            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            PublicSession session = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), targetSessionId);
             JsonNode diag = diagnostics.context(tenant.tenantId(), tenant.actorId(), targetSessionId);
             return ManagedAcpFrames.sessionContextUsageResult(targetSessionId, session.workspace(), diag, detail);
         });
@@ -918,7 +918,7 @@ public class ManagedAcpController {
             String rpcIdJson) throws IOException {
         runControlRequest(connection, rpcIdJson, "_qwen/session/artifacts", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
-            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            PublicSession session = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), targetSessionId);
             List<ArtifactResponse> list;
             try {
                 var page = artifacts.page(tenant, targetSessionId, null, MAX_ACP_PAGE_SIZE);
@@ -941,7 +941,7 @@ public class ManagedAcpController {
         optionalBoolean(params.get("includeWorkflows"), "includeWorkflows");
         runControlRequest(connection, rpcIdJson, "_qwen/session/tasks", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
-            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            PublicSession session = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), targetSessionId);
             var page = tasks.listPublicTasks(tenant.tenantId(), tenant.actorId(),
                     targetSessionId, null, MAX_ACP_PAGE_SIZE);
             List<PublicTask> items = page == null || page.data() == null ? List.of() : page.data();
@@ -1638,7 +1638,7 @@ public class ManagedAcpController {
         String sessionId = row.sessionId();
         long currentCursor = cursorId;
         try {
-            var stored = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sessionId).workspace();
+            var stored = sessions.getPublicSessionMetadata(tenant.tenantId(), tenant.actorId(), sessionId).workspace();
             if (stored == null || !row.workspaceId().equals(stored.workspaceId())
                     || !row.cwdRelative().equals(stored.cwdRelative())) {
                 throw badParams("The ACP working directory does not match the Session.");
@@ -2501,7 +2501,7 @@ public class ManagedAcpController {
             actions.respond(tenant.tenantId(), tenant.actorId(), sessionId, actionId,
                     "acp-" + DigestUtils.sha256Hex(binding.promptKey() + ":" + actionId),
                     "permission", action.get("inputRevision"),
-                    action.path("policyRevision").asText(), option);
+                    action.path("policyRevision").asText(), option, null, false);
             return true;
         } catch (RuntimeException refused) {
             store.removeAnsweredAction(connection.hash(), sessionId, binding.promptKey(), actionId);
@@ -2791,6 +2791,7 @@ public class ManagedAcpController {
                 : store.listSessionRequests(connHash, sessionId, lastSentId);
         long current = lastSentId;
         boolean waitingPending = false;
+        boolean checkedUnseenEvents = false;
         for (ControlRequest row : rows) {
             if ("PENDING".equals(row.state())) {
                 if (store.databaseNowMillis() - row.gmtModified() > admittingStaleMillis) {
@@ -2811,6 +2812,14 @@ public class ManagedAcpController {
             }
             // Replay any settled prompt error before allocating a new synthetic SSE ID so it is never overshadowed.
             current = maybeReplayCompletedPromptError(tenant, sessionId, binding, current, Long.MAX_VALUE, sink);
+            if (!checkedUnseenEvents) {
+                // A request can settle after this pass captured publicEvents; deliver those earlier events first.
+                if (!sessions.publicEvents(tenant.tenantId(), tenant.actorId(), sessionId, eventCursor, 100)
+                        .data().isEmpty()) {
+                    return new SessionRequestDrain(current, waitingPending, false);
+                }
+                checkedUnseenEvents = true;
+            }
             requireReadable(tenant, sessionId);
             long strideBase = Math.max(current / SESSION_STRIDE,
                     Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;

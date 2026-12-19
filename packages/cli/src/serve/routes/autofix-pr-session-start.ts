@@ -22,6 +22,15 @@ import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hos
 import { z } from 'zod';
 import { MAX_INSTRUCTIONS_CHARS } from '../../commands/autofix-pr/state.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
+import { canonicalPrKey } from '../server/autofix-central-driver.js';
+import {
+  readAutofixWatch,
+  withAutofixWatchIdentityLock,
+} from '../server/autofix-watch-ownership.js';
+import { prWatchIdentityFromUrl } from '../server/pr-watch-observation.js';
+import { prWatchFileKey } from '../server/pr-watch-store.js';
+import { lifecyclePrKey } from './pr-link-lifecycle.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -75,6 +84,7 @@ export const StartAutofixPrBodySchema = z
     mode: z.enum(['auto', 'in_place', 'worktree']).optional(),
     autonomous: z.boolean().optional(),
     auditOnStart: z.boolean().optional(),
+    strict: z.boolean().optional(),
     instructions: z.string().max(MAX_INSTRUCTIONS_CHARS).optional(),
   })
   .strict();
@@ -110,6 +120,9 @@ export function parseAutofixPrUrl(rawUrl: string): ParsedAutofixPrUrl | null {
   if (parsed.username !== '' || parsed.password !== '') {
     return null;
   }
+  if (parsed.hostname.endsWith('.')) {
+    return null;
+  }
   if (!HOSTNAME_RE.test(parsed.hostname)) {
     return null;
   }
@@ -124,9 +137,11 @@ export function parseAutofixPrUrl(rawUrl: string): ParsedAutofixPrUrl | null {
   if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
     return null;
   }
+  const lowerHost = parsed.hostname.toLowerCase();
+  const foldedHost = lowerHost === 'www.github.com' ? 'github.com' : lowerHost;
   const canonicalHost = parsed.port
-    ? `${parsed.hostname.toLowerCase()}:${parsed.port}`
-    : parsed.hostname.toLowerCase();
+    ? `${foldedHost}:${parsed.port}`
+    : foldedHost;
   const prUrl = `${parsed.protocol}//${canonicalHost}/${owner}/${repo}/pull/${prNumber}`;
   return { prUrl, host: canonicalHost, owner, repo, prNumber };
 }
@@ -147,6 +162,7 @@ export function buildAutofixPrStartCommand(input: {
   mode?: AutofixPrStartMode;
   autonomous?: boolean;
   auditOnStart?: boolean;
+  strict?: boolean;
   instructions?: string;
 }): string {
   const mode = input.mode ?? 'auto';
@@ -163,6 +179,9 @@ export function buildAutofixPrStartCommand(input: {
   }
   if (input.auditOnStart === true) {
     parts.push('--audit-on-start');
+  }
+  if (input.strict === true) {
+    parts.push('--strict');
   }
   const cleanedInstructions = sanitizeAutofixPrInstructions(input.instructions);
   if (cleanedInstructions !== undefined) {
@@ -228,6 +247,7 @@ export class SlidingStartDedupeStore implements StartDedupeStore {
 }
 
 export interface RegisterAutofixPrSessionStartRoutesDeps {
+  strictSupported?: () => boolean;
   workspaceRegistry: WorkspaceRegistry;
   archiveCoordinator: SessionArchiveCoordinator;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
@@ -237,6 +257,7 @@ export interface RegisterAutofixPrSessionStartRoutesDeps {
   dedupeWindowMs?: number;
   now?: () => number;
   dedupeStore?: StartDedupeStore;
+  gate?: AutofixConcurrencyGate;
 }
 
 function parseSessionIdParam(req: Request, res: Response): string | null {
@@ -337,6 +358,11 @@ export function registerAutofixPrSessionStartRoutes(
     daemonLog,
     promptDeadlineMs,
   } = deps;
+  const gate = deps.gate ?? new AutofixConcurrencyGate();
+  const starts = new Map<
+    string,
+    { fingerprint: string; promptId: string; runtime: WorkspaceRuntime }
+  >();
   const dedupeStore =
     deps.dedupeStore ??
     new SlidingStartDedupeStore(
@@ -360,11 +386,19 @@ export function registerAutofixPrSessionStartRoutes(
     if (!payload) return;
 
     const { body, urlInfo } = payload;
+    if (body.strict && !deps.strictSupported?.()) {
+      res.status(501).json({
+        code: 'audit_disabled',
+        error: 'Strict requires the central driver and post-fix audit.',
+      });
+      return;
+    }
     const command = buildAutofixPrStartCommand({
       prUrl: urlInfo.prUrl,
       mode: body.mode,
       autonomous: body.autonomous,
       auditOnStart: body.auditOnStart,
+      strict: body.strict,
       instructions: body.instructions,
     });
 
@@ -388,44 +422,109 @@ export function registerAutofixPrSessionStartRoutes(
       const admission = await archiveCoordinator.runSharedMany(
         [sessionId],
         async () => {
-          // Synchronous guard + admission with no await between them so a
-          // closing generation or concurrent duplicate click cannot slip in.
-          assertCurrent?.();
-          const windowKey =
-            headerIdempotencyKey === undefined
-              ? dedupeStore.acquire(fingerprint)
+          const fallbackPr = {
+            host: urlInfo.host,
+            repo: `${urlInfo.owner}/${urlInfo.repo}`,
+            number: urlInfo.prNumber,
+          };
+          const parsedPr = prWatchIdentityFromUrl(urlInfo.prUrl);
+          const nativeSupported =
+            parsedPr !== undefined &&
+            lifecyclePrKey(urlInfo.prUrl) === prWatchFileKey(parsedPr);
+          const prKey = canonicalPrKey(nativeSupported ? parsedPr : fallbackPr);
+          const admitBody = async () => {
+            const native = nativeSupported
+              ? await readAutofixWatch(parsedPr)
               : undefined;
-          const idempotencyKey = headerIdempotencyKey ?? windowKey!.key;
-          try {
-            return admitSessionPrompt(
-              {
-                archiveCoordinator,
-                daemonLog,
-                promptDeadlineMs,
-              },
-              {
-                runtime,
-                sessionId,
-                prompt: [{ type: 'text', text: command }],
-                request: {},
-                classification: {
-                  channelPrompt: false,
-                  submittedPrompt: command,
-                  requestedChannelPrompt: false,
-                },
-                idempotencyKey,
-                ...(clientId !== undefined ? { clientId } : {}),
-              },
-            );
-          } catch (err) {
-            if (windowKey?.created) {
-              dedupeStore.releaseIfMatches(fingerprint, windowKey.key);
+            assertCurrent?.();
+            const owner =
+              native && !native.disabled
+                ? native
+                : gate.registeredOwner?.(prKey);
+            if (
+              owner &&
+              (owner.workspaceId !== runtime.workspaceId ||
+                owner.sessionId !== sessionId)
+            )
+              return null;
+            const active = starts.get(prKey);
+            if (active) {
+              return active.runtime === runtime &&
+                active.fingerprint === fingerprint
+                ? { deduplicated: true, promptId: active.promptId }
+                : null;
             }
-            throw err;
-          }
+            if (owner?.task || !gate.canStartImmediately(prKey)) return null;
+            const windowKey =
+              headerIdempotencyKey === undefined
+                ? dedupeStore.acquire(fingerprint)
+                : undefined;
+            const idempotencyKey = headerIdempotencyKey ?? windowKey!.key;
+            const rollback = () => {
+              if (windowKey?.created)
+                dedupeStore.releaseIfMatches(fingerprint, windowKey.key);
+            };
+            try {
+              const receipt = admitSessionPrompt(
+                {
+                  archiveCoordinator,
+                  daemonLog,
+                  promptDeadlineMs,
+                },
+                {
+                  runtime,
+                  sessionId,
+                  prompt: [{ type: 'text', text: command }],
+                  request: {},
+                  classification: {
+                    channelPrompt: false,
+                    submittedPrompt: command,
+                    requestedChannelPrompt: false,
+                  },
+                  idempotencyKey,
+                  onTurnFailed: rollback,
+                  ...(clientId !== undefined ? { clientId } : {}),
+                },
+              );
+              if (!receipt.deduplicated) {
+                starts.set(prKey, {
+                  fingerprint,
+                  promptId: receipt.promptId,
+                  runtime,
+                });
+                const settledCleanup = receipt.settled.finally(() =>
+                  starts.delete(prKey),
+                );
+                void settledCleanup.catch(() => undefined);
+                gate.enqueue(
+                  {
+                    prKey,
+                    sessionId,
+                    workspaceCwd: runtime.workspaceCwd,
+                    reason: 'start',
+                  },
+                  () => settledCleanup,
+                );
+              }
+              return receipt;
+            } catch (err) {
+              rollback();
+              throw err;
+            }
+          };
+          return nativeSupported
+            ? withAutofixWatchIdentityLock(parsedPr, admitBody)
+            : admitBody();
         },
       );
 
+      if (!admission) {
+        res.status(409).json({
+          code: 'autofix_pr_busy',
+          error: 'Watch already active or repair gate unavailable.',
+        });
+        return;
+      }
       res.status(200).json({
         ok: true,
         sessionId,
@@ -544,6 +643,45 @@ export function registerAutofixPrSessionStartRoutes(
       }
       if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
 
+      // Single-workspace registries use the primary runtime as the default
+      // requireSessionRuntime fallback; an unknown session id must not slip
+      // past the live-owner boundary.
+      const liveOwner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
+      if (liveOwner.kind === 'unavailable') {
+        sendWorkspaceRuntimeUnavailable(res);
+        return;
+      }
+      if (liveOwner.kind === 'ambiguous') {
+        sendAmbiguousSessionOwnerResponse(
+          res,
+          route,
+          sessionId,
+          liveOwner.runtimes,
+          daemonLog,
+        );
+        return;
+      }
+      if (liveOwner.kind === 'not_found') {
+        res.status(404).json({
+          error: `Session "${sessionId}" not found in workspace "${runtime.workspaceCwd}".`,
+          code: 'session_not_found',
+          sessionId,
+          workspaceId: runtime.workspaceId,
+          workspaceCwd: runtime.workspaceCwd,
+        });
+        return;
+      }
+      if (liveOwner.runtime.workspaceId !== runtime.workspaceId) {
+        sendSessionWorkspaceConflictResponse(
+          res,
+          route,
+          sessionId,
+          runtime,
+          liveOwner.runtime,
+          daemonLog,
+        );
+        return;
+      }
       await admitStart(req, res, route, sessionId, runtime);
     },
   );

@@ -408,6 +408,26 @@ const SETTINGS_SCHEMA = {
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
         showInDialog: false,
       },
+      newSessionModel: {
+        type: 'string',
+        label: 'New session model',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default' as string,
+        description:
+          'Default model channel for new Web Shell workspace threads without a model selection.',
+        showInDialog: false,
+      },
+      subSessionModel: {
+        type: 'string',
+        label: 'Sub-session model',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default' as string,
+        description:
+          'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
+        showInDialog: false,
+      },
       maxSubSessionDepth: {
         type: 'integer',
         label: 'Max Sub-Session Depth',
@@ -1073,7 +1093,7 @@ const SETTINGS_SCHEMA = {
         default: undefined as string[] | undefined,
         mergeStrategy: MergeStrategy.REPLACE,
         description:
-          'Execution approval modes offered by Web Shell. Omit to show default, auto-edit, auto and yolo; an empty list offers none. Host allowedApprovalModes overrides this setting. Presentation only: does not change the current mode or enforce backend permissions. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning. Edit settings.json directly.',
+          'Execution approval modes offered by Web Shell. Omit to show default, auto-edit, auto and yolo; an empty list offers none. Host allowedApprovalModes overrides this setting. Presentation only: does not change the current mode or enforce backend permissions. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning. Editable at user scope in Web Shell Settings.',
         showInDialog: false,
         items: {
           type: 'string',
@@ -1096,7 +1116,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: {},
         description:
-          'Product name and logo the Web Shell presents. Read from operator scopes only (System Defaults, User, System) — a workspace settings file cannot rebrand the shell, because it commonly comes from a repository the person opening the shell did not write. Not editable from the in-browser Settings page; edit settings.json directly.',
+          'Product name and logo the Web Shell presents. Read from operator scopes only (System Defaults, User, System) — a workspace settings file cannot rebrand the shell, because it commonly comes from a repository the person opening the shell did not write. Web Shell Settings supports user-level edits. Browser-selected logos must be SVG files directly under brand/ beside the user settings file.',
         showInDialog: false,
         properties: {
           name: {
@@ -1172,6 +1192,16 @@ const SETTINGS_SCHEMA = {
             showInDialog: true,
           },
         },
+      },
+      showModelHealth: {
+        type: 'boolean',
+        label: 'Show Model Health',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
       },
       autoModeAcknowledged: {
         type: 'boolean',
@@ -2600,14 +2630,28 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      autoCompactTokenLimit: {
+        type: 'integer',
+        label: 'Auto-Compact Token Limit',
+        category: 'Context',
+        requiresRestart: true,
+        default: undefined as number | undefined,
+        minimum: 1,
+        description:
+          'Optional token limit for automatic context compaction. The percentage threshold and summary reserve can trigger compaction earlier.',
+        showInDialog: false,
+      },
       autoCompactThreshold: {
         type: 'number',
         label: 'Auto-Compact Threshold',
         category: 'Context',
-        requiresRestart: false,
+        requiresRestart: true,
         default: undefined as number | undefined,
+        // Match the published JSON schema when validating settings writes.
+        minimum: 0.01,
+        maximum: 1,
         description:
-          'Target fraction of the context window at which auto-compaction triggers (greater than 0, up to 1). Acts as a ceiling on the trigger: on large windows this is the effective trigger (~85%); on smaller windows compaction may fire earlier to leave room to summarize. Default is 0.85 (85%).',
+          'Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary.',
         showInDialog: false,
         jsonSchemaOverride: {
           type: 'number',

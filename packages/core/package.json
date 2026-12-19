@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code-core",
   "private": true,
-  "version": "0.30.3",
+  "version": "0.30.6",
   "description": "Qwen Code Core",
   "repository": {
     "type": "git",
@@ -143,6 +143,7 @@
     "chokidar": "4.0.3",
     "diff": "^8.0.3",
     "dotenv": "^17.1.0",
+    "entities": "^4.5.0",
     "fast-levenshtein": "^2.0.6",
     "fast-uri": "^3.1.9",
     "fdir": "^6.4.6",
