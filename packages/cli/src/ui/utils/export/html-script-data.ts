@@ -4,12 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export function escapeJsonForHtmlScriptData(json: string): string {
-  return json
-    .replace(/<\/script/gi, '<\\/script')
-    .replace(/&/g, '\\u0026')
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/ui/utils/export/html-script-data.js';

@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
@@ -73,11 +74,11 @@ public final class LocalProcessRuntimeProvisioner
             Pattern.compile("sha256:[0-9a-f]{64}");
     private static final SecureRandom RANDOM = new SecureRandom();
     // Workers run model-directed tools. The control plane's own settings,
-    // its credentials among them, stay out of their environment, and so does
-    // the Hosted Harness's Broker URL and token; Spring also binds lower-case
-    // variable names.
+    // its credentials among them, stay out of their environment, and so do
+    // the Hosted Harness's Broker URL and token and the OTLP collector
+    // credentials; Spring also binds lower-case variable names.
     private static final List<String> CONTROL_PLANE_ENV_PREFIXES = List.of("QWEN_MANAGED_AGENT_",
-            "QWEN_MANAGEDAGENT_", "QWEN_MANAGED_RUNTIME_BROKER_", "SPRING_", "OSS_");
+            "QWEN_MANAGEDAGENT_", "QWEN_MANAGED_RUNTIME_BROKER_", "SPRING_", "OSS_", "OTEL_");
 
     private final String ownerDomain = UUID.randomUUID().toString();
     private final List<String> command;
@@ -91,11 +92,13 @@ public final class LocalProcessRuntimeProvisioner
     private final ExecutorService executor = pool("runtime-provisioner-", MAXIMUM_OPERATIONS);
     private final ExecutorService readers = pool("runtime-ready-", MAXIMUM_READERS);
     private final ExecutorService stops = pool("runtime-stop-", MAXIMUM_STOPS);
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private final ConcurrentMap<List<Object>, OwnedProcess> owned =
             new ConcurrentHashMap<>();
     // Tombstones need only equality: store the SHA-256 of the canonical
     // identity encoding rather than the lease material itself.
-    private final Set<String> issued = ConcurrentHashMap.newKeySet();
+    private static final int MAX_ISSUED_TOMBSTONES = 16_384;
+    private final java.util.LinkedHashSet<String> issued = new java.util.LinkedHashSet<>();
     // A reaped worker's facts (pid), keyed by the same digest so no lease
     // material is retained: observe() is a read callers may discard, so the
     // NOT_FOUND verdict must stay reproducible after the entry is gone.
@@ -120,9 +123,16 @@ public final class LocalProcessRuntimeProvisioner
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
+    @Override
+    public void configureTracer(ManagedTracer value) {
+        ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
+        this.tracer = resolved;
+        this.transport.withTracer(resolved);
+    }
+
     private <T> CompletionStage<T> submit(Supplier<T> operation) {
         try {
-            return CompletableFuture.supplyAsync(operation, executor);
+            return CompletableFuture.supplyAsync(tracer.wrap(operation), executor);
         } catch (RejectedExecutionException rejected) {
             return CompletableFuture.failedFuture(capacity(
                     "Managed Runtime provisioner is at capacity or closed.", rejected));
@@ -600,6 +610,12 @@ public final class LocalProcessRuntimeProvisioner
         }
         owned.clear();
         reaped.clear();
+        lifecycle.lock();
+        try {
+            issued.clear();
+        } finally {
+            lifecycle.unlock();
+        }
         executor.shutdownNow();
         readers.shutdownNow();
         stops.shutdownNow();
@@ -662,7 +678,7 @@ public final class LocalProcessRuntimeProvisioner
             List<Object> key = ownershipKey(lease);
             // A dead worker's port can be reused, but its old lease may still
             // arrive for release. Never issue that identity again.
-            if (!issued.add(tombstone(key))) {
+            if (!recordIssuedTombstone(tombstone(key))) {
                 throw new RuntimeBrokerException(409,
                         "runtime_broker_resource_conflict",
                         "Managed Runtime lease identity was already issued.",
@@ -1267,6 +1283,25 @@ public final class LocalProcessRuntimeProvisioner
                 continue;
             }
             builder.append((char) value);
+        }
+    }
+
+    private boolean recordIssuedTombstone(String digest) {
+        lifecycle.lock();
+        try {
+            if (!issued.add(digest)) {
+                return false;
+            }
+            if (issued.size() > MAX_ISSUED_TOMBSTONES) {
+                var iterator = issued.iterator();
+                if (iterator.hasNext()) {
+                    iterator.next();
+                    iterator.remove();
+                }
+            }
+            return true;
+        } finally {
+            lifecycle.unlock();
         }
     }
 

@@ -13,18 +13,15 @@ import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/mana
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { collectNestedResourceRefs } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { Part } from '@google/genai';
+import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   hostedRuntimeSessionId,
   HostedWorkspaceBroker,
 } from './hosted-workspace-broker.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
-import {
-  HOSTED_WORKSPACE_FILE_TOOLS,
-  HostedWorkspaceToolTurn,
-} from './hosted-workspace-tool-turn.js';
+import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
   hasHostedCleanupDebt,
@@ -361,79 +358,6 @@ it.each([244, 245])(
       ).rejects.toThrow('already released');
     } finally {
       await replacement.close();
-    }
-  },
-);
-
-it.each([undefined, 'already loaded'])(
-  'refreshes saved-batch context only when missing (%s)',
-  async (context) => {
-    const f = await fixture();
-    try {
-      vi.spyOn(f.broker, 'acquire').mockResolvedValue();
-      const fetchWorkspaceContext = vi.fn().mockResolvedValue(undefined);
-      const definition = HOSTED_WORKSPACE_FILE_TOOLS.find(
-        (tool) => tool.name === 'read_file',
-      )!;
-      const input = { file_path: 'README.md' };
-      const bytes = Buffer.from(JSON.stringify(input));
-      const call = { callId: 'read-context', name: 'read_file', args: input };
-      const argsDigest = `sha256:${managedToolDigest(input)}`;
-      const definitionRef = await f.session.resources.publish(
-        'managed-tool-definition',
-        Buffer.from(JSON.stringify(definition)),
-      );
-      const receiver = {
-        session: f.session,
-        broker: f.broker,
-        warmed: Promise.resolve(),
-        promptId: f.promptId,
-        declarations: vi.fn().mockResolvedValue([definition]),
-        executeNative: vi.fn().mockResolvedValue([]),
-        fetchWorkspaceContext,
-        context: { read: () => context, write: vi.fn() },
-      };
-      await Reflect.apply(
-        HostedWorkspaceToolTurn.prototype.resumeSavedNativeBatch,
-        receiver,
-        [
-          {
-            plan: {
-              promptId: f.promptId,
-              calls: [
-                {
-                  call,
-                  definitionRef,
-                  argsDigest,
-                  runtimeCallId: call.callId,
-                  requestDigest: argsDigest,
-                },
-              ],
-              runtime: { runtimeSessionId: f.promptId, ...f.broker.runtime },
-              round: 1,
-              model: 'fixture',
-            },
-            inputs: [{ input, bytes, payloadJson: bytes.toString('utf8') }],
-            parts: [
-              {
-                functionCall: {
-                  id: call.callId,
-                  name: call.name,
-                  args: input,
-                },
-              },
-            ],
-          },
-          0,
-          new AbortController().signal,
-        ],
-      );
-      expect(fetchWorkspaceContext).toHaveBeenCalledTimes(
-        context === undefined ? 1 : 0,
-      );
-      expect(receiver.declarations).toHaveBeenCalledOnce();
-    } finally {
-      await f.session.close();
     }
   },
 );
@@ -1014,11 +938,11 @@ it('retracts only the original streamed message after replacement, once', async 
   const f = await fixture();
   const prior = new HostedTextDeltaStream(f.session, f.promptId);
   await prior.delta('committed earlier round');
-  const priorId = prior.takeMessageId();
+  const priorId = await prior.takeMessageId();
   const orphan = new HostedTextDeltaStream(f.session, f.promptId);
   await orphan.delta('orphan one');
   await orphan.delta('orphan two');
-  const id = orphan.takeMessageId()!;
+  const id = (await orphan.takeMessageId())!;
   const source = {
     sourceActivation: f.session.activation,
     sourceBootId: 'old-boot',
@@ -1056,7 +980,7 @@ it('retracts only the original streamed message after replacement, once', async 
   }
 });
 
-it.each([true, false, 'image-history'])(
+it.each([true, false, 'image-history', 'atomic'])(
   'recognizes committed final output as terminal-only compensation (saved request=%s)',
   async (saved) => {
     const f = await fixture();
@@ -1082,23 +1006,7 @@ it.each([true, false, 'image-history'])(
         undefined,
         { bootId: 'source-boot', eventEpoch: 'source-epoch' },
       );
-      await new ManagedHookActivationController(f.session).runTurn(
-        f.promptId,
-        async (scope) => {
-          const finish = await scope.beginMainAttempt(
-            'fixture',
-            saved
-              ? await publishHostedModelRequest(f.session, request)
-              : undefined,
-          );
-          await finish(true, {});
-        },
-      );
-      if (saved === 'image-history')
-        expect(
-          await findHostedModelRequest(f.session, f.promptId),
-        ).toBeUndefined();
-      await f.session.sink.write({
+      const record: ChatRecord = {
         uuid: request.messageId,
         parentUuid: null,
         sessionId: f.session.authority.sessionHeader.sessionKey.sessionId,
@@ -1109,7 +1017,24 @@ it.each([true, false, 'image-history'])(
         cwd: '/fixture',
         version: 'test',
         message: { role: 'model', parts: [{ text: 'already committed' }] },
-      });
+      };
+      await new ManagedHookActivationController(f.session).runTurn(
+        f.promptId,
+        async (scope) => {
+          const finish = await scope.beginMainAttempt(
+            'fixture',
+            saved
+              ? await publishHostedModelRequest(f.session, request)
+              : undefined,
+          );
+          await finish(true, {}, saved === 'atomic' ? record : undefined);
+        },
+      );
+      if (saved === 'image-history')
+        expect(
+          await findHostedModelRequest(f.session, f.promptId),
+        ).toBeUndefined();
+      if (saved !== 'atomic') await f.session.sink.write(record);
       expect(
         await findHostedModelRequest(f.session, f.promptId),
       ).toBeUndefined();

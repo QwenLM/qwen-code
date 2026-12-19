@@ -1,21 +1,33 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
 import com.alibaba.qwen.code.managedagent.api.ApiExceptionHandler;
 import com.alibaba.qwen.code.managedagent.api.ExternalStorageRegistrationController;
+import com.alibaba.qwen.code.managedagent.api.PublicAgentController;
 import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
+import com.alibaba.qwen.code.managedagent.catalog.ManagedAgentDefinitionService;
+import com.alibaba.qwen.code.managedagent.catalog.ManagedDefinitionPreparationService;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.definitions.ManagedAgentDefinitionPreparation.Command;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.AgentDefinition;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.AgentDefinitionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -25,13 +37,21 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -43,9 +63,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.io.ByteArrayInputStream;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -126,7 +151,7 @@ class ExternalWorkspaceMaterializationTest {
         jdbc.update("UPDATE ma_workspace SET display_name = 'Renamed', state = 'REMOVED'");
         ManagedSchema.initialize(jdbc.getDataSource());
         var replay = new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", "owner", "key");
+                .materialize("tenant", "workspace", "Name", "owner", "key", null);
         assertThat(json.writeValueAsString(replay)).isEqualTo(first);
         mvc.perform(operator().content(body("workspace", "Name", "owner", "key", "second")))
                 .andExpect(status().isOk()).andExpect(header().string("X-Request-Id", "second"))
@@ -141,12 +166,49 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void readsTheExistingWorkspaceByItsActualPhysicalKey() {
+        store.materialize("tenant", "workspace", "Name", "owner-user", "key-a", null);
+        register("tenant", "healthy");
+        store.materialize("tenant", "healthy", "Healthy", "owner-user", "key-b", null);
+
+        var stored = store.findByPhysicalKey("tenant", "provider", "tenant-workspace");
+
+        assertThat(stored).isPresent().get().satisfies(receipt -> {
+            assertThat(receipt.workspaceId()).isEqualTo("workspace");
+            assertThat(receipt.ownerActorId()).isEqualTo("owner-user");
+            assertThat(receipt.workspaceGeneration()).isEqualTo(1);
+            assertThat(receipt.storageId()).isEqualTo("workspace");
+        });
+        assertThat(store.findByPhysicalKey("tenant", "provider", "tenant-healthy")).isPresent().get()
+                .extracting(ExternalWorkspaceMaterializationStore.Receipt::workspaceId).isEqualTo("healthy");
+        assertThat(store.findByPhysicalKey("tenant", "provider", "another-key")).isEmpty();
+        assertThat(store.findByPhysicalKey("other-tenant", "provider", "tenant-workspace")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void resolvesThePhysicalWorkspaceWhenItsOwnerReferencesAnotherAlias() {
+        store.materialize("tenant", "workspace", "Name", "owner-user", "key", null);
+        jdbc.update("UPDATE ma_storage_owner SET storage_id = 'another-alias'");
+
+        var stored = store.findByPhysicalKey("tenant", "provider", "tenant-workspace");
+
+        assertThat(stored).isPresent().get().satisfies(receipt -> {
+            assertThat(receipt.workspaceId()).isEqualTo("workspace");
+            assertThat(receipt.storageId()).isEqualTo("workspace");
+            assertThat(receipt.ownerActorId()).isEqualTo("owner-user");
+        });
+        assertThat(store.findByPhysicalKey("other-tenant", "provider", "tenant-workspace")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isOne();
+    }
+
+    @Test
     void receiptInsertFailureRollsBackWorkspaceAndGrant() {
         var storage = jdbc.queryForMap("SELECT * FROM ma_storage");
         var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
         jdbc.execute("ALTER TABLE ma_request_receipt ADD CONSTRAINT reject_test_materialization"
                 + " CHECK(namespace <> 'EXTERNAL_WORKSPACE')");
-        assertThatThrownBy(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"))
+        assertThatThrownBy(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null))
                 .isInstanceOfSatisfying(org.springframework.dao.DataAccessException.class, error -> {
                     assertThat(error.getMostSpecificCause()).isInstanceOf(java.sql.SQLException.class);
                     assertThat(error.getMostSpecificCause().getMessage()).containsIgnoringCase("reject_test_materialization");
@@ -161,7 +223,7 @@ class ExternalWorkspaceMaterializationTest {
 
     @Test
     void ownerCanDiscoverInertWorkspaceButNeitherEmptyNorPromptSessionCanStart() {
-        store.materialize("tenant", "workspace", "Name", "owner", "key");
+        store.materialize("tenant", "workspace", "Name", "owner", "key", null);
         var summary = registry.findReadable("tenant", "owner", "workspace");
         assertThat(summary.canCreateSession()).isFalse();
         assertThat(summary.canSelectDirectory()).isFalse();
@@ -202,7 +264,7 @@ class ExternalWorkspaceMaterializationTest {
 
     @Test
     void productionWiringNegotiatesBeforeRegisteredRootCreationAndPersistsExactProfile() {
-        store.materialize("tenant", "workspace", "Name", "owner", "key");
+        store.materialize("tenant", "workspace", "Name", "owner", "key", null);
         properties.getHarness().setEnabled(true);
         properties.getSessionStore().setEnabled(true);
         properties.getHarness().setWorkspaceFilesEnabled(true);
@@ -241,7 +303,7 @@ class ExternalWorkspaceMaterializationTest {
             properties.getRuntimeBroker().setExternalProviderId("other-provider");
             assertThat(registry.findReadable("tenant", "owner", "workspace").canCreateSession()).isFalse();
             assertThat(registry.findReadable("tenant", "owner", List.of("workspace")).get("workspace").canCreateSession()).isFalse();
-            assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key").workspaceId()).isEqualTo("workspace");
+            assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key", null).workspaceId()).isEqualTo("workspace");
             properties.getRuntimeBroker().setExternalProviderId("provider");
             assertThat(registry.findReadable("tenant", "owner", "workspace").canCreateSession()).isTrue();
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
@@ -434,7 +496,7 @@ class ExternalWorkspaceMaterializationTest {
             context.registerBean(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class, () -> warmer);
             context.registerBean(com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.class, () -> registry);
             context.refresh();
-            store.materialize("tenant", "workspace", "Name", "owner", "key");
+            store.materialize("tenant", "workspace", "Name", "owner", "key", null);
             assertThat(registry.findReadable("tenant", "owner", "workspace").canCreateSession()).isTrue();
             String registered = jdbc.queryForObject("SELECT registration_json FROM ma_storage", String.class);
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
@@ -466,8 +528,7 @@ class ExternalWorkspaceMaterializationTest {
         }
     }
 
-    @Test
-    void externalFilesCreationRefusesMemoryStoreBinding() {
+    private void configureExternalFiles(AnnotationConfigApplicationContext context) {
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setEnabled(true);
         properties.getSessionStore().setEnabled(true);
@@ -480,17 +541,68 @@ class ExternalWorkspaceMaterializationTest {
         properties.getRuntimeBroker().setWorkspaceCwd("/worker/workspace");
         properties.getRuntimeBroker().setWorkspaceId("workspace");
         var harness = mock(HarnessConnector.class);
-        when(harness.supportsLifecycle("hosted-workspace-external-files/1")).thenReturn(true);
-        var warmer = mock(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class);
-        when(warmer.supportsWorkspaceClose("hosted-workspace-external-files/1")).thenReturn(true);
-        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
-            context.registerBean(ManagedAgentProperties.class, () -> properties);
-            context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
-            context.registerBean(HarnessConnector.class, () -> harness);
-            context.registerBean(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class, () -> warmer);
-            context.registerBean(com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.class, () -> registry);
-            context.refresh();
-            store.materialize("tenant", "workspace", "Name", "owner", "key");
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.supportsLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).thenReturn(true);
+        var warmer = mock(RuntimeWarmer.class);
+        when(warmer.supportsWorkspaceClose(WorkspaceToolProfiles.EXTERNAL_FILES)).thenReturn(true);
+        context.registerBean(ManagedAgentProperties.class, () -> properties);
+        context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
+        context.registerBean(HarnessConnector.class, () -> harness);
+        context.registerBean(RuntimeWarmer.class, () -> warmer);
+        context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
+        context.refresh();
+        store.materialize("tenant", "workspace", "Name", "owner", "key", null);
+    }
+
+    @Test
+    void sharedExternalFilesUseOnePlacementAndKeepEachSessionsDirectory() {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            configureExternalFiles(context);
+            var alias = new ExternalStorageRegistration.StorageAlias("shared", "/aliases/shared", "/worker/shared", "workspace");
+            registrations.registerExternalStorage("tenant", "shared-storage", new ExternalStorageRegistration(
+                    new ExternalStorageRegistration.ExternalStorageIdentity("provider", "shared-volume", 1), alias));
+            store.materialize("tenant", "shared", "Shared", "owner", "shared-workspace", null);
+            var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
+                    new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+            var resolver = new WorkspaceRuntimeResolver(sessions, new JdbcWorkspaceExecutionStore(jdbc, manager),
+                    properties, null, registrations);
+            var bindings = new JdbcRuntimeBindingRepository(jdbc.getDataSource(), new AesGcmSecretProtector("test", new byte[32]));
+            var placements = new java.util.ArrayList<RuntimeBindingRecord>();
+            for (var directory : List.of("conversations/alpha", "conversations/bravo")) {
+                var admission = new TransactionTemplate(manager).execute(status -> sessions.insertWorkspaceSessionCommand(
+                        SessionCreationCommand.builder().tenantId("tenant").actorId("owner")
+                                .idempotencyKey("create-" + placements.size()).requestDigest("digest-" + placements.size())
+                                .agentId("qwen-code").input(List.of()).selection(new WorkspaceSelection("shared", directory)).build()));
+                var saved = resolver.resolve(admission.sessionId());
+                assertThat(saved.binding().getCwdRelative()).isEqualTo(directory);
+                assertThat(saved.scope().getCanonicalCwd()).isEqualTo(alias.mountRoot());
+                assertThat(saved.scope().getIsolationClass()).isEqualTo("workspace");
+                placements.add(bindings.findOrCreate(new RuntimeProvisionRequest(saved.scope(), null, "external-workspace", "shared")));
+            }
+            var first = placements.getFirst();
+            var second = placements.getLast();
+            assertThat(second.getBindingId()).isEqualTo(first.getBindingId());
+            assertThat(second.getGeneration()).isEqualTo(first.getGeneration());
+            assertThat(second.getRequest().requestKey()).isEqualTo(first.getRequest().requestKey());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding", Integer.class)).isOne();
+            assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> registry.resolveForCreation(
+                    "tenant", "owner", new WorkspaceSelection("workspace", "conversations/alpha"))))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+            properties.getRuntimeBroker().setEnabled(false);
+            assertThat(registry.listReadable("tenant", "owner", null, 10))
+                    .filteredOn(row -> "shared".equals(row.workspaceId())).singleElement()
+                    .satisfies(row -> assertThat(row.canCreateSession()).isFalse());
+            assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> registry.resolveForCreation(
+                    "tenant", "owner", new WorkspaceSelection("shared", "conversations/alpha"))))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        }
+    }
+
+    @Test
+    void externalFilesCreationRefusesMemoryStoreBinding() {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            configureExternalFiles(context);
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
                     new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
             assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> sessions.insertWorkspaceSessionCommand(
@@ -521,6 +633,343 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void preparedDefinitionPinsAnExternalSessionToItsRevision() {
+        properties.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.EXTERNAL_FILES, WorkspaceToolProfiles.FILES));
+        properties.setDefinitionModels(List.of("prepared-model"));
+        try (var context = new AnnotationConfigApplicationContext()) {
+            configureExternalFiles(context);
+            var digests = new RequestDigests();
+            var revisions = new JdbcManagedAgentDefinitionStore(jdbc, digests);
+            var definitions = new ManagedAgentDefinitionService(revisions, digests, json);
+            var preparation = new ManagedDefinitionPreparationService(definitions,
+                    new JdbcDefinitionPreparationStore(jdbc, json), registry, digests, json);
+            var rules = new SdkHarnessRules();
+            var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules,
+                    null, new JdbcManagedSessionSkills(jdbc, json, digests, revisions), null, null, revisions, null, null);
+            var service = new ManagedAgentService(sessions, digests, mock(HarnessCoordinator.class),
+                    context.getBean(HarnessConnector.class), registry, rules);
+            var request = definition(WorkspaceToolProfiles.EXTERNAL_FILES, "original instructions", null);
+            var prepared = preparation.prepare(new Command("tenant", "owner", "workspace", "workspace",
+                    "prepare", request, Instant.now().plusSeconds(60))).definition();
+            String original = openSession(service, "owner", "first", prepared);
+            var transaction = new TransactionTemplate(manager);
+            var updated = transaction.execute(status -> definitions.update("tenant", prepared.id(), "v2",
+                    definition(WorkspaceToolProfiles.EXTERNAL_FILES, "updated instructions",
+                            Map.of("catalog_id", "review", "catalog_revision", 1, "definition_digest", "a".repeat(64))))).definition();
+            assertThat(updated.revision()).isEqualTo("2");
+            assertThat(updated.digest()).isNotEqualTo(prepared.digest());
+            String pinnedAgain = openSession(service, "owner", "exact-old", prepared);
+            for (String id : List.of(original, pinnedAgain)) {
+                var view = service.getPublicSession("tenant", "owner", id);
+                assertThat(view.agentId()).isEqualTo(prepared.id());
+                assertThat(view.agentRevision()).isEqualTo(prepared.revision());
+                assertThat(view.agentDefinitionDigest()).isEqualTo(prepared.digest());
+            }
+            String withHooks = openSession(service, "owner", "with-hooks", updated);
+            assertThat(service.getPublicSession("tenant", "owner", withHooks).agentDefinitionDigest()).isEqualTo(updated.digest());
+
+            var journal = new JdbcManagedSessionStore(jdbc);
+            String writerToken = "pinned-external-writer-token-0123456789";
+            var writer = transaction.execute(status -> journal.acquireWriter("tenant", original, writerToken,
+                    new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "writer", 60_000L)));
+            var approval = transaction.execute(status -> journal.approvalSelection("tenant", original, writerToken,
+                    new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", writer.writerGeneration())));
+            assertThat(approval).containsExactlyInAnyOrderEntriesOf(Map.of("mode", "default", "revision", 0L));
+            var turn = transaction.execute(status -> service.submitTurn("tenant", "owner", "turn-1", original,
+                    List.of(new InputBlock("input_text", "Review README"))));
+            assertThat(turn.turnId()).isNotNull();
+            var saved = sessions.requireSession("tenant", original);
+            assertThat(revisions.pinnedContent(saved)).containsEntry("instructions", "original instructions")
+                    .containsEntry("model", Map.of("id", "prepared-model"));
+            var execution = new JdbcWorkspaceExecutionStore(jdbc, manager);
+            execution.authorizePassiveAttachment(saved);
+            execution.authorizeExternal(saved, null);
+
+            var foreign = definitions.create("other-tenant", "foreign", request).definition();
+            assertThatThrownBy(() -> openSession(service, "owner", "foreign-agent", foreign))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("agent_not_found"));
+            assertThatThrownBy(() -> openSession(service, "non-member", "denied", prepared))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_not_found"));
+            var local = definitions.create("tenant", "local", definition(WorkspaceToolProfiles.FILES, "local", null)).definition();
+            assertThatThrownBy(() -> openSession(service, "owner", "local-profile", local))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        }
+    }
+
+    @Test
+    void preparedShellDefinitionRunsOnSessionAndWorkspaceIsolatedExternalExtensionWorkers() {
+        properties.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.FILES));
+        properties.setDefinitionModels(List.of("prepared-model"));
+        properties.getHarness().setEnabled(true);
+        properties.getHarness().setApprovalMode("default");
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
+        properties.getRuntimeBroker().setTrustedLocalRebootRecovery(false);
+        properties.getRuntimeBroker().setExternalProviderUrl("http://provider.invalid");
+        properties.getRuntimeBroker().setExternalProviderToken("provider-token-for-tests");
+        properties.getRuntimeBroker().setExternalProviderId("provider");
+        properties.getRuntimeBroker().setWorkspaceCwd("/worker/workspace");
+        properties.getRuntimeBroker().setWorkspaceId("workspace");
+        properties.getExtensions().setEnabled(true);
+        properties.getToolPublication().setEnabled(true);
+        properties.getManagedExtensions().setEnabled(true);
+        properties.getManagedExtensions().setMode("developer-process-group");
+        properties.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
+
+        var harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.supportsLifecycle(WorkspaceToolProfiles.SHELL)).thenReturn(true);
+        when(harness.supportsSessionExtensions()).thenReturn(true);
+        var warmer = mock(RuntimeWarmer.class);
+        when(warmer.supportsWorkspaceClose(WorkspaceToolProfiles.SHELL)).thenReturn(true);
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(ManagedAgentProperties.class, () -> properties);
+            context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
+            context.registerBean(HarnessConnector.class, () -> harness);
+            context.registerBean(RuntimeWarmer.class, () -> warmer);
+            context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
+            context.registerBean(JdbcWorkspaceExecutionStore.class, () -> new JdbcWorkspaceExecutionStore(jdbc, manager));
+            context.registerBean(com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles.class,
+                    () -> mock(com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles.class));
+            context.refresh();
+
+            store.materialize("tenant", "workspace", "Session Isolated", "owner", "key", null);
+            var sharedAlias = new ExternalStorageRegistration.StorageAlias("shared", "/aliases/shared", "/worker/shared", "workspace");
+            registrations.registerExternalStorage("tenant", "shared-storage", new ExternalStorageRegistration(
+                    new ExternalStorageRegistration.ExternalStorageIdentity("provider", "shared-ext-volume", 1), sharedAlias));
+            store.materialize("tenant", "shared", "Workspace Isolated", "owner", "shared-workspace", null);
+
+            assertThat(registry.externalFilesAvailable()).isFalse();
+            assertThat(registry.externalExtensionsAvailable()).isTrue();
+            assertThat(registry.findReadable("tenant", "owner", "workspace").canCreateSession()).isTrue();
+            assertThat(registry.findReadable("tenant", "owner", "shared").canCreateSession()).isTrue();
+            assertThat(registry.findReadable("tenant", "owner", List.of("workspace", "shared")).get("shared").canCreateSession()).isTrue();
+            assertThat(registry.externalShellAllowed(new ContextBinding("tenant", "shared", 1, "shared",
+                    "conversations/alpha", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1))).isFalse();
+
+            var digests = new RequestDigests();
+            var revisions = new JdbcManagedAgentDefinitionStore(jdbc, digests);
+            var definitions = new ManagedAgentDefinitionService(revisions, digests, json);
+            var preparation = new ManagedDefinitionPreparationService(definitions,
+                    new JdbcDefinitionPreparationStore(jdbc, json), registry, digests, json);
+            var rules = new SdkHarnessRules();
+            var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules,
+                    null, new JdbcManagedSessionSkills(jdbc, json, digests, revisions), null, null, revisions, null, null);
+            var service = new ManagedAgentService(sessions, digests, mock(HarnessCoordinator.class), harness, registry, rules);
+            var prepared = preparation.prepare(new Command("tenant", "owner", "shared", "shared",
+                    "prepare-shell", definition(WorkspaceToolProfiles.SHELL, "business shell instructions", null),
+                    Instant.now().plusSeconds(60))).definition();
+
+            var transaction = new TransactionTemplate(manager);
+            var execution = context.getBean(JdbcWorkspaceExecutionStore.class);
+            var resolver = new WorkspaceRuntimeResolver(sessions, execution, properties, null, registrations);
+            var bindings = new JdbcRuntimeBindingRepository(jdbc.getDataSource(), new AesGcmSecretProtector("test", new byte[32]));
+
+            String sessionIsolatedId = openSession(service, "owner", "ext-session", prepared);
+            var sessionIsolated = sessions.requireSession("tenant", sessionIsolatedId);
+            assertThat(sessionIsolated.agentId()).isEqualTo(prepared.id());
+            assertThat(sessionIsolated.agentDefinitionDigest()).isEqualTo(prepared.digest());
+            assertThat(sessionIsolated.toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+            assertThat(transaction.execute(status -> service.submitTurn("tenant", "owner", "turn-session",
+                    sessionIsolatedId, List.of(new InputBlock("input_text", "Run skill")))).turnId()).isNotNull();
+            execution.authorizePassiveAttachment(sessionIsolated);
+            execution.authorizeExternal(sessionIsolated, null);
+            var resolvedSession = resolver.resolve(sessionIsolatedId);
+            assertThat(resolvedSession.scope().getIsolationClass()).isEqualTo("session");
+            assertThat(resolvedSession.scope().getCapabilityDigest())
+                    .isEqualTo(com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+
+            var sharedBindings = new java.util.ArrayList<RuntimeBindingRecord>();
+            for (String directory : List.of("conversations/alpha", "conversations/bravo")) {
+                String id = transaction.execute(status -> service.createWorkspaceSession("tenant", "owner",
+                        "ext-shared-" + sharedBindings.size(), prepared.id(), prepared.revision(), null, null,
+                        List.of(), new WorkspaceSelection("shared", directory))).sessionId();
+                var saved = sessions.requireSession("tenant", id);
+                assertThat(saved.agentId()).isEqualTo(prepared.id());
+                assertThat(saved.agentDefinitionDigest()).isEqualTo(prepared.digest());
+                assertThat(saved.toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+                assertThat(transaction.execute(status -> service.submitTurn("tenant", "owner",
+                        "turn-shared-" + sharedBindings.size(), id, List.of(new InputBlock("input_text", "Inspect")))).turnId()).isNotNull();
+                execution.authorizePassiveAttachment(saved);
+                execution.authorizeExternal(saved, null);
+                var resolved = resolver.resolve(id);
+                assertThat(resolved.binding().getCwdRelative()).isEqualTo(directory);
+                assertThat(resolved.scope().getIsolationClass()).isEqualTo("workspace");
+                assertThat(resolved.scope().getCanonicalCwd()).isEqualTo(sharedAlias.mountRoot());
+                assertThat(resolved.scope().getCapabilityDigest())
+                        .isEqualTo(com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+                sharedBindings.add(bindings.findOrCreate(new RuntimeProvisionRequest(resolved.scope(), null, "external-workspace", "shared")));
+            }
+            assertThat(sharedBindings.getLast().getBindingId()).isEqualTo(sharedBindings.getFirst().getBindingId());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding", Integer.class)).isOne();
+
+            var localFiles = definitions.create("tenant", "local-files",
+                    definition(WorkspaceToolProfiles.FILES, "local files", null)).definition();
+            assertThatThrownBy(() -> openSession(service, "owner", "refuse-local-files", localFiles))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+            assertThatThrownBy(() -> transaction.execute(status -> service.createWorkspaceSession("tenant", "owner",
+                    "refuse-explicit-profile", prepared.id(), prepared.revision(), null, null, List.of(),
+                    new WorkspaceSelection("shared", "."), null, null, List.of(), null, null, null, null, null,
+                    WorkspaceToolProfiles.SHELL)))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("invalid_tool_profile"));
+
+            properties.getManagedExtensions().setEnabled(false);
+            assertThat(registry.findReadable("tenant", "owner", "shared").canCreateSession()).isFalse();
+            assertThatThrownBy(() -> openSession(service, "owner", "refuse-disabled", prepared))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        }
+    }
+
+    private static AgentDefinitionRequest definition(String profile, String instructions, Map<String, Object> hooks) {
+        return definition(profile, instructions, hooks, "default");
+    }
+
+    private static AgentDefinitionRequest definition(String profile, String instructions, Map<String, Object> hooks, String approval) {
+        return new AgentDefinitionRequest(Map.of("id", "prepared-model"), instructions,
+                List.of(Map.of("type", "hosted_profile", "profile", profile)), null, null, hooks,
+                Map.of("approval_mode", approval), null, null);
+    }
+
+    private String openSession(ManagedAgentService service, String actor, String key, AgentDefinition definition) {
+        return openSession(service, actor, key, definition, null, null);
+    }
+
+    private String openSession(ManagedAgentService service, String actor, String key, AgentDefinition definition,
+            List<Pin> pins, String approval) {
+        return new TransactionTemplate(manager).execute(status -> service.createWorkspaceSession(
+                "tenant", actor, key, definition.id(), definition.revision(), null, null, List.of(),
+                new WorkspaceSelection("workspace", "."), approval, null, List.of(), null, pins)).sessionId();
+    }
+
+    @Test
+    void pinnedShellDefinitionKeepsItsRevisionApprovalAndExactPackageSelection(@TempDir Path archives) throws Exception {
+        properties.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.EXTERNAL_FILES));
+        properties.setDefinitionModels(List.of("prepared-model"));
+        properties.getExtensions().setArtifactDirectory(archives.toString());
+        properties.getExtensions().setAllowedActors(List.of("owner"));
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(SecretProtector.class, () -> new AesGcmSecretProtector("test", new byte[32]));
+            var packages = new ManagedExtensionPackageService(
+                    new JdbcExtensionPackageRepository(jdbc, manager, json,
+                            context.getDefaultListableBeanFactory().getBeanProvider(SecretProtector.class)),
+                    registry, properties, new ManagedExtensionArchiveStore(properties), json);
+            var harness = configureExternalExtensions(context, packages);
+            var digests = new RequestDigests();
+            var revisions = new JdbcManagedAgentDefinitionStore(jdbc, digests);
+            var definitions = new ManagedAgentDefinitionService(revisions, digests, json);
+            var skills = new JdbcManagedSessionSkills(jdbc, json, digests, revisions);
+            var rules = new SdkHarnessRules();
+            var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules,
+                    null, skills, packages, null, revisions, null, null);
+            context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
+                    sessions, digests, mock(HarnessCoordinator.class), harness, registry, rules));
+            context.refresh();
+            var service = context.getBean(ManagedAgentService.class);
+            var transaction = new TransactionTemplate(manager);
+            var prepared = definitions.create("tenant", "shell-v1",
+                    definition(WorkspaceToolProfiles.SHELL, "original instructions", null, "auto-edit")).definition();
+            var updated = transaction.execute(status -> definitions.update("tenant", prepared.id(), "shell-v2",
+                    definition(WorkspaceToolProfiles.SHELL, "updated instructions", null))).definition();
+            assertThat(updated.revision()).isEqualTo("2");
+            byte[] archive = "original context package".getBytes(StandardCharsets.UTF_8);
+            var manifest = new ManagedExtensionPackages.Manifest(1, 1, "context", "1.0",
+                    new ManagedExtensionPackages.Target("linux", "any"), List.of("context"));
+            var published = packages.publish("tenant", "owner", "workspace", null, DigestUtils.sha256Hex(archive),
+                    "package-v1", manifest, new ByteArrayInputStream(archive));
+            byte[] updatedArchive = "updated context package".getBytes(StandardCharsets.UTF_8);
+            packages.publish("tenant", "owner", "workspace", published.extensionId(), DigestUtils.sha256Hex(updatedArchive),
+                    "package-v2", manifest, new ByteArrayInputStream(updatedArchive));
+            var pins = List.of(new Pin(published.extensionId(), 1, published.packageDigest(), null));
+            jdbc.update("UPDATE ma_workspace_access SET role='OPERATOR'");
+            String id = openSession(service, "owner", "pinned-shell", prepared, pins, "auto-edit");
+            assertThat(openSession(service, "owner", "pinned-shell", prepared, pins, "auto-edit")).isEqualTo(id);
+            var saved = sessions.requireSession("tenant", id);
+            assertThat(saved.agentId()).isEqualTo(prepared.id());
+            assertThat(saved.agentRevision()).isEqualTo("1");
+            assertThat(saved.agentDefinitionDigest()).isEqualTo(prepared.digest());
+            assertThat(saved.toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+            assertThat(saved.approvalMode()).isEqualTo("auto-edit");
+            assertThat(revisions.pinnedContent(saved)).containsEntry("instructions", "original instructions")
+                    .containsEntry("model", Map.of("id", "prepared-model"));
+            var selectedExtensions = json.valueToTree(skills.initialSelection("tenant", id).get("extensions"));
+            assertThat(selectedExtensions).isEqualTo(json.readTree(json.writeValueAsString(pins)));
+            var turn = transaction.execute(status -> service.submitTurn("tenant", "owner", "shell-turn", id,
+                    List.of(new InputBlock("input_text", "Review README"))));
+            assertThat(turn.turnId()).isNotNull();
+
+            var shared = new ExternalStorageRegistration.StorageAlias("shared", "/aliases/shared", "/worker/shared", "workspace");
+            registrations.registerExternalStorage("tenant", "shared-registration", new ExternalStorageRegistration(
+                    new ExternalStorageRegistration.ExternalStorageIdentity("provider", "shared-volume", 1), shared));
+            store.materialize("tenant", "shared", "Shared", "owner", "shared", null);
+            var suite = packages.publish("tenant", "owner", "shared", null, DigestUtils.sha256Hex(archive), "suite",
+                    new ManagedExtensionPackages.Manifest(1, 1, "sql-suite", "1.0", new ManagedExtensionPackages.Target("linux", "any"), List.of("agents")),
+                    new ByteArrayInputStream(archive));
+            var suitePins = List.of(new Pin(suite.extensionId(), 1, suite.packageDigest(), null));
+            java.util.function.Function<String, String> openSuite = key -> transaction.execute(status -> service.createWorkspaceSession(
+                    "tenant", "owner", key, prepared.id(), prepared.revision(), null, null, List.of(),
+                    new WorkspaceSelection("shared", "."), null, null, List.of(), null, suitePins)).sessionId();
+            when(harness.supportsPublicChildAgents()).thenReturn(true);
+            properties.getHarness().setExternalWorkspacePackageChildAgentsEnabled(true);
+            String legacy = openSuite.apply("before-agreement");
+            assertThat(sessions.hasExternalPackageChildAdmission("tenant", legacy)).isFalse();
+            when(harness.supportsExternalPackageChildAgents()).thenReturn(true);
+            assertThat(openSuite.apply("before-agreement")).isEqualTo(legacy);
+            assertThat(sessions.requireSession("tenant", legacy).publicChildAgentsVersion()).isZero();
+            String capable = openSuite.apply("after-agreement");
+            assertThat(sessions.hasExternalPackageChildAdmission("tenant", capable)).isTrue();
+            assertThat(sessions.requireSession("tenant", capable).publicChildAgentsVersion()).isOne();
+            assertThat(sessions.hasExternalPackageChildAdmission("tenant", id)).isFalse();
+
+            assertThatThrownBy(() -> openSession(service, "owner", "approval-override", prepared, pins, "default"))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("unsupported_approval_mode"));
+            var wrongPin = List.of(new Pin(published.extensionId(), 1, DigestUtils.sha256Hex(updatedArchive), null));
+            assertThatThrownBy(() -> openSession(service, "owner", "wrong-pin", prepared, wrongPin, null))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("extension_package_not_found"));
+            var files = definitions.create("tenant", "files",
+                    definition(WorkspaceToolProfiles.EXTERNAL_FILES, "files only", null)).definition();
+            assertThatThrownBy(() -> openSession(service, "owner", "files-with-pins", files, pins, null))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+            properties.getManagedExtensions().setEnabled(false);
+            properties.getHarness().setWorkspaceShellEnabled(false);
+            assertThat(registry.externalFilesAvailable()).isTrue();
+            assertThat(registry.externalExtensionsAvailable()).isFalse();
+            assertThatThrownBy(() -> openSession(service, "owner", "files-only-deployment", prepared))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        }
+    }
+
+    @Test
+    void pinnedShellCreationRejectsTopLevelProfilesAndMissingDefinitionIdentity() {
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var binding = new ContextBinding("tenant", "workspace", 1, "workspace", ".",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        when(workspaces.externalExtensionsAllowed(binding)).thenReturn(true);
+        var pin = new AgentSessionPolicies.AgentPin("1", "a".repeat(64), "auto-edit", WorkspaceToolProfiles.SHELL,
+                false, false, List.of());
+        for (String requested : List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.EXTERNAL_FILES)) {
+            var command = SessionCreationCommand.builder().agentId("custom-agent")
+                    .requestedToolProfile(requested).input(List.of()).build();
+            assertThatThrownBy(() -> ExternalWorkspaceSessionPolicies.creationPin(true, workspaces, binding, pin, command))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        }
+        var unpinned = new AgentSessionPolicies.AgentPin("1", null, "auto-edit", WorkspaceToolProfiles.SHELL,
+                false, false, List.of());
+        var command = SessionCreationCommand.builder().agentId("custom-agent").input(List.of()).build();
+        assertThatThrownBy(() -> ExternalWorkspaceSessionPolicies.creationPin(true, workspaces, binding, unpinned, command))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+    }
+
+    @Test
     void malformedExternalRegistrationIsANonRetryableApprovalChangeRefusal() {
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setEnabled(true);
@@ -544,7 +993,7 @@ class ExternalWorkspaceMaterializationTest {
             context.registerBean(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class, () -> warmer);
             context.registerBean(com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.class, () -> registry);
             context.refresh();
-            store.materialize("tenant", "workspace", "Name", "owner", "key");
+            store.materialize("tenant", "workspace", "Name", "owner", "key", null);
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
                     new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
             var admitted = new TransactionTemplate(manager).execute(status -> sessions.insertWorkspaceSessionCommand(
@@ -569,48 +1018,15 @@ class ExternalWorkspaceMaterializationTest {
 
     @Test
     void explicitExternalFilesCreationKeepsItsProfileWhenDefaultExtensionPinsAreAvailable() {
-        store.materialize("tenant", "workspace", "Name", "owner", "materialize");
-        properties.getHarness().setEnabled(true);
-        properties.getHarness().setApprovalMode("default");
-        properties.getHarness().setWorkspaceFilesEnabled(true);
-        properties.getHarness().setWorkspaceShellEnabled(true);
-        properties.getSessionStore().setEnabled(true);
-        properties.getRuntimeBroker().setEnabled(true);
-        properties.getRuntimeBroker().setProvisioner("external-workspace");
-        properties.getRuntimeBroker().setTrustedLocalRebootRecovery(false);
-        properties.getRuntimeBroker().setExternalProviderUrl("http://provider.invalid");
-        properties.getRuntimeBroker().setExternalProviderToken("provider-token-for-tests");
-        properties.getRuntimeBroker().setExternalProviderId("provider");
-        properties.getRuntimeBroker().setWorkspaceCwd("/worker/workspace");
-        properties.getRuntimeBroker().setWorkspaceId("workspace");
-        properties.getExtensions().setEnabled(true);
-        properties.getToolPublication().setEnabled(true);
-        properties.getManagedExtensions().setEnabled(true);
-        properties.getManagedExtensions().setMode("developer-process-group");
-        properties.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
-
-        var harness = mock(HarnessConnector.class);
-        var warmer = mock(RuntimeWarmer.class);
-        for (String profile : List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.EXTERNAL_FILES)) {
-            when(harness.supportsLifecycle(profile)).thenReturn(true);
-            when(warmer.supportsWorkspaceClose(profile)).thenReturn(true);
-        }
-        when(harness.supportsSessionExtensions()).thenReturn(true);
         var packages = mock(ExtensionPackages.class);
-        when(packages.hasSkillCatalog()).thenReturn(true);
-        when(packages.defaultImportsSupported("tenant", "owner", "workspace")).thenReturn(true);
-        when(packages.defaultSkillPins("tenant", "owner", "workspace", "create-files"))
-                .thenReturn(List.of(new Pin("available", 1, "a".repeat(64), null)));
-        var rules = new SdkHarnessRules();
-        var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
         try (var context = new AnnotationConfigApplicationContext()) {
-            context.registerBean(ManagedAgentProperties.class, () -> properties);
-            context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
-            context.registerBean(HarnessConnector.class, () -> harness);
-            context.registerBean(RuntimeWarmer.class, () -> warmer);
-            context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
-            context.registerBean(ManagedArtifactReader.class, () -> mock(ManagedArtifactReader.class));
-            context.registerBean(ExtensionPackages.class, () -> packages);
+            var harness = configureExternalExtensions(context, packages);
+            when(packages.hasSkillCatalog()).thenReturn(true);
+            when(packages.defaultImportsSupported("tenant", "owner", "workspace")).thenReturn(true);
+            when(packages.defaultSkillPins("tenant", "owner", "workspace", "create-files"))
+                    .thenReturn(List.of(new Pin("available", 1, "a".repeat(64), null)));
+            var rules = new SdkHarnessRules();
+            var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
             context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
                     sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
             context.refresh();
@@ -629,6 +1045,94 @@ class ExternalWorkspaceMaterializationTest {
                     .isEqualTo(WorkspaceToolProfiles.EXTERNAL_FILES);
             verify(packages, never()).defaultSkillPins("tenant", "owner", "workspace", "create-files");
         }
+    }
+
+    private HarnessConnector configureExternalExtensions(AnnotationConfigApplicationContext context, ExtensionPackages packages) {
+        store.materialize("tenant", "workspace", "Name", "owner", "materialize", null);
+        configureExternalExtensionExecution();
+        var harness = mock(HarnessConnector.class);
+        var warmer = mock(RuntimeWarmer.class);
+        for (String profile : List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.EXTERNAL_FILES)) {
+            when(harness.supportsLifecycle(profile)).thenReturn(true);
+            when(warmer.supportsWorkspaceClose(profile)).thenReturn(true);
+        }
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.supportsSessionExtensions()).thenReturn(true);
+        context.registerBean(ManagedAgentProperties.class, () -> properties);
+        context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
+        context.registerBean(HarnessConnector.class, () -> harness);
+        context.registerBean(RuntimeWarmer.class, () -> warmer);
+        context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
+        context.registerBean(ManagedArtifactReader.class, () -> mock(ManagedArtifactReader.class));
+        context.registerBean(ExtensionPackages.class, () -> packages);
+        return harness;
+    }
+
+    @Test
+    void fullShellAloneAdmitsEphemeralWorkspaceThroughDefaultSkillDiscovery() throws Exception {
+        configureExternalExtensionExecution();
+        registerEphemeralWorkspace();
+        var harness = mock(HarnessConnector.class);
+        var warmer = mock(RuntimeWarmer.class);
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.supportsLifecycle(WorkspaceToolProfiles.SHELL)).thenReturn(true);
+        when(harness.supportsSessionExtensions()).thenReturn(true);
+        when(warmer.supportsWorkspaceClose(WorkspaceToolProfiles.SHELL)).thenReturn(true);
+        var packages = mock(ExtensionPackages.class);
+        when(packages.hasSkillCatalog()).thenReturn(true);
+        when(packages.defaultImportsSupported("tenant", "owner", "ephemeral-workspace")).thenReturn(true);
+        var rules = new SdkHarnessRules();
+        var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
+        try (var context = externalSessionContext(harness, warmer, packages, sessions, rules)) {
+            assertEphemeralDiscovery(true);
+            var api = new PublicAgentController(context.getBean(ManagedAgentService.class), null, null, null, null, null);
+            var request = json.readValue("""
+                    {"agent_id":"qwen-code","workspace":{"workspace_id":"ephemeral-workspace"},"tool_profile":"hosted-workspace-shell/1"}
+                    """, CreateSessionRequest.class);
+            var response = new TransactionTemplate(manager).execute(status ->
+                    api.create(new TenantContext("tenant", "owner"), "shell", request));
+            assertThat(response.getStatusCode().value()).isEqualTo(202);
+            assertThat(sessions.requireSession("tenant", response.getBody().id()).toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+            verify(packages).defaultSkillPins("tenant", "owner", "ephemeral-workspace", "shell");
+        }
+    }
+
+    private void configureExternalExtensionExecution() {
+        properties.getHarness().setEnabled(true);
+        properties.getHarness().setApprovalMode("default");
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
+        properties.getRuntimeBroker().setTrustedLocalRebootRecovery(false);
+        properties.getRuntimeBroker().setExternalProviderUrl("http://provider.invalid");
+        properties.getRuntimeBroker().setExternalProviderToken("provider-token-for-tests");
+        properties.getRuntimeBroker().setExternalProviderId("provider");
+        properties.getRuntimeBroker().setWorkspaceCwd("/worker/workspace");
+        properties.getRuntimeBroker().setWorkspaceId("workspace");
+        properties.getExtensions().setEnabled(true);
+        properties.getToolPublication().setEnabled(true);
+        properties.getManagedExtensions().setEnabled(true);
+        properties.getManagedExtensions().setMode("developer-process-group");
+        properties.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
+    }
+
+    private AnnotationConfigApplicationContext externalSessionContext(HarnessConnector harness, RuntimeWarmer warmer,
+            ExtensionPackages packages, ManagedAgentStore sessions, SdkHarnessRules rules) {
+        var context = new AnnotationConfigApplicationContext();
+        context.registerBean(ManagedAgentProperties.class, () -> properties);
+        context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
+        context.registerBean(HarnessConnector.class, () -> harness);
+        context.registerBean(RuntimeWarmer.class, () -> warmer);
+        context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
+        context.registerBean(ManagedArtifactReader.class, () -> mock(ManagedArtifactReader.class));
+        context.registerBean(ExtensionPackages.class, () -> packages);
+        context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
+                sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
+        context.refresh();
+        return context;
     }
 
     @Test
@@ -676,9 +1180,9 @@ class ExternalWorkspaceMaterializationTest {
             context.registerBean(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class, () -> warmer);
             context.registerBean(com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.class, () -> registry);
             context.refresh();
-            store.materialize("tenant", "workspace", "Name", "owner", "key");
+            store.materialize("tenant", "workspace", "Name", "owner", "key", null);
             register("tenant", "healthy");
-            store.materialize("tenant", "healthy", "Healthy", "owner", "healthy-key");
+            store.materialize("tenant", "healthy", "Healthy", "owner", "healthy-key", null);
             jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = ?",
                     "workspace");
 
@@ -730,25 +1234,21 @@ class ExternalWorkspaceMaterializationTest {
             context.registerBean(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class, () -> warmer);
             context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
             context.refresh();
-            new ExternalWorkspaceRegistrationService(registrations, store).ensureEphemeralRegistered(
-                    "tenant", "owner", "ephemeral",
-                    new EphemeralWorkspaceRegistration(
-                            properties.getRuntimeBroker().getExternalProviderId(),
-                            "ephemeral-workspace", "/worker/ephemeral", 1),
-                    "Ephemeral");
-
-            assertThat(registry.findReadable("tenant", "owner", "ephemeral-workspace").canCreateSession())
-                    .isTrue();
-            assertThat(registry.findReadable("tenant", "owner", List.of("ephemeral-workspace"))
-                    .get("ephemeral-workspace").canCreateSession()).isTrue();
+            registerEphemeralWorkspace();
+            assertEphemeralDiscovery(true);
             var ephemeral = new ContextBinding("tenant", "ephemeral-workspace", 1, "ephemeral-workspace",
                     ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
             assertThat(registry.externalFilesAllowed(ephemeral)).isTrue();
             assertThat(registry.externalShellAllowed(ephemeral)).isFalse();
-            store.materialize("tenant", "workspace", "Name", "owner", "key");
+            store.materialize("tenant", "workspace", "Name", "owner", "key", null);
             var durable = new ContextBinding("tenant", "workspace", 1, "workspace",
                     ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
             assertThat(registry.externalShellAllowed(durable)).isTrue();
+
+            when(harness.supportsLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).thenReturn(false);
+            assertEphemeralDiscovery(false);
+            assertThat(registry.findReadable("tenant", "owner", "workspace").canCreateSession()).isTrue();
+            when(harness.supportsLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).thenReturn(true);
 
             jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = ?",
                     "ephemeral-workspace".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -757,6 +1257,20 @@ class ExternalWorkspaceMaterializationTest {
             assertThat(registry.findReadable("tenant", "owner", List.of("ephemeral-workspace"))
                     .get("ephemeral-workspace").canCreateSession()).isFalse();
         }
+    }
+
+    private void registerEphemeralWorkspace() {
+        new ExternalWorkspaceRegistrationService(registrations, store).ensureEphemeralRegistered(
+                "tenant", "owner", "ephemeral", new EphemeralWorkspaceRegistration(
+                        properties.getRuntimeBroker().getExternalProviderId(), "ephemeral-workspace", "/worker/ephemeral", 1), "Ephemeral");
+    }
+
+    private void assertEphemeralDiscovery(boolean expected) {
+        String id = "ephemeral-workspace";
+        assertThat(registry.findReadable("tenant", "owner", id).canCreateSession()).isEqualTo(expected);
+        assertThat(registry.findReadable("tenant", "owner", List.of(id)).get(id).canCreateSession()).isEqualTo(expected);
+        assertThat(registry.listReadable("tenant", "owner", null, 10)).filteredOn(row -> id.equals(row.workspaceId()))
+                .singleElement().satisfies(row -> assertThat(row.canCreateSession()).isEqualTo(expected));
     }
 
     @Test
@@ -770,20 +1284,20 @@ class ExternalWorkspaceMaterializationTest {
             mvc.perform(operator().content(invalid)).andExpect(status().isBadRequest())
                     .andExpect(header().string("Cache-Control", "no-store"));
         }
-        mvc.perform(operator().content(" ".repeat(16385))).andExpect(status().isPayloadTooLarge());
+        mvc.perform(operator().content(" ".repeat(160 * 1024 + 1))).andExpect(status().isPayloadTooLarge());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isZero();
     }
 
     @Test
     void receiptIdentityIsTenantScopedAndChangedContentConflicts() {
-        store.materialize("tenant", "workspace", "Name", "owner", "key");
+        store.materialize("tenant", "workspace", "Name", "owner", "key", null);
         for (var changed : List.of(List.of("workspace", "Other", "owner"), List.of("workspace", "Name", "other"),
                 List.of("other", "Name", "owner"))) {
-            conflict(() -> store.materialize("tenant", changed.get(0), changed.get(1), changed.get(2), "key"), "idempotency_conflict");
+            conflict(() -> store.materialize("tenant", changed.get(0), changed.get(1), changed.get(2), "key", null), "idempotency_conflict");
         }
-        conflict(() -> store.materialize("other-tenant", "workspace", "Name", "owner", "key"), "external_workspace_conflict");
+        conflict(() -> store.materialize("other-tenant", "workspace", "Name", "owner", "key", null), "external_workspace_conflict");
         register("other-tenant", "workspace");
-        store.materialize("other-tenant", "workspace", "Other", "other-owner", "key");
+        store.materialize("other-tenant", "workspace", "Other", "other-owner", "key", null);
         assertThat(registry.canRead("other-tenant", "owner", "workspace")).isFalse();
         assertThat(registry.canRead("other-tenant", "other-owner", "workspace")).isTrue();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE namespace = 'EXTERNAL_WORKSPACE'", Integer.class)).isEqualTo(2);
@@ -795,34 +1309,34 @@ class ExternalWorkspaceMaterializationTest {
         for (String mutation : List.of("storage_kind = 'LOCAL'", "registration_state = 'RETIRING'",
                 "registration_revision = 2", "physical_id = 'wrong'")) {
             jdbc.update("UPDATE ma_storage SET " + mutation);
-            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"), "external_workspace_conflict");
+            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "external_workspace_conflict");
             jdbc.update("UPDATE ma_storage SET storage_kind = 'EXTERNAL', registration_state = 'REGISTERED',"
                     + " registration_revision = 1, physical_id = ?", physical);
         }
         String registration = jdbc.queryForObject("SELECT registration_json FROM ma_storage", String.class);
         jdbc.update("UPDATE ma_storage SET registration_json = ?", registration.replace("\"tenantWorkspaceId\":\"workspace\"",
                 "\"tenantWorkspaceId\":\"other\""));
-        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"), "external_workspace_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "external_workspace_conflict");
         // R23-1: a field-type drift the strict shared decoder refuses must not
         // be scalar-coerced into a committed ACTIVE Workspace here.
         for (String drifted : List.of("\"registrationRevision\":\"1\"", "\"registrationRevision\":1.0")) {
             jdbc.update("UPDATE ma_storage SET registration_json = ?",
                     registration.replace("\"registrationRevision\":1", drifted));
-            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"), "external_workspace_conflict");
+            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "external_workspace_conflict");
         }
         jdbc.update("UPDATE ma_storage SET registration_json = ?", registration);
         // An unreadable stored registration is a permanent ownership refusal
         // (409), not a malformed-request 400 from the decode exception.
         for (String malformed : List.of("not-json", "{\"kind\":\"ephemeral\"}")) {
             jdbc.update("UPDATE ma_storage SET registration_json = ?", malformed);
-            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"), "external_workspace_conflict");
+            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "external_workspace_conflict");
         }
         jdbc.update("UPDATE ma_storage SET registration_json = ?", registration);
         new TransactionTemplate(manager).executeWithoutResult(status ->
-                conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"), "workspace_unavailable"));
+                conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "workspace_unavailable"));
         for (String mutation : List.of("mount_root = '/other'", "mount_revision = 2", "holder_id = 'held'", "maintenance_id = 'maintenance'")) {
             jdbc.update("UPDATE ma_storage_owner SET " + mutation);
-            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"), "external_workspace_conflict");
+            conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "external_workspace_conflict");
             jdbc.update("UPDATE ma_storage_owner SET mount_root = '/worker/workspace', mount_revision = 1, holder_id = NULL, maintenance_id = NULL");
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isZero();
@@ -835,7 +1349,7 @@ class ExternalWorkspaceMaterializationTest {
         jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
                 + " display_name, config_ref, policy_ref, state) VALUES ('tenant', 'existing', 2, 'workspace',"
                 + " 'Existing', ?, ?, 'REMOVED')", WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
-        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key"), "external_workspace_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "external_workspace_conflict");
         register("tenant", "second");
         jdbc.update("INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id, workspace_id,"
                 + " workspace_generation, canonical_cwd, capability_digest, isolation_class, provisioner_kind,"
@@ -843,7 +1357,7 @@ class ExternalWorkspaceMaterializationTest {
                 + " operation_generation, record_version, last_active_at)"
                 + " VALUES ('binding', ?, ?, 'tenant', 'second', '1', '/workspace', 'digest', 'session',"
                 + " 'external', 'second', 1, 'READY', 1, FALSE, 0, 1, 0)", "a".repeat(64), "b".repeat(64));
-        conflict(() -> store.materialize("tenant", "second", "Name", "owner", "other-key"), "external_workspace_conflict");
+        conflict(() -> store.materialize("tenant", "second", "Name", "owner", "other-key", null), "external_workspace_conflict");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_access", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE namespace = 'EXTERNAL_WORKSPACE'", Integer.class)).isZero();
@@ -855,7 +1369,7 @@ class ExternalWorkspaceMaterializationTest {
         try (var pool = Executors.newFixedThreadPool(2)) {
             var attempts = List.of(1, 2).stream().map(index -> pool.submit(() -> {
                 start.await(5, TimeUnit.SECONDS);
-                return store.materialize("tenant", "workspace", "Name", "owner", "key");
+                return store.materialize("tenant", "workspace", "Name", "owner", "key", null);
             })).toList();
             start.countDown();
             assertThat(attempts.get(0).get(15, TimeUnit.SECONDS)).isEqualTo(attempts.get(1).get(15, TimeUnit.SECONDS));
@@ -866,7 +1380,7 @@ class ExternalWorkspaceMaterializationTest {
             var attempts = List.of("one", "two").stream().map(key -> pool.submit(() -> {
                 secondStart.await(5, TimeUnit.SECONDS);
                 try {
-                    store.materialize("tenant", "second", "Name", "owner", key);
+                    store.materialize("tenant", "second", "Name", "owner", key, null);
                     return "created";
                 } catch (RuntimeBrokerException error) {
                     return error.getCode();
@@ -879,6 +1393,30 @@ class ExternalWorkspaceMaterializationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_access", Integer.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE namespace = 'EXTERNAL_WORKSPACE'", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void materializesTheOperatorsInstructionFilesAsTheImportedRecord() throws Exception {
+        mvc.perform(operator().content("{\"registeredAliasId\":\"workspace\",\"displayName\":\"Name\","
+                + "\"ownerActorId\":\"owner\",\"idempotencyKey\":\"order\",\"instructionFiles\":["
+                + "{\"name\":\"AGENTS.md\",\"text\":\"a\"},{\"name\":\"QWEN.md\",\"text\":\"q\"}]}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("invalid_request"));
+        mvc.perform(operator().content("{\"registeredAliasId\":\"workspace\",\"displayName\":\"Name\","
+                + "\"ownerActorId\":\"owner\",\"idempotencyKey\":\"key\",\"instructionFiles\":["
+                + "{\"name\":\"QWEN.md\",\"text\":\" Use tabs. \"},{\"name\":\"AGENTS.md\",\"text\":\"Run lint.\"}]}"))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForMap("SELECT instructions_revision, instructions_source, instructions_text FROM ma_workspace"))
+                .containsEntry("instructions_revision", 1L).containsEntry("instructions_source", "IMPORTED")
+                .containsEntry("instructions_text", "--- Context from: QWEN.md ---\nUse tabs.\n"
+                        + "--- End of Context from: QWEN.md ---\n\n--- Context from: AGENTS.md ---\nRun lint.\n"
+                        + "--- End of Context from: AGENTS.md ---");
+        var files = List.of(new InstructionTexts.InstructionFile("QWEN.md", " Use tabs. "),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."));
+        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key", files).workspaceId())
+                .isEqualTo("workspace");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key",
+                List.of(new InstructionTexts.InstructionFile("QWEN.md", "Changed."))), "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "idempotency_conflict");
     }
 
     private void register(String tenant, String workspace) {
@@ -897,7 +1435,8 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     private String body(String alias, String name, String owner, String key, String requestId) throws Exception {
-        return json.writeValueAsString(new ExternalStorageRegistrationController.MaterializeRequest(alias, name, owner, key, requestId));
+        return json.writeValueAsString(new ExternalStorageRegistrationController.MaterializeRequest(alias, name, owner,
+                key, requestId, null));
     }
 
     private void assertNoExecution() {

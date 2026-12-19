@@ -485,16 +485,8 @@ describe('Session', () => {
       expect(result.stopReason).toBe('end_turn');
       expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
       expect(send).toHaveBeenCalledOnce();
-      // Every ACP surface read must pass 'acp' — not just one of them — so a
-      // wrong label at any automatic-turn site is caught, not only the site
-      // this test drives.
-      const loopCalls = (
-        mockConfig.isUnifiedAgentLoopEnabled as ReturnType<typeof vi.fn>
-      ).mock.calls;
-      expect(loopCalls.length).toBeGreaterThan(0);
-      expect(loopCalls.every(([surface]) => surface === 'acp')).toBe(true);
-      // The kernel getter's ACP reads must pass 'acp' too, so a wrong
-      // label at any of the three ACP kernel sites is also caught.
+      // The kernel getter's ACP reads must pass 'acp', so a wrong label
+      // at any of the three ACP kernel sites is caught.
       const kernelCalls = (
         mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
       ).mock.calls;
@@ -1673,7 +1665,15 @@ describe('Session', () => {
 
       await prompt();
 
-      expect(agentText()).toContain('hook says hi');
+      expect(updates()).toContainEqual({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          source: 'stop_hook_notice',
+          qwenDiscreteMessage: true,
+          stopReason: 'hook says hi',
+        },
+      });
       const loops = updates().filter(
         (update) =>
           (update as { _meta?: Record<string, unknown> })._meta?.[
@@ -1691,6 +1691,28 @@ describe('Session', () => {
           },
         }),
       ]);
+    });
+
+    it('keeps a trailing Stop hook warning out of the final assistant message', async () => {
+      const warning = 'Warning: /gone/hook.sh not found';
+      useSharedRounds([
+        text('Answer.'),
+        finished(),
+        { type: core.LlmEventType.HookSystemMessage, value: warning },
+      ]);
+
+      await prompt();
+
+      expect(agentText()).toEqual(['Answer.']);
+      expect(updates()).toContainEqual({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          source: 'stop_hook_notice',
+          qwenDiscreteMessage: true,
+          stopReason: warning,
+        },
+      });
     });
 
     it('emits a shared Stop hook reason outside the assistant reply', async () => {
@@ -2492,12 +2514,12 @@ describe('Session', () => {
         });
 
       const backgroundResponses = () =>
-        updates().filter(
-          (update) =>
-            update.sessionUpdate === 'agent_message_chunk' &&
-            (update._meta as { source?: string } | undefined)?.source ===
-              'background_notification_response',
-        );
+        updates()
+          .filter((update) => update.sessionUpdate === 'agent_message_chunk')
+          .filter(
+            (update) =>
+              update._meta?.['source'] === 'background_notification_response',
+          );
 
       it('runs a cron fire as a Cron round and records its prompt once sent', async () => {
         const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
@@ -2525,15 +2547,8 @@ describe('Session', () => {
         );
         await vi.waitFor(() => expect(agentText()).toContain('cron result'));
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-        // The cron automatic-turn gate must read the 'acp' surface, not just
-        // the primary prompt's gate — changing this site's label reds this.
-        const loopCalls = (
-          mockConfig.isUnifiedAgentLoopEnabled as ReturnType<typeof vi.fn>
-        ).mock.calls;
-        expect(loopCalls.length).toBeGreaterThan(0);
-        expect(loopCalls.every(([surface]) => surface === 'acp')).toBe(true);
-        // The kernel getter's ACP reads must pass 'acp' too, so a wrong
-        // label at any of the three ACP kernel sites is also caught.
+        // The kernel getter's ACP reads must pass 'acp', so a wrong label
+        // at any of the three ACP kernel sites is caught.
         const kernelCalls = (
           mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
         ).mock.calls;
@@ -2813,6 +2828,9 @@ describe('Session', () => {
           mockChatRecordingService.recordNotificationStrict.mock.calls[0]![2],
         ).toMatchObject({ taskId: 'task-1' });
         expect(
+          mockChatRecordingService.recordBackgroundNotificationDelivery,
+        ).toHaveBeenCalledExactlyOnceWith('task-1', true);
+        expect(
           mockChatRecordingService.recordNotification,
         ).not.toHaveBeenCalled();
         expect(sends[0][3]).not.toHaveProperty('interactionSpan');
@@ -2824,15 +2842,8 @@ describe('Session', () => {
         ).toEqual(['agent done', '']);
         // Not streamed piece by piece as a prompt's response is.
         expect(agentText()).not.toContain('agent ');
-        // The background-notification gate must read the 'acp' surface —
-        // changing this site's label reds this.
-        const loopCalls = (
-          mockConfig.isUnifiedAgentLoopEnabled as ReturnType<typeof vi.fn>
-        ).mock.calls;
-        expect(loopCalls.length).toBeGreaterThan(0);
-        expect(loopCalls.every(([surface]) => surface === 'acp')).toBe(true);
-        // The kernel getter's ACP reads must pass 'acp' too, so a wrong
-        // label at any of the three ACP kernel sites is also caught.
+        // The kernel getter's ACP reads must pass 'acp', so a wrong label
+        // at any of the three ACP kernel sites is caught.
         const kernelCalls = (
           mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
         ).mock.calls;

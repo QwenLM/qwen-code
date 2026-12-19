@@ -1,0 +1,86 @@
+# Legacy Daemon 与 Managed Agent 共用 Channel 代码架构设计
+
+[English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
+
+状态：已实现（第一阶段——通用账本存储、通用 Managed 通道驱动、WeCom/DingTalk 共享协议层抽离及统一 `qwen channel managed <name>` CLI 分发入口；第二阶段——`ManagedGithubAdapter` 与 `ManagedEmailAdapter` 迁移至 `ManagedChannelDriver`、驱动默认参数收敛及 `github-protocol.ts` 共享协议层抽离）。
+
+## 问题
+
+Qwen Code 在 `packages/channels/` 下维护着 13 个真实平台通道包（`aone`、`dingtalk`、`dws`、`email`、`feishu`、`generic-webhook`、`github`、`gitlab`、`msteams`、`qqbot`、`telegram`、`wecom`、`weixin`）。在本次改动前，仅有 4 个（`email`、`dingtalk`、`github`、`wecom`）接入了 Managed Agent H5 通道运行时，但这 4 个适配器的非测试 TypeScript 代码量已达到约 8,800 行，根源在于两层独立的重复：
+
+1. **Managed 可靠性状态机与账本存储在每个平台包里被逐份拷贝。** 4 个 Managed 适配器重复实现了 `wx` + `fsync` + `rename` 原子账本持久化、按 entry 与 registration 分层定键、遗留 `managed-state.json` 归档、`ensureRegistered`、带 `INSTANCE_SCOPED_REFUSALS` 停摆与恢复的 `pending` 重驱、`pullOutbox` 发前落账、回执结算、孤儿回执重放以及轮询循环控制。
+2. **平台协议与编解码代码耦合在 `ChannelBase` 子类内部。** 平台常量、Markdown 分块、URL/凭据校验、入站帧解码与重型 `ChannelBase` 子类揉在一起，迫使 Managed 适配器要么重写一遍，要么反向 import Legacy 的 `ChannelBase` 子类（把整棵 `ChannelBase` 依赖树拖进 Managed 路径）。
+
+如果沿用该模式接入剩余 9 个平台，会膨胀出 2 万行以上平行且极易漂移的代码。
+
+## 为什么生产 Managed 通道不能直接复用 `ChannelBase`
+
+Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编排语义本质相反：
+
+- **Legacy（`ChannelBase`）** 通过 `ChannelAgentBridge` 直接驱动模型，在进程内存和本地文件中持有会话路由表、队列、流式卡片状态、配对存储、斜杠命令、定时 loop 与 channel memory。
+- **Managed（H5）** 绝不驱动模型：它在提交 `/internal/managed-channels/v1` 之前先将入站平台事件持久化落盘，并在拉取已认领出站交付时严格执行「发前落账 + `accepted` / `rejected` / `unknown` 显式回执」，确保重启既不重复准入也不重复发送。
+
+写一个 `ManagedChannelBridge implements ChannelAgentBridge` 只能作为可选的 best-effort 兼容层（例如单机本地 `qwen serve --managed`），不能替代 H5 的持久化台账契约。
+
+## 架构方案：三层共用模型
+
+```text
+                ┌──────────────────────────────────────────────┐
+                │  Layer 1: 平台协议与编解码层（双端共用）      │
+                │  - 凭据/URL 校验与平台常量                    │
+                │  - Markdown 分块与出站发送原语                │
+                │  - 原始帧身份/文本解码                        │
+                │  （对 ChannelBase 零依赖）                    │
+                └──────────────┬────────────────┬──────────────┘
+                               │                │
+         ┌─────────────────────▼────┐      ┌────▼──────────────────────────┐
+         │ Layer 2a: Daemon 适配器  │      │ Layer 2b: ManagedChannelDriver │
+         │ 继承 ChannelBase         │      │ + ManagedLedgerStore           │
+         │ （流式、配对、命令、     │      │ （沉淀在 channel-base，        │
+         │   loop、channel memory） │      │   供全部 Managed 适配器共用）  │
+         └──────────────────────────┘      └───────────────────────────────┘
+```
+
+### Layer 1：零 `ChannelBase` 依赖的平台共享协议模块
+
+每个通道包将平台常量、URL/配置校验、Markdown 分块/发送原语与入站帧解码抽到轻量的 `<platform>-protocol.ts`，严禁 import `ChannelBase`：
+
+- `packages/channels/wecom/src/wecom-protocol.ts`——由 `WeComChannel`（Daemon）、`managed-wecom-deps.ts` 与 `ManagedWecomAdapter` 三方共同导入（包含 `WECOM_AUTHENTICATION_TIMEOUT_MS`、`WECOM_MARKDOWN_CHUNK_BYTES`、`WECOM_MARKDOWN_MAX_CHUNK_BYTES`、`isSecureWeComWsUrl`、`createWeComSdkLogger`、`splitWeComMarkdown`、`sendWeComMarkdownChunks`、`extractWeComInboundIdentity`、`extractWeComTextFrameContent`）。
+- `packages/channels/dingtalk/src/dingtalk-protocol.ts`——由 `DingtalkChannel`（Daemon，并继续 re-export 常量以保持向后兼容）、`managed-dingtalk-deps.ts` 与 `ManagedDingtalkAdapter` 共用（包含 `TOKEN_API`、`ROBOT_MESSAGE_HOSTS`、`PERMANENT_TOKEN_ERROR_CODES`、`extractDingtalkString`、`extractDingtalkTextContent`）。`managed-dingtalk-deps.ts` 不再导入 `DingtalkAdapter.ts`。
+- `packages/channels/github/src/github-protocol.ts`——由 `GithubChannel`（Daemon）、`managed-github-deps.ts` 与 `ManagedGithubAdapter` 共用（包含 `MAX_TIMER_DELAY_MS`、`SECONDARY_RATE_LIMIT_MESSAGE`、`REPOSITORY_FULL_NAME_RE`、`GithubRequestError`、`parseRateLimitCount`、`rateLimitRemaining`、`isRateLimitAnswer`、`rateLimitWaitHintMs`、`isWatchPassAbortError`）。
+
+### Layer 2b：`@qwen-code/channel-base` 通用 Managed 基础设施
+
+- **`ManagedLedgerStore<TState>`**（`packages/channels/base/src/managed-ledger-store.ts`）：
+  - 统一生成 entry 级锁目录（`managedChannelEntryDir`）与注册身份隔离账本路径（`managedChannelLedgerFile`）。
+  - 统一实现原子 `wx` + `fsync` + `rename` 持久化、区分 I/O / JSON / Schema 且保留 `cause` 的 fail-closed `load()`、`readStrandedLegacy()`、`archiveStrandedLegacy()`、`scanSiblingLedgers()`、`countUnsettledManagedOutbound()` 与 `isManagedLegacyLedgerShape()`。
+  - 已由全部 4 个既有 Managed 状态存储（`wecom`、`dingtalk`、`email`、`github`）共同采用。
+- **`ManagedChannelDriver`**（`packages/channels/base/src/managed-channel-driver.ts`）：
+  - 集中管理共享常量（`MANAGED_CLAIM_BATCH`、`MANAGED_PENDING_LIMIT`、`MANAGED_RECENT_LIMIT`、轮询间隔上下界、`MANAGED_INSTANCE_SCOPED_REFUSALS`）、校验/分类原语（`isValidManagedCredential`、`resolveManagedPollInterval`、`resolveManagedPrivatePolicy`、`isManagedSenderAllowed`、`isManagedRegistrationRefusal`、`isManagedDeterministicInboundRefusal`、`isManagedDeterministicReceiptRefusal`）以及完整控制面状态机（`ensureRegistered`、`resubmitPending`、`submitPending`、`pullOutbox`、`reportOrphanedOutbound`、`runPollLoop`）。
+  - 通过窄出站钩子（`canClaim`、`canSendSegment`、`onClaimRegistrationRefusal`、`resolveTarget`、`onDeliveryRejected`、带回滚闭包的 `prepareSegment`、`sendSegment`、`onSegmentOutcome`、`onSegmentReported`）、入站扩展钩子（`itemNoun`、`isPendingAllowed`、`policyDropReason`、带回滚闭包的 `recordSettledEvent`、`onRegisterError`）以及 `reportOrphanedOutbound` 上的 `onOrphanSettled` 回调，承接钉钉卡片进度与 webhook 逐出、GitHub 仓库白名单与 `dispatchedComments` 游标、Email SMTP 就绪检查与路由 `Message-ID` 回滚等平台差异，无需再复制状态机。
+  - 行为开关默认值已收敛到 DingTalk 与 GitHub 共用的磁盘韧性策略（`formatPersistErrorWithCause`、`rollbackOnSettlePersistFailure`、`containRefusalPersistFailure` 默认 `true`；`logFreshStallReset`、`latchRegistrationErrors`、`containTransientOrphanRefusal` 默认 `false`），使 DingTalk 与 GitHub 无需再传行为开关，仅 WeCom 保留显式覆写。
+  - 包 barrel 只 re-export 各平台包真实消费的符号；内部批量上限、回执分类器与结构化记录类型保持模块内可见。
+  - 已覆盖全部 4 个既有 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`（完整状态机）以及 `ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）。
+
+### Layer 3：统一 CLI 分发入口
+
+- `packages/cli/src/commands/channel/managed-channel-command.ts` 将 `adapterType` 放宽为 `string` 并新增 `createManagedChannelDispatcherCommand`。
+- `packages/cli/src/commands/channel/managed.ts` 暴露 `qwen channel managed <name>`，根据已配置通道的 `channel.config.type` 动态路由至对应适配器规格。
+- 既有分平台命令（`managed-email`、`managed-dingtalk`、`managed-github`、`managed-wecom`）保持完全兼容，并与统一入口共享同一份 spec 对象。
+
+## 约束与不变量
+
+- 全部既有状态目录路径、账本文件名、错误文案以及与 Java 控制面的 wire 契约保持完全不变（Java 侧零改动）。
+- 每次平台发送前必须先完成出站台账持久化并在写盘失败时回滚放弃发送。
+- 锁所有权丢失（`ownershipLost`）与企微软踢（`displaced`）继续禁止后续写盘与注销共享通道行。
+
+## 验证计划与验收标准
+
+- `@qwen-code/channel-base` 新增针对 `ManagedLedgerStore` 与 `ManagedChannelDriver` 的直接单元测试。
+- `@qwen-code/channel-wecom`、`@qwen-code/channel-dingtalk`、`@qwen-code/channel-email`、`@qwen-code/channel-github` 及 `@qwen-code/qwen-code` 通道 CLI 全套单元测试零回归通过。
+- `npm run build`、`npm run typecheck`、`npm run lint` 全部通过。
+
+## 后续工作
+
+1. 在把剩余平台（`feishu`、`telegram`、`weixin`、`qqbot`、`msteams`、`gitlab`）接入 `ManagedChannelDriver` 之前，先抽出零 `ChannelBase` 依赖的共享 `<platform>-protocol.ts`。
+2. 针对单机本地模式 `qwen serve --managed`，评估接入 best-effort `ManagedChannelBridge` 或与 `channel-worker` 监督器融合的方案。

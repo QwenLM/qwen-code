@@ -29,6 +29,25 @@ export function assertShellSandboxCwd(
   }
 }
 
+export function isShellSandboxWritablePath(
+  policy: Readonly<ShellExecutionSandboxPolicy>,
+  filePath: string,
+): boolean {
+  if (policy.filesystem !== 'workspace-write' || !path.isAbsolute(filePath)) {
+    return false;
+  }
+  try {
+    const canonical = realpathNearestExisting(filePath);
+    if (!isSubpath(policy.workspace, canonical)) return false;
+    if (policy.maskedPaths?.some((masked) => isSubpath(masked, canonical))) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function admitShellSandbox(
   params: ConfigParameters,
   runtimeRoot: string,
@@ -55,7 +74,6 @@ export function admitShellSandbox(
   if (
     params.provisionalWorkspace ||
     params.sdkMode ||
-    params.experimentalZedIntegration ||
     params.sandbox ||
     params.overrideExtensions?.some(
       (name) => name.trim() !== '' && name.trim().toLowerCase() !== 'none',
@@ -72,7 +90,7 @@ export function admitShellSandbox(
     params.executionEnvironmentFactory !== undefined
   ) {
     throw new Error(
-      'Tool execution sandbox does not support SDK/ACP sessions, provisional workspaces, extensions, MCP, discovery, LSP, agent execution environments, or a whole-CLI sandbox.',
+      'Tool execution sandbox does not support SDK sessions, provisional workspaces, extensions, MCP, discovery, LSP, agent execution environments, or a whole-CLI sandbox.',
     );
   }
   if (

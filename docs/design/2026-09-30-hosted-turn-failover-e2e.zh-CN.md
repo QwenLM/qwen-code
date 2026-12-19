@@ -72,7 +72,9 @@ Workspace 绑定文件工具会话的公开准入，但在打包栈上实际运�
 - **assistant 文本以新的 `message.delta` journal 事件流式提交。** 该类型进入封闭的 v1 集合，
   actor 为 `harness`、带 activation subject，被围栏的前 owner 无法追加。delta 携带最终消息的
   预分配 `messageId`；已有 delta 投影的 `message.committed` 记录不再二次投影 chunk，从零开始
-  的投影保持精确。每个模型 chunk 立即提交，已发布的前缀在流仍打开时就已持久化。
+  的投影保持精确。每条消息的首段文本立即提交，后续文本最多约每 200 ms 提交一次
+  （[文本增量合并提交](2026-12-06-managed-harness-text-delta-coalescing.zh-CN.md)），
+  已发布的前缀在流仍打开时就已持久化。
   Harness 按 3 KiB 拆分文本，在 journal 的 4 KiB 文本上限以内留出余量。
 - **Runtime 接管依赖 W0e 的回收能力，所以这两个模式今天只能在 Linux 上跑。** 替代 owner 必须
   先退掉死亡 worker 的 Runtime 绑定，才能重驱动挂起的执行。该回收只存在于 durable

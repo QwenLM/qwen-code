@@ -34,17 +34,32 @@ export async function setupConversationSearch(
     language?: string;
     externalNavigation?: boolean;
     timeline?: boolean;
+    longMessage?: 'assistant' | 'user';
   } = {},
 ) {
   const count = options.count ?? 40;
+  const longMessageIndex = options.longMessage === 'user' ? 2 : 3;
+  const table = [
+    '| Item | Result |',
+    '| --- | --- |',
+    ...Array.from({ length: 14 }, (_, row) => `| ${row + 1} | Done |`),
+  ].join('\n');
+  const longMessage = [
+    'An earlier SEARCH-**TARGET** mention.',
+    table,
+    table,
+    'The exact SEARCH-TARGET appears after both tables.',
+  ].join('\n\n');
   const all = Array.from({ length: count }, (_, index) =>
     message(
       index,
-      index === 3
-        ? 'Archived UNIQUE-NEEDLE answer.'
-        : index === count - 1
-          ? '当前答复：中文检索\n\n```ts\nconst sampleNeedle = 42;\n```'
-          : `Synthetic message ${index}`,
+      options.longMessage && index === longMessageIndex
+        ? longMessage
+        : index === 3
+          ? 'Archived UNIQUE-NEEDLE answer.'
+          : index === count - 1
+            ? '当前答复：中文检索\n\n```ts\nconst sampleNeedle = 42;\n```'
+            : `Synthetic message ${index}`,
     ),
   );
   const live = options.history ? all.slice(-12) : all;

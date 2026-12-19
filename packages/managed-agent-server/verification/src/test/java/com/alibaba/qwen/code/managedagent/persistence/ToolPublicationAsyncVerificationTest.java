@@ -60,7 +60,6 @@ public class ToolPublicationAsyncVerificationTest {
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
         bucket = new Bucket();
         fixture = PublicationJournalFixture.create(source, bucket, null);
         fixture.reserve();
@@ -72,6 +71,7 @@ public class ToolPublicationAsyncVerificationTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:async-publication-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
         return source;
     }
 
@@ -741,10 +741,12 @@ public class ToolPublicationAsyncVerificationTest {
     @Test
     void configuredVerifierWakesOnCommitAndScansAcceptedWorkAfterReplacement() {
         try (var verifier = new ToolPublicationVerifier(data, 2)) {
+            assertThat(data.hasActiveVerifier()).isTrue();
             publish("wake", 0, "first");
-            await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
-                    assertThat(status("wake").path("state").asText()).isEqualTo("SUCCEEDED"));
+            JsonNode awaited = data.awaitVerification(key, "pub-1", PUBLICATION_TOKEN, "wake", 5_000);
+            assertThat(awaited.path("state").asText()).isEqualTo("SUCCEEDED");
         }
+        assertThat(data.hasActiveVerifier()).isFalse();
         publish("restart", 1, "second");
         data = replacement();
         try (var verifier = new ToolPublicationVerifier(data, 2)) {

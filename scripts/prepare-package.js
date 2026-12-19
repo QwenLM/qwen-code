@@ -539,8 +539,6 @@ function verifyBundleArtifacts(rootDir, distDir) {
     path.join(distDir, 'web-shell', 'assets'),
     path.join(distDir, 'web-shell', 'manifest.webmanifest'),
     path.join(distDir, 'web-shell', 'sw.js'),
-    path.join(distDir, 'export-transcript-document.js'),
-    path.join(distDir, 'export-transcript-document.css'),
   ];
 
   if (!fs.existsSync(distDir)) {
@@ -580,8 +578,9 @@ function copyLocales(rootDir, distDir) {
   const localesSourceDir = path.join(
     rootDir,
     'packages',
-    'cli',
+    'serve',
     'src',
+    'support',
     'i18n',
     'locales',
   );
@@ -819,8 +818,6 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'examples',
       'bundled',
       'web-shell',
-      'export-transcript-document.js',
-      'export-transcript-document.css',
       ...(npmDistribution
         ? [
             'opentui-assets/@opentui/core',

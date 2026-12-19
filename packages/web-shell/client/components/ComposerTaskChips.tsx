@@ -8,21 +8,36 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BotIcon,
   CalendarClockIcon,
+  CheckCircle2Icon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleHelpIcon,
   CirclePauseIcon,
   ClockIcon,
+  GitForkIcon,
   LoaderCircleIcon,
+  type LucideIcon,
+  PanelRightIcon,
   SquareActivityIcon,
+  SquareStopIcon,
   SquareTerminalIcon,
   WorkflowIcon,
+  XCircleIcon,
 } from 'lucide-react';
-import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
+  DaemonSessionTaskWithWorkflowStatus,
+} from '@qwen-code/sdk/daemon';
+import { resolveScrollBehavior } from '../hooks/usePrefersReducedMotion';
 import { useI18n } from '../i18n';
+import { cn } from '../lib/utils';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../utils/dom';
 import {
@@ -33,7 +48,28 @@ import {
   type ComposerTaskChipKind,
 } from '../utils/composerTasks';
 import { formatRuntime } from '../utils/formatRuntime';
+import { PrQuickSignalBadge } from './monitor/PrQuickSignalBadge';
+import {
+  buildSubSessionFleetEntries,
+  summarizeSubSessionFleet,
+  type SubSessionFleetBucket,
+  type SubSessionFleetEntry,
+} from './panels/sub-session-fleet-model';
+import { sanitizeControlChars } from './messages/toolFormatting';
+import { useLiveRuntimeMs } from './tasks/task-runtime-format';
 import styles from './ComposerTaskChips.module.css';
+
+export interface ComposerSubSessionFleetProps {
+  subSessions: readonly DaemonSessionSubSessionTaskStatus[];
+  baseWorkspaceCwd?: string;
+  catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
+  onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
+  onCancelSubSession?: (
+    task: DaemonSessionSubSessionTaskStatus,
+  ) => Promise<void> | void;
+  cancellingSubSessionIds?: ReadonlySet<string>;
+  onOpenPanel?: () => void;
+}
 
 export interface ComposerTaskChipsHandle {
   /** Focus the first chip; false when there is none to focus. */
@@ -42,6 +78,19 @@ export interface ComposerTaskChipsHandle {
 
 export interface ComposerTaskChipsProps {
   tasks: readonly ComposerChipTask[];
+  /** Active session key; resets any open task list when switching sessions. */
+  sessionKey?: string;
+  intents?: {
+    title: string;
+    dismiss: ReactNode;
+    items: readonly {
+      kind: string;
+      label: string;
+      icon: LucideIcon;
+      onSelect: (button: HTMLButtonElement) => void;
+    }[];
+  };
+  taskSnapshotAt?: number;
   /** Whether background agents get a chip (hosts without agent surfaces opt out). */
   includeAgents: boolean;
   /** Select a task; direct single-chip activation also allows collapsing it. */
@@ -56,6 +105,16 @@ export interface ComposerTaskChipsProps {
   activeScheduledCount?: number;
   /** Opens the environment panel's scheduled-tasks section. */
   onOpenScheduledTasks?: () => void;
+  /** Optional sub-session fleet state unified into the session chip and popover. */
+  subSessionFleet?: ComposerSubSessionFleetProps;
+  /**
+   * Optional full-width slot above a shared status row for the expanded list.
+   * The slot must be mounted before the chips render: while `current` is null
+   * the list falls back to rendering inside the chip root, which is also the
+   * only case where it omits `data-web-shell-composer-task-chips` (inside the
+   * root, ancestor queries already find that attribute).
+   */
+  listContainerRef?: RefObject<HTMLElement | null>;
 }
 
 const LABEL_KEYS: Record<ComposerTaskChipKind, [string, string]> = {
@@ -87,14 +146,28 @@ function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
   }
 }
 
+function shellTaskLabel(
+  task: Extract<ComposerChipTask, { kind: 'shell' }>,
+): string {
+  return (
+    task.label.trim() ||
+    task.description.trim() ||
+    task.command.trim() ||
+    task.id
+  );
+}
+
 function taskLabel(task: ComposerChipTask): string {
   switch (task.kind) {
     case 'shell':
-      return task.command;
+      return shellTaskLabel(task);
     case 'monitor':
       return task.description;
-    case 'agent':
     case 'session':
+      return task.daemonLink
+        ? `${task.daemonLink} · ${task.label}`
+        : task.label;
+    case 'agent':
     case 'remote-run':
     case 'workflow':
       return task.label;
@@ -119,6 +192,32 @@ function isMoving(task: ComposerChipTask): boolean {
   return task.status === 'running' || task.status === 'pausing';
 }
 
+function ShellChipLabel({
+  task,
+  receivedAt,
+  count,
+}: {
+  task: Extract<ComposerChipTask, { kind: 'shell' }>;
+  receivedAt?: number;
+  count: string;
+}) {
+  const { liveRuntimeMs, now } = useLiveRuntimeMs(
+    task.id,
+    true,
+    task.runtimeMs,
+  );
+  if (!receivedAt || now - receivedAt >= 10_000)
+    return <span className={styles.chipLabel}>{count}</span>;
+  const name = sanitizeControlChars(explainDisplayLabel(taskLabel(task)));
+  return (
+    <>
+      <span className="sr-only">{count}: </span>
+      <bdi className={styles.chipLabel}>{name}</bdi>
+      <bdi className={styles.elapsed}> · {formatRuntime(liveRuntimeMs)}</bdi>
+    </>
+  );
+}
+
 function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
   const { t } = useI18n();
   if (task.kind === 'remote-run') {
@@ -140,12 +239,73 @@ function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
   return <span className={styles.elapsed}>{formatRuntime(ms)}</span>;
 }
 
+function FleetBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
+  switch (bucket) {
+    case 'waiting':
+      return (
+        <span className={`${styles.rowIcon} ${styles.fleetRowIconWaiting}`}>
+          <CircleAlertIcon aria-hidden="true" />
+        </span>
+      );
+    case 'running':
+      return (
+        <span className={`${styles.rowIcon} ${styles.fleetRowIconRunning}`}>
+          <LoaderCircleIcon className={styles.spinning} aria-hidden="true" />
+        </span>
+      );
+    case 'completed':
+      return (
+        <span className={`${styles.rowIcon} ${styles.fleetRowIconCompleted}`}>
+          <CheckCircle2Icon aria-hidden="true" />
+        </span>
+      );
+    case 'failed':
+      return (
+        <span className={`${styles.rowIcon} ${styles.fleetRowIconFailed}`}>
+          <XCircleIcon aria-hidden="true" />
+        </span>
+      );
+    case 'cancelled':
+      return (
+        <span className={styles.rowIcon}>
+          <XCircleIcon aria-hidden="true" />
+        </span>
+      );
+  }
+}
+
+function FleetEntryStatus({
+  entry,
+  now,
+}: {
+  entry: SubSessionFleetEntry;
+  now: number;
+}) {
+  const { t } = useI18n();
+  switch (entry.bucket) {
+    case 'waiting':
+      return (
+        <span className={styles.waitingTag}>{t('tasks.waitingForInput')}</span>
+      );
+    case 'running': {
+      const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
+      return <span className={styles.elapsed}>{formatRuntime(ms)}</span>;
+    }
+    case 'failed':
+      return <span className={styles.failedTag}>{t('tasks.failed')}</span>;
+    case 'completed':
+      return <span className={styles.elapsed}>{t('tasks.completed')}</span>;
+    case 'cancelled':
+      return <span className={styles.elapsed}>{t('tasks.cancelled')}</span>;
+  }
+}
+
 /**
  * Chips above the composer for this session's unfinished background work —
  * one per kind ("1 workflow", "2 shells"). A chip that stands for a single
  * task toggles its detail; one that stands for several opens a list above the
- * row to pick from and collapses that list on repeat activation. Finished
- * tasks have no chip, so the row clears itself.
+ * row to pick from and collapses that list on repeat activation. Session
+ * shortcuts follow the task chips and can also appear on their own.
  */
 export const ComposerTaskChips = forwardRef<
   ComposerTaskChipsHandle,
@@ -153,6 +313,9 @@ export const ComposerTaskChips = forwardRef<
 >(function ComposerTaskChips(
   {
     tasks,
+    sessionKey,
+    intents,
+    taskSnapshotAt,
     includeAgents,
     onSelectTask,
     isTaskOpen,
@@ -160,21 +323,72 @@ export const ComposerTaskChips = forwardRef<
     onReturnToInput,
     activeScheduledCount = 0,
     onOpenScheduledTasks,
+    subSessionFleet,
+    listContainerRef,
   },
   ref,
 ) {
   const { t, isRtl } = useI18n();
-  const groups = useMemo(
+  const fleetEntries = useMemo(
+    () =>
+      subSessionFleet?.subSessions.length
+        ? buildSubSessionFleetEntries(subSessionFleet.subSessions, {
+            baseWorkspaceCwd: subSessionFleet.baseWorkspaceCwd,
+            catalogSummaries: subSessionFleet.catalogSummaries,
+          })
+        : [],
+    [
+      subSessionFleet?.baseWorkspaceCwd,
+      subSessionFleet?.catalogSummaries,
+      subSessionFleet?.subSessions,
+    ],
+  );
+  const fleetSummary = useMemo(
+    () => summarizeSubSessionFleet(fleetEntries),
+    [fleetEntries],
+  );
+  const fleetActive = Boolean(
+    subSessionFleet && fleetSummary.shouldShowFleetChip,
+  );
+  const baseGroups = useMemo(
     () => getComposerTaskChipGroups(tasks, { includeAgents }),
     [includeAgents, tasks],
   );
+  const groups = useMemo<ComposerTaskChipGroup[]>(() => {
+    if (!fleetActive || baseGroups.some((group) => group.kind === 'session')) {
+      return baseGroups;
+    }
+    const next = [...baseGroups];
+    const insertAt = next.findIndex(
+      (group) => group.kind === 'shell' || group.kind === 'monitor',
+    );
+    const fleetGroup: ComposerTaskChipGroup = { kind: 'session', tasks: [] };
+    if (insertAt < 0) next.push(fleetGroup);
+    else next.splice(insertAt, 0, fleetGroup);
+    return next;
+  }, [baseGroups, fleetActive]);
   const [openKind, setOpenKind] = useState<ComposerTaskChipKind | null>(null);
+  useEffect(() => {
+    setOpenKind(null);
+  }, [sessionKey]);
+  const isExpandableGroup = (group: ComposerTaskChipGroup): boolean =>
+    group.tasks.length > 1 || (group.kind === 'session' && fleetActive);
+  const [canScrollStart, setCanScrollStart] = useState(false);
+  const [canScrollEnd, setCanScrollEnd] = useState(false);
   const openGroup: ComposerTaskChipGroup | undefined = groups.find(
-    (group) => group.kind === openKind && group.tasks.length > 1,
+    (group) => group.kind === openKind && isExpandableGroup(group),
   );
   const showScheduledChip =
     activeScheduledCount > 0 && Boolean(onOpenScheduledTasks);
+  const kinds = useMemo(() => {
+    const keys: string[] = groups.map((group) => group.kind);
+    if (showScheduledChip) keys.push('scheduled');
+    if (intents) keys.push(...intents.items.map((item) => item.kind));
+    return keys;
+  }, [groups, showScheduledChip, intents]);
+  const firstKind = kinds[0];
   const rootRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const chipRefs = useRef(new Map<string, HTMLButtonElement>());
   const focusedElementRef = useRef<{ element: HTMLElement; root: Node } | null>(
@@ -182,26 +396,52 @@ export const ComposerTaskChips = forwardRef<
   );
   const pointerDownInsideRef = useRef(false);
   const now = useSharedNow(
-    openGroup?.tasks.some(
-      (task) =>
-        task.kind !== 'remote-run' && isMoving(task) && !isWaiting(task),
-    ) ?? false,
+    Boolean(
+      openGroup &&
+        (openGroup.kind === 'session' && fleetActive
+          ? fleetEntries.some((entry) => entry.bucket === 'running')
+          : openGroup.tasks.some(
+              (task) =>
+                task.kind !== 'remote-run' &&
+                isMoving(task) &&
+                !isWaiting(task),
+            )),
+    ),
   );
 
   useImperativeHandle(
     ref,
     () => ({
       focus() {
-        const kind =
-          groups[0]?.kind ?? (showScheduledChip ? 'scheduled' : undefined);
-        const chip = kind ? chipRefs.current.get(kind) : undefined;
+        const chip = firstKind && chipRefs.current.get(firstKind);
         if (!chip) return false;
         chip.focus({ preventScroll: true });
         return true;
       },
     }),
-    [groups, showScheduledChip],
+    [firstKind],
   );
+
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const max = toolbar.scrollWidth - toolbar.clientWidth;
+      const offset = Math.min(max, Math.abs(toolbar.scrollLeft));
+      setCanScrollStart(offset > 1);
+      setCanScrollEnd(max - offset > 1);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(toolbar);
+    toolbar.querySelectorAll(`.${styles.chipWrap}`).forEach((chip) => {
+      observer.observe(chip);
+    });
+    toolbar.addEventListener('scroll', update, { passive: true });
+    return () => {
+      observer.disconnect();
+      toolbar.removeEventListener('scroll', update);
+    };
+  }, [groups, showScheduledChip]);
 
   // A list whose group shrank to one task (or vanished) closes for good,
   // rather than popping back open if the group grows again.
@@ -211,7 +451,11 @@ export const ComposerTaskChips = forwardRef<
 
   useEffect(() => {
     if (openKind) {
-      listRef.current?.querySelector('button')?.focus({ preventScroll: true });
+      const target =
+        listRef.current?.querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-open"]',
+        ) ?? listRef.current?.querySelector<HTMLButtonElement>('button');
+      target?.focus({ preventScroll: true });
     }
   }, [openKind]);
 
@@ -231,19 +475,27 @@ export const ComposerTaskChips = forwardRef<
       (focusedKind &&
         chipRefs.current.get(focusedKind as ComposerTaskChipKind)) ||
       (openKind && chipRefs.current.get(openKind)) ||
-      chipRefs.current.get(groups[0]?.kind) ||
-      (showScheduledChip ? chipRefs.current.get('scheduled') : undefined);
+      (firstKind && chipRefs.current.get(firstKind));
     if (chip) chip.focus({ preventScroll: true });
     else onReturnToInput?.();
-  }, [groups, openKind, onReturnToInput, showScheduledChip]);
+  }, [kinds, firstKind, openKind, onReturnToInput]);
 
   const listOpen = Boolean(openGroup);
+  const containsNode = (node: Node | null): boolean =>
+    Boolean(
+      node &&
+        (rootRef.current?.contains(node) || listRef.current?.contains(node)),
+    );
 
   // The list closes on a click anywhere outside the chip row.
   useEffect(() => {
     if (!listOpen) return;
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
-      if (rootRef.current && event.composedPath().includes(rootRef.current)) {
+      const path = event.composedPath();
+      if (
+        (rootRef.current && path.includes(rootRef.current)) ||
+        (listRef.current && path.includes(listRef.current))
+      ) {
         return;
       }
       pointerDownInsideRef.current = false;
@@ -255,7 +507,7 @@ export const ComposerTaskChips = forwardRef<
       pointerDownInsideRef.current = false;
       const activeElement =
         getShadowAwareActiveElement(rootRef.current) ?? document.activeElement;
-      if (rootRef.current?.contains(activeElement)) return;
+      if (containsNode(activeElement)) return;
       focusedElementRef.current = null;
       setOpenKind(null);
     };
@@ -281,7 +533,7 @@ export const ComposerTaskChips = forwardRef<
     };
   }, [listOpen]);
 
-  if (groups.length === 0 && !showScheduledChip) return null;
+  if (!firstKind) return null;
 
   const selectTask = (
     task: ComposerChipTask,
@@ -292,6 +544,16 @@ export const ComposerTaskChips = forwardRef<
     setOpenKind(null);
     if (toggle) {
       onSelectTask(task, true);
+    } else {
+      onSelectTask(task);
+    }
+  };
+
+  const openFleetTask = (task: DaemonSessionSubSessionTaskStatus) => {
+    chipRefs.current.get('session')?.focus({ preventScroll: true });
+    setOpenKind(null);
+    if (subSessionFleet?.onOpenSubSession) {
+      subSessionFleet.onOpenSubSession(task);
     } else {
       onSelectTask(task);
     }
@@ -330,8 +592,8 @@ export const ComposerTaskChips = forwardRef<
   );
 
   const activateChip = (group: ComposerTaskChipGroup) => {
-    if (group.tasks.length === 1) {
-      selectTask(group.tasks[0], group.kind, true);
+    if (!isExpandableGroup(group)) {
+      selectTask(group.tasks[0]!, group.kind, true);
       return;
     }
     if (openKind === group.kind) {
@@ -342,12 +604,12 @@ export const ComposerTaskChips = forwardRef<
     setOpenKind(group.kind);
   };
 
+  const chipRef = (kind: string) => (node: HTMLButtonElement | null) => {
+    if (node) chipRefs.current.set(kind, node);
+    else chipRefs.current.delete(kind);
+  };
+
   const focusChipAt = (index: number) => {
-    const kinds: (ComposerTaskChipKind | 'scheduled')[] = groups.map(
-      (group) => group.kind,
-    );
-    if (showScheduledChip) kinds.push('scheduled');
-    if (kinds.length === 0) return;
     const kind = kinds[(index + kinds.length) % kinds.length];
     chipRefs.current.get(kind)?.focus({ preventScroll: true });
   };
@@ -407,7 +669,49 @@ export const ComposerTaskChips = forwardRef<
     handleChipKeyDown(event, index);
   };
 
+  const countRemoteWaiting = (group: ComposerTaskChipGroup) =>
+    group.tasks.filter((task) => task.kind === 'remote-run' && isWaiting(task))
+      .length;
+  const remoteWaitingSuffix = (remoteWaiting: number) =>
+    remoteWaiting > 0
+      ? ` · ${t('subSessionFleet.chip.remoteWaiting', {
+          count: remoteWaiting,
+        })}`
+      : '';
+
   const groupLabel = (group: ComposerTaskChipGroup) => {
+    if (group.kind === 'session' && fleetActive) {
+      const remoteWaiting = countRemoteWaiting(group);
+      const { completed, total, running, waiting, failed } = fleetSummary;
+      let label: string;
+      if (waiting > 0) {
+        label = t('subSessionFleet.chip.waiting', {
+          waiting,
+          completed,
+          total,
+        });
+      } else if (running > 0 && failed > 0) {
+        label = t('subSessionFleet.chip.runningFailed', {
+          running,
+          failed,
+          completed,
+          total,
+        });
+      } else if (running > 0) {
+        label = t('subSessionFleet.chip.running', {
+          running,
+          completed,
+          total,
+        });
+      } else {
+        label = t('subSessionFleet.chip.failed', {
+          failed,
+          completed,
+          total,
+        });
+      }
+      return `${label}${remoteWaitingSuffix(remoteWaiting)}`;
+    }
     const waiting = group.tasks.filter(isWaiting).length;
     if (waiting > 0) return t('tasks.pill.sessionWaiting', { count: waiting });
     const [singular, plural] = LABEL_KEYS[group.kind];
@@ -416,45 +720,254 @@ export const ComposerTaskChips = forwardRef<
     });
   };
 
-  return (
+  function scrollButton(edge: 'start' | 'end') {
+    return (
+      <button
+        data-edge={edge}
+        type="button"
+        tabIndex={-1}
+        aria-label={t(edge === 'start' ? 'common.previous' : 'common.next')}
+        onClick={() => {
+          const toolbar = toolbarRef.current;
+          const direction = (edge === 'start') === isRtl ? 1 : -1;
+          toolbar?.scrollBy({
+            left: direction * toolbar.clientWidth * 0.8,
+            behavior: resolveScrollBehavior('smooth'),
+          });
+        }}
+      >
+        <ChevronRightIcon size={22} aria-hidden="true" />
+      </button>
+    );
+  }
+
+  const listPortalTarget = listContainerRef?.current ?? null;
+  const isFleetList = Boolean(
+    openGroup && openGroup.kind === 'session' && fleetActive,
+  );
+  const fleetTotalSafe = Math.max(fleetSummary.total, 1);
+  const remoteRunsInOpenGroup = isFleetList
+    ? (openGroup?.tasks.filter((task) => task.kind === 'remote-run') ?? [])
+    : [];
+  const remoteWaitingInOpenGroup =
+    remoteRunsInOpenGroup.filter(isWaiting).length;
+  const listNode = openGroup ? (
     <div
-      ref={rootRef}
-      className={styles.root}
-      data-web-shell-composer-task-chips=""
-      data-testid="composer-task-chips"
+      ref={listRef}
+      className={styles.list}
+      role="group"
+      aria-label={
+        isFleetList
+          ? `${t('subSessionFleet.chip.title', {
+              completed: fleetSummary.completed,
+              total: fleetSummary.total,
+            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`
+          : groupLabel(openGroup)
+      }
+      // Keep Escape-handling ancestor queries working when the list portals out
+      // of `rootRef` into a full-width slot above a shared status row.
+      data-web-shell-composer-task-chips={listPortalTarget ? '' : undefined}
+      data-testid="composer-task-list"
+      data-fleet={isFleetList ? 'true' : undefined}
       onPointerDown={() => {
-        if (openGroup) pointerDownInsideRef.current = true;
-      }}
-      onMouseDown={(event) => {
-        if (openGroup) event.preventDefault();
-      }}
-      onFocus={(event) => {
-        focusedElementRef.current = {
-          element: event.target,
-          root: event.target.getRootNode(),
-        };
-      }}
-      onBlur={(event) => {
-        if (
-          (pointerDownInsideRef.current &&
-            !(event.relatedTarget instanceof Node)) ||
-          (event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget))
-        ) {
-          return;
-        }
-        focusedElementRef.current = null;
-        setOpenKind(null);
+        pointerDownInsideRef.current = true;
       }}
     >
-      {openGroup && (
-        <div
-          ref={listRef}
-          className={styles.list}
-          role="group"
-          aria-label={groupLabel(openGroup)}
-          data-testid="composer-task-list"
-        >
+      {isFleetList ? (
+        <>
+          <div className={styles.fleetHeader}>
+            <div className={styles.fleetHeaderMain}>
+              <span className={styles.fleetTitle}>
+                {t('subSessionFleet.chip.title', {
+                  completed: fleetSummary.completed,
+                  total: fleetSummary.total,
+                })}
+              </span>
+              <span className={styles.fleetCounts}>
+                {fleetSummary.running > 0 && (
+                  <span className={styles.fleetCountRunning}>
+                    {t('subSessionFleet.count.running', {
+                      count: fleetSummary.running,
+                    })}
+                  </span>
+                )}
+                {fleetSummary.waiting > 0 && (
+                  <span className={styles.fleetCountWaiting}>
+                    {t('subSessionFleet.count.waiting', {
+                      count: fleetSummary.waiting,
+                    })}
+                  </span>
+                )}
+                {fleetSummary.failed > 0 && (
+                  <span className={styles.fleetCountFailed}>
+                    {t('subSessionFleet.count.failed', {
+                      count: fleetSummary.failed,
+                    })}
+                  </span>
+                )}
+                {remoteWaitingInOpenGroup > 0 && (
+                  <span className={styles.fleetCountWaiting}>
+                    {t('subSessionFleet.chip.remoteWaiting', {
+                      count: remoteWaitingInOpenGroup,
+                    })}
+                  </span>
+                )}
+              </span>
+            </div>
+            {subSessionFleet?.onOpenPanel && (
+              <button
+                type="button"
+                className={styles.fleetPanelButton}
+                data-testid="composer-fleet-open-panel"
+                onClick={() => {
+                  setOpenKind(null);
+                  subSessionFleet.onOpenPanel?.();
+                }}
+                onKeyDown={handleListKeyDown}
+              >
+                <PanelRightIcon aria-hidden="true" />
+                <span>{t('subSessionFleet.openPanel')}</span>
+              </button>
+            )}
+          </div>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={fleetSummary.total}
+            aria-valuenow={fleetSummary.completed}
+            aria-label={`${t('subSessionFleet.progressLabel', {
+              completed: fleetSummary.completed,
+              running: fleetSummary.running,
+              waiting: fleetSummary.waiting,
+              failed: fleetSummary.failed,
+              total: fleetSummary.total,
+            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`}
+            className={styles.fleetProgress}
+          >
+            {fleetSummary.completed > 0 && (
+              <span
+                className={styles.fleetProgressCompleted}
+                style={{
+                  width: `${(fleetSummary.completed / fleetTotalSafe) * 100}%`,
+                }}
+              />
+            )}
+            {fleetSummary.running > 0 && (
+              <span
+                className={styles.fleetProgressRunning}
+                style={{
+                  width: `${(fleetSummary.running / fleetTotalSafe) * 100}%`,
+                }}
+              />
+            )}
+            {fleetSummary.waiting > 0 && (
+              <span
+                className={styles.fleetProgressWaiting}
+                style={{
+                  width: `${(fleetSummary.waiting / fleetTotalSafe) * 100}%`,
+                }}
+              />
+            )}
+            {fleetSummary.failed > 0 && (
+              <span
+                className={styles.fleetProgressFailed}
+                style={{
+                  width: `${(fleetSummary.failed / fleetTotalSafe) * 100}%`,
+                }}
+              />
+            )}
+          </div>
+          {fleetEntries.map((entry) => {
+            const cancelling =
+              subSessionFleet?.cancellingSubSessionIds?.has(
+                entry.task.sessionId,
+              ) ?? false;
+            return (
+              <div
+                key={`fleet:${entry.task.id}`}
+                className={`${styles.listRow} ${styles.fleetRow}`}
+                data-testid="composer-task-row"
+                data-session-id={entry.task.sessionId}
+              >
+                <button
+                  type="button"
+                  className={styles.listRowMain}
+                  data-testid="composer-task-open"
+                  onClick={() => openFleetTask(entry.task)}
+                  onKeyDown={handleListKeyDown}
+                >
+                  <FleetBucketIcon bucket={entry.bucket} />
+                  <span className={styles.rowLabel} title={entry.displayLabel}>
+                    {entry.displayLabel}
+                  </span>
+                  {entry.location && (
+                    <span className={styles.fleetLocation}>
+                      {entry.location}
+                    </span>
+                  )}
+                  <FleetEntryStatus entry={entry} now={now} />
+                </button>
+                {entry.prSignal && (
+                  <span className={styles.fleetPrBadge}>
+                    <PrQuickSignalBadge signal={entry.prSignal} />
+                  </span>
+                )}
+                {entry.canCancel && subSessionFleet?.onCancelSubSession && (
+                  <button
+                    type="button"
+                    className={styles.fleetStopButton}
+                    data-testid="composer-fleet-stop"
+                    aria-disabled={cancelling || undefined}
+                    aria-label={t('subSessionFleet.stopAction', {
+                      name: entry.displayLabel,
+                    })}
+                    onClick={() => {
+                      if (cancelling) return;
+                      void subSessionFleet.onCancelSubSession?.(entry.task);
+                    }}
+                    onKeyDown={handleListKeyDown}
+                  >
+                    {cancelling ? (
+                      <LoaderCircleIcon
+                        className={styles.spinning}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <SquareStopIcon aria-hidden="true" />
+                    )}
+                    <span>
+                      {cancelling
+                        ? t('subSessionFleet.stopping')
+                        : t('subSessionFleet.stopShort')}
+                    </span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {remoteRunsInOpenGroup.map((task) => (
+            <div
+              key={`${task.kind}:${task.id}`}
+              className={styles.listRow}
+              data-testid="composer-task-row"
+            >
+              <button
+                type="button"
+                className={styles.listRowMain}
+                data-testid="composer-task-open"
+                onClick={() => selectTask(task, openGroup.kind)}
+                onKeyDown={handleListKeyDown}
+              >
+                <span className={styles.rowLabel} title={taskLabel(task)}>
+                  {taskLabel(task)}
+                </span>
+                <TaskStatus task={task} now={now} />
+              </button>
+            </div>
+          ))}
+        </>
+      ) : (
+        <>
           <div className={styles.listTitle}>{groupLabel(openGroup)}</div>
           {openGroup.tasks.map((task) => (
             <div
@@ -488,28 +1001,91 @@ export const ComposerTaskChips = forwardRef<
                 )}
             </div>
           ))}
-        </div>
+        </>
       )}
+    </div>
+  ) : null;
+
+  return (
+    <div
+      ref={rootRef}
+      className={cn(
+        styles.root,
+        intents && 'group/status relative grow pe-8 pointer-coarse:pe-[44px]',
+      )}
+      data-web-shell-composer-task-chips=""
+      data-testid="composer-task-chips"
+      onPointerDown={() => {
+        if (openGroup) pointerDownInsideRef.current = true;
+      }}
+      onMouseDown={(event) => {
+        if (openGroup) event.preventDefault();
+      }}
+      onFocus={(event) => {
+        focusedElementRef.current = {
+          element: event.target,
+          root: event.target.getRootNode(),
+        };
+      }}
+      onBlur={(event) => {
+        if (
+          (pointerDownInsideRef.current &&
+            !(event.relatedTarget instanceof Node)) ||
+          (event.relatedTarget instanceof Node &&
+            containsNode(event.relatedTarget))
+        ) {
+          return;
+        }
+        focusedElementRef.current = null;
+        setOpenKind(null);
+      }}
+    >
+      {listNode &&
+        (listPortalTarget
+          ? createPortal(listNode, listPortalTarget)
+          : listNode)}
       <div
+        ref={toolbarRef}
         className={styles.chips}
         role="toolbar"
         aria-label={t('tasks.title')}
+        onFocus={({ currentTarget, target }) => {
+          if (
+            target.matches(':focus-visible') &&
+            currentTarget.scrollWidth > currentTarget.clientWidth
+          ) {
+            // Keyboard navigation uses preventScroll. Reveal the chip and its "?" together.
+            target.parentElement?.scrollIntoView({
+              block: 'nearest',
+              inline: 'nearest',
+            });
+          }
+        }}
       >
+        <div className={styles.scrollControls}>
+          {canScrollStart && scrollButton('start')}
+          {canScrollEnd && scrollButton('end')}
+        </div>
         {groups.map((group, index) => {
-          const moving = group.tasks.some(isMoving);
-          const waiting = group.tasks.some(isWaiting);
-          const multiple = group.tasks.length > 1;
+          const isFleetChip = group.kind === 'session' && fleetActive;
+          const waiting = isFleetChip
+            ? fleetSummary.waiting > 0
+            : group.tasks.some(isWaiting);
+          const moving = isFleetChip
+            ? fleetSummary.running > 0
+            : group.tasks.some(isMoving);
+          const failedOnly = isFleetChip && !waiting && fleetSummary.failed > 0;
+          const multiple = isExpandableGroup(group);
           const single = multiple ? undefined : group.tasks[0];
           const chip = (
             <button
-              ref={(node) => {
-                if (node) chipRefs.current.set(group.kind, node);
-                else chipRefs.current.delete(group.kind);
-              }}
+              ref={chipRef(group.kind)}
               type="button"
               className={styles.chip}
               data-kind={group.kind}
+              data-fleet={isFleetChip ? 'true' : undefined}
               data-waiting={waiting ? '' : undefined}
+              data-failed={failedOnly ? '' : undefined}
               aria-expanded={
                 multiple
                   ? openGroup === group
@@ -519,9 +1095,17 @@ export const ComposerTaskChips = forwardRef<
               }
               aria-haspopup={multiple ? 'true' : undefined}
               title={
-                single?.kind === 'remote-run'
-                  ? `${single.label} · ${t(REMOTE_STATUS_KEYS[single.status])}`
-                  : single && (taskLabel(single) || undefined)
+                isFleetChip
+                  ? `${t('subSessionFleet.progressLabel', {
+                      completed: fleetSummary.completed,
+                      running: fleetSummary.running,
+                      waiting: fleetSummary.waiting,
+                      failed: fleetSummary.failed,
+                      total: fleetSummary.total,
+                    })}${remoteWaitingSuffix(countRemoteWaiting(group))}`
+                  : single?.kind === 'remote-run'
+                    ? `${single.label} · ${t(REMOTE_STATUS_KEYS[single.status])}`
+                    : single && (taskLabel(single) || undefined)
               }
               onMouseDown={(event) => {
                 if (openGroup) event.preventDefault();
@@ -534,13 +1118,25 @@ export const ComposerTaskChips = forwardRef<
                   <CircleAlertIcon />
                 ) : moving ? (
                   <LoaderCircleIcon className={styles.spinning} />
-                ) : group.tasks[0].status === 'queued' ? (
+                ) : failedOnly ? (
+                  <CircleAlertIcon />
+                ) : isFleetChip ? (
+                  <GitForkIcon />
+                ) : group.tasks[0]?.status === 'queued' ? (
                   <ClockIcon />
                 ) : (
                   <CirclePauseIcon />
                 )}
               </span>
-              <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              {single?.kind === 'shell' && single.status === 'running' ? (
+                <ShellChipLabel
+                  task={single}
+                  receivedAt={taskSnapshotAt}
+                  count={groupLabel(group)}
+                />
+              ) : (
+                <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              )}
             </button>
           );
           // The wrapper is unconditional so the chip node keeps its identity
@@ -550,10 +1146,11 @@ export const ComposerTaskChips = forwardRef<
             <span key={group.kind} className={styles.chipWrap}>
               {chip}
               {!multiple &&
+                single &&
                 onExplainTask &&
-                isChildTask(group.tasks[0]) &&
+                isChildTask(single) &&
                 explainButton(
-                  group.tasks[0],
+                  single,
                   `${styles.explainButton} ${styles.chipExplain}`,
                   (event) => handleChipExplainKeyDown(event, group.kind, index),
                   group.kind,
@@ -564,10 +1161,7 @@ export const ComposerTaskChips = forwardRef<
         {showScheduledChip && (
           <span className={styles.chipWrap}>
             <button
-              ref={(node) => {
-                if (node) chipRefs.current.set('scheduled', node);
-                else chipRefs.current.delete('scheduled');
-              }}
+              ref={chipRef('scheduled')}
               type="button"
               className={styles.chip}
               data-kind="scheduled"
@@ -585,7 +1179,41 @@ export const ComposerTaskChips = forwardRef<
             </button>
           </span>
         )}
+        {intents && (
+          <div
+            role="group"
+            aria-label={intents.title}
+            data-web-shell-intent-chips
+            className="contents"
+          >
+            {intents.items.map(({ kind, label, icon: Icon, onSelect }) => (
+              <span key={kind} className={styles.chipWrap}>
+                <button
+                  ref={chipRef(kind)}
+                  type="button"
+                  className={styles.chip}
+                  data-kind={kind}
+                  title={label}
+                  onKeyDown={(event) =>
+                    handleChipKeyDown(event, kinds.indexOf(kind))
+                  }
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setOpenKind(null);
+                    onSelect(event.currentTarget);
+                  }}
+                >
+                  <span className={styles.state} aria-hidden="true">
+                    <Icon />
+                  </span>
+                  <span className={styles.chipLabel}>{label}</span>
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
+      {intents?.dismiss}
     </div>
   );
 });

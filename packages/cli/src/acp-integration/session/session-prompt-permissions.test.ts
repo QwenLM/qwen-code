@@ -7,8 +7,6 @@
 import {
   setupSessionTests,
   debugLoggerWarnSpy,
-  addToolArgumentsAttributesSpy,
-  addToolCallResultAttributesSpy,
   chatRecord,
   createEmptyStream,
   createStreamWithChunks,
@@ -28,6 +26,8 @@ import {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   setTestSession,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -38,10 +38,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
+import { emitHookTerminalSequences } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
+import type { HookExecutionResult } from '@qwen-code/qwen-code-core/hooks/types.js';
 
 import type {
   AgentSideConnection,
@@ -223,7 +225,10 @@ describe('Session', () => {
             update.toolCallId === 'call-1' &&
             update.status === 'in_progress' &&
             'rawInput' in update &&
-            update.rawInput?.['file_path'] === 'a.sql',
+            typeof update.rawInput === 'object' &&
+            update.rawInput !== null &&
+            'file_path' in update.rawInput &&
+            update.rawInput.file_path === 'a.sql',
         );
 
         expect(preparingIndex).toBeGreaterThanOrEqual(0);
@@ -372,7 +377,10 @@ describe('Session', () => {
                     ],
                   },
                 },
-                { type: resetEvent, value: {} },
+                {
+                  type: resetEvent,
+                  info: { fromModel: 'a', toModel: 'b', fallbackIndex: 1 },
+                },
                 {
                   type: core.StreamEventType.CHUNK,
                   value: {
@@ -437,7 +445,10 @@ describe('Session', () => {
                     'read_file',
                   ),
                 },
-                { type: resetEvent, value: {} },
+                {
+                  type: resetEvent,
+                  info: { fromModel: 'a', toModel: 'b', fallbackIndex: 1 },
+                },
                 {
                   type: core.StreamEventType.CHUNK,
                   value: {
@@ -457,7 +468,7 @@ describe('Session', () => {
 
           expect(execute).toHaveBeenCalledOnce();
           expect(debugLoggerWarnSpy).toHaveBeenCalledWith(
-            expect.stringContaining('cleanup failed'),
+            expect.stringContaining(`${resetEvent}; continuing stream`),
           );
         },
       );
@@ -741,31 +752,10 @@ describe('Session', () => {
         };
         mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
         mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
-        const noCompression = {
-          originalTokenCount: 50,
-          newTokenCount: 50,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-        let turnTwoCompressionStarted!: () => void;
-        const turnTwoCompressionStartedPromise = new Promise<void>(
-          (resolve) => {
-            turnTwoCompressionStarted = resolve;
-          },
-        );
-        mockLlmClient.tryCompressChat
-          .mockResolvedValueOnce(noCompression)
-          .mockResolvedValueOnce(noCompression)
-          .mockImplementationOnce(
-            async (_promptId: string, _force: boolean, signal: AbortSignal) =>
-              new Promise((_, reject) => {
-                turnTwoCompressionStarted();
-                signal.addEventListener('abort', () => {
-                  const abortError = new Error('aborted');
-                  abortError.name = 'AbortError';
-                  reject(abortError);
-                });
-              }),
-          );
+        let turnTwoStarted!: () => void;
+        const turnTwoStartedPromise = new Promise<void>((resolve) => {
+          turnTwoStarted = resolve;
+        });
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValueOnce(createEmptyStream())
@@ -784,20 +774,31 @@ describe('Session', () => {
                 },
               },
             ]),
+          )
+          .mockImplementationOnce(
+            async (_model, request: { config: { abortSignal: AbortSignal } }) =>
+              new Promise((_, reject) => {
+                turnTwoStarted();
+                request.config.abortSignal.addEventListener('abort', () => {
+                  const abortError = new Error('aborted');
+                  abortError.name = 'AbortError';
+                  reject(abortError);
+                });
+              }),
           );
 
         await session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'start cron' }],
         });
-        await turnTwoCompressionStartedPromise;
+        await turnTwoStartedPromise;
         vi.mocked(mockChat.addHistory).mockClear();
 
         await session.cancelPendingPrompt();
         await vi.waitFor(() => expect(mockChat.addHistory).toHaveBeenCalled());
 
         expect(execute).toHaveBeenCalledOnce();
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
         expect(mockChatRecordingService.recordCronPrompt).toHaveBeenCalledTimes(
           1,
         );
@@ -1580,68 +1581,11 @@ describe('Session', () => {
       expect(execute).toHaveBeenCalledOnce();
     });
 
-    it('emits terminalSequence returned by permission notification hooks over ACP', async () => {
-      const notificationHookSpy = vi
-        .spyOn(core, 'fireNotificationHook')
-        .mockResolvedValue({ terminalSequence: '\x07' });
-      const executeSpy = vi.fn().mockResolvedValue({
-        llmContent: 'ok',
-        returnDisplay: 'ok',
-      });
-      const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
-      const invocation = {
-        params: { path: '/tmp/file.txt' },
-        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
-        getConfirmationDetails: vi.fn().mockResolvedValue({
-          type: 'info',
-          title: 'Need permission',
-          prompt: 'Allow?',
-          onConfirm: onConfirmSpy,
-        }),
-        getDescription: vi.fn().mockReturnValue('Inspect file'),
-        toolLocations: vi.fn().mockReturnValue([]),
-        execute: executeSpy,
-      };
-      const tool = {
-        name: 'read_file',
-        kind: core.Kind.Read,
-        build: vi.fn().mockReturnValue(invocation),
-      };
+    it('forwards hook terminal sequences over ACP until the session is disposed', () => {
+      const result = (terminalSequence: string) =>
+        ({ output: { terminalSequence } }) as HookExecutionResult;
 
-      mockToolRegistry.getTool.mockReturnValue(tool);
-      mockConfig.getApprovalMode = vi
-        .fn()
-        .mockReturnValue(ApprovalMode.DEFAULT);
-      mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
-      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-      mockConfig.getMessageBus = vi.fn().mockReturnValue({});
-      mockChat.sendMessageStream = vi.fn().mockResolvedValue(
-        createStreamWithChunks([
-          {
-            type: core.StreamEventType.CHUNK,
-            value: {
-              functionCalls: [
-                {
-                  id: 'call-terminal-sequence',
-                  name: 'read_file',
-                  args: { path: '/tmp/file.txt' },
-                },
-              ],
-            },
-          },
-        ]),
-      );
-
-      try {
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'run tool' }],
-        });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      } finally {
-        notificationHookSpy.mockRestore();
-      }
-
+      emitHookTerminalSequences(mockConfig, [result('\x07')]);
       expect(mockClient.extNotification).toHaveBeenCalledWith(
         'qwen/notify/session/terminal-sequence',
         {
@@ -1650,6 +1594,10 @@ describe('Session', () => {
           terminalSequence: '\x07',
         },
       );
+
+      session.dispose();
+      emitHookTerminalSequences(mockConfig, [result('\x1b]0;t\x07')]);
+      expect(mockClient.extNotification).toHaveBeenCalledTimes(1);
     });
 
     it('allows info confirmation tools in plan mode', async () => {
@@ -1771,7 +1719,347 @@ describe('Session', () => {
       );
     });
 
-    it('routes unknown resolved shell aliases to exact one-off ACP approval', async () => {
+    it.each([
+      { policy: ApprovalMode.YOLO, block: false },
+      { policy: ApprovalMode.AUTO, block: false },
+      { policy: ApprovalMode.AUTO, block: true },
+    ])(
+      'inherits $policy in Plan for ACP Shell (block=$block)',
+      async ({ policy, block }) => {
+        const command = "python3 -c 'print(19035)'";
+        const execute = vi
+          .fn()
+          .mockResolvedValue({ llmContent: 'ok', returnDisplay: 'ok' });
+        const confirmation = vi.fn().mockResolvedValue({
+          type: 'exec',
+          title: 'Confirm shell',
+          command,
+          rootCommand: 'python3',
+          onConfirm: vi.fn(),
+        });
+        const invocation = {
+          params: { command },
+          getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+          getConfirmationDetails: confirmation,
+          getDescription: () => command,
+          toolLocations: () => [],
+          execute,
+        };
+        const generateJson = vi
+          .fn()
+          .mockResolvedValueOnce({ shouldBlock: block });
+        if (block)
+          generateJson.mockResolvedValueOnce({
+            shouldBlock: true,
+            reason: 'not authorized',
+            thinking: 'The command is not authorized.',
+          });
+        mockToolRegistry.getTool.mockReturnValue({
+          name: core.ToolNames.SHELL,
+          kind: core.Kind.Execute,
+          build: () => invocation,
+        });
+        let mode = ApprovalMode.PLAN;
+        mockConfig.getApprovalMode = vi.fn(() => mode);
+        mockConfig.setApprovalMode = vi.fn((next) => {
+          mode = next;
+        });
+        mockConfig.setPlanMode = vi.fn();
+        mockConfig.getPlanExecutionMode = vi.fn(() => policy);
+        mockConfig.getApprovalModeRevision = vi.fn(() => 1);
+        mockConfig.getPermissionManager = vi.fn(() => null);
+        mockConfig.getAutoModeDenialState = vi.fn(() => ({
+          consecutiveBlock: 0,
+          consecutiveUnavailable: 0,
+          totalBlock: 0,
+          totalUnavailable: 0,
+        }));
+        mockConfig.setAutoModeDenialState = vi.fn();
+        mockConfig.getBaseLlmClient = vi.fn().mockReturnValue({ generateJson });
+        mockConfig.getLlmClient = vi.fn().mockReturnValue({
+          ...mockLlmClient,
+          getHistoryTail: () => [],
+        });
+        mockConfig.getModel = vi.fn(() => 'test-model');
+        mockConfig.getCwd = vi.fn(() => process.cwd());
+        mockConfig.getAutoModeSettings = vi.fn(() => ({}));
+        mockConfig.getDisableAllHooks = vi.fn(() => true);
+        mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'plan-selected-policy',
+                    name: core.ToolNames.SHELL,
+                    args: { command },
+                  },
+                ],
+              },
+            },
+          ]),
+        );
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'investigate in Plan' }],
+        });
+
+        expect(execute).toHaveBeenCalledTimes(block ? 0 : 1);
+        if (!block) expect(confirmation).not.toHaveBeenCalled();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(mode).toBe(ApprovalMode.PLAN);
+        expect(mockConfig.setApprovalMode).not.toHaveBeenCalled();
+        expect(mockConfig.setPlanMode).not.toHaveBeenCalled();
+        expect(generateJson).toHaveBeenCalledTimes(
+          policy === ApprovalMode.YOLO ? 0 : block ? 2 : 1,
+        );
+      },
+    );
+
+    it.each([
+      { policy: ApprovalMode.DEFAULT, fail: false, hookApproves: false },
+      { policy: ApprovalMode.AUTO_EDIT, fail: false, hookApproves: false },
+      { policy: ApprovalMode.DEFAULT, fail: true, hookApproves: false },
+      { policy: ApprovalMode.DEFAULT, fail: false, hookApproves: true },
+      { policy: ApprovalMode.AUTO_EDIT, fail: false, hookApproves: true },
+    ])(
+      'requires Plan confirmation with $policy and reports plan to hooks (fail=$fail, hookApproves=$hookApproves)',
+      async ({ policy, fail, hookApproves }) => {
+        const command = "bash -c 'sed -i s/a/b/ file.txt'";
+        const persistRule = vi.fn().mockResolvedValue(undefined);
+        const execute = vi
+          .fn()
+          .mockResolvedValue({ llmContent: 'ok', returnDisplay: 'ok' });
+        if (fail) execute.mockRejectedValueOnce(new Error('tool failed'));
+        const invocation = {
+          params: { command },
+          getDefaultPermission: async () => 'ask',
+          getConfirmationDetails: async () => ({
+            type: 'edit',
+            title: 'Confirm sed',
+            fileName: 'file.txt',
+            filePath: '/tmp/file.txt',
+            fileDiff: 'diff',
+            originalContent: 'a',
+            newContent: 'b',
+            onConfirm: async () => undefined,
+          }),
+          getDescription: () => command,
+          toolLocations: () => [],
+          execute,
+        };
+        mockToolRegistry.getTool.mockReturnValue({
+          name: core.ToolNames.SHELL,
+          kind: core.Kind.Execute,
+          build: () => invocation,
+        });
+        mockConfig.getApprovalMode = vi.fn(() => ApprovalMode.PLAN);
+        mockConfig.getPlanExecutionMode = vi.fn(() => policy);
+        mockConfig.getApprovalModeRevision = vi.fn(() => 1);
+        mockConfig.getPermissionManager = vi.fn(() => null);
+        mockConfig.getOnPersistPermissionRule = vi.fn(() => persistRule);
+        mockConfig.getDisableAllHooks = vi.fn(() => false);
+        const hooks = hookBus(
+          hookApproves
+            ? {
+                PermissionRequest: allowOutput({
+                  updatedPermissions: [
+                    {
+                      type: 'addRules',
+                      rules: [{ toolName: 'Bash', ruleContent: command }],
+                      behavior: 'allow',
+                      destination: 'projectSettings',
+                    },
+                  ],
+                }),
+              }
+            : {},
+        );
+        let ranBeforeAsk: number | undefined;
+        vi.mocked(mockClient.requestPermission).mockImplementationOnce(
+          async () => {
+            ranBeforeAsk = execute.mock.calls.length;
+            return {
+              outcome: {
+                outcome: 'selected',
+                optionId: core.ToolConfirmationOutcome.ProceedOnce,
+              },
+            };
+          },
+        );
+        mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'plan-edit-shell',
+                    name: core.ToolNames.SHELL,
+                    args: { command },
+                  },
+                ],
+              },
+            },
+          ]),
+        );
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'investigate' }],
+        });
+        const inPlan = [
+          expect.objectContaining({ permission_mode: ApprovalMode.PLAN }),
+        ];
+        expect(hooks.inputs('PermissionRequest')).toEqual(inPlan);
+        expect(mockClient.requestPermission).toHaveBeenCalledTimes(
+          hookApproves ? 0 : 1,
+        );
+        expect(ranBeforeAsk).toBe(hookApproves ? undefined : 0);
+        expect(execute).toHaveBeenCalledOnce();
+        expect(mockConfig.getApprovalMode()).toBe(ApprovalMode.PLAN);
+        expect(persistRule.mock.calls).toEqual(
+          hookApproves ? [['project', 'allow', `Bash(${command})`]] : [],
+        );
+        expect(
+          hooks.inputs(fail ? 'PostToolUseFailure' : 'PostToolUse'),
+        ).toEqual(inPlan);
+      },
+    );
+
+    it.each([
+      ...(['allow', 'block', 'unavailable'] as const).flatMap((outcome) =>
+        (['mode', 'policy'] as const).map((change) => ({ outcome, change })),
+      ),
+      { outcome: 'block' as const, change: 'unchanged' as const },
+    ])(
+      'applies ACP Auto $outcome side effects only to a current Plan decision ($change)',
+      async ({ outcome, change }) => {
+        const setup = configureAutoModeShellFallback({
+          callId: 'plan-stale-classification',
+          command: "python -c 'print(1)'",
+          denialState: {
+            consecutiveBlock: 0,
+            consecutiveUnavailable: 0,
+            totalBlock: 0,
+            totalUnavailable: 0,
+          },
+        });
+        let revision = 1;
+        let mode = ApprovalMode.PLAN;
+        let policy = ApprovalMode.AUTO;
+        const permissionDenied = vi.fn().mockResolvedValue(undefined);
+        mockConfig.getApprovalMode = vi.fn(() => mode);
+        mockConfig.getPlanExecutionMode = vi.fn(() => policy);
+        mockConfig.getApprovalModeRevision = vi.fn(() => revision);
+        mockConfig.getModel = vi.fn(() => 'test-model');
+        mockConfig.getDisableAllHooks = vi.fn(() => false);
+        mockConfig.getHookSystem = vi.fn().mockReturnValue({
+          firePermissionDeniedEvent: permissionDenied,
+        });
+        setup.generateJson.mockImplementationOnce(async () => {
+          if (change !== 'unchanged') revision++;
+          if (change === 'mode') mode = ApprovalMode.DEFAULT;
+          else if (change === 'policy') policy = ApprovalMode.DEFAULT;
+          if (outcome === 'unavailable')
+            throw new Error('classifier unavailable');
+          return { shouldBlock: outcome === 'block' };
+        });
+        if (outcome === 'block') {
+          setup.generateJson.mockResolvedValueOnce({
+            shouldBlock: true,
+            reason: 'not authorized',
+            thinking: 'The command is not authorized.',
+          });
+        }
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'investigate' }],
+        });
+        expect(setup.generateJson).toHaveBeenCalledTimes(
+          outcome === 'block' ? 2 : 1,
+        );
+        expect(setup.execute).not.toHaveBeenCalled();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(mockConfig.setAutoModeDenialState).toHaveBeenCalledTimes(
+          change === 'unchanged' ? 1 : 0,
+        );
+        expect(permissionDenied).toHaveBeenCalledTimes(
+          change === 'unchanged' ? 1 : 0,
+        );
+        expect(setup.getDenialState().totalBlock).toBe(
+          change === 'unchanged' ? 1 : 0,
+        );
+        expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            errorType: core.ToolErrorType.EXECUTION_DENIED,
+            executionStatus: 'not_started',
+          }),
+        );
+      },
+    );
+
+    it('resets denial counters after approving an ACP Plan Auto classifier fallback', async () => {
+      const setup = configureAutoModeShellFallback({
+        callId: 'plan-auto-unavailable',
+        command: "python -c 'print(1)'",
+        denialState: {
+          consecutiveBlock: 0,
+          consecutiveUnavailable: 0,
+          totalBlock: 0,
+          totalUnavailable: 0,
+        },
+      });
+      mockConfig.getApprovalMode = vi.fn(() => ApprovalMode.PLAN);
+      mockConfig.getPlanExecutionMode = vi.fn(() => ApprovalMode.AUTO);
+      mockConfig.getApprovalModeRevision = vi.fn(() => 1);
+      setup.generateJson.mockRejectedValueOnce(
+        new Error('classifier unavailable'),
+      );
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'investigate' }],
+      });
+      expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+      expect(setup.execute).toHaveBeenCalledOnce();
+      expect(setup.getDenialState()).toMatchObject({
+        consecutiveUnavailable: 0,
+        consecutiveBlock: 0,
+      });
+    });
+
+    it.each([false, true])(
+      'reviews a project test command in ACP AUTO (explicit allow=%s)',
+      async (explicitAllow) => {
+        const { execute, generateJson } = configureAutoModeShellFallback({
+          callId: 'auto-review-project-test',
+          command: 'npm test',
+          denialState: core.createDenialState(),
+          classifierResults: [{ shouldBlock: false }],
+        });
+        const pm = new core.PermissionManager({
+          getPermissionsAllow: () => (explicitAllow ? ['Bash(npm test)'] : []),
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getApprovalMode: () => ApprovalMode.AUTO,
+        });
+        pm.initialize();
+        mockConfig.getPermissionManager = vi.fn().mockReturnValue(pm);
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'run the project tests' }],
+        });
+
+        expect(generateJson).toHaveBeenCalledOnce();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('routes an unknown shell command bridged through tool_call to exact one-off ACP approval', async () => {
       const rawCommand = "python -c 'print(1)'";
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const executeSpy = vi.fn().mockResolvedValue({
@@ -1792,10 +2080,40 @@ describe('Session', () => {
         toolLocations: vi.fn().mockReturnValue([]),
         execute: executeSpy,
       };
-      mockToolRegistry.getTool.mockReturnValue({
+      const { ToolCallTool } = await import(
+        '@qwen-code/qwen-code-core/tools/tool-call.js'
+      );
+      const bridge = new ToolCallTool();
+      const shell = {
         name: core.ToolNames.SHELL,
         kind: core.Kind.Execute,
+        schema: {
+          name: core.ToolNames.SHELL,
+          parametersJsonSchema: {
+            type: 'object',
+            properties: { command: { type: 'string' } },
+          },
+        },
         build: vi.fn().mockReturnValue(invocation),
+      };
+      const findTool = (name: string) =>
+        name === core.ToolNames.TOOL_CALL
+          ? bridge
+          : name === core.ToolNames.TOOL_SEARCH
+            ? { name }
+            : name === shell.name
+              ? shell
+              : undefined;
+      mockToolRegistry.getTool.mockImplementation(findTool);
+      mockToolRegistry.ensureTool.mockImplementation(async (name: string) =>
+        findTool(name),
+      );
+      mockToolRegistry.isDeferredAndHidden.mockReturnValue(true);
+      mockToolRegistry.getReviewedDeclaration = vi.fn((name: string) => {
+        const tool = findTool(name);
+        return tool && 'build' in tool
+          ? core.deferredDeclarationFingerprint(tool as never)
+          : undefined;
       });
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       mockConfig.getApprovalModeRevision = vi.fn().mockReturnValue(2);
@@ -1808,8 +2126,11 @@ describe('Session', () => {
               functionCalls: [
                 {
                   id: 'call-plan-unknown',
-                  name: 'Shell',
-                  args: { command: rawCommand },
+                  name: core.ToolNames.TOOL_CALL,
+                  args: {
+                    name: core.ToolNames.SHELL,
+                    arguments: { command: rawCommand },
+                  },
                 },
               ],
             },
@@ -1833,7 +2154,7 @@ describe('Session', () => {
         core.ToolConfirmationOutcome.ProceedOnce,
         core.ToolConfirmationOutcome.Cancel,
       ]);
-      expect(permissionRequest.toolCall.content[0]).toMatchObject({
+      expect(permissionRequest.toolCall.content?.[0]).toMatchObject({
         content: {
           text: expect.stringContaining('exact invocation once'),
         },
@@ -1843,11 +2164,6 @@ describe('Session', () => {
         undefined,
       );
       expect(executeSpy).toHaveBeenCalledOnce();
-      expect(addToolArgumentsAttributesSpy).toHaveBeenCalledWith(
-        mockConfig,
-        expect.anything(),
-        invocation.params,
-      );
       expect(invocation.params).toMatchObject({
         command: rawCommand,
         directory: expect.any(String),
@@ -1906,18 +2222,20 @@ describe('Session', () => {
       });
 
       expect(mockClient.requestPermission).toHaveBeenCalledOnce();
-      expect(onConfirmSpy).toHaveBeenCalledWith(
-        core.ToolConfirmationOutcome.Cancel,
-      );
       expect(executeSpy).not.toHaveBeenCalled();
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          error: expect.objectContaining({
-            message:
-              'Plan mode could not complete approval for this shell command: ACP host disconnected. The command was not run; Plan mode remains active.',
+        [
+          expect.objectContaining({
+            functionResponse: expect.objectContaining({
+              response: {
+                error: expect.stringContaining(
+                  'Permission request failed for "run_shell_command": ACP host disconnected',
+                ),
+              },
+            }),
           }),
-        }),
+        ],
+        expect.objectContaining({ status: 'cancelled' }),
       );
     });
 
@@ -2006,9 +2324,6 @@ describe('Session', () => {
       await session.cancelPendingPrompt();
 
       await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
-      expect(onConfirmSpy).toHaveBeenCalledWith(
-        core.ToolConfirmationOutcome.Cancel,
-      );
       expect(mockClient.extMethod).not.toHaveBeenCalled();
       expect(executeSpy).not.toHaveBeenCalled();
       expect(internals.midTurnRecoveredMessages).toHaveLength(0);
@@ -2087,22 +2402,6 @@ describe('Session', () => {
           await session.commitManagedConversationBinding(expectation);
           await session.releaseManagedConversationBinding(expectation);
         }
-        const hookSpy = vi
-          .spyOn(core, 'firePermissionRequestHook')
-          .mockResolvedValue({
-            hasDecision: true,
-            shouldAllow: true,
-            updatedPermissions: [
-              'projectSettings',
-              'localSettings',
-              'userSettings',
-            ].map((destination) => ({
-              type: 'addRules',
-              rules: [{ toolName: 'Bash', ruleContent: 'npm test' }],
-              behavior: 'allow',
-              destination,
-            })),
-          });
         const persistRule = vi.fn().mockResolvedValue(undefined);
         const executeSpy = vi.fn().mockResolvedValue({
           llmContent: 'ok',
@@ -2134,7 +2433,20 @@ describe('Session', () => {
         mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
         mockConfig.getOnPersistPermissionRule = vi.fn(() => persistRule);
         mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-        mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+        hookBus({
+          PermissionRequest: allowOutput({
+            updatedPermissions: [
+              'projectSettings',
+              'localSettings',
+              'userSettings',
+            ].map((destination) => ({
+              type: 'addRules',
+              rules: [{ toolName: 'Bash', ruleContent: 'npm test' }],
+              behavior: 'allow',
+              destination,
+            })),
+          }),
+        });
         mockChat.sendMessageStream = vi.fn().mockResolvedValue(
           createStreamWithChunks([
             {
@@ -2152,14 +2464,10 @@ describe('Session', () => {
           ]),
         );
 
-        try {
-          await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'run the tests' }],
-          });
-        } finally {
-          hookSpy.mockRestore();
-        }
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'run the tests' }],
+        });
 
         expect(mockClient.requestPermission).not.toHaveBeenCalled();
         expect(persistRule.mock.calls).toEqual(
@@ -2178,21 +2486,6 @@ describe('Session', () => {
     it('rejects permission-hook rewrites of unknown Plan shell commands', async () => {
       const rawCommand = "python -c 'print(1)'";
       const persistRule = vi.fn().mockResolvedValue(undefined);
-      const hookSpy = vi
-        .spyOn(core, 'firePermissionRequestHook')
-        .mockResolvedValue({
-          hasDecision: true,
-          shouldAllow: true,
-          updatedInput: { command: 'touch changed.txt' },
-          updatedPermissions: [
-            {
-              type: 'addRules',
-              rules: [{ toolName: 'WebFetch' }],
-              behavior: 'allow',
-              destination: 'userSettings',
-            },
-          ],
-        });
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const executeSpy = vi.fn();
       const invocation = {
@@ -2219,7 +2512,19 @@ describe('Session', () => {
       mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
       mockConfig.getOnPersistPermissionRule = vi.fn(() => persistRule);
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-      mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+      hookBus({
+        PermissionRequest: allowOutput({
+          updatedInput: { command: 'touch changed.txt' },
+          updatedPermissions: [
+            {
+              type: 'addRules',
+              rules: [{ toolName: 'WebFetch' }],
+              behavior: 'allow',
+              destination: 'userSettings',
+            },
+          ],
+        }),
+      });
       mockChat.sendMessageStream = vi.fn().mockResolvedValue(
         createStreamWithChunks([
           {
@@ -2237,14 +2542,10 @@ describe('Session', () => {
         ]),
       );
 
-      try {
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'inspect through wrapper' }],
-        });
-      } finally {
-        hookSpy.mockRestore();
-      }
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'inspect through wrapper' }],
+      });
 
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       expect(onConfirmSpy).toHaveBeenCalledWith(
@@ -2257,7 +2558,7 @@ describe('Session', () => {
       expect(persistRule).not.toHaveBeenCalled();
     });
 
-    it('rejects ACP shell args mutated while building the invocation', async () => {
+    it('blocks ACP shell args mutated into a write while building the invocation', async () => {
       const rawCommand = "python -c 'print(1)'";
       const executeSpy = vi.fn();
       const getConfirmationDetails = vi.fn();
@@ -2310,7 +2611,7 @@ describe('Session', () => {
         expect.anything(),
         expect.objectContaining({
           error: expect.objectContaining({
-            message: expect.stringContaining('exact invocation changed'),
+            message: expect.stringContaining('classified as state-modifying'),
           }),
         }),
       );
@@ -2379,10 +2680,21 @@ describe('Session', () => {
         prompt: [{ type: 'text', text: 'run wrapper' }],
       });
 
-      expect(onConfirmSpy).toHaveBeenCalledWith(
-        core.ToolConfirmationOutcome.Cancel,
-      );
       expect(executeSpy).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            functionResponse: expect.objectContaining({
+              response: {
+                error: expect.stringContaining(
+                  'selected unoffered option: proceed_always_project',
+                ),
+              },
+            }),
+          }),
+        ],
+        expect.objectContaining({ status: 'cancelled' }),
+      );
     });
 
     it('keeps ambient Shell cwd fixed after ACP approval is consumed', async () => {
@@ -2527,12 +2839,6 @@ describe('Session', () => {
     it('revalidates Plan shell context after a pending permission hook', async () => {
       const rawCommand = "python -c 'print(1)'";
       let revision = 4;
-      const hookSpy = vi
-        .spyOn(core, 'firePermissionRequestHook')
-        .mockImplementation(async () => {
-          revision++;
-          return { hasDecision: false };
-        });
       const executeSpy = vi.fn();
       const invocation = {
         params: { command: rawCommand },
@@ -2557,7 +2863,12 @@ describe('Session', () => {
       mockConfig.getApprovalModeRevision = vi.fn(() => revision);
       mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-      mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+      hookBus({
+        PermissionRequest: () => {
+          revision++;
+          return {};
+        },
+      });
       mockChat.sendMessageStream = vi.fn().mockResolvedValue(
         createStreamWithChunks([
           {
@@ -2575,14 +2886,10 @@ describe('Session', () => {
         ]),
       );
 
-      try {
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'inspect through wrapper' }],
-        });
-      } finally {
-        hookSpy.mockRestore();
-      }
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'inspect through wrapper' }],
+      });
 
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       expect(executeSpy).not.toHaveBeenCalled();
@@ -2624,6 +2931,7 @@ describe('Session', () => {
       // Mock a PermissionManager that denies the tool
       mockConfig.getPermissionManager = vi.fn().mockReturnValue({
         isToolEnabled: vi.fn().mockResolvedValue(false),
+        findMatchingDenyRule: vi.fn().mockReturnValue('write_file'),
       });
       mockChat.sendMessageStream = vi.fn().mockResolvedValue(
         createStreamWithChunks([
@@ -2651,8 +2959,16 @@ describe('Session', () => {
       expect(executeSpy).not.toHaveBeenCalled();
       // No permission dialog should have been opened
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
-      expect(addToolArgumentsAttributesSpy).not.toHaveBeenCalled();
-      expect(addToolCallResultAttributesSpy).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          error: expect.objectContaining({
+            message: expect.stringContaining(
+              'Matching deny rule: "write_file"',
+            ),
+          }),
+        }),
+      );
     });
 
     it.each([
@@ -2742,13 +3058,25 @@ describe('Session', () => {
       const buildSpy = vi.spyOn(mcpTool, 'build');
 
       mockToolRegistry.getTool.mockReturnValue(mcpTool);
+      mockToolRegistry.getPermissionAliases = vi.fn(
+        () => mcpTool.permissionAliases,
+      );
+      mockToolRegistry.getMcpToolIdentity = vi.fn(() => ({
+        serverName: mcpTool.serverName,
+        serverToolName: mcpTool.serverToolName,
+      }));
       mockConfig.getApprovalMode = vi
         .fn()
         .mockReturnValue(ApprovalMode.DEFAULT);
-      const isToolEnabled = vi.fn().mockResolvedValue(false);
-      mockConfig.getPermissionManager = vi
-        .fn()
-        .mockReturnValue({ isToolEnabled });
+      const pm = new core.PermissionManager({
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => ['mcp__foo.bar__search'],
+        getApprovalMode: () => ApprovalMode.DEFAULT,
+      });
+      pm.initialize();
+      const isToolEnabled = vi.spyOn(pm, 'isToolEnabled');
+      mockConfig.getPermissionManager = vi.fn().mockReturnValue(pm);
       mockChat.sendMessageStream = vi.fn().mockResolvedValue(
         createStreamWithChunks([
           {
@@ -2778,17 +3106,17 @@ describe('Session', () => {
       );
       // The L1 gate refused up front: the invocation was never built.
       expect(buildSpy).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          error: expect.objectContaining({
+            message: expect.stringContaining('mcp__foo.bar__search'),
+          }),
+        }),
+      );
     });
 
     it('respects permission-request hook allow decisions without opening ACP permission dialog', async () => {
-      const hookSpy = vi
-        .spyOn(core, 'firePermissionRequestHook')
-        .mockResolvedValue({
-          hasDecision: true,
-          shouldAllow: true,
-          updatedInput: { path: '/tmp/updated.txt' },
-          denyMessage: undefined,
-        });
       const executeSpy = vi.fn().mockResolvedValue({
         llmContent: 'ok',
         returnDisplay: 'ok',
@@ -2822,7 +3150,11 @@ describe('Session', () => {
         .mockReturnValue(ApprovalMode.DEFAULT);
       mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-      mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+      hookBus({
+        PermissionRequest: allowOutput({
+          updatedInput: { path: '/tmp/updated.txt' },
+        }),
+      });
       mockChat.sendMessageStream = vi.fn().mockResolvedValue(
         createStreamWithChunks([
           {
@@ -2840,14 +3172,10 @@ describe('Session', () => {
         ]),
       );
 
-      try {
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'run tool' }],
-        });
-      } finally {
-        hookSpy.mockRestore();
-      }
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'run tool' }],
+      });
 
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       expect(onConfirmSpy).toHaveBeenCalledWith(
@@ -2857,11 +3185,6 @@ describe('Session', () => {
       expect(tool.build).toHaveBeenCalledWith({ path: '/tmp/updated.txt' });
       expect(invocation.params).toEqual({ path: '/tmp/original.txt' });
       expect(executeSpy).toHaveBeenCalled();
-      expect(addToolArgumentsAttributesSpy).toHaveBeenCalledWith(
-        mockConfig,
-        expect.anything(),
-        { path: '/tmp/updated.txt' },
-      );
     });
 
     it.each([
@@ -2876,14 +3199,6 @@ describe('Session', () => {
       async (_label, revisionSource, expectsRevision) => {
         enableSessionWorkflowRevisionContext();
         let mode = ApprovalMode.PLAN;
-        const hookSpy = vi
-          .spyOn(core, 'firePermissionRequestHook')
-          .mockResolvedValue({
-            hasDecision: true,
-            shouldAllow: true,
-            updatedInput: { plan: 'Hook-replaced plan' },
-            denyMessage: undefined,
-          });
         const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
         const executeSpy = vi.fn().mockImplementation(async () => {
           const updatesBeforeExecute = vi
@@ -2922,7 +3237,11 @@ describe('Session', () => {
         mockConfig.getApprovalMode = vi.fn(() => mode);
         mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
         mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-        mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+        const hooks = hookBus({
+          PermissionRequest: allowOutput({
+            updatedInput: { plan: 'Hook-replaced plan' },
+          }),
+        });
         mockChat.sendMessageStream = vi.fn().mockResolvedValue(
           createStreamWithChunks([
             {
@@ -3013,14 +3332,11 @@ describe('Session', () => {
           session.clearActiveTodoPlanRevision();
         }
 
-        try {
-          await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'approve the plan' }],
-          });
-        } finally {
-          hookSpy.mockRestore();
-        }
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'approve the plan' }],
+        });
+        expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
 
         expect(mockClient.requestPermission).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -3242,10 +3558,12 @@ describe('Session', () => {
           executionStatus: 'not_started',
         }),
       );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
     });
 
     it('clears the captured revision when enter_plan_mode execution enters plan mode', async () => {
-      let mode = ApprovalMode.DEFAULT;
+      enableSessionWorkflowRevisionContext();
+      let mode = ApprovalMode.PLAN;
       const executeSpy = vi.fn().mockImplementation(async () => {
         mode = ApprovalMode.PLAN;
         return { llmContent: 'entered', returnDisplay: 'entered' };
@@ -3288,13 +3606,21 @@ describe('Session', () => {
       await session.sendUpdate({
         sessionUpdate: 'plan',
         entries: [
-          { content: 'Old cycle', priority: 'medium', status: 'pending' },
+          {
+            content: 'Old cycle',
+            priority: 'medium',
+            status: 'pending',
+            _meta: { qwenTodo: { id: 'old' } },
+          },
         ],
         _meta: {
+          qwenSessionWorkflow: true,
           qwenTodoPlan: { id: 'old-plan' },
           qwenTranscript: { planToolCallId: 'old-call' },
         },
       });
+      // Leaves Plan without the session's mode change, so the revision stays.
+      mode = ApprovalMode.DEFAULT;
 
       await session.prompt({
         sessionId: 'test-session-id',
@@ -3784,13 +4110,13 @@ describe('Session', () => {
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const setAutoModeDenialState = vi.fn();
       const invocation = {
-        params: { command: 'python -c "print(1)"' },
+        params: { command: 'rm /tmp/example' },
         getDefaultPermission: vi.fn().mockResolvedValue('ask'),
         getConfirmationDetails: vi.fn().mockResolvedValue({
           type: 'exec',
           title: 'Need permission',
-          command: 'python',
-          rootCommand: 'python',
+          command: 'rm /tmp/example',
+          rootCommand: 'rm',
           onConfirm: onConfirmSpy,
         }),
         getDescription: vi.fn().mockReturnValue('Run command'),
@@ -3831,14 +4157,13 @@ describe('Session', () => {
                 {
                   id: 'call-auto-fallback-hook-approved',
                   name: core.ToolNames.SHELL,
-                  args: { command: 'python -c "print(1)"' },
+                  args: { command: 'rm /tmp/example' },
                 },
               ],
             },
           },
         ]),
       );
-      debugLoggerWarnSpy.mockClear();
 
       await session.prompt({
         sessionId: 'test-session-id',
@@ -3859,11 +4184,6 @@ describe('Session', () => {
         });
         expect(executeSpy).toHaveBeenCalled();
       });
-      expect(debugLoggerWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Auto mode denial counters reset after fallback approval',
-        ),
-      );
     });
 
     it.each([
@@ -3877,7 +4197,7 @@ describe('Session', () => {
       },
       {
         label: 'destructive hook replacement',
-        command: 'python -c "print(1)"',
+        command: 'rm /tmp/example',
         state: { totalBlock: 20 },
         updatedInput: { command: 'git reset --hard' },
         allow: true,
@@ -3885,7 +4205,7 @@ describe('Session', () => {
       },
       {
         label: 'ordinary fallback hook allow',
-        command: 'python -c "print(1)"',
+        command: 'rm /tmp/example',
         state: { totalBlock: 20 },
         updatedInput: undefined,
         allow: true,
@@ -3913,23 +4233,21 @@ describe('Session', () => {
           },
         });
         mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-        mockConfig.getMessageBus = vi.fn().mockReturnValue({
-          request: vi.fn().mockResolvedValue({ success: true, output: {} }),
+        const hooks = hookBus({
+          PermissionRequest: {
+            hookSpecificOutput: {
+              decision: { behavior: allow ? 'allow' : 'deny', updatedInput },
+            },
+          },
         });
-        const permissionHook = vi
-          .spyOn(core, 'firePermissionRequestHook')
-          .mockResolvedValue({
-            hasDecision: true,
-            shouldAllow: allow,
-            updatedInput,
-          });
+        const asked: unknown[] = [];
         vi.mocked(mockClient.requestPermission)
           .mockReset()
           .mockImplementation(async (request) => {
-            expect(execute).not.toHaveBeenCalled();
-            expect(onConfirm).not.toHaveBeenCalled();
-            expect(request.toolCall.rawInput).toEqual({
-              command: 'git reset --hard',
+            asked.push({
+              ran: execute.mock.calls.length,
+              confirmed: onConfirm.mock.calls.length,
+              rawInput: request.toolCall.rawInput,
             });
             return {
               outcome: {
@@ -3944,9 +4262,17 @@ describe('Session', () => {
           prompt: [{ type: 'text', text: 'run tool' }],
         });
 
-        expect(permissionHook).toHaveBeenCalledOnce();
-        expect(mockClient.requestPermission).toHaveBeenCalledTimes(
-          asks ? 1 : 0,
+        expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
+        expect(asked).toEqual(
+          asks
+            ? [
+                {
+                  ran: 0,
+                  confirmed: 0,
+                  rawInput: { command: 'git reset --hard' },
+                },
+              ]
+            : [],
         );
         expect(execute).toHaveBeenCalledTimes(allow ? 1 : 0);
       },

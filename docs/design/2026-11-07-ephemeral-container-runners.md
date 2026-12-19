@@ -56,11 +56,17 @@ Each container
 └── its own HOME, working directory, temporary directory and npm cache
 ```
 
+In `dockerHost` mode the manager, its `GH_TOKEN`, state directory and log
+directory move to a separate trusted control machine; the execution host then
+holds only the Docker daemon and the containers.
+
 The manager keeps a configured number of slots, at most one container per slot.
 The Hangzhou trial ran ten slots at once; the hz4 deployment maintained thirty slots when this was written, and the capacity update below supersedes that count. It takes no webhook, schedules no PR
 itself, and introduces neither Kubernetes nor a database. GitHub assigns work by
-runner label. Each ECS runs its own manager against its local Docker socket,
-with a unique `poolId` and a per-host `slots` count. Hosts share the scheduling
+runner label. The manager runs one per host against its local Docker socket —
+or, when `dockerHost` is set, against a remote execution host's Docker daemon
+over SSH from a separate trusted control machine — with a unique `poolId` and a
+per-host `slots` count. Hosts share the scheduling
 labels; no central manager is needed. Display names use
 `ecs-qwen-<poolId>-<slot>-<suffix>` with two-digit slots and an
 eight-hex-character suffix, for example `ecs-qwen-hz4-ephemeral-01-1a2b3c4d`.
@@ -86,9 +92,12 @@ API's required permission. It is not restricted to runner operations alone.
 Fine-grained access can be unavailable for outside collaborators or under
 organization policy; a broader classic token requires an explicit decision.
 The PAT stays on the host, never in the config JSON or a job container. Host
-root and Docker administrators remain trusted. Rotate the credential file and
-restart the service before expiry; no GitHub App or organization runner
-permission is needed for repository-scoped runners.
+root and Docker administrators remain trusted in same-host mode; in `dockerHost`
+mode the manager, `GH_TOKEN`, state and logs live on the control machine, and
+the execution host's root and Docker administrators are outside the trust
+boundary. Rotate the credential file and restart the service before expiry; no
+GitHub App or organization runner permission is needed for repository-scoped
+runners.
 
 ## Ownership and lifecycle
 

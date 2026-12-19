@@ -29,6 +29,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertCleanBareCache,
   buildSafeGitEnv,
+  CACHE_DEPTH_META_NAME,
   clonePr,
   hasOwnershipMarker,
   isSafeRefName,
@@ -862,24 +863,53 @@ describe('verify-pr-clone withCacheLock & staging reaper', () => {
     ).toThrow(/timed out waiting for cache lock/);
   });
 
-  it('reaps only stale staging directories while preserving fresh ones and unrelated entries', () => {
+  it('reaps only stale dead/legacy staging directories while preserving live-PID dirs, fresh dirs, and backups', () => {
     const root = makeTempRoot();
-    const staleClone = join(root, '.verify-pr-clone-oldorphan');
+    const exited = spawnSync(process.execPath, ['-e', 'process.exit(0)'], {
+      encoding: 'utf8',
+    });
+    expect(exited.status).toBe(0);
+    const deadPid = exited.pid;
+
+    const staleLegacy = join(root, '.verify-pr-clone-oldorphan');
+    const staleDeadPid = join(root, `.verify-pr-clone-${deadPid}-abc123`);
+    const agedLiveStage = join(root, `.verify-pr-clone-${process.pid}-live1`);
+    const agedLiveBackup = join(
+      root,
+      `.verify-pr-clone-old-${process.pid}-live2`,
+    );
     const freshClone = join(root, '.verify-pr-clone-active');
     const keepDir = join(root, 'keep-me');
-    mkdirSync(staleClone);
-    mkdirSync(freshClone);
-    mkdirSync(keepDir);
+    for (const dir of [
+      staleLegacy,
+      staleDeadPid,
+      agedLiveStage,
+      agedLiveBackup,
+      freshClone,
+      keepDir,
+    ]) {
+      mkdirSync(dir);
+    }
     const past = new Date(Date.now() - 30 * 60 * 1000);
-    utimesSync(staleClone, past, past);
+    for (const dir of [
+      staleLegacy,
+      staleDeadPid,
+      agedLiveStage,
+      agedLiveBackup,
+    ]) {
+      utimesSync(dir, past, past);
+    }
 
     const removed = reapStaleStagingDirs(
       root,
-      ['.verify-pr-clone-'],
+      ['.verify-pr-clone-', '.verify-pr-clone-old-'],
       10 * 60 * 1000,
     );
-    expect(removed).toBe(1);
-    expect(existsSync(staleClone)).toBe(false);
+    expect(removed).toBe(2);
+    expect(existsSync(staleLegacy)).toBe(false);
+    expect(existsSync(staleDeadPid)).toBe(false);
+    expect(existsSync(agedLiveStage)).toBe(true);
+    expect(existsSync(agedLiveBackup)).toBe(true);
     expect(existsSync(freshClone)).toBe(true);
     expect(existsSync(keepDir)).toBe(true);
   });
@@ -912,21 +942,29 @@ describe('verify-pr-clone maybeCompactCache & swapIntoDestination', () => {
     expect(maybeCompactCache(cacheDir, spyRun)).toBe(false);
   });
 
-  it('restores the existing destination when the second rename fails during swap', () => {
+  it('restores the existing destination when the second rename fails and refreshes backup mtime', () => {
     const root = makeTempRoot();
     const dest = join(root, 'existing-dest');
-    const tmpDest = join(root, '.verify-pr-clone-stage');
+    const tmpDest = join(root, `.verify-pr-clone-${process.pid}-stage`);
     mkdirSync(dest, { recursive: true });
     writeFakeOwnershipMarker(dest);
     writeFileSync(join(dest, 'sentinel.txt'), 'original-dest');
+    const oldTime = new Date(Date.now() - 30 * 60 * 1000);
+    utimesSync(dest, oldTime, oldTime);
     mkdirSync(tmpDest, { recursive: true });
     writeFakeOwnershipMarker(tmpDest);
     writeFileSync(join(tmpDest, 'sentinel.txt'), 'new-dest');
 
     let renameCount = 0;
+    let backupPathObserved = null;
+    let backupAgeAtSwapMs = null;
     const failingSecondRename = (from, to) => {
       renameCount += 1;
+      if (renameCount === 1) {
+        backupPathObserved = to;
+      }
       if (renameCount === 2) {
+        backupAgeAtSwapMs = Date.now() - statSync(backupPathObserved).mtimeMs;
         throw Object.assign(new Error('simulated EIO'), { code: 'EIO' });
       }
       renameSync(from, to);
@@ -935,6 +973,10 @@ describe('verify-pr-clone maybeCompactCache & swapIntoDestination', () => {
     expect(() =>
       swapIntoDestination(tmpDest, dest, true, { rename: failingSecondRename }),
     ).toThrow(/simulated EIO/);
+    expect(backupPathObserved).toContain(
+      `.verify-pr-clone-old-${process.pid}-`,
+    );
+    expect(backupAgeAtSwapMs).toBeLessThan(5_000);
     expect(readFileSync(join(dest, 'sentinel.txt'), 'utf8')).toBe(
       'original-dest',
     );
@@ -1260,6 +1302,252 @@ describe('verify-pr-clone end-to-end with real git repositories', () => {
     expect(git(dest, ['rev-list', '--count', `${baseOid}..${headOid}`])).toBe(
       '55',
     );
+  });
+
+  it('fails closed when auto-deepen/unshallow fails to reach merge-base and recovers when unshallow succeeds', () => {
+    const root = makeTempRoot();
+    const remoteDir = join(root, 'deepen-fail-remote.git');
+    mkdirSync(remoteDir, { recursive: true });
+    git(remoteDir, ['init', '-q', '--bare']);
+    git(remoteDir, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+
+    // Build a 1+55+55 diverged repo rapidly via git fast-import.
+    const lines = [];
+    let mark = 1;
+    const addCommit = (ref, fromMark, msg, file, content) => {
+      const m = mark;
+      mark += 1;
+      lines.push(`commit ${ref}`);
+      lines.push(`mark :${m}`);
+      lines.push(`committer Test <test@example.com> ${1700000000 + m} +0000`);
+      lines.push(`data ${Buffer.byteLength(msg)}\n${msg}`);
+      if (fromMark) lines.push(`from :${fromMark}`);
+      lines.push(`M 100644 inline ${file}`);
+      lines.push(`data ${Buffer.byteLength(content)}\n${content}`);
+      return m;
+    };
+    const forkMark = addCommit('refs/heads/main', null, 'fork', 'r.txt', '0\n');
+    let mainMark = forkMark;
+    for (let i = 1; i <= 55; i += 1) {
+      mainMark = addCommit(
+        'refs/heads/main',
+        mainMark,
+        `m${i}`,
+        'm.txt',
+        `${i}\n`,
+      );
+    }
+    let prMark = forkMark;
+    for (let i = 1; i <= 55; i += 1) {
+      prMark = addCommit(
+        'refs/pull/201/head',
+        prMark,
+        `p${i}`,
+        'p.txt',
+        `${i}\n`,
+      );
+    }
+    lines.push('done\n');
+    const fi = spawnSync('git', ['-C', remoteDir, 'fast-import', '--quiet'], {
+      input: lines.join('\n'),
+      env: CLEAN_GIT_ENV,
+      encoding: 'utf8',
+    });
+    expect(fi.status, fi.stderr).toBe(0);
+    const baseOid = git(remoteDir, ['rev-parse', 'refs/heads/main']);
+    const headOid = git(remoteDir, ['rev-parse', 'refs/pull/201/head']);
+    const remoteUrl = pathToFileURL(remoteDir).href;
+
+    // 1. Both --deepen and --unshallow fail -> must fail closed (exit 3), not return ok:true.
+    const failCache = join(root, 'fail-deepen-cache.git');
+    const failDest = join(root, 'fail-deepen-dest');
+    const failRes = clonePr(
+      parseArgs([
+        '201',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        failDest,
+        '--head',
+        headOid,
+        '--base',
+        baseOid,
+        '--cache',
+        failCache,
+        '--remote-url',
+        remoteUrl,
+      ]),
+      {
+        run(command, args, opts) {
+          if (
+            command === 'git' &&
+            args.includes('fetch') &&
+            (args.some((a) => a.startsWith('--deepen=')) ||
+              args.includes('--unshallow'))
+          ) {
+            return { status: 128, stdout: '', stderr: 'fatal: network reset' };
+          }
+          return cleanRun(command, args, opts);
+        },
+      },
+    );
+    expect(failRes.ok).toBe(false);
+    expect(failRes.code).toBe(3);
+    expect(failRes.error).toMatch(/failed to deepen.*network reset/);
+
+    // 2. --deepen fails but fallback --unshallow succeeds -> clone succeeds with reachable merge-base.
+    const recoverCache = join(root, 'recover-unshallow-cache.git');
+    const recoverDest = join(root, 'recover-unshallow-dest');
+    const recoverRes = clonePr(
+      parseArgs([
+        '201',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        recoverDest,
+        '--head',
+        headOid,
+        '--base',
+        baseOid,
+        '--cache',
+        recoverCache,
+        '--remote-url',
+        remoteUrl,
+      ]),
+      {
+        run(command, args, opts) {
+          if (
+            command === 'git' &&
+            args.includes('fetch') &&
+            args.some((a) => a.startsWith('--deepen='))
+          ) {
+            return {
+              status: 128,
+              stdout: '',
+              stderr: 'fatal: deepen rejected',
+            };
+          }
+          return cleanRun(command, args, opts);
+        },
+      },
+    );
+    expect(recoverRes.ok, recoverRes.error).toBe(true);
+    expect(
+      git(recoverDest, ['rev-list', '--count', `${baseOid}..${headOid}`]),
+    ).toBe('55');
+  });
+
+  it('records deepened cache depth after --deepen=200 so a subsequent --depth 200 run is an offline cache-hit', () => {
+    const root = makeTempRoot();
+    const remoteDir = join(root, 'deep-history-remote.git');
+    mkdirSync(remoteDir, { recursive: true });
+    git(remoteDir, ['init', '-q', '--bare']);
+    git(remoteDir, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+
+    // Build 220 pre-fork commits + 55 main commits + 55 PR commits (275 total depth)
+    // so --depth=50 + --deepen=200 (250) finds the fork point while remaining shallow.
+    const lines = [];
+    let mark = 1;
+    const addCommit = (ref, fromMark, msg, file, content) => {
+      const m = mark;
+      mark += 1;
+      lines.push(`commit ${ref}`);
+      lines.push(`mark :${m}`);
+      lines.push(`committer Test <test@example.com> ${1700000000 + m} +0000`);
+      lines.push(`data ${Buffer.byteLength(msg)}\n${msg}`);
+      if (fromMark) lines.push(`from :${fromMark}`);
+      lines.push(`M 100644 inline ${file}`);
+      lines.push(`data ${Buffer.byteLength(content)}\n${content}`);
+      return m;
+    };
+    let cur = null;
+    for (let i = 1; i <= 220; i += 1) {
+      cur = addCommit('refs/heads/main', cur, `pre${i}`, 'pre.txt', `${i}\n`);
+    }
+    const forkMark = cur;
+    let mainMark = forkMark;
+    for (let i = 1; i <= 55; i += 1) {
+      mainMark = addCommit(
+        'refs/heads/main',
+        mainMark,
+        `m${i}`,
+        'm.txt',
+        `${i}\n`,
+      );
+    }
+    let prMark = forkMark;
+    for (let i = 1; i <= 55; i += 1) {
+      prMark = addCommit(
+        'refs/pull/202/head',
+        prMark,
+        `p${i}`,
+        'p.txt',
+        `${i}\n`,
+      );
+    }
+    lines.push('done\n');
+    const fi = spawnSync('git', ['-C', remoteDir, 'fast-import', '--quiet'], {
+      input: lines.join('\n'),
+      env: CLEAN_GIT_ENV,
+      encoding: 'utf8',
+    });
+    expect(fi.status, fi.stderr).toBe(0);
+
+    const baseOid = git(remoteDir, ['rev-parse', 'refs/heads/main']);
+    const headOid = git(remoteDir, ['rev-parse', 'refs/pull/202/head']);
+    const cacheDir = join(root, 'deep-history-cache.git');
+    const dest1 = join(root, 'deep-dest-1');
+    const dest2 = join(root, 'deep-dest-2');
+
+    // First default-depth run triggers --deepen=200, stays shallow, records depth 250.
+    const r1 = clonePr(
+      parseArgs([
+        '202',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        dest1,
+        '--head',
+        headOid,
+        '--base',
+        baseOid,
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        pathToFileURL(remoteDir).href,
+      ]),
+      { run: cleanRun },
+    );
+    expect(r1.ok, r1.error).toBe(true);
+    expect(existsSync(join(cacheDir, 'shallow'))).toBe(true);
+    expect(
+      readFileSync(join(cacheDir, CACHE_DEPTH_META_NAME), 'utf8').trim(),
+    ).toBe('250');
+
+    // Subsequent --depth 200 run against an offline URL must succeed as cache-hit.
+    const r2 = clonePr(
+      parseArgs([
+        '202',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        dest2,
+        '--head',
+        headOid,
+        '--base',
+        baseOid,
+        '--depth',
+        '200',
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        pathToFileURL(join(root, 'offline.git')).href,
+      ]),
+      { run: cleanRun },
+    );
+    expect(r2.ok, r2.error).toBe(true);
+    expect(r2.source).toBe('cache-hit');
+    expect(git(dest2, ['rev-parse', 'HEAD'])).toBe(headOid);
   });
 
   it('exercises the named-ref fallback deterministically when raw-OID fetch is rejected and fails closed on head drift', () => {

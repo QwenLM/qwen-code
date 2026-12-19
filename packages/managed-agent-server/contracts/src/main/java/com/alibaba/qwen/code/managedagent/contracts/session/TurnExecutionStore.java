@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 
 import java.time.Duration;
@@ -50,6 +52,9 @@ public interface TurnExecutionStore {
 
     /** The database time in epoch milliseconds, the clock every Turn lease and retry is stamped on. */
     public long databaseNow();
+
+    /** Reads a Turn and checks its dispatch lease against database time in one statement. */
+    public Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId);
 
     public List<DispatchTarget> findDispatchable(int limit);
 
@@ -191,6 +196,14 @@ public interface TurnExecutionStore {
             long fromSourceId, long retractionSourceId, String sourceBootId,
             String sourceEventEpoch, Long throughSourceId);
 
+    public default void retractHarnessTurnOutput(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch,
+            long fromSourceId, long retractionSourceId, String sourceBootId,
+            String sourceEventEpoch, Long throughSourceId, String messageId) {
+        retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch,
+                fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId);
+    }
+
     public void recordHarnessEvents(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch,
             List<HarnessEvent> events);
@@ -211,4 +224,12 @@ public interface TurnExecutionStore {
 
     public boolean failRecoveryBlockedTurn(String tenantId, String sessionId,
             String turnId, String owner, String message);
+
+    /**
+     * Merges sanitized Turn phase timings into {@code ma_turn.phase_timings_json} without
+     * altering Turn status, optimistic version, digests, or journal state.
+     */
+    default void mergeTurnPhaseTimings(String tenantId, String sessionId,
+            String turnId, TurnPhaseTimings timings) {
+    }
 }

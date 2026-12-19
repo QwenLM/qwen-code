@@ -177,4 +177,26 @@ describe('appendUnavailableComposerModels', () => {
       appendUnavailableComposerModels([{ id: 'qwen-plus', label: 'Plus' }]),
     ).toEqual([{ id: 'qwen-plus', label: 'Plus' }]);
   });
+
+  it('keeps provider hints for vendor attribution', () => {
+    expect(
+      appendUnavailableComposerModels([
+        {
+          id: 'deepseek-v4',
+          label: 'DeepSeek',
+          authType: 'anthropic',
+          baseUrl: 'https://relay.example',
+          envKey: 'DEEPSEEK_API_KEY',
+        },
+      ]),
+    ).toEqual([
+      {
+        id: 'deepseek-v4',
+        label: 'DeepSeek',
+        authType: 'anthropic',
+        baseUrl: 'https://relay.example',
+        envKey: 'DEEPSEEK_API_KEY',
+      },
+    ]);
+  });
 });

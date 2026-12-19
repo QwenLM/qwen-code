@@ -9,6 +9,11 @@
   animation: welcomeFadeIn 400ms ease-out;
 }
 
+.header[data-brand-only] {
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+
 @keyframes welcomeFadeIn {
   from {
     opacity: 0;

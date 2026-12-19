@@ -21,7 +21,7 @@ vi.mock('./theme.js', () => ({
   validateTheme: (...args: unknown[]) => mockValidateTheme(...args),
 }));
 
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   initializeI18n: (...args: unknown[]) => mockInitializeI18n(...args),
   resolveLanguageSetting: (settingsLang?: string) =>
     process.env['QWEN_CODE_LANG'] || settingsLang || 'auto',
@@ -31,16 +31,20 @@ const mockConnect = vi.fn();
 const mockGetInstance = vi.fn().mockResolvedValue({ connect: mockConnect });
 const mockLogIdeConnection = vi.fn();
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    IdeClient: { getInstance: () => mockGetInstance() },
-    IdeConnectionEvent: vi.fn().mockImplementation((type) => ({ type })),
-    IdeConnectionType: { START: 'start' },
-    logIdeConnection: (...args: unknown[]) => mockLogIdeConnection(...args),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/ide/ide-client.js', () => ({
+  IdeClient: {
+    getInstance: (...args: unknown[]) => mockGetInstance(...args),
+  },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/types.js', () => ({
+  IdeConnectionEvent: vi.fn().mockImplementation((type) => ({ type })),
+  IdeConnectionType: { START: 'start' },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/loggers.js', () => ({
+  logIdeConnection: (...args: unknown[]) => mockLogIdeConnection(...args),
+}));
 
 describe('initializeApp', () => {
   let mockConfig: {
@@ -294,7 +298,24 @@ describe('initializeApp', () => {
 
     await connectIdeForStartup(mockConfig as never);
 
-    expect(mockGetInstance).toHaveBeenCalled();
+    expect(mockGetInstance).toHaveBeenCalledWith({ sandboxed: false });
+    expect(mockConnect).toHaveBeenCalled();
+    expect(mockLogIdeConnection).toHaveBeenCalled();
+  });
+
+  it('should pass sandboxed option when connecting IDE under executionSandbox', async () => {
+    mockConfig.getIdeMode.mockReturnValue(true);
+    const sandboxedConfig = {
+      ...mockConfig,
+      getShellExecutionSandbox: vi.fn().mockReturnValue({
+        filesystem: 'workspace-write',
+        network: 'closed',
+      }),
+    };
+
+    await connectIdeForStartup(sandboxedConfig as never);
+
+    expect(mockGetInstance).toHaveBeenCalledWith({ sandboxed: true });
     expect(mockConnect).toHaveBeenCalled();
     expect(mockLogIdeConnection).toHaveBeenCalled();
   });

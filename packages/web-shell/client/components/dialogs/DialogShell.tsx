@@ -21,6 +21,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
+import {
+  delegateOverlayEscape,
+  hasOpenOverlay,
+  isImeComposingEscape,
+  isTopOverlay,
+  overlayStack,
+  registerOverlay,
+} from '../overlays/overlay-stack';
 import styles from './DialogShell.module.css';
 
 type DialogSize = 'sm' | 'md' | 'lg' | 'xl' | 'auto';
@@ -73,13 +81,11 @@ function getFocusable(container: HTMLElement | null): HTMLElement[] {
   );
 }
 
-const shellStack: object[] = [];
-
 export const DialogShellIdContext = createContext<object | null>(null);
 
 export function isTopDialogShellId(shellId: object | null): boolean {
   if (shellId === null) return true;
-  return shellStack[shellStack.length - 1] === shellId;
+  return isTopOverlay(shellId);
 }
 
 export function DialogShell({
@@ -123,45 +129,40 @@ export function DialogShell({
   );
   const backdropPressStartedRef = useRef(false);
   const backdropPressEndedRef = useRef(false);
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
+  const handledRadixEscapeRef = useRef<KeyboardEvent | null>(null);
+  const handleOverlayEscape = useCallback((event: KeyboardEvent) => {
+    if (handledRadixEscapeRef.current === event) return;
+    if (dismissibleRef.current) onCloseRef.current();
+  }, []);
   const shellIdRef = useRef<object | null>(null);
   if (shellIdRef.current === null) shellIdRef.current = {};
 
   useEffect(() => {
     const shellId = shellIdRef.current!;
-    shellStack.push(shellId);
-    const preserveImeEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        (!event.isComposing && event.keyCode !== 229) ||
-        !isTopDialogShellId(shellId)
-      ) {
-        return;
-      }
-      // Radix handles Escape on document capture and otherwise prevents the
-      // native IME cancellation. Mask it only for Radix, then restore it before
-      // the event continues to the focused input.
-      Object.defineProperty(event, 'key', {
-        configurable: true,
-        value: 'Process',
-      });
-      document.addEventListener(
-        'keydown',
-        (currentEvent) => {
-          if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-        },
-        { capture: true, once: true },
-      );
-    };
-    window.addEventListener('keydown', preserveImeEscape, { capture: true });
+    const unregisterOverlay = registerOverlay({
+      id: shellId,
+      band: 'modal',
+      dismissOnEscape: dismissibleRef.current,
+      preserveImeEscape: true,
+      onEscape: dismissibleRef.current ? handleOverlayEscape : undefined,
+    });
+    // Captured at mount: the caller's restore target (e.g. the row menu
+    // trigger) is already set by the gesture that opened this dialog.
+    const restoreTarget = modalRestoreFocusRef?.current ?? null;
 
     return () => {
-      window.removeEventListener('keydown', preserveImeEscape, {
-        capture: true,
-      });
-      const index = shellStack.indexOf(shellId);
-      if (index >= 0) shellStack.splice(index, 1);
-      if (shellStack.length === 0) {
-        previouslyFocused?.focus?.();
+      unregisterOverlay();
+      if (!hasOpenOverlay('modal')) {
+        // Prefer the caller's explicit restore target over whatever happened
+        // to be focused at mount, which for a menu-handoff dialog is the
+        // about-to-unmount menu item.
+        const target =
+          restoreTarget?.isConnected && !restoreTarget.hasAttribute('disabled')
+            ? restoreTarget
+            : previouslyFocused;
+        target?.focus?.();
         return;
       }
       const scopes = Array.from(
@@ -173,7 +174,14 @@ export function DialogShell({
       );
       (preferred ?? topPanel)?.focus();
     };
-  }, [previouslyFocused]);
+  }, [handleOverlayEscape, modalRestoreFocusRef, previouslyFocused]);
+
+  useEffect(() => {
+    overlayStack.update(shellIdRef.current!, {
+      dismissOnEscape: dismissible,
+      onEscape: dismissible ? handleOverlayEscape : undefined,
+    });
+  }, [dismissible, handleOverlayEscape]);
 
   const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     backdropPressStartedRef.current = event.target === event.currentTarget;
@@ -230,14 +238,19 @@ export function DialogShell({
           onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.defaultPrevented) return;
-            if (event.isComposing || event.keyCode === 229) {
+            if (isImeComposingEscape(event)) {
+              event.preventDefault();
               return;
             }
             if (!isTopDialogShellId(shellIdRef.current)) {
+              delegateOverlayEscape(event);
               return;
             }
             event.preventDefault();
-            if (dismissible) onCloseRef.current();
+            if (dismissible) {
+              handledRadixEscapeRef.current = event;
+              onCloseRef.current();
+            }
           }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();

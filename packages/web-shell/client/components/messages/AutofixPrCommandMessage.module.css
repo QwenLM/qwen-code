@@ -1,0 +1,75 @@
+.root {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.summary,
+.summaryButton {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.summaryButton {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.summaryButton:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--ring, var(--agent-blue-500, #4a9eff));
+  outline-offset: 2px;
+}
+
+.action {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.pr {
+  flex: 0 0 auto;
+  color: var(--agent-blue-500, #4a9eff);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--web-shell-text-xs, 12px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.chevron {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  stroke-width: 1.8;
+  transition: transform 120ms ease;
+}
+
+.summaryButton:hover .chevron,
+.summaryButton:focus-visible .chevron {
+  color: var(--foreground);
+}
+
+.chevronExpanded {
+  transform: rotate(180deg);
+}
+
+.raw {
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  color: inherit;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
