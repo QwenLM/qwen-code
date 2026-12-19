@@ -1461,32 +1461,28 @@ const constructed = vi.hoisted(
 const failingCwds = vi.hoisted(() => new Set<string>());
 
 describe('lightweight transcript replay config leases', () => {
-  vi.mock(
-    '@qwen-code/qwen-code-core/config/config.js',
-    async (importOriginal) => {
-      const actual = await importOriginal<Record<string, unknown>>();
-      class StubReplayConfig {
-        private readonly entry: { cwd: string; stopped: number };
-        constructor(params: { cwd: string }) {
-          this.entry = { cwd: params.cwd, stopped: 0 };
-          constructed.push(this.entry);
-        }
-        async initialize(): Promise<void> {
-          if (failingCwds.has(this.entry.cwd)) {
-            throw new Error('replay config initialize failed');
-          }
-        }
-        getToolRegistry() {
-          return {
-            stop: () => {
-              this.entry.stopped += 1;
-            },
-          };
+  vi.mock('@qwen-code/qwen-code-core/config/config.js', () => {
+    class StubReplayConfig {
+      private readonly entry: { cwd: string; stopped: number };
+      constructor(params: { cwd: string }) {
+        this.entry = { cwd: params.cwd, stopped: 0 };
+        constructed.push(this.entry);
+      }
+      async initialize(): Promise<void> {
+        if (failingCwds.has(this.entry.cwd)) {
+          throw new Error('replay config initialize failed');
         }
       }
-      return { ...actual, Config: StubReplayConfig };
-    },
-  );
+      getToolRegistry() {
+        return {
+          stop: () => {
+            this.entry.stopped += 1;
+          },
+        };
+      }
+    }
+    return { Config: StubReplayConfig };
+  });
 
   it('keeps an evicted registry alive until the last in-flight replay releases it', async () => {
     const { acquireLightweightTranscriptReplayConfig } = await import(
