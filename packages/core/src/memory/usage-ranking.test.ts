@@ -18,8 +18,14 @@ import { rankPrivateIndex } from './index-ranking.js';
 import {
   getUserAutoMemoryRoot,
   getAutoMemoryRoot,
+  getMemoryRootTrustedAnchor,
   clearAutoMemoryRootCache,
 } from './paths.js';
+import {
+  clearAutoMemoryScanCaches,
+  listTrustedMemoryMarkdownFilesCached,
+} from './recall-scan-cache.js';
+import { MIN_RACY_FILE_AGE_MS } from './memory-bootstrap-cache.js';
 import {
   scanAutoMemoryIndexDocumentsFromRoot,
   type ScannedAutoMemoryDocument,
@@ -49,6 +55,7 @@ usage_scenarios: [testing]
 hello`;
 beforeEach(async () => {
   clearAutoMemoryRootCache();
+  clearAutoMemoryScanCaches();
   base = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'memory-utility-')),
   );
@@ -444,4 +451,45 @@ it('records SearchMemoryTool search reads after success, skips explore/abort/tea
   const idleMgr = new MemoryManager();
   expect(await idleMgr.drain({ timeoutMs: 5_000 })).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
+});
+it('re-ranks from usage while the shared directory-listing cache stays warm', async () => {
+  const old = (now: number) => (now - 60 * 86_400_000) / 1000;
+  const now = Date.now();
+  await Promise.all(
+    Array.from({ length: 210 }, async (_, i) => {
+      const file = path.join(root, `t-${String(i).padStart(3, '0')}.md`);
+      await fs.writeFile(file, body);
+      await fs.utimes(file, old(now) - i, old(now) - i);
+    }),
+  );
+  // The listing cache only stores fingerprints for settled directories.
+  await new Promise((resolve) =>
+    setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 25),
+  );
+  const target = 't-209.md';
+  const scan = () => scanAutoMemoryIndexDocumentsFromRoot(root, 'user');
+  expect((await scan()).docs.some((d) => d.relativePath === target)).toBe(
+    false,
+  );
+
+  const listing = () =>
+    listTrustedMemoryMarkdownFilesCached(
+      root,
+      getMemoryRootTrustedAnchor(root),
+      'MEMORY.md',
+      { followRootSymlink: true },
+    );
+  await listing();
+  expect((await listing()).cacheHit).toBe(true);
+  const dirBefore = await fs.stat(root);
+
+  const r = new MemoryUsageRecorder();
+  r.record(config, path.join(root, target), 'read');
+  await flushMemoryUsage();
+
+  // Usage-only change: no topic or directory mutation, so the listing cache
+  // must still serve the scan while ranking picks up the new read.
+  expect((await fs.stat(root)).mtimeMs).toBe(dirBefore.mtimeMs);
+  expect((await listing()).cacheHit).toBe(true);
+  expect((await scan()).docs.some((d) => d.relativePath === target)).toBe(true);
 });
