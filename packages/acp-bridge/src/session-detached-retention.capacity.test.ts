@@ -89,7 +89,7 @@ describe('detached retention capacity resolution', () => {
     );
     const source = fs.readFileSync(sourcePath, 'utf8');
     expect(source).not.toMatch(/^\s*import\s+/mu);
-    expect(source).not.toMatch(/^\s*export\s+[^\n]*\bfrom\s/mu);
+    expect(source).not.toMatch(/^\s*export\b[^;]*?\bfrom\s*['"]/mu);
     expect(source).not.toMatch(/\bimport\s*\(/u);
     expect(source).not.toMatch(/require\s*\(/u);
   });
