@@ -51,8 +51,8 @@ import { useSettings } from '../../contexts/SettingsContext.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 
 import {
-  escapeAnsiCtrlCodes,
   sanitizeTerminalText,
+  sanitizeTerminalLine,
   getCachedStringWidth,
   sanitizeMultilineForDisplay,
   toCodePoints,
@@ -466,9 +466,9 @@ const SubagentExecutionRenderer: React.FC<{
 }> = ({ data, availableHeight, childWidth, config, isFocused }) => {
   if (data.pendingConfirmation && isFocused) {
     // `subagentName` is user-authored / model-chosen and may carry
-    // ANSI control sequences; escape before rendering into Ink Text
-    // (matches LiveAgentPanel + SubagentScrollbackSummary).
-    const agentLabel = escapeAnsiCtrlCodes(data.subagentName || 'agent');
+    // ANSI sequences or a bare newline; flatten it to one row before
+    // rendering into the header (matches the inline row's filter).
+    const agentLabel = sanitizeTerminalLine(data.subagentName || 'agent');
     // Reserve height for everything this component renders above the
     // confirmation prompt — the "Approval requested by" header (1 line)
     // plus one sibling line per prior call — out of the confirmation's
@@ -507,9 +507,9 @@ const SubagentExecutionRenderer: React.FC<{
   }
   if (data.pendingConfirmation) {
     // `subagentName` is user-authored / model-chosen and may carry
-    // ANSI control sequences; escape before rendering into Ink Text
-    // (matches LiveAgentPanel + SubagentScrollbackSummary).
-    const agentLabel = escapeAnsiCtrlCodes(data.subagentName || 'agent');
+    // ANSI sequences or a bare newline; flatten it to one row before
+    // rendering into the queued-approval line.
+    const agentLabel = sanitizeTerminalLine(data.subagentName || 'agent');
     return (
       <Box paddingLeft={1}>
         <Text color={theme.text.secondary} dimColor>
@@ -592,15 +592,17 @@ const SubagentScrollbackSummary: React.FC<{
   // the agent emitted on failure. All can carry terminal control
   // sequences that would otherwise bleed through Ink's `<Text>` and
   // corrupt scrollback chrome — same threat model as the panel rows
-  // and HistoryItemDisplay's user-facing content.
+  // and HistoryItemDisplay's user-facing content. This is the one-row
+  // scrollback summary, so a surviving line break must not paint a
+  // second row: use the line sanitizer, not the ANSI-only escaper.
   const tail = parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
   const typePrefix = data.subagentName
-    ? `${escapeAnsiCtrlCodes(data.subagentName)}: `
+    ? `${sanitizeTerminalLine(data.subagentName)}: `
     : '';
-  const safeDescription = escapeAnsiCtrlCodes(data.taskDescription ?? '');
+  const safeDescription = sanitizeTerminalLine(data.taskDescription ?? '');
   const reason =
     data.status !== 'completed' && data.terminateReason
-      ? ` · ${escapeAnsiCtrlCodes(data.terminateReason)}`
+      ? ` · ${sanitizeTerminalLine(data.terminateReason)}`
       : '';
   return (
     <Box paddingLeft={1}>
