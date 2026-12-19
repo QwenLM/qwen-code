@@ -35,7 +35,7 @@ export function executionSandboxPolicyBinding(
   policy: ExecutionSandboxSettings,
 ): string {
   return JSON.stringify([
-    policy.backend ?? null,
+    policy.backend ?? 'auto',
     policy.filesystem,
     policy.network,
   ]);

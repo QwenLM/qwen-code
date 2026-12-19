@@ -398,28 +398,31 @@ describe('ACP agent under tools.executionSandbox', () => {
     ).rejects.toThrow('does not support managed ACP runtime');
   });
 
-  it('initializes when the policy qwen serve pinned still matches its own', async () => {
-    const argv = { acp: true } as unknown as CliArgs;
-    process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV] =
-      executionSandboxPolicyBinding({
-        backend: 'auto',
-        filesystem: 'workspace-write',
-        network: 'closed',
-      });
-    try {
-      const runPromise = runAcpAgent(bootstrap.config, settings, argv);
-      await vi.waitFor(() => expect(transport.agent).toBeDefined());
-      await expect(
-        transport.agent!.initialize({ protocolVersion: 1 }),
-      ).resolves.toMatchObject({
-        agentCapabilities: { mcpCapabilities: { sse: false, http: false } },
-      });
-      transport.close();
-      await runPromise;
-    } finally {
-      delete process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV];
-    }
-  });
+  it.each([{}, { backend: 'auto' as const }])(
+    'initializes when the daemon pins %j and the ACP child resolves auto',
+    async (backend) => {
+      const argv = { acp: true } as unknown as CliArgs;
+      process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV] =
+        executionSandboxPolicyBinding({
+          ...backend,
+          filesystem: 'workspace-write',
+          network: 'closed',
+        });
+      try {
+        const runPromise = runAcpAgent(bootstrap.config, settings, argv);
+        await vi.waitFor(() => expect(transport.agent).toBeDefined());
+        await expect(
+          transport.agent!.initialize({ protocolVersion: 1 }),
+        ).resolves.toMatchObject({
+          agentCapabilities: { mcpCapabilities: { sse: false, http: false } },
+        });
+        transport.close();
+        await runPromise;
+      } finally {
+        delete process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV];
+      }
+    },
+  );
 
   it('refuses initialize when the operator policy drifted after the daemon pinned it', async () => {
     const argv = { acp: true } as unknown as CliArgs;
