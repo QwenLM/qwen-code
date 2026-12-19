@@ -7,20 +7,28 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as acpBridge from '@qwen-code/acp-bridge/bridge';
 import {
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+  type HttpAcpBridge,
   type SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import * as telemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
 } from '../acp-session-bridge.js';
+import { resetServeFastPathHomeEnvBootstrapForTesting } from '../fast-path-settings.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import type { DaemonInbox } from '../inbox/collector.js';
 import * as inboxModel from '../inbox/conversation-model.js';
 import { computePrEventId } from '../inbox/runtime-adapter.js';
+import { runQwenServe } from '../run-qwen-serve.js';
+import * as serverModule from '../server.js';
 import { createServeApp } from '../server.js';
 import { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
@@ -29,6 +37,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import { withAutofixWatchIdentityLock } from './autofix-watch-ownership.js';
 import { PrRepairModelRouter } from './pr-repair-model-router.js';
 import {
   DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
@@ -36,6 +45,7 @@ import {
   resolvePrWatchSubscription,
   resolveSessionPrWatchConfig,
 } from './pr-watch-config.js';
+import * as prWatchDepsModule from './pr-watch-deps.js';
 import { createPrWatchDeps } from './pr-watch-deps.js';
 import { SessionArchiveCoordinator } from './session-archive.js';
 
@@ -80,29 +90,17 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
         mergeable: 'conflicting',
       },
     };
+    const mkRow = (sessionId: string, prs: SessionPrInfo[]) => ({
+      sessionId,
+      workspaceCwd,
+      hasActivePrompt: false,
+      pendingPromptCount: 0,
+      activeWorkState: 'idle' as const,
+      prs,
+    });
     const summaries = new Map([
-      [
-        SESSION_A,
-        {
-          sessionId: SESSION_A,
-          workspaceCwd,
-          hasActivePrompt: false,
-          pendingPromptCount: 0,
-          activeWorkState: 'idle' as const,
-          prs: [],
-        },
-      ],
-      [
-        SESSION_B,
-        {
-          sessionId: SESSION_B,
-          workspaceCwd,
-          hasActivePrompt: false,
-          pendingPromptCount: 0,
-          activeWorkState: 'idle' as const,
-          prs: [conflictPr],
-        },
-      ],
+      [SESSION_A, mkRow(SESSION_A, [])],
+      [SESSION_B, mkRow(SESSION_B, [conflictPr])],
     ]);
     const sendPrompt = vi.fn(async (_sid, _req, _sig, callOpts) => {
       callOpts?.onPromptAdmitted?.();
@@ -123,7 +121,6 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
       setSessionModel,
       permissionPolicy: { getSnapshot: () => ({ mode: 'default' }) },
     } as unknown as AcpSessionBridge;
-
     const runtime = {
       workspaceId: 'ws-primary',
       workspaceCwd,
@@ -135,8 +132,26 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
       routeFileSystemFactory: {},
       generationGuard: createWorkspaceGenerationGuard(),
     } as unknown as WorkspaceRuntime;
-
     return { runtime, conflictPr, sendPrompt, setSessionModel };
+  }
+
+  function makeServeOpts(workspace: string, port: number) {
+    return {
+      hostname: '127.0.0.1',
+      port,
+      mode: 'http-bridge' as const,
+      workspace,
+      requireAuth: true,
+      token: TOKEN,
+    };
+  }
+
+  function writeQwenSettings(qwenHome: string, data: Record<string, unknown>) {
+    mkdirSync(qwenHome, { recursive: true });
+    writeFileSync(path.join(qwenHome, 'settings.json'), JSON.stringify(data));
+    process.env['QWEN_HOME'] = qwenHome;
+    resetServeFastPathHomeEnvBootstrapForTesting();
+    settingsRuntime.resetHomeEnvBootstrapForTesting();
   }
 
   it('wires a shared PrRepairModelRouter into both /autofix-pr/start and Inbox /execute with cross-route cooldown sharing', async () => {
@@ -168,25 +183,19 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
       }),
     );
 
-    const fakeQwenHome = path.join(fakeHome, '.qwen');
-    mkdirSync(fakeQwenHome, { recursive: true });
-    writeFileSync(
-      path.join(fakeQwenHome, 'settings.json'),
-      JSON.stringify({
-        modelProviders: {
-          openai: [
-            {
-              id: 'planner-model',
-              name: 'planner-model',
-              baseUrl: 'https://example.invalid/v1',
-              envKey: 'TEST_WIRING_KEY',
-            },
-          ],
-        },
-        model: { name: 'planner-model' },
-      }),
-    );
-    process.env['QWEN_HOME'] = fakeQwenHome;
+    writeQwenSettings(path.join(fakeHome, '.qwen'), {
+      modelProviders: {
+        openai: [
+          {
+            id: 'planner-model',
+            name: 'planner-model',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'TEST_WIRING_KEY',
+          },
+        ],
+      },
+      model: { name: 'planner-model' },
+    });
 
     const switchLog: string[] = [];
     const { runtime, conflictPr, sendPrompt, setSessionModel } =
@@ -210,34 +219,36 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
     const serveAppLifecycle = new ServeAppLifecycleController();
     serveAppLifecycle.bindListenerless();
 
-    const app = createServeApp(
-      {
-        hostname: '127.0.0.1',
-        port: 4189,
-        mode: 'http-bridge',
-        workspace: ws,
-        requireAuth: true,
-        token: TOKEN,
-      },
-      undefined,
-      {
-        workspaceRegistry: registry,
-        bridge: runtime.bridge,
-        serveAppLifecycle,
-        autofixFleet: gate,
-        repairModelRouter: router,
-        modelSelectionBaseEnv: { TEST_WIRING_KEY: 'sk-test-wiring' },
-      },
-    );
+    const app = createServeApp(makeServeOpts(ws, 4189), undefined, {
+      workspaceRegistry: registry,
+      bridge: runtime.bridge,
+      serveAppLifecycle,
+      autofixFleet: gate,
+      repairModelRouter: router,
+      modelSelectionBaseEnv: { TEST_WIRING_KEY: 'sk-test-wiring' },
+    });
+
+    const postJson = (
+      targetApp: ReturnType<typeof createServeApp>,
+      port: number,
+      urlPath: string,
+      body: Record<string, unknown>,
+    ) =>
+      request(targetApp)
+        .post(urlPath)
+        .set('Host', `127.0.0.1:${port}`)
+        .set('Authorization', `Bearer ${TOKEN}`)
+        .send(body);
 
     try {
       // 1. Watch-start route with omitted modelServiceId uses the shared repair pool,
       // fails over 429 ch-a -> ch-b, and places ch-a into cooldown.
-      const startRes = await request(app)
-        .post(`/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`)
-        .set('Host', '127.0.0.1:4189')
-        .set('Authorization', `Bearer ${TOKEN}`)
-        .send({ prUrl: 'https://github.com/org/repo/pull/78' });
+      const startRes = await postJson(
+        app,
+        4189,
+        `/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`,
+        { prUrl: 'https://github.com/org/repo/pull/78' },
+      );
       expect(startRes.status).toBe(200);
       expect(startRes.body.modelServiceId).toBe('deepseek-flash(ch-b)');
       expect(switchLog).toEqual([
@@ -265,18 +276,11 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
         | undefined;
       expect(typeof plannerModelId).toBe('string');
 
-      const analyzeRes = await request(app)
-        .post('/daemon/inbox/agent')
-        .set('Host', '127.0.0.1:4189')
-        .set('Authorization', `Bearer ${TOKEN}`)
-        .send({
-          modelServiceId: plannerModelId,
-          question: 'triage conflicts',
-        });
-      expect({
-        status: analyzeRes.status,
-        body: analyzeRes.body,
-      }).toMatchObject({ status: 200 });
+      const analyzeRes = await postJson(app, 4189, '/daemon/inbox/agent', {
+        modelServiceId: plannerModelId,
+        question: 'triage conflicts',
+      });
+      expect(analyzeRes.status).toBe(200);
       expect(analyzeRes.body.actions).toEqual([
         expect.objectContaining({
           kind: 'dispatch_playbook',
@@ -285,43 +289,29 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
       ]);
       const actionId = analyzeRes.body.actions[0].actionId as string;
 
-      const execRes = await request(app)
-        .post('/daemon/inbox/agent/execute')
-        .set('Host', '127.0.0.1:4189')
-        .set('Authorization', `Bearer ${TOKEN}`)
-        .send({ actionIds: [actionId], confirmed: true });
-      expect(execRes.status).toBe(200);
-      expect(execRes.body.results).toHaveLength(1);
-      expect(execRes.body.results[0]).toMatchObject({
-        actionId,
-        status: 'succeeded',
+      const execRes = await postJson(app, 4189, '/daemon/inbox/agent/execute', {
+        actionIds: [actionId],
+        confirmed: true,
       });
+      expect(execRes.status).toBe(200);
+      expect(execRes.body.results).toEqual([
+        expect.objectContaining({ actionId, status: 'succeeded' }),
+      ]);
       expect(switchLog).toEqual([`${SESSION_B}:deepseek-flash(ch-b)`]);
       expect(sendPrompt).toHaveBeenCalledTimes(2);
 
       // 3. Control arm: createServeApp without repairModelRouter performs zero model switches.
       const controlRuntime = makeTestRuntime(ws, prUrl, async () => ({}));
-      const controlRegistry = createWorkspaceRegistry([controlRuntime.runtime]);
-      const controlApp = createServeApp(
-        {
-          hostname: '127.0.0.1',
-          port: 4190,
-          mode: 'http-bridge',
-          workspace: ws,
-          requireAuth: true,
-          token: TOKEN,
-        },
-        undefined,
-        {
-          workspaceRegistry: controlRegistry,
-          bridge: controlRuntime.runtime.bridge,
-        },
+      const controlApp = createServeApp(makeServeOpts(ws, 4190), undefined, {
+        workspaceRegistry: createWorkspaceRegistry([controlRuntime.runtime]),
+        bridge: controlRuntime.runtime.bridge,
+      });
+      const controlRes = await postJson(
+        controlApp,
+        4190,
+        `/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`,
+        { prUrl: 'https://github.com/org/repo/pull/79' },
       );
-      const controlRes = await request(controlApp)
-        .post(`/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`)
-        .set('Host', '127.0.0.1:4190')
-        .set('Authorization', `Bearer ${TOKEN}`)
-        .send({ prUrl: 'https://github.com/org/repo/pull/79' });
       expect(controlRes.status).toBe(200);
       expect(controlRes.body.modelServiceId).toBeUndefined();
       expect(controlRuntime.setSessionModel).not.toHaveBeenCalled();
@@ -339,39 +329,33 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
         },
       });
       router.recordPrOutcome('github.com/org/repo#77', 'failed');
-      const deps1 = createPrWatchDeps({
+      const watchBase = {
         workspaceRegistry: registry,
         subscription,
         wakeDormant: false,
         hostedGithubChannels: () => [],
         archiveCoordinator: () => new SessionArchiveCoordinator(),
         restore: async () => ({
-          kind: 'restored',
+          kind: 'restored' as const,
           clientId: 'c1',
           session: { sessionId: SESSION_A } as never,
         }),
-        locks: new PathMutexRegistry(),
         autofixPr,
         repairModelRouter: router,
+      };
+      const deps1 = createPrWatchDeps({
+        ...watchBase,
+        locks: new PathMutexRegistry(),
       });
       const deps2 = createPrWatchDeps({
-        workspaceRegistry: registry,
-        subscription,
-        wakeDormant: false,
-        hostedGithubChannels: () => [],
-        archiveCoordinator: () => new SessionArchiveCoordinator(),
-        restore: async () => ({
-          kind: 'restored',
-          clientId: 'c1',
-          session: { sessionId: SESSION_A } as never,
-        }),
+        ...watchBase,
         locks: deps1.watch.locks,
-        autofixPr,
         autofixCentralDriver: deps1.autofixCentralDriver,
-        repairModelRouter: router,
       });
-      expect(deps1.repairModelRouter).toBe(router);
-      expect(deps2.repairModelRouter).toBe(router);
+      expect([deps1.repairModelRouter, deps2.repairModelRouter]).toEqual([
+        router,
+        router,
+      ]);
       expect(
         deps2.repairModelRouter?.isChannelInCooldown('deepseek-flash(ch-a)'),
       ).toBe(true);
@@ -384,6 +368,111 @@ describe('createServeApp & createPrWatchDeps repair model production wiring', ()
     } finally {
       gate.dispose();
       await serveAppLifecycle.close();
+    }
+  });
+
+  it('holds switchingPrKeys across Phase-2 pidfile lock and pins runQwenServe boot wiring', async () => {
+    const ws = makeTmpDir('repair-p2-ws-');
+    const fakeHome = makeTmpDir('repair-p2-home-');
+    const fakeQwenHome = path.join(fakeHome, '.qwen');
+    writeQwenSettings(fakeQwenHome, {});
+
+    // Part A: Phase-2 guard blocks concurrent start with different model while req1 waits on pidfile lock.
+    const switches: string[] = [];
+    let markSwitched!: () => void;
+    const switched = new Promise<void>((r) => (markSwitched = r));
+    const { runtime, sendPrompt } = makeTestRuntime(
+      ws,
+      'https://github.com/o/r/pull/81',
+      async (_s, req) => {
+        switches.push(req.modelId);
+        markSwitched();
+        return {};
+      },
+    );
+    const app = createServeApp(makeServeOpts(ws, 4191), undefined, {
+      workspaceRegistry: createWorkspaceRegistry([runtime]),
+      bridge: runtime.bridge,
+    });
+    const pr = { host: 'github.com', repo: 'o/r', number: 81 };
+    let releaseLock!: () => void;
+    const lockHeld = new Promise<void>((r) => (releaseLock = r));
+    let markLocked!: () => void;
+    const locked = new Promise<void>((r) => (markLocked = r));
+    const holder = withAutofixWatchIdentityLock(pr, async () => {
+      markLocked();
+      await lockHeld;
+    });
+    await locked;
+    const url = `/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`;
+    const sendStart = (modelServiceId: string) =>
+      request(app)
+        .post(url)
+        .set('Host', '127.0.0.1:4191')
+        .set('Authorization', `Bearer ${TOKEN}`)
+        .send({ prUrl: 'https://github.com/o/r/pull/81', modelServiceId });
+    const req1 = sendStart('model-a(ch1)').then((r) => r);
+    await switched;
+    const req2 = await sendStart('model-b(ch2)');
+    expect([req2.status, req2.body.code]).toEqual([409, 'autofix_pr_busy']);
+    expect(switches).toEqual(['model-a(ch1)']);
+    releaseLock();
+    await holder;
+    expect((await req1).status).toBe(200);
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+
+    // Part B: runQwenServe boot wires the exact same PrRepairModelRouter into createServeApp and createPrWatchDeps.
+    writeQwenSettings(fakeQwenHome, {
+      serve: {
+        autofixPr: {
+          centralDriver: true,
+          repair: { modelServiceId: 'deepseek-flash(boot-a)' },
+        },
+      },
+    });
+    vi.spyOn(telemetryConfig, 'resolveTelemetrySettings').mockResolvedValue({
+      enabled: false,
+      sensitiveSpanAttributeMaxLength: 1024 * 1024,
+    });
+    vi.spyOn(trustedFoldersRuntime, 'getWorkspaceTrustStatus').mockReturnValue({
+      effective: { state: 'trusted' },
+    } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockReturnValue({
+      mandatoryLeaseAttested: true,
+      shutdown: vi.fn().mockResolvedValue(undefined),
+      killAllSync: vi.fn(),
+      getAllSessions: vi.fn().mockReturnValue([]),
+      publishWorkspaceEvent: vi.fn(),
+      getEventRing: vi.fn().mockReturnValue({ getAll: () => [] }),
+      preheat: vi.fn().mockResolvedValue(undefined),
+      isChannelLive: vi.fn().mockReturnValue(true),
+    } as unknown as HttpAcpBridge);
+    const appSpy = vi.spyOn(serverModule, 'createServeApp');
+    const watchSpy = vi.spyOn(prWatchDepsModule, 'createPrWatchDeps');
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: ws,
+        token: TOKEN,
+        serveWebShell: false,
+      },
+      { preheatBridge: false, daemonLogBaseDir: path.join(fakeHome, 'debug') },
+    );
+    try {
+      const appRouter = appSpy.mock.calls[0]?.[2]?.repairModelRouter;
+      expect(appRouter).toBeInstanceOf(PrRepairModelRouter);
+      expect(appRouter?.isConfigured()).toBe(true);
+      await vi.waitFor(async () => {
+        await appSpy.mock.calls[0]?.[2]?.getPrWatchDiagnostics?.();
+        expect(watchSpy).toHaveBeenCalled();
+      });
+      expect(watchSpy.mock.calls[0]?.[0]?.repairModelRouter).toBe(appRouter);
+    } finally {
+      await handle.close();
+      resetServeFastPathHomeEnvBootstrapForTesting();
+      settingsRuntime.resetHomeEnvBootstrapForTesting();
     }
   });
 });

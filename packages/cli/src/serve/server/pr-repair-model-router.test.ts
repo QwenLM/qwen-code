@@ -73,52 +73,39 @@ function makeStatusError(
 
 describe('classifyRepairModelFailure', () => {
   it('classifies 403, 429, 5xx, overload, and unregistered errors as failover-eligible', () => {
-    expect(
-      classifyRepairModelFailure(makeStatusError('Forbidden', { status: 403 })),
-    ).toBe('quota_exhausted');
-    expect(
-      classifyRepairModelFailure(
-        makeStatusError('Quota exceeded', { code: 'insufficient_quota' }),
-      ),
-    ).toBe('quota_exhausted');
-    expect(
-      classifyRepairModelFailure(
-        makeStatusError('Too many requests', { status: 429 }),
-      ),
-    ).toBe('rate_limited');
-    expect(
-      classifyRepairModelFailure(makeStatusError('Concurrency limit reached')),
-    ).toBe('rate_limited');
-    expect(
-      classifyRepairModelFailure(
-        makeStatusError('Upstream failed', { status: 503 }),
-      ),
-    ).toBe('transient_server_error');
-    expect(
-      classifyRepairModelFailure(
-        makeStatusError('Overloaded', { status: 529 }),
-      ),
-    ).toBe('transient_server_error');
-    expect(
-      classifyRepairModelFailure(
-        makeStatusError('Nested failure', {
-          cause: makeStatusError('Gateway failed', { statusCode: 502 }),
-        }),
-      ),
-    ).toBe('transient_server_error');
-    expect(
-      classifyRepairModelFailure(new Error('HTTP 504 Gateway Timeout')),
-    ).toBe('transient_server_error');
-    expect(
-      classifyRepairModelFailure(
-        makeStatusError('Model missing', { code: 'model_not_found' }),
-      ),
-    ).toBe('model_not_registered');
-
-    expect(isRepairFailoverEligible('quota_exhausted')).toBe(true);
-    expect(isRepairFailoverEligible('rate_limited')).toBe(true);
-    expect(isRepairFailoverEligible('transient_server_error')).toBe(true);
-    expect(isRepairFailoverEligible('model_not_registered')).toBe(true);
+    const cases: Array<[Error, ReturnType<typeof classifyRepairModelFailure>]> =
+      [
+        [makeStatusError('Forbidden', { status: 403 }), 'quota_exhausted'],
+        [
+          makeStatusError('Quota exceeded', { code: 'insufficient_quota' }),
+          'quota_exhausted',
+        ],
+        [makeStatusError('Too many requests', { status: 429 }), 'rate_limited'],
+        [makeStatusError('Concurrency limit reached'), 'rate_limited'],
+        [
+          makeStatusError('Upstream failed', { status: 503 }),
+          'transient_server_error',
+        ],
+        [
+          makeStatusError('Overloaded', { status: 529 }),
+          'transient_server_error',
+        ],
+        [
+          makeStatusError('Nested failure', {
+            cause: makeStatusError('Gateway failed', { statusCode: 502 }),
+          }),
+          'transient_server_error',
+        ],
+        [new Error('HTTP 504 Gateway Timeout'), 'transient_server_error'],
+        [
+          makeStatusError('Model missing', { code: 'model_not_found' }),
+          'model_not_registered',
+        ],
+      ];
+    for (const [err, expected] of cases) {
+      expect(classifyRepairModelFailure(err)).toBe(expected);
+      expect(isRepairFailoverEligible(expected)).toBe(true);
+    }
   });
 
   it('keeps aborts, session errors, and unrelated errors non-failover', () => {
@@ -451,17 +438,17 @@ describe('PrRepairModelRouter', () => {
     });
     expect(setSpy).not.toHaveBeenCalled();
 
-    // Explicit override rejecting control chars.
-    const invalidExplicit = await router.selectAndApplySessionModel({
-      runtime: {},
-      sessionId: 's1',
-      explicitModelServiceId: 'bad\nmodel(openai)',
-      setSessionModel: setSpy,
-    });
-    expect(invalidExplicit).toMatchObject({
-      applied: false,
-      reason: 'invalid_model_service_id',
-    });
+    // Explicit override rejecting control chars and oversized padded strings.
+    for (const bad of ['bad\nmodel(openai)', ' '.repeat(513) + 'a']) {
+      expect(
+        await router.selectAndApplySessionModel({
+          runtime: {},
+          sessionId: 's1',
+          explicitModelServiceId: bad,
+          setSessionModel: setSpy,
+        }),
+      ).toMatchObject({ applied: false, reason: 'invalid_model_service_id' });
+    }
 
     // Explicit override with registered model succeeds directly.
     const okExplicit = await router.selectAndApplySessionModel({
@@ -538,6 +525,29 @@ describe('AutofixCentralDriver & createPrWatchDeps repair model integration', ()
     const dir = mkdtempSync(path.join(os.tmpdir(), 'repair-model-driver-'));
     dirs.push(dir);
     return dir;
+  }
+
+  function makeDriverEvent(
+    ws: string,
+    prNumber: number,
+    fp: string,
+    overrides: Record<string, unknown> = {},
+  ) {
+    return {
+      host: 'github.com',
+      repo: 'org/repo',
+      prNumber,
+      prUrl: `https://github.com/org/repo/pull/${prNumber}`,
+      prKey: `github.com/org/repo#${prNumber}`,
+      sessionId: 'sess-1',
+      workspaceCwd: ws,
+      reason: 'ci_failure' as const,
+      headSha: `sha-${fp}`,
+      fingerprint: fp,
+      summary: 'CI failed',
+      detectedAt: '2026-12-19T00:00:00.000Z',
+      ...overrides,
+    };
   }
 
   function makeTestRuntime(
@@ -639,20 +649,7 @@ describe('AutofixCentralDriver & createPrWatchDeps repair model integration', ()
     });
 
     const submitRound = async (fp: string) => {
-      const res = driver.submitEvent({
-        host: 'github.com',
-        repo: 'org/repo',
-        prNumber: 7,
-        prUrl: 'https://github.com/org/repo/pull/7',
-        prKey: 'github.com/org/repo#7',
-        sessionId: 'sess-1',
-        workspaceCwd: ws,
-        reason: 'ci_failure',
-        headSha: `sha-${fp}`,
-        fingerprint: fp,
-        summary: 'CI failed',
-        detectedAt: '2026-12-19T00:00:00.000Z',
-      });
+      const res = driver.submitEvent(makeDriverEvent(ws, 7, fp));
       expect(res.status).toBe('started');
       if (res.status === 'started') await res.gateResult.done;
     };
@@ -693,21 +690,15 @@ describe('AutofixCentralDriver & createPrWatchDeps repair model integration', ()
     // Merged notifications (both submitEvent and observePrWatchState) must NOT
     // invoke applyRepairModel or recordRepairOutcome.
     sequence.length = 0;
-    const mergedRes = driver.submitEvent({
-      host: 'github.com',
-      repo: 'org/repo',
-      prNumber: 7,
-      prUrl: 'https://github.com/org/repo/pull/7',
-      prKey: 'github.com/org/repo#7',
-      sessionId: 'sess-1',
-      workspaceCwd: ws,
-      reason: 'state_change',
-      prState: 'merged',
-      headSha: 'sha-merged',
-      fingerprint: 'merged-7',
-      summary: 'PR merged',
-      detectedAt: '2026-12-19T00:01:00.000Z',
-    });
+    const mergedRes = driver.submitEvent(
+      makeDriverEvent(ws, 7, 'merged-7', {
+        reason: 'state_change',
+        prState: 'merged',
+        headSha: 'sha-merged',
+        summary: 'PR merged',
+        detectedAt: '2026-12-19T00:01:00.000Z',
+      }),
+    );
     expect(mergedRes.status).toBe('closeout_dispatched');
     if (mergedRes.status === 'closeout_dispatched') await mergedRes.done;
     expect(sequence).toEqual([]);
@@ -767,20 +758,7 @@ describe('AutofixCentralDriver & createPrWatchDeps repair model integration', ()
       deliverPrompt,
     });
 
-    const res = driver.submitEvent({
-      host: 'github.com',
-      repo: 'org/repo',
-      prNumber: 8,
-      prUrl: 'https://github.com/org/repo/pull/8',
-      prKey: 'github.com/org/repo#8',
-      sessionId: 'sess-1',
-      workspaceCwd: ws,
-      reason: 'ci_failure',
-      headSha: 'sha-8',
-      fingerprint: 'fp-8',
-      summary: 'CI failed',
-      detectedAt: '2026-12-19T00:00:00.000Z',
-    });
+    const res = driver.submitEvent(makeDriverEvent(ws, 8, 'fp-8'));
     expect(res.status).toBe('started');
     if (res.status === 'started') await res.gateResult.done;
     expect(deliverPrompt).not.toHaveBeenCalled();
@@ -862,20 +840,9 @@ describe('AutofixCentralDriver & createPrWatchDeps repair model integration', ()
     expect(prWatchDeps.autofixCentralDriver).toBeDefined();
     expect(prWatchDeps.repairModelRouter).toBeDefined();
 
-    const submitRes = prWatchDeps.autofixCentralDriver!.submitEvent({
-      host: 'github.com',
-      repo: 'org/repo',
-      prNumber: 9,
-      prUrl: 'https://github.com/org/repo/pull/9',
-      prKey: 'github.com/org/repo#9',
-      sessionId: 'sess-1',
-      workspaceCwd: ws,
-      reason: 'ci_failure',
-      headSha: 'sha-9',
-      fingerprint: 'fp-9',
-      summary: 'CI failed',
-      detectedAt: '2026-12-19T00:00:00.000Z',
-    });
+    const submitRes = prWatchDeps.autofixCentralDriver!.submitEvent(
+      makeDriverEvent(ws, 9, 'fp-9'),
+    );
     expect(submitRes.status).toBe('started');
     if (submitRes.status === 'started') await submitRes.gateResult.done;
 
