@@ -314,7 +314,7 @@ describe('useEventInboxAttentionCount storage event filtering', () => {
     window.localStorage.clear();
   });
 
-  it('ignores unrelated storage keys and refreshes on ACK_STORAGE_KEY', () => {
+  it('ignores unrelated storage keys, refreshes on ACK_STORAGE_KEY, and refreshes on a cross-tab clear', () => {
     const client = {} as DaemonClient;
     const failed = {
       sessionId: 'cross-tab',
@@ -366,6 +366,15 @@ describe('useEventInboxAttentionCount storage event filtering', () => {
       });
       expect(peekSpy).toHaveBeenCalledTimes(1);
       expect(result.current).toBe(0);
+
+      // Another tab clearing storage reports `key: null`; the badge must
+      // re-read rather than keep advertising the acked state.
+      window.localStorage.removeItem(ACK_STORAGE_KEY);
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+      });
+      expect(peekSpy).toHaveBeenCalledTimes(2);
+      expect(result.current).toBe(1);
     } finally {
       peekSpy.mockRestore();
     }
