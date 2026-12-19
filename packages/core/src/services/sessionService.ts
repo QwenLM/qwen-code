@@ -7,7 +7,7 @@
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
-  stageSessionRecency,
+  stageTranscriptRecency,
   initializeSessionRecency,
   readSessionRecency,
   readSessionRecencyOutcomeAsync,
@@ -3776,34 +3776,15 @@ export class SessionService {
       item.startTime,
       prompt,
       options,
-      async (fallback) => {
+      (fallback) => {
         if (!isBunRuntime() || lookup.kind !== 'missing') {
           return this.initializeSessionRecencyAt(sessionId, fallback, state);
         }
-        const transcript = this.getSessionFilePath(sessionId, state);
-        const active = this.getSessionFilePath(sessionId, 'active');
-        const original = await fs.promises
-          .lstat(transcript)
-          .catch(() => undefined);
-        signal?.throwIfAborted();
-        if (!original?.isFile() || !original.size) return undefined;
-        return stageSessionRecency(
+        return stageTranscriptRecency(
           file,
           fallback,
-          (commit) =>
-            withSessionArchiveWriteLockSync(active, () => {
-              const current = fs.lstatSync(transcript, {
-                throwIfNoEntry: false,
-              });
-              if (
-                !current?.isFile() ||
-                !current.size ||
-                current.ino !== original.ino ||
-                current.dev !== original.dev
-              )
-                return undefined;
-              return commit();
-            }),
+          this.getSessionFilePath(sessionId, state),
+          this.getSessionFilePath(sessionId, 'active'),
           signal,
         );
       },

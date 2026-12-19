@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { withSessionArchiveWriteLockSync } from './session-archive-write-fence.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
 
@@ -230,6 +231,36 @@ function publishRecency(
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
   return readSessionRecency(filePath);
+}
+
+export async function stageTranscriptRecency(
+  filePath: string,
+  timestamp: string,
+  transcript: string,
+  activeTranscript: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const original = await fs.promises.lstat(transcript).catch(() => undefined);
+  signal?.throwIfAborted();
+  if (!original?.isFile() || !original.size) return undefined;
+  return stageSessionRecency(
+    filePath,
+    timestamp,
+    (commit) =>
+      withSessionArchiveWriteLockSync(activeTranscript, () => {
+        const current = fs.lstatSync(transcript, { throwIfNoEntry: false });
+        if (
+          !current?.isFile() ||
+          !current.size ||
+          current.ino !== original.ino ||
+          current.dev !== original.dev
+        ) {
+          return undefined;
+        }
+        return commit();
+      }),
+    signal,
+  );
 }
 
 /** Flush a private file before entering the synchronous archive fence. */
