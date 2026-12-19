@@ -37,7 +37,10 @@ public final class SdkMcpServer {
         if (inputSchema == null || !"object".equals(inputSchema.getString("type"))) {
             throw new IllegalArgumentException("Expected object input schema");
         }
-        Objects.requireNonNull(handler);
+        if (description == null) {
+            throw new IllegalArgumentException("Missing tool description");
+        }
+        Objects.requireNonNull(handler, "Missing tool handler");
         definitions.put(tool, Map.of("name", tool, "description", description, "inputSchema", JSONObject.parseObject(inputSchema.toJSONString())));
         handlers.put(tool, handler);
         return this;

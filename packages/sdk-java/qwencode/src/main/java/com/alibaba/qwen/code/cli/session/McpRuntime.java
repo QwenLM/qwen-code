@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,6 +25,12 @@ final class McpRuntime {
     private volatile IOException writeFailure;
     private final Map<String, SdkMcpServer> servers = new HashMap<>();
     private final Map<String, Call> pending = new HashMap<>();
+    private final long callTimeoutMillis;
+    private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "sdk-mcp-deadline");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final int MAX_PENDING = 64;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(MAX_PENDING), task -> {
@@ -33,6 +40,12 @@ final class McpRuntime {
             });
 
     McpRuntime(Transport transport, SdkMcpServer[] registrations) {
+        this(transport, registrations, 29000L);
+    }
+
+    McpRuntime(Transport transport, SdkMcpServer[] registrations, long callTimeoutMillis) {
+        this.callTimeoutMillis = callTimeoutMillis;
+        deadlines.setRemoveOnCancelPolicy(true);
         this.transport = transport;
         for (SdkMcpServer server : registrations) {
             if (servers.putIfAbsent(server.name, server.snapshot()) != null) {
@@ -63,10 +76,7 @@ final class McpRuntime {
                 return false;
             }
             result.set(line);
-            JSONObject payload = response.getJSONObject("response");
-            if (!initialize || !"success".equals(response.getString("subtype")) || payload == null
-                    || payload.getJSONObject("capabilities") == null
-                    || !payload.getJSONObject("capabilities").getBooleanValue("can_handle_mcp_message")) {
+            if (!initialize || !"success".equals(response.getString("subtype")) || !supportsMcp(response)) {
                 return true;
             }
             // The CLI can start discovery only after acknowledging SDK initialization.
@@ -80,10 +90,19 @@ final class McpRuntime {
         if (initialize && !"success".equals(response.getString("subtype"))) {
             throw new IOException("CLI rejected SDK initialization: " + response.getString("error"));
         }
+        if (initialize && !supportsMcp(response)) {
+            throw new IOException("CLI does not advertise can_handle_mcp_message");
+        }
         if (initialize && !discovered.containsAll(servers.keySet())) {
             throw new IOException("CLI did not complete MCP tool discovery");
         }
         return result.get();
+    }
+
+    private static boolean supportsMcp(JSONObject response) {
+        JSONObject payload = response.getJSONObject("response");
+        JSONObject capabilities = payload == null ? null : payload.getJSONObject("capabilities");
+        return capabilities != null && capabilities.getBooleanValue("can_handle_mcp_message");
     }
 
     synchronized boolean dispatch(JSONObject frame) {
@@ -91,7 +110,7 @@ final class McpRuntime {
         if ("control_cancel_request".equals(frame.getString("type"))) {
             Call call = pending.remove(id);
             if (call != null) {
-                call.future.cancel(true);
+                call.cancel();
             }
             return call != null;
         }
@@ -132,7 +151,7 @@ final class McpRuntime {
             if ("notifications/cancelled".equals(method) && params != null) {
                 pending.values().removeIf(call -> {
                     if (call.server == server && call.rpcId.equals(params.get("requestId"))) {
-                        call.future.cancel(true);
+                        call.cancel();
                         return true;
                     }
                     return false;
@@ -175,15 +194,26 @@ final class McpRuntime {
                     } catch (Error fatal) {
                         synchronized (McpRuntime.this) {
                             pending.remove(id, call);
+                            call.deadline.cancel(false);
                         }
                         throw fatal;
                     }
                     synchronized (McpRuntime.this) {
                         if (pending.remove(id, call)) {
+                            call.deadline.cancel(false);
                             reply(id, rpcId, result);
                         }
                     }
                 });
+                call.deadline = deadlines.schedule(() -> {
+                    synchronized (McpRuntime.this) {
+                        if (pending.remove(id, call)) {
+                            call.future.cancel(true);
+                            reply(id, rpcId, Map.of("isError", true, "content",
+                                    java.util.List.of(Map.of("type", "text", "text", "Tool timed out"))));
+                        }
+                    }
+                }, callTimeoutMillis, TimeUnit.MILLISECONDS);
             }
         } else {
             error(id, rpcId, -32601, "Method not found");
@@ -230,8 +260,12 @@ final class McpRuntime {
         }
     }
 
+    synchronized boolean hasPending() {
+        return !pending.isEmpty();
+    }
+
     synchronized void cancelAll() {
-        pending.values().forEach(call -> call.future.cancel(true));
+        pending.values().forEach(Call::cancel);
         pending.clear();
         workers.purge();
     }
@@ -242,6 +276,7 @@ final class McpRuntime {
 
     synchronized void close() {
         cancelAll();
+        deadlines.shutdownNow();
         workers.shutdownNow();
     }
 
@@ -249,6 +284,12 @@ final class McpRuntime {
         final SdkMcpServer server;
         final Object rpcId;
         Future<?> future;
+        Future<?> deadline;
+
+        void cancel() {
+            deadline.cancel(false);
+            future.cancel(true);
+        }
 
         Call(SdkMcpServer server, Object rpcId) {
             this.server = server;

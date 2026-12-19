@@ -6,7 +6,8 @@ import com.alibaba.qwen.code.cli.utils.MyConcurrentUtils;
 import com.alibaba.qwen.code.cli.utils.Timeout;
 
 import java.io.EOFException;
-import java.util.concurrent.FutureTask;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -116,7 +117,7 @@ public class ProcessTransport implements Transport {
             processEnv.putAll(env);
         }
 
-        pendingLine = null;
+        stdout = null;
         process = processBuilder.start();
         processInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
         processOutput = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
@@ -135,15 +136,11 @@ public class ProcessTransport implements Transport {
                 }
             } finally {
                 if (process != null && process.isAlive()) {
-                    // Drain a full stdout pipe without waiting for the reader lock on this thread.
-                    MyConcurrentUtils.asyncRun(() -> {
-                        try {
-                            output.transferTo(java.io.Writer.nullWriter());
-                        } catch (IOException ignored) {
-                            log.debug("CLI stdout closed during shutdown");
-                        }
-                    }, (ignored, failure) -> {});
-                    stopProcess();
+                    try {
+                        output().drain();
+                    } finally {
+                        stopProcess();
+                    }
                 }
             }
         }
@@ -183,26 +180,59 @@ public class ProcessTransport implements Transport {
         return process != null && process.isAlive();
     }
 
-    private FutureTask<String> pendingLine;
+    // One reader owns stdout, including the drain after stdin closes.
+    private static final class Output {
+        private final ArrayBlockingQueue<Object> lines = new ArrayBlockingQueue<>(64);
+        private volatile boolean draining;
 
-    // A blocked pipe read cannot be interrupted reliably. Reuse it after a timeout
-    // so an abandoned reader never consumes the next request's response.
-    private String readLine(long nanos) throws IOException, InterruptedException, ExecutionException, TimeoutException {
-        if (pendingLine == null) {
-            pendingLine = new FutureTask<>(processOutput::readLine);
-            MyConcurrentUtils.asyncRun(pendingLine, (ignored, failure) -> {});
+        Output(BufferedReader source) {
+            Thread reader = new Thread(() -> {
+                try {
+                    for (String line = source.readLine(); line != null; line = source.readLine()) {
+                        if (!draining) {
+                            lines.put(line);
+                        }
+                    }
+                    lines.put(new EOFException("CLI stdout closed before response"));
+                } catch (IOException e) {
+                    try {
+                        lines.put(e);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "sdk-cli-stdout");
+            reader.setDaemon(true);
+            reader.start();
         }
-        try {
-            String line = pendingLine.get(nanos, TimeUnit.NANOSECONDS);
-            pendingLine = null;
-            if (line == null) {
-                throw new EOFException("CLI stdout closed before response");
+
+        void drain() {
+            draining = true;
+            lines.clear();
+            lines.offer(new EOFException("CLI closed"));
+        }
+
+        String next(long nanos) throws IOException, InterruptedException, TimeoutException {
+            Object next = lines.poll(nanos, TimeUnit.NANOSECONDS);
+            if (next == null) {
+                throw new TimeoutException("CLI response deadline exceeded");
             }
-            return line;
-        } catch (ExecutionException e) {
-            pendingLine = null;
-            throw e;
+            if (next instanceof IOException) {
+                throw (IOException) next;
+            }
+            return (String) next;
         }
+    }
+
+    private Output stdout;
+
+    private synchronized Output output() {
+        if (stdout == null) {
+            stdout = new Output(processOutput);
+        }
+        return stdout;
     }
 
     private void beginRead() throws IOException {
@@ -216,7 +246,7 @@ public class ProcessTransport implements Transport {
         beginRead();
         try {
             inputNoWaitResponse(message);
-            return readLine(turnTimeout.getUnit().toNanos(turnTimeout.getValue()));
+            return output().next(turnTimeout.getUnit().toNanos(turnTimeout.getValue()));
         } finally {
             reading.set(false);
         }
@@ -224,15 +254,20 @@ public class ProcessTransport implements Transport {
 
     @Override
     public void inputWaitForMultiLine(String message, Function<String, Boolean> callback) throws IOException {
-        readUntil(message, callback, messageTimeout.getUnit().toNanos(messageTimeout.getValue()), Long.MAX_VALUE);
+        inputWaitForTurn(message, callback, () -> false);
+    }
+
+    @Override
+    public void inputWaitForTurn(String message, Function<String, Boolean> callback, BooleanSupplier toolRunning) throws IOException {
+        readUntil(message, callback, messageTimeout.getUnit().toNanos(messageTimeout.getValue()), Long.MAX_VALUE, toolRunning);
     }
 
     @Override
     public void exchangeControl(String message, Function<String, Boolean> callback, boolean initialize) throws IOException {
-        readUntil(message, callback, Long.MAX_VALUE, initialize ? TimeUnit.SECONDS.toNanos(25) : Long.MAX_VALUE);
+        readUntil(message, callback, Long.MAX_VALUE, initialize ? TimeUnit.SECONDS.toNanos(25) : Long.MAX_VALUE, () -> false);
     }
 
-    private void readUntil(String message, Function<String, Boolean> callback, long perMessage, long limit) throws IOException {
+    private void readUntil(String message, Function<String, Boolean> callback, long perMessage, long limit, BooleanSupplier toolRunning) throws IOException {
         beginRead();
         try {
             long budget = Math.min(limit, turnTimeout.getUnit().toNanos(turnTimeout.getValue()));
@@ -243,7 +278,17 @@ public class ProcessTransport implements Transport {
                 if (remaining <= 0) {
                     throw new TimeoutException("CLI turn deadline exceeded");
                 }
-                if (callback.apply(readLine(Math.min(remaining, perMessage)))) {
+                String line;
+                boolean busy = toolRunning.getAsBoolean();
+                try {
+                    line = output().next(Math.min(remaining, perMessage));
+                } catch (TimeoutException e) {
+                    if (busy) {
+                        continue;
+                    }
+                    throw e;
+                }
+                if (callback.apply(line)) {
                     return;
                 }
             }
@@ -252,8 +297,6 @@ public class ProcessTransport implements Transport {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted waiting for CLI response", e);
-        } catch (ExecutionException e) {
-            throw new IOException("Failed to read CLI response", e.getCause());
         } finally {
             reading.set(false);
         }

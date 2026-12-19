@@ -162,9 +162,23 @@ class ProcessTransportTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void honorsGracefulTermination() throws Exception {
+        Path script = tempDir.resolve("graceful.sh");
+        Files.writeString(script, "#!/bin/sh\ntrap 'exit 42' TERM\necho ready\nwhile true; do sleep 1; done\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        assertEquals("ready", transport.processOutput.readLine());
+        transport.close();
+        assertEquals(42, transport.process.exitValue());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
     void terminatesUnresponsiveProcessAndChild() throws Exception {
         Path script = tempDir.resolve("ignore-eof.sh");
-        Files.writeString(script, "#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $!\nwait\n");
+        Files.writeString(script, "#!/bin/sh\ntrap '' TERM\nsleep 300 &\necho $!\nwait\n");
         assertTrue(script.toFile().setExecutable(true));
         ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
         ProcessHandle child = ProcessHandle.of(Long.parseLong(transport.processOutput.readLine())).orElseThrow();
@@ -180,9 +194,10 @@ class ProcessTransportTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
     void drainsFullPipeOnClose() throws Exception {
         Path script = tempDir.resolve("full-pipe.sh");
-        Files.writeString(script, "#!/bin/sh\ndd if=/dev/zero bs=65536 count=32 2>/dev/null\nexit 7\n");
+        Files.writeString(script, "#!/bin/sh\ndd if=/dev/zero bs=65536 count=32 2>/dev/null || exit 9\nexit 7\n");
         assertTrue(script.toFile().setExecutable(true));
         ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
         transport.close();

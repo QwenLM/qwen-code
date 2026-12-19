@@ -22,9 +22,40 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@org.junit.jupiter.api.Timeout(10)
 class McpProcessTest {
     private final SdkMcpServer server = new SdkMcpServer("local").tool("echo", "Echo",
             JSON.parseObject("{'type':'object'}"), args -> "ok");
+
+    @Test
+    void liveResumeDoesNotRequireDiscovery() throws Exception {
+        Cli cli = new Cli();
+        Session session = new Session(cli, server);
+        try {
+            cli.noRediscovery = true;
+            session.continueSession();
+            session.resumeSession(null);
+            assertTrue(session.isAvailable());
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void lateResultCannotCompleteRetry() throws Exception {
+        Cli cli = new Cli();
+        Session session = new Session(cli, server);
+        try {
+            cli.shortTimeout();
+            assertThrows(SessionSendPromptException.class, () -> session.sendPrompt("first", new SessionEventSimpleConsumers()));
+            cli.lines.add("{'type':'result','subtype':'success','uuid':'first','is_error':false}");
+            cli.lines.add("{'type':'result','subtype':'success','uuid':'second','is_error':false}");
+            assertThrows(com.alibaba.qwen.code.cli.session.exception.SessionControlException.class,
+                    () -> session.sendPrompt("second", new SessionEventSimpleConsumers()));
+        } finally {
+            session.close();
+        }
+    }
 
     @Test
     void discoveryAfterInitializeDoesNotNeedPrompt() throws Exception {
@@ -39,26 +70,71 @@ class McpProcessTest {
     }
 
     @Test
-    void silentTurnTimesOutWithoutKillingSession() throws Exception {
+    @org.junit.jupiter.api.Timeout(3)
+    void idleDeadlineExpiresBeforeTurnDeadline() throws Exception {
         Cli cli = new Cli();
         Session session = new Session(cli, server);
         try {
             cli.shortTimeout();
             SessionSendPromptException error = assertThrows(SessionSendPromptException.class,
                     () -> session.sendPrompt("silent", new SessionEventSimpleConsumers()));
-            assertTrue(session.isAvailable(), error.getCause().toString());
+            assertTrue(cli.closed);
             assertTrue(error.getCause().getCause() instanceof TimeoutException);
-            cli.lines.add("{'type':'result','subtype':'success','is_error':false}");
-            session.sendPrompt("retry", new SessionEventSimpleConsumers());
         } finally {
             session.close();
         }
     }
 
     @Test
-    void successfulToolCallIsAnsweredDuringPrompt() throws Exception {
+    void callerInterruptionPreservesFlagAndRejectsReuse() throws Exception {
         Cli cli = new Cli();
         Session session = new Session(cli, server);
+        try {
+            Thread.currentThread().interrupt();
+            SessionSendPromptException error = assertThrows(SessionSendPromptException.class,
+                    () -> session.sendPrompt("interrupted", new SessionEventSimpleConsumers()));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertTrue(error.getCause().getCause() instanceof InterruptedException);
+            assertTrue(cli.closed);
+        } finally {
+            Thread.interrupted();
+            session.close();
+        }
+    }
+
+    @Test
+    void concurrentReaderIsRejectedAndTurnBudgetBoundsChattyOutput() throws Exception {
+        Cli cli = new Cli();
+        cli.turnTimeoutMillis(400);
+        cli.lines.add("first");
+        cli.shortTimeout();
+        try {
+            IOException timeout = assertThrows(IOException.class, () -> cli.inputWaitForMultiLine("{}", line -> {
+                try {
+                    IOException error = assertThrows(IOException.class, () -> cli.inputWaitForOneLine("{}"));
+                    assertTrue(error.getMessage().contains("already has a reader"));
+                    Thread.sleep(40);
+                    cli.lines.add("next");
+                    return false;
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            }));
+            assertTrue(timeout.getCause() instanceof TimeoutException);
+        } finally {
+            cli.close();
+        }
+    }
+
+    @Test
+    void successfulToolCallIsAnsweredDuringPrompt() throws Exception {
+        Cli cli = new Cli();
+        SdkMcpServer slow = new SdkMcpServer("local").tool("echo", "Echo", JSON.parseObject("{'type':'object'}"), args -> {
+            Thread.sleep(350);
+            return "ok";
+        });
+        Session session = new Session(cli, slow);
+        cli.shortTimeout();
         try {
             cli.lines.add("{'type':'control_request','request_id':'tool','request':{'subtype':'mcp_message',"
                     + "'server_name':'local','message':{'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'echo'}}}}");
@@ -126,12 +202,16 @@ class McpProcessTest {
                 if ("interrupt".equals(action)) {
                     session.interrupt();
                 } else if ("close".equals(action)) {
+                    cli.deferEof = true;
                     session.close();
                 }
                 if ("result".equals(action)) {
                     cli.lines.add("{'type':'result','subtype':'success','is_error':false}");
                 }
                 assertTrue(stopped.await(3, TimeUnit.SECONDS));
+                if ("close".equals(action)) {
+                    cli.lines.add("");
+                }
                 if ("interrupt".equals(action)) {
                     cli.lines.add("{'type':'result','subtype':'success','is_error':false}");
                 }
@@ -148,6 +228,8 @@ class McpProcessTest {
         final BlockingQueue<String> lines = new LinkedBlockingQueue<>();
         volatile String toolText;
         int delay;
+        boolean deferEof;
+        boolean noRediscovery;
         boolean responseFirst;
         boolean discovered;
         boolean closed;
@@ -176,6 +258,10 @@ class McpProcessTest {
             };
         }
 
+        void turnTimeoutMillis(long value) {
+            turnTimeout = new Timeout(value, TimeUnit.MILLISECONDS);
+        }
+
         void shortTimeout() {
             messageTimeout = new Timeout(200L, TimeUnit.MILLISECONDS);
         }
@@ -188,7 +274,9 @@ class McpProcessTest {
         @Override
         public void close() {
             closed = true;
-            lines.add("");
+            if (!deferEof) {
+                lines.add("");
+            }
         }
 
         @Override
@@ -200,6 +288,10 @@ class McpProcessTest {
                 }
                 String response = "{'type':'control_response','response':{'request_id':'" + frame.getString("request_id")
                         + "','subtype':'success','response':{'subtype':'initialize','capabilities':{'can_handle_mcp_message':true}}}}";
+                if (noRediscovery) {
+                    lines.add(response);
+                    return;
+                }
                 discovered = false;
                 if (responseFirst) {
                     lines.add(response);

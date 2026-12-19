@@ -92,9 +92,14 @@ public class Session {
      * @throws com.alibaba.qwen.code.cli.session.exception.SessionControlException if initialization fails
      */
     public void start() throws SessionControlException {
+        // A live CLI discovers SDK servers only once, during its first initialization.
+        if (mcp != null && transport.isAvailable()) {
+            return;
+        }
         try {
             if (!transport.isAvailable()) {
                 transport.start();
+                lastSdkSystemMessage = null;
             }
             if (mcp != null) {
                 mcp.close();
@@ -104,12 +109,7 @@ public class Session {
             String response = mcp == null ? transport.inputWaitForOneLine(request) : mcp.exchange(request, true);
             CLIControlResponse<CLIControlInitializeResponse> cliControlResponse = JSON.parseObject(response,
                     new TypeReference<CLIControlResponse<CLIControlInitializeResponse>>() {});
-            CLIControlInitializeResponse initialized = cliControlResponse.getResponse().getResponse();
-            if (mcp != null && (initialized == null || initialized.getCapabilities() == null
-                    || !initialized.getCapabilities().isCanHandleMcpMessage())) {
-                throw new IOException("CLI does not advertise can_handle_mcp_message");
-            }
-            this.lastCliControlInitializeResponse = initialized;
+            this.lastCliControlInitializeResponse = cliControlResponse.getResponse().getResponse();
         } catch (Exception e) {
             if (mcp != null) {
                 mcp.close();
@@ -216,6 +216,9 @@ public class Session {
      */
     public void resumeSession(String sessionId) throws SessionControlException {
         if (StringUtils.isNotBlank(sessionId)) {
+            if (mcp != null && transport.isAvailable() && !sessionId.equals(getSessionId())) {
+                close();
+            }
             transport.getTransportOptions().setResumeSessionId(sessionId);
         }
         this.start();
@@ -234,7 +237,7 @@ public class Session {
         McpRuntime active = mcp;
         AtomicBoolean finished = new AtomicBoolean();
         try {
-            transport.inputWaitForMultiLine(new SDKUserMessage().setContent(prompt).toString(), (line) -> {
+            transport.inputWaitForTurn(new SDKUserMessage().setContent(prompt).toString(), (line) -> {
                 JSONObject jsonObject = JSON.parseObject(line);
                 if (active != null && active.dispatch(jsonObject)) {
                     return false;
@@ -343,7 +346,7 @@ public class Session {
                             Optional.ofNullable(sessionEventConsumers.onOtherMessageTimeout(this, line)).orElse(defaultEventTimeout));
                     return false;
                 }
-            });
+            }, () -> active != null && active.hasPending());
             if (active != null) {
                 active.checkWrite();
             }
@@ -351,8 +354,11 @@ public class Session {
                 throw new IOException("CLI stream ended without a result");
             }
         } catch (Exception e) {
-            if (active != null && !(e.getCause() instanceof TimeoutException)) {
-                active.close();
+            // A late result has no turn correlation ID and must never reach a retry.
+            if (active != null || e.getCause() instanceof TimeoutException || e.getCause() instanceof InterruptedException) {
+                if (active != null) {
+                    active.close();
+                }
                 try {
                     transport.close();
                 } catch (Exception cleanup) {

@@ -68,6 +68,12 @@ public interface Transport {
      */
     void inputWaitForMultiLine(String message, Function<String, Boolean> callBackFunction) throws IOException;
 
+    /** Local tool execution is bounded separately from idle CLI output. */
+    default void inputWaitForTurn(String message, Function<String, Boolean> callback,
+            java.util.function.BooleanSupplier toolRunning) throws IOException {
+        inputWaitForMultiLine(message, callback);
+    }
+
     /** Read interleaved control traffic using the control deadline where supported. */
     default void exchangeControl(String message, Function<String, Boolean> callback, boolean initialize) throws IOException {
         inputWaitForMultiLine(message, callback);
