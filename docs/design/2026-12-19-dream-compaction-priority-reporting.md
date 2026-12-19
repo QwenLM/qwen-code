@@ -14,13 +14,15 @@ As a project or user memory library grows past hundreds of Markdown topic files,
 2. **Stronger condensation guidance without new storage directories**:
    - Instruct Dream to strip repeated explanations and incidental investigation logs while preserving conclusions, applicability, exceptions, evidence, and unresolved conflicts, and never discarding facts solely due to age or length.
    - Align with Claude Code's deletion model by continuing to use the existing runtime-validated `.dream-operations.json` `delete` / `dedupe` / `split` flow rather than creating an automatic `archive/` directory (while keeping #20362's read-only opt-out for user-managed `archive/`).
-3. **Rewrite safety**: Guard `pinned/` against modification or deletion during Dream and restore pre-dream originals (or unlink newly created invalid files) when a Dream rewrite fails validation or throws mid-run, only while on-disk bytes still match the failed snapshot.
+3. **Rewrite safety**: Guard `pinned/` against modification or deletion during Dream and restore pre-dream originals (or unlink newly created invalid files) when a Dream rewrite fails validation or throws mid-run, only while on-disk bytes still match the failed snapshot, recreating a `pinned/` directory the failed run removed so its originals are still restored. Reverting or unlinking a protected path additionally requires the agent-reported write set: an unfiltered snapshot cannot attribute the change, so a concurrent user edit to pinned memory stays on disk and the run fails instead of being clobbered.
 4. **Aggregate-only reporting**: Return a structured `DreamCompactionReport` and deterministic `systemMessage` (`topics X->Y, body A->B chars, index C->D chars, omitted E->F (shortened S, merged M, deleted D, deferred R).`) with no file names or memory text exposed. If a pre-run or post-run scan fails, report metrics as unavailable instead of fabricating zero counts.
 
 ### Out of Scope
 
 - Adding new persisted metadata fields or compaction-pressure scheduling state machines to `meta.json` or `user-memory-meta.json` (existing cooldown and session/mutation gates remain unchanged, ensuring zero cross-version metadata compatibility risk).
 - Automatic Dream writing into `archive/` (avoids unbounded archive growth and mixed-version rescan issues on releases predating #20362).
+
+These two exclusions leave parts of #21271 unimplemented, so this design narrows that issue rather than closing it: the priority signals rank work inside an already-scheduled Dream run but do not by themselves trigger one, and superseded material still leaves through the validated delete manifest, so the report counts `deleted` rather than `archived`. Both stay open as follow-ups on #21271.
 
 ## Design Summary
 
@@ -31,5 +33,5 @@ As a project or user memory library grows past hundreds of Markdown topic files,
 ## Validation Plan
 
 - `packages/core/src/memory/dream-compaction.test.ts`: prioritization ranking, `pinned/` and `archive/` exclusion, batch bounding, index-omission detection, shortened-body counting, and aggregate summary formatting.
-- `packages/core/src/memory/dream.compaction.test.ts`: end-to-end acceptance fixture (oversized topic, duplicate merge via `delete` without creating `archive/`, conflict and `pinned/` preservation, no-op second run, invalid/protected rollback, scan-unavailable handling).
+- `packages/core/src/memory/dream.compaction.test.ts`: end-to-end acceptance fixture (oversized topic, duplicate merge via `delete` without creating `archive/`, conflict and `pinned/` preservation, no-op second run, invalid/protected rollback, concurrent pinned write preservation, whole-`pinned/`-directory deletion recovery, scan-unavailable handling).
 - Existing `dream.test.ts`, `user-dream.test.ts`, `dreamAgentPlanner.test.ts`, `indexer.test.ts`, `index-budget.test.ts`.

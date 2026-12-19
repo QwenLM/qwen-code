@@ -363,6 +363,101 @@ describe('Dream compaction acceptance and rollback', () => {
     await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
   });
 
+  it('preserves a concurrent pinned edit and a newly created pinned file when another rewrite fails', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const pinnedDir = path.join(memoryRoot, 'pinned');
+    const pinnedFile = path.join(pinnedDir, 'rule.md');
+    await fs.mkdir(pinnedDir, { recursive: true });
+    await fs.writeFile(
+      pinnedFile,
+      structuredDoc({
+        type: 'feedback',
+        name: 'Pinned Rule',
+        description: 'Read-only rule',
+        body: 'Original pinned content.',
+      }),
+    );
+    const topicFile = path.join(memoryRoot, 'project', 'topic.md');
+    await fs.mkdir(path.dirname(topicFile), { recursive: true });
+    await fs.writeFile(
+      topicFile,
+      structuredDoc({
+        type: 'project',
+        name: 'Topic',
+        description: 'A durable topic',
+        body: 'Durable fact.',
+      }),
+    );
+
+    const concurrentEdit = structuredDoc({
+      type: 'feedback',
+      name: 'Pinned Rule',
+      description: 'Read-only rule',
+      body: 'Edited by the user while Dream was running.',
+    });
+    const concurrentNewFile = path.join(pinnedDir, 'user-created.md');
+    const concurrentNewContent = structuredDoc({
+      type: 'feedback',
+      name: 'User Created',
+      description: 'Created while Dream was running',
+      body: 'Created by the user, not by Dream.',
+    });
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(pinnedFile, concurrentEdit);
+        await fs.writeFile(concurrentNewFile, concurrentNewContent);
+        await fs.writeFile(topicFile, 'corrupted non-frontmatter content');
+        return { status: 'completed', filesTouched: [topicFile] };
+      },
+    );
+
+    await expect(
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-19T10:00:00.000Z'),
+        mockConfig,
+      ),
+    ).rejects.toThrow('invalid memory document');
+
+    await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(
+      concurrentEdit,
+    );
+    await expect(fs.readFile(concurrentNewFile, 'utf-8')).resolves.toBe(
+      concurrentNewContent,
+    );
+  });
+
+  it('restores pinned files when Dream removes the whole pinned directory', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const pinnedDir = path.join(memoryRoot, 'pinned');
+    const pinnedFile = path.join(pinnedDir, 'rule.md');
+    await fs.mkdir(pinnedDir, { recursive: true });
+    const original = structuredDoc({
+      type: 'feedback',
+      name: 'Pinned Rule',
+      description: 'Read-only rule',
+      body: 'Original pinned content.',
+    });
+    await fs.writeFile(pinnedFile, original);
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.rm(pinnedDir, { recursive: true, force: true });
+        return { status: 'completed', filesTouched: [] };
+      },
+    );
+
+    await expect(
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-19T10:05:00.000Z'),
+        mockConfig,
+      ),
+    ).rejects.toThrow('delete protected memory');
+    await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
+  });
+
   it('reports unavailable metrics instead of fabricated zero counts when a scan fails', async () => {
     const memoryRoot = getAutoMemoryRoot(projectRoot);
     const topicFile = path.join(memoryRoot, 'project', 'topic.md');

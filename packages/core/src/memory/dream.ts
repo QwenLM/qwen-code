@@ -251,12 +251,24 @@ export function validateDreamSnapshotChanges(
 async function resolveSafePathWithinRoot(
   realRoot: string,
   relativePath: string,
+  options: { createMissingDirs?: boolean } = {},
 ): Promise<string | undefined> {
   let current = realRoot;
   for (const segment of relativePath.split('/')) {
     current = path.join(current, segment);
     const stats = await fs.lstat(current).catch(() => undefined);
-    if (!stats || stats.isSymbolicLink()) return undefined;
+    if (!stats) {
+      if (!options.createMissingDirs) return undefined;
+      // A failed run can remove a protected directory together with its
+      // files. Recreate it one segment at a time so restoration still has a
+      // parent; refuse traversal segments so creation cannot leave the root.
+      if (segment === '.' || segment === '..') return undefined;
+      await fs.mkdir(current).catch(() => undefined);
+      const created = await fs.lstat(current).catch(() => undefined);
+      if (!created?.isDirectory()) return undefined;
+      continue;
+    }
+    if (stats.isSymbolicLink()) return undefined;
   }
   const resolved = await fs.realpath(current).catch(() => undefined);
   if (!resolved) return undefined;
@@ -274,8 +286,10 @@ async function resolveSafePathWithinRoot(
 
 /**
  * Restore pre-dream originals corrupted by a failed or invalid Dream rewrite
- * and remove newly created invalid/protected files, only while on-disk bytes
- * still match the failed snapshot so concurrent writes are never clobbered.
+ * and remove newly created invalid files, only while on-disk bytes still match
+ * the failed snapshot. A protected path is only reverted or unlinked when the
+ * caller supplies the agent-reported write set, so a concurrent user edit to
+ * pinned memory is never mistaken for agent tampering.
  */
 export async function restoreFailedDreamChanges(
   memoryRoot: string,
@@ -293,13 +307,22 @@ export async function restoreFailedDreamChanges(
     options,
   );
   for (const { relativePath, reason } of violations) {
+    if (reason === 'protected' && !includedPaths) {
+      // No write set means no attribution: the change may be a user editing
+      // pinned memory while Dream ran, and reverting would destroy valid work
+      // — validation has already failed the run. Restoring a deletion below
+      // stays unattributed because it only writes where nothing exists.
+      continue;
+    }
     if (reason === 'protected-deleted') {
       const removed = before.get(relativePath);
       if (!removed) continue;
       const parentRel = path.posix.dirname(relativePath);
       const basename = path.posix.basename(relativePath);
       if (parentRel === '.' || !basename) continue;
-      const parentDir = await resolveSafePathWithinRoot(realRoot, parentRel);
+      const parentDir = await resolveSafePathWithinRoot(realRoot, parentRel, {
+        createMissingDirs: true,
+      });
       if (!parentDir) continue;
       const targetPath = path.join(parentDir, basename);
       const existing = await fs.lstat(targetPath).catch(() => undefined);

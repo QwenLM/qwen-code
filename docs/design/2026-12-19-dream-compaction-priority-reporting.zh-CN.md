@@ -14,13 +14,15 @@
 2. **强化压缩指令，不引入自动归档目录**：
    - 指示 Dream 去除重复解释与附带排查日志，保留当前结论、适用范围、例外、证据与待验证冲突，绝不单纯因年代或长度丢弃事实。
    - 对齐 Claude Code 的删除模型，继续使用现有经过运行时目标校验的 `.dream-operations.json`（`delete` / `dedupe` / `split`），不再由 Dream 自动创建或写入 `archive/`（同时保留 #20362 对用户手工 `archive/` 的只读隔离语义）。
-3. **改写安全保护**：拦截 Dream 对 `pinned/` 的修改或删除；当改写产生非法文档或中途异常时，在确认磁盘字节仍等于失败快照的前提下恢复原文件（或清理新建的非法文件），不覆盖并发外部写入。
+3. **改写安全保护**：拦截 Dream 对 `pinned/` 的修改或删除；当改写产生非法文档或中途异常时，在确认磁盘字节仍等于失败快照的前提下恢复原文件（或清理新建的非法文件），并在失败运行连同 `pinned/` 目录一起删除时重建该目录，保证其原始文件仍被恢复。回滚或删除受保护路径还必须具备代理自报的写入集合：未过滤快照无法归因改动来源，因此用户并发写入的 pinned 记忆会保留在磁盘上、本次运行直接失败，而不会被覆盖。
 4. **仅聚合计数的结果上报**：返回结构化的 `DreamCompactionReport` 与确定性的 `systemMessage`（`topics X->Y, body A->B chars, index C->D chars, omitted E->F (shortened S, merged M, deleted D, deferred R).`），不暴露任何文件名或记忆正文；扫描失败时上报指标不可用，绝不伪造零计数。
 
 ### 范围外
 
 - 不向 `meta.json` 或 `user-memory-meta.json` 新增持久化元数据字段或压缩压力调度状态机（沿用现有冷却与会话/变更门禁，确保跨版本元数据零兼容风险）。
 - 不由 Dream 自动写入 `archive/`（避免只增不减的归档目录堆积以及早于 #20362 版本的混跑重扫问题）。
+
+上述两项排除使 #21271 的部分需求尚未实现，因此本设计是收窄而非关闭该 issue：优先级信号只在一次已被调度的 Dream 运行内部排序工作，本身不会触发新的运行；被淘汰的内容仍然经由经过校验的删除清单离开，因此上报计数为 `deleted` 而非 `archived`。两者都作为 #21271 的后续工作继续保持开放。
 
 ## 设计概要
 
@@ -31,5 +33,5 @@
 ## 验证计划
 
 - `packages/core/src/memory/dream-compaction.test.ts`：优先级排序、`pinned/` 与 `archive/` 排除、批次上限、索引省略识别、缩短正文计数与聚合摘要格式化。
-- `packages/core/src/memory/dream.compaction.test.ts`：端到端验收场景（超大排查主题、经安全 `delete` 合并去重且不生成 `archive/`、待验证冲突与 `pinned/` 保留、无变更二次运行、非法/受保护改写回滚、扫描失败降级）。
+- `packages/core/src/memory/dream.compaction.test.ts`：端到端验收场景（超大排查主题、经安全 `delete` 合并去重且不生成 `archive/`、待验证冲突与 `pinned/` 保留、无变更二次运行、非法/受保护改写回滚、并发 pinned 写入保留、整个 `pinned/` 目录被删除后的恢复、扫描失败降级）。
 - 既有 `dream.test.ts`、`user-dream.test.ts`、`dreamAgentPlanner.test.ts`、`indexer.test.ts`、`index-budget.test.ts`。
