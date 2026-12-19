@@ -8,6 +8,7 @@ import {
   DAEMON_APPROVAL_MODES,
   flushSidebar,
   installSidebarDomShims,
+  makeSidebarSession as makeSession,
   sidebarSessionPage,
   useResolvedWebShellSessions,
   useSidebarSessionCatalogQuery,
@@ -239,5 +240,35 @@ describe('WebShellSidebar primary workspace creations', () => {
     expect(
       pending?.querySelector(`.${styles.sessionSecondaryMeta}`),
     ).toBeNull();
+  });
+
+  it('keeps an optimistic created row out of the primary skeleton while the first page is unresolved', async () => {
+    mocks.active.loading = true;
+    mocks.active.data = undefined;
+    renderSidebar({
+      creations: {
+        rows: [
+          {
+            key: 1,
+            client: workspace.client as unknown as DaemonClient,
+            workspaceCwd: '/tmp/project',
+            sourceType: 'default',
+            displayName: 'Freshly created task',
+            session: makeSession('optimistic-created', {
+              displayName: 'Freshly created task',
+              workspaceCwd: '/tmp/project',
+              sourceType: 'default',
+            }),
+          },
+        ],
+        remove: vi.fn(),
+      },
+    });
+    await flushSidebar();
+    expect(container.textContent).toContain('Freshly created task');
+    expect(
+      container.querySelector('[data-web-shell-workspace-sessions-loading]'),
+    ).toBeNull();
+    mocks.active.loading = false;
   });
 });
