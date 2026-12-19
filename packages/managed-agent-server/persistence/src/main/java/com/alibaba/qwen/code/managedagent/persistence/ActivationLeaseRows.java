@@ -53,19 +53,22 @@ final class ActivationLeaseRows {
         JsonNode expiresNode = payload.path("expiresAt");
         if (!activationIdNode.isTextual() || !workerIdNode.isTextual()
                 || !epochNode.isIntegralNumber() || !epochNode.canConvertToLong()
-                || !renewalNode.isIntegralNumber() || !renewalNode.canConvertToLong()
+                || !(renewalNode.isMissingNode()
+                        || renewalNode.isIntegralNumber() && renewalNode.canConvertToLong())
                 || !expiresNode.isIntegralNumber() || !expiresNode.canConvertToLong()) {
             return null;
         }
         String activationId = activationIdNode.textValue();
         String workerId = workerIdNode.textValue();
         long epoch = epochNode.longValue();
-        long renewal = renewalNode.longValue();
+        // The shipped client omits renewalSeq on installActivation and readers
+        // treat the missing key as 0, so installs project initial sequence 0.
+        long renewal = renewalNode.isMissingNode() ? 0L : renewalNode.longValue();
         long expiresAt = expiresNode.longValue();
         if (activationId.isEmpty() || activationId.length() > MAX_METADATA_ID_CHARS
                 || workerId.isEmpty() || workerId.length() > MAX_METADATA_ID_CHARS
                 || epoch < 1
-                || renewal < 1 || renewal > ManagedSessionStoreModels.MAX_SAFE_COUNTER
+                || renewal < 0 || renewal > ManagedSessionStoreModels.MAX_SAFE_COUNTER
                 || expiresAt < 0 || expiresAt > ManagedSessionStoreModels.MAX_SAFE_COUNTER) {
             return null;
         }
@@ -134,7 +137,7 @@ final class ActivationLeaseRows {
             if (candidate.activationId().isEmpty()
                     || candidate.workerId().isEmpty()
                     || candidate.eventEpoch() < 1
-                    || candidate.initialRenewalSeq() < 1
+                    || candidate.initialRenewalSeq() < 0
                     || candidate.initialRenewalSeq() > ManagedSessionStoreModels.MAX_SAFE_COUNTER
                     || candidate.initialExpiresAt() < 0
                     || candidate.initialExpiresAt() > ManagedSessionStoreModels.MAX_SAFE_COUNTER) {

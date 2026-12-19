@@ -149,6 +149,42 @@ class ActivationLeaseRowsTest {
     }
 
     @Test
+    void realInstallPayloadWithoutRenewalSeqProjectsZeroAndRenewsAfterEviction() {
+        var payload = JSON.createObjectNode()
+                .put("phase", "active")
+                .put("activationId", "act-real")
+                .put("epoch", 2L)
+                .put("expiresAt", INITIAL_EXPIRES)
+                .put("workerId", WORKER);
+        long rev = commit(1, 0, 2, "installActivation", "cmd-real-install", commitDigest(1),
+                eventLine(1, "activation.changed", payload), 1);
+        assertProjectedMetadata(rev, "act-real", 2L, WORKER, 0L, INITIAL_EXPIRES);
+
+        trace.clear();
+        var firstGrant = store.renewWriter(TENANT, SESSION, TOKEN,
+                new RenewWriterRequest(WORKSPACE, WORKER, 1, 60_000L,
+                        new ActivationRenewal("act-real", 2, 1, 60_000L)));
+        assertThat(firstGrant.activationLease().renewalSeq()).isEqualTo(1L);
+        assertNoRecordBytesReadAndBoundedJournalSelects(1);
+
+        trace.clear();
+        var restored = store.restore(TENANT, WORKSPACE, SESSION, TOKEN);
+        assertThat(restored.activationLease()).isEqualTo(firstGrant.activationLease());
+        assertNoRecordBytesReadAndBoundedJournalSelects(1);
+
+        // Journal pack eviction removes record_bytes while objects == null.
+        assertThat(jdbc.update("UPDATE ma_session_journal_tx SET record_bytes = NULL"
+                + " WHERE tenant_id = ? AND session_id = ? AND journal_revision = ?",
+                TENANT, SESSION, rev)).isEqualTo(1);
+        trace.clear();
+        var secondGrant = store.renewWriter(TENANT, SESSION, TOKEN,
+                new RenewWriterRequest(WORKSPACE, WORKER, 1, 60_000L,
+                        new ActivationRenewal("act-real", 2, 2, 60_000L)));
+        assertThat(secondGrant.activationLease().renewalSeq()).isEqualTo(2L);
+        assertNoRecordBytesReadAndBoundedJournalSelects(1);
+    }
+
+    @Test
     void legacyUnprojectedRowFallsBackToRecordBytesAndFailsClosedWhenEvictedWithoutObjectStore() {
         byte[] bytes = activationLine("act-legacy", 3, 1, INITIAL_EXPIRES, WORKER).getBytes(StandardCharsets.UTF_8);
         jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
@@ -194,16 +230,16 @@ class ActivationLeaseRowsTest {
                 WORKER, bytes, bytes.length, digest, INITIAL_EXPIRES))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
-        // Non-positive initial renewal sequence is rejected by CHECK constraint.
+        // Initial renewal sequence beyond the safe-counter bound is rejected by CHECK constraint.
         assertThatThrownBy(() -> jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id,"
                 + " session_id, journal_revision, command_ref, transaction_id, operation, command_id,"
                 + " content_digest, first_sequence, last_sequence, event_count, writer_generation, writer_id,"
                 + " writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length,"
                 + " record_digest, activation_id, activation_event_epoch, activation_worker_id,"
                 + " activation_initial_renewal_seq, activation_initial_expires_at, gmt_create)"
-                + " VALUES (?, ?, ?, 2, ?, 'tx-zero-seq', 'installActivation', 'cmd-zero-seq', REPEAT('0', 64),"
-                + " 1, 1, 1, 1, ?, REPEAT('0', 64), 2, 'identity', ?, ?, ?, 'act-bad', 2, ?, 0, ?, 0)",
-                TENANT, WORKSPACE, SESSION, ManagedIdentityRefs.commandRef("installActivation", "cmd-zero-seq"),
+                + " VALUES (?, ?, ?, 2, ?, 'tx-over-seq', 'installActivation', 'cmd-over-seq', REPEAT('0', 64),"
+                + " 1, 1, 1, 1, ?, REPEAT('0', 64), 2, 'identity', ?, ?, ?, 'act-bad', 2, ?, 9007199254740992, ?, 0)",
+                TENANT, WORKSPACE, SESSION, ManagedIdentityRefs.commandRef("installActivation", "cmd-over-seq"),
                 WORKER, bytes, bytes.length, digest, WORKER, INITIAL_EXPIRES))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
@@ -249,7 +285,18 @@ class ActivationLeaseRowsTest {
         assertThat(ActivationLeaseRows.extractCommitMetadata("renewActivation", valid))
                 .isEqualTo(new ActivationLeaseRows.CommitMetadata("act-1", 2L, WORKER, 1L, INITIAL_EXPIRES));
 
-        // Released phase, overlong id (>128), non-integral epoch/expiresAt, or out-of-range renewalSeq return null.
+        // The shipped client omits renewalSeq on installActivation and readers treat it as 0.
+        assertThat(ActivationLeaseRows.extractCommitMetadata("installActivation",
+                List.of(JSON.readTree(activationLine("act-1", 2, 0, INITIAL_EXPIRES, WORKER)))))
+                .isEqualTo(new ActivationLeaseRows.CommitMetadata("act-1", 2L, WORKER, 0L, INITIAL_EXPIRES));
+        String omittedRenewal = "{\"managedSession\":{\"kind\":\"activation.changed\",\"payload\":{\"phase\":\"active\","
+                + "\"activationId\":\"act-1\",\"epoch\":2,\"expiresAt\":" + INITIAL_EXPIRES
+                + ",\"workerId\":\"" + WORKER + "\"}}}\n";
+        assertThat(ActivationLeaseRows.extractCommitMetadata("installActivation",
+                List.of(JSON.readTree(omittedRenewal))))
+                .isEqualTo(new ActivationLeaseRows.CommitMetadata("act-1", 2L, WORKER, 0L, INITIAL_EXPIRES));
+
+        // Released phase, overlong id (>128), non-integral epoch/expiresAt, or negative renewalSeq return null.
         for (String line : List.of(
                 "{\"managedSession\":{\"kind\":\"activation.changed\",\"payload\":{\"phase\":\"released\","
                         + "\"activationId\":\"a\",\"epoch\":2,\"renewalSeq\":1,\"expiresAt\":100,\"workerId\":\"w\"}}}",
@@ -259,7 +306,7 @@ class ActivationLeaseRowsTest {
                         + "\"activationId\":\"a\",\"epoch\":2.5,\"renewalSeq\":1,\"expiresAt\":100,\"workerId\":\"w\"}}}",
                 "{\"managedSession\":{\"kind\":\"activation.changed\",\"payload\":{\"phase\":\"active\","
                         + "\"activationId\":\"a\",\"epoch\":2,\"renewalSeq\":1,\"expiresAt\":\"1e100000000\",\"workerId\":\"w\"}}}",
-                activationLine("act-1", 2, 0, INITIAL_EXPIRES, WORKER),
+                activationLine("act-1", 2, -1, INITIAL_EXPIRES, WORKER),
                 activationLine("act-1", 0, 1, INITIAL_EXPIRES, WORKER))) {
             assertThat(ActivationLeaseRows.extractCommitMetadata("installActivation", List.of(JSON.readTree(line))))
                     .as(line).isNull();

@@ -146,6 +146,50 @@ class ActivationLeaseLookupMySqlIT {
         }
     }
 
+    @Test
+    void zeroInitialRenewalSeqProjectsFromRealInstallPayloadAndSkipsRecordBytes() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new CapturingJdbc(database.source());
+            var rows = new JournalStoreRows(jdbc, null);
+            // The shipped client omits renewalSeq on installActivation: initial sequence is 0 and
+            // record_bytes may be evicted without an object store.
+            jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
+                            + " command_ref, transaction_id, operation, command_id, content_digest, first_sequence,"
+                            + " last_sequence, event_count, writer_generation, writer_id, writer_token_hash,"
+                            + " activation_epoch, record_encoding, record_bytes, byte_length, record_digest,"
+                            + " activation_id, activation_event_epoch, activation_worker_id,"
+                            + " activation_initial_renewal_seq, activation_initial_expires_at, gmt_create)"
+                            + " VALUES ('tenant', 'workspace', 'session', 1, ?, 'tx-real', 'installActivation',"
+                            + " 'cmd-real', REPEAT('0', 64), 1, 1, 1, 1, 'worker', REPEAT('0', 64), 2, 'identity',"
+                            + " NULL, 0, ?, 'real', 2, 'worker', 0, ?, " + ManagedSchemaTime.SQL_NOW + ")",
+                    ManagedIdentityRefs.commandRef("installActivation", "cmd-real"),
+                    JournalStoreRows.sha256(new byte[0]), EXPIRES_AT);
+            jdbc.execute("ANALYZE TABLE ma_session_journal_tx");
+
+            var unrenewedHead = head(1, "real", EXPIRES_AT);
+            jdbc.journalQueries.clear();
+            var leaseRow = rows.activationLeaseRow(unrenewedHead);
+            assertThat(leaseRow.revision()).isEqualTo(1L);
+            assertThat(leaseRow.lease().renewalSeq()).isZero();
+            assertThat(jdbc.journalQueries).hasSize(1);
+            assertThat(jdbc.journalQueries.getFirst().sql()).doesNotContain("record_bytes");
+
+            long renewedUntil = EXPIRES_AT + 60_000L;
+            jdbc.update("UPDATE ma_session_journal_tx SET activation_lease_until = ?, activation_renewal_seq = 1"
+                    + " WHERE tenant_id = 'tenant' AND session_id = 'session' AND journal_revision = 1",
+                    renewedUntil);
+            var renewedHead = head(1, "real", renewedUntil);
+            jdbc.journalQueries.clear();
+            var restored = rows.restoreHead(renewedHead);
+            assertThat(restored.activationLease()).isNotNull();
+            assertThat(restored.activationLease().renewalSeq()).isEqualTo(1L);
+            assertThat(restored.activationLease().expiresAt()).isEqualTo(renewedUntil);
+            assertThat(jdbc.journalQueries).hasSize(1);
+            assertThat(jdbc.journalQueries.getFirst().sql()).doesNotContain("record_bytes");
+        }
+    }
+
     private static void assertBoundedPlan(CapturingJdbc jdbc, Query query) {
         var plan = ExecutedQueryPlan.explain(jdbc, query.sql(), query.arguments());
         assertThat(plan.tableScan()).as(plan.text()).isFalse();
