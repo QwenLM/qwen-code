@@ -612,4 +612,55 @@ describe('ManagedSessionsPage host integration', () => {
       container.querySelector('textarea')?.getAttribute('aria-label'),
     ).toBe('Message the managed agent');
   });
+
+  it('keeps Escape from arming cancellation while conversation search is open and mirrors dialogOpen', async () => {
+    mocks.client.getSession.mockImplementation(async () =>
+      summary('s1', {
+        phase: 'agent_running',
+        capabilities: { canSend: false, canCancel: true },
+      }),
+    );
+    await render('s1', 'en', provider, null);
+    expect(mocks.editorProps?.dialogOpen).toBe(false);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[data-managed-conversation-search-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.click();
+      await flush();
+    });
+    expect(document.querySelector('[data-conversation-search]')).not.toBeNull();
+    expect(mocks.editorProps?.dialogOpen).toBe(true);
+
+    const searchInput = document.querySelector<HTMLInputElement>(
+      '[data-conversation-search] input[type="search"]',
+    )!;
+    await act(async () => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(document.querySelector('[data-conversation-search]')).toBeNull();
+    expect(mocks.editorProps?.dialogOpen).toBe(false);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // A subsequent single Escape only arms the confirmation window; it does
+    // not cancel, proving the search-close Escape did not arm it either.
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+  });
 });

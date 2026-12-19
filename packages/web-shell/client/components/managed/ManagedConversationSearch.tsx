@@ -15,7 +15,8 @@ import {
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon } from 'lucide-react';
 import type { Message } from '../../adapters/types';
 import {
-  createConversationSearchSnippet,
+  compileConversationSearchPattern,
+  findConversationSearchMatch,
   type ConversationSearchMatch,
 } from '../../utils/conversation-search-snippet';
 import { useConversationSearchI18n } from '../conversation-search-i18n';
@@ -28,7 +29,7 @@ import type {
   ManagedAgentSessionEvent,
 } from './managed-agent-provider';
 import {
-  managedEventsToMessages,
+  createManagedMessageProjector,
   mergeManagedEvents,
 } from './managed-session-messages';
 
@@ -73,21 +74,47 @@ export interface ManagedConversationSearchProps {
   readonly onOpenChange?: (open: boolean) => void;
 }
 
+interface SearchHitCacheEntry {
+  readonly content: string;
+  readonly role: 'user' | 'assistant';
+  readonly hit: ManagedSearchResult | null;
+}
+
+type SearchHitCache = Map<string, SearchHitCacheEntry>;
+
 function extractSearchResults(
   messages: readonly Message[],
-  needle: string,
+  pattern: RegExp,
+  cache: SearchHitCache,
 ): ManagedSearchResult[] {
   const hits: ManagedSearchResult[] = [];
   for (const message of messages) {
     if (message.role !== 'user' && message.role !== 'assistant') continue;
-    const match = createConversationSearchSnippet(message.content, needle);
-    if (!match) continue;
-    hits.push({
-      key: message.id,
-      messageId: message.id,
-      role: message.role,
-      ...match,
-    });
+    const cached = cache.get(message.id);
+    let hit: ManagedSearchResult | null;
+    if (
+      cached &&
+      cached.content === message.content &&
+      cached.role === message.role
+    ) {
+      hit = cached.hit;
+    } else {
+      const match = findConversationSearchMatch(message.content, pattern);
+      hit = match
+        ? {
+            key: message.id,
+            messageId: message.id,
+            role: message.role,
+            ...match,
+          }
+        : null;
+      cache.set(message.id, {
+        content: message.content,
+        role: message.role,
+        hit,
+      });
+    }
+    if (hit) hits.push(hit);
   }
   return hits;
 }
@@ -127,6 +154,10 @@ export function ManagedConversationSearch({
   const resultListId = useId();
   const navigationIntent = useRef(0);
   const trigger = useRef<HTMLButtonElement>(null);
+  const searchCacheRef = useRef<{ needle: string; entries: SearchHitCache }>({
+    needle: '',
+    entries: new Map(),
+  });
   const olderCursorRef = useRef(olderCursor);
   olderCursorRef.current = olderCursor;
   const loadedIds = useMemo(
@@ -230,6 +261,13 @@ export function ManagedConversationSearch({
         let accumulatedEvents: ManagedAgentSessionEvent[] = [];
         let itemPages = false;
         let pagesScanned = 0;
+        const pattern = compileConversationSearchPattern(needle);
+        if (!pattern) {
+          if (!abort.signal.aborted) setLoading(false);
+          return;
+        }
+        const projectMessages = createManagedMessageProjector();
+        const hitCache: SearchHitCache = new Map();
         try {
           while (cursor && !abort.signal.aborted) {
             if (
@@ -253,11 +291,11 @@ export function ManagedConversationSearch({
               page.events,
               itemPages,
             );
-            const projected = managedEventsToMessages(
+            const projected = projectMessages(
               accumulatedEvents,
               truncatedLabel,
             );
-            const allHits = extractSearchResults(projected, needle);
+            const allHits = extractSearchResults(projected, pattern, hitCache);
             const unloadedHits = allHits.filter(
               (hit) => !loadedIdsRef.current.has(hit.messageId),
             );
@@ -313,7 +351,19 @@ export function ManagedConversationSearch({
         truncated: false,
       };
     }
-    const live = extractSearchResults(messages, needle);
+    const pattern = compileConversationSearchPattern(needle);
+    if (!pattern) {
+      return {
+        results: [] as ManagedSearchResult[],
+        truncated: false,
+      };
+    }
+    let cache = searchCacheRef.current;
+    if (cache.needle !== needle) {
+      cache = { needle, entries: new Map() };
+      searchCacheRef.current = cache;
+    }
+    const live = extractSearchResults(messages, pattern, cache.entries);
     const older = (scanned?.hits ?? []).filter(
       (hit) => !loadedIds.has(hit.messageId),
     );
@@ -338,6 +388,16 @@ export function ManagedConversationSearch({
     0,
     results.findIndex((result) => result.key === selectedKey),
   );
+  const activeDescendant = results[activeIndex]
+    ? `${resultListId}-${activeIndex}`
+    : undefined;
+
+  useEffect(() => {
+    if (!isOpen || !activeDescendant) return;
+    document
+      .getElementById(activeDescendant)
+      ?.scrollIntoView?.({ block: 'nearest' });
+  }, [isOpen, activeDescendant]);
 
   useEffect(() => {
     if (!pendingLocate) return;
@@ -449,10 +509,6 @@ export function ManagedConversationSearch({
     (hasSearchableMessages || hasOlderHistory || isOpen);
 
   if (!showTrigger && !isOpen) return null;
-
-  const activeDescendant = results[activeIndex]
-    ? `${resultListId}-${activeIndex}`
-    : undefined;
 
   return (
     <>
@@ -636,10 +692,6 @@ export function ManagedConversationSearch({
                     disabled={locating}
                     aria-current={index === activeIndex ? 'true' : undefined}
                     className={`w-full min-w-0 rounded-lg p-3 text-start text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
-                    ref={(node) => {
-                      if (node && index === activeIndex)
-                        node.scrollIntoView?.({ block: 'nearest' });
-                    }}
                     onClick={() => {
                       setSelectedKey(result.key);
                       choose(result);
