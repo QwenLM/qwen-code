@@ -38,7 +38,9 @@ export interface WorkspaceGroupProps {
   labelTitle?: string;
   renderHeader?: (open: boolean) => ReactNode;
   headerActions?: ReactNode;
-  headerRowProps?: HTMLAttributes<HTMLDivElement>;
+  headerRowProps?: HTMLAttributes<HTMLDivElement> & {
+    [key: `data-${string}`]: string | undefined;
+  };
   dragHandleProps?: Pick<
     HTMLAttributes<HTMLButtonElement>,
     'draggable' | 'onDragStart' | 'onDragEnd'
@@ -117,6 +119,7 @@ export function WorkspaceGroup({
 
   const { className: headerRowClassName, ...headerRowRest } =
     headerRowProps ?? {};
+  const { className: sectionClassName, ...sectionRest } = sectionProps ?? {};
   const Icon = headerExpanded ? FolderOpenIcon : FolderClosedIcon;
   const headerRow = (
     <div
@@ -153,7 +156,10 @@ export function WorkspaceGroup({
   );
 
   return (
-    <div className={styles.section} {...sectionProps}>
+    <div
+      className={[styles.section, sectionClassName].filter(Boolean).join(' ')}
+      {...sectionRest}
+    >
       {hideHeader ? null : wrapHeader ? wrapHeader(headerRow) : headerRow}
       {renderBody && open && !disabled && (
         <SessionList
