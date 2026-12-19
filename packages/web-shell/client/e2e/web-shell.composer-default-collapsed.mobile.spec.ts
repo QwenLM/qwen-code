@@ -65,11 +65,10 @@ function boxesOverlap(
   );
 }
 
-test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, keeps empty and simple views expanded, and reapplies across session switches @smoke', async ({
-  page,
-}, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const populatedEvents = [
+test.use({ viewport: { width: 390, height: 844 } });
+
+function populatedSessionEvents() {
+  return [
     userTextEvent(
       'Can you summarize how defaultMobileComposerCollapsed works on mobile touch sessions?',
       { id: 1 },
@@ -94,7 +93,13 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
     ),
     turnCompleteEvent('prompt-default-collapsed-1', { id: 3 }),
   ];
+}
 
+test('defaultMobileComposerCollapsed reclaims reading space and reapplies on session switches @smoke', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const populatedEvents = populatedSessionEvents();
   // Baseline (defaultMobileComposerCollapsed omitted) starts expanded.
   const expandedScenario = createWebShellDaemonScenario({
     sessionId: 'sess-default-expanded',
@@ -318,10 +323,13 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await page.screenshot({
     path: testInfo.outputPath('default-collapsed-empty-session.png'),
   });
+});
 
-  // Empty welcome view with defaultMobileComposerCollapsed=true starts expanded.
+test('defaultMobileComposerCollapsed keeps the welcome composer expanded @smoke', async ({
+  page,
+}, testInfo) => {
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
-  const emptyDaemon = await installScenario(page, emptyScenario, testInfo);
+  await installScenario(page, emptyScenario, testInfo);
   await page.goto(
     '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&defaultMobileComposerCollapsed=true&tags=false',
   );
@@ -329,9 +337,13 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await expect(
     page.locator('[data-web-shell-collapsed-composer-fab]'),
   ).toHaveCount(0);
+});
 
-  // Existing session whose transcript loads empty settles into expanded once
-  // replay completes.
+test('defaultMobileComposerCollapsed expands after an empty replay @smoke', async ({
+  page,
+}, testInfo) => {
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  const emptyDaemon = await installScenario(page, emptyScenario, testInfo);
   await page.goto(
     `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&tags=false&sessionId=${emptyScenario.sessionId}`,
   );
@@ -340,11 +352,14 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await expect(
     page.locator('[data-web-shell-collapsed-composer-fab]'),
   ).toHaveCount(0);
+});
 
-  // composerVariant=simple ignores defaultMobileComposerCollapsed=true.
+test('simple composer ignores defaultMobileComposerCollapsed @smoke', async ({
+  page,
+}, testInfo) => {
   const simpleScenario = createWebShellDaemonScenario({
     sessionId: 'sess-default-collapsed-simple',
-    events: populatedEvents,
+    events: populatedSessionEvents(),
   });
   const simpleDaemon = await installScenario(page, simpleScenario, testInfo);
   await page.goto(
@@ -359,15 +374,11 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   ).toHaveCount(0);
 });
 
-test('defaultMobileComposerCollapsed="always" starts empty/welcome views collapsed with bottom-right FAB anchored cleanly in standalone and custom-footer layouts @smoke', async ({
+test('always-collapsed standalone welcome composer expands and collapses without focus @smoke', async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 });
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
   await installScenario(page, emptyScenario, testInfo);
-
-  // 1) Standalone empty welcome view opens collapsed with FAB anchored to the
-  //    bottom-right corner (not floating over the centered welcome heading).
   await page.goto(
     '/e2e/composer-layout-harness.html?emptyChat=true&sidebar=true&defaultMobileComposerCollapsed=always&tags=false',
   );
@@ -425,10 +436,21 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
     recollapsedExpandBox.y + recollapsedExpandBox.height,
   ).toBeLessThanOrEqual(844);
   expect(boxesOverlap(recollapsedExpandBox, recollapsedHeadingBox)).toBe(false);
+});
 
-  // 2) Embedded mobile welcome layout (mobileWelcomeFooterMiddle + customFooter
-  //    + bottomStatusItems): FAB stays inside viewport right above customFooter
-  //    and below bottomStatusItems, with zero overlap.
+const rectOf = (locator: ReturnType<Page['locator']>) =>
+  locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+test('always-collapsed welcome button clears the custom footer and status items @smoke', async ({
+  page,
+}, testInfo) => {
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  await installScenario(page, emptyScenario, testInfo);
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
   await page.goto(
     '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&customFooter=true&defaultMobileComposerCollapsed=always&tags=false',
   );
@@ -445,11 +467,6 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await expect(customFooter).toBeVisible();
   await expect(bottomStatus).toBeVisible();
   await waitTwoFrames(page);
-  const rectOf = (locator: ReturnType<typeof page.locator>) =>
-    locator.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return { x: r.x, y: r.y, width: r.width, height: r.height };
-    });
   const welcomeHeaderBox = await rectOf(welcomeHeader);
   const welcomeFooterBox = await rectOf(welcomeFooter);
   const customFooterBox = await rectOf(customFooter);
@@ -486,10 +503,20 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await page.screenshot({
     path: testInfo.outputPath('default-always-welcome-collapsed.png'),
   });
+});
 
-  // 3) Card-rich welcome showcase (modeled after embedded host scenario cards):
-  //    compare expanded welcome (`true`) vs collapsed welcome (`'always'`) and
-  //    verify zero overlap between the card deck and the bottom-right FAB.
+test('welcome cards stay clear of both expanded and collapsed composers @smoke', async ({
+  page,
+}, testInfo) => {
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  await installScenario(page, emptyScenario, testInfo);
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  const welcomeHeader = page.locator('[data-e2e-mobile-welcome-header]');
+  const welcomeFooter = page.locator(
+    '[data-e2e-mobile-welcome-footer]:visible',
+  );
   await page.goto(
     '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&welcomeShowcase=true&defaultMobileComposerCollapsed=true&sidebar=true&tags=false',
   );

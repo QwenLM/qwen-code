@@ -59,7 +59,6 @@ import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
 import { SourcesSection, type SourcesState } from './SourcesSection';
 import { SubSessionFleetPanel } from './SubSessionFleetPanel';
-export { SubSessionFleetBanner } from './SubSessionFleetBanner';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 
 interface EnvironmentPanelProps {

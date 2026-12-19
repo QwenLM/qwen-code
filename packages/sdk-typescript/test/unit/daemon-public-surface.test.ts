@@ -181,6 +181,12 @@ import type {
   DaemonHostMemoryScope,
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupReason,
@@ -226,6 +232,14 @@ import type {
   DaemonWorkspaceVoiceTranscribeOptions,
   DaemonWorkspaceVoiceTranscriptionResult,
   DaemonWorkspaceVoiceUpdate,
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
   KnownDaemonEvent,
 } from '../../src/index.js';
 import {
@@ -1301,6 +1315,30 @@ it('mirrors runtime.hostMemory as an additive optional member', () => {
   >().toEqualTypeOf<DaemonHostMemoryScope>();
 });
 
+it('mirrors runtime.hostResources as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['hostResources']>().toEqualTypeOf<
+    DaemonHostResourceLimitsSnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonStatusHealthReport['runtime']['hostResources']
+  >().toEqualTypeOf<DaemonHostResourceLimitsSnapshot | undefined>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['fd']
+  >().toEqualTypeOf<DaemonHostResourceFdSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['inotify']
+  >().toEqualTypeOf<DaemonHostResourceInotifySnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['processTree']
+  >().toEqualTypeOf<DaemonHostResourceProcessTreeSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['acpControlRpc']
+  >().toEqualTypeOf<DaemonHostResourceAcpControlRpcSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceFdSnapshot['level']
+  >().toEqualTypeOf<DaemonHostResourceLevel>();
+});
+
 it('exports runtime.cleanup from the main SDK entry', () => {
   expectTypeOf<DaemonStatusReport['runtime']['cleanup']>().toEqualTypeOf<
     DaemonCleanupSnapshot | undefined
@@ -1379,4 +1417,15 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
   expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
     DaemonSessionPrRole | undefined
   >();
+});
+
+it('exports model route health types from the published root entry', () => {
+  expectTypeOf<DaemonModelHealthResponse>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealth>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthError>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthMetrics>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthSource>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthStatus>().not.toBeNever();
+  expectTypeOf<DaemonProviderModelHealthInput>().not.toBeNever();
+  expectTypeOf<DaemonProviderModelHealthPushResponse>().not.toBeNever();
 });

@@ -43,6 +43,7 @@ import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN } from './components/managed
 import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
@@ -3156,6 +3157,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
   'sidebar.renameAiSuggestTooLarge':
     'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestNoModel':
+    'No fast model is available. Configure one in model settings, then try again.',
+  'sidebar.renameAiSuggestRateLimited':
+    'The fast model is rate limited or out of quota. Try again later or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestAuthError':
+    'The fast model rejected authentication. Check its API key or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Could not reach the fast model endpoint. Check the network or endpoint and try again.',
+  'sidebar.renameAiSuggestTimeout':
+    'The fast model timed out. Try again or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'The fast model returned an unusable response. Try again or choose another fast model in model settings.',
   'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
@@ -6026,6 +6039,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
+  ...WORKSPACE_PRS_S4_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
   ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,

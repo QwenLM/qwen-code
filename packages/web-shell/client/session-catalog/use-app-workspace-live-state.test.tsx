@@ -144,12 +144,21 @@ describe('useAppWorkspaceLiveState overview scope', () => {
       });
     };
 
-    render('monitor');
+    render('sessions');
     expect(result?.appLiveStateEnabled).toBe(true);
     expect(result?.appLiveStateWorkspaceCwds).toEqual(['/w1']);
     expect(liveStateCalls.at(-1)).toMatchObject({
       enabled: true,
       workspaceCwds: ['/w1'],
+    });
+
+    // Retired standalone monitor panel no longer activates app live-state.
+    render('monitor');
+    expect(result?.appLiveStateEnabled).toBe(false);
+    expect(result?.appLiveStateWorkspaceCwds).toEqual([]);
+    expect(liveStateCalls.at(-1)).toMatchObject({
+      enabled: false,
+      workspaceCwds: [],
     });
 
     render('event-inbox');
