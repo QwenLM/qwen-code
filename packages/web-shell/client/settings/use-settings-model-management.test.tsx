@@ -75,9 +75,14 @@ it('aggregates loading and surfaces the configuration error for a secondary work
   expect(props.currentModelId).toBeUndefined();
   expect(props.selectionDisabled).toBe(true);
   props.onSelectModel('b(openai)');
-  props.onAddModel();
   expect(args.onSelectModel).not.toHaveBeenCalled();
-  expect(args.setShowAuthDialog).not.toHaveBeenCalled();
+  expect(props.allowSelect).toBe(false);
+  expect(props.suppressCurrent).toBe(true);
+  // Catalog mutations reach this workspace through the workspace-qualified
+  // routes, so adding stays available while the chat model does not.
+  expect(props.allowAdd).toBe(true);
+  props.onAddModel();
+  expect(args.setShowAuthDialog).toHaveBeenCalledWith(true);
 });
 
 it('derives onUpdateContextWindow from onUpdateConfiguration only', async () => {
