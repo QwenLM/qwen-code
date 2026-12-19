@@ -38,7 +38,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { getHeapStatistics } from 'node:v8';
+import { getHeapSizeLimit } from '../utils/heap-size-limit.js';
 import type { Content } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
@@ -2649,7 +2649,7 @@ function computeIndexHeapBudgets(): {
 } {
   const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
   const buildHeapUsedStart = process.memoryUsage().heapUsed;
-  const heapSizeLimit = getHeapStatistics().heap_size_limit;
+  const heapSizeLimit = getHeapSizeLimit();
   const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
   const remainingHeapBudget =
     availableHeapBudgetForTest ??
