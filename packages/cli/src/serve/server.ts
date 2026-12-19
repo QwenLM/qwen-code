@@ -146,6 +146,14 @@ import {
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import {
+  ModelRouteHealthTracker,
+  type ConfiguredProviderHealthTarget,
+} from './model-route-health.js';
+import {
+  collectConfiguredProviderHealthTargetsFromSettings,
+  registerDaemonModelHealthRoutes,
+} from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import {
   createInboxRuntimeExecutorDeps,
@@ -224,6 +232,7 @@ import {
   startWorktreeRetention,
   type WorktreeRetentionController,
 } from './server/worktree-retention.js';
+import { createRetentionStopTracker } from './server/retention-stop-tracker.js';
 import {
   registerWorkspaceDiagnosticStatusRoutes,
   registerWorkspaceQualifiedDiagnosticStatusRoutes,
@@ -399,6 +408,10 @@ import type { AutofixPrFleetController } from './server/autofix-concurrency-gate
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
+import {
+  createServeWorktreeStandbyPools,
+  type WorktreeStandbyPoolManager,
+} from './worktree-standby-pool.js';
 import {
   registerWorkspaceMcpControlRoutes,
   registerWorkspaceQualifiedMcpControlRoutes,
@@ -604,6 +617,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   restartForUpdate?: (launcher: string) => Promise<void>;
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
+  /** Optional worktree standby pool manager (tests/embeds may inject). */
+  worktreeStandbyPools?: WorktreeStandbyPoolManager;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
    * keepalive (so their schedulers aren't idle-reaped) and a boot-time
@@ -613,6 +628,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * a heartbeat timer.
    */
   manageScheduledTaskSessions?: boolean;
+  /** Optional startup backoff (ms) before the first worktree retention sweep. */
+  worktreeRetentionInitialDelayMs?: number;
   /** Advertise current-session task binding only when every managed daemon
    * runtime installs the private cron-tool callback. */
   currentSessionSchedulingAvailable?: boolean;
@@ -728,6 +745,10 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   /** Rolling metrics series for the Daemon Status charts (oldest→newest). */
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  /** Process-global model route health tracker fed by all workspaces and provider pushes. */
+  modelRouteHealthTracker?: ModelRouteHealthTracker;
+  /** Optional override for resolving configured model `healthUrl` targets. */
+  resolveConfiguredProviderHealthTargets?: () => ConfiguredProviderHealthTarget[];
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
@@ -1616,6 +1637,7 @@ export function createServeApp(
                 defaultSessionOwnerIndex.handleBridgeSessionLifecycle,
             }
           : {}),
+        onControlRpcOutcome: healthMonitors.recordAcpControlRpcOutcome,
         maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession,
         eventRingSize: opts.eventRingSize,
         eventRingMaxBytes: opts.eventRingMaxBytes,
@@ -1891,11 +1913,21 @@ export function createServeApp(
   // opts in (plan decision 5: being a runtime is independent of the flag).
   const readAgentCollaborationSetting =
     createAgentCollaborationSettingsReader();
-  const isAgentCollaborationEnabledFor = (workspaceCwd: string): boolean => {
-    if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
-      return true;
-    return readAgentCollaborationSetting(workspaceCwd);
-  };
+  // Process scope is fixed per server instance; workspace settings stay live.
+  const agentCollaborationEnabledByEnv =
+    process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1';
+  const isAgentCollaborationEnabledFor = Object.assign(
+    (workspaceCwd: string): boolean => {
+      if (agentCollaborationEnabledByEnv) return true;
+      return readAgentCollaborationSetting(workspaceCwd);
+    },
+    {
+      forPass: (): ((workspaceCwd: string) => boolean) => {
+        if (agentCollaborationEnabledByEnv) return () => true;
+        return readAgentCollaborationSetting.forPass();
+      },
+    },
+  );
   // `experimental.agentChainLimit` for session agents, read per use like the
   // opt-in above. Unreadable settings fall back to the default (unlimited).
   const agentChainLimitFor = (workspaceCwd: string): number => {
@@ -1934,14 +1966,12 @@ export function createServeApp(
   // Only trusted workspaces count: an untrusted one cannot use collaboration,
   // and reading its settings is itself something untrusted access must not do
   // (the loader writes debug logs).
-  const anyAgentCollaborationEnabled = () =>
-    workspaceRegistry
+  const anyAgentCollaborationEnabled = () => {
+    const enabledFor = isAgentCollaborationEnabledFor.forPass();
+    return workspaceRegistry
       .listAll()
-      .some(
-        (runtime) =>
-          runtime.trusted &&
-          isAgentCollaborationEnabledFor(runtime.workspaceCwd),
-      );
+      .some((runtime) => runtime.trusted && enabledFor(runtime.workspaceCwd));
+  };
 
   const liveConfigAtBoot = liveSettingsAtBoot
     ? readLiveVoiceConfiguration(liveSettingsAtBoot)
@@ -2464,14 +2494,27 @@ export function createServeApp(
       primaryRouteFileSystemFactory;
   }
   const workspaceGitState = new WorkspaceGitState();
-  (app.locals as { stopWorkspaceGitState?: () => void }).stopWorkspaceGitState =
-    () => workspaceGitState.dispose();
-  (
-    app.locals as {
-      stopWorkspaceGitStateForWorkspace?: (workspaceCwd: string) => void;
-    }
-  ).stopWorkspaceGitStateForWorkspace = (workspaceCwd) =>
+  const ownedStandbyPools =
+    deps.worktreeStandbyPools === undefined
+      ? createServeWorktreeStandbyPools({
+          residentDaemon: deps.manageScheduledTaskSessions === true,
+          getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+          getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
+        })
+      : undefined;
+  const worktreeStandbyPools = deps.worktreeStandbyPools ?? ownedStandbyPools;
+  const gitStateLocals = app.locals as {
+    stopWorkspaceGitState?: () => void;
+    stopWorkspaceGitStateForWorkspace?: (workspaceCwd: string) => void;
+    stopWorktreeStandbyPoolsForWorkspace?: (
+      workspaceCwd: string,
+    ) => Promise<void>;
+  };
+  gitStateLocals.stopWorkspaceGitState = () => workspaceGitState.dispose();
+  gitStateLocals.stopWorkspaceGitStateForWorkspace = (workspaceCwd) =>
     workspaceGitState.disposeWorkspace(workspaceCwd);
+  gitStateLocals.stopWorktreeStandbyPoolsForWorkspace = (workspaceCwd) =>
+    worktreeStandbyPools?.disposeWorkspace(workspaceCwd) ?? Promise.resolve();
   const workspaceQualifiedAcpEnabled = acpHttpEnabledAtBoot;
 
   // Order matters: rejection guards (CORS / Host allowlist / bearer auth)
@@ -3048,6 +3091,7 @@ export function createServeApp(
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
     getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
+    getHostResourceLimitsSnapshot: healthMonitors.getHostResourceLimitsSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
       : deps.getChildHeapPolicySnapshot,
@@ -3057,6 +3101,23 @@ export function createServeApp(
     childAdmissionEnforced:
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
+  });
+  registerDaemonModelHealthRoutes(app, {
+    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    mutate,
+    trustedLoopbackMode,
+    resolveConfiguredProviderHealthTargets:
+      deps.resolveConfiguredProviderHealthTargets ??
+      (() => {
+        try {
+          return collectConfiguredProviderHealthTargetsFromSettings(
+            loadLiveSettings(),
+            daemonEnvAtBoot,
+          );
+        } catch {
+          return [];
+        }
+      }),
   });
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
@@ -3118,9 +3179,17 @@ export function createServeApp(
     sessionRestoreTimeoutMs,
     languageCodes,
     daemonEnv: daemonEnvAtBoot,
-    agentCollaborationEnabledFor: (workspaceCwd) =>
-      agentCollaborationRoutesMounted &&
-      isAgentCollaborationEnabledFor(workspaceCwd),
+    agentCollaborationEnabledFor: Object.assign(
+      (workspaceCwd: string) =>
+        agentCollaborationRoutesMounted &&
+        isAgentCollaborationEnabledFor(workspaceCwd),
+      {
+        forPass: (): ((workspaceCwd: string) => boolean) =>
+          agentCollaborationRoutesMounted
+            ? isAgentCollaborationEnabledFor.forPass()
+            : () => false,
+      },
+    ),
   });
   mountLazyRoutes(app, {
     match: (req) => /^\/brand\/?$/i.test(req.path),
@@ -3337,8 +3406,8 @@ export function createServeApp(
       ),
     register: async (r) =>
       (
-        await import('./routes/workspace-github-prs.js')
-      ).registerWorkspaceQualifiedGitHubPrsRoutes(r, {
+        await import('./routes/workspace-github-pr-bundle.js')
+      ).registerWorkspaceGitHubPrRoutesBundle(r, {
         workspaceRegistry,
         sendBridgeError,
         mutate,
@@ -3639,7 +3708,10 @@ export function createServeApp(
     workspaceRegistrationStore: deps.workspaceRegistrationStore,
     getAcpHandle: () => acpHandleRef.current,
     runtimeRemoval: deps.workspaceRuntimeRemoval,
-    onWorkspaceRemoved: invalidateSkillsConfigStatus,
+    onWorkspaceRemoved: (workspaceCwd: string) => {
+      invalidateSkillsConfigStatus(workspaceCwd);
+      void worktreeStandbyPools?.disposeWorkspace(workspaceCwd);
+    },
     ...(deps.liveConversationWorkspace
       ? { reservedWorkspaceRoots: [deps.liveConversationWorkspace.rootPath] }
       : {}),
@@ -4004,6 +4076,7 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    worktreeStandbyPools,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
@@ -4546,27 +4619,15 @@ export function createServeApp(
     // own cron file + bridge.
     const keepaliveStops = new Map<string, () => void>();
     const retentions = new Map<string, WorktreeRetentionController>();
-    const stopRetentionForWorkspace = (
-      workspaceCwd: string,
-    ): Promise<void> | undefined => {
-      const controller = retentions.get(workspaceCwd);
-      if (!controller) return undefined;
-      const stopped = controller.stop();
-      retentionStops.add(stopped);
-      void stopped
-        .finally(() => retentionStops.delete(stopped))
-        .catch((error: unknown) => {
-          retentionStopFailures.add(error);
-        });
-      const remove = () => {
-        if (retentions.get(workspaceCwd) === controller) {
-          retentions.delete(workspaceCwd);
-        }
-      };
-      void stopped.then(remove, remove);
-      return stopped;
-    };
-    const startKeepaliveForWorkspace = (runtime: WorkspaceRuntime) => {
+    const stopRetentionForWorkspace = createRetentionStopTracker(
+      retentions,
+      retentionStops,
+      retentionStopFailures,
+    );
+    const startKeepaliveForWorkspace = (
+      runtime: WorkspaceRuntime,
+      initialDelayMs = 0,
+    ) => {
       if (runtimeStopsClosing) return;
       const trusted = runtime.primary
         ? isPrimaryWorkspaceTrusted()
@@ -4587,7 +4648,9 @@ export function createServeApp(
       });
       retentions.set(
         runtime.workspaceCwd,
-        startWorktreeRetention(runtime, workspaceRegistry, archiveCoordinator),
+        startWorktreeRetention(runtime, workspaceRegistry, archiveCoordinator, {
+          initialDelayMs,
+        }),
       );
       scheduledActivity.set(
         runtime,
@@ -4599,7 +4662,7 @@ export function createServeApp(
       keepaliveStops.set(runtime.workspaceCwd, keepalive.stop);
     };
     for (const runtime of workspaceRegistry.list()) {
-      startKeepaliveForWorkspace(runtime);
+      startKeepaliveForWorkspace(runtime, deps.worktreeRetentionInitialDelayMs);
     }
 
     // Park a combined stop fn on `app.locals` (same pattern as `fsFactory` /
@@ -4981,11 +5044,15 @@ export function createServeApp(
       untrustedSkillsConfigStatus.dispose?.(),
     ]);
   };
+  if (ownedStandbyPools) {
+    serveAppLifecycle.addAppDrain(() => ownedStandbyPools.disposeAll());
+  }
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
   if (
     healthMonitors.loadAdmission ||
     healthMonitors.diskSpace ||
-    healthMonitors.hostMemory
+    healthMonitors.hostMemory ||
+    healthMonitors.hostResources
   ) {
     serveAppLifecycle.addAppDrain(async () => {
       healthMonitors.dispose();

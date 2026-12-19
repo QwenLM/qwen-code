@@ -114,6 +114,7 @@ import {
   consumeServeFastPathRejectedLoaderKeys,
   loadServeFastPathSettings,
   preResolveServeFastPathHomeEnvOverrides,
+  createServeFastPathGlobalScopesSnapshotReader,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
 import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
@@ -123,6 +124,7 @@ import {
   resolveWorkspaceInputs,
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { SharedSessionReaper } from '@qwen-code/acp-bridge/sharedSessionReaper';
 import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
   formatMemoryBudgetStderr,
@@ -141,7 +143,6 @@ import type {
   TelemetryRuntimeConfig,
   TelemetrySettings,
 } from '@qwen-code/qwen-code-core';
-import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 // Named subpath: the core barrel pulls shell/glob/chokidar into the serve
 // pre-listen static closure.
 import {
@@ -209,6 +210,11 @@ import {
   readDaemonTreeRssBytes,
   type HostMemorySnapshot,
 } from './host-memory-monitor.js';
+import {
+  applyHostResourceLimitsToIssues,
+  createManagedHostResourceLimitsSource,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
 import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
@@ -294,6 +300,15 @@ import { installRateLimiter } from './server/rate-limiter-setup.js';
 import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
+import {
+  createBranchWorktreeRecoveryTracker,
+  createBranchWorktreeRecoveryScheduler,
+} from './branch-worktree-recovery-tracker.js';
+import {
+  createLazyDaemonStatusProvider,
+  createLazyWorkspaceProvidersStatusProvider,
+  createDeferredWorkspaceSkillsStatusProvider,
+} from './lazy-workspace-providers.js';
 import type { ChannelManagementService } from './channel-management-service.js';
 import {
   hasPendingForgetClaimsForApp,
@@ -326,6 +341,7 @@ import {
   DaemonMetricsRing,
   dedupeManagedRuntimesByBridge,
 } from './daemon-metrics-ring.js';
+import { ModelRouteHealthTracker } from './model-route-health.js';
 import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
@@ -1835,6 +1851,7 @@ export interface RunQwenServeDeps {
   bridge?: AcpSessionBridge;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
   /** Test/embed override for the plain HTTP server constructor. */
   httpServerFactory?: (app: Application) => Server;
   /** Test override for resolving `localhost` before authority is derived. */
@@ -1873,6 +1890,12 @@ export interface RunQwenServeDeps {
    * audit emission stays visible in the operator log.
    */
   fsAuditEmit?: (event: BridgeEvent) => void;
+  /**
+   * Startup backoff in ms before the first background worktree retention sweep.
+   * Production defaults to 30000 (30 s); tests/embedders may pass `0` or a
+   * shorter delay to trigger immediately.
+   */
+  worktreeRetentionInitialDelayMs?: number;
   /**
    * Lightweight settings summary already loaded by the serve fast path.
    * Reusing it avoids a second pre-listen settings/env scan.
@@ -1980,6 +2003,8 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
   const [
     serverModule,
     bridgeModule,
+    sharedSessionReaperModule,
+    worktreeRetentionModule,
     spawnChannelModule,
     processRegistryModule,
     workspaceModule,
@@ -1997,9 +2022,12 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     acpStandbyControllerModule,
     hostedHarnessMountModule,
     daemonHousekeepingModule,
+    transcriptReaderModule,
   ] = await Promise.all([
     import('./server.js'),
     import('@qwen-code/acp-bridge/bridge'),
+    import('@qwen-code/acp-bridge/sharedSessionReaper'),
+    import('./server/worktree-retention.js'),
     import('@qwen-code/acp-bridge/spawnChannel'),
     import('@qwen-code/acp-bridge/processRegistry'),
     import('./workspace-service/index.js'),
@@ -2019,6 +2047,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
       ? import('./hosted-harness-mount.js')
       : Promise.resolve(undefined),
     import('./daemon-housekeeping.js'),
+    import('@qwen-code/qwen-code-core/services/session-transcript-reader.js'),
   ]);
   return {
     createServeApp: serverModule.createServeApp,
@@ -2027,6 +2056,10 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
       serverModule.resolveBoundWorkspacesFromIdeEnv,
     resolveBridgeFsFactory: serverModule.resolveBridgeFsFactory,
     createAcpSessionBridge: bridgeModule.createAcpSessionBridge,
+    createSharedSessionReaper:
+      sharedSessionReaperModule.createSharedSessionReaper,
+    DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS:
+      worktreeRetentionModule.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS,
     createSpawnChannelFactory: spawnChannelModule.createSpawnChannelFactory,
     daemonAcpNdJsonLimits: spawnChannelModule.DAEMON_ACP_NDJSON_LIMITS,
     ProcessRegistry: processRegistryModule.ProcessRegistry,
@@ -2062,6 +2095,10 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     createServeAcpStandbyPool:
       acpStandbyControllerModule.createServeAcpStandbyPool,
     attachHousekeeping: daemonHousekeepingModule.attachServeDaemonHousekeeping,
+    configureSessionTranscriptIndexCacheLimits:
+      transcriptReaderModule.configureSessionTranscriptIndexCacheLimits,
+    flushPersistedTranscriptIndexWrites:
+      transcriptReaderModule.flushPersistedTranscriptIndexWrites,
   };
 }
 
@@ -2371,6 +2408,7 @@ export function createBootstrapServeApp(input: {
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot;
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
@@ -2395,6 +2433,7 @@ export function createBootstrapServeApp(input: {
     getChannelRestoreFailures,
     getDiskSpaceSnapshot,
     getHostMemorySnapshot,
+    getHostResourceLimitsSnapshot,
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
@@ -2551,6 +2590,10 @@ export function createBootstrapServeApp(input: {
     }
     const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
     const hostMemory = applyHostMemoryToIssues(issues, getHostMemorySnapshot);
+    const hostResources = applyHostResourceLimitsToIssues(
+      issues,
+      getHostResourceLimitsSnapshot,
+    );
     if (detail.detail === 'health') {
       res.status(200).json(
         buildBootstrapDaemonStatusHealthResponse({
@@ -2564,6 +2607,7 @@ export function createBootstrapServeApp(input: {
           runtimeError,
           hostMemory,
           diskSpace: disk,
+          hostResources,
         }),
       );
       return;
@@ -2708,6 +2752,7 @@ export function createBootstrapServeApp(input: {
         ...(runtimeError ? { error: runtimeError } : {}),
         ...(hostMemory ? { hostMemory } : {}),
         ...(disk ? { diskSpace: disk } : {}),
+        ...(hostResources ? { hostResources } : {}),
         ...(nativeScannerStatus
           ? { nativeScanner: nativeScannerStatus.nativeScanner }
           : {}),
@@ -3039,47 +3084,6 @@ export async function runQwenServe(
   }
 }
 
-function bridgeHasLiveSessionWithin(
-  bridge: AcpSessionBridge,
-  workspaceCwd: string,
-  worktreePath: string,
-): boolean {
-  return bridge.listWorkspaceSessions(workspaceCwd).some((session) => {
-    try {
-      return isWithinRoot(
-        path.resolve(
-          bridge.getSessionExecutionSnapshot(session.sessionId).effectiveCwd,
-        ),
-        path.resolve(worktreePath),
-      );
-    } catch {
-      return true;
-    }
-  });
-}
-
-async function createBranchRecoverySessionService(
-  runtime: WorkspaceRuntime,
-  worktreeRoot?: string,
-): Promise<SessionService> {
-  const { SessionService } = await import(
-    '@qwen-code/qwen-code-core/services/sessionService.js'
-  );
-  return new SessionService(runtime.workspaceCwd, {
-    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
-  });
-}
-
-async function loadRuntimeWorktreeRootSetting(
-  runtime: WorkspaceRuntime,
-): Promise<string> {
-  const { resolveRuntimeWorktreeRootSetting } = await import(
-    './server/worktree-root.js'
-  );
-  return resolveRuntimeWorktreeRootSetting(runtime);
-}
-
 async function loadOptionalWorkspaceWorktreeRoot(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
@@ -3162,8 +3166,9 @@ async function runQwenServeImpl(
   }
   const eventRingMaxBytes = normalizeMaxRingBytes(optsIn.eventRingMaxBytes);
   preResolveServeFastPathHomeEnvOverrides();
+  const bootOperatorSandboxSettings = readOperatorSandboxSettings();
   assertExecutionSandboxSupported(
-    readOperatorSandboxSettings(),
+    bootOperatorSandboxSettings,
     'serve / ACP / web terminals',
   );
   assertExecutionSandboxSupported(
@@ -3774,6 +3779,8 @@ async function runQwenServeImpl(
 
   // Read a lightweight settings summary once at boot for startup-time fields
   // used before the full runtime settings loader is allowed onto the hot path.
+  const getStartupFastPathGlobalScopes =
+    createServeFastPathGlobalScopesSnapshotReader(bootOperatorSandboxSettings);
   let contextFilenameForInit: string | undefined;
   let permissionPolicy: PermissionPolicy | undefined;
   let permissionConsensusQuorum: number | undefined;
@@ -3783,6 +3790,7 @@ async function runQwenServeImpl(
     bootSettings =
       deps.bootSettings ??
       loadServeFastPathSettings(boundWorkspace, {
+        globalScopesSnapshot: getStartupFastPathGlobalScopes(),
         onWorkspaceSettingsError: (error) => {
           writeStderrLine(
             `qwen serve: ignoring unreadable workspace settings for ${boundWorkspace} ` +
@@ -4109,7 +4117,9 @@ async function runQwenServeImpl(
   const loadStartupChannelsFor = (workspaceCwd: string): unknown =>
     (workspaceCwd === boundWorkspace
       ? bootSettings
-      : loadServeFastPathSettings(workspaceCwd)
+      : loadServeFastPathSettings(workspaceCwd, {
+          globalScopesSnapshot: getStartupFastPathGlobalScopes(),
+        })
     )?.serve?.channels;
   /**
    * One workspace's own startup channels, for a workspace whose runtime was
@@ -4429,6 +4439,7 @@ async function runQwenServeImpl(
   let getWorkspaceRuntimeCoordinatorIfSupported:
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
+  let flushTranscriptIndexWrites: (() => Promise<void>) | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
   let managedProcessRegistry: ProcessRegistry | undefined;
   let managedStandbyPool:
@@ -4489,10 +4500,14 @@ async function runQwenServeImpl(
         ? opts.daemonMemoryBudget.availableMemoryMb * 1024 * 1024
         : undefined,
   });
+  const hostResources = createManagedHostResourceLimitsSource(
+    deps.getHostResourceLimitsSnapshot,
+  );
   const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     hostMemory.dispose();
+    hostResources.dispose();
     autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
@@ -4504,6 +4519,19 @@ async function runQwenServeImpl(
   });
   let runtimeStartupError: string | undefined;
   let runtimeStarting: Promise<void> | undefined;
+  let sharedSessionReaper: SharedSessionReaper | undefined;
+  const branchWorktreeRecoveryTracker = createBranchWorktreeRecoveryTracker({
+    onError: (workspace, error) => {
+      daemonLog.warn('branch worktree recovery sweep failed', {
+        workspace,
+        error: deepestErrorMessage(error),
+      });
+    },
+  });
+  const scheduleBranchWorktreeRecovery = createBranchWorktreeRecoveryScheduler(
+    branchWorktreeRecoveryTracker,
+    (message, fields) => daemonLog.warn(message, fields),
+  );
   let markRuntimeReady!: () => void;
   let markRuntimeFailed!: (err: Error) => void;
   let runtimeStartupSettled = false;
@@ -4512,7 +4540,10 @@ async function runQwenServeImpl(
   const deferRuntimeUntilFirstHealth =
     deps.resolveOnListen === true && deps.deferRuntimeUntilFirstHealth === true;
   const runtimeReady = new Promise<void>((resolve, reject) => {
-    markRuntimeReady = resolve;
+    markRuntimeReady = () => {
+      resolve();
+      branchWorktreeRecoveryTracker.startPending();
+    };
     markRuntimeFailed = reject;
   });
   void runtimeReady.catch(() => {});
@@ -4952,6 +4983,8 @@ async function runQwenServeImpl(
       );
     });
     disposeDaemonEventLoopMonitor();
+    sharedSessionReaper?.dispose();
+    sharedSessionReaper = undefined;
   };
   const getRuntimeBridgesForCleanup = (): AcpSessionBridge[] => {
     const appForCleanup = runtimeApp ?? runtimeAppForCleanup;
@@ -5010,6 +5043,16 @@ async function runQwenServeImpl(
     ]);
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
+    flushTranscriptIndexWrites = runtime.flushPersistedTranscriptIndexWrites;
+    const lowMemoryDaemon =
+      opts.daemonMemoryBudget?.insufficientMemory === true ||
+      (opts.daemonMemoryBudget !== undefined &&
+        opts.daemonMemoryBudget.effectiveBudgetMb <= 1024);
+    runtime.configureSessionTranscriptIndexCacheLimits({
+      maxBytes: (lowMemoryDaemon ? 16 : 32) * 1024 * 1024,
+      oversizedMaxBytes: (lowMemoryDaemon ? 32 : 64) * 1024 * 1024,
+      persistedWriteDebounceMs: 5_000,
+    });
     cliVersion = resolvedCliVersion;
     const { bootTrustSnapshot, trustedWorkspace } =
       await readBootWorkspaceTrust(settingsRuntime, trustPolicy);
@@ -5060,6 +5103,19 @@ async function runQwenServeImpl(
         }`,
       );
     }
+    await branchWorktreeRecoveryTracker.drainAll();
+    sharedSessionReaper?.dispose();
+    const buildSharedSessionReaper = runtime.createSharedSessionReaper();
+    sharedSessionReaper = buildSharedSessionReaper;
+    let buildRuntimeGlobalLayersSnapshot:
+      | ReturnType<SettingsRuntime['readGlobalSettingsLayersSnapshot']>
+      | undefined;
+    try {
+      buildRuntimeGlobalLayersSnapshot =
+        settingsRuntime.settings.readGlobalSettingsLayersSnapshot?.();
+    } catch (err) {
+      if (err instanceof InvalidExecutionSandboxConfigError) throw err;
+    }
     let runtimeBootSettings:
       | ReturnType<SettingsRuntime['loadSettings']>
       | undefined;
@@ -5071,6 +5127,9 @@ async function runQwenServeImpl(
           skipWorkspaceSettings: !trustedWorkspace,
           workspaceTrusted: trustedWorkspace,
           preserveInvalidWorkspaceSettings: true,
+          ...(buildRuntimeGlobalLayersSnapshot !== undefined
+            ? { globalLayersSnapshot: buildRuntimeGlobalLayersSnapshot }
+            : {}),
         },
       );
     } catch (err) {
@@ -5299,6 +5358,7 @@ async function runQwenServeImpl(
     const metricsRing = new DaemonMetricsRing({
       capacity: DAEMON_METRICS_CAPACITY,
     });
+    const modelRouteHealthTracker = new ModelRouteHealthTracker();
     const { pipeStats, promptQueueWaitStats } = createDaemonPerfCounters();
     const recordPipeMessage = (
       direction: keyof DaemonPerfSnapshot['pipe'],
@@ -5402,6 +5462,9 @@ async function runQwenServeImpl(
             metricsRing.recordLlmDuration(durationMs);
           }
           metricsRing.recordApiActivity(apiErrors ?? 0, apiRetries ?? 0);
+        },
+        modelRouteHealth(event) {
+          modelRouteHealthTracker.recordLocalEvent(event);
         },
       };
       return telemetry;
@@ -6232,6 +6295,7 @@ async function runQwenServeImpl(
           runtimeEffectiveEnv,
           trustedWorkspace,
         ),
+      getDiskSpaceSnapshot: diskSpace.getSnapshot,
     });
     const attachmentsRoots = sessionAttachmentsRoots(
       boundWorkspace,
@@ -6294,6 +6358,7 @@ async function runQwenServeImpl(
         // Reverse tool channel: let `BridgeClient.extMethod` reach the WS
         // connection that hosts a named client MCP server (#5626).
         clientMcpSender: clientMcpSenderRegistry.lookup,
+        onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
@@ -6352,6 +6417,7 @@ async function runQwenServeImpl(
           ? { initializeTimeoutMs: opts.initializeTimeoutMs }
           : {}),
         sessionRestoreTimeoutMs,
+        sharedSessionReaper: buildSharedSessionReaper,
         ...(opts.sessionReapIntervalMs !== undefined
           ? { sessionReapIntervalMs: opts.sessionReapIntervalMs }
           : {}),
@@ -6586,31 +6652,12 @@ async function runQwenServeImpl(
     ];
     primaryRef.current = workspaceRuntimes[0];
     if (trustedWorkspace && opts.profile !== 'hosted-harness') {
-      try {
-        const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
-          workspaceRuntimes[0],
-        );
-        const { recoverBranchWorktreePreparations } = await import(
-          './branch-worktree-preparation.js'
-        );
-        await recoverBranchWorktreePreparations({
-          workspaceCwd: boundWorkspace,
-          sessionService: await createBranchRecoverySessionService(
-            workspaceRuntimes[0],
-            recoveryWorktreeRoot,
-          ),
-          worktreeRoot: recoveryWorktreeRoot,
-          assertGenerationOpen: () => primaryGenerationGuard.assertOpen(),
-          isWorktreeOccupied: (worktreePath) =>
-            bridgeHasLiveSessionWithin(bridge, boundWorkspace, worktreePath),
-          warn: (message, fields) => daemonLog.warn(message, fields),
-        });
-      } catch (error) {
-        daemonLog.warn('branch worktree recovery sweep failed', {
-          workspace: boundWorkspace,
-          error: deepestErrorMessage(error),
-        });
-      }
+      scheduleBranchWorktreeRecovery(
+        boundWorkspace,
+        workspaceRuntimes[0]!,
+        bridge,
+        primaryGenerationGuard,
+      );
     }
 
     const createRuntimeEnvMetadata = (
@@ -6820,7 +6867,8 @@ async function runQwenServeImpl(
 
     for (const workspaceInput of workspaceInputs.slice(1)) {
       assertExecutionSandboxSupported(
-        readOperatorSandboxSettings(),
+        buildRuntimeGlobalLayersSnapshot?.operatorSandboxSettings ??
+          readOperatorSandboxSettings(),
         'serve workspace runtimes',
       );
       const secondaryDecision = trustPolicy.evaluateDaemonWorkspaceTrust(
@@ -6838,6 +6886,9 @@ async function runQwenServeImpl(
             skipLoadEnvironment: true,
             skipWorkspaceSettings: !secondaryTrusted,
             workspaceTrusted: secondaryTrusted,
+            ...(buildRuntimeGlobalLayersSnapshot !== undefined
+              ? { globalLayersSnapshot: buildRuntimeGlobalLayersSnapshot }
+              : {}),
           },
         );
       } catch (err) {
@@ -6873,9 +6924,11 @@ async function runQwenServeImpl(
         workspaceInput.cwd,
       );
       const secondaryGenerationGuard = runtime.createWorkspaceGenerationGuard();
-      const secondaryStatusProvider = runtime.createDaemonStatusProvider({
-        env: secondaryEnv.effectiveEnv,
-      });
+      const secondaryStatusProvider = createLazyDaemonStatusProvider(() =>
+        runtime.createDaemonStatusProvider({
+          env: secondaryEnv.effectiveEnv,
+        }),
+      );
       const secondaryBridgeFsFactory = runtime.resolveBridgeFsFactory({
         boundWorkspaces: [workspaceInput.cwd],
         trusted: secondaryTrusted,
@@ -6924,6 +6977,7 @@ async function runQwenServeImpl(
             secondaryEnv.effectiveEnv,
             secondaryTrusted,
           ),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
       });
       const secondaryAttachmentsRoots = sessionAttachmentsRoots(
         workspaceInput.cwd,
@@ -6955,6 +7009,7 @@ async function runQwenServeImpl(
         sessionAttachmentsRoot: secondaryAttachmentsRoots.root,
         sessionAttachmentsFallbackRoot: secondaryAttachmentsRoots.fallback,
         clientMcpSender: secondaryClientMcpSenderRegistry.lookup,
+        onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: secondarySubSessionLauncher.launch,
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
@@ -7014,6 +7069,7 @@ async function runQwenServeImpl(
           ? { initializeTimeoutMs: opts.initializeTimeoutMs }
           : {}),
         sessionRestoreTimeoutMs,
+        sharedSessionReaper: buildSharedSessionReaper,
         ...(opts.sessionReapIntervalMs !== undefined
           ? { sessionReapIntervalMs: opts.sessionReapIntervalMs }
           : {}),
@@ -7094,15 +7150,19 @@ async function runQwenServeImpl(
         statusProvider: secondaryStatusProvider,
         workspaceModelPreferences,
         workspaceProvidersStatusProvider:
-          runtime.createWorkspaceProvidersStatusProvider({
-            env: secondaryEnv.effectiveEnv,
-            workspaceTrusted: secondaryTrusted,
-            workspaceModelPreferences,
-          }),
+          createLazyWorkspaceProvidersStatusProvider(() =>
+            runtime.createWorkspaceProvidersStatusProvider({
+              env: secondaryEnv.effectiveEnv,
+              workspaceTrusted: secondaryTrusted,
+              workspaceModelPreferences,
+            }),
+          ),
         workspaceSkillsStatusProvider:
-          runtime.createWorkspaceSkillsStatusProvider({
-            workspaceTrusted: secondaryTrusted,
-          }),
+          createDeferredWorkspaceSkillsStatusProvider(() =>
+            runtime.createWorkspaceSkillsStatusProvider({
+              workspaceTrusted: secondaryTrusted,
+            }),
+          ),
         skillInstallEnv: secondaryEnv.effectiveEnv,
         voiceEnv: secondaryEnv.effectiveEnv,
         voiceSettingsScope: WORKSPACE_SETTING_SCOPE,
@@ -7674,6 +7734,7 @@ async function runQwenServeImpl(
         restoreColdWorktreeSession: restorerFor(() => wsRef.current),
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
+        getDiskSpaceSnapshot: diskSpace.getSnapshot,
         boundWorkspace: cwd,
         workspaceId: wsHash,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
@@ -7730,6 +7791,7 @@ async function runQwenServeImpl(
           sessionAttachmentsRoot: wsAttachmentsRoots.root,
           sessionAttachmentsFallbackRoot: wsAttachmentsRoots.fallback,
           clientMcpSender: wsClientMcpRegistry.lookup,
+          onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
@@ -7786,6 +7848,7 @@ async function runQwenServeImpl(
             ? { initializeTimeoutMs: opts.initializeTimeoutMs }
             : {}),
           sessionRestoreTimeoutMs,
+          sharedSessionReaper: buildSharedSessionReaper,
           ...(opts.sessionReapIntervalMs !== undefined
             ? { sessionReapIntervalMs: opts.sessionReapIntervalMs }
             : {}),
@@ -8125,29 +8188,14 @@ async function runQwenServeImpl(
         wsRuntime.trusted &&
         opts.profile !== 'hosted-harness'
       ) {
-        try {
-          const recoveryWorktreeRoot =
-            await loadRuntimeWorktreeRootSetting(wsRuntime);
-          const { recoverBranchWorktreePreparations } = await import(
-            './branch-worktree-preparation.js'
-          );
-          await recoverBranchWorktreePreparations({
-            workspaceCwd: cwd,
-            sessionService: await createBranchRecoverySessionService(
-              wsRuntime,
-              recoveryWorktreeRoot,
-            ),
-            worktreeRoot: recoveryWorktreeRoot,
-            assertGenerationOpen: () => generationGuard.assertOpen(),
-            isWorktreeOccupied: (worktreePath) =>
-              bridgeHasLiveSessionWithin(wsBridge, cwd, worktreePath),
-            warn: (message, fields) => daemonLog.warn(message, fields),
-          });
-        } catch (error) {
-          daemonLog.warn('branch worktree recovery sweep failed', {
-            workspace: cwd,
-            error: deepestErrorMessage(error),
-          });
+        scheduleBranchWorktreeRecovery(
+          cwd,
+          wsRuntime,
+          wsBridge,
+          generationGuard,
+        );
+        if (runtimeStartupSettled) {
+          branchWorktreeRecoveryTracker.startPending();
         }
       }
       return wsRuntime;
@@ -8409,6 +8457,12 @@ async function runQwenServeImpl(
           runtime
             .getWorkspaceRuntimeCoordinatorIfSupported(runtimeToDrain)
             ?.dispose();
+          if (runtimeToDrain.generationGuard) {
+            await branchWorktreeRecoveryTracker.drainWorkspace(
+              runtimeToDrain.workspaceCwd,
+              runtimeToDrain.generationGuard,
+            );
+          }
           const containmentErrors: Error[] = [];
           try {
             await workspaceVoiceCoordinator.disposeRuntime(
@@ -8494,6 +8548,11 @@ async function runQwenServeImpl(
             ] as
               | ((workspaceCwd: string) => Promise<void> | undefined)
               | undefined;
+            const stopWorktreeStandbyPoolsForWorkspace = app?.locals?.[
+              'stopWorktreeStandbyPoolsForWorkspace'
+            ] as
+              | ((workspaceCwd: string) => Promise<void> | undefined)
+              | undefined;
             const stopScheduledTaskKeepaliveForWorkspace = app?.locals?.[
               'stopScheduledTaskKeepaliveForWorkspace'
             ] as
@@ -8509,6 +8568,16 @@ async function runQwenServeImpl(
             } catch (err) {
               daemonLog.error(
                 'workspace git-state cleanup error',
+                err instanceof Error ? err : null,
+              );
+            }
+            try {
+              await stopWorktreeStandbyPoolsForWorkspace?.(
+                runtimeToDrain.workspaceCwd,
+              );
+            } catch (err) {
+              daemonLog.error(
+                'workspace worktree-standby cleanup error',
                 err instanceof Error ? err : null,
               );
             }
@@ -8781,6 +8850,7 @@ async function runQwenServeImpl(
           pipeStats,
         ),
       getMetricsSeries: () => metricsRing.snapshot(),
+      modelRouteHealthTracker,
       getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>
@@ -8788,6 +8858,7 @@ async function runQwenServeImpl(
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getHostMemorySnapshot: hostMemory.getSnapshot,
+      getHostResourceLimitsSnapshot: hostResources.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
         ? {
@@ -8803,6 +8874,9 @@ async function runQwenServeImpl(
         metricsRing.recordRequest(durationMs, statusCode, route),
       inFlightTracker,
       workspace: workspaceService,
+      worktreeRetentionInitialDelayMs:
+        deps.worktreeRetentionInitialDelayMs ??
+        runtime.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS,
       // Reverse tool channel (#5626): the SAME registry wired into `bridge` above,
       // so the WS provider and the child-answering bridge share one sender map.
       clientMcpSenderRegistry,
@@ -9032,6 +9106,14 @@ async function runQwenServeImpl(
                 strictVerifierEnv: daemonRuntimeBaseEnv,
                 wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
+                ...(deps.managedLocalWeb
+                  ? {
+                      uiWatchDirOptions:
+                        depsMod.resolveManagedLocalPrWatchUiDirOptions(
+                          deps.managedLocalWeb,
+                        ),
+                    }
+                  : {}),
                 archiveCoordinator: () =>
                   (
                     app.locals as {
@@ -9220,6 +9302,7 @@ async function runQwenServeImpl(
         workspaceRegistry,
         settingsRuntime.settings.loadSettings,
         opts.openaiLoggingDir,
+        buildRuntimeGlobalLayersSnapshot,
       );
     }
     invalidatePrimaryServeFeaturesCache =
@@ -9527,6 +9610,7 @@ async function runQwenServeImpl(
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
     getHostMemorySnapshot: hostMemory.getSnapshot,
+    getHostResourceLimitsSnapshot: hostResources.getSnapshot,
     hostCapabilities: getHostCapabilities(),
     remoteOAuth: remoteOAuthRuntime,
     onHealthServed: deferRuntimeUntilFirstHealth
@@ -9680,6 +9764,10 @@ async function runQwenServeImpl(
     const channelWorkspaces = workspaceInputs.filter(
       (workspace) => !readSshWorkspace(workspace.cwd),
     );
+    const validationGlobalLayersSnapshot =
+      channelWorkspaces.length > 1
+        ? validationSettingsRuntime.settings.readGlobalSettingsLayersSnapshot?.()
+        : undefined;
     const workspaces = channelWorkspaces.map((workspace, index) => {
       const runtime = resolveRuntime(workspace.cwd);
       const trusted = resolveTrusted(workspace.cwd, index === 0, runtime);
@@ -9689,6 +9777,9 @@ async function runQwenServeImpl(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: !trusted,
           workspaceTrusted: trusted,
+          ...(validationGlobalLayersSnapshot !== undefined
+            ? { globalLayersSnapshot: validationGlobalLayersSnapshot }
+            : {}),
         },
       );
       settingsByWorkspace.set(workspace.cwd, settings);
@@ -9861,6 +9952,11 @@ async function runQwenServeImpl(
       const pendingLiveDiscoveryBaseDirs = new Set<string>();
       const warnedLiveDiscoveryOwners = new Set<string>();
       let warnedLiveDiscoveryBootFailure = false;
+      const liveDiscoveryFailureState = {
+        pendingBaseDirs: pendingLiveDiscoveryBaseDirs,
+        warnedOwners: warnedLiveDiscoveryOwners,
+        warnedConfigurationFailure: false,
+      };
       const liveDiscoveryRetryDelayMs =
         deps.liveDiscoveryRetryDelayMs !== undefined &&
         Number.isFinite(deps.liveDiscoveryRetryDelayMs) &&
@@ -9927,9 +10023,8 @@ async function runQwenServeImpl(
           .then(
             async ({
               handoffLiveDiscoveryOwner,
-              LiveDiscoveryOwnerActiveError,
-              LiveDiscoveryPermanentError,
               LiveDiscoveryPublicationError,
+              recordLiveDiscoveryPublishFailure,
               removeLiveDiscoveryFile,
               writeLiveDiscoveryFile,
             }) => {
@@ -9960,7 +10055,6 @@ async function runQwenServeImpl(
                 pid: process.pid,
                 instanceNonce,
               };
-              const warnedPermanentLiveDiscovery = new Set<string>();
               attemptPendingLiveDiscovery = async () => {
                 const targets = [...pendingLiveDiscoveryBaseDirs];
                 const published: Array<{
@@ -10016,37 +10110,18 @@ async function runQwenServeImpl(
                       });
                     }
                     await rollbackPublished();
-                    if (err instanceof LiveDiscoveryOwnerActiveError) {
-                      if (!warnedLiveDiscoveryOwners.has(runtimeBaseDir)) {
-                        warnedLiveDiscoveryOwners.add(runtimeBaseDir);
-                        daemonLog.warn(
-                          `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
-                        );
-                      }
-                      return;
-                    }
-                    if (err instanceof LiveDiscoveryPermanentError) {
-                      if (!warnedPermanentLiveDiscovery.has(runtimeBaseDir)) {
-                        warnedPermanentLiveDiscovery.add(runtimeBaseDir);
-                        daemonLog.warn(
-                          `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
-                        );
-                      }
-                      pendingLiveDiscoveryBaseDirs.delete(runtimeBaseDir);
-                      continue;
-                    }
-                    daemonLog.warn(
-                      `failed to publish Live Host discovery at ${runtimeBaseDir}: ${
-                        err instanceof Error ? err.message : String(err)
-                      }`,
+                    const warnMsg = recordLiveDiscoveryPublishFailure(
+                      err,
+                      runtimeBaseDir,
+                      liveDiscoveryFailureState,
                     );
+                    if (warnMsg) daemonLog.warn(warnMsg);
                     return;
                   }
                 }
                 for (const owner of published) {
                   pendingLiveDiscoveryBaseDirs.delete(owner.runtimeBaseDir);
                   warnedLiveDiscoveryOwners.delete(owner.runtimeBaseDir);
-                  warnedPermanentLiveDiscovery.delete(owner.runtimeBaseDir);
                   rememberLiveDiscoveryOwner(owner);
                 }
               };
@@ -10342,6 +10417,10 @@ async function runQwenServeImpl(
         const channelRuntimes = runtimes.filter(
           (runtime) => !runtime.routeFileSystemFactory.sshWorkspace,
         );
+        const channelGlobalLayersSnapshot =
+          channelRuntimes.length > 1
+            ? settingsRuntime.settings.readGlobalSettingsLayersSnapshot?.()
+            : undefined;
         const grouping = resolveChannelWorkspaceGroups({
           workspaces: channelRuntimes.map((runtime) => {
             const settings = settingsRuntime.settings.loadSettings(
@@ -10350,6 +10429,9 @@ async function runQwenServeImpl(
                 skipLoadEnvironment: true,
                 skipWorkspaceSettings: !runtime.trusted,
                 workspaceTrusted: runtime.trusted,
+                ...(channelGlobalLayersSnapshot !== undefined
+                  ? { globalLayersSnapshot: channelGlobalLayersSnapshot }
+                  : {}),
               },
             );
             settingsByWorkspace.set(runtime.workspaceCwd, settings);
@@ -10957,11 +11039,13 @@ async function runQwenServeImpl(
                 'uncaughtExceptionMonitor',
                 onUncaughtExceptionMonitor,
               );
-              void (
+              void Promise.all([
+                flushTranscriptIndexWrites?.().catch(() => undefined) ??
+                  Promise.resolve(),
                 coreRuntimePromise
                   ? coreRuntimePromise.then((core) => core.shutdownTelemetry())
-                  : Promise.resolve()
-              )
+                  : Promise.resolve(),
+              ])
                 .catch((telemetryErr) => {
                   writeStderrLine(
                     `qwen serve: telemetry shutdown error: ${
@@ -11147,6 +11231,9 @@ async function runQwenServeImpl(
                     logError: (message, error) =>
                       daemonLog.error(message, error),
                   });
+                await branchWorktreeRecoveryTracker.drainAll();
+                sharedSessionReaper?.dispose();
+                sharedSessionReaper = undefined;
                 if (shutdownError) {
                   bridgeShutdownError = shutdownError;
                 }
