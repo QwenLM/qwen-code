@@ -37,6 +37,7 @@ import {
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ChatPane } from '../ChatPane';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { SessionPrBadge } from '../SessionPrBadge';
 import { EventInboxPrActions, type InboxPrProps } from './EventInboxPrActions';
 import { openSessionContext } from '../overview/overview-model';
 import { Badge } from '../ui/badge';
@@ -525,7 +526,14 @@ export function EventInboxSidePane({
                   </span>
                 ) : null}
                 {card.prs?.length ? (
-                  <span className="contents" ref={setPrSlot} />
+                  <>
+                    <SessionPrBadge
+                      prs={card.prs}
+                      sessionId={card.sessionId}
+                      compact
+                    />
+                    <span className="contents" ref={setPrSlot} />
+                  </>
                 ) : null}
                 <InboxPrCounts card={card} relations={relations} />
               </div>

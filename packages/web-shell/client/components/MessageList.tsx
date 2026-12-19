@@ -6680,9 +6680,6 @@ export const MessageList = memo(
     useLayoutEffect(() => {
       if (loadingTranscript) {
         pendingTranscriptBottomScroll.current = true;
-        if (pendingScrollRef.current === null) {
-          followPausedByUserRef.current = false;
-        }
         return;
       }
       if (!pendingTranscriptBottomScroll.current) return;
