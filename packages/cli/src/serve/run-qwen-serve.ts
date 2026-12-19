@@ -8756,11 +8756,21 @@ async function runQwenServeImpl(
     let autofixFleetAuditHooks:
       | import('./routes/autofix-pr-fleet.js').AutofixPrFleetAuditRouteHooks
       | undefined;
+    let getPrWatchDiagnosticsSnapshot:
+      | (() =>
+          | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+          | Promise<
+              | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+              | undefined
+            >
+          | undefined)
+      | undefined;
 
     const app = runtime.createServeApp(opts, () => actualPort, {
       ...getHostCapabilities(),
       autofixFleet: autofixConcurrencyGate,
       getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
+      getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
@@ -9097,6 +9107,12 @@ async function runQwenServeImpl(
                 });
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
+              const listPrWatchDiagnostics = storeMod.listPrWatchDiagnostics;
+              getPrWatchDiagnosticsSnapshot = () => {
+                const watchDir = resolvePrWatchDeps()?.watch.watchDir;
+                if (!watchDir) return undefined;
+                return listPrWatchDiagnostics(watchDir);
+              };
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
               prWatchChannelsSignature = configMod.prWatchChannelsSignature;
               const resolveChannelWatchHost =

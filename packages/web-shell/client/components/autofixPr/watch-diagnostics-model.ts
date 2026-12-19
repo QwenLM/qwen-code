@@ -1,0 +1,72 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  DaemonPrWatchDiagnosticEntry,
+  DaemonPrWatchDiagnosticsSnapshot,
+} from '@qwen-code/web-shell/daemon-react-sdk';
+import { canonicalizeAutofixPrKey } from '../../utils/autofixPrWatches';
+
+export function normalizeWatchDiagnosticKey(key: string): string {
+  return canonicalizeAutofixPrKey(key) ?? key.trim().toLowerCase();
+}
+
+export function hasUnconfirmedWatchChecks(
+  entry: DaemonPrWatchDiagnosticEntry,
+): boolean {
+  return (
+    entry.eval?.checksPending === true ||
+    entry.eval?.awaitingBaseline === 'checks'
+  );
+}
+
+export function hasWatchDiagnosticIssue(
+  entry: DaemonPrWatchDiagnosticEntry,
+): boolean {
+  return entry.pendingCount > 0 || hasUnconfirmedWatchChecks(entry);
+}
+
+export interface WatchDiagnosticsSummaryView {
+  hasIssues: boolean;
+  pendingEvents: number;
+  checksUnconfirmed: number;
+  fileProblems: number;
+  unavailable: boolean;
+  entries: DaemonPrWatchDiagnosticEntry[];
+  byKey: ReadonlyMap<string, DaemonPrWatchDiagnosticEntry>;
+}
+
+export function summarizeWatchDiagnostics(
+  snapshot: DaemonPrWatchDiagnosticsSnapshot | null | undefined,
+): WatchDiagnosticsSummaryView {
+  const byKey = new Map<string, DaemonPrWatchDiagnosticEntry>();
+  const entries: DaemonPrWatchDiagnosticEntry[] = [];
+  let pendingEvents = 0;
+  let checksUnconfirmed = 0;
+  for (const entry of snapshot?.watches ?? []) {
+    byKey.set(normalizeWatchDiagnosticKey(entry.key), entry);
+    pendingEvents += Math.max(0, entry.pendingCount);
+    const unconfirmed = hasUnconfirmedWatchChecks(entry);
+    if (unconfirmed) checksUnconfirmed += 1;
+    if (entry.pendingCount > 0 || unconfirmed) entries.push(entry);
+  }
+  const fileProblems =
+    (snapshot?.unreadableCount ?? 0) + (snapshot?.invalidCount ?? 0);
+  const unavailable = snapshot?.unavailable === true;
+  return {
+    hasIssues:
+      unavailable ||
+      fileProblems > 0 ||
+      pendingEvents > 0 ||
+      checksUnconfirmed > 0,
+    pendingEvents,
+    checksUnconfirmed,
+    fileProblems,
+    unavailable,
+    entries,
+    byKey,
+  };
+}

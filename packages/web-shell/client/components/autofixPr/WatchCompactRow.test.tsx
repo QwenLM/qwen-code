@@ -8,7 +8,10 @@
 import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonPrWatchDiagnosticEntry,
+} from '../../daemon/workspace/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import {
@@ -406,5 +409,56 @@ describe('WatchCompactRow', () => {
     expect(toggleButton()?.getAttribute('aria-label')).toBe('展开 o/r#12');
     await click(toggleButton());
     expect(toggleButton()?.getAttribute('aria-label')).toBe('收起 o/r#12');
+  });
+
+  it('shows a diagnostic badge and expanded diagnostic details only for abnormal watches', async () => {
+    const diagnostic: DaemonPrWatchDiagnosticEntry = {
+      key: 'github.com/o/r#12',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      checks: 'pending',
+      eval: {
+        awaitingBaseline: 'checks',
+        checksPending: true,
+        checksAwaitedSince: '2026-01-01T00:00:00.000Z',
+        conflicting: false,
+      },
+      ended: false,
+      pendingCount: 1,
+      pendingKinds: ['checks_passed'],
+    };
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow()}
+        watchDiagnostic={diagnostic}
+      />,
+    );
+    expect(
+      container
+        ?.querySelector('[data-testid="watch-diagnostic-badge"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Pending watch events: 1');
+    expect(
+      container?.querySelector('[data-testid="watch-diagnostic-details"]'),
+    ).toBeNull();
+    await click(toggleButton());
+    expect(details()?.textContent).toContain('github.com/o/r#12');
+    expect(details()?.textContent).toContain('checks not confirmed');
+    expect(details()?.textContent).toContain('1 pending: checks_passed');
+
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow()}
+        watchDiagnostic={{
+          ...diagnostic,
+          pendingCount: 0,
+          eval: { checksPending: false, conflicting: false },
+        }}
+      />,
+    );
+    expect(
+      container?.querySelector('[data-testid="watch-diagnostic-badge"]'),
+    ).toBeNull();
   });
 });
