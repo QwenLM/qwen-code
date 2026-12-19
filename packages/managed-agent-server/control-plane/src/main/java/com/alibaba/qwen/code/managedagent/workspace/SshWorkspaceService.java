@@ -201,7 +201,14 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         configuredNode(runtimeStorage(binding).nodeId());
     }
 
+    @Override
     public Map<String, Object> files(ContextBinding binding, Map<String, Object> files) {
+        return files(binding, null, files);
+    }
+
+    @Override
+    public Map<String, Object> files(ContextBinding binding, Map<String, Object> sessionFileScope,
+            Map<String, Object> files) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("SSH file access must run outside SQL transactions");
         }
@@ -218,6 +225,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("cwdRelative", binding.getCwdRelative());
         request.put("identity", storage.registration().get("identity"));
         request.put("marker", storage.registration().get("marker"));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
         request.put("files", files);
         var result = connections().bootstrap(node, request);
         if (!storage.registration().get("qwenVersion").equals(result.get("qwenVersion"))) {
@@ -227,7 +237,13 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         return result;
     }
 
+    @Override
     public FileTarget freezeFiles(ContextBinding binding) {
+        return freezeFiles(binding, null);
+    }
+
+    @Override
+    public FileTarget freezeFiles(ContextBinding binding, Map<String, Object> sessionFileScope) {
         verifyBinding(binding);
         var storage = runtimeStorage(binding);
         var node = configuredNode(storage.nodeId()).runtimeNode();
@@ -241,7 +257,33 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("cwdRelative", binding.getCwdRelative());
         request.put("identity", storage.registration().get("identity"));
         request.put("marker", storage.registration().get("marker"));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
         return new FileTarget(node, request, (String) storage.registration().get("qwenVersion"));
+    }
+
+    public Map<String, Object> bootstrapWorktree(
+            ContextBinding binding, String operation, Map<String, Object> payload) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("SSH worktree operations must run outside SQL transactions");
+        }
+        verifyBinding(binding);
+        var storage = runtimeStorage(binding);
+        var node = configuredNode(storage.nodeId()).runtimeNode();
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("protocolVersion", 1);
+        request.put("operation", operation);
+        request.put("nodeId", node.nodeId());
+        request.put("stateDirectory", node.stateDirectory());
+        request.put("root", storage.mountRoot());
+        request.put("allowedRoots", node.allowedRoots());
+        request.put("identity", storage.registration().get("identity"));
+        request.put("marker", storage.registration().get("marker"));
+        if (payload != null) {
+            request.putAll(payload);
+        }
+        return connections().bootstrap(node, request);
     }
 
     public Map<String, Object> upload(FileTarget target, Map<String, Object> files) {

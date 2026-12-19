@@ -292,7 +292,7 @@ public class WorkspaceFileUploadStore {
                     request.put("sessionFileScope", scope.sessionFileScope());
                 }
             } else {
-                remote = ssh.freezeFiles(scope.binding());
+                remote = ssh.freezeFiles(scope.binding(), scope.sessionFileScope());
             }
             Frozen target = new Frozen(tenant, actor, workspace, cwd, revision, locator.sessionId(), uploadId, path, size, sha256, physical,
                     properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, remote);

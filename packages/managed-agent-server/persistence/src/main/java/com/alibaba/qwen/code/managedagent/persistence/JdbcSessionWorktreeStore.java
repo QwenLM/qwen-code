@@ -91,9 +91,60 @@ public class JdbcSessionWorktreeStore
     private SourceLocation readSource(String tenant, String actor, WorkspaceSelection selection) {
         return readTransaction.execute(status -> {
             ResolvedBinding source = registry.resolveForRead(tenant, actor, selection);
+            String kind = storageKind(source.binding(), false);
+            if ("SSH_LOCAL".equals(kind)) {
+                return readSshSource(source, false);
+            }
             Path root = guard.verifiedRootForRead(source.binding());
             return new SourceLocation(source, root, storageIdentity(source.binding(), false));
         });
+    }
+
+    private String storageKind(ContextBinding binding, boolean lock) {
+        var rows = jdbc.queryForList("SELECT storage_kind FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
+                        + (lock ? " FOR UPDATE" : ""),
+                binding.getTenantId(), binding.getStorageId());
+        if (rows.size() != 1) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        return (String) rows.getFirst().get("storage_kind");
+    }
+
+    private SourceLocation readSshSource(ResolvedBinding source, boolean lock) {
+        ContextBinding binding = source.binding();
+        var rows = jdbc.queryForList("SELECT physical_id, registration_state, registration_json, fence_operation_id"
+                        + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind = 'SSH_LOCAL'"
+                        + (lock ? " FOR UPDATE" : ""),
+                binding.getTenantId(), binding.getStorageId());
+        if (rows.size() != 1 || !"REGISTERED".equals(rows.getFirst().get("registration_state"))
+                || rows.getFirst().get("fence_operation_id") != null) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        Object rawPhysical = rows.getFirst().get("physical_id");
+        byte[] physicalBytes = rawPhysical instanceof byte[] bytes
+                ? bytes : ManagedSchemaKeys.identity(String.valueOf(rawPhysical));
+        var owners = jdbc.queryForList("SELECT mount_state FROM ma_storage_owner WHERE physical_id = ?"
+                        + (lock ? " FOR UPDATE" : ""),
+                (Object) physicalBytes);
+        if (owners.size() != 1 || !"READY".equals(owners.getFirst().get("mount_state"))) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        try {
+            var reg = JSON.readTree((String) rows.getFirst().get("registration_json"));
+            String nodeId = reg.path("nodeId").asText("");
+            var identity = reg.path("identity");
+            String root = identity.path("root").asText("");
+            String device = identity.path("device").asText("");
+            String inode = identity.path("inode").asText("");
+            String platform = reg.path("platform").asText("");
+            if (nodeId.isBlank() || root.isBlank() || device.isBlank() || inode.isBlank()) {
+                throw SessionWorktreeStore.error("worktree_source_changed");
+            }
+            return new SourceLocation(source, Path.of(root), storageIdentity(binding, lock),
+                    nodeId, platform, device + ":" + inode);
+        } catch (IOException exception) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
     }
 
     public void authorizeOptions(String tenant, String actor, String workspace) {
@@ -117,7 +168,17 @@ public class JdbcSessionWorktreeStore
 
     public void admit(String tenant, String actor, String session, Plan plan, ResolvedBinding source) {
         plan.target(source);
-        if (!tenant.equals(plan.tenantId()) || !guard.verifiedRoot(source.binding()).toString().equals(plan.root())) {
+        if (!tenant.equals(plan.tenantId())) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        if (plan.isSsh()) {
+            SourceLocation current = readSshSource(source, true);
+            if (!plan.sshNodeId().equals(current.sshNodeId())
+                    || !current.root().toString().equals(plan.root())
+                    || !current.rootIdentity().equals(plan.rootIdentity())) {
+                throw SessionWorktreeStore.error("worktree_source_changed");
+            }
+        } else if (!guard.verifiedRoot(source.binding()).toString().equals(plan.root())) {
             throw SessionWorktreeStore.error("worktree_source_changed");
         }
         worktreeFiles.requireRoot(plan);
@@ -430,10 +491,15 @@ public class JdbcSessionWorktreeStore
         var alias = jdbc.queryForList("SELECT physical_id, registration_revision, mount_revision, fence_operation_id"
                         + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
                 binding.getTenantId(), binding.getStorageId());
+        if (alias.size() != 1) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        Object rawPhysical = alias.getFirst().get("physical_id");
+        byte[] physicalBytes = rawPhysical instanceof byte[] bytes
+                ? bytes : ManagedSchemaKeys.identity(String.valueOf(rawPhysical));
         var owner = jdbc.queryForList("SELECT mount_revision, mount_registration_id, mount_state, mount_operation_id"
                         + " FROM ma_storage_owner WHERE physical_id = ?" + (lock ? " FOR UPDATE" : ""),
-                ManagedSchemaKeys.identity(lock ? JdbcWorkspaceExecutionStore.storageKey(jdbc, binding)
-                        : LocalStorageOwners.key(jdbc, binding.getTenantId(), binding.getStorageId(), false)));
+                (Object) physicalBytes);
         return DigestUtils.sha256Hex(json(List.of(alias, owner)));
     }
 

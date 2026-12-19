@@ -224,7 +224,7 @@ public class WorkspaceFileStore {
         try {
             Map<String, Object> result;
             if ("SSH_LOCAL".equals(before.kind())) {
-                result = ssh.files(before.binding(), files);
+                result = ssh.files(before.binding(), before.sessionFileScope(), files);
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
                 result = local(root, before.binding(), before.sessionFileScope(), files);
@@ -269,6 +269,13 @@ public class WorkspaceFileStore {
         if (!properties.getHarness().isWorkspaceFilesEnabled()) {
             throw new ManagedAgentException(409, "workspace_files_disabled", "Workspace file access is disabled.");
         }
+        var rows = jdbc.queryForList("SELECT storage_kind, registration_json, registration_revision, mount_revision, fence_operation_id FROM ma_storage"
+                + " WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
+                tenant, binding.getStorageId());
+        if (rows.size() != 1 || rows.getFirst().get("fence_operation_id") != null) {
+            throw unavailable();
+        }
+        String storageKind = (String) rows.getFirst().get("storage_kind");
         Map<String, Object> sessionFileScope = null;
         long worktreeRevision = 0;
         if (locator.sessionId() != null) {
@@ -280,25 +287,25 @@ public class WorkspaceFileStore {
                     throw unavailable();
                 }
                 worktreeRevision = worktree.revision();
-                var root = lock ? guard.fileRoot(binding) : guard.fileRootForRead(binding);
-                try {
-                    var identity = Files.readAttributes(Path.of((String) root.get("root"))
-                            .resolve(".qwen-managed-worktrees").resolve(worktree.worktreeId()), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
-                    JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, locator.sessionId());
-                    sessionFileScope = Map.of("sessionId", locator.sessionId(), "contextDigest", binding.getContextDigest(),
-                            "worktreeId", worktree.worktreeId(), "worktreeRevision", worktreeRevision, "cwdRelative", binding.getCwdRelative(),
-                            "worktreeRootIdentity", Map.of("device", Long.toUnsignedString(((Number) identity.get("dev")).longValue()),
-                                    "inode", Long.toUnsignedString(((Number) identity.get("ino")).longValue())));
-                } catch (IOException error) {
-                    throw unavailable();
+                Map<String, String> rootIdentity;
+                if ("SSH_LOCAL".equals(storageKind)) {
+                    rootIdentity = remoteWorktreeRootIdentity(tenant, locator.sessionId());
+                } else {
+                    var root = lock ? guard.fileRoot(binding) : guard.fileRootForRead(binding);
+                    try {
+                        var identity = Files.readAttributes(Path.of((String) root.get("root"))
+                                .resolve(".qwen-managed-worktrees").resolve(worktree.worktreeId()), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
+                        rootIdentity = Map.of("device", Long.toUnsignedString(((Number) identity.get("dev")).longValue()),
+                                "inode", Long.toUnsignedString(((Number) identity.get("ino")).longValue()));
+                    } catch (IOException error) {
+                        throw unavailable();
+                    }
                 }
+                JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, locator.sessionId());
+                sessionFileScope = Map.of("sessionId", locator.sessionId(), "contextDigest", binding.getContextDigest(),
+                        "worktreeId", worktree.worktreeId(), "worktreeRevision", worktreeRevision, "cwdRelative", binding.getCwdRelative(),
+                        "worktreeRootIdentity", rootIdentity);
             }
-        }
-        var rows = jdbc.queryForList("SELECT storage_kind, registration_json, registration_revision, mount_revision, fence_operation_id FROM ma_storage"
-                + " WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
-                tenant, binding.getStorageId());
-        if (rows.size() != 1 || rows.getFirst().get("fence_operation_id") != null) {
-            throw unavailable();
         }
         var owner = jdbc.queryForList("SELECT mount_revision, mount_registration_id, mount_state, mount_operation_id FROM ma_storage_owner"
                 + " WHERE physical_id = (SELECT physical_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?)",
@@ -308,9 +315,27 @@ public class WorkspaceFileStore {
                     : List.of(actor, binding.getContextDigest(), rows, owner, locator.sessionId(), worktreeRevision);
             String revision = DigestUtils.sha256Hex(mapper.writeValueAsBytes(identity));
             Long mountRevision = owner.size() == 1 && owner.getFirst().get("mount_revision") instanceof Number value ? value.longValue() : null;
-            return new Scope(binding, (String) rows.getFirst().get("storage_kind"), revision, sessionFileScope, mountRevision);
+            return new Scope(binding, storageKind, revision, sessionFileScope, mountRevision);
         } catch (JsonProcessingException error) {
             throw new IllegalStateException(error);
+        }
+    }
+
+    private Map<String, String> remoteWorktreeRootIdentity(String tenant, String sessionId) {
+        var row = JdbcSessionWorktreeStore.find(jdbc, tenant, sessionId);
+        if (row == null || row.identityJson() == null || row.identityJson().isBlank()) {
+            throw unavailable();
+        }
+        try {
+            var target = mapper.readTree(row.identityJson()).path("target");
+            String device = target.path("device").asText("");
+            String inode = target.path("inode").asText("");
+            if (device.isBlank() || inode.isBlank()) {
+                throw unavailable();
+            }
+            return Map.of("device", device, "inode", inode);
+        } catch (IOException error) {
+            throw unavailable();
         }
     }
 

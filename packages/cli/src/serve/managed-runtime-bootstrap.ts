@@ -12,6 +12,11 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { getServeHost } from '@qwen-code/serve/host.js';
 import {
+  executeSshWorktreeOperation,
+  isSshWorktreeOperation,
+  SshWorktreeError,
+} from './managed-ssh-worktree.js';
+import {
   readWorkspaceFiles,
   WorkspaceFileError,
   sessionWorkspaceFileScope,
@@ -929,6 +934,44 @@ export async function executeSshBootstrap(
       activeWorkers,
     };
   }
+  if (isSshWorktreeOperation(operation)) {
+    const root = await fs.realpath(absolute(request['root']));
+    const roots = request['allowedRoots'];
+    if (
+      !Array.isArray(roots) ||
+      roots.length === 0 ||
+      !(
+        await Promise.all(
+          roots.map(async (candidate) =>
+            within(await fs.realpath(absolute(candidate)), root),
+          ),
+        )
+      ).some(Boolean)
+    ) {
+      refuse('Directory is outside the configured roots.');
+    }
+    if (within(root, stateDirectory) || within(stateDirectory, root)) {
+      refuse('Runtime state and Workspace roots must not overlap.');
+    }
+    const identity = identityDocument(request['identity']);
+    const marker = markerDocument(request['marker'], identity);
+    if (identity.root !== root) refuse('Storage root conflicts.');
+    await verifySshStorage(identity, marker);
+    try {
+      const result = await executeSshWorktreeOperation(
+        operation,
+        root,
+        request,
+      );
+      await verifySshStorage(identity, marker);
+      return result;
+    } catch (error) {
+      if (error instanceof SshWorktreeError) {
+        throw new SshBootstrapError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
   if (operation === 'probe') {
     const root = absolute(request['root']);
     const roots = request['allowedRoots'];
@@ -956,8 +999,6 @@ export async function executeSshBootstrap(
       if (identity && !uploading) await verifySshStorage(identity, marker);
       const expected = identity ?? object(request['localRootIdentity']);
       try {
-        if (request['sessionFileScope'] !== undefined && identity)
-          refuse('Session file scopes require local storage.');
         const sessionScope = sessionWorkspaceFileScope(
           request['sessionFileScope'],
           request['cwdRelative'],

@@ -182,7 +182,7 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     @Autowired(required = false)
-    void configureSsh(ManagedAgentSettings properties) {
+    public void configureSsh(ManagedAgentSettings properties) {
         this.ssh = properties.getRuntimeBroker().getSsh();
     }
 
@@ -618,6 +618,9 @@ public class JdbcManagedWorkspaceRegistry
                 try {
                     String nodeId = JSON.readTree(remote.getFirst()).path("nodeId").asText();
                     allowed = ssh.getNodes().stream().anyMatch(node -> node.nodeId().equals(nodeId) && node.admits(tenantId, actorId));
+                    if (!allowed && ssh.isDynamicNodesEnabled()) {
+                        allowed = dynamicNodeAdmits(tenantId, actorId, nodeId);
+                    }
                 } catch (JsonProcessingException error) {
                     throw new ManagedAgentException(409, "workspace_unavailable", "Workspace registration is invalid.");
                 }
@@ -626,6 +629,28 @@ public class JdbcManagedWorkspaceRegistry
                 throw new ManagedAgentException(403, "runtime_node_forbidden", "SSH runtime node is disabled or unauthorized.");
             }
         }
+    }
+
+    private boolean dynamicNodeAdmits(String tenantId, String actorId, String nodeId) throws JsonProcessingException {
+        var rows = jdbc.queryForList(
+                "SELECT status, access_policy_json FROM ma_runtime_node WHERE tenant_id = ? AND node_id = ?",
+                tenantId, nodeId);
+        if (rows.size() != 1 || "DISABLED".equals(rows.getFirst().get("status"))) {
+            return false;
+        }
+        var actors = JSON.readTree(String.valueOf(rows.getFirst().get("access_policy_json")));
+        if (!actors.isArray()) {
+            return false;
+        }
+        if (actors.isEmpty()) {
+            return true;
+        }
+        for (var entry : actors) {
+            if (actorId.equals(entry.asText())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     ResolvedBinding resolveOwnedDirectory(String tenant, String actor, String workspace, String cwd) {

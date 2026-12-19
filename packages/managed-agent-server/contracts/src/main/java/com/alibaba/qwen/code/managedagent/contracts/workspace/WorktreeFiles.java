@@ -12,4 +12,8 @@ public interface WorktreeFiles {
     default Map<String, String> reattest(Plan plan, String savedIdentity, String volumeUuid) {
         throw new UnsupportedOperationException("Offline worktree re-attestation is unavailable");
     }
+
+    default boolean exists(Plan plan) {
+        return java.nio.file.Files.exists(Path.of(plan.root()).resolve(plan.worktreeRoot()));
+    }
 }

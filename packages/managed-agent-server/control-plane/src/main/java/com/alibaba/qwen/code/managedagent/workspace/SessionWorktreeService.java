@@ -14,7 +14,9 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.session.LeaseRenewalRunner;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.annotation.Nullable;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -26,11 +28,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class SessionWorktreeService {
     private static final long LEASE_MS = 120_000;
+    private static final Set<String> SSH_PLATFORMS = Set.of("linux", "darwin");
     private final SessionWorktreeStore store;
     private final WorkspaceExecutionStore execution;
     private final ManagedAgentSettings properties;
@@ -41,11 +45,17 @@ public class SessionWorktreeService {
     private volatile SessionWorktreeOperations git;
     private SessionWorktreeOperations.Factory gitFactory;
     private WorktreeFiles worktreeFiles;
+    private volatile SshWorkspaceService ssh;
 
     @Autowired
     public void configureWorktreeFiles(WorktreeFiles files, SessionWorktreeOperations.Factory factory) {
         worktreeFiles = files;
         gitFactory = factory;
+    }
+
+    @Autowired(required = false)
+    public void configureSsh(@Nullable SshWorkspaceService value) {
+        ssh = value;
     }
 
     public SessionWorktreeService(SessionWorktreeStore store, WorkspaceExecutionStore execution,
@@ -74,12 +84,35 @@ public class SessionWorktreeService {
     }
 
     public boolean enabled() {
+        return localEnabled() || sshEnabled();
+    }
+
+    private boolean localEnabled() {
         var broker = properties.getRuntimeBroker();
         return broker.isSessionWorktreesEnabled() && broker.isEnabled() && broker.isDurableLocalProcess()
-                && "local-process".equals(broker.getProvisioner())
+                && RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner())
                 && "session".equals(broker.getBoundSessionIsolationClass())
                 && StandardCharsets.UTF_8.name().equalsIgnoreCase(System.getProperty("sun.jnu.encoding", ""))
                 && !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
+    private boolean sshEnabled() {
+        var broker = properties.getRuntimeBroker();
+        return broker.isSessionWorktreesEnabled() && broker.isEnabled()
+                && "session".equals(broker.getBoundSessionIsolationClass())
+                && broker.getSsh().isEnabled() && broker.getSsh().hasRemoteRuntime()
+                && (RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner())
+                || RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner()))
+                && ssh != null && ssh.configured();
+    }
+
+    private SshSessionWorktreeOperations sshWorktrees() {
+        SshWorkspaceService service = ssh;
+        if (service == null || !service.configured()) {
+            throw SessionWorktreeOperations.error("worktree_unsupported",
+                    "Remote SSH worktrees require a configured SSH Runtime.");
+        }
+        return new SshSessionWorktreeOperations(service);
     }
 
     public Options options(String tenant, String actor, WorkspaceSelection selection, String baseRef) {
@@ -90,6 +123,18 @@ public class SessionWorktreeService {
         String currentBranch = null;
         try {
             var source = store.source(tenant, actor, selection);
+            if (source.isSsh()) {
+                if (!sshEnabled() || !SSH_PLATFORMS.contains(source.sshPlatform())) {
+                    return new Options(false, "worktree_unsupported", null, List.of(), null);
+                }
+                var remote = sshWorktrees();
+                currentBranch = remote.currentBranch(source.resolved().binding());
+                var located = remote.source(source.resolved().binding(), baseRef);
+                return new Options(true, null, located.commit(), located.branches(), currentBranch);
+            }
+            if (!localEnabled()) {
+                return new Options(false, "worktree_unsupported", null, List.of(), null);
+            }
             currentBranch = git().currentBranch(source.root(), source.resolved().binding().getCwdRelative());
             var located = git().source(source.root(), source.resolved().binding().getCwdRelative(), baseRef);
             return new Options(true, null, located.commit(), located.branches(), currentBranch);
@@ -105,15 +150,31 @@ public class SessionWorktreeService {
         var source = store.source(tenant, actor, selection);
         try {
             var binding = source.resolved().binding();
-            var located = git().source(source.root(), binding.getCwdRelative(), request.baseRef());
+            SessionWorktreeOperations.Source located;
+            String rootIdentity;
+            if (source.isSsh()) {
+                if (!sshEnabled() || !SSH_PLATFORMS.contains(source.sshPlatform())) {
+                    throw SessionWorktreeOperations.error("worktree_unsupported",
+                            "Session worktrees require a supported SSH Runtime.");
+                }
+                located = sshWorktrees().source(binding, request.baseRef());
+                rootIdentity = source.rootIdentity();
+            } else {
+                if (!localEnabled()) {
+                    throw SessionWorktreeOperations.error("worktree_unsupported",
+                            "Session worktrees require a supported local Runtime.");
+                }
+                located = git().source(source.root(), binding.getCwdRelative(), request.baseRef());
+                rootIdentity = worktreeFiles.identity(source.root());
+            }
             String id = UUID.randomUUID().toString().replace("-", "");
             String target = SessionWorktreeOperations.CONTAINER + "/" + id;
             String cwd = ".".equals(located.offset()) ? target : target + "/" + located.offset();
             return new Plan(tenant, binding.getWorkspaceId(), binding.getWorkspaceGeneration(), binding.getStorageId(),
                     binding.getCwdRelative(), binding.getContextConfigRef(), binding.getContextRevision(), source.root().toString(),
-                    worktreeFiles.identity(source.root()), located.repositoryRelative(), located.offset(), located.commonDirectory(),
+                    rootIdentity, located.repositoryRelative(), located.offset(), located.commonDirectory(),
                     located.commonIdentity(), request.baseRef(), located.commit(), id, target, cwd, "worktree-managed-" + id,
-                    source.storageIdentity());
+                    source.storageIdentity(), source.sshNodeId());
         } catch (ChildWorkspaceException exception) {
             throw SessionWorktreeOperations.error("worktree_layout_unsupported", exception.getMessage());
         }
@@ -129,7 +190,9 @@ public class SessionWorktreeService {
         String blocker = store.cleanupBlocker(row);
         if (blocker == null && "READY".equals(row.state())) {
             try {
-                blocker = git().cleanupBlocker(row.plan(), row.identityJson());
+                blocker = row.plan().isSsh()
+                        ? sshWorktrees().cleanupBlocker(row.plan(), row.identityJson())
+                        : git().cleanupBlocker(row.plan(), row.identityJson());
             } catch (RuntimeException exception) {
                 blocker = code(exception);
             }
@@ -170,7 +233,14 @@ public class SessionWorktreeService {
         boolean preparing = "PREPARING".equals(row.state());
         try (renewal) {
             if (preparing && !store.active(row) && row.identityJson() == null) {
-                if (Files.exists(Path.of(row.plan().root()).resolve(row.plan().worktreeRoot()),
+                if (row.plan().isSsh()) {
+                    var existing = sshWorktrees().verifyExisting(row.plan(), null);
+                    if (existing.isPresent()) {
+                        store.complete(row, owner, "READY", existing.get(), null);
+                    } else {
+                        store.complete(row, owner, "FAILED", null, "worktree_session_closed");
+                    }
+                } else if (Files.exists(Path.of(row.plan().root()).resolve(row.plan().worktreeRoot()),
                         LinkOption.NOFOLLOW_LINKS)) {
                     store.complete(row, owner, "READY", worktreeFiles.verify(row.plan(), null), null);
                 } else {
@@ -188,17 +258,31 @@ public class SessionWorktreeService {
             String identity = null;
             boolean stopped = true;
             try {
-                identity = git().runWhileLive(renewal::isLive, () -> {
+                if (row.plan().isSsh()) {
+                    var remote = sshWorktrees();
                     if (preparing) {
-                        return git().prepare(row.plan());
+                        identity = remote.prepare(row.plan());
+                    } else {
+                        String blocker = store.cleanupBlocker(row);
+                        if (blocker != null) {
+                            throw SessionWorktreeOperations.error(blocker,
+                                    "The Session worktree is still in use or no longer authorized.");
+                        }
+                        remote.cleanup(row.plan(), row.identityJson());
                     }
-                    String blocker = store.cleanupBlocker(row);
-                    if (blocker != null) {
-                        throw SessionWorktreeOperations.error(blocker, "The Session worktree is still in use or no longer authorized.");
-                    }
-                    git().cleanup(row.plan(), row.identityJson());
-                    return null;
-                });
+                } else {
+                    identity = git().runWhileLive(renewal::isLive, () -> {
+                        if (preparing) {
+                            return git().prepare(row.plan());
+                        }
+                        String blocker = store.cleanupBlocker(row);
+                        if (blocker != null) {
+                            throw SessionWorktreeOperations.error(blocker, "The Session worktree is still in use or no longer authorized.");
+                        }
+                        git().cleanup(row.plan(), row.identityJson());
+                        return null;
+                    });
+                }
             } catch (ChildWorkspaceException exception) {
                 stopped = !ChildWorkspaceException.STOP_UNVERIFIED.equals(exception.code());
                 throw exception;

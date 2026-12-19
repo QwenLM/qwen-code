@@ -1,0 +1,469 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const WORKTREE_CONTAINER = '.qwen-managed-worktrees';
+const GIT_TIMEOUT_MS = 30_000;
+const GIT_MAX_BUFFER = 4 * 1024 * 1024;
+const VALID_WORKTREE_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+export const SSH_WORKTREE_OPERATIONS = new Set([
+  'worktree-current-branch',
+  'worktree-source',
+  'worktree-prepare',
+  'worktree-verify',
+  'worktree-cleanup-blocker',
+  'worktree-cleanup',
+]);
+
+export function isSshWorktreeOperation(operation: string): boolean {
+  return SSH_WORKTREE_OPERATIONS.has(operation);
+}
+
+export class SshWorktreeError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'SshWorktreeError';
+    this.code = code;
+  }
+}
+
+interface PlanInput {
+  worktreeId: string;
+  worktreeRoot: string;
+  cwdRelative: string;
+  repositoryRelative: string;
+  sourceOffset: string;
+  commonDirectory: string;
+  commonIdentity: string;
+  baseRef?: string;
+  baseCommit: string;
+  branch: string;
+}
+
+interface TargetIdentity {
+  device: string;
+  inode: string;
+  canonicalPath: string;
+}
+
+function isWithin(candidate: string, parent: string): boolean {
+  const rel = path.relative(parent, candidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function toPosixRelative(from: string, to: string): string {
+  const rel = path.relative(from, to).split(path.sep).join('/');
+  return rel === '' ? '.' : rel;
+}
+
+async function runGit(cwd: string, args: string[]): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('git', args, {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: GIT_MAX_BUFFER,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        LC_ALL: 'C',
+      },
+    });
+    return stdout.trim();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new SshWorktreeError('worktree_git_failed', detail);
+  }
+}
+
+async function statDeviceInode(targetPath: string): Promise<string> {
+  const st = await fs.stat(targetPath, { bigint: true });
+  return `${st.dev.toString()}:${st.ino.toString()}`;
+}
+
+async function targetIdentity(targetPath: string): Promise<TargetIdentity> {
+  const canonicalPath = await fs.realpath(targetPath);
+  const st = await fs.stat(canonicalPath, { bigint: true });
+  return {
+    device: st.dev.toString(),
+    inode: st.ino.toString(),
+    canonicalPath,
+  };
+}
+
+function parsePlan(raw: unknown): PlanInput {
+  if (!raw || typeof raw !== 'object') {
+    throw new SshWorktreeError('invalid_worktree', 'Worktree plan is missing.');
+  }
+  const map = raw as Record<string, unknown>;
+  const req = (key: string): string => {
+    const value = map[key];
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new SshWorktreeError(
+        'invalid_worktree',
+        `Worktree plan missing required field: ${key}`,
+      );
+    }
+    return value;
+  };
+  const worktreeId = req('worktreeId');
+  if (!VALID_WORKTREE_ID.test(worktreeId)) {
+    throw new SshWorktreeError('invalid_worktree', 'Invalid worktreeId.');
+  }
+  const worktreeRoot = req('worktreeRoot');
+  const expectedRoot = `${WORKTREE_CONTAINER}/${worktreeId}`;
+  if (worktreeRoot !== expectedRoot) {
+    throw new SshWorktreeError(
+      'worktree_identity_conflict',
+      'Worktree root must live inside .qwen-managed-worktrees/<worktreeId>.',
+    );
+  }
+  return {
+    worktreeId,
+    worktreeRoot,
+    cwdRelative: req('cwdRelative'),
+    repositoryRelative: req('repositoryRelative'),
+    sourceOffset: req('sourceOffset'),
+    commonDirectory: req('commonDirectory'),
+    commonIdentity: req('commonIdentity'),
+    baseRef:
+      typeof map['baseRef'] === 'string' && map['baseRef'].trim().length > 0
+        ? map['baseRef'].trim()
+        : undefined,
+    baseCommit: req('baseCommit'),
+    branch: req('branch'),
+  };
+}
+
+function resolveContainedPath(root: string, relativePath: string): string {
+  const clean = relativePath === '.' ? '' : relativePath;
+  const resolved = path.resolve(root, clean);
+  if (!isWithin(resolved, root)) {
+    throw new SshWorktreeError(
+      'worktree_layout_unsupported',
+      'Path escapes the Workspace root.',
+    );
+  }
+  return resolved;
+}
+
+async function resolveCurrentBranch(cwd: string): Promise<string | null> {
+  try {
+    const branch = await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    return branch && branch !== 'HEAD' ? branch : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readSavedTarget(
+  savedIdentity: unknown,
+): Promise<{ gitdir: string; device: string; inode: string } | null> {
+  if (typeof savedIdentity !== 'string' || savedIdentity.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(savedIdentity) as Record<string, unknown>;
+    const gitdir = parsed['gitdir'];
+    const target = parsed['target'] as Record<string, unknown> | undefined;
+    if (
+      typeof gitdir === 'string' &&
+      target &&
+      typeof target['device'] === 'string' &&
+      typeof target['inode'] === 'string'
+    ) {
+      return { gitdir, device: target['device'], inode: target['inode'] };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function verifyTarget(
+  root: string,
+  plan: PlanInput,
+  savedIdentity: unknown,
+): Promise<{
+  exists: boolean;
+  gitdir?: string;
+  branch?: string | null;
+  target?: TargetIdentity;
+}> {
+  const targetDir = resolveContainedPath(root, plan.worktreeRoot);
+  try {
+    const stat = await fs.lstat(targetDir);
+    if (!stat.isDirectory()) {
+      throw new SshWorktreeError(
+        'worktree_identity_conflict',
+        'Worktree target path is not a directory.',
+      );
+    }
+  } catch (error) {
+    if (error instanceof SshWorktreeError) {
+      throw error;
+    }
+    return { exists: false };
+  }
+  const identity = await targetIdentity(targetDir);
+  if (!isWithin(identity.canonicalPath, root)) {
+    throw new SshWorktreeError(
+      'worktree_identity_conflict',
+      'Worktree directory escapes the Workspace root.',
+    );
+  }
+  const commonDir = await fs.realpath(
+    path.resolve(
+      targetDir,
+      await runGit(targetDir, ['rev-parse', '--git-common-dir']),
+    ),
+  );
+  const actualCommonId = await statDeviceInode(commonDir);
+  if (actualCommonId !== plan.commonIdentity) {
+    throw new SshWorktreeError(
+      'worktree_identity_conflict',
+      'Worktree common Git directory does not match the planned repository.',
+    );
+  }
+  const gitdir = await fs.realpath(
+    path.resolve(
+      targetDir,
+      await runGit(targetDir, ['rev-parse', '--git-dir']),
+    ),
+  );
+  const saved = await readSavedTarget(savedIdentity);
+  if (
+    saved &&
+    (saved.device !== identity.device ||
+      saved.inode !== identity.inode ||
+      saved.gitdir !== gitdir)
+  ) {
+    throw new SshWorktreeError(
+      'worktree_identity_conflict',
+      'Saved remote worktree identity no longer matches disk.',
+    );
+  }
+  const branch = await resolveCurrentBranch(targetDir);
+  return { exists: true, gitdir, branch, target: identity };
+}
+
+async function computeCleanupBlocker(
+  root: string,
+  plan: PlanInput,
+  savedIdentity: unknown,
+): Promise<string | null> {
+  let verified: Awaited<ReturnType<typeof verifyTarget>>;
+  try {
+    verified = await verifyTarget(root, plan, savedIdentity);
+  } catch (error) {
+    return error instanceof SshWorktreeError
+      ? error.code
+      : 'worktree_identity_conflict';
+  }
+  if (!verified.exists || !verified.gitdir) {
+    return null;
+  }
+  const targetDir = resolveContainedPath(root, plan.worktreeRoot);
+  try {
+    const entries = await fs.readdir(verified.gitdir);
+    if (entries.some((name) => name.endsWith('.lock'))) {
+      return 'worktree_git_busy';
+    }
+  } catch {
+    return 'worktree_identity_conflict';
+  }
+  const porcelain = await runGit(targetDir, [
+    'status',
+    '--porcelain=v1',
+    '--untracked-files=normal',
+  ]);
+  if (porcelain.length > 0) {
+    return 'worktree_dirty';
+  }
+  const ahead = await runGit(targetDir, [
+    'rev-list',
+    '--count',
+    `${plan.baseCommit}..HEAD`,
+  ]);
+  if (Number.parseInt(ahead, 10) > 0) {
+    return 'worktree_unretained_commit';
+  }
+  return null;
+}
+
+export async function executeSshWorktreeOperation(
+  operation: string,
+  root: string,
+  request: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const canonicalRoot = await fs.realpath(root);
+  if (operation === 'worktree-current-branch') {
+    const cwdRelative =
+      typeof request['cwdRelative'] === 'string' ? request['cwdRelative'] : '.';
+    const cwd = resolveContainedPath(canonicalRoot, cwdRelative);
+    return { branch: await resolveCurrentBranch(cwd) };
+  }
+
+  if (operation === 'worktree-source') {
+    const cwdRelative =
+      typeof request['cwdRelative'] === 'string' ? request['cwdRelative'] : '.';
+    const baseRef =
+      typeof request['baseRef'] === 'string' &&
+      request['baseRef'].trim().length > 0
+        ? request['baseRef'].trim()
+        : undefined;
+    const cwd = resolveContainedPath(canonicalRoot, cwdRelative);
+    let topRaw: string;
+    try {
+      topRaw = await runGit(cwd, ['rev-parse', '--show-toplevel']);
+    } catch {
+      throw new SshWorktreeError(
+        'worktree_not_git',
+        'Workspace directory is not a Git repository.',
+      );
+    }
+    const repoTop = await fs.realpath(topRaw);
+    if (!isWithin(repoTop, canonicalRoot)) {
+      throw new SshWorktreeError(
+        'worktree_layout_unsupported',
+        'Git repository top-level lies outside the registered Workspace root.',
+      );
+    }
+    const commonRaw = await runGit(repoTop, ['rev-parse', '--git-common-dir']);
+    const commonDir = await fs.realpath(path.resolve(repoTop, commonRaw));
+    const commonIdentity = await statDeviceInode(commonDir);
+    const refSpec = baseRef ? `${baseRef}^{commit}` : 'HEAD^{commit}';
+    let commit: string;
+    try {
+      commit = await runGit(repoTop, ['rev-parse', '--verify', refSpec]);
+    } catch {
+      throw new SshWorktreeError(
+        baseRef ? 'worktree_base_ref_not_found' : 'worktree_unborn_head',
+        baseRef
+          ? `Base ref not found: ${baseRef}`
+          : 'Repository has no committed HEAD yet.',
+      );
+    }
+    const branchOut = await runGit(repoTop, [
+      'for-each-ref',
+      '--format=%(refname:short)',
+      'refs/heads',
+    ]);
+    const branches = branchOut
+      ? branchOut.split(/\r?\n/).filter((line) => line.length > 0)
+      : [];
+    return {
+      repositoryRelative: toPosixRelative(canonicalRoot, repoTop),
+      offset: toPosixRelative(repoTop, cwd),
+      commonDirectory: commonDir,
+      commonIdentity,
+      commit,
+      branches,
+    };
+  }
+
+  const plan = parsePlan(request['plan']);
+  const repoDir = resolveContainedPath(canonicalRoot, plan.repositoryRelative);
+
+  if (operation === 'worktree-verify') {
+    const verified = await verifyTarget(
+      canonicalRoot,
+      plan,
+      request['savedIdentity'],
+    );
+    return verified;
+  }
+
+  if (operation === 'worktree-prepare') {
+    const existing = await verifyTarget(canonicalRoot, plan, null);
+    if (existing.exists) {
+      return {
+        gitdir: existing.gitdir,
+        branch: existing.branch ?? plan.branch,
+        target: existing.target,
+      };
+    }
+    const containerDir = resolveContainedPath(
+      canonicalRoot,
+      WORKTREE_CONTAINER,
+    );
+    await fs.mkdir(containerDir, { recursive: true });
+    const targetDir = resolveContainedPath(canonicalRoot, plan.worktreeRoot);
+    await runGit(repoDir, [
+      'worktree',
+      'add',
+      '-b',
+      plan.branch,
+      targetDir,
+      plan.baseCommit,
+    ]);
+    const created = await verifyTarget(canonicalRoot, plan, null);
+    if (!created.exists) {
+      throw new SshWorktreeError(
+        'worktree_git_failed',
+        'Worktree directory was not created.',
+      );
+    }
+    return {
+      gitdir: created.gitdir,
+      branch: created.branch ?? plan.branch,
+      target: created.target,
+    };
+  }
+
+  if (operation === 'worktree-cleanup-blocker') {
+    const blocker = await computeCleanupBlocker(
+      canonicalRoot,
+      plan,
+      request['savedIdentity'],
+    );
+    return { blocker };
+  }
+
+  if (operation === 'worktree-cleanup') {
+    const blocker = await computeCleanupBlocker(
+      canonicalRoot,
+      plan,
+      request['savedIdentity'],
+    );
+    if (blocker) {
+      return { removed: false, blocker };
+    }
+    const targetDir = resolveContainedPath(canonicalRoot, plan.worktreeRoot);
+    try {
+      await fs.lstat(targetDir);
+      await runGit(repoDir, ['worktree', 'remove', targetDir]);
+    } catch (error) {
+      if (error instanceof SshWorktreeError) {
+        throw error;
+      }
+      // Target already absent; prune stale metadata below.
+    }
+    try {
+      await runGit(repoDir, ['worktree', 'prune']);
+    } catch {
+      // Best-effort prune.
+    }
+    try {
+      await runGit(repoDir, ['branch', '-d', plan.branch]);
+    } catch {
+      // Branch may already be absent or checked out elsewhere.
+    }
+    return { removed: true };
+  }
+
+  throw new SshWorktreeError(
+    'invalid_request',
+    `Unsupported worktree operation: ${operation}`,
+  );
+}
