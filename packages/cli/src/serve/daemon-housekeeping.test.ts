@@ -224,7 +224,12 @@ describe('daemon-housekeeping', () => {
     const staleHistoryDir = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     seedDirWithAge(staleHistoryDir, 45 * MS_PER_DAY, 'snap');
 
+    const loadSettings = vi.fn<DaemonHousekeepingOptions['loadSettings']>(() =>
+      makeSettings({}),
+    );
+    const initialSnapshot = { scope: 'startup-only' } as never;
     const controller = startDaemonHousekeeping({
+      initialGlobalLayersSnapshot: initialSnapshot,
       getWorkspaces: () => [
         {
           workspaceCwd: wsA,
@@ -242,13 +247,19 @@ describe('daemon-housekeeping', () => {
           sessionRuntimeBaseDir: fakeQwenDir,
         },
       ],
-      loadSettings: () => makeSettings({}),
+      loadSettings,
     });
 
     try {
       await waitForRealIo(() => setTimeoutSpy.mock.calls.length >= 1);
       expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
       expect(unrefSpy).toHaveBeenCalledTimes(1);
+      for (const [, options] of loadSettings.mock.calls) {
+        expect(options).toMatchObject({
+          globalLayersSnapshot: initialSnapshot,
+        });
+      }
+      const initialLoadCount = loadSettings.mock.calls.length;
       expect(setTimeoutSpy.mock.calls[0]?.[1]).toBe(STARTUP_DELAY_CATCHUP_MS);
       expect(fs.existsSync(staleHistoryDir)).toBe(true);
 
@@ -262,6 +273,11 @@ describe('daemon-housekeeping', () => {
       expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
         true,
       );
+      for (const [, options] of loadSettings.mock.calls.slice(
+        initialLoadCount,
+      )) {
+        expect(options).not.toHaveProperty('globalLayersSnapshot');
+      }
       expect(unrefSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
 
       const secondStale = path.join(
