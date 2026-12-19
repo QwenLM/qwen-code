@@ -77,6 +77,10 @@ import { Button } from '../ui/button';
 import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
 import type { SessionPrActionHandlers } from './session-pr-actions';
+import {
+  SessionStatusIcon,
+  resolveSidebarSessionStatus,
+} from './SessionStatusIcon';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
 import {
@@ -586,6 +590,14 @@ export function SessionDetailsContent({
     : undefined;
   const retrying =
     Boolean(session.retryStatus) && session.hasActivePrompt && !waiting;
+  const backgroundOnly =
+    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const hasTurnError =
+    !waiting &&
+    !session.hasActivePrompt &&
+    !session.hasRunningBackgroundTasks &&
+    session.activeWorkState !== 'active' &&
+    session.hasTurnError === true;
   const backgroundSuffix = session.hasRunningBackgroundTasks
     ? ` · ${t('background.running')}`
     : '';
@@ -593,37 +605,26 @@ export function SessionDetailsContent({
     ? `${t('sessionsOverview.status.needsApproval')}${backgroundSuffix}`
     : session.isWaitingForUserQuestion
       ? `${t('sessionsOverview.status.askUserQuestion')}${backgroundSuffix}`
-      : !session.hasActivePrompt && session.hasRunningBackgroundTasks
+      : backgroundOnly
         ? t('background.running')
-        : completedUnread
-          ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
-          : session.hasActivePrompt
-            ? `${retrying && retryLabel ? retryLabel : t('sidebar.running')}${backgroundSuffix}`
-            : session.activeWorkState === 'active'
-              ? t('sidebar.activeWork')
-              : session.activeWorkState === 'unknown'
-                ? t('sidebar.activityUnknown')
-                : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
-  // The status dot mirrors the sidebar row's cues and must follow the same
-  // precedence as the status text above: blocked states and the unread dot
-  // outrank the running dot, and a turn in flight hides the background dot.
+        : hasTurnError
+          ? t('sessionsOverview.status.error')
+          : completedUnread
+            ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
+            : session.hasActivePrompt
+              ? `${retrying && retryLabel ? retryLabel : t('sidebar.running')}${backgroundSuffix}`
+              : session.activeWorkState === 'active'
+                ? t('sidebar.activeWork')
+                : session.activeWorkState === 'unknown'
+                  ? t('sidebar.activityUnknown')
+                  : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+  const statusIconKind = suppressStatusDot
+    ? null
+    : resolveSidebarSessionStatus(session, completedUnread);
+  // The background tag and the split time basis follow the shared classifier
+  // so the details popover and the sidebar row agree on what "background"
+  // means.
   const bgStatus = classifySessionBackgroundState(session);
-  const backgroundOnly = bgStatus.backgroundOnly;
-  const retryingDot =
-    !suppressStatusDot &&
-    !waiting &&
-    !backgroundOnly &&
-    !completedUnread &&
-    session.hasActivePrompt &&
-    Boolean(session.retryStatus);
-  const runningDot =
-    !suppressStatusDot &&
-    !waiting &&
-    !backgroundOnly &&
-    !completedUnread &&
-    session.hasActivePrompt &&
-    !retryingDot;
-  const backgroundDot = !suppressStatusDot && !waiting && backgroundOnly;
   const resolvedLastChatStamp = resolveLastChatTimestamp(session);
   const resolvedLastChatTime = resolvedLastChatStamp
     ? relativeTimeLabels(resolvedLastChatStamp, t, Date.now()).full
@@ -943,17 +944,9 @@ export function SessionDetailsContent({
         );
       })}
       <div className={styles.sessionDetailsRow}>
-        {runningDot || backgroundDot || retryingDot ? (
+        {statusIconKind ? (
           <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
-            <span
-              className={`${styles.sessionStatusDot} ${
-                retryingDot
-                  ? styles.sessionStatusDotRetrying
-                  : runningDot
-                    ? styles.sessionStatusDotRunning
-                    : styles.sessionBackgroundRunning
-              }`}
-            />
+            <SessionStatusIcon kind={statusIconKind} decorative />
           </span>
         ) : (
           <RadioTowerIcon aria-hidden="true" />
