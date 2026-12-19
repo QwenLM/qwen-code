@@ -2108,7 +2108,7 @@ export function EnhancedTable({
     useState<ColumnResizeState | null>(null);
   const [detailRowKey, setDetailRowKey] = useState<string | null>(null);
   const [cellDialog, setCellDialog] = useState<CellDialogState | null>(null);
-  const [longTextExpanded, setLongTextExpanded] = useState(false);
+  const [longTextExpanded, setLongTextExpanded] = useState(true);
   const [hasMeasuredOverflow, setHasMeasuredOverflow] = useState(false);
   const [hasLayoutAvailable, setHasLayoutAvailable] = useState(false);
   const [density, setDensity] = useState<TableDensity>('standard');
@@ -2511,7 +2511,7 @@ export function EnhancedTable({
     setResizingColumn(null);
     setDetailRowKey(null);
     setCellDialog(null);
-    setLongTextExpanded(false);
+    setLongTextExpanded(true);
     setHasMeasuredOverflow(false);
     setHasLayoutAvailable(false);
     setDensity('standard');
