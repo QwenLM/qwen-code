@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -39,7 +40,14 @@ describe('managed-local MySQL database configuration', () => {
   });
 
   it('keeps the Connector/J denylist identical to the list the Java profile enforces and rejects every entry', () => {
-    const shared = readFileSync(SHARED_DENYLIST_FILE, 'utf8')
+    const sharedBytes = readFileSync(SHARED_DENYLIST_FILE);
+    // Pin the fixture bytes so deleting a key from the fixture and both
+    // validator copies together cannot silently shrink the denylist.
+    expect(createHash('sha256').update(sharedBytes).digest('hex')).toBe(
+      '321df68b787b1659cbe2c3d703d41fd2d1b56f9942e92dc7a76e38bc84934ea5',
+    );
+    const shared = sharedBytes
+      .toString('utf8')
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);

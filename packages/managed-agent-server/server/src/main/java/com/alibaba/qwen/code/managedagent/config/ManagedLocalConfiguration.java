@@ -66,7 +66,13 @@ public class ManagedLocalConfiguration {
             "trustcertificatekeystoreurl",
             "clientcertificatekeystoreurl",
             "ociconfigfile",
-            "idtokenfile");
+            "idtokenfile",
+            "password1",
+            "password2",
+            "password3",
+            "protocol",
+            "path",
+            "namedpipepath");
     private static final Pattern HOST_PORT_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$");
     private static final Pattern IPV6_PORT_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\](?::([0-9]{1,5}))?$");
 

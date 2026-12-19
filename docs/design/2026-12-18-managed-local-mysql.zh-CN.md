@@ -136,7 +136,9 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
   `loadBalanceExceptionChecker`、`loadBalanceStrategy`、
   `ha.loadBalanceStrategy`、`haLoadBalanceStrategy`、
   `serverRSAPublicKeyFile`、`trustCertificateKeyStoreUrl`、
-  `clientCertificateKeyStoreUrl`、`ociConfigFile`、`idTokenFile`）。两份黑名单共同钉在同一个
+  `clientCertificateKeyStoreUrl`、`ociConfigFile`、`idTokenFile`、多因子凭据属性
+  `password1`、`password2`、`password3`，以及命名管道本地文件属性 `protocol`、
+  `path`、`namedPipePath`）。两份黑名单共同钉在同一个
   共享夹具
   `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`
   上；CLI 与 Java 两侧测试都断言与它集合相等、且其中每一项都被拒绝，两份副本

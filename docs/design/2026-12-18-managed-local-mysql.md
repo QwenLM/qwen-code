@@ -155,7 +155,9 @@ Both the CLI (`managed-local-database.ts`) and Java
   `loadBalanceExceptionChecker`, `loadBalanceStrategy`,
   `ha.loadBalanceStrategy`, `haLoadBalanceStrategy`,
   `serverRSAPublicKeyFile`, `trustCertificateKeyStoreUrl`,
-  `clientCertificateKeyStoreUrl`, `ociConfigFile`, `idTokenFile`). Both copies of the
+  `clientCertificateKeyStoreUrl`, `ociConfigFile`, `idTokenFile`, the nth-factor
+  credential properties `password1`, `password2`, `password3`, and the named-pipe
+  local-file properties `protocol`, `path`, `namedPipePath`). Both copies of the
   denylist are pinned to one shared fixture,
   `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`;
   the CLI and Java test suites each assert set equality with it and that every

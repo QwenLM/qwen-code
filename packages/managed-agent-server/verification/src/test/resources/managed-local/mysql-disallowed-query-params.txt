@@ -29,3 +29,9 @@ trustcertificatekeystoreurl
 clientcertificatekeystoreurl
 ociconfigfile
 idtokenfile
+password1
+password2
+password3
+protocol
+path
+namedpipepath
