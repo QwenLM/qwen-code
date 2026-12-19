@@ -148,7 +148,7 @@ describe('mcp reconnect command', () => {
   });
 
   async function runReconnect(...args: string[]) {
-    await yargs([])
+    return yargs([])
       .locale('en')
       .strict()
       .exitProcess(false)
@@ -157,20 +157,30 @@ describe('mcp reconnect command', () => {
       .parseAsync(['reconnect', ...args]);
   }
 
-  it('rejects a server name combined with --all', async () => {
-    await expect(runReconnect('test-server', '--all')).rejects.toThrow(
-      /mutually exclusive/,
-    );
-  });
+  it.each(['--all', '-a', '--all=true'])(
+    'rejects a server name combined with %s',
+    async (flag) => {
+      await expect(runReconnect('test-server', flag)).rejects.toThrow(
+        /mutually exclusive/,
+      );
+    },
+  );
 
   it('requires a server name or --all', async () => {
     await expect(runReconnect()).rejects.toThrow(
       'Please specify a server name or use --all',
     );
+    await expect(runReconnect('--all=false')).rejects.toThrow(
+      'Please specify a server name or use --all',
+    );
   });
 
   describe('reconnect specific server', () => {
-    it('should successfully reconnect a specific server', async () => {
+    it.each([
+      { args: ['test-server'] },
+      { args: ['test-server', '--all=false'] },
+      { args: ['test-server', '--no-all'] },
+    ])('reconnects only the named server with $args', async ({ args }) => {
       mockedLoadSettings.mockReturnValue({
         merged: {
           mcpServers: {
@@ -180,7 +190,7 @@ describe('mcp reconnect command', () => {
         },
       });
 
-      await runReconnect('test-server');
+      await runReconnect(...args);
 
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Reconnecting to server "test-server"...',
@@ -1234,15 +1244,9 @@ describe('mcp reconnect command', () => {
 
   describe('safe mode (R8-3)', () => {
     it('parses --safe-mode under strict parsing', async () => {
-      const handler = vi.fn();
-      await yargs([])
-        .exitProcess(false)
-        .strict()
-        .command({ ...reconnectCommand, handler })
-        .parseAsync(['reconnect', '--all', '--safe-mode']);
-      expect(handler).toHaveBeenCalledWith(
-        expect.objectContaining({ all: true, safeMode: true }),
-      );
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      const argv = await runReconnect('--all', '--safe-mode');
+      expect(argv).toMatchObject({ all: true, safeMode: true });
     });
 
     it('skips every server under --safe-mode without connecting', async () => {

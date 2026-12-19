@@ -394,11 +394,12 @@ export const reconnectCommand: CommandModule = {
         describe: 'Name of the server to reconnect',
         type: 'string',
       })
-      // yargs treats even a false default as present when checking conflicts.
       .option('all', {
         alias: 'a',
         describe: 'Reconnect all configured servers',
         type: 'boolean',
+        // yargs checks conflicts by presence, so treat --all=false as omitted.
+        coerce: (all: boolean) => (all ? true : undefined),
       })
       .option('safe-mode', {
         describe: 'Skip all MCP servers without connecting or expanding env',
