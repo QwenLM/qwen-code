@@ -27,6 +27,8 @@ import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW } from './components/context-compression-ux-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
@@ -647,6 +649,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'gitMode.worktree': 'Worktree 隔離',
   'gitMode.worktreeDesc': '傳送首條訊息時自動建立獨立副本',
   'gitMode.confirmBranch': '建立分支',
+  'gitMode.worktreeBaseRefLabel': '基準參照',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint': '可選——基準留空使用目前 HEAD；分支留空保持分離檢出',
+  'gitMode.confirmWorktree': '建立工作樹',
   'gitMode.resetToCurrent': '恢復當前分支',
   'gitLog.title': '提交歷史',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} 條提交`,
@@ -3013,6 +3019,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '請先開啟另一個對話，再刪除當前無工作區會話',
   'sidebar.deleteConfirmDescription': (v) =>
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
+  'sidebar.deleteConfirmWorktreeHint':
+    '乾淨的託管 worktree 會自動刪除；有未提交改動的 worktree 會保留在磁碟上。',
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
   'retryStatus.compact': (v) => {
@@ -7126,6 +7134,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.worktree.maxRetained': '保留的會話 Worktree 上限',
   'settings.description.worktree.maxRetained':
     '每個歸屬唯一的管理根保留最近相應數量的合規會話 worktree，預設 15。活躍及置頂會話不佔刪除候選配額。設為 0 只關閉自動清掃，不禁止明確復原快照。歸屬不明、根重疊或設定不可讀時保留；不順帶刪除孤立快照。不影響工具/agent worktree。',
+  'settings.label.worktree.cleanArchived': '清理已歸檔會話 Worktree',
+  'settings.description.worktree.cleanArchived':
+    '開啟且 worktree.maxRetained 為 0 時，保留清掃仍會刪除符合條件的已歸檔會話 worktree；釘選會話、cron 綁定會話以及擁有開放非審查 PR 的會話仍受保護。worktree.maxRetained 為 0 時活躍會話 worktree 保持不動。worktree.maxRetained 大於 0 時此項不生效（已歸檔 worktree 本就會被回收）。',
   'settings.label.agents.arena.preserveArtifacts': '保留 Arena 產物',
   'settings.description.agents.arena.preserveArtifacts':
     '啟用後，Arena worktree 和會話狀態檔案會在會話結束或主智慧體退出後保留。',
@@ -7575,6 +7586,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...CHANNELS_HUB_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,

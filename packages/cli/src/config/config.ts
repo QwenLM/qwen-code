@@ -1334,6 +1334,8 @@ export async function loadCliConfig(
      * are indistinguishable there.
      */
     lspDisabled?: true;
+    /** A host that supplies every tool the model sees; see `ConfigParameters`. */
+    localToolsDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -2288,6 +2290,7 @@ export async function loadCliConfig(
     sessionRestoreProjection,
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
+    localToolsDisabled: hostPolicy?.localToolsDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,

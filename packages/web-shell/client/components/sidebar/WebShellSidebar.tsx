@@ -118,6 +118,12 @@ import {
 } from '../../utils/navigationUrl';
 import { requestToast } from '../ToastHost';
 import { SessionActionMenuItems } from './SessionActionMenuItems';
+import {
+  hasAnyLiveManagedWorktree,
+  hasLiveManagedWorktree,
+} from './session-delete-worktree-hint';
+import { DeleteHint } from './DeleteHint';
+import { worktreesFeature, worktreesMenu } from './workspace-worktrees';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
 import { Input } from '../ui/input';
@@ -263,7 +269,7 @@ import {
   SessionDetailsContent,
   SessionDetailsTooltip,
 } from './SessionDetailsTooltip';
-import { formatRetryStatusLabel } from './retry-status-label';
+import { SessionStatusIcon, deriveSidebarRowStatus } from './SessionStatusIcon';
 import {
   isNarrowSidebarColumn,
   isUltraNarrowSidebarHost,
@@ -837,6 +843,7 @@ interface WebShellSidebarProps {
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
   onOpenGitPrs?: (workspaceCwd: string) => void;
+  onOpenGitWorktrees?: (workspaceCwd: string) => void;
   /**
    * Opens the shared App-owned Add Workspace dialog. Omit this callback when
    * registration is unavailable; locked workspaces hide the action separately.
@@ -1347,6 +1354,7 @@ export function WebShellSidebar({
   onOpenGitDiff,
   onOpenCommit,
   onOpenGitPrs,
+  onOpenGitWorktrees,
   onOpenAddWorkspace,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
@@ -1823,6 +1831,12 @@ export function WebShellSidebar({
       connection.capabilities?.features?.includes('workspace_github_prs'))
       ? onOpenGitPrs
       : undefined;
+  const workspaceGitWorktrees = worktreesFeature(
+    projectFeaturesEnabled,
+    workspaceFeatures,
+    connection.capabilities?.features,
+    onOpenGitWorktrees,
+  );
   const liveVoiceEnabled = Boolean(
     workspaceFeatures?.includes('realtime_voice') ||
       workspaceFeatures?.includes('realtime_voice_web') ||
@@ -7152,6 +7166,7 @@ export function WebShellSidebar({
       const gitIcon = session.branch ? (
         <GitBranchIcon aria-label={session.branch.name} />
       ) : null;
+      const gitTitle = session.branch?.name;
       const scheduledTaskMarker = isScheduledTaskSession(session) ? (
         <span
           className={styles.sessionSourceIcon}
@@ -7329,7 +7344,9 @@ export function WebShellSidebar({
               {goalMarker}
               {scheduledTaskMarker}
               {gitIcon && (
-                <span className={styles.sessionGitIcon}>{gitIcon}</span>
+                <span className={styles.sessionGitIcon} title={gitTitle}>
+                  {gitIcon}
+                </span>
               )}
             </div>
             {archivedTimestamp && archivedTimeDisplay && (
@@ -7496,56 +7513,20 @@ export function WebShellSidebar({
             session.artifactCount,
           );
       };
-      const sessionWorkActive =
-        !session.hasActivePrompt && session.activeWorkState === 'active';
-      // Archiving closes the live session daemon-side, which would end the
-      // running work; keep the action visible but inert while it runs.
-      const running = hasLiveWork(session);
-      const backgroundRunning =
-        !session.hasActivePrompt && session.hasRunningBackgroundTasks;
-      const concurrentBackground =
-        session.hasActivePrompt && session.hasRunningBackgroundTasks;
-      const needsUserInput =
-        !session.isWaitingForPermission && session.isWaitingForUserQuestion;
-      const attention = session.isWaitingForPermission
-        ? {
-            full: t('sidebar.waitingForApproval'),
-            short: t('sidebar.waitingForApprovalShort'),
-          }
-        : needsUserInput
-          ? {
-              full: t('sidebar.userInputNeeded'),
-              short: t('sidebar.userInputNeededShort'),
-            }
-          : null;
-      const retryLabel = session.retryStatus
-        ? formatRetryStatusLabel(session.retryStatus, t)
-        : undefined;
-      const retrying =
-        Boolean(session.retryStatus) &&
-        session.hasActivePrompt &&
-        !completedUnread &&
-        !attention;
-      const busyLabel =
-        retrying && retryLabel
-          ? retryLabel
-          : backgroundRunning
-            ? t('background.running')
-            : concurrentBackground
-              ? `${t('sidebar.running')} · ${t('background.running')}`
-              : sessionWorkActive
-                ? t('sidebar.activeWork')
-                : t('sidebar.running');
-      // Persisted cut-off hint: only while nothing live owns the turn, so a
-      // running or attention session never shows it. backgroundTurn is
-      // checked alongside backgroundRunning because a notification turn can
-      // ride it without a running background task.
-      const needsContinuation =
-        session.needsContinuation === true &&
-        !running &&
-        !backgroundRunning &&
-        !session.backgroundTurn &&
-        !attention;
+      const {
+        sessionWorkActive,
+        running,
+        backgroundRunning,
+        needsUserInput,
+        attention,
+        busyLabel,
+        needsContinuation,
+        retryingBadge,
+        statusIconKind,
+        showUnread,
+        secondaryStatusBadge,
+        dotLabel,
+      } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
       const actions = buildSessionActions(session, standalone, options);
       const showRename = actions.some((item) => item.id === 'rename');
       const inlineActions = recent
@@ -7596,13 +7577,6 @@ export function WebShellSidebar({
           }
         />
       );
-      const showUnread =
-        completedUnread && !attention && !backgroundRunning && !liveStarting;
-      const dotLabel = showUnread
-        ? t('sidebar.completedUnread')
-        : running
-          ? busyLabel
-          : undefined;
       const details =
         detailed && !searchSnippet && !isEditing
           ? {
@@ -7627,8 +7601,6 @@ export function WebShellSidebar({
           hasPrBadge,
           goalMarker: activeGoalMarker,
           scheduledTaskMarker,
-          attention,
-          needsContinuation,
           worktreeLabel,
         });
       return withDetails(
@@ -7695,43 +7667,16 @@ export function WebShellSidebar({
                 }
                 data-live-starting-session
               />
-            ) : dotLabel || attention ? (
-              <span
-                className={cx(
-                  styles.sessionStatusDot,
-                  attention
-                    ? needsUserInput
-                      ? styles.sessionQuestionDot
-                      : styles.sessionApprovalDot
-                    : retrying
-                      ? styles.sessionStatusDotRetrying
-                      : backgroundRunning
-                        ? styles.sessionBackgroundRunning
-                        : !showUnread && styles.sessionStatusDotRunning,
-                  (concurrentBackground ||
-                    (backgroundRunning && !!attention)) &&
-                    styles.sessionConcurrentBackground,
-                )}
-                data-web-shell-session-completed-unread={
-                  showUnread || undefined
-                }
-                data-web-shell-session-background-running={
-                  backgroundRunning || undefined
-                }
-                data-web-shell-session-retrying={retrying || undefined}
-                data-status={retrying ? 'retrying' : undefined}
-                data-web-shell-session-running={
-                  (!showUnread && session.hasActivePrompt && !retrying) ||
-                  undefined
-                }
-                data-web-shell-session-active-work={
-                  (!showUnread && sessionWorkActive && !backgroundRunning) ||
-                  undefined
-                }
-                role={dotLabel ? 'img' : undefined}
-                aria-label={dotLabel}
-                aria-hidden={dotLabel ? undefined : true}
+            ) : statusIconKind ? (
+              <SessionStatusIcon
+                kind={statusIconKind}
+                label={dotLabel}
                 title={attention?.full ?? dotLabel}
+                decorative={!dotLabel}
+                rowHooks
+                hasActivePrompt={session.hasActivePrompt}
+                sessionWorkActive={sessionWorkActive}
+                backgroundRunning={backgroundRunning}
               />
             ) : null
           }
@@ -7762,6 +7707,8 @@ export function WebShellSidebar({
                 scheduledTaskMarker={scheduledTaskMarker}
                 attention={attention}
                 needsUserInput={Boolean(needsUserInput)}
+                retryingBadge={retryingBadge}
+                secondaryStatusBadge={secondaryStatusBadge}
                 needsContinuation={needsContinuation}
                 continuationLabel={t('sidebar.continuationNeeded')}
                 continuationShortLabel={t('sidebar.continuationNeededShort')}
@@ -7769,6 +7716,7 @@ export function WebShellSidebar({
                 leftShowsRunningStatus={!showUnread}
                 busyLabel={busyLabel}
                 gitIcon={gitIcon}
+                gitTitle={gitTitle}
                 worktreeLabel={worktreeLabel}
                 stackMarker={stackMarker}
                 actionsContent={
@@ -9806,6 +9754,9 @@ export function WebShellSidebar({
                   name: deleteCandidateLabel,
                 })}
               </p>
+              {hasLiveManagedWorktree(deleteCandidate) && (
+                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
+              )}
               <div className={styles.confirmActions}>
                 <button
                   className={styles.secondaryButton}
@@ -9866,6 +9817,9 @@ export function WebShellSidebar({
                   count: bulkDeleteCandidate.sessions.length,
                 })}
               </p>
+              {hasAnyLiveManagedWorktree(bulkDeleteCandidate.sessions) && (
+                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
+              )}
               {bulkDeleteCandidate.sessions.some((session) =>
                 isCurrentSession(session),
               ) && (
@@ -10959,6 +10913,7 @@ export function WebShellSidebar({
                               projectFeaturesEnabled ? onOpenCommit : undefined
                             }
                             onOpenGitPrs={workspaceGitPrs}
+                            onOpenGitWorktrees={workspaceGitWorktrees}
                             expanded={ws.primary ? projectExpanded : undefined}
                             autoExpandKey={
                               autoExpandWorkspace?.id === ws.id
@@ -11074,7 +11029,9 @@ export function WebShellSidebar({
                               !sectionView &&
                               !lockedWorkspaceCwd &&
                               !overloadPaused &&
-                              (Boolean(onNewWorktreeSession) || isTouchActions)
+                              (Boolean(onNewWorktreeSession) ||
+                                Boolean(workspaceGitWorktrees) ||
+                                isTouchActions)
                             }
                             sessionStats={
                               ws.primary
@@ -11226,6 +11183,13 @@ export function WebShellSidebar({
                                             },
                                           }
                                         : {}),
+                                      ...worktreesMenu(workspaceGitWorktrees, {
+                                        workspace: ws,
+                                        realPath,
+                                        gitBranch,
+                                        gitStatus,
+                                        onMobileClose,
+                                      }),
                                       ...(ws.trusted &&
                                       canOrganizeWorkspace(ws.cwd)
                                         ? {

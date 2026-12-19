@@ -684,6 +684,11 @@ export const RU_PART1: Record<
   'gitMode.worktreeDesc':
     'Создаёт изолированную копию при отправке первого сообщения',
   'gitMode.confirmBranch': 'Создать ветку',
+  'gitMode.worktreeBaseRefLabel': 'Базовая ссылка',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint':
+    'Необязательно — без базовой ссылки используется текущий HEAD; без ветки — отдельный checkout',
+  'gitMode.confirmWorktree': 'Создать worktree',
   'gitMode.resetToCurrent': 'Сбросить на текущую ветку',
   'gitLog.title': 'История',
   'gitLog.subtitle': (v) =>
