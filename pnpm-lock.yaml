@@ -938,9 +938,6 @@ importers:
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1(supports-color@7.2.0)
-      remark-math:
-        specifier: ^6.0.0
-        version: 6.0.0(supports-color@7.2.0)
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
@@ -2099,15 +2096,27 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/sdk':
+        specifier: workspace:*
+        version: link:../sdk-typescript
       '@qwen-code/settings':
         specifier: workspace:*
         version: link:../settings
+      '@qwen-code/web-templates':
+        specifier: workspace:*
+        version: link:../web-templates
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
+      remark-gfm:
+        specifier: ^4.0.0
+        version: 4.0.1(supports-color@7.2.0)
+      remark-math:
+        specifier: ^6.0.0
+        version: 6.0.0(supports-color@7.2.0)
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)

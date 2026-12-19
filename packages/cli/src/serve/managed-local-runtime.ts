@@ -42,6 +42,68 @@ async function tryVerifyJava21FromReleaseFile(
   }
 }
 
+export interface ManagedLocalRuntimeMetadata {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+}
+
+export async function readManagedLocalRuntimeMetadata(
+  runtime: Pick<ManagedLocalRuntime, 'serverJar'>,
+): Promise<ManagedLocalRuntimeMetadata> {
+  const directory = path.dirname(runtime.serverJar);
+  const metadata: ManagedLocalRuntimeMetadata = {};
+  try {
+    const raw = await readFile(path.join(directory, 'manifest.json'), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return metadata;
+    }
+    const manifest = parsed as Record<string, unknown>;
+    if (
+      typeof manifest['cliVersion'] === 'string' &&
+      manifest['cliVersion'].trim().length > 0
+    ) {
+      metadata.cliVersion = manifest['cliVersion'].trim();
+    }
+    const javaSource: 'bundled' | 'system' =
+      manifest['javaSource'] === 'system' ? 'system' : 'bundled';
+    metadata.javaSource = javaSource;
+    if (
+      typeof manifest['serverSha256'] === 'string' &&
+      /^[a-f0-9]{64}$/u.test(manifest['serverSha256'])
+    ) {
+      metadata.serverSha256Prefix = manifest['serverSha256'].slice(0, 12);
+    }
+    if (javaSource === 'bundled') {
+      try {
+        const release = await readFile(
+          path.join(directory, 'jre', 'release'),
+          'utf8',
+        );
+        const match = /^JAVA_VERSION="([^"]+)"/m.exec(release);
+        if (match?.[1]) {
+          metadata.javaVersion = match[1].trim();
+        }
+      } catch {
+        // Fall back to manifest.javaMajor below when jre/release is absent.
+      }
+    }
+    if (
+      !metadata.javaVersion &&
+      typeof manifest['javaMajor'] === 'number' &&
+      Number.isInteger(manifest['javaMajor']) &&
+      manifest['javaMajor'] > 0
+    ) {
+      metadata.javaVersion = String(manifest['javaMajor']);
+    }
+  } catch {
+    // Runtime metadata is best-effort for diagnostics display.
+  }
+  return metadata;
+}
+
 const execFileAsync = promisify(execFile);
 
 const JAVA_REQUIREMENT = 'Managed local serve requires local Java 21.';

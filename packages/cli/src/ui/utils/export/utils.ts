@@ -4,10 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * Generates a filename with timestamp for export files.
- */
-export function generateExportFilename(extension: string): string {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return `qwen-code-export-${timestamp}.${extension}`;
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/ui/utils/export/utils.js';

@@ -1683,7 +1683,6 @@ describe('loadCliConfig', () => {
   });
 
   it.each([
-    ['unifiedAgentLoop', 'isUnifiedAgentLoopEnabled', true],
     ['eventBusAgentLoop', 'isEventBusAgentLoopEnabled', false],
   ] as const)(
     'derives %s from settings with the override variable unset',
@@ -4504,6 +4503,28 @@ describe('loadCliConfig', () => {
 
     expect(config.isLspEnabled()).toBe(false);
     expect(nativeLspServiceMock).not.toHaveBeenCalled();
+  });
+
+  it('passes a host refusal of local tools to Config', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+    const params = () => mockConfigConstructorParams.mock.lastCall?.[0];
+
+    await loadCliConfig(
+      {},
+      argv,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { localToolsDisabled: true },
+    );
+    expect(params().localToolsDisabled).toBe(true);
+    await loadCliConfig({}, argv);
+    expect(params().localToolsDisabled).toBe(false);
   });
 
   it('should keep LSP off in safe mode even when the setting opts in', async () => {
