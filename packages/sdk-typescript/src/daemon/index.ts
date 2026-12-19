@@ -5,6 +5,13 @@
  */
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export {
+  SESSION_SUPERVISOR_CATEGORIES,
+  SESSION_SUPERVISOR_LIMIT,
+  type SessionSupervisorFollowUpRequest,
+  type SessionSupervisorItem,
+  type SessionSupervisorRequest,
+} from './session-supervisor.js';
 export type {
   DaemonInboxActionKind,
   DaemonInboxAgentState,
@@ -676,8 +683,17 @@ export type {
   DaemonGitBranchesResult,
   DaemonGitCheckoutResult,
   DaemonGitWorktree,
+  DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusBatchAvailable,
+  DaemonGitWorktreeStatusBatchError,
+  DaemonGitWorktreeStatusBatchItem,
+  DaemonGitWorktreeStatusBatchRequest,
+  DaemonGitWorktreeStatusBatchUnavailable,
+  DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
   DaemonGitPullResult,
@@ -854,7 +870,10 @@ export type {
 } from './types.js';
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';

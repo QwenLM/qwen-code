@@ -2,7 +2,7 @@
 
 [English](2026-12-14-web-shell-overview-side-session.md) | [简体中文](2026-12-14-web-shell-overview-side-session.zh-CN.md)
 
-- **Status:** Proposed (implementing in this PR)
+- **Status:** Implemented (merged in #20576)
 - **Date:** 2026-12-14
 - **Scope:** `packages/web-shell` frontend only (zero backend / daemon protocol changes)
 
@@ -22,8 +22,8 @@ Existing multi-session surfaces solve different jobs and do not fill this gap:
 1. **Zero-jump triage pipeline on wide screens:** Clicking a session row or title opens a **full interactive session pane** on the right side of Session Overview by default while keeping the queue live on the left with all filters, search, expansion, pagination, and bulk selections intact.
 2. **Fast queue traversal:** Provide Previous / Next navigation (`Alt+ArrowUp` / `Alt+ArrowDown` or header buttons), current queue position (`N / M`), one-click **Open full screen** (switch to main chat), **Open in new tab**, and **Close** (`Escape` when not editing/in a modal).
 3. **Adaptive layout without horizontal clutter:**
-   - **Resting state (no side session open):** Preserve the exact full-width 5-column table, row height, sticky/static footer behavior, and narrow-width scrolling contracts.
-   - **Desktop side-by-side (`container width >= 960px`):** Automatically switch the left overview into a compact queue view (checkbox + title cell with inline status/queue/background/PR/time strip, hiding the wide `status`, `updatedAt`, and `actions` columns) and add a resizable vertical splitter (persisted ratio, keyboard-accessible).
+   - **Resting state (no side session open):** Preserve the exact full-width table (5 columns, plus the conditional `model` column when `session_context` is available), row height, sticky/static footer behavior, and narrow-width scrolling contracts.
+   - **Desktop side-by-side (`container width >= 960px`):** Automatically switch the left overview into a compact queue view (checkbox + title cell with inline status/queue/background/PR/time strip, hiding the wide `status`, `model`, `updatedAt`, and `actions` columns) and add a resizable vertical splitter (persisted ratio, keyboard-accessible).
    - **Narrow / mobile viewports (`container width < 960px`):** Present the interactive session as an in-panel full-bleed overlay while keeping the overview table mounted underneath so closing returns to the exact prior filter, expansion, and scroll state.
 4. **Opt-out preference:** Offer a persisted **Side panel** toggle in the overview toolbar (default ON when the host provides `sideSessionHost`) so users who prefer full-page jumps can switch back with one click.
 5. **Single active connection & SSE hygiene:** Mount at most one `DaemonSessionProvider` in the side pane at a time (unmounting/detaching the prior session on switch) and suspend the outer main-chat SSE stream via `useSuspendDaemonSessionEventStream` whenever the side pane holds a healthy live connection to the exact same session and context.
@@ -71,7 +71,7 @@ To keep `App.tsx` and `SessionOverviewPanel.tsx` well within the repository file
 
 ### 3. Compact Queue Mode & Lifecycle Edge Cases
 
-- **Compact columns while side-by-side:** When desktop side-by-side is active, `SessionOverviewPanel` sets TanStack Table `columnVisibility` to hide `status`, `updatedAt`, and `actions`, and enables `.compactProgressStrip` so `OverviewMobileProgressStrip` renders status, queued count, background badge, PR signal, child aggregate badges, and relative time directly beneath the session title—eliminating horizontal scrollbars in the left pane.
+- **Compact columns while side-by-side:** When desktop side-by-side is active, `SessionOverviewPanel` sets TanStack Table `columnVisibility` to hide `status`, `model`, `updatedAt`, and `actions`, and enables `.compactProgressStrip` so `OverviewMobileProgressStrip` renders status, queued count, background badge, PR signal, child aggregate badges, and relative time directly beneath the session title—eliminating horizontal scrollbars in the left pane.
 - **Active row highlight:** The row currently open in the side pane receives the `.activeRow` accent tint/leading bar (applied to sticky cells as well) and `aria-current="true"` on its title button, visually distinct from checkbox bulk selection (`data-state="selected"`).
 - **Bulk / single archive or delete:** When an archive or delete succeeds for the currently previewed session identity, the side pane automatically closes cleanly to avoid dangling SSE attaches after destructive cleanup.
 - **Live voice sessions:** Always fall back to `onOpenSession` so real-time voice sessions open in their dedicated full surface.
@@ -112,7 +112,7 @@ To keep `App.tsx` and `SessionOverviewPanel.tsx` well within the repository file
 
 - Clicking a session row or title in Session Overview (with `sideSessionHost` and Side panel enabled) opens a full interactive `ChatPane` on the right on containers `>= 960px`, without unmounting the overview or losing search/filter/group/selection/page state.
 - Clicking another row switches the right pane immediately while unmounting the previous session provider; Previous/Next buttons and `Alt+ArrowUp`/`Alt+ArrowDown` traverse navigable rows in current display order, and work immediately after opening or switching without clicking the pane header first.
-- Left overview automatically enters compact queue mode while side-by-side is open (no horizontal scrollbar at any split ratio, including the narrowest 320px left column, to read title, status, queue/background/PR pills, or relative time) and restores the full 5-column table when closed.
+- Left overview automatically enters compact queue mode while side-by-side is open (no horizontal scrollbar at any split ratio, including the narrowest 320px left column, to read title, status, queue/background/PR pills, or relative time) and restores the full-width table (5 columns, plus the conditional `model` column when available) when closed.
 - Narrow containers (`< 960px`) open the session as an overlay over the mounted overview and return to the preserved overview state on back/close.
 - Toggling **Side panel** off persists across remounts and restores direct full-page navigation on row/title click.
 - All 5 shipped locales resolve every new message key cleanly, and all unit, E2E, typecheck, lint, and file-size ratchet checks pass.

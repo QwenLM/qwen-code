@@ -46,6 +46,8 @@ describe('Managed loop CI coverage', () => {
         '!packages/serve/src/support/ui/voice/**',
         '!packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts',
         '!packages/serve/src/support/utils/terminal-text.ts',
+        '!packages/serve/src/support/ui/utils/history-gap-notice.ts',
+        '!packages/serve/src/support/ui/utils/export/**',
         '.github/actions/**',
         '.github/workflows/managed-agent-loop.yml',
         'integration-tests/cli/_daemon-harness.ts',

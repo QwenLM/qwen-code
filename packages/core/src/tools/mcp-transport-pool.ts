@@ -27,9 +27,13 @@ import {
   POOLED_TRANSPORTS_DEFAULT,
   type McpTransportKind,
 } from './mcp-pool-key.js';
-import { SessionMcpView } from './session-mcp-view.js';
+import {
+  SessionMcpView,
+  type SessionPromptRegistry,
+  type SessionResourceRegistry,
+  type SessionToolRegistry,
+} from './session-mcp-view.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
-import type { ResourceRegistry } from '../resources/resource-registry.js';
 import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
@@ -44,6 +48,14 @@ import {
 import { BudgetExhaustedError } from './mcp-client-manager.js';
 
 const debugLogger = createDebugLogger('McpPool');
+
+/**
+ * Session-owned tool registry accepted by the pool: the `SessionMcpView`
+ * contract plus the `mcpStatusIsolated` flag the unpooled `McpClient` reads.
+ * Prompt/resource registries need only their `SessionMcpView` contract.
+ */
+type PoolSessionToolRegistry = SessionToolRegistry &
+  Pick<ToolRegistry, 'mcpStatusIsolated'>;
 
 /**
  * Pool-wide configuration. Caller (typically `QwenAgent` in daemon
@@ -212,9 +224,9 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
@@ -863,9 +875,9 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
   ): PooledConnection {
     const view = new SessionMcpView(
       sessionToolRegistry,
@@ -1158,9 +1170,9 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
   ): Promise<PooledConnection> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const id: ConnectionId =

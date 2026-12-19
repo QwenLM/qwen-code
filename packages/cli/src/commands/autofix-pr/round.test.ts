@@ -1353,6 +1353,69 @@ describe('autofix-pr round helpers', () => {
       expect(mocks.runReply).not.toHaveBeenCalled();
     });
 
+    it('passes adopt=true to runPush when sync reports alreadyOnRemote with snapshotRound, or when --adopt is explicit', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      const FIX = 'f'.repeat(40);
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        headSha: FIX,
+        moved: true,
+        alreadyOnRemote: true,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: false,
+        adopted: true,
+        sha: FIX,
+        pushes: 0,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockReturnValue(makeReplyOutcome());
+
+      expect(
+        await runRoundFinish({ pr: 12, planPath, snapshotRound: 'round-1' }),
+      ).toMatchObject({
+        phase: 'done',
+        pushed: false,
+        adopted: true,
+        sha: FIX,
+        replied: true,
+      });
+      expect(mocks.runPush).toHaveBeenCalledWith(
+        12,
+        undefined,
+        'round-1',
+        expect.any(Number),
+        true,
+      );
+
+      // Explicit `adopt: true` works even when a prior sync already moved head.
+      mocks.runPush.mockClear();
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        headSha: FIX,
+        moved: false,
+      });
+      expect(
+        await runRoundFinish({
+          pr: 12,
+          planPath,
+          snapshotRound: 'round-1',
+          adopt: true,
+        }),
+      ).toMatchObject({ phase: 'done', adopted: true, sha: FIX });
+      expect(mocks.runPush).toHaveBeenCalledWith(
+        12,
+        undefined,
+        'round-1',
+        expect.any(Number),
+        true,
+      );
+
+      await expect(
+        runRoundFinish({ pr: 12, planPath, adopt: true, skipPush: true }),
+      ).rejects.toThrow(/--adopt cannot be used with --skip-push/);
+    });
+
     it('answers budget without auto-discarding or replying when sync times out on its own submodule budget inside the call deadline', async () => {
       const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
       // `Date.now()` stays well before `deadline` (simulating `sync`'s own

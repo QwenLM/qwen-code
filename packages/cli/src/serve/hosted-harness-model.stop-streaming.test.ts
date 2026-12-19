@@ -93,7 +93,7 @@ function setupConfig(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => options.unifiedAgentLoop ?? false,
+    isUnifiedAgentLoopEnabled: () => options.unifiedAgentLoop ?? true,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory: vi.fn(),

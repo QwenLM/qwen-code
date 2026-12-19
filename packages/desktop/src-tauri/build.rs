@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "open_logs",
     "reset_conversations_dir",
     "restart_runtime",
+    "set_web_preview_origin",
 ];
 
 fn main() {

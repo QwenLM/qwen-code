@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.artifact;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.ContentProvenance;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.UpsertCommand;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -136,6 +137,25 @@ public final class DeliverableValidation {
     public static String validateDeliverableId(String rawId) {
         return requireSafeText(rawId, "deliverable_id",
                 MAX_DELIVERABLE_ID_LENGTH, false);
+    }
+
+    static ContentProvenance validateContentProvenance(ContentProvenance raw) {
+        if (raw == null || (raw.turnId() == null && raw.source() == null
+                && raw.toolName() == null && raw.toolCallId() == null
+                && raw.hookEventName() == null)) {
+            return null;
+        }
+        String turnId = requireSafeText(raw.turnId(), "turn_id", MAX_TURN_ID_LENGTH, false);
+        String source = resolveSource(raw.source());
+        if (!"tool".equals(source) && !"hook".equals(source)) {
+            throw badRequest("invalid_deliverable_source", "Content provenance requires a tool or hook source.");
+        }
+        String hookEventName = optionalSafeText(raw.hookEventName(),
+                "hook_event_name", MAX_HOOK_EVENT_NAME_LENGTH, false);
+        return new ContentProvenance(turnId, source,
+                optionalSafeText(raw.toolName(), "tool_name", MAX_TOOL_NAME_LENGTH, false),
+                optionalSafeText(raw.toolCallId(), "tool_call_id", MAX_TOOL_CALL_ID_LENGTH, false),
+                "hook".equals(source) ? hookEventName : null);
     }
 
     public static String validateOptionalTurnId(String rawTurnId) {

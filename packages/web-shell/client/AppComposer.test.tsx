@@ -4396,7 +4396,7 @@ describe('App read-only local commands mid-turn', () => {
         text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
       }),
     ]);
-    expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
       '/tmp/project',
     );
     expect(hasPendingLocalCommands(mockStore)).toBe(false);
@@ -4426,7 +4426,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+            text: 'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
           }),
         ]);
       });
@@ -4581,7 +4581,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'Bound PRs: #42 (open)\nUsage: /pr <number | url>',
+            text: 'Bound PRs: #42 (open)\nUsage: /pr [number | url | ~number | unbind <number | url>]',
           }),
         ]);
       });
@@ -4622,7 +4622,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+            text: 'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
           }),
         ]);
       });
