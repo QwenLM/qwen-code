@@ -6,6 +6,11 @@
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
+import {
+  applyOptimisticInitialTitle,
+  shouldUpgradePendingInitialTitle,
+  type PendingInitialTitle,
+} from './session-initial-title.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   clearLiveSessionPromptTime,
@@ -794,13 +799,7 @@ interface SessionEntry {
   displayName?: string;
   /** Precedence guard: a late auto title must not overwrite a manual rename. */
   displayNameSource?: 'auto' | 'manual';
-  /**
-   * Optimistic initial title still awaiting its child persist. It lets a
-   * same-name manual PATCH during that window upgrade the source instead of
-   * being dropped as a no-op, and keeps a failed persist from reverting a
-   * title the child has already re-asserted.
-   */
-  pendingInitialTitle?: { displayName: string; token: symbol };
+  pendingInitialTitle?: PendingInitialTitle;
   /** Id of the session that spawned this one (via `create_sub_session`).
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
@@ -14088,67 +14087,24 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
       if (entry.displayName === undefined) {
-        const previousDisplayName = entry.displayName;
-        const previousDisplayNameSource = entry.displayNameSource;
-        const token = Symbol('initial-title');
-        entry.pendingInitialTitle = { displayName, token };
-        const clearPending = () => {
-          if (entry.pendingInitialTitle?.token === token) {
-            entry.pendingInitialTitle = undefined;
-          }
-        };
-        const revertOptimistic = () => {
-          if (
-            byId.get(sessionId) !== entry ||
-            entry.displayNameSource === 'manual' ||
-            entry.displayName !== displayName ||
-            entry.pendingInitialTitle?.token !== token
-          ) {
-            return;
-          }
-          entry.displayName = previousDisplayName;
-          entry.displayNameSource = previousDisplayNameSource;
-        };
-        // Mirror updateSessionMetadata: the live summary must report the title
-        // immediately, not only after the child's async persist settles.
-        entry.displayName = displayName;
-        entry.displayNameSource = 'auto';
-        // Keep the route's session lease free for admission and renames.
-        void entry.connection
-          .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-            sessionId,
-            initialDisplayName: displayName,
-          })
-          .then((result: unknown) => {
-            const outcome = result as { persisted?: boolean } | undefined;
-            if (outcome?.persisted !== true) {
-              revertOptimistic();
-              clearPending();
-              return;
-            }
-            clearPending();
-            markSessionCatalogChanged();
-            // A manual rename can already be visible while its write queues
-            // behind the automatic title write.
-            if (
-              byId.get(sessionId) !== entry ||
-              entry.displayNameSource === 'manual' ||
-              entry.displayName !== displayName
-            ) {
-              return;
-            }
+        applyOptimisticInitialTitle(entry, displayName, {
+          isCurrent: () => byId.get(sessionId) === entry,
+          persist: (name) =>
+            entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+              sessionId,
+              initialDisplayName: name,
+            }),
+          onPublished: markSessionCatalogChanged,
+          publishAuto: (name) =>
             entry.events.publish({
               type: 'session_metadata_updated',
-              data: { sessionId, displayName, titleSource: 'auto' },
-            });
-          })
-          .catch((error: unknown) => {
-            revertOptimistic();
-            clearPending();
+              data: { sessionId, displayName: name, titleSource: 'auto' },
+            }),
+          onError: (error) =>
             writeStderrLine(
               `qwen serve: failed to initialize displayName for ${sessionId}: ${String(error)}`,
-            );
-          });
+            ),
+        });
       }
       return { displayName: entry.displayName };
     },
@@ -14219,15 +14175,11 @@ export function createSessionControlPlane(
         // fresh spawn was still attaching).
         const skipInitialTitleClobber =
           metadata.initialTitle === true && !wasUntitled;
-        // A manual PATCH repeating the still-pending optimistic initial title
-        // is a user confirmation, not a no-op: upgrade the source and persist
-        // it so a late auto title cannot replace it and a failed initial
-        // persist cannot revert it.
-        const upgradesPendingInitialTitle =
-          titleSource === 'manual' &&
-          entry.displayNameSource !== 'manual' &&
-          entry.pendingInitialTitle !== undefined &&
-          entry.pendingInitialTitle.displayName === nextDisplayName;
+        const upgradesPendingInitialTitle = shouldUpgradePendingInitialTitle(
+          entry,
+          titleSource,
+          nextDisplayName,
+        );
         if (
           !skipInitialTitleClobber &&
           (entry.displayName !== nextDisplayName || upgradesPendingInitialTitle)
