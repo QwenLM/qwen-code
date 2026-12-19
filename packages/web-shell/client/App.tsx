@@ -550,6 +550,7 @@ import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTarget,
 } from './components/artifacts/useArtifactWorkspaceTarget';
+import { retireStaleWorkspaceArtifacts } from './components/artifacts/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
 import {
   readContextInstructionFile,
@@ -5434,36 +5435,16 @@ export function App({
   const artifactPanelTabsRef = useRef(artifactPanelTabs);
   artifactPanelTabsRef.current = artifactPanelTabs;
   useEffect(() => {
-    // A refreshed workspace file list supersedes the row cached at open.
-    // A disconnected session or a failed first fetch cannot establish absence.
-    if (
-      !artifactsHydrated ||
-      artifactsProvider ||
-      connection.status !== 'connected' ||
-      connection.catchingUp ||
-      !connection.sessionId
-    ) {
-      return;
-    }
-    const listed = new Set(artifacts.map((artifact) => artifact.id));
-    const missing = new Set<string>();
-    for (const tab of artifactPanelTabsRef.current) {
-      if (
-        tab.kind === 'artifact' &&
-        tab.sourceSessionId === connection.sessionId &&
-        tab.previewContent === undefined &&
-        !listed.has(tab.artifactId)
-      ) {
-        missing.add(tab.artifactId);
-      }
-    }
-    if (!missing.size) return;
-    setArtifactPanelExtraArtifacts((previous) => {
-      const next = previous.filter(
-        (item) => item.storage !== 'workspace' || !missing.has(item.id),
-      );
-      return next.length === previous.length ? previous : next;
-    });
+    setArtifactPanelExtraArtifacts((previous) =>
+      retireStaleWorkspaceArtifacts(previous, {
+        tabs: artifactPanelTabsRef.current,
+        artifacts,
+        hydrated: artifactsHydrated,
+        hasProvider: Boolean(artifactsProvider),
+        connected: connection.status === 'connected' && !connection.catchingUp,
+        sessionId: connection.sessionId,
+      }),
+    );
   }, [
     artifacts,
     artifactsHydrated,
