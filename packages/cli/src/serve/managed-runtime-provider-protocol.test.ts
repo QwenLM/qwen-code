@@ -568,6 +568,53 @@ describe('managed-runtime-provider/1', () => {
       ).toBe(prepareResult);
     });
 
+    it('fits a large edit confirmation while keeping every required field', () => {
+      const confirmation = { kind: 'confirmation', reference } as const;
+      const value = {
+        type: 'edit',
+        title: 'Edit',
+        fileName: 'big.txt',
+        filePath: '/w/big.txt',
+        fileDiff: 'd'.repeat(200_000),
+        originalContent: 'o'.repeat(200_000),
+        newContent: 'n'.repeat(200_000),
+      };
+      expect(fitManagedRuntimeProviderResult(confirmation, value, budget)).toBe(
+        value,
+      );
+      expect(
+        Buffer.byteLength(JSON.stringify(value), 'utf8'),
+      ).toBeLessThanOrEqual(budget);
+      for (const field of [
+        'fileDiff',
+        'originalContent',
+        'newContent',
+      ] as const)
+        expect(cutOf(value[field]).omitted).toBeGreaterThan(0);
+      expect(() =>
+        parseManagedRuntimeProviderResult(confirmation, value, session),
+      ).not.toThrow();
+      expect(
+        parseManagedRuntimeProviderResult(confirmation, value, session),
+      ).toEqual(value);
+    });
+
+    it('leaves a fitting edit confirmation untouched', () => {
+      const confirmation = { kind: 'confirmation', reference } as const;
+      const value = {
+        type: 'edit',
+        title: 'Edit',
+        fileName: 'a.txt',
+        filePath: '/w/a.txt',
+        fileDiff: '',
+        originalContent: null,
+        newContent: 'x',
+      };
+      expect(fitManagedRuntimeProviderResult(confirmation, value, budget)).toBe(
+        value,
+      );
+    });
+
     it('cuts bulk result text head-and-tail with a notice and a truncated flag', () => {
       const display = {
         type: 'shell_result',
