@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { measureToolOutput } from './tool-output-size.js';
 import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
@@ -1113,7 +1114,11 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       boundedParts[0]?.functionResponse?.response?.['structuredContent'];
     const structuredText = JSON.stringify(structuredContent);
     const transformedParts = await this.clampInlineMedia(
-      transformMcpContentToParts(boundedParts, structuredText),
+      transformMcpContentToParts(
+        boundedParts,
+        structuredText,
+        structuredContent,
+      ),
     );
     const truncated = await this.truncateTextParts(transformedParts);
 
@@ -1123,7 +1128,13 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         !isError &&
         structuredText !== undefined && {
           codeModeData: truncated.parts.some(
-            (part) => part.text === structuredText,
+            (part) =>
+              part.text !== undefined &&
+              isStructuredContentMatch(
+                part.text,
+                structuredContent,
+                structuredText,
+              ),
           )
             ? { structuredContent }
             : { structuredContent: undefined, truncated: true as const },
@@ -1765,6 +1776,23 @@ function transformResourceLinkBlock(block: McpResourceLinkBlock): Part {
   };
 }
 
+function isStructuredContentMatch(
+  text: string,
+  structuredContent: unknown,
+  structuredText: string | undefined,
+): boolean {
+  if (structuredText === undefined) return false;
+  if (text === structuredText) return true;
+  if (structuredContent === null || typeof structuredContent !== 'object') {
+    return false;
+  }
+  try {
+    return isDeepStrictEqual(JSON.parse(text), structuredContent);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Transforms the raw MCP content blocks from the SDK response into a
  * standard GenAI Part array.
@@ -1774,6 +1802,7 @@ function transformResourceLinkBlock(block: McpResourceLinkBlock): Part {
 function transformMcpContentToParts(
   sdkResponse: Part[],
   structuredText: string | undefined,
+  structuredContent: unknown,
 ): Part[] {
   const funcResponse = sdkResponse?.[0]?.functionResponse;
   const mcpContent = funcResponse?.response?.['content'] as McpContentBlock[];
@@ -1812,8 +1841,12 @@ function transformMcpContentToParts(
     (part): part is Part => part !== null,
   );
   // Servers may already provide the compatibility JSON block recommended by
-  // MCP. Do not double it when the exact serialized payload is already present.
-  return contentParts.some((part) => part.text === structuredParts[0]?.text)
+  // MCP. Do not double it when a semantically equivalent payload is present.
+  return contentParts.some(
+    (part) =>
+      part.text !== undefined &&
+      isStructuredContentMatch(part.text, structuredContent, structuredText),
+  )
     ? contentParts
     : [...structuredParts, ...contentParts];
 }
