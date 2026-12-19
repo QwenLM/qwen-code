@@ -107,6 +107,33 @@ describe('bundled autofix-pr skill listing gate', () => {
     return config;
   }
 
+  it('registers a standing watch before the first repair on start and resume', async () => {
+    const { body } = bundledAutofix(await setupSession());
+    const start = body.slice(
+      body.indexOf('## Start'),
+      body.indexOf('## Round'),
+    );
+    expect(start).toMatch(
+      /autofix-pr schedule <n>[\s\S]*`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`[\s\S]*Run one round now[\s\S]*create the task with `cron_create`/,
+    );
+    const step6 = start.slice(
+      start.indexOf('6. **Unless `--once`'),
+      start.indexOf('7. **Run one round now**'),
+    );
+    const step8 = start.slice(
+      start.indexOf('8. **Unless `--once`'),
+      start.indexOf('9. When the watch is registered'),
+    );
+    expect(step6).toContain('run the `autofix_pr` tool for `schedule` instead');
+    expect(step8).toContain('do not call `schedule` again');
+    expect(start).toContain("step 6's `task` as its `--task`");
+    const resume = body.slice(body.indexOf('## Resume'));
+    expect(resume).toMatch(
+      /schedule <pr> --again[\s\S]*nativeRegistration[\s\S]*Then run one round for each/,
+    );
+    expect(resume).toContain('do not call `schedule` again');
+  });
+
   /** A transcript that invoked the bundled skill and got its body back. */
   function resumedHistory(config: Config): Content[] {
     const skill = bundledAutofix(config);
