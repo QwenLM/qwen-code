@@ -408,6 +408,7 @@ import {
   registerAutofixPrFleetRoutes,
   type AutofixPrFleetAuditRouteHooks,
 } from './routes/autofix-pr-fleet.js';
+import { registerPrWatchDiagnosticsRoutes } from './routes/pr-watch-diagnostics.js';
 import type { AutofixConcurrencyGate } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
@@ -887,6 +888,13 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   autofixFleet?: AutofixConcurrencyGate;
   readWatchEvidence?: ReadWatchEvidence;
   getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
+  getPrWatchDiagnostics?: () =>
+    | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+    | Promise<
+        | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+        | undefined
+      >
+    | undefined;
 }
 
 /**
@@ -3764,6 +3772,7 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      workspaceRegistry,
       policyEnvAvailable: () => {
         const runtime = workspaceRegistry.primary;
         return (
@@ -4441,6 +4450,11 @@ export function createServeApp(
         : {}),
     });
   }
+  registerPrWatchDiagnosticsRoutes(app, {
+    ...(deps.getPrWatchDiagnostics
+      ? { getSnapshot: deps.getPrWatchDiagnostics }
+      : {}),
+  });
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only
   // the bearer gate, a trusted workspace and the mutation gate — not the

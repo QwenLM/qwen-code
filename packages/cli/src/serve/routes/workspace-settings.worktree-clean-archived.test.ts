@@ -46,11 +46,12 @@ describe('worktree.cleanArchived setting', () => {
         type: 'boolean',
         default: false,
         writableScopes: ['workspace', 'user'],
-        values: expect.objectContaining({
+        values: {
           effective: false,
+          userEffective: true,
           user: true,
           workspace: false,
-        }),
+        },
       }),
     );
   });
