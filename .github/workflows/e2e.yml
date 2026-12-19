@@ -476,6 +476,8 @@ jobs:
 
       - name: 'Run E2E tests'
         env:
+          QWEN_E2E_TIMINGS: '${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}.jsonl'
+          QWEN_E2E_SHARD: '${{ matrix.shard }}'
           OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
           OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
           OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
@@ -529,6 +531,17 @@ jobs:
           else
             echo "Docker cleanup skipped because the shared daemon is active"
           fi
+
+      - name: 'Upload E2E case timings'
+        if: '${{ !cancelled() }}'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'timings-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}'
+          path: '${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}.jsonl'
+          retention-days: 7
+          if-no-files-found: 'ignore'
 
   e2e-test-macos:
     name: 'E2E Test - macOS - shard ${{ matrix.shard }}'
@@ -636,10 +649,24 @@ jobs:
 
       - name: 'Run E2E tests'
         env:
+          QWEN_E2E_TIMINGS: '${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}.jsonl'
+          QWEN_E2E_SHARD: '${{ matrix.shard }}'
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
           OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
           OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
           OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
         run: 'npx cross-env QWEN_E2E_RENDERER=ink VERBOSE=true KEEP_OUTPUT=true QWEN_SANDBOX=false vitest run --root ./integration-tests --exclude "**/interactive/cron-interactive.test.ts" --exclude "**/channel-plugin.test.ts" --exclude "**/chat-transcript-document.test.ts" --shard="${{ matrix.shard }}"'
+
+      - name: 'Upload E2E case timings'
+        if: '${{ !cancelled() }}'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'timings-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}'
+          path: '${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}.jsonl'
+          retention-days: 7
+          if-no-files-found: 'ignore'
 
   e2e-interactive-opentui:
     name: "E2E Interactive - OpenTUI renderer (bun)${{ matrix.agent-loop == 'unified' && ' - unified agent loop' || matrix.agent-loop == 'kernel' && ' - event-bus kernel' || '' }}"

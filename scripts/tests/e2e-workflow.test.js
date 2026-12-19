@@ -1247,6 +1247,22 @@ describe('e2e workflow', () => {
     expect(match !== undefined && !match.startsWith('!')).toBe(expected);
   });
 
+  it.each(['e2e-test-linux', 'e2e-test-macos'])(
+    'keeps case timings on ordinary failures without gating %s',
+    (job) => {
+      const { steps } = yml.jobs[job];
+      const run = steps.find((step) => step.name === 'Run E2E tests');
+      const upload = steps.find(
+        (step) => step.name === 'Upload E2E case timings',
+      );
+      expect(upload.with.path).toBe(run.env.QWEN_E2E_TIMINGS);
+      expect(upload.with.name).toContain('${{ strategy.job-index }}');
+      expect(upload.if).toBe('${{ !cancelled() }}');
+      expect(upload['continue-on-error']).toBe(true);
+      expect(upload.with['retention-days']).toBe(7);
+    },
+  );
+
   it('isolates child-process-heavy suites from the three parallel forks', () => {
     const linuxJob = yml.jobs['e2e-test-linux'];
     const runStep = linuxJob.steps.find(
