@@ -139,7 +139,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             "sessionId", "promptId", "callId", "argsDigest", "toolName",
             "input", "payloadDigest", "publicationId");
     private static final Set<String> RESULT_FIELDS = Set.of(
-            "executionStatus", "responseParts", "error", "artifacts");
+            "executionStatus", "responseParts", "error", "artifacts", "createdPrs");
+    private static final Set<String> CREATED_PR_FIELDS = Set.of(
+            "number", "url", "state", "headRefName");
+    private static final Set<String> CREATED_PR_STATES = Set.of(
+            "open", "merged", "closed");
+    private static final int MAX_RESULT_CREATED_PRS = 10;
     private static final Set<String> ARTIFACT_FIELDS = Set.of(
             "title", "kind", "storage", "description", "workspacePath",
             "managedId", "url", "mimeType", "sizeBytes", "metadata",
@@ -153,7 +158,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private static final Set<String> V3_RESPONSE_FIELDS = Set.of(
             "protocolVersion", "toolResult", "state", "result", "lastSequence");
     private static final Set<String> V3_RESULT_FIELDS = Set.of(
-            "executionStatus", "responseParts", "error", "capture");
+            "executionStatus", "responseParts", "error", "capture", "createdPrs");
     private static final Set<String> V3_CAPTURE_FIELDS = Set.of(
             "captureStatus", "captureReason", "manifest", "previewTruncated",
             "deliveryStatus");
@@ -1722,6 +1727,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                             + " result is invalid.");
                 }
             }
+            if (envelope.containsKey("createdPrs")) {
+                requireCreatedPrs(envelope.get("createdPrs"), operation);
+            }
             Object capture = envelope.get("capture");
             if (!"not_started".equals(envelope.get("executionStatus"))) {
                 if (!(capture instanceof Map<?, ?> data)
@@ -2390,6 +2398,38 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
         if (resultMap.containsKey("artifacts")) {
             requireArtifacts(resultMap.get("artifacts"), operation);
+        }
+        if (resultMap.containsKey("createdPrs")) {
+            requireCreatedPrs(resultMap.get("createdPrs"), operation);
+        }
+    }
+
+    private static void requireCreatedPrs(Object rawCreatedPrs, String operation) {
+        if (!(rawCreatedPrs instanceof List<?> list)
+                || list.size() > MAX_RESULT_CREATED_PRS) {
+            throw protocol("Managed Runtime " + operation
+                    + " response is invalid.");
+        }
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> pr)
+                    || !CREATED_PR_FIELDS.containsAll(pr.keySet())
+                    || !(pr.get("url") instanceof String url)
+                    || url.isEmpty()
+                    || !(pr.get("state") instanceof String state)
+                    || !CREATED_PR_STATES.contains(state)) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
+            BigDecimal number = BrokerValues.exactInteger(pr.get("number"));
+            if (number == null || number.signum() <= 0) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
+            if (pr.containsKey("headRefName")
+                    && !(pr.get("headRefName") instanceof String)) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
         }
     }
 

@@ -1959,6 +1959,7 @@ export class HostedWorkspaceToolTurn {
   private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private readonly deliverablePublisher?: HostedDeliverablePublisher;
+  private readonly deliverablesClient?: ManagedDeliverableStoreClient;
   private readonly recordArtifactEnabled: boolean;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
@@ -2162,6 +2163,7 @@ export class HostedWorkspaceToolTurn {
     this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
       extras?.recordArtifactEnabled,
     );
+    this.deliverablesClient = extras?.deliverables;
     this.deliverablePublisher = extras?.deliverables
       ? new HostedDeliverablePublisher(
           extras.deliverables,
@@ -7504,17 +7506,23 @@ export class HostedWorkspaceToolTurn {
       await this.broker.acknowledge(executionCallId, receipt);
       throw new Error('Complete Shell output was not admitted.');
     }
-    const { converted, outcome, artifacts } = formatHostedBrokerToolResult({
-      call: request.call,
-      executionCallId,
-      result,
-      shellResult,
-      hasReceipt: receipt !== undefined,
-      residentWorkspace: this.residentWorkspace,
-      model,
-      toFunctionResponse: convertToFunctionResponse,
-      fitsInline: this.messageFitsInline,
-    });
+    const { converted, outcome, artifacts, createdPrs } =
+      formatHostedBrokerToolResult({
+        call: request.call,
+        executionCallId,
+        result,
+        shellResult,
+        hasReceipt: receipt !== undefined,
+        residentWorkspace: this.residentWorkspace,
+        model,
+        toFunctionResponse: convertToFunctionResponse,
+        fitsInline: this.messageFitsInline,
+      });
+    if (createdPrs && createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: createdPrs, signal })
+        .catch(() => undefined);
+    }
     const outcomeRef =
       receipt?.outcomeRef ??
       (await this.session.resources.publish('managed-tool-outcome', outcome));

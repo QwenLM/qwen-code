@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.149.0",
+    "version": "1.150.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -3087,6 +3087,117 @@
         "description": "Uses the same close admission, owner authorization and durable cleanup semantics as the public close route. sessionClose describes deployment support; it does not grant actor authorization. New L3 Workspace close operations run SessionEnd only, retain data, and finish after durable effects verification and original Runtime stop. SessionDelete is reserved for ACTIVE delete. Missing protocol support rejects new admission; previously admitted operations retain their saved protocol. Unknown outcomes remain recovery_blocked."
       }
     },
+    "/api/agent/web-shell/v1/sessions/prs/bind": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "bindWebShellSessionPr",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Bind a GitHub pull request to a Session",
+        "description": "Bind a GitHub pull request to a Session by full PR URL (offline) or by number/ref resolved through the shared Node GitHub worker. Requires Session operator authority. Bindings persist in the Session Store and project onto WebShell Session summaries.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionPrBindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated Session PR bindings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionPrsResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/sessions/prs/unbind": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "unbindWebShellSessionPr",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Unbind a GitHub pull request from a Session",
+        "description": "Remove a bound GitHub pull request from a Session by number (and optional canonical URL). Requires Session operator authority.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionPrUnbindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated Session PR bindings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionPrsResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/sessions/prs/refresh": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "refreshWebShellSessionPrs",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Refresh bound GitHub pull requests for a Session",
+        "description": "Refresh state, checks and comment activity for the Session's bound GitHub pull requests through the shared Node GitHub worker and persist the updated snapshot. Requires Session read authority.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionPrRefreshRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated Session PR bindings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionPrsResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/sessions/archive": {
       "post": {
         "tags": ["WebShell"],
@@ -5593,6 +5704,191 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/github/prs/list": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitHubPrsList",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Read-only Workspace GitHub pull request list",
+        "description": "List GitHub pull requests for a Workspace through the shared Node GitHub worker. Requires Workspace read access and a configured Workspace GitHub token, an active same-Workspace GitHub Channel token, or the local gh fallback enabled only for local single-user deployments. Never falls back to the local daemon, and no credentials are returned.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitHubPrListRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read-only GitHub pull request list result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitHubPrListResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/github/prs/resolve": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitHubPrResolve",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Resolve a Workspace GitHub pull request reference",
+        "description": "Resolve a GitHub pull request number or URL in a Workspace through the shared Node GitHub worker. Requires Workspace read access and Workspace GitHub credentials or the local gh fallback.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitHubPrResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resolved GitHub pull request reference.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitHubPrResolveResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/github/prs/files": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitHubPrFiles",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Read-only Workspace GitHub pull request changed files",
+        "description": "List changed files and patches for a GitHub pull request in a Workspace through the shared Node GitHub worker. Requires Workspace read access and Workspace GitHub credentials or the local gh fallback.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitHubPrFilesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Changed files for the GitHub pull request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitHubPrFilesResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/github/credentials/status": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitHubCredentialsStatus",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Show Workspace GitHub credential status",
+        "description": "Report the Workspace GitHub credential source without exposing any token value. Requires Workspace read access.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitHubCredentialStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace GitHub credential status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitHubCredentialStatus"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/github/credentials/set": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitHubCredentialsSet",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Save or clear a Workspace GitHub token",
+        "description": "Encrypt and save an explicit Workspace GitHub token with an optional GitHub host, or clear the Workspace credential when clear is true. Requires Workspace operator access.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitHubCredentialSetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated Workspace GitHub credential status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitHubCredentialStatus"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -13600,6 +13896,56 @@
                 "type": "null"
               }
             ]
+          },
+          "prs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellSessionPr"
+            },
+            "description": "GitHub pull requests bound to the Session, projected from durable Session records."
+          }
+        }
+      },
+      "WebShellSessionPr": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "url"],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
+          },
+          "url": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": ["string", "null"]
+          },
+          "state": {
+            "type": ["string", "null"]
+          },
+          "headRefName": {
+            "type": ["string", "null"]
+          },
+          "baseRefName": {
+            "type": ["string", "null"]
+          },
+          "isDraft": {
+            "type": ["boolean", "null"]
+          },
+          "mergeStateStatus": {
+            "type": ["string", "null"]
+          },
+          "source": {
+            "type": ["string", "null"]
+          },
+          "role": {
+            "type": ["string", "null"]
+          },
+          "activity": {
+            "type": ["object", "null"],
+            "additionalProperties": true
           }
         }
       },
@@ -19655,6 +20001,342 @@
             "items": {
               "$ref": "#/components/schemas/WebShellSkill"
             }
+          }
+        }
+      },
+      "WebShellSessionPrBindRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "ref": {
+            "type": ["string", "null"],
+            "maxLength": 2048
+          },
+          "number": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 999999999
+          },
+          "url": {
+            "type": ["string", "null"],
+            "maxLength": 2048
+          },
+          "state": {
+            "type": ["string", "null"]
+          },
+          "headRefName": {
+            "type": ["string", "null"],
+            "maxLength": 255
+          },
+          "baseRefName": {
+            "type": ["string", "null"],
+            "maxLength": 255
+          },
+          "isDraft": {
+            "type": ["boolean", "null"]
+          },
+          "role": {
+            "type": ["string", "null"],
+            "enum": ["author", "review", "watch", null]
+          }
+        },
+        "anyOf": [
+          {
+            "required": ["ref"]
+          },
+          {
+            "required": ["url", "number"]
+          }
+        ]
+      },
+      "WebShellSessionPrUnbindRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "number"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
+          },
+          "url": {
+            "type": ["string", "null"],
+            "maxLength": 2048
+          }
+        }
+      },
+      "WebShellSessionPrRefreshRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "WebShellSessionPrsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "prs"],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "prs": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/WebShellSessionPr"
+            }
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubPrListRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId"],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": ["string", "null"],
+            "maxLength": 1024
+          },
+          "state": {
+            "type": ["string", "null"],
+            "enum": ["open", "closed", "merged", "all", null]
+          },
+          "author": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "search": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubPrResolveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId", "ref"],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": ["string", "null"],
+            "maxLength": 1024
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubPrFilesRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId", "number"],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": ["string", "null"],
+            "maxLength": 1024
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubCredentialStatusRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId"],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubCredentialSetRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId"],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "token": {
+            "type": ["string", "null"],
+            "maxLength": 4096
+          },
+          "host": {
+            "type": ["string", "null"],
+            "maxLength": 255
+          },
+          "clear": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubCredentialStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "workspaceId",
+          "configured",
+          "source",
+          "localGhFallbackEnabled"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string",
+            "enum": ["workspace", "channel", "local_gh", "none"]
+          },
+          "host": {
+            "type": ["string", "null"]
+          },
+          "localGhFallbackEnabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubPrListResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kind"],
+        "properties": {
+          "protocolVersion": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubPrResolveResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kind"],
+        "properties": {
+          "protocolVersion": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "pr": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["number", "url", "state"],
+            "properties": {
+              "number": {
+                "type": "integer"
+              },
+              "url": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "WebShellWorkspaceGitHubPrFilesResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kind"],
+        "properties": {
+          "protocolVersion": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "hiddenCount": {
+            "type": "integer"
+          },
+          "additions": {
+            "type": "integer"
+          },
+          "deletions": {
+            "type": "integer"
+          },
+          "headSha": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
           }
         }
       },

@@ -187,6 +187,33 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         return result;
     }
 
+    @Override
+    public Map<String, Object> github(ContextBinding binding, Map<String, Object> github) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("SSH GitHub access must run outside SQL transactions");
+        }
+        verifyBinding(binding);
+        var storage = runtimeStorage(binding);
+        var node = configuredNode(storage.nodeId()).runtimeNode();
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("protocolVersion", 1);
+        request.put("operation", "probe");
+        request.put("nodeId", node.nodeId());
+        request.put("stateDirectory", node.stateDirectory());
+        request.put("root", storage.mountRoot());
+        request.put("allowedRoots", node.allowedRoots());
+        request.put("cwdRelative", binding.getCwdRelative());
+        request.put("identity", storage.registration().get("identity"));
+        request.put("marker", storage.registration().get("marker"));
+        request.put("github", github);
+        var result = connections().bootstrap(node, request);
+        if (!storage.registration().get("qwenVersion").equals(result.get("qwenVersion"))) {
+            throw unavailable();
+        }
+        verifyBinding(binding);
+        return result;
+    }
+
     public FileTarget freezeFiles(ContextBinding binding) {
         verifyBinding(binding);
         var storage = runtimeStorage(binding);

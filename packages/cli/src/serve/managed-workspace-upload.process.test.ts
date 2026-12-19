@@ -144,7 +144,11 @@ describe('Managed Workspace upload bootstrap processes', () => {
     const response = await launch('', ['--help']).finished;
     expect(response).toEqual({
       protocolVersion: 1,
-      capabilities: { workspaceFiles: 1, workspaceFileUpload: 1 },
+      capabilities: {
+        workspaceFiles: 1,
+        workspaceFileUpload: 1,
+        workspaceGitHub: 1,
+      },
     });
   });
 

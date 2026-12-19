@@ -46,6 +46,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApprova
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
@@ -64,6 +65,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionPrStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -142,6 +144,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     private final HarnessConnector harness;
     private RuntimeWarmer runtimeWarmer;
     private SessionWorktreeService sessionWorktrees;
+    private ManagedSessionPrStore sessionPrStore;
     private ExtensionPackages extensionPackages;
 
     @Autowired(required = false)
@@ -221,6 +224,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     public void setSessionWorktrees(SessionWorktreeService value) {
         this.sessionWorktrees = value;
+    }
+
+    @Autowired(required = false)
+    public void setSessionPrStore(ManagedSessionPrStore value) {
+        this.sessionPrStore = value;
     }
 
     @Autowired
@@ -1776,6 +1784,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         Map<String, WebShellModelSelection> modelSelections = store.findModelSelections(tenantId, boundIds);
         var compressions = store.contextCompressionStates(tenantId, boundIds);
         Map<String, WebShellModelContext> modelContexts = store.findModelContexts(tenantId, boundIds);
+        Map<String, List<WebShellSessionPr>> sessionPrs = sessionPrStore == null
+                ? Map.of() : sessionPrStore.findSessionPrs(tenantId, ids);
         boolean modelSelectionSupported = !store.modelOptions().isEmpty() && harness.supportsModelSelection();
         // Deliberately Harness-bound: the advertisement reports whether the
         // journal copy can stay in sync, not whether the SQL rename can succeed
@@ -1834,7 +1844,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                         approvalSelections.get(session.sessionId()), approvalSupported
                                 && WorkspaceToolProfiles.supportsApprovalSelection(session)
                                 && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
-                                && lifecycleOwners.contains(session.sessionId()), worktrees.get(session.sessionId())))
+                                && lifecycleOwners.contains(session.sessionId()), worktrees.get(session.sessionId()))
+                        .withPrs(sessionPrs.get(session.sessionId())))
                 .toList();
     }
 

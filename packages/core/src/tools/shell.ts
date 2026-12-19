@@ -58,6 +58,7 @@ import {
   extractGhPrCreateInvocations,
   mayRunGhPrCreate,
   snapshotGhPrCreateHeads,
+  type CreatedSessionPr,
   type GhPrCreateInvocation,
 } from './shell-pr-binding.js';
 import { findGitRoot } from '../utils/gitUtils.js';
@@ -3505,7 +3506,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
-    options: { originalCommand?: string | null; legacyCommandEcho?: true } = {},
+    options: {
+      originalCommand?: string | null;
+      legacyCommandEcho?: true;
+      onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void;
+    } = {},
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -4142,7 +4147,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       result.aborted &&
       getShellAbortReasonKind(combinedSignal.reason) === 'background';
     if ((!result.aborted || wasPromoteRefused) && result.exitCode === 0) {
-      this.bindGhPrCreate(
+      const bindPromise = this.bindGhPrCreate(
         result.output,
         attributionDir,
         preRunPrSnapshot,
@@ -4151,7 +4156,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
         preRunGhEnv,
         ghPrCreateInvocations,
         preRunHeadSnapshots,
+        options.onSessionPrCreated,
       );
+      if (options.onSessionPrCreated) {
+        await bindPromise;
+      }
     }
 
     const abortReasonName = getAbortReasonName(combinedSignal);
@@ -4700,15 +4709,17 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ghCreateEnv: Readonly<Record<string, string | undefined>> | undefined,
     invocations: readonly GhPrCreateInvocation[],
     preRunHeadSnapshots: ReadonlyMap<string, HeadPullRequestsSnapshot>,
-  ): void {
-    if (this.config.getShellExecutionSandbox?.()) return;
-    void (async () => {
+    onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void,
+  ): Promise<void> {
+    if (this.config.getShellExecutionSandbox?.()) return Promise.resolve();
+    return (async () => {
       try {
         await bindGhPrCreateOutcomes({
           output,
           cwd,
           sessionId: this.config.getSessionId(),
           sessionService: this.config.getSessionService(),
+          onPrCreated: onSessionPrCreated,
           preRunPrSnapshot,
           preRunBranch,
           preRunRepoKeys,

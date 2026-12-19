@@ -17,6 +17,7 @@ import {
   workspaceFilePath,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
+import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 import {
   inspectWorkspaceUpload,
   workspaceUploadRequest,
@@ -868,6 +869,9 @@ export async function executeSshBootstrap(
       refuse('Directory is outside the configured roots.');
     if (within(root, stateDirectory) || within(stateDirectory, root))
       refuse('Runtime state and Workspace roots must not overlap.');
+    if (request['files'] !== undefined && request['github'] !== undefined) {
+      refuse('Probe accepts files or github, not both.');
+    }
     if (request['files'] !== undefined) {
       const fileOperation = object(request['files'])['operation'];
       const uploading = ['upload', 'upload-status'].includes(
@@ -912,6 +916,42 @@ export async function executeSshBootstrap(
             );
         if (identity && !uploading) await verifySshStorage(identity, marker);
         return { qwenVersion: await getServeHost().getVersion(), files };
+      } catch (error) {
+        if (error instanceof WorkspaceFileError)
+          throw new SshBootstrapError(error.code, error.message);
+        throw error;
+      }
+    }
+    if (request['github'] !== undefined) {
+      const identity = request['identity']
+        ? identityDocument(request['identity'])
+        : undefined;
+      const marker = identity
+        ? markerDocument(request['marker'], identity)
+        : undefined;
+      if (identity && identity.root !== root) refuse('Storage root conflicts.');
+      if (identity) await verifySshStorage(identity, marker);
+      const expected = identity ?? object(request['localRootIdentity']);
+      try {
+        if (request['sessionFileScope'] !== undefined && identity)
+          refuse('Session file scopes require local storage.');
+        const sessionScope = sessionWorkspaceFileScope(
+          request['sessionFileScope'],
+          request['cwdRelative'],
+        );
+        const fileIdentity = {
+          device: text(expected.device),
+          inode: text(expected.inode),
+        };
+        const github = await runManagedWorkspaceGitHub(
+          root,
+          text(request['cwdRelative']),
+          request['github'],
+          fileIdentity,
+          sessionScope,
+        );
+        if (identity) await verifySshStorage(identity, marker);
+        return { qwenVersion: await getServeHost().getVersion(), github };
       } catch (error) {
         if (error instanceof WorkspaceFileError)
           throw new SshBootstrapError(error.code, error.message);
@@ -1069,7 +1109,7 @@ export async function runManagedRuntimeBootstrap(
 ): Promise<void> {
   if (help) {
     process.stdout.write(
-      `${JSON.stringify({ protocolVersion: 1, capabilities: { workspaceFiles: 1, workspaceFileUpload: 1 } })}\n`,
+      `${JSON.stringify({ protocolVersion: 1, capabilities: { workspaceFiles: 1, workspaceFileUpload: 1, workspaceGitHub: 1 } })}\n`,
     );
     return;
   }
