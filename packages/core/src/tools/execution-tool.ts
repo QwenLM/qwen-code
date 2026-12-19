@@ -289,15 +289,24 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
     readonly environment: ExecutionEnvironment,
     readonly config: Config,
   ) {
+    const artifactLimit =
+      'Automatic session artifact registration is unavailable in this session. Omit record_as_artifact.';
+    let description = original.description;
+    if (original.name === ToolNames.WRITE_FILE) {
+      description = description.replace(
+        WRITE_FILE_ARTIFACT_DESCRIPTION,
+        artifactLimit,
+      );
+    } else if (
+      original.name === ToolNames.EDIT ||
+      original.name === ToolNames.NOTEBOOK_EDIT
+    ) {
+      description += `\n\n${artifactLimit}`;
+    }
     super(
       original.name,
       original.displayName,
-      original.name === ToolNames.WRITE_FILE
-        ? original.description.replace(
-            WRITE_FILE_ARTIFACT_DESCRIPTION,
-            'Automatic session artifact registration is unavailable in this session, including when record_as_artifact is true. Written files remain in the workspace.',
-          )
-        : original.description,
+      description,
       original.kind,
       original.parameterSchema,
       original.isOutputMarkdown,
@@ -368,7 +377,7 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
   }
 
   override get schema() {
-    return this.name === ToolNames.WRITE_FILE
+    return this.description !== this.original.description
       ? { ...this.original.schema, description: this.description }
       : this.original.schema;
   }

@@ -49,11 +49,12 @@ export type WorkspaceToolArtifact = ToolArtifact & {
   workspacePath: string;
 };
 
+export const RECORD_AS_ARTIFACT_DESCRIPTION =
+  'When supported, set true for requested deliverables of any file type. Set false for intermediates and project code or config changes that are not deliverables. Omit to use extension defaults. Existing artifacts still refresh.';
+
 /**
- * Builds the session-artifact candidate for a file a built-in tool just wrote.
- * Artifact-like extensions yield a normal candidate; any other workspace file,
- * or one written with `recordAsArtifact: false`, yields an `updateOnly`
- * candidate that only refreshes an artifact the session already has.
+ * An explicit choice overrides the extension default for eligible files.
+ * Update-only candidates can refresh an existing artifact but never create one.
  */
 export function buildWorkspaceArtifactCandidate(
   config: Config,
@@ -119,6 +120,7 @@ export function buildWorkspaceArtifactCandidateForDir(
   const kind = ARTIFACT_KIND_BY_EXTENSION.get(
     path.extname(recorded.filePath).toLowerCase(),
   );
+  const shouldCreate = options.recordAsArtifact ?? kind !== undefined;
   return {
     title,
     kind: kind ?? 'file',
@@ -130,9 +132,7 @@ export function buildWorkspaceArtifactCandidateForDir(
         ? 'application/x-ipynb+json'
         : undefined),
     sizeBytes: options.sizeBytes,
-    ...(kind === undefined || options.recordAsArtifact === false
-      ? { updateOnly: true }
-      : {}),
+    ...(shouldCreate ? {} : { updateOnly: true }),
   };
 }
 
@@ -163,7 +163,7 @@ export function buildRecordArtifactReminder(
 
 export function formatRecordArtifactReminder(workspacePath: string): string {
   return (
-    `This file was automatically recorded as a workspace artifact with ` +
+    `This file was submitted to be automatically recorded as a workspace artifact with ` +
     `workspacePath "${workspacePath}". No extra artifact registration step ` +
     `is needed.`
   );

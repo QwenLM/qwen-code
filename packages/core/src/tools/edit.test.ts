@@ -1205,6 +1205,21 @@ describe('EditTool', () => {
         expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
       });
 
+      it('registers an edited text deliverable when explicitly requested', async () => {
+        const file = path.join(rootDir, 'invitation.txt');
+        seedFile(file, '10:00');
+
+        const result = await run(
+          edit(file, '10:00', '14:00', { record_as_artifact: true }),
+        );
+
+        expect(result.llmContent).toContain('automatically recorded');
+        expect(result.artifacts).toMatchObject([
+          { workspacePath: 'invitation.txt', kind: 'file' },
+        ]);
+        expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
+      });
+
       it('only refreshes an existing artifact when record_as_artifact is false', async () => {
         const csvPath = path.join(rootDir, 'orders.csv');
         seedFile(csvPath, 'id,old\n1,a\n');
