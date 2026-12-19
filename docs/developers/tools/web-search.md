@@ -628,3 +628,50 @@ qwen mcp add searchapi \
 Replace `${SEARCHAPI_MCP_TOKEN}` with your integration's MCP token, or set it as an environment variable. The token goes in the `X-MCP-Token` header, not in `Authorization`, which SearchApi reserves for OAuth.
 
 ---
+
+### TinyFish
+
+TinyFish's hosted MCP server, with web search, page reading as Markdown, HTML or JSON, and a web agent that carries out a task on a website in a real browser. Search queries, the URLs you ask it to read and the tasks you give the web agent are sent to TinyFish.
+
+- **Documentation:** https://docs.tinyfish.ai/mcp-integration
+- **Cost:** See https://www.tinyfish.ai/pricing
+- **Get API Key:** https://agent.tinyfish.ai/api-keys
+- **Best for:** Searching and then reading the result pages with one server, including pages that only render their text with JavaScript, and site tasks that need clicks or forms
+
+#### Available Tools
+
+- `search` — Web search with ranked results (title, URL, snippet), with optional location, language, domain and date filters
+- `fetch_content` — Read up to 10 URLs at once as Markdown, HTML or JSON
+- `run_web_automation` — Carry out a goal on a website in a real browser (navigating, clicking, filling forms) and return the result
+
+The server also exposes tools for research reports, datasets, page monitors and browser sessions in a TinyFish account.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add tinyfish \
+  -t http \
+  "https://agent.tinyfish.ai/mcp" \
+  -H "X-API-Key: ${TINYFISH_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "tinyfish": {
+      "httpUrl": "https://agent.tinyfish.ai/mcp",
+      "headers": {
+        "X-API-Key": "${TINYFISH_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${TINYFISH_API_KEY}` with your TinyFish API key, or set it as an environment variable. The key goes in the `X-API-Key` header.
+
+---
