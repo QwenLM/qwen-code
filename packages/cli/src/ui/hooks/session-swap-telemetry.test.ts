@@ -65,35 +65,39 @@ vi.mock('../utils/resumeHistoryUtils.js', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  class SessionService {
-    constructor(_cwd: string) {}
-    assertLegacySessionExecution = vi.fn();
-    async loadSession(sessionId: string) {
-      return sessionServiceMocks.sessions.get(sessionId);
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    class SessionService {
+      constructor(_cwd: string) {}
+      assertLegacySessionExecution = vi.fn();
+      async loadSession(sessionId: string) {
+        return sessionServiceMocks.sessions.get(sessionId);
+      }
+      getSessionTitle(_sessionId: string) {
+        return undefined;
+      }
     }
-    getSessionTitle(_sessionId: string) {
-      return undefined;
-    }
-  }
-  return {
-    ...original,
-    SessionService,
-    persistSessionUsage: persistUsageMock,
-  };
-});
+    return {
+      ...original,
+      SessionService,
+    };
+  },
+);
 
-import {
-  LlmClient,
-  uiTelemetryService,
-  EVENT_API_RESPONSE,
-  persistSessionUsage,
-  type Config,
-  type ResumedSessionData,
-  type UiEvent,
+import type {
+  Config,
+  ResumedSessionData,
+  UiEvent,
 } from '@qwen-code/qwen-code-core';
+import { LlmClient } from '@qwen-code/qwen-code-core/core/client.js';
+import { persistSessionUsage } from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import { EVENT_API_RESPONSE } from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { persistRunUsageOnExit } from '../../utils/usage-persistence.js';
 
 const SESSION_A = 'session-A';
@@ -229,6 +233,7 @@ function makeFakeEnv() {
       sessionData = data;
       return currentSessionId;
     },
+    dropSessionWatchTasks: vi.fn(),
     getChatRecordingService: () => ({
       finalize: vi.fn(),
       flush: vi.fn().mockResolvedValue(undefined),

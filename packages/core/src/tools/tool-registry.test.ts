@@ -426,7 +426,7 @@ describe('ToolRegistry', () => {
           );
           expect(exec?.description).toContain('tools.other_tool(args:');
           expect(exec?.description?.includes(`tools.${name}(args:`)).toBe(
-            enabled,
+            name === 'propose_goal' || enabled,
           );
         }
         if (name === 'image_gen') {
@@ -956,21 +956,17 @@ describe('ToolRegistry', () => {
       expect(declared(toolRegistry)).toEqual(['alpha', 'middle', 'zeta']);
     });
 
-    it('only declares Goal proposals during an ACP turn with a responder', () => {
+    it('keeps ACP Goal declarations stable but gates the bridge by turn', () => {
       const acpConfig = acpGoalConfig();
       const registry = new ToolRegistry(acpConfig);
       register(registry, 'other_tool', 'propose_goal');
       const both = ['other_tool', 'propose_goal'];
-      expect(declared(registry)).toEqual(['other_tool']);
-      expect(declaredFiltered(registry, both)).toEqual(['other_tool']);
-      acpConfig.setGoalProposalTurnKey('user-turn');
-      expect(declared(registry)).toEqual(['other_tool', 'propose_goal']);
-      expect(declaredFiltered(registry, both)).toEqual([
-        'other_tool',
-        'propose_goal',
-      ]);
-      acpConfig.setGoalProposalTurnKey(undefined);
-      expect(declared(registry)).toEqual(['other_tool']);
+      for (const turn of [undefined, 'user-turn', undefined]) {
+        acpConfig.setGoalProposalTurnKey(turn);
+        expect(declared(registry)).toEqual(both);
+        expect(declaredFiltered(registry, both)).toEqual(both);
+        expect(registry.isToolDeclared('propose_goal')).toBe(!!turn);
+      }
     });
 
     it('keeps Goal proposals declared in an interactive terminal', () => {
@@ -1190,6 +1186,55 @@ describe('ToolRegistry', () => {
           expect.arrayContaining([alwaysLoadedTool.name, deferredTool.name]),
         );
       });
+
+      it.each(['create_sub_session', 'list_sub_sessions', 'wait_sub_sessions'])(
+        'counts an already-revealed %s schema toward the budget',
+        (name) => {
+          const subSession = deferred(name);
+          const ordinary = deferred('ordinary');
+          register(toolRegistry, subSession, ordinary);
+          toolRegistry.revealDeferredTool(name);
+
+          // Budget covers the ordinary tool alone; the revealed sub-session
+          // schema is declared this session, so it must keep the ordinary
+          // tool deferred rather than being declared-but-uncounted.
+          const revealed = toolRegistry.preloadDeferredToolsWithinBudget(
+            tokensFor(ordinary),
+          );
+
+          expect(revealed).toBe(0);
+          expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(false);
+        },
+      );
+
+      it('does not ratchet past the budget across repeated calls with a revealed sub-session tool', () => {
+        const subSession = deferred('create_sub_session');
+        const ordinary = deferred('ordinary');
+        register(toolRegistry, subSession, ordinary);
+        toolRegistry.revealDeferredTool(subSession.name);
+
+        const budget = tokensFor(ordinary);
+        expect(toolRegistry.preloadDeferredToolsWithinBudget(budget)).toBe(0);
+        expect(toolRegistry.preloadDeferredToolsWithinBudget(budget)).toBe(0);
+        expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(false);
+        expect(toolRegistry.isDeferredToolRevealed(subSession.name)).toBe(true);
+      });
+
+      it('does not count unrevealed sub-session schemas against the budget', () => {
+        const ordinary = deferred('ordinary');
+        register(
+          toolRegistry,
+          deferred('create_sub_session'),
+          deferred('list_sub_sessions'),
+          deferred('wait_sub_sessions'),
+          ordinary,
+        );
+
+        expect(
+          toolRegistry.preloadDeferredToolsWithinBudget(tokensFor(ordinary)),
+        ).toBe(1);
+        expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(true);
+      });
     });
 
     const cronList = () =>
@@ -1306,7 +1351,7 @@ describe('ToolRegistry', () => {
       ]);
     });
 
-    it('excludes unavailable Goal proposals from the deferred summary', () => {
+    it('keeps the deferred summary stable across ACP turns', () => {
       const acpConfig = acpGoalConfig();
       const registry = new ToolRegistry(acpConfig);
       register(
@@ -1314,8 +1359,9 @@ describe('ToolRegistry', () => {
         deferred('propose_goal', { description: 'propose a Goal' }),
       );
 
-      expect(registry.getDeferredToolSummary()).toEqual([]);
+      const initial = registry.getDeferredToolSummary();
       acpConfig.setGoalProposalTurnKey('user-turn');
+      expect(registry.getDeferredToolSummary()).toEqual(initial);
       expect(registry.getDeferredToolSummary()).toEqual([
         { name: 'propose_goal', description: 'propose a Goal' },
       ]);
@@ -1352,32 +1398,30 @@ describe('ToolRegistry', () => {
       expect(declared(registry)).toContain('web_fetch');
     });
 
-    it('pinned reveal survives clearRevealedDeferredTools, discovered reveals do not', () => {
+    it('keeps sub-session schemas on demand at startup and after /clear', () => {
       const registry = registryFor();
-      register(registry, deferred('daemon-setup'), deferred('discovered'));
-      registry.revealDeferredTool('daemon-setup');
-      registry.pinDeferredToolReveal('daemon-setup');
-      registry.revealDeferredTool('discovered');
+      const names = [
+        'create_sub_session',
+        'list_sub_sessions',
+        'wait_sub_sessions',
+      ];
+      register(
+        registry,
+        deferred('ordinary'),
+        ...names.map((n) => deferred(n)),
+      );
 
+      expect(registry.preloadDeferredToolsWithinBudget(1_000_000)).toBe(1);
+      expect(declared(registry)).toEqual(['ordinary']);
+      expect(registry.getDeferredToolSummary().map((t) => t.name)).toEqual(
+        expect.arrayContaining(names),
+      );
+
+      for (const name of names) registry.revealDeferredTool(name);
+      expect(declared(registry)).toEqual(expect.arrayContaining(names));
       registry.clearRevealedDeferredTools();
-
-      // A transient reveal is dropped by the reset...
-      expect(registry.isDeferredToolRevealed('discovered')).toBe(false);
-      expect(declared(registry)).not.toContain('discovered');
-      // ...but the pinned session-setup reveal survives it, so the fresh
-      // session's declaration list still offers the tool (a `/clear` whose
-      // budget-based preload withholds it would otherwise strand it).
-      expect(registry.isDeferredToolRevealed('daemon-setup')).toBe(true);
-      expect(declared(registry)).toContain('daemon-setup');
-    });
-
-    it('pin for an unregistered tool reveals nothing on clear', () => {
-      const registry = registryFor();
-      registry.pinDeferredToolReveal('ghost');
-
-      registry.clearRevealedDeferredTools();
-
-      expect(registry.isDeferredToolRevealed('ghost')).toBe(false);
+      expect(registry.preloadDeferredToolsWithinBudget(1_000_000)).toBe(1);
+      expect(declared(registry)).toEqual(['ordinary']);
     });
   });
 
@@ -1492,6 +1536,37 @@ describe('ToolRegistry', () => {
       const toolsFromServer2 = toolRegistry.getToolsByServer(server2Name);
       expect(toolsFromServer2).toHaveLength(1);
       expect(toolsFromServer2[0].name).toBe(mcpTool2.name);
+    });
+  });
+
+  describe('replaceMcpToolsByServer', () => {
+    it("replaces one server's tools, keeping the revealed state of tools that remain", () => {
+      const other = mcp('other', 'search');
+      register(toolRegistry, mcp('gate', 'unlock'), mcp('gate', 'lock'), other);
+      for (const name of ['mcp__gate__unlock', 'mcp__gate__lock', other.name]) {
+        toolRegistry.revealDeferredTool(name);
+      }
+
+      toolRegistry.replaceMcpToolsByServer('gate', [
+        mcp('gate', 'unlock'),
+        mcp('gate', 'secret'),
+      ]);
+
+      expect(toolRegistry.getToolsByServer('gate').map((t) => t.name)).toEqual([
+        'mcp__gate__secret',
+        'mcp__gate__unlock',
+      ]);
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__unlock')).toBe(
+        true,
+      );
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__secret')).toBe(
+        false,
+      );
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__lock')).toBe(
+        false,
+      );
+      expect(toolRegistry.getTool(other.name)).toBe(other);
+      expect(toolRegistry.isDeferredToolRevealed(other.name)).toBe(true);
     });
   });
 
@@ -1902,6 +1977,38 @@ describe('ToolRegistry', () => {
 
     const hasFlakyStatus = () => getAllMCPServerStatuses().has('flaky-server');
     const disable = () => toolRegistry.disableMcpServer('flaky-server');
+
+    it('preserves wildcard exclusions when disabling channel_loop', async () => {
+      vi.spyOn(config, 'getExcludedMcpServers').mockReturnValue(['*']);
+      const setExcluded = vi
+        .spyOn(config, 'setExcludedMcpServers')
+        .mockImplementation(() => {});
+      vi.spyOn(
+        McpClientManager.prototype,
+        'disconnectServer',
+      ).mockResolvedValue(undefined);
+
+      await toolRegistry.disableMcpServer('channel_loop');
+      expect(setExcluded).not.toHaveBeenCalled();
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
+      await toolRegistry.disableMcpServer('channel_loop');
+      expect(config.setExcludedMcpServers).toHaveBeenLastCalledWith([
+        '*',
+        'channel_loop',
+      ]);
+
+      setExcluded.mockClear();
+      vi.spyOn(config, 'isSafeMode').mockReturnValue(true);
+      await toolRegistry.disableMcpServer('channel_loop');
+      expect(setExcluded).not.toHaveBeenCalled();
+      await toolRegistry.disableMcpServer('other');
+      expect(setExcluded).not.toHaveBeenCalled();
+      expect(config.getExcludedMcpServers()).toEqual(['*']);
+    });
 
     it('still removes the registry entry and updates the exclusion list when disconnect throws', async () => {
       flakyServer(new Error('boom'));

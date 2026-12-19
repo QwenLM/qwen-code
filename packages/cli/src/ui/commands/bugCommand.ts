@@ -9,7 +9,7 @@ import {
   type SlashCommand,
   CommandKind,
 } from './types.js';
-import { openBrowserSecurely } from '@qwen-code/qwen-code-core';
+import { openBrowserSecurely } from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 import { MessageType, type HistoryItem } from '../types.js';
 import { getExtendedSystemInfo } from '../systemInfo.js';
 import { getSystemInfoFields } from '../systemInfoFields.js';

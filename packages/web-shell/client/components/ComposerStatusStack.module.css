@@ -8,8 +8,29 @@
   background: var(--background);
 }
 
+.root:empty {
+  display: none;
+}
+
+.root:has(> [data-web-shell-composer-compression][data-compact='true']):not(
+    :has(> :global([data-web-shell-queued-prompts]))
+  ):not(:has(> [data-web-shell-goal-status])) {
+  width: 100%;
+  margin: 0 0 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.root:has(> :global([data-web-shell-queued-prompts])) {
+  width: calc(100% - 24px);
+  margin-bottom: -1px;
+}
+
 .root > :global([data-web-shell-queued-prompts]),
-.root > [data-web-shell-goal-status] {
+.root > [data-web-shell-goal-status],
+.root > [data-web-shell-composer-compression] {
   width: 100%;
   margin: 0;
   border: 0;
@@ -17,8 +38,10 @@
   background: transparent;
 }
 
+.root > :global([data-web-shell-queued-prompts]) + [data-web-shell-goal-status],
 .root
   > :global([data-web-shell-queued-prompts])
-  + [data-web-shell-goal-status] {
+  + [data-web-shell-composer-compression],
+.root > [data-web-shell-goal-status] + [data-web-shell-composer-compression] {
   border-top: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
 }
