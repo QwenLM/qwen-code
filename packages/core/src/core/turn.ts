@@ -547,6 +547,7 @@ export type CompactionTriggerReason =
   | 'image_overflow'
   | 'payload_overflow'
   | 'repetitive_tool_calls'
+  | 'stalled_tool_calls'
   | 'manual';
 
 export interface ChatCompressionInfo {
