@@ -46,6 +46,7 @@ import {
   formatDreamCompactionSummary,
   isProtectedDreamRelativePath,
   measureDreamCompaction,
+  type DreamCompactionPlan,
   type DreamCompactionReport,
 } from './dream-compaction.js';
 
@@ -69,6 +70,7 @@ export interface AutoMemoryDreamResult {
    */
   hasFilesystemChanges?: boolean;
   commitBaseline?: () => Promise<void>;
+  capacityFingerprint?: string;
   systemMessage?: string;
 }
 
@@ -381,6 +383,7 @@ async function runDreamByAgent(
   options: {
     suppressChatRecording?: boolean;
     sessionIds?: readonly string[];
+    capacityPlan?: DreamCompactionPlan;
     projectMemoryOwner?: ProjectMemoryOwner;
   } = {},
 ): Promise<AutoMemoryDreamResult> {
@@ -390,11 +393,22 @@ async function runDreamByAgent(
     force: true,
   });
   const before = await snapshotDreamFiles(memoryRoot, 'project', owner);
-  const baseline = options.sessionIds
-    ? await prepareDreamBaseline(projectRoot, owner, before, options.sessionIds)
-    : undefined;
+  // A capacity pass reviews only this batch. Leave all ordinary Dream
+  // inputs pending, even when the previous incremental delta was empty.
+  const batch = options.capacityPlan?.capacity;
+  const baseline =
+    !batch && options.sessionIds
+      ? await prepareDreamBaseline(
+          projectRoot,
+          owner,
+          before,
+          options.sessionIds,
+        )
+      : undefined;
   abortSignal?.throwIfAborted();
-  const delta = baseline?.delta;
+  const delta = batch
+    ? { changed: batch.paths, removed: [], transcripts: [] }
+    : baseline?.delta;
   if (
     delta &&
     !delta.changed.length &&
@@ -408,9 +422,9 @@ async function runDreamByAgent(
       systemMessage: 'Project Dream skipped: no changed topics or transcripts.',
     };
   }
-  const beforePlan = await measureDreamCompaction(memoryRoot, 'project', {
-    owner,
-  });
+  const beforePlan =
+    options.capacityPlan ??
+    (await measureDreamCompaction(memoryRoot, 'project', { owner }));
   let result;
   try {
     result = await planManagedAutoMemoryDreamByAgent(
@@ -516,6 +530,10 @@ async function runDreamByAgent(
         : undefined;
     return {
       ...changes,
+      // Count-only targets are absent from an ordinary incremental prompt.
+      ...((!delta || beforePlan?.candidates.length) && {
+        capacityFingerprint: beforePlan?.capacity?.fingerprint,
+      }),
       ...(baseline && {
         commitBaseline: () => baseline.commit(after, writtenPaths),
       }),
@@ -558,6 +576,7 @@ export async function runManagedAutoMemoryDream(
   options: {
     trigger?: 'auto' | 'manual';
     sessionIds?: readonly string[];
+    capacityPlan?: DreamCompactionPlan;
     projectMemoryOwner?: ProjectMemoryOwner;
     recordMetadata?: boolean;
     suppressChatRecording?: boolean;
@@ -621,8 +640,10 @@ export async function runManagedAutoMemoryDream(
 
   const agentResult = await runDreamByAgent(projectRoot, config, abortSignal, {
     suppressChatRecording: options.suppressChatRecording,
-    ...(options.trigger !== 'manual' &&
-      options.sessionIds && { sessionIds: options.sessionIds }),
+    ...(options.trigger !== 'manual' && {
+      sessionIds: options.sessionIds,
+      capacityPlan: options.capacityPlan,
+    }),
     projectMemoryOwner: owner,
   });
   // Cancel-aware ordering:
