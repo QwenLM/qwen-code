@@ -783,6 +783,18 @@ repair concurrency gate (`serve.autofixPr`) and post-fix audit visibility:
   `202` (`started` / `queued`) or `200` (`already_running` / `already_clean`)
   with `{ ok: true, status, auditSessionId?, prKey }`.
 
+**PR watch observation diagnostics (`process-global` scope).**
+`GET /autofix-pr/watch-diagnostics` (`process-global`, `read` rate-limit tier,
+`Cache-Control: no-store`) returns a read-only projection over the daemon's
+native PR watch state store: `{ v: 1, now, watches, unreadableCount,
+invalidCount, truncated, unavailable? }`. Each `watches` entry carries the
+canonical `host/repo#number` key, `observedAt` / `detailObservedAt`, optional
+`state` and `checks`, optional evaluator flags (`awaitingBaseline`,
+`checksPending`, `checksAwaitedSince`, `conflicting`), `ended`, and bounded
+`pendingCount` / `pendingKinds`. The route never creates or mutates the store,
+omits filesystem paths and error details, returns `unavailable: true` when the
+store cannot be listed, and never selects or falls back to a workspace runtime.
+
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
 <!-- conditional-serve-features:start -->
@@ -5081,10 +5093,11 @@ Request:
 }
 ```
 
-| Field         | Required | Notes                                                                                                                                                                                                                                                                                                   |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `displayName` | no       | String. Values longer than 256 UTF-16 code units are truncated, and the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. An empty or whitespace-only value is rejected with `400 invalid_metadata`; omit the field to leave the name unchanged. |
-| `pr`          | no       | Bind one pull request. Requires a positive integer `number`, an HTTP(S) `url` of at most 2,048 characters without control characters, and optional `state`: `open`, `merged`, or `closed`.                                                                                                              |
+| Field         | Required | Notes                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `displayName` | no       | String. Values longer than 256 UTF-16 code units are truncated, and the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. An empty or whitespace-only value is rejected with `400 invalid_metadata`; omit the field to leave the name unchanged.                                                                               |
+| `pr`          | no       | Bind one pull request. Requires a positive integer `number`, an HTTP(S) `url` of at most 2,048 characters without control characters, and optional `state`: `open`, `merged`, or `closed`. Mutually exclusive with `unbindPr`.                                                                                                                                                        |
+| `unbindPr`    | no       | Remove one bound pull request (pre-flight `caps.features.includes('session_pr_unbind')`). Requires a positive integer `number` and optional HTTP(S) `url` (at most 2,048 characters, no control characters; matches canonically when supplied). Mutually exclusive with `pr` (`400 invalid_metadata`). Rejects with `400 invalid_metadata` when the PR sidecar is corrupt/unreadable. |
 
 Response:
 
@@ -5102,11 +5115,16 @@ Response:
 }
 ```
 
-`prs` is the effective bounded binding history and may include refreshed issue
-links. Publishes a `session_metadata_updated` event on the session's SSE stream
-carrying only the field group that changed: a rename emits `displayName` (plus
-`titleSource` when the name is set) and leaves `prs` absent, while a PR binding
-change emits `prs` and echoes the current `displayName` when one is set. Treat a
+`prs` is the effective bounded binding history (including an explicit empty array
+`[]` after removing the final binding) and may include refreshed issue links.
+When `unbindPr` matched and removed a binding, the response also includes
+`unboundPr` carrying that removed entry; when nothing matched, `unboundPr` is
+omitted. Removing the final binding writes an explicit `{"prs": []}` tombstone on
+disk so downstream PR Watch and channel scans observe the unbind. Publishes a
+`session_metadata_updated` event on the session's SSE stream carrying only the
+field group that changed: a rename emits `displayName` (plus `titleSource` when
+the name is set) and leaves `prs` absent, while a PR bind or unbind emits `prs`
+(including `[]`) and echoes the current `displayName` when one is set. Treat a
 field absent from the event as unchanged, not cleared, and re-read the `200` body
 or the session list when you need the full metadata.
 

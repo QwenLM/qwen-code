@@ -55,6 +55,8 @@ export const LEGACY_LOOP_REMOVED: ReadonlySet<AgentLoopSurface> = new Set([
   'ink',
   'opentui',
   'agent-core',
+  'speculation',
+  'hosted',
 ]);
 
 export const EVENT_BUS_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {

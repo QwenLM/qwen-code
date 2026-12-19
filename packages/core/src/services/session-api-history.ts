@@ -27,6 +27,7 @@ import {
   appendAutoMemorySnapshot,
   AUTO_MEMORY_SNAPSHOT_METADATA,
   findLatestAutoMemorySnapshot,
+  restoreMemoryCatalogs,
 } from '../memory/request-context.js';
 import {
   getStartupContextLength,
@@ -903,7 +904,10 @@ export class SessionApiHistoryAccumulator {
     for (let i = flags.length - 1; i >= 0 && flags[i]; i--) {
       trailingSystemNotifications++;
     }
-    return { apiHistory, trailingSystemNotifications };
+    return {
+      apiHistory: restoreMemoryCatalogs(apiHistory),
+      trailingSystemNotifications,
+    };
   }
 }
 
