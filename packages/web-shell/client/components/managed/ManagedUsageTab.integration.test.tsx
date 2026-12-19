@@ -676,4 +676,120 @@ describe('ManagedUsageTab S1-S4 integration', () => {
     await act(async () => {});
     expect(getTurnTimeline).toHaveBeenCalledTimes(2);
   });
+
+  it('forwards contextRevision and running from ManagedRightPanel to drive timeline cache refreshes', async () => {
+    vi.useFakeTimers();
+    stubMatchMedia(true);
+    const getStatistics = vi.fn(async () => ({
+      ...diagnosticStats,
+      sessionId: 'session-panel',
+    }));
+    const getTurnTimeline = vi.fn(async () =>
+      turnTimelineFixture('session-panel'),
+    );
+    const provider = {
+      storageKey: 'managed:test',
+      diagnostics: {
+        getStatistics,
+        getTurnTimeline,
+      },
+    } as unknown as ManagedAgentProvider;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const renderPanel = (props: {
+      running: boolean;
+      contextRevision: string;
+    }) => (
+      <I18nProvider language="en">
+        <ManagedRightPanel
+          provider={provider}
+          capabilities={{
+            canSend: true,
+            canCancel: false,
+            diagnostics: true,
+            componentTimings: false,
+          }}
+          running={props.running}
+          contextRevision={props.contextRevision}
+          sessionId="session-panel"
+          clientId="client-a"
+          initialKind="usage"
+          onClose={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    await act(async () => {
+      root.render(renderPanel({ running: false, contextRevision: 'rev-1' }));
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(1);
+
+    // Idle poll with unchanged contextRevision reuses cached timeline.
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(1);
+
+    // Advancing contextRevision through ManagedRightPanel triggers timeline refetch on next poll.
+    await act(async () => {
+      root.render(renderPanel({ running: false, contextRevision: 'rev-2' }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(2);
+
+    // Switching running=true through ManagedRightPanel keeps refreshing timeline even with unchanged contextRevision.
+    await act(async () => {
+      root.render(renderPanel({ running: true, contextRevision: 'rev-2' }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await act(async () => {});
+    expect(getTurnTimeline).toHaveBeenCalledTimes(3);
+  });
+
+  it('survives synchronous throws from getTurnTimeline without failing model statistics', async () => {
+    const syncThrowTimeline = vi.fn(() => {
+      throw new Error('sync timeline boom');
+    });
+    const diagnostics = {
+      getStatistics: vi.fn().mockResolvedValue(diagnosticStats),
+      getTurnTimeline: syncThrowTimeline,
+    } as unknown as ManagedDiagnosticsProvider;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedUsageTab
+            diagnostics={diagnostics}
+            sessionId="s1"
+            clientId="client-a"
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {});
+
+    expect(syncThrowTimeline).toHaveBeenCalledWith('s1', {
+      clientId: 'client-a',
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="token-usage-hero"]')?.textContent,
+    ).toContain('API time1.0s');
+  });
 });

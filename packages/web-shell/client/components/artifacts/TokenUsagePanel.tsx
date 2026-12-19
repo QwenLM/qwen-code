@@ -430,6 +430,12 @@ function TokenUsageBody({
   );
 }
 
+const OPAQUE_HEX_TOOL_KEY_RE = /^[0-9a-f]{64}(?:#\d+)?$/i;
+
+function toolRowTitle(name: string, label?: string): string {
+  return OPAQUE_HEX_TOOL_KEY_RE.test(name) ? (label ?? name) : name;
+}
+
 function useTimeBreakdown(
   status: SessionUsagePanelSnapshot,
   entries: ModelEntry[],
@@ -472,7 +478,7 @@ function useTimeBreakdown(
     const row: TimeRow = {
       key: `tool:${name}`,
       name: localizeToolDisplayName(displayTarget, t),
-      title: /^[0-9a-f]{64}$/i.test(name) ? displayTarget : name,
+      title: toolRowTitle(name, tool.label),
       caption: (
         <>
           {t('tokenUsage.calls', { count: formatCount(tool.count) })}
@@ -1168,7 +1174,7 @@ function ToolSection({ status }: { status: SessionUsagePanelSnapshot }) {
           <UsageRow
             key={name}
             name={localizeToolDisplayName(tool.label ?? name, t)}
-            title={/^[0-9a-f]{64}$/i.test(name) ? (tool.label ?? name) : name}
+            title={toolRowTitle(name, tool.label)}
             caption={
               <span className={styles.toolsCaption}>
                 {t('tokenUsage.toolAverage', {

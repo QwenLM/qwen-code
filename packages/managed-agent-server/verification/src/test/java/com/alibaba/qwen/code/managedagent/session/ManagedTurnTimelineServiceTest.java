@@ -480,6 +480,7 @@ class ManagedTurnTimelineServiceTest {
         JsonNode turnSummary = result.path("turns").get(0);
         assertThat(turnSummary.path("setupWaitMs").asLong()).isEqualTo(1_000L);
         assertThat(turnSummary.path("workMs").asLong()).isEqualTo(3_000L);
+        assertThat(turnSummary.path("approvalWaitMs").isIntegralNumber()).isTrue();
         assertThat(turnSummary.path("approvalWaitMs").asLong()).isZero();
     }
 

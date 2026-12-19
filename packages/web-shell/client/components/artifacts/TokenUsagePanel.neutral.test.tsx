@@ -603,4 +603,63 @@ describe('TokenUsagePanel neutral backend contract', () => {
     )!;
     expect(excluded.textContent).toContain('Unallocated: 5.0s');
   });
+
+  it('uses label as title for opaque 64-hex (and suffixed) tool keys while keeping non-hash keys as title in both Time and Tools sections', async () => {
+    const hexKey = 'a'.repeat(64);
+    const suffixedHexKey = `${'b'.repeat(64)}#2`;
+    const container = await renderLoaded({
+      ...neutralFixture(),
+      tools: {
+        totalCalls: 3,
+        totalFail: 0,
+        totalDurationMs: 900,
+        byName: {
+          [hexKey]: {
+            count: 1,
+            success: 1,
+            fail: 0,
+            durationMs: 400,
+            label: 'query',
+          },
+          [suffixedHexKey]: {
+            count: 1,
+            success: 1,
+            fail: 0,
+            durationMs: 300,
+            label: 'lookup',
+          },
+          'mcp:srv:query': {
+            count: 1,
+            success: 1,
+            fail: 0,
+            durationMs: 200,
+            label: 'query',
+          },
+        },
+      },
+      toolTimingScope: 'execution_only',
+    });
+
+    for (const sectionId of ['time', 'tools'] as const) {
+      const sectionRows = rows(section(container, sectionId));
+      const titles = sectionRows.map((row) => row.getAttribute('title'));
+      expect(titles).not.toContain(hexKey);
+      expect(titles).not.toContain(suffixedHexKey);
+      const queryRow = sectionRows.find(
+        (row) => row.getAttribute('title') === 'query',
+      );
+      expect(queryRow).toBeDefined();
+      expect(rowCells(queryRow!)[0]).toBe('query');
+      const lookupRow = sectionRows.find(
+        (row) => row.getAttribute('title') === 'lookup',
+      );
+      expect(lookupRow).toBeDefined();
+      expect(rowCells(lookupRow!)[0]).toBe('lookup');
+      const nonHashRow = sectionRows.find(
+        (row) => row.getAttribute('title') === 'mcp:srv:query',
+      );
+      expect(nonHashRow).toBeDefined();
+      expect(rowCells(nonHashRow!)[0]).toBe('query');
+    }
+  });
 });

@@ -73,7 +73,29 @@ function formatTimestamp(ts: number | null): string {
   return new Date(ts).toLocaleTimeString();
 }
 
-function outcomeTone(outcome: string): 'ok' | 'running' | 'error' | 'neutral' {
+// Mirrors ComponentTimingTracer.ERROR_OUTCOMES and suffix rules on the server.
+const ERROR_OUTCOMES: ReadonlySet<string> = new Set([
+  'error',
+  'server_error',
+  'client_error',
+  'http_error',
+  'io_error',
+  'connect_error',
+  'tls_error',
+  'timeout',
+  'timed_out',
+  'dispatch_deadline',
+  'expired',
+  'holder_changed',
+  'interrupted',
+  'cancelled',
+  'aborted',
+  'failed',
+  'rejected',
+  'closed',
+]);
+
+function outcomeTone(outcome: string): 'ok' | 'error' | 'neutral' {
   const normalized = outcome.trim().toLowerCase();
   if (
     normalized === 'ok' ||
@@ -83,9 +105,10 @@ function outcomeTone(outcome: string): 'ok' | 'running' | 'error' | 'neutral' {
     return 'ok';
   }
   if (
-    normalized === 'error' ||
-    normalized === 'failed' ||
-    normalized === 'timeout'
+    ERROR_OUTCOMES.has(normalized) ||
+    normalized.endsWith('_error') ||
+    normalized.endsWith('_failed') ||
+    normalized.endsWith('_timeout')
   ) {
     return 'error';
   }

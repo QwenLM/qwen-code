@@ -681,4 +681,54 @@ describe('ManagedComponentTimingsSection', () => {
         ?.textContent,
     ).toContain('9e369bce25fa44268a107d7114b99a96');
   });
+
+  it('tones all server error outcome tokens and error/failed/timeout suffixes as error badges', async () => {
+    const outcomes = [
+      { outcome: 'timed_out', expected: 'error' },
+      { outcome: 'handler_failed', expected: 'error' },
+      { outcome: 'http_error', expected: 'error' },
+      { outcome: 'transport_error', expected: 'error' },
+      { outcome: 'rpc_timeout', expected: 'error' },
+      { outcome: 'cancelled', expected: 'error' },
+      { outcome: 'dispatch_deadline', expected: 'error' },
+      { outcome: 'ok', expected: 'ok' },
+      { outcome: 'handed_off', expected: 'neutral' },
+    ] as const;
+
+    const reader = vi.fn().mockResolvedValue(
+      makeSnapshot({
+        slowCalls: outcomes.map((entry, idx) => ({
+          spanName: `managed_agent.runtime.worker_call_${idx}`,
+          groupId: 'runtime_worker' as const,
+          route: '/internal/test',
+          startedAt: 1_700_000_000_000 + idx * 100,
+          durationMs: 200 - idx,
+          outcome: entry.outcome,
+          traceId: null,
+          turnId: null,
+          phasesMs: {},
+        })),
+      }),
+    );
+
+    const { container } = mountSection({
+      enabled: true,
+      sessionId: 'sess-a',
+      reader,
+      pollIntervalMs: 0,
+    });
+    toggleSection(container, true);
+    await act(async () => {});
+
+    const badges = Array.from(
+      container.querySelectorAll(
+        '[data-testid^="component-slow-call-"] [data-tone]',
+      ),
+    );
+    expect(badges).toHaveLength(outcomes.length);
+    for (let i = 0; i < outcomes.length; i++) {
+      expect(badges[i]?.textContent).toBe(outcomes[i]!.outcome);
+      expect(badges[i]?.getAttribute('data-tone')).toBe(outcomes[i]!.expected);
+    }
+  });
 });
