@@ -115,7 +115,7 @@ export function partitionHostedToolBatch<T>(
 }
 
 export interface BoundedConcurrencyOptions {
-  readonly concurrency?: number;
+  readonly concurrency: number;
   readonly signal?: AbortSignal;
   readonly abortOnError?: boolean;
 }
@@ -139,16 +139,13 @@ export async function runBoundedConcurrencySettled<T, R>(
     index: number,
     signal: AbortSignal | undefined,
   ) => Promise<R>,
-  options: BoundedConcurrencyOptions = {},
+  options: BoundedConcurrencyOptions,
 ): Promise<BoundedConcurrencySettled<R>> {
   const count = items.length;
   const values = new Array<R | undefined>(count);
   if (count === 0) return { values };
 
-  const limit = Math.max(
-    1,
-    Math.min(options.concurrency ?? HOSTED_READONLY_TOOL_CONCURRENCY, count),
-  );
+  const limit = Math.max(1, Math.min(options.concurrency, count));
   const batchController = options.abortOnError
     ? new AbortController()
     : undefined;
