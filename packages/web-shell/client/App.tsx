@@ -13235,10 +13235,16 @@ export function App({
     [closeTasksPanel, openMonitorPanel],
   );
   const handleOpenShellDetails = useCallback(
-    (task: DaemonSessionShellTaskStatus) => {
+    (
+      task: DaemonSessionShellTaskStatus,
+      sourceSessionId?: string,
+      sourceSessionActions?: DaemonSessionActions,
+    ) => {
       closeTasksPanel();
       setBackgroundTasksRefreshTrigger((value) => value + 1);
-      openShellPanel(task);
+      // Forward the opener's session identity so the transcript card pins the
+      // same tab id as the split-view and subagent surfaces.
+      openShellPanel(task, sourceSessionId, sourceSessionActions);
     },
     [closeTasksPanel, openShellPanel],
   );
