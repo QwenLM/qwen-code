@@ -153,6 +153,7 @@ export function mergeCompactToolGroups(
           ...(item.sourceRecordIds
             ? { sourceRecordIds: item.sourceRecordIds }
             : {}),
+          ...(item.segmentId ? { segmentId: item.segmentId } : {}),
         };
         thoughts.push(thought);
         thoughtsAwaitingTool.push(thought);
