@@ -313,8 +313,6 @@ interface WorkspaceSectionProps {
   isTouchActions?: boolean;
   /** Propagates open state of touch group header menus to sidebar overlay guards. */
   onGroupMenuOpenChange?: (open: boolean) => void;
-  /** Optional predicate applied to displayed sessions (e.g. sidebar status filter). */
-  sessionFilter?: (session: DaemonSessionSummary) => boolean;
   /**
    * Selection-mode toggle for selecting or clearing every currently visible
    * selectable session rendered under this workspace.
@@ -391,7 +389,6 @@ export function WorkspaceSection({
   isSessionUnread,
   editingSessionId,
   isPinnedSectionMember,
-  sessionFilter,
   onOpenPathLocally,
   onOpenTerminalLocally,
   onOpenGitDiff,
@@ -963,33 +960,33 @@ export function WorkspaceSection({
   );
   const searchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const ordered = !query
-      ? orderSessionFamilies(scopedSessions, sortBy)
-      : orderSessionFamilies(
-          mergeSessionContentHits(
-            scopedSessions,
-            scopedSessions.filter((session) => {
-              const label = (session.displayName || '').toLowerCase();
-              return (
-                label.includes(query) ||
-                session.sessionId.toLowerCase().includes(query) ||
-                sessionMatchesGitQuery(session, query)
-              );
-            }),
-            contentSearchHits,
-            sourceType,
-            mapSession,
-          ),
-          sortBy,
-          true,
-        );
-    return sessionFilter ? ordered.filter(sessionFilter) : ordered;
+    if (!query) return orderSessionFamilies(scopedSessions, sortBy);
+    const localMatches = scopedSessions.filter((session) => {
+      const label = (session.displayName || '').toLowerCase();
+      return (
+        label.includes(query) ||
+        session.sessionId.toLowerCase().includes(query) ||
+        sessionMatchesGitQuery(session, query)
+      );
+    });
+    // Merge daemon transcript-content hits into the local fast-path
+    // matches (shared with WebShellSidebar's copy — see sessionSearch).
+    return orderSessionFamilies(
+      mergeSessionContentHits(
+        scopedSessions,
+        localMatches,
+        contentSearchHits,
+        sourceType,
+        mapSession,
+      ),
+      sortBy,
+      true,
+    );
   }, [
     contentSearchHits,
     mapSession,
     scopedSessions,
     searchQuery,
-    sessionFilter,
     sourceType,
     sortBy,
   ]);

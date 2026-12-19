@@ -28,13 +28,6 @@ import {
   MANAGED_WORKSPACE_FILTER_PREFIX,
   type ManagedSidebarWorkspaceOption,
 } from '../managed/managed-sidebar-bridge';
-import {
-  SIDEBAR_STATUS_FILTER_ORDER,
-  SessionStatusIcon,
-  formatSidebarStatusFilterLabel,
-  type SessionStatusFilter,
-  type SessionStatusFilterCounts,
-} from './SessionStatusIcon';
 
 const SHEET_Z_CLASS =
   'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';
@@ -59,9 +52,6 @@ export interface SessionSortSheetProps {
   detailed: boolean;
   onDetailedChange: (next: boolean) => void;
   currentWorkspaceLabel: string;
-  statusFilter?: SessionStatusFilter;
-  onStatusFilterChange?: (value: SessionStatusFilter) => void;
-  statusCounts?: SessionStatusFilterCounts;
   triggerClassName: string;
 }
 
@@ -82,18 +72,11 @@ export function SessionSortSheet({
   detailed,
   onDetailedChange,
   currentWorkspaceLabel,
-  statusFilter = 'all',
-  onStatusFilterChange,
-  statusCounts,
   triggerClassName,
 }: SessionSortSheetProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<'root' | 'workspace' | 'status'>('root');
-  const currentStatusLabel = formatSidebarStatusFilterLabel(
-    onStatusFilterChange ? statusFilter : 'all',
-    t,
-  );
+  const [page, setPage] = useState<'root' | 'workspace'>('root');
   const triggerRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -130,11 +113,6 @@ export function SessionSortSheet({
         title={t('sidebar.sessionDisplay')}
         aria-haspopup="dialog"
         aria-expanded={open}
-        data-status-filter-active={
-          onStatusFilterChange && statusFilter !== 'all'
-            ? statusFilter
-            : undefined
-        }
         onClick={() => handleOpenChange(true)}
       >
         <ListFilterIcon size={18} strokeWidth={1.5} />
@@ -165,7 +143,7 @@ export function SessionSortSheet({
           }}
         >
           <div className="flex items-start gap-2 px-3 pt-1 pb-2">
-            {page !== 'root' && (
+            {page === 'workspace' && (
               <Button
                 type="button"
                 variant="ghost"
@@ -179,9 +157,7 @@ export function SessionSortSheet({
             <DrawerTitle className="min-w-0 flex-1 self-center truncate text-base font-medium leading-snug">
               {page === 'workspace'
                 ? t('sidebar.workspaceFilter')
-                : page === 'status'
-                  ? t('sessionsOverview.statusColumn')
-                  : t('sidebar.sessionDisplay')}
+                : t('sidebar.sessionDisplay')}
             </DrawerTitle>
             <Button
               type="button"
@@ -402,29 +378,6 @@ export function SessionSortSheet({
                       aria-hidden="true"
                     />
                   </button>
-                  {onStatusFilterChange && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={OPTION_ROW_CLASS}
-                      data-web-shell-status-filter-trigger=""
-                      onClick={() => setPage('status')}
-                    >
-                      <span className="shrink-0">
-                        {t('sessionsOverview.statusColumn')}
-                      </span>
-                      <span
-                        className="ms-auto min-w-0 truncate text-muted-foreground"
-                        title={currentStatusLabel}
-                      >
-                        {currentStatusLabel}
-                      </span>
-                      <ChevronRightIcon
-                        className="size-4 shrink-0 text-muted-foreground rtl:-scale-x-100"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  )}
                 </div>
 
                 <div className="border-t border-border/60 pt-2">
@@ -438,7 +391,6 @@ export function SessionSortSheet({
                         onWorkspaceChange,
                         onChange,
                         onDetailedChange,
-                        onStatusFilterChange,
                         recencyEnabled,
                       });
                       handleOpenChange(false);
@@ -453,70 +405,6 @@ export function SessionSortSheet({
                     </span>
                   </button>
                 </div>
-              </div>
-            ) : page === 'status' && onStatusFilterChange ? (
-              <div
-                className="flex flex-col gap-0.5"
-                role="menu"
-                aria-label={t('sessionsOverview.statusColumn')}
-                data-web-shell-status-filter-menu=""
-              >
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={statusFilter === 'all'}
-                  className={OPTION_ROW_CLASS}
-                  onClick={() => {
-                    onStatusFilterChange('all');
-                    handleOpenChange(false);
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    {t('sidebar.filterAll')}
-                  </span>
-                  {statusFilter === 'all' && (
-                    <CheckIcon
-                      className="size-4 shrink-0 text-primary"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-                <div className="my-1 border-t border-border/60" />
-                {SIDEBAR_STATUS_FILTER_ORDER.map((kind) => {
-                  const checked = statusFilter === kind;
-                  return (
-                    <button
-                      key={kind}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={checked}
-                      className={OPTION_ROW_CLASS}
-                      data-web-shell-status-filter-option={kind}
-                      onClick={() => {
-                        onStatusFilterChange(kind);
-                        handleOpenChange(false);
-                      }}
-                    >
-                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-                        <SessionStatusIcon kind={kind} decorative />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">
-                        {formatSidebarStatusFilterLabel(kind, t)}
-                      </span>
-                      {statusCounts && (
-                        <span className="text-xs tabular-nums text-muted-foreground">
-                          {statusCounts[kind] ?? 0}
-                        </span>
-                      )}
-                      {checked && (
-                        <CheckIcon
-                          className="size-4 shrink-0 text-primary"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
               </div>
             ) : (
               <div

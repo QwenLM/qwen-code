@@ -5,7 +5,6 @@
  */
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
-import type { SessionStatusFilter } from './SessionStatusIcon';
 
 export type SessionSort =
   | 'updatedAt'
@@ -40,19 +39,16 @@ export function restoreSessionDisplayDefaults({
   onWorkspaceChange,
   onChange,
   onDetailedChange,
-  onStatusFilterChange,
   recencyEnabled,
 }: {
   onGroupChange: (value: SessionGroupBy) => void;
   onWorkspaceChange: (value: WorkspaceFilter) => void;
   onChange: (value: SessionSort) => void;
   onDetailedChange: (next: boolean) => void;
-  onStatusFilterChange?: (value: SessionStatusFilter) => void;
   recencyEnabled: boolean;
 }): void {
   onDetailedChange(false);
   onGroupChange('workspace');
   onWorkspaceChange('all');
   onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
-  onStatusFilterChange?.('all');
 }

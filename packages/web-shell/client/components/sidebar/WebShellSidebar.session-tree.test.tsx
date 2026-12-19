@@ -284,11 +284,8 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(badge?.tagName).toBe('BUTTON');
     expect(badge?.textContent).toBe('2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
-    expect(
-      badge?.querySelector('[data-web-shell-tree-status-icon="approval"] svg'),
-    ).not.toBeNull();
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
-      '2 sub-sessions · 1 Waiting for approval · 1 Running',
+      '2 sub-sessions · Waiting for approval',
     );
     // Parent rows keep ordinary top-level left alignment (no sessionTreeRow)
     // and reserve hover-action width so the inline toggle pill never shifts on hover.

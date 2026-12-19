@@ -257,9 +257,6 @@ export function useSessionTree(
       expanded: row.expanded,
       isLastChild: row.isLastChild,
       childStatus: row.childStatus,
-      ...(row.childStatusCounts
-        ? { childStatusCounts: row.childStatusCounts }
-        : {}),
       ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
     }),

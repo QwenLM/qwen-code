@@ -361,16 +361,6 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
-  it('keeps projects header actions visible and highlights all filter triggers while a status filter is active', () => {
-    expect(sidebarCss).toMatch(
-      /\.projectsHeaderActions:has\(\[data-status-filter-active\]\)/,
-    );
-    expect(sidebarCss).toMatch(/\.sidebar\s+\[data-status-filter-active\]/);
-    expect(sidebarCss).toMatch(
-      /\.projectsHeaderAction\[data-status-filter-active\]/,
-    );
-  });
-
   it('keeps the popover status dot slot 14px wide without clipping its pulse halo', () => {
     const dotSlot = declsOf('.sessionDetailsStatusDot');
     expect(dotSlot.get('flex')).toBe('0 0 14px');

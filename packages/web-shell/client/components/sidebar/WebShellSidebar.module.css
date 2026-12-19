@@ -839,7 +839,6 @@ button.livePendingSession:hover {
 
   .projectsHeader:hover .projectsHeaderActions,
   .projectsHeader:has(:focus-visible) .projectsHeaderActions,
-  .projectsHeaderActions:has([data-status-filter-active]),
   .projectsHeader:has(.projectsHeaderActions):is(:hover, :has(:focus-visible))
     .projectsHeaderToggle
     svg {
@@ -1366,15 +1365,15 @@ button.livePendingSession:hover {
 .sessionTreeToggle[data-child-status='running'] {
   border-color: color-mix(
     in srgb,
-    var(--status-running-fg, var(--agent-blue-500)) 40%,
+    var(--success-color, #3fb950) 40%,
     transparent
   );
   background: color-mix(
     in srgb,
-    var(--status-running-fg, var(--agent-blue-500)) 12%,
+    var(--success-color, #3fb950) 12%,
     transparent
   );
-  color: var(--status-running-fg, var(--agent-blue-500));
+  color: var(--success-color, #3fb950);
 }
 
 .sessionTreeToggle[data-child-status='unread'] {
@@ -1389,26 +1388,6 @@ button.livePendingSession:hover {
   flex: 0 0 auto;
   border-radius: 999px;
   background: currentColor;
-}
-
-.sessionTreeCountBadgeDot[data-web-shell-tree-status-icon]:not(
-    [data-web-shell-tree-status-icon='unread']
-  ) {
-  width: 10px;
-  height: 10px;
-  border-radius: 0;
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
-  animation: none;
-}
-
-.sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot svg {
-  animation: sidebarSpin 0.9s linear infinite;
 }
 
 /* Stacked-child position. A permanent structural indicator like the parent
@@ -1430,22 +1409,14 @@ button.livePendingSession:hover {
   font-variant-numeric: tabular-nums;
 }
 
+.sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
+  animation: sidebarPulse 1.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
     animation: none;
   }
-
-  .sessionTreeToggle[data-child-status='running']
-    .sessionTreeCountBadgeDot
-    svg {
-    animation: none;
-  }
-}
-
-.sidebar [data-status-filter-active],
-.projectsHeaderAction[data-status-filter-active],
-.railAction[data-status-filter-active] {
-  color: var(--status-running-fg, var(--agent-blue-500));
 }
 
 .collapsedSessionPopover {

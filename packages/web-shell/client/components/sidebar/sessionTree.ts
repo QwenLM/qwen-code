@@ -21,16 +21,10 @@ export type SessionTreeChildStatus =
   | 'unread'
   | null;
 
-export type SessionTreeChildStatusKey = Exclude<SessionTreeChildStatus, null>;
-
-export type SessionTreeChildStatusCounts = Partial<
-  Record<SessionTreeChildStatusKey, number>
->;
-
-export const SESSION_TREE_CHILD_STATUS_ORDER: readonly SessionTreeChildStatusKey[] =
-  ['approval', 'input', 'error', 'running', 'unread'];
-
-const CHILD_STATUS_RANK: Record<SessionTreeChildStatusKey, number> = {
+const CHILD_STATUS_RANK: Record<
+  Exclude<SessionTreeChildStatus, null>,
+  number
+> = {
   approval: 0,
   input: 1,
   error: 2,
@@ -63,7 +57,6 @@ export interface SessionTreeRow {
   expanded: boolean;
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
-  childStatusCounts?: SessionTreeChildStatusCounts;
   /** Present only when the session belongs to a stack of two or more. */
   stack?: SessionStackInfo;
 }
@@ -75,46 +68,31 @@ export interface SessionTreeRenderOptions {
   expanded: boolean;
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
-  childStatusCounts?: SessionTreeChildStatusCounts;
   stack?: SessionStackInfo;
   onToggle: () => void;
-}
-
-export function summarizeSessionTreeChildStatusSummary(
-  children: readonly DaemonSessionSummary[],
-  isSessionUnread?: (session: DaemonSessionSummary) => boolean,
-): {
-  status: SessionTreeChildStatus;
-  counts: SessionTreeChildStatusCounts;
-} {
-  let best: SessionTreeChildStatusKey | null = null;
-  const counts: SessionTreeChildStatusCounts = {};
-  for (const child of children) {
-    let status: SessionTreeChildStatusKey | null = null;
-    if (child.isWaitingForPermission) status = 'approval';
-    else if (child.isWaitingForUserQuestion) status = 'input';
-    else if (child.hasTurnError) status = 'error';
-    else if (hasLiveWork(child)) status = 'running';
-    else if (isSessionUnread?.(child)) status = 'unread';
-    if (status !== null) {
-      counts[status] = (counts[status] ?? 0) + 1;
-      if (
-        best === null ||
-        CHILD_STATUS_RANK[status] < CHILD_STATUS_RANK[best]
-      ) {
-        best = status;
-      }
-    }
-  }
-  return { status: best, counts };
 }
 
 export function summarizeSessionTreeChildStatus(
   children: readonly DaemonSessionSummary[],
   isSessionUnread?: (session: DaemonSessionSummary) => boolean,
 ): SessionTreeChildStatus {
-  return summarizeSessionTreeChildStatusSummary(children, isSessionUnread)
-    .status;
+  let best: Exclude<SessionTreeChildStatus, null> | null = null;
+  for (const child of children) {
+    let status: Exclude<SessionTreeChildStatus, null> | null = null;
+    if (child.isWaitingForPermission) status = 'approval';
+    else if (child.isWaitingForUserQuestion) status = 'input';
+    else if (child.hasTurnError) status = 'error';
+    else if (hasLiveWork(child)) status = 'running';
+    else if (isSessionUnread?.(child)) status = 'unread';
+    if (
+      status !== null &&
+      (best === null || CHILD_STATUS_RANK[status] < CHILD_STATUS_RANK[best])
+    ) {
+      best = status;
+      if (best === 'approval') return best;
+    }
+  }
+  return best;
 }
 
 /**
@@ -154,20 +132,17 @@ export function buildSessionTree(
         children.length > 0 &&
         (expandedParentIds?.has(session.sessionId) === true ||
           forceExpandedParentIds?.has(session.sessionId) === true);
-      const childStatusSummary =
+      const childStatus =
         children.length > 0
-          ? summarizeSessionTreeChildStatusSummary(children, isSessionUnread)
-          : undefined;
+          ? summarizeSessionTreeChildStatus(children, isSessionUnread)
+          : null;
       rows.push({
         session,
         depth: 0,
         childCount: children.length,
         expanded,
         isLastChild: false,
-        childStatus: childStatusSummary?.status ?? null,
-        ...(childStatusSummary?.status
-          ? { childStatusCounts: childStatusSummary.counts }
-          : {}),
+        childStatus,
         ...(stacks?.get(session.sessionId)
           ? { stack: stacks.get(session.sessionId) }
           : {}),
