@@ -975,6 +975,15 @@ export function detectPrTransitions(
         ? true
         : undefined
       : previous?.recentCommentsTruncated;
+  // A saturated page keeps an established baseline so a hidden comment can
+  // still match later; without one, adopt the newest observed comment the same
+  // way a cold start does so the first clean sample never replays old history.
+  const persistedLatestComment =
+    observation.recentCommentsTruncated === true
+      ? (previous?.latestComment ?? observation.latestComment ?? undefined)
+      : observation.latestComment === null
+        ? undefined
+        : (observation.latestComment ?? previous?.latestComment);
 
   const state: PrWatchState = {
     pr: {
@@ -1061,17 +1070,9 @@ export function detectPrTransitions(
         : previous?.mergeStateStatus !== undefined
           ? { mergeStateStatus: previous.mergeStateStatus }
           : {}),
-    ...(observation.recentCommentsTruncated === true
-      ? previous?.latestComment !== undefined
-        ? { latestComment: { ...previous.latestComment } }
-        : {}
-      : observation.latestComment === null
-        ? {}
-        : observation.latestComment !== undefined
-          ? { latestComment: { ...observation.latestComment } }
-          : previous?.latestComment !== undefined
-            ? { latestComment: { ...previous.latestComment } }
-            : {}),
+    ...(persistedLatestComment !== undefined
+      ? { latestComment: { ...persistedLatestComment } }
+      : {}),
     ...(persistedRecentCommentsTruncated === true
       ? { recentCommentsTruncated: true }
       : {}),
@@ -2372,14 +2373,16 @@ export async function observeWorkspacePrBindings(
         } else {
           nextState.verification = { ...commentActivity.verification };
         }
-        if (commentActivity.recentCommentsTruncated === true) {
-          // Preserve the previous latestComment baseline while the bounded
-          // candidate page is saturated so a hidden human comment can still
-          // be matched once the window clears.
-        } else if (commentActivity.latestComment === null) {
-          delete nextState.latestComment;
+        const nextLatestComment =
+          commentActivity.recentCommentsTruncated === true
+            ? (previous.latestComment ??
+              commentActivity.latestComment ??
+              undefined)
+            : commentActivity.latestComment;
+        if (nextLatestComment !== undefined && nextLatestComment !== null) {
+          nextState.latestComment = { ...nextLatestComment };
         } else {
-          nextState.latestComment = { ...commentActivity.latestComment };
+          delete nextState.latestComment;
         }
         if (commentActivity.recentCommentsTruncated === true) {
           nextState.recentCommentsTruncated = true;
