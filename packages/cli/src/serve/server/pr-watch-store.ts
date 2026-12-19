@@ -1150,6 +1150,129 @@ export type PrWatchReadResult =
   | { kind: 'state'; filePath: string; state: PrWatchState; rawDigest: string }
   | { kind: 'error'; filePath: string; error: unknown };
 
+export interface PrWatchDiagnosticEval {
+  awaitingBaseline?: 'all' | 'checks';
+  checksPending?: boolean;
+  checksAwaitedSince?: string | null;
+  conflicting: boolean;
+}
+
+export interface PrWatchDiagnosticEntry {
+  key: string;
+  observedAt?: string;
+  detailObservedAt?: string;
+  state?: PrWatchState['state'];
+  checks?: PrWatchState['checks'];
+  eval?: PrWatchDiagnosticEval;
+  ended: boolean;
+  pendingCount: number;
+  pendingKinds: PrTransitionType[];
+}
+
+export interface PrWatchDiagnosticsSnapshot {
+  v: 1;
+  now: string;
+  watches: PrWatchDiagnosticEntry[];
+  unreadableCount: number;
+  invalidCount: number;
+  truncated: boolean;
+  unavailable?: true;
+}
+
+export const PR_WATCH_DIAGNOSTICS_MAX_WATCHES = 500;
+
+export function projectPrWatchDiagnostic(
+  state: PrWatchState,
+): PrWatchDiagnosticEntry {
+  const evalState = state.evalState;
+  const pending = state.pending ?? [];
+  const pendingKinds: PrTransitionType[] = [];
+  for (const entry of pending) {
+    if (!pendingKinds.includes(entry.type)) pendingKinds.push(entry.type);
+  }
+  return {
+    key: prWatchFileKey(state.pr),
+    ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.detailObservedAt !== undefined
+      ? { detailObservedAt: state.detailObservedAt }
+      : {}),
+    ...(state.state !== undefined ? { state: state.state } : {}),
+    ...(state.checks !== undefined ? { checks: state.checks } : {}),
+    ...(evalState !== undefined
+      ? {
+          eval: {
+            ...(evalState.awaitingBaseline !== undefined
+              ? { awaitingBaseline: evalState.awaitingBaseline }
+              : {}),
+            ...(evalState.checksPending !== undefined
+              ? { checksPending: evalState.checksPending }
+              : {}),
+            ...(evalState.checksAwaitedSince !== undefined
+              ? { checksAwaitedSince: evalState.checksAwaitedSince }
+              : {}),
+            conflicting: evalState.conflicting,
+          },
+        }
+      : {}),
+    ended: state.endedWatch !== undefined,
+    pendingCount: pending.length,
+    pendingKinds,
+  };
+}
+
+/**
+ * Read-only diagnostics projection over the watch store. Never creates the
+ * directory, takes no mutex, and omits filesystem paths from its output.
+ */
+export async function listPrWatchDiagnostics(
+  watchDir: string,
+  options?: { now?: number; maxWatches?: number },
+): Promise<PrWatchDiagnosticsSnapshot> {
+  const maxWatches = Math.max(
+    0,
+    options?.maxWatches ?? PR_WATCH_DIAGNOSTICS_MAX_WATCHES,
+  );
+  const snapshot: PrWatchDiagnosticsSnapshot = {
+    v: 1,
+    now: new Date(options?.now ?? Date.now()).toISOString(),
+    watches: [],
+    unreadableCount: 0,
+    invalidCount: 0,
+    truncated: false,
+  };
+  let files: string[];
+  try {
+    files = await listPrWatchStateFiles(watchDir);
+  } catch {
+    return { ...snapshot, unavailable: true };
+  }
+  files.sort();
+  if (files.length > maxWatches) snapshot.truncated = true;
+  for (const fileName of files.slice(0, maxWatches)) {
+    if (!STATE_FILE_PATTERN.test(fileName)) {
+      snapshot.invalidCount += 1;
+      continue;
+    }
+    const read = await readPrWatchFile(path.join(watchDir, fileName));
+    if (read.kind === 'absent') continue;
+    if (read.kind === 'invalid') {
+      snapshot.invalidCount += 1;
+      continue;
+    }
+    if (read.kind === 'error') {
+      snapshot.unreadableCount += 1;
+      continue;
+    }
+    if (path.basename(prWatchFilePath(watchDir, read.state.pr)) !== fileName) {
+      snapshot.invalidCount += 1;
+      continue;
+    }
+    snapshot.watches.push(projectPrWatchDiagnostic(read.state));
+  }
+  snapshot.watches.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return snapshot;
+}
+
 const MAX_PR_WATCH_STATE_BYTES = 2 * 1024 * 1024;
 
 function prWatchRawDigest(raw: string): string {
