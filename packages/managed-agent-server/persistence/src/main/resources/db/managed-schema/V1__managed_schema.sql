@@ -1899,3 +1899,57 @@ CREATE TABLE ma_usage_rollup_hourly (
 
 CREATE INDEX idx_ma_usage_rollup_tenant_hour ON ma_usage_rollup_hourly (tenant_id, bucket_hour_ms);
 CREATE INDEX idx_ma_usage_rollup_tenant_ws_hour ON ma_usage_rollup_hourly (tenant_id, workspace_id, bucket_hour_ms);
+
+-- S4: managed-ops-audit
+
+CREATE TABLE ma_ops_audit_log (
+    audit_id VARCHAR(64) NOT NULL COMMENT 'Stable immutable identity of the platform operator audit entry.',
+    operator_principal VARCHAR(128) NOT NULL COMMENT 'Authenticated operator principal or source recorded for the mutation.',
+    action_kind VARCHAR(64) NOT NULL COMMENT 'Machine-readable operator mutation kind, such as HARNESS_DRAIN or TENANT_THROTTLE.',
+    target_scope VARCHAR(32) NOT NULL COMMENT 'Scope of the target entity, such as HARNESS or TENANT.',
+    target_id VARCHAR(128) NOT NULL COMMENT 'Identity of the mutated target entity.',
+    idempotency_key VARCHAR(128) NOT NULL COMMENT 'Caller-supplied idempotency key preventing duplicate mutations on retry.',
+    request_digest CHAR(71) NOT NULL COMMENT 'Canonical SHA-256 digest of the normalized mutation request.',
+    reason VARCHAR(512) NOT NULL COMMENT 'Human-readable operational reason supplied with the mutation.',
+    outcome VARCHAR(32) NOT NULL COMMENT 'Mutation outcome recorded when the audit row is written.',
+    result_json LONGTEXT NOT NULL COMMENT 'Serialized response payload replayed for matching idempotent retries.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_ops_audit_log_business_key UNIQUE (audit_id),
+    CONSTRAINT uk_ma_ops_audit_log_idempotency UNIQUE (action_kind, target_scope, target_id, idempotency_key),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_ops_audit_log_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Immutable platform operator mutation audit log and idempotency receipts.';
+
+CREATE INDEX idx_ma_ops_audit_target ON ma_ops_audit_log (target_scope, target_id, gmt_create);
+
+CREATE INDEX idx_ma_ops_audit_created ON ma_ops_audit_log (gmt_create);
+
+CREATE TABLE ma_ops_harness_drain (
+    instance_id VARCHAR(128) NOT NULL COMMENT 'Harness pool instance identity controlled by the drain override.',
+    is_draining TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether new Session and Turn admission should drain off this Harness instance.',
+    reason VARCHAR(512) NOT NULL COMMENT 'Most recent operational reason for the drain state change.',
+    operator_principal VARCHAR(128) NOT NULL COMMENT 'Authenticated operator principal that last updated this drain state.',
+    last_audit_id VARCHAR(64) NOT NULL COMMENT 'Audit log identity of the mutation that produced this state.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_ops_harness_drain_business_key UNIQUE (instance_id),
+    CONSTRAINT ck_ma_ops_harness_drain_boolean_values CHECK ((is_draining >= 0 AND is_draining <= 1)),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_ops_harness_drain_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Operator-managed Harness instance drain overrides.';
+
+CREATE TABLE ma_ops_tenant_throttle (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity subject to the temporary operator throttle override.',
+    max_active_turns INT UNSIGNED COMMENT 'Temporary active Turn cap for the tenant, or NULL when lifted.',
+    expires_at BIGINT UNSIGNED COMMENT 'Expiry time of the temporary throttle in Unix epoch milliseconds, or NULL when lifted.',
+    reason VARCHAR(512) NOT NULL COMMENT 'Most recent operational reason for the throttle state change.',
+    operator_principal VARCHAR(128) NOT NULL COMMENT 'Authenticated operator principal that last updated this throttle.',
+    last_audit_id VARCHAR(64) NOT NULL COMMENT 'Audit log identity of the mutation that produced this state.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_ops_tenant_throttle_business_key UNIQUE (tenant_id),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_ops_tenant_throttle_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Operator-managed temporary per-tenant admission throttle overrides.';
+
+CREATE INDEX idx_ma_ops_tenant_throttle_expiry ON ma_ops_tenant_throttle (expires_at);

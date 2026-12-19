@@ -101,7 +101,10 @@ class ManagedSchemaTest {
                             "bucket_hour_ms",
                             "workspace_id",
                             "source_kind",
-                            "model_key")));
+                            "model_key")),
+            Map.entry("ma_ops_audit_log", List.of("audit_id")),
+            Map.entry("ma_ops_harness_drain", List.of("instance_id")),
+            Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")));
 
     @Test
     void journalPackRangesRemainUniqueUntilRetired() throws Exception {

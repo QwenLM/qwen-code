@@ -350,15 +350,17 @@ public class SurfaceAdmissionAcceptanceTest {
     }
 
     public static Stream<SurfaceRegistry> everyRoute() {
-        // The client-files MCP leg and the Harness work routes carry no tenant
-        // context by design: the relay credential or the Harness token is
-        // their only admission (probed in the rule-class matrix), so a
-        // cross-tenant principal is not a meaningful probe.
+        // The client-files MCP leg, the Harness work routes, and the
+        // cluster-wide internal ops routes carry no tenant context by design:
+        // their relay, Harness, or loopback operator credential is their only
+        // admission (probed in the rule-class matrix), so a cross-tenant
+        // principal is not a meaningful probe.
         return Stream.of(SurfaceRegistry.values())
                 .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY
-                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON);
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON
+                        && !entry.template().startsWith("/internal/managed-ops/v1/"));
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -1876,6 +1878,8 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("slot", "0");
         variables.put("ordinal", "0");
         variables.put("requestId", "request-probe");
+        variables.put("instanceId", "harness-probe");
+        variables.put("tenantId", "tenant-probe");
         String path = entry.template();
         for (Map.Entry<String, String> variable : variables.entrySet()) {
             String placeholder = "{" + variable.getKey() + "}";

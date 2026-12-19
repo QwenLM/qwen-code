@@ -67,7 +67,11 @@ class ManagedSchemaTimeContractTest {
             "ma_hosted_cleanup_retry=claim_lease_until,gmt_create,gmt_modified",
             "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified",
             "ma_recovery_image=gmt_create",
-            "ma_tenant_quota=gmt_create,gmt_modified");
+            "ma_tenant_quota=gmt_create,gmt_modified",
+            "ma_usage_rollup_hourly=bucket_hour_ms,gmt_create,gmt_modified",
+            "ma_ops_audit_log=gmt_create",
+            "ma_ops_harness_drain=gmt_create,gmt_modified",
+            "ma_ops_tenant_throttle=expires_at,gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -93,7 +97,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(127, count);
+        assertEquals(136, count);
         assertAll(checks);
     }
 
