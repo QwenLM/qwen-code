@@ -16,23 +16,28 @@ import {
   toJson,
   toJsonl,
   toMarkdown,
-} from '../../ui/utils/export/index.js';
+} from '@qwen-code/serve/support/ui/utils/export/index.js';
 import {
   ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES,
   exportSessionTranscript,
 } from './session-export.js';
 
-vi.mock('../../ui/utils/export/index.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../ui/utils/export/index.js')>()),
-  collectSessionData: vi.fn(),
-  collectSessionMetadata: vi.fn(),
-  generateExportFilename: vi.fn(),
-  normalizeSessionData: vi.fn(),
-  toHtmlAsync: vi.fn(),
-  toJson: vi.fn(),
-  toJsonl: vi.fn(),
-  toMarkdown: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/ui/utils/export/index.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/ui/utils/export/index.js')
+    >()),
+    collectSessionData: vi.fn(),
+    collectSessionMetadata: vi.fn(),
+    generateExportFilename: vi.fn(),
+    normalizeSessionData: vi.fn(),
+    toHtmlAsync: vi.fn(),
+    toJson: vi.fn(),
+    toJsonl: vi.fn(),
+    toMarkdown: vi.fn(),
+  }),
+);
 
 const sessionId = '550e8400-e29b-41d4-a716-446655440000';
 const sessionData: ResumedSessionData = {

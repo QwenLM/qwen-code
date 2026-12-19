@@ -36,6 +36,7 @@ import {
 import {
   AUTOFIX_PR_WATCHES_CACHE_TTL_MS,
   clearAutofixPrWatchesCacheForTesting,
+  createRequestedCwdMatcher,
   COLD_WORKTREE_REVALIDATE_INTERVAL_MS,
   HOT_WORKTREE_GRACE_MS,
   listAutofixPrWatches,
@@ -52,6 +53,10 @@ const fsProbe = vi.hoisted(() => ({
     string,
     { ino: number; size: number; mtimeMs: number; ctimeMs: number }
   >(),
+}));
+
+const pathProbe = vi.hoisted(() => ({
+  relativeCalls: [] as Array<[string, string]>,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -71,6 +76,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const override = fsProbe.statOverrides.get(String(args[0]));
       if (override) return { isDirectory: () => true, ...override };
       return actual.stat(...args);
+    },
+  };
+});
+
+vi.mock('node:path', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:path')>();
+  return {
+    ...actual,
+    relative: (...args: Parameters<typeof actual.relative>) => {
+      pathProbe.relativeCalls.push([String(args[0]), String(args[1])]);
+      return actual.relative(...args);
     },
   };
 });
@@ -170,6 +186,7 @@ describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold 
     fsProbe.readdirCalls = [];
     fsProbe.statCalls = [];
     fsProbe.statOverrides.clear();
+    pathProbe.relativeCalls = [];
     extraDirs = [];
     root = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-scale-')));
     testHome = mkdtempSync(join(tmpdir(), 'autofix-scale-home-'));
@@ -881,5 +898,83 @@ describe('autofix-pr watches scale optimizations (incremental refresh, hot/cold 
     const refreshed = await listAutofixPrWatches(root);
     expect(refreshed.watches.map((w) => w.pr)).toEqual([63]);
     expect(fsProbe.readdirCalls).toContain(tmp);
+  });
+
+  it('requested-cwd matcher keeps the isPathWithinOrEqual direction without per-pair relative', () => {
+    const record = '/clone/wt-a';
+    // (a) equal and (b) requested cwd nested inside the record root match.
+    expect(createRequestedCwdMatcher([record])(record)).toBe(true);
+    expect(createRequestedCwdMatcher(['/clone/wt-a/sub'])(record)).toBe(true);
+    // (c) record root nested inside the requested cwd does NOT match (the
+    // shipped direction is cwd-inside-record only); (d) unrelated and
+    // prefix-sharing sibling cwds do not match either.
+    expect(createRequestedCwdMatcher(['/clone'])(record)).toBe(false);
+    expect(createRequestedCwdMatcher(['/elsewhere'])(record)).toBe(false);
+    expect(createRequestedCwdMatcher(['/clone/wt-a2'])(record)).toBe(false);
+    // Root ancestor, multi-cwd batches and the empty batch.
+    expect(createRequestedCwdMatcher(['/clone/wt-a/sub'])('/')).toBe(true);
+    expect(createRequestedCwdMatcher(['/x', '/clone/wt-a/sub'])(record)).toBe(
+      true,
+    );
+    expect(createRequestedCwdMatcher([])(record)).toBe(false);
+  });
+
+  it('warm batch serves every member from the shared clone view without per-pair path.relative', async () => {
+    const t0 = Date.now();
+    let clock = t0;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    mkdirSync(join(root, '.qwen', 'tmp'), { recursive: true });
+    writeState(
+      join(root, '.qwen', 'tmp', 'autofix-pr-7-state.json'),
+      watchState({ prNumber: 7, worktreePath: root }),
+    );
+    const dormantAgeMs = HOT_WORKTREE_GRACE_MS + 60_000;
+    const coldWts = Array.from({ length: 12 }, (_, i) =>
+      addLinkedWorktree(`warm-${i}`, { ageMs: dormantAgeMs }),
+    );
+    const app = express();
+    app.use(express.json());
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', root),
+      ...coldWts.map((wt, i) => makeRuntime(`warm-${i}`, wt)),
+    ]);
+    registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+      workspaceRegistry: registry,
+    });
+    const members = ['primary', ...coldWts.map((_, i) => `warm-${i}`)];
+
+    const first = await request(app)
+      .post('/autofix-pr/watches')
+      .send({ workspaces: members });
+    expect(first.status).toBe(200);
+    const firstPrs = first.body.clones[root].watches.map(
+      (w: { pr: number }) => w.pr,
+    );
+    expect(firstPrs).toEqual([7]);
+
+    // Warm poll inside the cold window with no filesystem change: every member
+    // is served from the cached clone view, and containment is resolved via the
+    // ancestor set rather than a path.relative per record x requested cwd.
+    clock = t0 + 1_000;
+    pathProbe.relativeCalls = [];
+    const second = await request(app)
+      .post('/autofix-pr/watches')
+      .send({ workspaces: members });
+    expect(second.status).toBe(200);
+    expect(
+      second.body.clones[root].watches.map((w: { pr: number }) => w.pr),
+    ).toEqual(firstPrs);
+    for (const ws of second.body.workspaces) {
+      expect(ws.available).toBe(true);
+      expect(ws.cloneKey).toBe(root);
+    }
+    const perPair = pathProbe.relativeCalls.filter(
+      ([a, b]) => a.startsWith(root) && b.startsWith(root),
+    );
+    // O(N+R) ceiling, far below the O(N*R) per-pair fan-out it replaces.
+    expect(perPair.length).toBeLessThanOrEqual(
+      members.length + coldWts.length + 1,
+    );
   });
 });

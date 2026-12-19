@@ -259,6 +259,17 @@ describe('autofix_pr tool messages', () => {
       text(finish('done', { pushed: true, sha: SHA, replied: true })),
     ).toBe('pushed 685bd95 · replied');
     expect(
+      text(
+        view('push', 20820, {
+          kind: 'push',
+          pushed: false,
+          adopted: true,
+          action: null,
+          sha: SHA,
+        }),
+      ),
+    ).toBe('already on remote: 685bd95');
+    expect(
       text(finish('done', { replied: true, discardedChanges: true })),
     ).toBe('not pushed · discarded uncommitted changes · replied');
     expect(text(sync({ discardedChanges: true }))).toBe(

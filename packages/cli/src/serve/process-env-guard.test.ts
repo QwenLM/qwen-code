@@ -164,6 +164,20 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/hosted-settings-cache.ts',
+    {
+      reason:
+        'Hosted Harness settings caching validates the process-scoped settings root overrides (QWEN_HOME, QWEN_RUNTIME_DIR, QWEN_CODE_SYSTEM_SETTINGS_PATH, QWEN_CODE_SYSTEM_DEFAULTS_PATH) and snapshots any $VAR/${VAR} placeholders referenced in the loaded system/user settings, mirroring loadSettings() which resolves placeholders against the daemon process environment.',
+      accesses: {
+        'computed:name': 2,
+        'key:QWEN_CODE_SYSTEM_DEFAULTS_PATH': 1,
+        'key:QWEN_CODE_SYSTEM_SETTINGS_PATH': 1,
+        'key:QWEN_HOME': 1,
+        'key:QWEN_RUNTIME_DIR': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/hosted-workspace-tool-turn.ts',
     {
       reason:

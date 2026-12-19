@@ -117,11 +117,18 @@
 - 新建独立组件 `packages/web-shell/client/components/managed/ManagedLocalOpsCard.tsx`、配套样式模块 `ManagedLocalOpsCard.module.css` 及支持 transcript stub 剥离的多语言目录 `managed-local-ops-messages.ts` / `.transcript-stub.ts`（完整覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 5 种语言），注册进 `vite.lib.config.ts` 并接入各语言 catalog。`/managed/local/ops` 的 DTO 统一定义在 `@qwen-code/sdk/daemon` 并由 CLI 生产端与 WebShell 消费端共同导入。卡片表面色使用 `--secondary`（在明暗主题均不同于 `--card`），等宽日志 `<pre>` 同时设置 `dir="ltr"` 与 `direction: ltr; unicode-bidi: isolate`，保证 RTL 语言下日志仍可正常阅读。
 - 在 `DaemonStatusDialog.tsx` 的总览标签页以最小接线挂载（仅当 `managedLocalOpsEnabled` 为真时渲染，默认读取 `hasManagedAppMarker()`，并由 `App.tsx` 在 `managedAgentProvider` 激活时传入），对普通非 Managed Daemon 零额外请求。
 - 功能包含：
-  - 整体健康状态徽标与手动刷新按钮；
-  - Java 控制面 readiness 与组件摘要、Hosted Harness `state`/`pollStatus`/`pid`；
-  - 数据目录（含部分统计披露）、H2 数据库、日志体积与磁盘余量；
-  - 持久化 runtime worker 存活摘要（含截断披露）与门控后的 SQL writer 租约接管倒计时提示；
+  - 整体健康状态徽标、Managed 栈总内存（RSS）标签与手动刷新按钮；
+  - Java 控制面 readiness、组件状态、脱敏后的非 UP 组件详情与 Java RSS；
+  - Hosted Harness `state`/`pollStatus`/`pid`/RSS、`bootId` 与已落盘的 `suspension` 挂起/冷启动计数（非零异常计数高亮提示）；
+  - 存储分项（`database`、`logs`、`workspaces`、`backups`、`runtime`、部分统计披露、磁盘余量）及 `storage-meta.json` 中的 H2 备份摘要（备份份数、最近备份时间/原因、上次成功 CLI 版本）；
+  - 持久化 runtime worker 存活摘要（含存活 Worker 总 RSS、单 Worker RSS 与启动时间悬浮提示、截断披露）与门控后的 SQL writer 租约接管倒计时提示；
+  - 紧凑的运行配置与资源子卡（Managed 总 RSS、审批模式、模型目录数与默认模型、Java 版本与来源、Server JAR 指纹与 CLI 版本、本地 MCP/Hook manifest 桥接状态）；
   - 按需拉取 `server.log` / `harness.log` 尾部日志（含来源 `aria-pressed` 状态、刷新、复制与截断/脱敏提示）。
+- **Daemon Status 主干深度联动（`managed-local-ops-diagnostics.ts`、`DaemonStatusDialog.tsx`、`daemon-status-export.ts`、`useAppDaemonHealth.ts`）：**
+  - 将 Managed 本地栈状态与推导出的 `managed_local_*` 问题项合并至 `DaemonStatusDialog` 顶部 `effectiveStatus` 总状态徽标与 Issues 卡片（支持一键跳转到 `data-daemon-section="managed-local"`），避免 Java/Harness 异常时顶部仍显示绿色 `OK`。
+  - 使 `/managed/local/ops/status` 静默轮询与弹窗 5 秒自动刷新同步（在途请求去重、遵守暂停与标签页可见性、404 自动停止）。
+  - 在「复制诊断（Copy diagnostics）」剪贴板导出中追加脱敏后的 `Local Managed runtime:` 完整分段。
+  - 在本地融合 Managed 应用（存在 `meta[name="qwen-managed-app"]` 标记）下，即便处于 `managedMode` 也保持侧边栏健康指示灯与「设置 -> Daemon 状态」跳转可用，同时不影响无该标记的远程/通用 `managedAgentProvider` 隔离语义。
 
 ## 6. 验收标准
 
