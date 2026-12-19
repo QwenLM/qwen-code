@@ -664,8 +664,10 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
       ).toBeTruthy();
       expect(document.activeElement).toBe(connectionsNavBtn);
 
-      // Excluding builtin:local-control keeps the Daemon category alive via
-      // survivingDaemonSetting, proving the toolbar itself is gated by item visibility.
+      // Excluding builtin:local-control keeps the Daemon category alive,
+      // proving the toolbar itself is gated by item visibility. Its only
+      // setting is user-only, so the Workspace tab renders no row for it and
+      // the badge reads 0 rather than the category disappearing.
       const excluded = renderPanel(
         makeState([boolSetting(), survivingDaemonSetting], vi.fn()),
         {
@@ -679,7 +681,8 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
         excluded.querySelectorAll<HTMLButtonElement>('nav button'),
       ).find((btn) => btn.textContent?.startsWith('Daemon'));
       expect(daemonNavBtn?.getAttribute('aria-current')).toBe('page');
-      expect(excluded.textContent).toContain('Max Sessions');
+      expect(daemonNavBtn?.textContent).toContain('0');
+      expect(excluded.textContent).not.toContain('Max Sessions');
       expect(
         excluded.querySelector('[data-testid="daemon-settings-links"]'),
       ).toBeNull();

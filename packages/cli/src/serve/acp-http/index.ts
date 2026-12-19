@@ -8,14 +8,12 @@ import type { IncomingMessage } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import type { Application, Request, Response } from 'express';
-import { WebSocketServer, type WebSocket } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import {
   singleTokenCredentials,
@@ -35,6 +33,7 @@ import {
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
 import type { DeviceFlowRegistry } from '../auth/device-flow.js';
+import type { AuthenticatedBrowserSession } from '../remote-oauth/types.js';
 import {
   originIsExplicitlyAllowed,
   type ParsedAllowOriginPatterns,
@@ -613,6 +612,8 @@ export interface AcpHttpMountSnapshot {
   connectionCount: number;
   wsStreams: number;
   preAttachGuardFailures: number;
+  /** Number of live ACP child shards currently serving this workspace mount. */
+  activeAcpChildren?: number;
 }
 
 export interface AcpHttpConnectionDiagnostic extends AcpConnectionDiagnostic {
@@ -942,6 +943,9 @@ export function mountAcpHttp(
             sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
           };
     },
+    undefined,
+    (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
+    opts.workspaceRegistry,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1468,6 +1472,8 @@ export function mountAcpHttp(
       rt.provenance === 'live-conversation'
         ? opts.standaloneSessionService
         : undefined,
+      (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
+      opts.workspaceRegistry,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {
@@ -1733,12 +1739,7 @@ export function mountAcpHttp(
           socket.destroy();
           return;
         }
-      } else if (
-        // Java terminal tickets must not inherit an authenticated bind's
-        // relaxed Host check.
-        fromLoopback &&
-        (managedTerminalUpgrade !== undefined || !authenticatedRemoteBind)
-      ) {
+      } else if (fromLoopback && !authenticatedRemoteBind) {
         const allowed = new Set([
           `localhost:${localPort}`,
           `127.0.0.1:${localPort}`,
@@ -1774,6 +1775,10 @@ export function mountAcpHttp(
       // to 127.0.0.1 carry the external origin, so this check must apply
       // to loopback too (CSWSH defence).
       const origin = req.headers['origin'];
+      const trustedOAuthOrigin = upgradeCredentials.trustedBrowserOrigin?.(
+        upgradeListenerIdentity,
+      );
+      let isSameOriginForCookie = false;
       if (origin) {
         try {
           const isLoopbackOrigin = isSameLoopbackOrigin(
@@ -1797,13 +1802,18 @@ export function mountAcpHttp(
           const isPrimaryOrigin =
             authenticatedRemoteBind &&
             new URL(`${scheme}://${host}`).origin === origin;
+          const isOAuthPublicOrigin =
+            trustedOAuthOrigin !== undefined && origin === trustedOAuthOrigin;
+          isSameOriginForCookie =
+            isLoopbackOrigin || isPrimaryOrigin || isOAuthPublicOrigin;
           const allowed =
             upgradeListenerIdentity.kind === 'remote-access'
               ? upgradeListenerIdentity.allowedOrigins?.allows(origin) === true
               : isLoopbackOrigin ||
                 isAllowlistedOrigin ||
                 isListenerOrigin ||
-                isPrimaryOrigin;
+                isPrimaryOrigin ||
+                isOAuthPublicOrigin;
           if (!allowed) {
             logReject(`origin-not-allowed ${origin}`);
             socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
@@ -1819,7 +1829,10 @@ export function mountAcpHttp(
       }
 
       if (managedTerminalUpgrade) {
-        if (upgradeListenerIdentity.kind !== 'primary' || !fromLoopback) {
+        if (
+          upgradeListenerIdentity.kind !== 'primary' ||
+          (!fromLoopback && !authenticatedRemoteBind)
+        ) {
           logReject('managed-terminal-primary-loopback-required');
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
@@ -1843,10 +1856,12 @@ export function mountAcpHttp(
       // the subprotocol path would be a way around the scoping that
       // `bearerAuth` enforces for plain HTTP.
       let desktopRelayClaim: DesktopRelayCredentialClaim | undefined;
+      let browserSession: AuthenticatedBrowserSession | undefined;
       if (!upgradeCredentials.isOpen(upgradeListenerIdentity)) {
         // Accept the token from `Authorization` (non-browser clients) or the
         // `qwen-bearer.*` subprotocol (browsers, which can't set Authorization
-        // on a WebSocket). Hash-compare in constant time, same posture as REST.
+        // on a WebSocket), or an OAuth browser session cookie paired with a
+        // verified same-origin `Origin` header (CSWSH defense).
         const presented = extractUpgradeBearer(req);
         desktopRelayClaim =
           presented && upgradeListenerIdentity.kind === 'primary'
@@ -1855,11 +1870,24 @@ export function mountAcpHttp(
                 rawPath,
               )
             : undefined;
-        if (
-          !presented ||
-          (!desktopRelayClaim &&
-            !upgradeCredentials.verify(presented, upgradeListenerIdentity))
-        ) {
+        let authenticated = Boolean(desktopRelayClaim);
+        if (!authenticated && presented) {
+          if (
+            upgradeCredentials.allowsBearer?.(upgradeListenerIdentity) !== false
+          ) {
+            authenticated = upgradeCredentials.verify(
+              presented,
+              upgradeListenerIdentity,
+            );
+          }
+        } else if (!authenticated && !presented && isSameOriginForCookie) {
+          browserSession = upgradeCredentials.verifyBrowserSession?.(
+            req.headers.cookie,
+            upgradeListenerIdentity,
+          );
+          authenticated = Boolean(browserSession);
+        }
+        if (!authenticated) {
           logReject('auth-mismatch');
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
@@ -1872,9 +1900,57 @@ export function mountAcpHttp(
         return;
       }
 
+      let browserSessionWs: WebSocket | undefined;
+      let browserSessionRevoked = false;
+      let unregisterBrowserSessionConnection: (() => void) | undefined;
+      // Send the 4401 Close frame, then force teardown if the peer never
+      // completes the Close handshake. Without this a revoked session keeps
+      // its socket, ACP connection and admission slot for ws's default 30s
+      // close timeout. The grace timer is unref'd and cleared on close.
+      const teardownRevokedWs = (ws: WebSocket): void => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(4401, 'Session revoked');
+          const timer = setTimeout(() => ws.terminate(), 1_000);
+          timer.unref?.();
+          ws.once('close', () => clearTimeout(timer));
+        } else if (ws.readyState === WebSocket.CONNECTING) {
+          socket.destroy();
+        }
+      };
+      if (browserSession) {
+        unregisterBrowserSessionConnection =
+          upgradeCredentials.registerBrowserSessionConnection?.(
+            browserSession.id,
+            () => {
+              browserSessionRevoked = true;
+              const ws = browserSessionWs;
+              if (!ws) {
+                socket.destroy();
+                return;
+              }
+              teardownRevokedWs(ws);
+            },
+            upgradeListenerIdentity,
+          );
+        if (unregisterBrowserSessionConnection) {
+          socket.once('close', unregisterBrowserSessionConnection);
+        }
+      }
+      const bindBrowserSessionWs = (ws: WebSocket): void => {
+        if (!browserSession) return;
+        browserSessionWs = ws;
+        if (unregisterBrowserSessionConnection) {
+          ws.once('close', unregisterBrowserSessionConnection);
+        }
+        if (browserSessionRevoked) {
+          teardownRevokedWs(ws);
+        }
+      };
+
       // ── /cdp branch: hand the upgraded socket to the CDP-tunnel glue ──
       if (isCdpPath) {
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+          bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
             return;
@@ -1923,6 +1999,7 @@ export function mountAcpHttp(
           return;
         }
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+          bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
             return;
@@ -2036,6 +2113,7 @@ export function mountAcpHttp(
       }
 
       wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+        bindBrowserSessionWs(ws);
         if (disposed) {
           ws.close(1012, 'Server shutting down');
           return;
@@ -2123,6 +2201,11 @@ export function mountAcpHttp(
         async function handleWsMessage(
           rawData: Buffer | string,
         ): Promise<void> {
+          // A revoked session must not keep driving ACP work while the Close
+          // handshake (or the forced-teardown grace timer) is still pending.
+          if (browserSessionRevoked) {
+            return;
+          }
           if (disposed) {
             ws.close(1012, 'Server shutting down');
             return;

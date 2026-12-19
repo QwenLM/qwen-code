@@ -607,4 +607,190 @@ describe('real-file scan-cap omission diagnostics', () => {
       ).toHaveLength(205);
     },
   );
+
+  it.each(['project', 'user', 'team'] as const)(
+    'names validation-skipped %s topic files in MEMORY.md instead of silently omitting them',
+    async (scope) => {
+      const root =
+        scope === 'project'
+          ? getAutoMemoryRoot(projectRoot)
+          : scope === 'user'
+            ? getUserAutoMemoryRoot()
+            : getTeamAutoMemoryRoot(projectRoot);
+      await fs.mkdir(path.join(root, 'tool_experience'), { recursive: true });
+      await fs.writeFile(
+        path.join(root, 'tool_experience', 'dropped.md'),
+        '---\nname: Dropped\ndescription: Category used as type\ntype: tool_experience\ncategory: tool_experience\n---\nBody',
+      );
+      await fs.writeFile(
+        path.join(root, 'kept.md'),
+        '---\nname: Kept\ndescription: Indexed entry\ntype: reference\n---\nBody',
+      );
+
+      const index =
+        scope === 'project'
+          ? await rebuildManagedAutoMemoryIndex(projectRoot)
+          : scope === 'user'
+            ? await rebuildUserAutoMemoryIndex()
+            : (await rebuildTeamAutoMemoryIndex(projectRoot))!;
+
+      expect(entries(index)).toEqual(['- [Kept](kept.md) — Indexed entry']);
+      expect(index).toContain(SCAN_NOTICE_START);
+      expect(index).toContain(
+        'Skipped 1 topic file with invalid frontmatter: "tool_experience/dropped.md" (invalid type "tool_experience" (category, not type)). Valid types: user, feedback, project, reference.',
+      );
+      expect(index.length - index.indexOf(SCAN_NOTICE_START)).toBeLessThan(
+        1024,
+      );
+      expect(buildManagedAutoMemoryPrompt('/tmp/memory', index)).toContain(
+        index,
+      );
+      expect(await fs.readFile(path.join(root, 'MEMORY.md'), 'utf8')).toBe(
+        index,
+      );
+    },
+  );
+
+  it('emits a clean notice when every topic file in the root is unindexable and bounds long lists', async () => {
+    const userRoot = getUserAutoMemoryRoot();
+    await fs.mkdir(userRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(userRoot, 'a.md'),
+      '---\nname: A\ntype: common_pitfall\n---\nBody',
+    );
+    await fs.writeFile(path.join(userRoot, 'b.md'), '---\nname: B\n---\nBody');
+    await fs.writeFile(path.join(userRoot, 'c.md'), 'Plain markdown note');
+    await fs.writeFile(
+      path.join(userRoot, 'd.md'),
+      '---\nname: D\ntype: invalid\n',
+    );
+
+    const index = await rebuildUserAutoMemoryIndex();
+    expect(entries(index)).toEqual([]);
+    expect(
+      index.startsWith('> WARNING: MEMORY.md does not list every topic file.'),
+    ).toBe(true);
+    expect(index).toContain(
+      'Skipped 4 topic files with invalid frontmatter: "a.md" (invalid type "common_pitfall" (category, not type)), "b.md" (missing type), "c.md" (missing frontmatter), +1 more. Valid types: user, feedback, project, reference.',
+    );
+    expect(index).not.toContain('\n');
+    expect(buildManagedAutoMemoryPrompt('/tmp/memory', index)).toContain(index);
+  });
+
+  it('keeps the combined notice within 1024 chars when budget, scan-cap, and invalid-frontmatter omissions coincide', () => {
+    const docs = Array.from({ length: 205 }, (_, i) => ({
+      ...doc(i),
+      title: `Long Topic Title Number ${String(i).padStart(3, '0')} ${'x'.repeat(40)}`,
+    }));
+    const skipped = Array.from({ length: 5 }, (_, i) => ({
+      relativePath: `tool_experience/very-long-invalid-topic-filename-${i}-${'a'.repeat(40)}.md`,
+      issue: {
+        kind: 'type-invalid' as const,
+        rawType: 'tool_experience',
+        isCategory: true,
+      },
+    }));
+
+    const index = buildManagedAutoMemoryIndex(
+      docs.slice(0, 200),
+      undefined,
+      docs.slice(200),
+      true,
+      skipped,
+    );
+    const noticeStart = index.lastIndexOf(NOTICE_START);
+    expect(noticeStart).toBeGreaterThan(0);
+    const notice = index.slice(noticeStart);
+    expect(notice.length).toBeLessThanOrEqual(1024);
+    expect(notice).toContain('Skipped 5 topic files with invalid frontmatter');
+    expect(index.length).toBeLessThanOrEqual(25_000);
+    const prompt = buildManagedAutoMemoryPrompt('/tmp/memory', index);
+    expect(prompt).toContain(notice);
+    expect(prompt).not.toContain('Only part of it was loaded.');
+  });
+
+  it('sanitizes control, markdown-link, and bidi characters in skipped-file notices', () => {
+    const index = buildTeamAutoMemoryIndex(
+      [],
+      [],
+      [
+        {
+          relativePath: 'bad/`code`\n](https://evil.test)\u202efile.md',
+          issue: {
+            kind: 'type-invalid',
+            rawType: 'evil\n`type`](link)\u202e',
+            isCategory: false,
+          },
+        },
+      ],
+    );
+    expect(index).not.toContain('\n');
+    expect(index).not.toContain('`');
+    expect(index).not.toContain('](');
+    expect(index).not.toContain('\u202e');
+    expect(index).toContain('Skipped 1 topic file with invalid frontmatter:');
+  });
+
+  it('defangs a quote in a skipped path so one file cannot forge a second entry', () => {
+    const index = buildTeamAutoMemoryIndex(
+      [],
+      [],
+      [
+        {
+          relativePath: 'q" (missing type), "notes.md',
+          issue: { kind: 'frontmatter-missing' },
+        },
+      ],
+    );
+    expect(index).not.toContain('\n');
+    expect(index.match(/"/g)).toHaveLength(2);
+    expect(index).toContain(
+      `"q' (missing type), 'notes.md" (missing frontmatter)`,
+    );
+  });
+
+  it('prints the whole category name the notice tells callers to reuse', () => {
+    const index = buildManagedAutoMemoryIndex([], undefined, [], false, [
+      {
+        relativePath: 'tool_experience/x.md',
+        issue: {
+          kind: 'type-invalid',
+          rawType: 'environment_configuration',
+          isCategory: true,
+        },
+      },
+    ]);
+    expect(index).toContain(
+      '"tool_experience/x.md" (invalid type "environment_configuration" (category, not type))',
+    );
+  });
+
+  it('keeps an ordinary-length skipped path whole so the locator still finds the file', () => {
+    const relativePath =
+      'feedback/use-pnpm-instead-of-npm-for-workspace-installs.md';
+    const index = buildManagedAutoMemoryIndex([], undefined, [], false, [
+      { relativePath, issue: { kind: 'frontmatter-missing' } },
+    ]);
+    expect(index).toContain(`"${relativePath}" (missing frontmatter)`);
+  });
+
+  it('names validation-skipped topic files on the arbitrary-root rebuild entry point', async () => {
+    const root = getUserAutoMemoryRoot();
+    await fs.mkdir(path.join(root, 'tool_experience'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'tool_experience', 'dropped.md'),
+      '---\nname: Dropped\ndescription: Category used as type\ntype: tool_experience\ncategory: tool_experience\n---\nBody',
+    );
+    await fs.writeFile(
+      path.join(root, 'kept.md'),
+      '---\nname: Kept\ndescription: Indexed entry\ntype: reference\n---\nBody',
+    );
+
+    const index = await rebuildAutoMemoryIndexAtRoot(root, 'user');
+
+    expect(entries(index)).toEqual(['- [Kept](kept.md) — Indexed entry']);
+    expect(index).toContain(
+      'Skipped 1 topic file with invalid frontmatter: "tool_experience/dropped.md" (invalid type "tool_experience" (category, not type)). Valid types: user, feedback, project, reference.',
+    );
+  });
 });

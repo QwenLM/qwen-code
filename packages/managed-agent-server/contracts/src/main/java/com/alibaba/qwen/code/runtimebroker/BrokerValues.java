@@ -110,7 +110,7 @@ public final class BrokerValues {
     /**
      * A Runtime instance or lease identity stored in a VARCHAR(128) column
      * (runtime_instance_id, runtime_lease_id). Dynamic placements mint the
-     * binding id (<=128) or a UUID(36); static operator slugs are shorter.
+     * binding id ({@code <=128}) or a UUID(36); static operator slugs are shorter.
      * PAD SPACE collations fold trailing spaces, so two distinct ids would
      * compare equal; the boundary refuses them rather than relying on the
      * column to preserve exactness.

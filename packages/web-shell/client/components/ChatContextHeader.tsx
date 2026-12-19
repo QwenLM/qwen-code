@@ -1,18 +1,27 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CalendarClockIcon,
   CornerUpLeftIcon,
+  EllipsisIcon,
   FolderClosedIcon,
   GaugeIcon,
   LayoutListIcon,
   LayersIcon,
   PackageIcon,
   PanelRightIcon,
+  QrCodeIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
 import styles from './ChatContextHeader.module.css';
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu';
 import {
   Tooltip,
   TooltipContent,
@@ -72,8 +81,15 @@ export function buildArtifactsHeaderEntry(options: {
 
 interface ChatContextHeaderProps {
   content: ReactNode;
+  /** Optional status content placed beside the title on wide layouts. */
+  secondaryContent?: ReactNode;
   /** Parent session breadcrumb for derived child sessions; hidden when omitted. */
   parentSession?: ChatContextHeaderParentSession;
+  /**
+   * Stacked-session entry rendered beside the title, after the parent
+   * breadcrumb when there is one; hidden when omitted.
+   */
+  stackEntry?: ReactNode;
   /** Names where the chat runs, beside the actions; hidden when omitted. */
   location?: ReactNode;
   /**
@@ -122,13 +138,20 @@ interface ChatContextHeaderProps {
   scheduledTaskNextRunAt?: number | null;
   /** Opens the environment panel's scheduled-tasks section; hidden when omitted. */
   onOpenScheduledTasks?: () => void;
+  compactActions?: boolean;
+  renderMobileAccess?: (
+    className: string,
+    menu?: { anchor: HTMLButtonElement; close: () => void },
+  ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
 }
 
 export function ChatContextHeader({
   content,
+  secondaryContent,
   parentSession,
+  stackEntry,
   location,
   workspaceName,
   workspacePath,
@@ -150,9 +173,44 @@ export function ChatContextHeader({
   scheduledTaskActiveCount,
   scheduledTaskNextRunAt,
   onOpenScheduledTasks,
+  compactActions,
+  renderMobileAccess,
   renderLeadingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
+  const header = useRef<HTMLElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const afterMenuClose = useRef<'qr' | 'artifacts' | null>(null);
+  const [qrAnchor, setQrAnchor] = useState<HTMLButtonElement | null>(null);
+  const [narrow, setNarrow] = useState(true);
+  const canShowQrMenu = compactActions && Boolean(renderMobileAccess);
+  const measureArtifacts = compactActions && Boolean(onOpenArtifacts);
+  useLayoutEffect(() => {
+    if (!canShowQrMenu) setQrAnchor(null);
+  }, [canShowQrMenu]);
+  useLayoutEffect(() => {
+    if (!measureArtifacts || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width < 340);
+    });
+    observer.observe(header.current!);
+    return () => observer.disconnect();
+  }, [measureArtifacts]);
+  const panels = [
+    {
+      icon: LayersIcon,
+      label: t('contextUsage.title'),
+      open: onOpenContextUsage,
+    },
+    { icon: GaugeIcon, label: t('tokenUsage.open'), open: onOpenTokenUsage },
+    {
+      icon: PanelRightIcon,
+      label: t('chatHeader.toggleRightPanel'),
+      open: rightPanelAvailable ? onToggleRightPanel : undefined,
+      pressed: rightPanelOpen,
+      className: 'rtl:-scale-x-100',
+    },
+  ].filter((panel) => panel.open);
   const hasActiveScheduledCountdown =
     Boolean(onOpenScheduledTasks) &&
     (scheduledTaskCount ?? 0) > 0 &&
@@ -175,6 +233,26 @@ export function ChatContextHeader({
             : `${t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })} · ${t('environment.scheduledTasks.nextRun', { when: scheduledCountdown })}`
           : t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })
       : undefined;
+  const showArtifacts =
+    onOpenArtifacts &&
+    artifactCount != null &&
+    (artifactCount > 0 || (rightPanelOpen && artifactsTabActive));
+  const foldArtifacts = compactActions && narrow && showArtifacts;
+  const showTasks = onOpenScheduledTasks && scheduledEntryLabel;
+  const useMenu =
+    compactActions &&
+    (panels.length > 1 ||
+      environmentAvailable ||
+      showTasks ||
+      foldArtifacts ||
+      renderMobileAccess);
+  const activity = environmentAvailable && environmentRunning && (
+    <span
+      className={styles.activityDot}
+      data-testid="chat-header-environment-activity"
+      aria-hidden="true"
+    />
+  );
   const workspaceLabel = workspaceName ?? t('sidebar.noWorkspace');
   const WorkspaceIcon = onOpenFiles ? 'button' : 'span';
   const workspaceAriaLabel = workspaceName
@@ -182,7 +260,12 @@ export function ChatContextHeader({
     : workspaceLabel;
 
   return (
-    <header className={styles.header} data-testid="chat-context-header">
+    <header
+      ref={header}
+      data-compact={compactActions || undefined}
+      className={styles.header}
+      data-testid="chat-context-header"
+    >
       {!hideWorkspaceIcon && (
         <TooltipProvider delayDuration={300}>
           <Tooltip>
@@ -217,70 +300,94 @@ export function ChatContextHeader({
           </Tooltip>
         </TooltipProvider>
       )}
-      <div className={styles.content}>
-        {parentSession && content ? (
-          <div className={styles.titleLine}>
-            {parentSession.onOpen ? (
-              <button
-                type="button"
-                className={styles.parentBreadcrumb}
-                data-testid="chat-header-parent-session"
-                aria-label={
-                  parentSession.hasResolvedName === false
-                    ? t('sidebar.parentSession')
-                    : t('chatHeader.backToParentSession', {
-                        name: parentSession.label,
-                      })
-                }
-                title={
-                  parentSession.hasResolvedName === false
-                    ? t('sidebar.parentSession')
-                    : t('chatHeader.backToParentSession', {
-                        name: parentSession.label,
-                      })
-                }
-                onClick={parentSession.onOpen}
-              >
-                <CornerUpLeftIcon
-                  className="rtl:-scale-x-100"
-                  aria-hidden="true"
-                />
-                <span className={styles.parentBreadcrumbLabel}>
-                  {parentSession.label}
-                </span>
-              </button>
-            ) : (
-              <span
-                className={styles.parentBreadcrumbReadOnly}
-                data-testid="chat-header-parent-session-readonly"
-                title={parentSession.label}
-              >
-                <CornerUpLeftIcon
-                  className="rtl:-scale-x-100"
-                  aria-hidden="true"
-                />
-                <span className={styles.parentBreadcrumbLabel}>
-                  {parentSession.label}
-                </span>
-              </span>
-            )}
-            <span className={styles.breadcrumbSeparator} aria-hidden="true">
-              /
-            </span>
-            <span className={styles.titleText}>{content}</span>
-          </div>
-        ) : (
-          content
-        )}
+      <div
+        className={`${styles.content}${
+          secondaryContent ? ` ${styles.contentWithSecondary}` : ''
+        }`}
+      >
+        <div className={styles.primaryContent}>
+          {(parentSession || stackEntry) && content ? (
+            <div className={styles.titleLine}>
+              {parentSession ? (
+                <>
+                  {parentSession.onOpen ? (
+                    <button
+                      type="button"
+                      className={styles.parentBreadcrumb}
+                      data-testid="chat-header-parent-session"
+                      aria-label={
+                        parentSession.hasResolvedName === false
+                          ? t('sidebar.parentSession')
+                          : t('chatHeader.backToParentSession', {
+                              name: parentSession.label,
+                            })
+                      }
+                      title={
+                        parentSession.hasResolvedName === false
+                          ? t('sidebar.parentSession')
+                          : t('chatHeader.backToParentSession', {
+                              name: parentSession.label,
+                            })
+                      }
+                      onClick={parentSession.onOpen}
+                    >
+                      <CornerUpLeftIcon
+                        className="rtl:-scale-x-100"
+                        aria-hidden="true"
+                      />
+                      <span className={styles.parentBreadcrumbLabel}>
+                        {parentSession.label}
+                      </span>
+                    </button>
+                  ) : (
+                    <span
+                      className={styles.parentBreadcrumbReadOnly}
+                      data-testid="chat-header-parent-session-readonly"
+                      title={parentSession.label}
+                    >
+                      <CornerUpLeftIcon
+                        className="rtl:-scale-x-100"
+                        aria-hidden="true"
+                      />
+                      <span className={styles.parentBreadcrumbLabel}>
+                        {parentSession.label}
+                      </span>
+                    </span>
+                  )}
+                  <span
+                    className={styles.breadcrumbSeparator}
+                    aria-hidden="true"
+                  >
+                    /
+                  </span>
+                </>
+              ) : null}
+              <span className={styles.titleText}>{content}</span>
+              {stackEntry}
+            </div>
+          ) : (
+            content
+          )}
+        </div>
+        {secondaryContent ? (
+          <div className={styles.secondaryContent}>{secondaryContent}</div>
+        ) : null}
       </div>
       {location && (
-        <div className="me-2 flex min-w-0 max-w-[40%] shrink items-center">
+        <div className={styles.location} data-testid="chat-header-location">
           {location}
         </div>
       )}
       <div className={styles.actions}>
         {renderLeadingAction?.(styles.action)}
-        {environmentAvailable && (
+        {(!compactActions || qrAnchor) &&
+          renderMobileAccess?.(
+            styles.action,
+            compactActions && qrAnchor
+              ? { anchor: qrAnchor, close: () => setQrAnchor(null) }
+              : undefined,
+          )}
+        {environmentAvailable && !useMenu && (
           <button
             type="button"
             className={styles.action}
@@ -291,93 +398,151 @@ export function ChatContextHeader({
             onClick={onToggleEnvironment}
           >
             <LayoutListIcon />
-            {environmentRunning && (
-              <span
-                className={styles.activityDot}
-                data-testid="chat-header-environment-activity"
-                aria-hidden="true"
-              />
-            )}
+            {activity}
           </button>
         )}
-        {onOpenContextUsage && (
+        {useMenu ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              ref={more}
+              data-testid="chat-header-more-actions"
+              data-web-shell-environment-menu={
+                environmentAvailable || undefined
+              }
+              className={styles.action}
+              aria-label={t('sidebar.moreActions')}
+              title={t('sidebar.moreActions')}
+            >
+              <EllipsisIcon />
+              {activity}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              onCloseAutoFocus={(event) => {
+                const open = afterMenuClose.current;
+                afterMenuClose.current = null;
+                if (!open || !more.current) return;
+                event.preventDefault();
+                more.current.focus();
+                if (open === 'qr') setQrAnchor(more.current);
+                else onOpenArtifacts?.();
+              }}
+              align="end"
+              collisionPadding={8}
+              className="w-max max-w-[90vw]"
+            >
+              {panels.map(({ icon: Icon, label, open, className }) => (
+                <DropdownMenuItem
+                  key={label}
+                  className="min-h-11 gap-2 px-3"
+                  onSelect={open}
+                >
+                  <Icon className={className} />
+                  {label}
+                </DropdownMenuItem>
+              ))}
+              {environmentAvailable && (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3"
+                  data-web-shell-environment-toggle
+                  onSelect={onToggleEnvironment}
+                >
+                  <LayoutListIcon />
+                  {t('chatHeader.toggleEnvironment')}
+                </DropdownMenuItem>
+              )}
+              {showTasks && (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3"
+                  data-web-shell-scheduled-tasks-entry
+                  data-active={!scheduledPausedOnly}
+                  onSelect={onOpenScheduledTasks}
+                >
+                  <CalendarClockIcon />
+                  {scheduledEntryLabel}
+                </DropdownMenuItem>
+              )}
+              {foldArtifacts && (
+                <DropdownMenuCheckboxItem
+                  className="min-h-11 gap-2 ps-3"
+                  data-web-shell-artifacts-entry
+                  checked={rightPanelOpen}
+                  onSelect={() => {
+                    // The drawer must remember More, not the unmounting menu item, as its focus return target.
+                    afterMenuClose.current = 'artifacts';
+                  }}
+                >
+                  <PackageIcon />
+                  {t('chatHeader.openArtifacts', { count: artifactCount })}
+                </DropdownMenuCheckboxItem>
+              )}
+              {renderMobileAccess && (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3"
+                  onSelect={() => {
+                    afterMenuClose.current = 'qr';
+                  }}
+                >
+                  <QrCodeIcon />
+                  {t('localControl.open')}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          panels.map(({ icon: Icon, label, open, pressed, className }) => (
+            <button
+              key={label}
+              type="button"
+              className={styles.action}
+              aria-label={label}
+              aria-pressed={pressed}
+              title={label}
+              onClick={open}
+            >
+              <Icon className={className} />
+            </button>
+          ))
+        )}
+        {!useMenu && showTasks && (
           <button
             type="button"
-            className={styles.action}
-            aria-label={t('contextUsage.title')}
-            title={t('contextUsage.title')}
-            onClick={onOpenContextUsage}
+            className={`${styles.action} ${styles.scheduledAction}${
+              scheduledPausedOnly ? ` ${styles.scheduledActionPaused}` : ''
+            }`}
+            data-web-shell-scheduled-tasks-entry
+            data-active={scheduledPausedOnly ? 'false' : 'true'}
+            aria-label={scheduledEntryLabel}
+            title={scheduledEntryLabel}
+            onClick={onOpenScheduledTasks}
           >
-            <LayersIcon />
+            <CalendarClockIcon />
+            <span className={styles.artifactCount} aria-hidden="true">
+              {!scheduledPausedOnly &&
+              scheduledTaskCount === 1 &&
+              scheduledCountdown
+                ? scheduledCountdown
+                : scheduledTaskCount}
+            </span>
           </button>
         )}
-        {onOpenTokenUsage && (
+        {showArtifacts && !foldArtifacts && (
           <button
             type="button"
-            className={styles.action}
-            aria-label={t('tokenUsage.open')}
-            title={t('tokenUsage.open')}
-            onClick={onOpenTokenUsage}
-          >
-            <GaugeIcon />
-          </button>
-        )}
-        {rightPanelAvailable && (
-          <button
-            type="button"
-            className={styles.action}
-            aria-label={t('chatHeader.toggleRightPanel')}
+            className={`${styles.action} ${styles.artifactAction}`}
+            data-web-shell-artifacts-entry
             aria-pressed={rightPanelOpen}
-            title={t('chatHeader.toggleRightPanel')}
-            onClick={onToggleRightPanel}
+            aria-label={t('chatHeader.openArtifacts', {
+              count: artifactCount,
+            })}
+            title={t('chatHeader.openArtifacts', { count: artifactCount })}
+            onClick={onOpenArtifacts}
           >
-            <PanelRightIcon className="rtl:-scale-x-100" />
+            <PackageIcon />
+            <span className={styles.artifactCount} aria-hidden="true">
+              {artifactCount}
+            </span>
           </button>
         )}
-        {onOpenScheduledTasks &&
-          scheduledTaskCount != null &&
-          scheduledTaskCount > 0 && (
-            <button
-              type="button"
-              className={`${styles.action} ${styles.scheduledAction}${
-                scheduledPausedOnly ? ` ${styles.scheduledActionPaused}` : ''
-              }`}
-              data-web-shell-scheduled-tasks-entry
-              data-active={scheduledPausedOnly ? 'false' : 'true'}
-              aria-label={scheduledEntryLabel}
-              title={scheduledEntryLabel}
-              onClick={onOpenScheduledTasks}
-            >
-              <CalendarClockIcon />
-              <span className={styles.artifactCount} aria-hidden="true">
-                {!scheduledPausedOnly &&
-                scheduledTaskCount === 1 &&
-                scheduledCountdown
-                  ? scheduledCountdown
-                  : scheduledTaskCount}
-              </span>
-            </button>
-          )}
-        {onOpenArtifacts &&
-          artifactCount != null &&
-          (artifactCount > 0 || (rightPanelOpen && artifactsTabActive)) && (
-            <button
-              type="button"
-              className={`${styles.action} ${styles.artifactAction}`}
-              data-web-shell-artifacts-entry
-              aria-pressed={rightPanelOpen}
-              aria-label={t('chatHeader.openArtifacts', {
-                count: artifactCount,
-              })}
-              title={t('chatHeader.openArtifacts', { count: artifactCount })}
-              onClick={onOpenArtifacts}
-            >
-              <PackageIcon />
-              <span className={styles.artifactCount} aria-hidden="true">
-                {artifactCount}
-              </span>
-            </button>
-          )}
       </div>
     </header>
   );

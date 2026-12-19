@@ -84,8 +84,12 @@ function typeDraft(input: HTMLInputElement, value: string) {
   });
 }
 
+// The target stays explicit. Radix listens on document in the capture phase, so
+// an Escape dispatched on the input reaches the popover layer as well, before
+// the input's own handler. Dispatching on document isolates the layer: the
+// input's React handler never runs.
 function pressKey(
-  input: HTMLInputElement,
+  target: HTMLElement | Document,
   key: string,
   init: { isComposing?: boolean; keyCode?: number } = {},
 ) {
@@ -99,7 +103,7 @@ function pressKey(
     if (init.keyCode !== undefined) {
       Object.defineProperty(event, 'keyCode', { get: () => init.keyCode });
     }
-    input.dispatchEvent(event);
+    target.dispatchEvent(event);
   });
 }
 
@@ -126,9 +130,12 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       expect(input.value).toBe('Chi');
       expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
 
-      // Positive control: a non-composing Enter still resolves the draft.
+      // Positive control: a non-composing Enter still resolves the draft, and
+      // resolves it to the canonical value — a call count alone would stay green
+      // if the unique-prefix branch committed the raw fragment instead.
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenLastCalledWith('Chinese');
     } finally {
       portalRoot.remove();
     }
@@ -168,15 +175,7 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       pressKey(input, 'ArrowDown');
       pressKey(input, 'ArrowDown');
       pressKey(input, 'ArrowDown');
-      act(() => {
-        document.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      });
+      pressKey(document, 'Escape');
       expect(portalRoot.querySelector('[role="listbox"]')).toBeNull();
 
       pressKey(input, 'ArrowDown');
@@ -188,12 +187,43 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
     }
   });
 
-  it('resolves Enter through the same normalized list the listbox renders', () => {
+  it('ignores a legacy keyCode-229 Escape on the popover layer while composing', () => {
+    // Some engines report an IME keystroke as keyCode 229 with isComposing false.
+    // The input handler already has a 229 arm; this pins the popover layer's own
+    // arm, which is reached without ever passing through the input handler.
+    // The draft deliberately differs from the saved value so a missing guard is
+    // observable twice: the list would close and the draft would be discarded.
+    const onCommit = vi.fn();
+    const { portalRoot, input } = mountCombo(onCommit);
+    try {
+      typeDraft(input, 'Chi');
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
+
+      pressKey(document, 'Escape', { isComposing: false, keyCode: 229 });
+
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
+      expect(input.value).toBe('Chi');
+      expect(onCommit).not.toHaveBeenCalled();
+
+      // Positive control: an ordinary Escape on the same route still closes and
+      // restores, so the guard is not simply disabling the layer handler.
+      pressKey(document, 'Escape');
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeNull();
+      expect(input.value).toBe('French');
+    } finally {
+      portalRoot.remove();
+    }
+  });
+
+  it('resolves Enter through the same shared option list the listbox renders', () => {
     const onCommit = vi.fn();
     const { portalRoot, input } = mountCombo(onCommit);
     try {
       // A label-only draft must resolve to its canonical value: the resolver and
-      // the listbox share one normalized list, so label normalization cannot drift.
+      // the listbox share one option list, so the labels they match on cannot
+      // drift. The match predicates themselves stay separate and deliberately
+      // different — the listbox filters with includes(), the resolver resolves
+      // with === and startsWith().
       typeDraft(input, '日本語 (Japanese)');
       const rendered = Array.from(
         portalRoot.querySelectorAll<HTMLElement>('[role="option"]'),
@@ -201,6 +231,36 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       expect(rendered).toContain('日本語 (Japanese)');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenCalledWith('Japanese');
+
+      // A lowercased full value: the only draft that reaches the exact branch
+      // through normalization, via its value comparison (the option's label is
+      // 中文 (Chinese), which no casing of this draft equals). No single-guard
+      // mutant depends on it — the unique-prefix fallback resolves it too, so
+      // deleting this arm loses no single-guard kill; the pinned
+      // prefix-normalization mutants are red by the IME case above and `engl`
+      // below. It is the only witness of the across-both-branches value-only
+      // scope probe, so deleting it costs that probe its kill; kept both as
+      // input-shape coverage and as that probe's witness.
+      typeDraft(input, 'chinese');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenLastCalledWith('Chinese');
+
+      // A label prefix matches no value and no whole label, so it can only
+      // resolve through the unique-prefix branch's label comparison.
+      typeDraft(input, '日本');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenLastCalledWith('Japanese');
+
+      // For this draft alone, a casing-differing prefix is a pair-only witness
+      // for the unique-prefix branch's normalization: either single operand
+      // leaves it matching because the English option's value and label are
+      // the same text. The target differs from every earlier commit in this
+      // case, so in-flight dedup cannot answer for the assertion. The mutant
+      // map and its family scopes live in one place — the design record's
+      // Follow-up validation section — and are not restated here.
+      typeDraft(input, 'engl');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenLastCalledWith('English');
     } finally {
       portalRoot.remove();
     }

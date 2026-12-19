@@ -17,6 +17,8 @@ export interface LocateFlashTarget {
   messageId: string;
   callId?: string;
   searchMatch?: ConversationSearchMatch;
+  /** Persisted records of the intended occurrence, to disambiguate repeats. */
+  records?: readonly string[];
 }
 
 interface MountedLocateTarget extends LocateFlashTarget {

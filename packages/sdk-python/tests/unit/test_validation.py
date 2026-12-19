@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import AsyncIterator
 from functools import cache, lru_cache, partial, wraps
 from pathlib import Path
+from threading import TIMEOUT_MAX
 from typing import Any, cast, get_args
 
 import pytest
@@ -742,3 +744,81 @@ def test_from_mapping_defaults_new_fields_to_none() -> None:
     assert opts.worktree is False
     assert opts.disabled_slash_commands is None
     assert opts.agents is None
+
+
+def test_rejects_session_id_with_fork_session_and_resume() -> None:
+    with pytest.raises(
+        ValidationError, match="Cannot use session_id with fork_session"
+    ):
+        validate_query_options(
+            QueryOptions(
+                fork_session=True,
+                resume=VALID_UUID,
+                session_id="234e5678-e89b-12d3-a456-426614174001",
+            )
+        )
+
+
+def test_rejects_session_id_with_fork_session_and_continue_session() -> None:
+    with pytest.raises(
+        ValidationError, match="Cannot use session_id with fork_session"
+    ):
+        validate_query_options(
+            QueryOptions(
+                fork_session=True,
+                continue_session=True,
+                session_id="234e5678-e89b-12d3-a456-426614174001",
+            )
+        )
+
+
+@pytest.mark.parametrize("field", ["can_use_tool", "control_request", "stream_close"])
+@pytest.mark.parametrize(
+    "value",
+    [math.nan, math.inf, -math.inf, 0, 0.0, -1, -0.25, 10**400],
+)
+def test_timeout_rejects_nonfinite_and_nonpositive_values(
+    field: str, value: Any
+) -> None:
+    pattern = rf"timeout\.{field} must be a positive finite number"
+    with pytest.raises(ValueError, match=pattern):
+        TimeoutOptions.from_mapping({field: value})
+    with pytest.raises(ValueError, match=pattern):
+        TimeoutOptions(**{field: value})
+
+
+@pytest.mark.parametrize("field", ["can_use_tool", "control_request", "stream_close"])
+@pytest.mark.parametrize("value", [True, False, "fast", None])
+def test_timeout_rejects_boolean_and_non_numeric_values(field: str, value: Any) -> None:
+    pattern = rf"timeout\.{field} must be a positive finite number"
+    with pytest.raises(TypeError, match=pattern):
+        TimeoutOptions.from_mapping({field: value})
+    with pytest.raises(TypeError, match=pattern):
+        TimeoutOptions(**{field: value})
+
+
+def test_timeout_rejects_control_request_exceeding_sync_thread_limit() -> None:
+    too_large = TIMEOUT_MAX
+    with pytest.raises(ValueError, match=r"timeout\.control_request must not exceed"):
+        TimeoutOptions(control_request=too_large)
+    with pytest.raises(ValueError, match=r"timeout\.control_request must not exceed"):
+        TimeoutOptions.from_mapping({"control_request": too_large})
+
+
+def test_timeout_accepts_finite_positive_integers_and_floats() -> None:
+    from_obj = TimeoutOptions(can_use_tool=5, control_request=0.5, stream_close=120)
+    assert from_obj == TimeoutOptions(
+        can_use_tool=5.0, control_request=0.5, stream_close=120.0
+    )
+    from_map = TimeoutOptions.from_mapping(
+        {"can_use_tool": 5, "control_request": 0.5, "stream_close": 120}
+    )
+    assert from_map == from_obj
+    assert QueryOptions.from_mapping({"timeout": from_obj}).timeout == from_obj
+
+
+def test_timeout_rejects_invalid_container_types() -> None:
+    with pytest.raises(TypeError, match="timeout must be a mapping"):
+        QueryOptions.from_mapping({"timeout": 10})
+    with pytest.raises(ValidationError, match="timeout must be a TimeoutOptions"):
+        validate_query_options(QueryOptions(timeout=cast(Any, "bad")))

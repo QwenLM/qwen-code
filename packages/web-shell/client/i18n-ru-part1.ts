@@ -1,9 +1,11 @@
 import { ruPlural } from './utils/plural.js';
+import { OAUTH_SESSION_MESSAGES_RU } from './components/oauth-session-messages.js';
 
 export const RU_PART1: Record<
   string,
   string | ((vars?: Record<string, string | number>) => string)
 > = {
+  ...OAUTH_SESSION_MESSAGES_RU,
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
       `Недельный лимит кредитов исчерпан.${v?.['reset'] ?? ''} Можно подождать или выполнить /upgrade, чтобы получить больше кредитов.`,
@@ -237,6 +239,9 @@ export const RU_PART1: Record<
   'managed.refresh': 'Обновить',
   'managed.empty': 'Управляемых задач пока нет.',
   'managed.loading': 'Загрузка…',
+  'managed.toolDetails.inputTooLarge': 'Аргументы слишком велики для показа.',
+  'managed.toolDetails.mediaOmitted':
+    'Изображения и файлы из результата не показаны.',
   'managed.listLoadFailed': 'Не удалось загрузить управляемые сессии.',
   'managed.listRetry': 'Повторить загрузку сессий',
   'managed.errorDetails': (v) =>
@@ -261,6 +266,12 @@ export const RU_PART1: Record<
   'managed.queue.blocked': 'Доставка требует восстановления',
   'managed.queue.imagesIdleOnly':
     'Дождитесь окончания текущего Turn, прежде чем отправлять изображения.',
+  'managed.acp.attachments.imageUnsupported':
+    'Вложения изображений не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileUnsupported':
+    'Вложения файлов не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `Файловое вложение «${v?.name ?? ''}» нельзя отправить как текст UTF-8.`,
   'managed.queue.placeholder': 'Добавить указания к текущему Turn',
   'managed.runtime': 'Среда',
   'managed.unavailable': 'Управляемые агенты недоступны на этом daemon.',
@@ -348,6 +359,31 @@ export const RU_PART1: Record<
   'managed.result.emptyStream': 'Пустой вывод (0 байт)',
   'managed.result.close': 'Закрыть вывод',
   'managed.result.refresh': 'Обновить вывод',
+  // `Результаты` is this catalog's tool-outputs label
+  // (`managed.result.outputs`), so reuse the `workflow.deliverables.title`
+  // term to keep the two headings apart, as the Arabic catalog does.
+  'managed.deliverables.groupDeliverables': (v) =>
+    `Результаты сессии (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `Ссылки (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `Показаны первые ${v?.count ?? 0} ${ruPlural(
+      v?.count,
+      'артефакт',
+      'артефакта',
+      'артефактов',
+    )}; более ранние скрыты.`,
+  'managed.deliverables.previewTooLarge':
+    'Размер файла превышает лимит встроенного предпросмотра.',
+  'managed.deliverables.noticeOversized':
+    'Размер файла превышает лимит загрузки; доступны только метаданные.',
+  'managed.deliverables.noticeUnavailable':
+    'Содержимое артефакта временно недоступно; доступны только метаданные.',
+  'managed.deliverables.noticeManaged':
+    'Управляемый логический артефакт (только метаданные, без загружаемых данных).',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': 'Путь',
+  'managed.deliverables.field.managedId': 'Управляемый ID',
+  'managed.deliverables.turnHistory': 'История ходов',
   'managed.phase.created': 'Создано',
   'managed.creationSkillsFromSettings':
     'Включённые Skill на странице Skills добавляются в новые управляемые сессии. Существующие сессии сохраняют исходные Skill.',

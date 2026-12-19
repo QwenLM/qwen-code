@@ -74,6 +74,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   // --- transport and daemon discovery: only the Control plane serves these ---
   health: LEGACY_ONLY('managed deploys behind its own probes, not /health'),
   daemon_status: LEGACY_ONLY('no daemon status document in Managed'),
+  daemon_status_lightweight: LEGACY_ONLY(
+    'no daemon status document in Managed',
+  ),
   daemon_update: LEGACY_ONLY('Managed upgrades are deployments'),
   capabilities: NO_MANAGED_EQUIVALENT(
     'no Managed capability document; this matrix is the closest surface',
@@ -107,6 +110,13 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_parent_activity_sort: LEGACY_ONLY(
+    'no parent activity sort in Managed',
+  ),
+  session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
+  session_archived_at_sort: LEGACY_ONLY(
+    'no archived-time or alphabetical sorting in Managed',
+  ),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -116,10 +126,16 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_sub_session_send: NO_MANAGED_EQUIVALENT(
     'no Managed sub-session send surface',
   ),
+  session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
+    'no Managed sends to linked daemons',
+  ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
     'source-native retirement is available only on trusted local daemon sessions',
+  ),
+  session_transcript_compact: LEGACY_ONLY(
+    'Managed journals are authority-owned; only legacy transcripts are compacted',
   ),
   turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
     'Checks the captured native skill files before prompt enqueue',
@@ -156,8 +172,17 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
     'Managed consumes queued guidance automatically at safe model boundaries',
   ),
+  session_mid_turn_reorder: NO_MANAGED_EQUIVALENT(
+    'Managed does not support reordering queued guidance',
+  ),
+  session_async_user_questions: NO_MANAGED_EQUIVALENT(
+    'The interactive daemon supports question cards with mid-turn replies',
+  ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
+  session_events_multiplex: LEGACY_ONLY(
+    'multiplexed REST SSE stream for local daemon HTTP/1.1 clients',
+  ),
   session_artifacts: { standing: 'managed', evidence: 'surface:ARTIFACT_LIST' },
   session_artifacts_persistence: {
     standing: 'managed',
@@ -436,11 +461,20 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed GitHub setup route',
   ),
   workspace_github_prs: NO_MANAGED_EQUIVALENT('no Managed GitHub PRs route'),
+  workspace_github_prs_refresh: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PRs route',
+  ),
   workspace_github_pr_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR files route',
   ),
   workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR resolve route',
+  ),
+  workspace_github_pr_decision: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR decision route',
+  ),
+  workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR maintainer actions route',
   ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
@@ -465,6 +499,12 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_recap_cached: NO_MANAGED_EQUIVALENT(
+    'Managed does not advertise content-versioned automatic recap reuse',
+  ),
+  session_title_suggestion: NO_MANAGED_EQUIVALENT(
+    'no Managed session title suggestion route',
+  ),
   session_mod_rows: NO_MANAGED_EQUIVALENT('no Managed Mod row route'),
   session_generation: NO_MANAGED_EQUIVALENT(
     'no Managed stateless generation route',
@@ -616,6 +656,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  versioned_workspace_extensions: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   workspace_persisted_transcript: {
     standing: 'managed',
     evidence: 'surface:TRANSCRIPT_QUERY',
@@ -637,11 +680,20 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   restart_recovery: NO_MANAGED_EQUIVALENT(
     'no Managed restart recovery surface',
   ),
+  restart_recovery_dismiss: NO_MANAGED_EQUIVALENT(
+    'no Managed restart recovery surface',
+  ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
   session_pr_refresh: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request refresh',
+  ),
+  session_pr_actions: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request write actions',
+  ),
+  session_pr_merge: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
   ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
@@ -678,6 +730,15 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence:
       'surface:SESSION_TERMINAL_TICKET,docs:docs/design/2026-11-10-managed-web-terminal.md',
   },
+  session_search_stream: LEGACY_ONLY(
+    'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
+  session_automatic_memory_opt_out: NO_MANAGED_EQUIVALENT(
+    'no Managed per-session automatic memory opt-out policy',
+  ),
+  session_external_records: NO_MANAGED_EQUIVALENT(
+    'Managed sessions currently refuse external agent records (managed_session_unsupported)',
+  ),
 };
 
 export interface CapabilityParityMatrix {
@@ -704,6 +765,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'SESSION_OPTIONS',
   'ITEM_LIST',
   'TOOL_RESULT_GET',
+  'DELIVERABLE_LIST',
+  'DELIVERABLE_GET',
+  'DELIVERABLE_CREATE',
+  'DELIVERABLE_DELETE',
+  'DELIVERABLE_CONTENT',
   'TURN_LIST',
   'TASK_GET',
   'TASK_CANCEL',
@@ -769,10 +835,14 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_EXECUTION_AUTHORIZE',
   'STORE_LIFECYCLE_AUTHORIZE',
   'STORE_RECOVERY_BLOCK',
+  'STORE_RECOVERY_IMAGE_GET',
+  'STORE_RECOVERY_IMAGE_PUBLISH',
   'STORE_RESOURCE_GET',
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',
   'STORE_RESOURCE_FINALIZE',
+  'STORE_DELIVERABLE_RECORD',
+  'STORE_DELIVERABLE_UPLOAD',
   'STORE_RESTORE',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',

@@ -17,17 +17,21 @@ import {
   assertVoiceBaseUrlNetworkAllowed,
   resolveVoiceStreamConfig,
   transcribeVoiceAudio,
-} from '../../services/voice-transcriber.js';
-import { openVoiceStream } from '../../ui/voice/voice-stream-session.js';
-import { openQwenAsrRealtimeStream } from '../../ui/voice/qwen-asr-realtime-session.js';
-import { openVoiceStreamWithRetry } from '../../ui/voice/voice-stream-retry.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/services/voice-transcriber.js';
+import { openVoiceStream } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
+import { openQwenAsrRealtimeStream } from '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js';
+import { openVoiceStreamWithRetry } from '@qwen-code/serve/support/ui/voice/voice-stream-retry.js';
+import {
+  sanitizeDaemonLogLine,
+  writeStderrLine,
+  writeStderrLineSafe,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { SessionModelUsage } from '@qwen-code/acp-bridge/status';
 import type { ProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 import type {
   VoiceStreamCallbacks,
   VoiceStreamSession,
-} from '../../ui/voice/voice-stream-session.js';
+} from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import {
   MAX_CONCURRENT_VOICE_SESSIONS,
   type VoiceAdmissionLease,
@@ -52,9 +56,8 @@ const NO_VOICE_MODEL_ERROR = 'No voice model is configured for this workspace.';
 // batch transcription path (non-streaming models) wants a WAV container.
 const SAMPLE_RATE = 16_000;
 
-function encodeWav(pcm: Uint8Array): Uint8Array {
+function buildWavHeader(dataLen: number): Buffer {
   const header = Buffer.alloc(44);
-  const dataLen = pcm.byteLength;
   header.write('RIFF', 0);
   header.writeUInt32LE(36 + dataLen, 4);
   header.write('WAVE', 8);
@@ -68,7 +71,29 @@ function encodeWav(pcm: Uint8Array): Uint8Array {
   header.writeUInt16LE(16, 34); // bits per sample
   header.write('data', 36);
   header.writeUInt32LE(dataLen, 40);
-  return Buffer.concat([header, Buffer.from(pcm)]);
+  return header;
+}
+
+function toBufferView(bytes: Uint8Array): Buffer {
+  return Buffer.isBuffer(bytes)
+    ? bytes
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function encodeWavChunks(
+  chunks: readonly Uint8Array[],
+  dataLen: number,
+): Uint8Array {
+  const parts: Buffer[] = new Array(chunks.length + 1);
+  parts[0] = buildWavHeader(dataLen);
+  for (let i = 0; i < chunks.length; i++) {
+    parts[i + 1] = toBufferView(chunks[i]);
+  }
+  return Buffer.concat(parts, 44 + dataLen);
+}
+
+export function encodeWav(pcm: Uint8Array): Uint8Array {
+  return encodeWavChunks([pcm], pcm.byteLength);
 }
 
 /** Injection seams for unit tests; production uses the reused CLI pipeline. */
@@ -118,14 +143,14 @@ async function defaultOpenStream(
   }
 }
 
-function defaultTranscribe(
+function transcribeWav(
   ctx: DaemonVoiceContext,
-  pcm: Uint8Array,
+  wav: Uint8Array,
   abortSignal?: AbortSignal,
   onUsage?: (usage: ProviderUsage, model: string) => void,
 ): Promise<string> {
   return transcribeVoiceAudio(
-    { data: encodeWav(pcm), mimeType: 'audio/wav' },
+    { data: wav, mimeType: 'audio/wav' },
     {
       config: ctx.models,
       settings: ctx.settings,
@@ -142,6 +167,8 @@ function defaultTranscribe(
     throw new Error(GENERIC_TRANSCRIPTION_ERROR);
   });
 }
+
+type VoiceWsOutcome = 'finalized' | 'aborted' | 'failed' | 'closed';
 
 function errMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -238,7 +265,7 @@ export function createVoiceWsConnectionHandler(
         workspaceTrusted: deps.isWorkspaceTrusted?.() ?? true,
       }));
   const openStream = deps.openStream ?? defaultOpenStream;
-  const transcribe = deps.transcribe ?? defaultTranscribe;
+  const customTranscribe = deps.transcribe;
   const recordUsage = deps.recordUsage;
   // Kept only for direct embeds that have not supplied the daemon-wide
   // coordinator. Production always uses `acquireVoiceLease`.
@@ -283,6 +310,7 @@ export function createVoiceWsConnectionHandler(
       return;
     }
     const lease = admission.lease;
+    const acceptedAt = Date.now();
     writeStderrLine('qwen serve: voice websocket accepted');
     let released = false;
     const releaseSlot = () => {
@@ -299,8 +327,14 @@ export function createVoiceWsConnectionHandler(
     let sessionPromise: Promise<VoiceStreamSession> | undefined;
     const pcmChunks: Uint8Array[] = [];
     let bufferedBytes = 0;
+    let audioBytes = 0;
     let queuedBytes = 0;
     let pendingOperations = 0;
+    let contextMs: number | undefined;
+    let streamOpenMs: number | undefined;
+    let finalizeStartedAt: number | undefined;
+    let finalizeMs: number | undefined;
+    let summaryEmitted = false;
     let usage: { model: string; total: ProviderUsage } | undefined;
     const addUsage = (next: ProviderUsage, model: string): void => {
       const total = usage?.total;
@@ -344,6 +378,45 @@ export function createVoiceWsConnectionHandler(
       }
     };
 
+    function emitSummary(outcome: VoiceWsOutcome): void {
+      if (summaryEmitted) return;
+      summaryEmitted = true;
+      const now = Date.now();
+      const totalMs = Math.max(0, now - acceptedAt);
+      const resolvedFinalizeMs =
+        finalizeMs ??
+        (finalizeStartedAt !== undefined
+          ? Math.max(0, now - finalizeStartedAt)
+          : undefined);
+      const audioMs = Math.round(audioBytes / 32);
+      const fields: string[] = [
+        `ts=${new Date(now).toISOString()}`,
+        `outcome=${outcome}`,
+      ];
+      if (ctx) {
+        fields.push(`streaming=${ctx.streaming}`);
+        const safeModel = sanitizeDaemonLogLine(ctx.voiceModel).replace(
+          /\s+/g,
+          '_',
+        );
+        if (safeModel.length > 0) {
+          fields.push(`model=${safeModel}`);
+        }
+      }
+      fields.push(`audioMs=${audioMs}`, `audioBytes=${audioBytes}`);
+      if (contextMs !== undefined) fields.push(`contextMs=${contextMs}`);
+      if (streamOpenMs !== undefined) {
+        fields.push(`streamOpenMs=${streamOpenMs}`);
+      }
+      if (resolvedFinalizeMs !== undefined) {
+        fields.push(`finalizeMs=${resolvedFinalizeMs}`);
+      }
+      fields.push(`totalMs=${totalMs}`);
+      const summary = fields.join(' ');
+      writeStderrLineSafe(`qwen serve: voice websocket summary ${summary}`);
+      debugLogger.debug(`[voice-ws] summary ${summary}`);
+    }
+
     function cleanup(): void {
       state = 'closed';
       clearTimeout(hardTimer);
@@ -369,6 +442,7 @@ export function createVoiceWsConnectionHandler(
       () => {
         if (state === 'closed') return;
         cleanup();
+        emitSummary('closed');
         try {
           ws.close(1012, voiceLeaseCloseReason(lease.signal));
         } catch {
@@ -384,6 +458,7 @@ export function createVoiceWsConnectionHandler(
       writeStderrLine(`qwen serve: voice websocket failed: ${message}`);
       sendJson({ type: 'error', message });
       cleanup();
+      emitSummary('failed');
       releaseSlotWhenIdle();
       try {
         ws.close(1011, 'voice error');
@@ -394,15 +469,18 @@ export function createVoiceWsConnectionHandler(
 
     async function ensureStarted(): Promise<void> {
       if (ctx) return;
+      const contextStart = Date.now();
       try {
         ctx = loadContext(boundWorkspace);
       } catch (error) {
+        contextMs = Math.max(0, Date.now() - contextStart);
         debugLogger.debug(
           `[voice-ws] load context error: ${errMessage(error)}`,
         );
         fail(voiceConfigErrorMessage(error));
         return;
       }
+      contextMs = Math.max(0, Date.now() - contextStart);
       sendJson({
         type: 'ready',
         streaming: ctx.streaming,
@@ -419,9 +497,17 @@ export function createVoiceWsConnectionHandler(
             fail(GENERIC_TRANSCRIPTION_ERROR);
           },
         };
+        const openStart = Date.now();
         const opening = openStream(ctx, callbacks, operationController.signal);
         sessionPromise = opening;
-        const opened = await opening;
+        let opened: VoiceStreamSession;
+        try {
+          opened = await opening;
+        } catch (error) {
+          streamOpenMs = Math.max(0, Date.now() - openStart);
+          throw error;
+        }
+        streamOpenMs = Math.max(0, Date.now() - openStart);
         if (state === 'closed') {
           try {
             opened.abort();
@@ -438,7 +524,7 @@ export function createVoiceWsConnectionHandler(
     async function finalize(sessionId?: string): Promise<void> {
       if (state === 'closed' || state === 'finalizing') return;
       state = 'finalizing';
-      const stoppedAt = Date.now();
+      finalizeStartedAt = Date.now();
       await ensureStarted();
       if (isClosed()) return;
       let transcript = '';
@@ -454,20 +540,35 @@ export function createVoiceWsConnectionHandler(
           }
         }
       } else if (pcmChunks.length > 0) {
-        transcript = await transcribe(
-          ctx!,
-          Buffer.concat(pcmChunks),
-          operationController.signal,
-          addUsage,
-        );
+        if (customTranscribe) {
+          const pcm =
+            pcmChunks.length === 1
+              ? pcmChunks[0]
+              : Buffer.concat(pcmChunks, bufferedBytes);
+          transcript = await customTranscribe(
+            ctx!,
+            pcm,
+            operationController.signal,
+            addUsage,
+          );
+        } else {
+          transcript = await transcribeWav(
+            ctx!,
+            encodeWavChunks(pcmChunks, bufferedBytes),
+            operationController.signal,
+            addUsage,
+          );
+        }
       }
+      if (isClosed()) return;
       sendJson({ type: 'final', text: transcript });
+      finalizeMs = Math.max(0, Date.now() - finalizeStartedAt);
       if (sessionId && usage && recordUsage) {
         recordUsage(sessionId, {
           model: usage.model,
           source: 'voice',
           ...usage.total,
-          durationMs: Date.now() - stoppedAt,
+          durationMs: finalizeMs,
         }).catch((error: unknown) =>
           debugLogger.debug(
             `[voice-ws] usage not recorded: ${errMessage(error)}`,
@@ -476,6 +577,7 @@ export function createVoiceWsConnectionHandler(
       }
       writeStderrLine('qwen serve: voice websocket finalized successfully');
       cleanup();
+      emitSummary('finalized');
       releaseSlotWhenIdle();
       try {
         ws.close(1000, 'done');
@@ -493,15 +595,17 @@ export function createVoiceWsConnectionHandler(
         await ensureStarted();
         if (isClosed()) return;
         if (ctx!.streaming) {
+          audioBytes += data.byteLength;
           const active =
             session ?? (sessionPromise ? await sessionPromise : undefined);
           active?.pushAudio(data);
         } else {
-          bufferedBytes += data.byteLength;
-          if (bufferedBytes > MAX_BATCH_AUDIO_BYTES) {
+          if (bufferedBytes + data.byteLength > MAX_BATCH_AUDIO_BYTES) {
             fail('Recording is too long for transcription (max ~5 minutes).');
             return;
           }
+          bufferedBytes += data.byteLength;
+          audioBytes += data.byteLength;
           pcmChunks.push(data);
         }
         return;
@@ -528,7 +632,10 @@ export function createVoiceWsConnectionHandler(
         const control = parseControl(buf.toString('utf8'));
         if (control?.type === 'abort') {
           writeStderrLine('qwen serve: voice websocket abort received');
-          cleanup();
+          if (state !== 'closed') {
+            cleanup();
+            emitSummary('aborted');
+          }
           try {
             ws.close(1000, 'aborted');
           } catch {
@@ -567,12 +674,18 @@ export function createVoiceWsConnectionHandler(
         });
     });
     ws.on('close', () => {
-      if (state !== 'closed') cleanup();
+      if (state !== 'closed') {
+        cleanup();
+        emitSummary('closed');
+      }
       releaseSlotWhenIdle();
     });
     ws.on('error', (error: Error) => {
       debugLogger.debug(`[voice-ws] socket error: ${error.message}`);
-      if (state !== 'closed') cleanup();
+      if (state !== 'closed') {
+        cleanup();
+        emitSummary('closed');
+      }
       releaseSlotWhenIdle();
     });
   };
