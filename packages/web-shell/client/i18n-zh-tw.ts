@@ -6275,6 +6275,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'live.shortcutHint': (v) => `全域性快捷鍵：${v?.shortcut ?? ''}`,
   'live.browser.connect': '在此瀏覽器中通話',
   'live.browser.currentSession': '在目前的對話中通話',
+  'live.browser.projectDraft':
+    '目前的對話尚未建立。請先傳送一則訊息，再開啟即時語音。',
   'live.browser.separateSession': '開始獨立語音通話',
   'live.browser.connecting': '正在連線麥克風…',
   'live.browser.requirement.host': '此瀏覽器標籤頁',

@@ -180,6 +180,18 @@ async function openActiveSession(
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
 
+test('a project draft asks for the first message before using Live Voice', async ({
+  page,
+}, testInfo) => {
+  await installLiveScenario(page, testInfo, { withMessages: false });
+  await page.goto('/?language=en-US');
+  await page.locator('[data-web-shell-live-inline-trigger]').tap();
+  await expect(page.getByRole('alert')).toContainText('Send a message first');
+  await expect(
+    page.getByRole('button', { name: 'Start a separate call' }),
+  ).toHaveCount(0);
+});
+
 test('an existing project chat offers both Live modes before starting a call', async ({
   page,
 }, testInfo) => {

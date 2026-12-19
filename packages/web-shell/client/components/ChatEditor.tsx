@@ -154,6 +154,7 @@ import {
 } from './composer/ComposerVoiceControls';
 import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
 import type { ComposerIntegrations } from './composer/composer-integrations';
+import type { LiveVoiceButtonProps } from '../live/LiveVoiceButton';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
   ArrowDownIcon,
@@ -479,7 +480,7 @@ interface ChatEditorProps {
   atProviders?: readonly WebShellAtProvider[];
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
-  liveSessionTarget?: { sessionId: string; workspaceId?: string };
+  liveSessionTarget?: LiveVoiceButtonProps['sessionTarget'];
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;

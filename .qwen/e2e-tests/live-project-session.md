@@ -6,3 +6,4 @@ Use a browser with a microphone, configured Live provider and normal permission 
 2. Request a change requiring confirmation. Deny it in A. Verify no change occurred. Hang up and send a typed prompt in A; it must still work.
 3. Close the target workspace before handoff. Verify the request fails without creating a replacement chat or sending to B.
 4. Reopen A and choose a separate call. Confirm independent Live behavior and no new turn in A. Repeat with an older daemon: no binding option should be shown.
+5. Start a new project chat. Open Live Voice before sending the first message, including with an unsent draft. Check the first-message notice on desktop and from the mobile menu. No microphone request, call or session should start. Send a message and reopen Live Voice. Verify both choices appear and only an explicit separate call creates a Live conversation.

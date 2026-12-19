@@ -8,7 +8,9 @@ Standalone Live does not continue the open project chat. For #20136, offer a bro
 
 ## Routing
 
-Web Shell captures the selected session when the user chooses a mode. The SDK sends the session ID and optional workspace ID to POST /live/current only for a bound call. Older daemons and native hosts retain standalone behavior.
+Before the first project message, Web Shell asks the user to send a message to create the chat. Opening Live Voice does not request the microphone or create a session. An existing project chat offers both modes. Only an explicit separate call starts a standalone Live conversation, including when the selected chat cannot be bound.
+
+Web Shell captures the selected session when the user chooses a mode. The SDK sends the session ID and optional workspace ID to POST /live/current only for a bound call. Older daemons and native hosts support standalone calls only.
 
 The daemon checks ownership and trust at startup and before dispatch. Only an open, ordinary, top-level project chat is eligible. Use its existing prompt pipeline, working directory and permission prompts. Never create a replacement session or change the target when the user navigates. Leave Live-only transcript storage and lifecycle flags untouched.
 
