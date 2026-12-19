@@ -759,6 +759,9 @@ export interface CapabilityParityMatrix {
  */
 export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Covered by a legacy tag the row maps at a different granularity.
+  // Daemon exposes process-global GET/POST /daemon/model-health without a
+  // separate SERVE_CAPABILITY_REGISTRY tag.
+  'MODEL_HEALTH',
   'SESSION_GET',
   'SESSION_RENAME',
   'SESSION_DELETE',

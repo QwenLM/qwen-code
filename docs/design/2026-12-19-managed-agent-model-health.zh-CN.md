@@ -1,6 +1,6 @@
 # Managed Agent 跨会话模型健康度读模型与选择器接入设计
 
-**状态**：已提议（S1 已实现）
+**状态**：已实现（已与 S2 合流）
 **日期**：2026-12-19
 **语言**：[English](./2026-12-19-managed-agent-model-health.md) | 中文
 
@@ -93,13 +93,13 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
 - 新建独立 hook `useManagedModelHealth`，消费 `ModelHealthEnabledContext`（并支持可选 `enabled` 与 `workspaceId` 覆盖）：
   - 默认关闭（`false`）：不发起任何网络请求，直接返回空 `Map`。
   - 开启时：挂载阶段保持被动，仅在模型选择器展开触发 `refreshModelHealth`（`onRefreshModelHealth`）时按需拉取；支持并发去重、关闭/卸载/切换工作区时 `AbortController` 中止与清状态，且捕获传输异常以绝不打断模型切换。
-  - 将 `routes` 按规范化 `modelId` 映射到既有 `WebShellModelRouteHealth` 字段（S1 不修改 `../model-health.ts`；S1+S2 合流扩展共享类型后，可在该映射函数顺手透传 `ttftP95Ms`、`retryRate`、`cacheReadRate` 与 `baseline`）。
+  - 将 `routes` 按规范化 `modelId` 映射到 `WebShellModelRouteHealth`，完整透传 `ttftP95Ms`、`retryRate`、`cacheReadRate` 与 `baseline`，使 Managed 与 Daemon 选择器复用同一套详情浮层与 24h 基线提示。
   - 零 daemon 模块导入，严格维持 `dist-managed-host` 零 daemon 依赖不变量。
 - `ManagedSessionsPage` 以极低净增行数将 `useManagedModelHealth` 同时接入活跃会话 `ChatSurface`（`editorProps`）与新建会话 `WorkspaceBindingCreator` 的 `ChatEditor`。
 
 ## 4. 约束与风险
 
-- **能力对齐集成点**：向 `managed-surface.txt` 新增 `Capability.MODEL_HEALTH` 后，S1+S2 合流阶段需在 `packages/cli/src/serve/capability-parity.ts` 同步登记该能力（S1 切片边界内不修改 `packages/cli/**`）。
+- **能力对齐登记**：`Capability.MODEL_HEALTH` 已登记在 `packages/cli/src/serve/capability-parity.ts` 的 `MANAGED_ONLY_NOT_A_GAP` 中（本地 Daemon 已通过 `GET/POST /daemon/model-health` 提供同类能力）。
 - **缓存命中率口径**：`hosted_session_statistics` 将 `prompt`/`cached` 记录在会话级 `models[]` 桶中而非单条 `recent[]` 样本，因此 `cacheReadRate` 反映实时窗口内有样本的会话累计缓存命中率（无实时样本时省略）。
 - **扫描上限取舍**：SQL 限制扫描最近结算的 64 个可见会话，可稳定控制查询延迟与内存，但超出前 64 个的更早闲置会话不会计入 24h 历史基线。
 

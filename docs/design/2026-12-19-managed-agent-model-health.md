@@ -1,6 +1,6 @@
 # Managed Agent Cross-Session Model Health Read Model & Picker Integration
 
-**Status**: Proposed (S1 Implemented)
+**Status**: Implemented (integrated with S2)
 **Date**: 2026-12-19
 **Language**: English | [中文](./2026-12-19-managed-agent-model-health.zh-CN.md)
 
@@ -93,13 +93,13 @@ Both return `Cache-Control: no-store, private` and are passive persisted reads t
 - `useManagedModelHealth` reads `ModelHealthEnabledContext` (with optional `enabled` and `workspaceId` overrides):
   - Default off (`false`): sends zero network requests and returns an empty `Map`.
   - When enabled: stays passive on mount; only fetches when `refreshModelHealth` is triggered by model picker open (`onRefreshModelHealth`), deduplicates concurrent in-flight requests, aborts and clears stale state on disable/unmount/workspace switch, and swallows transport errors so model selection is never disrupted.
-  - Maps `routes` by trimmed `modelId` to existing `WebShellModelRouteHealth` fields (keeping `../model-health.ts` untouched in S1; S1+S2 integration can forward `ttftP95Ms`, `retryRate`, `cacheReadRate`, and `baseline` once shared types expand).
+  - Maps `routes` by trimmed `modelId` to `WebShellModelRouteHealth`, including `ttftP95Ms`, `retryRate`, `cacheReadRate`, and `baseline` so Managed and Daemon pickers render the same detail popover and 24h baseline cues.
   - Imports zero daemon modules, preserving the `dist-managed-host` zero-daemon invariant.
 - `ManagedSessionsPage` wires `useManagedModelHealth` into both the active session `ChatSurface` (`editorProps`) and the new-session `WorkspaceBindingCreator` composer with minimal net line growth.
 
 ## 4. Constraints & Risks
 
-- **Capability Parity Integration Point**: Adding `Capability.MODEL_HEALTH` to `managed-surface.txt` introduces a capability that `packages/cli/src/serve/capability-parity.ts` must recognize during S1+S2 integration (S1 does not edit `packages/cli/**`).
+- **Capability Parity Registration**: `Capability.MODEL_HEALTH` is registered in `packages/cli/src/serve/capability-parity.ts` under `MANAGED_ONLY_NOT_A_GAP` because the local daemon already serves `GET/POST /daemon/model-health`.
 - **Stale Cumulative Cache Read Rate**: `hosted_session_statistics` tracks `prompt`/`cached` tokens on session-level `models[]` buckets rather than per-recent-sample records, so `cacheReadRate` reflects cumulative tokens of sessions active in the live window (and is omitted when `requests === 0`).
 - **Scan Cap Trade-Off**: Capping SQL scans at 64 most recently settled visible sessions prevents full-table scans while covering active multi-session workloads; idle historical sessions beyond the 64 most recent are excluded from the 24h baseline.
 

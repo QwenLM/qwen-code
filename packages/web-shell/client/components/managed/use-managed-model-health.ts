@@ -43,7 +43,12 @@ function toWebShellRouteHealth(
       ? { generationTokensPerSec: route.generationTokensPerSec }
       : {}),
     ...(route.ttftP50Ms !== undefined ? { ttftP50Ms: route.ttftP50Ms } : {}),
+    ...(route.ttftP95Ms !== undefined ? { ttftP95Ms: route.ttftP95Ms } : {}),
     errorRate: route.errorRate,
+    ...(route.retryRate !== undefined ? { retryRate: route.retryRate } : {}),
+    ...(route.cacheReadRate !== undefined
+      ? { cacheReadRate: route.cacheReadRate }
+      : {}),
     requests: route.requests,
     errors: route.errors,
     retries: route.retries,
@@ -52,6 +57,7 @@ function toWebShellRouteHealth(
     activeSessions: route.activeSessions,
     ...(route.lastError !== undefined ? { lastError: route.lastError } : {}),
     updatedAt: route.updatedAt,
+    ...(route.baseline !== undefined ? { baseline: route.baseline } : {}),
   };
 }
 
