@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import {
+  getServeSandboxAcpRejection,
+  isServeSandboxAcpMethodAllowed,
+  sessionModelRequest,
+} from '../execution-sandbox/guards.js';
 import {
   parseSessionStartupConfig,
   isSessionStartupConfigError,
@@ -28,12 +34,11 @@ import {
   GROUP_COLOR_OPTIONS,
   SessionOrganizationError,
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
-  readSessionPrs,
-  toSessionPrInfo,
-  upsertSessionPr,
-  isSessionPrRole,
-} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+  assertAcpSessionPrSidecarReadableForUnbind,
+  persistAcpSessionPrMetadata,
+} from '../routes/session-pr-bindings.js';
 import { SESSION_WRITER_RPC_CODES } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { IMAGE_CAPABILITY } from '@qwen-code/qwen-code-core/services/visionBridge/image-capability.js';
@@ -138,7 +143,7 @@ import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
 } from '@qwen-code/serve/support/config/session-id.js';
-import { WorkspaceVoiceError } from '../../services/voice-service.js';
+import { WorkspaceVoiceError } from '@qwen-code/serve/support/services/voice-service.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -1357,6 +1362,7 @@ export class AcpDispatcher {
       workspaceCwd: string,
     ) => boolean = () => false,
     private readonly workspaceRegistry?: WorkspaceRegistry,
+    private readonly executionSandbox?: ExecutionSandboxSettings,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -1812,6 +1818,9 @@ export class AcpDispatcher {
         // Model + mode are exposed via the STANDARD `session/set_config_option`
         // (categories `model`/`mode`); advertise that here.
         configOptions: true,
+        ...(this.executionSandbox
+          ? { mcpCapabilities: { sse: false, http: false } }
+          : {}),
         // Vendor extensions are advertised under `_meta` keyed by domain
         // (ACP convention, e.g. `_meta: { "zed.dev": … }`). Clients
         // feature-detect before calling `_qwen/…` methods.
@@ -1823,7 +1832,9 @@ export class AcpDispatcher {
               this.sessionShellCommandEnabled,
             ).filter(
               (method) =>
-                !this.fsFactory?.sshWorkspace || SSH_METHODS.has(method),
+                (!this.fsFactory?.sshWorkspace || SSH_METHODS.has(method)) &&
+                (!this.executionSandbox ||
+                  isServeSandboxAcpMethodAllowed(method)),
             ),
           },
           imageCapability: IMAGE_CAPABILITY,
@@ -1986,6 +1997,23 @@ export class AcpDispatcher {
               httpStatus: 501,
             },
           ),
+        );
+      }
+      return;
+    }
+
+    const sandboxRejection = getServeSandboxAcpRejection(
+      this.executionSandbox,
+      method,
+      params,
+      id !== undefined,
+    );
+    if (sandboxRejection) {
+      if (id !== undefined) {
+        conn.sendConn(
+          error(id, RPC.INVALID_PARAMS, sandboxRejection, {
+            errorKind: 'unsupported_operation',
+          }),
         );
       }
       return;
@@ -2848,6 +2876,9 @@ export class AcpDispatcher {
                 : {}),
               hasRunningBackgroundTasks: s.hasRunningBackgroundTasks,
               ...(s.backgroundTurn ? { backgroundTurn: s.backgroundTurn } : {}),
+              ...(s.retryStatus !== undefined
+                ? { retryStatus: s.retryStatus }
+                : {}),
               isArchived: s.isArchived === true,
               ...(s.archivedAt !== undefined
                 ? { archivedAt: s.archivedAt }
@@ -3388,9 +3419,7 @@ export class AcpDispatcher {
             if (configId === 'model') {
               await this.bridge.setSessionModel(
                 sessionId,
-                { modelId: rawValue } as unknown as Parameters<
-                  HttpAcpBridge['setSessionModel']
-                >[1],
+                sessionModelRequest(this.executionSandbox, sessionId, rawValue),
                 ctx,
               );
             } else if (configId === 'mode') {
@@ -3554,7 +3583,7 @@ export class AcpDispatcher {
             const ctx = this.sessionCtx(conn, sessionId, loopback);
             await this.bridge.setSessionModel(
               sessionId,
-              { modelId, sessionId },
+              sessionModelRequest(this.executionSandbox, sessionId, modelId),
               ctx,
             );
             this.replySession(conn, sessionId, id, {});
@@ -3627,11 +3656,13 @@ export class AcpDispatcher {
             // is best-effort: readSessionPrs rethrows non-ENOENT I/O errors
             // (EISDIR/EACCES/EIO), and an unreadable sidecar must degrade the
             // event's history, not block a pr-less rename.
+            const prSidecarPath = service.getPrSessionPathForArchiveState(
+              sessionId,
+              'active',
+            );
             let hydratedPrs: Awaited<ReturnType<typeof readSessionPrs>>;
             try {
-              hydratedPrs = await readSessionPrs(
-                service.getPrSessionPathForArchiveState(sessionId, 'active'),
-              );
+              hydratedPrs = await readSessionPrs(prSidecarPath);
             } catch {
               hydratedPrs = null;
             }
@@ -3640,6 +3671,10 @@ export class AcpDispatcher {
             }
             let result: ReturnType<HttpAcpBridge['updateSessionMetadata']>;
             try {
+              await assertAcpSessionPrSidecarReadableForUnbind(
+                prSidecarPath,
+                metadata,
+              );
               result = this.bridge.updateSessionMetadata(
                 sessionId,
                 metadata as unknown as Parameters<
@@ -3647,52 +3682,20 @@ export class AcpDispatcher {
                 >[1],
                 this.sessionCtx(conn, sessionId, loopback),
               );
-              // The bridge keeps the binding in live memory only; persist it
-              // as a sidecar so it survives daemon restarts, matching the
-              // REST metadata routes. Gate on this call actually binding a
-              // PR — the bridge echoes `prs` whenever any binding exists, so
-              // a displayName-only rename must not re-upsert (it would
-              // refresh createdAt and could evict an older entry early).
-              const boundPr = metadata['pr'];
-              if (
-                isObject(boundPr) &&
-                typeof boundPr['number'] === 'number' &&
-                typeof boundPr['url'] === 'string'
-              ) {
-                const boundState = boundPr['state'];
-                // The bridge validated the shape above; a role it accepted
-                // persists, an absent one preserves the known role.
-                const boundRole = boundPr['role'];
-                const persistedPrs = (
-                  await upsertSessionPr(
-                    service.getPrSessionPathForArchiveState(
-                      sessionId,
-                      'active',
-                    ),
-                    {
-                      number: boundPr['number'],
-                      url: boundPr['url'],
-                      source: 'create',
-                      ...(boundState === 'open' ||
-                      boundState === 'merged' ||
-                      boundState === 'closed'
-                        ? { state: boundState }
-                        : {}),
-                      ...(isSessionPrRole(boundRole)
-                        ? { role: boundRole }
-                        : {}),
-                    },
-                  )
-                ).map(toSessionPrInfo);
-                // Reconcile the live entry to the authoritative persisted
-                // list: the bridge merge capped positionally while the
-                // sidecar caps by provenance authority — past the cap the
-                // two stores evict different entries, and every later
-                // event would serve the diverged list.
-                this.bridge.setSessionPrs?.(sessionId, persistedPrs);
-                // Reply with the authoritative persisted list, mirroring the
-                // REST metadata routes.
-                result = { ...result, prs: persistedPrs };
+              const persisted = await persistAcpSessionPrMetadata(
+                prSidecarPath,
+                this.bridge,
+                sessionId,
+                metadata,
+                Boolean(result.unboundPr),
+              );
+              if (persisted !== undefined) {
+                const unboundPr = persisted.unboundPr ?? result.unboundPr;
+                result = {
+                  ...result,
+                  prs: persisted.prs,
+                  ...(unboundPr ? { unboundPr } : {}),
+                };
               }
             } finally {
               this.sessionListCache().reconcileActiveSession(sessionId);

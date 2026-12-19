@@ -17,9 +17,12 @@ import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   CI_LOG_BUDGET_MS,
   DEFAULT_CI_LOG_LINES,
+  extractCiFailureDigest,
   fetchCiLog,
   MAX_DIRECT_JOB_IDS,
+  type CiFailureDigest,
 } from './ci-log.js';
+import { generateRoundBrief } from './brief.js';
 import { assertNoFixInFlight } from './fix.js';
 import { runPush, type PushOutcome } from './push.js';
 import { AutofixPrRefusal, refusalOf, type RefusalLine } from './refusal.js';
@@ -29,6 +32,8 @@ import {
   assertPositiveInteger,
   assertWatching,
   autofixPrPaths,
+  isRegularFile,
+  readRegularFile,
   requireState,
   resolveWatchRoot,
   statePaths,
@@ -181,6 +186,7 @@ export type RoundCiLogEntry =
       path: string;
       jobs: string[];
       unavailableJobs?: string[];
+      failureDigest?: CiFailureDigest;
     }
   | {
       status: 'rerun';
@@ -196,6 +202,8 @@ export interface RoundBeginArgs {
   task?: string;
   discard?: boolean;
   lines?: number;
+  /** Disable automatic fix brief generation (`--no-brief`). */
+  noBrief?: boolean;
   /** Optional observed context usage ratio (0..1) from runtime/caller. */
   contextRatio?: number;
 }
@@ -213,6 +221,7 @@ export interface RoundBeginOutcome {
   lagging?: boolean;
   roundId?: string;
   snapshotPath?: string;
+  briefPath?: string;
   eventCount: number;
   eventTypes: Array<SnapshotEvent['type']>;
   events: RoundEventSummary[];
@@ -612,12 +621,31 @@ export async function runRoundBegin(
           directJobIds,
           deadlineMs,
         );
+        let failureDigest = log.failureDigest;
+        if (!failureDigest) {
+          try {
+            if (isRegularFile(log.path)) {
+              const rawLog = readRegularFile(log.path);
+              if (rawLog) {
+                const extracted = extractCiFailureDigest(rawLog, log.jobs);
+                if (extracted.failedJobs.length > 0) {
+                  failureDigest = extracted;
+                }
+              }
+            }
+          } catch {
+            // Digest extraction is advisory; keep the saved log entry.
+          }
+        }
         ciLogs[String(runId)] = {
           status: 'ok',
           path: log.path,
           jobs: log.jobs,
           ...(log.unavailableJobs.length > 0
             ? { unavailableJobs: log.unavailableJobs }
+            : {}),
+          ...(failureDigest && failureDigest.failedJobs.length > 0
+            ? { failureDigest }
             : {}),
         };
       } catch (err) {
@@ -657,6 +685,26 @@ export async function runRoundBegin(
     profile,
     args.contextRatio,
   );
+  const watch = watchSummaryOf(root, latestState, profile);
+  let briefPath: string | undefined;
+  if (taken.snapshot.action === 'fix' && args.noBrief !== true) {
+    try {
+      briefPath =
+        generateRoundBrief({
+          root,
+          state: latestState,
+          worktreePath: watch.worktreePath,
+          headSha: taken.snapshot.headSha,
+          snapshotPath: taken.snapshotPath,
+          baseBehind: taken.snapshot.baseBehind,
+          events: allEvents,
+          ciLogs,
+        }) ?? undefined;
+    } catch {
+      // The snapshot and CI logs are already persisted; an unwritable or
+      // missing brief target leaves `briefPath` unset instead of failing the round.
+    }
+  }
 
   return {
     action: taken.snapshot.action,
@@ -675,6 +723,7 @@ export async function runRoundBegin(
     ...(taken.snapshot.lagging ? { lagging: true } : {}),
     roundId: taken.roundId,
     snapshotPath: taken.snapshotPath,
+    ...(briefPath !== undefined ? { briefPath } : {}),
     eventCount: allEvents.length,
     eventTypes: [...new Set(allEvents.map((e) => e.type))],
     events: summarized,
@@ -695,7 +744,7 @@ export async function runRoundBegin(
     ...(autoDiscarded ? { autoDiscarded: true as const } : {}),
     ...(abandonedFix ? { abandonedFix } : {}),
     ...(resyncAttempts > 1 ? { resyncAttempts } : {}),
-    watch: watchSummaryOf(root, latestState, profile),
+    watch,
   };
 }
 
@@ -704,6 +753,7 @@ export interface RoundFinishArgs {
   planPath: string;
   task?: string;
   snapshotRound?: string;
+  adopt?: boolean;
   skipPush?: boolean;
   discard?: boolean;
   noPost?: boolean;
@@ -722,6 +772,7 @@ export interface RoundFinishOutcome {
   maxPushes?: number;
   reachedMaxPushes?: boolean;
   replied: boolean;
+  watchActive?: boolean;
   action?: string;
   reason?: string;
   sync?: SyncOutcome;
@@ -790,6 +841,9 @@ export async function runRoundFinish(
   if (args.discard && !args.skipPush) {
     throw new TypeError('--discard can only be used with --skip-push.');
   }
+  if (args.adopt && args.skipPush) {
+    throw new TypeError('--adopt cannot be used with --skip-push.');
+  }
   const deadline = Date.now() + TOOL_CALL_CAP_MS - ROUND_SAFETY_MS;
 
   const root = resolveWatchRoot(args.pr);
@@ -839,7 +893,12 @@ export async function runRoundFinish(
       };
     }
 
-    push = runPush(args.pr, args.task, args.snapshotRound, deadline);
+    const adoptPush =
+      args.adopt === true ||
+      (sync.alreadyOnRemote === true && args.snapshotRound !== undefined);
+    push = adoptPush
+      ? runPush(args.pr, args.task, args.snapshotRound, deadline, true)
+      : runPush(args.pr, args.task, args.snapshotRound, deadline);
     // A push the call's own deadline killed without confirming landed is
     // budget too: the fresh call retries, or adopts the commit through `sync`
     // if the remote took it before the kill and the short landed check itself
@@ -854,10 +913,15 @@ export async function runRoundFinish(
       };
     }
     if (!push.pushed) {
-      // `sync` saw the worktree's HEAD already on the remote before it moved
-      // `lastKnownHeadSha`, so `push`'s "nothing to push" means this round's
-      // commit is already on the PR (not that the fix agent left no commit).
-      if (push.action === undefined && sync.alreadyOnRemote === true) {
+      // When `push` verified and adopted the already-on-remote commit (or
+      // when `sync` saw the worktree's HEAD already on the remote without a
+      // `--snapshot-round` to authorize thread resolution), go on to `reply`.
+      if (
+        push.adopted === true ||
+        (!adoptPush &&
+          push.action === undefined &&
+          sync.alreadyOnRemote === true)
+      ) {
         adopted = true;
       } else {
         return {
@@ -912,7 +976,7 @@ export async function runRoundFinish(
           reachedMaxPushes,
         }
       : adopted
-        ? { adopted: true as const, sha: sync?.headSha }
+        ? { adopted: true as const, sha: push?.sha ?? sync?.headSha }
         : {};
 
   if (Date.now() >= deadline) {
@@ -1001,6 +1065,17 @@ export async function runRoundFinish(
     }
   }
 
+  let watchActive = false;
+  try {
+    const latestState = requireState(paths.statePath, args.pr);
+    watchActive =
+      (latestState.ended ?? null) === null &&
+      Boolean(latestState.watch?.task) &&
+      (!args.task || latestState.watch?.task === args.task);
+  } catch {
+    watchActive = false;
+  }
+
   return {
     phase: 'done',
     pushed,
@@ -1008,6 +1083,7 @@ export async function runRoundFinish(
     ...(sync ? { sync } : {}),
     ...(push ? { push } : {}),
     replied: true,
+    watchActive,
     reply: finalReply,
     ...(postRetried ? { postRetried: true as const } : {}),
     ...(resolveRetried ? { resolveRetried: true as const } : {}),
@@ -1038,6 +1114,12 @@ export const roundBeginCommand: CommandModule = {
         default: DEFAULT_CI_LOG_LINES,
         describe: 'Lines to keep from the end of each failed CI job log',
       })
+      .option('brief', {
+        type: 'boolean',
+        default: true,
+        describe:
+          'Automatically generate the fix brief markdown file when fixable events exist (--no-brief to disable)',
+      })
       .option('context-ratio', {
         type: 'number',
         requiresArg: true,
@@ -1057,6 +1139,7 @@ export const roundBeginCommand: CommandModule = {
         argv['lines'] === undefined
           ? DEFAULT_CI_LOG_LINES
           : Number(argv['lines']),
+      ...(argv['brief'] === false ? { noBrief: true } : {}),
       ...(contextRatio !== undefined ? { contextRatio } : {}),
     });
     writeStdoutLine(JSON.stringify(outcome));
@@ -1085,6 +1168,12 @@ export const roundFinishCommand: CommandModule = {
         requiresArg: true,
         describe:
           'Round id from the initiating snapshot; required to authorize review thread resolution',
+      })
+      .option('adopt', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Adopt a commit already pushed to the PR branch outside autofix-pr (requires --snapshot-round matching the active round snapshot; fails closed)',
       })
       .option('skip-push', {
         type: 'boolean',
@@ -1124,6 +1213,7 @@ export const roundFinishCommand: CommandModule = {
       planPath: String(argv['plan']),
       task: taskArg(argv),
       snapshotRound,
+      adopt: Boolean(argv['adopt']),
       skipPush: Boolean(argv['skip-push']),
       discard: Boolean(argv['discard']),
       noPost: argv['post'] === false,

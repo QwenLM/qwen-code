@@ -60,6 +60,15 @@ export function isBunRuntime(): boolean {
   return typeof process.versions['bun'] === 'string';
 }
 
+/** Compiled Bun modules live in a virtual filesystem. Native helpers ship beside the executable. */
+export function resolveNativeHelperDir(importMetaUrl: string): string {
+  const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+    .Bun;
+  return isBunRuntime() && bun?.isStandaloneExecutable === true
+    ? path.dirname(process.execPath)
+    : resolveBundleDir(importMetaUrl);
+}
+
 const STANDALONE_ENTRY_MARKER = 'lib/cli-entry.js';
 
 interface StandaloneManifest {
@@ -129,6 +138,21 @@ function interpreterPathForRuntime(
       ? { bun: ['bun', 'bun.exe'], node: ['node', 'node.exe'] }
       : { bun: ['bun', 'bin', 'bun'], node: ['node', 'bin', 'node'] };
   return path.join(packageRoot, ...segments[runtime]);
+}
+
+export function isCompiledBun(): boolean {
+  const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+    .Bun;
+  return isBunRuntime() && bun?.isStandaloneExecutable === true;
+}
+
+/** A compiled CLI is already the application, not a JS interpreter. */
+export function cliInvocationArgs(
+  nodeArgs: readonly string[],
+  entry: string,
+  args: readonly string[],
+): string[] {
+  return isCompiledBun() ? [...args] : [...nodeArgs, entry, ...args];
 }
 
 let cachedInterpreter: JsInterpreterCommand | undefined;

@@ -17,14 +17,14 @@ import {
   getAvailableCommands,
   handleSlashCommand,
 } from './nonInteractiveCliCommands.js';
-import {
-  createGoalRuntime,
-  type ChatRecord,
-  type Config,
-  type GoalJournal,
-  type GoalStateRecordPayloadV2,
-  uiTelemetryService,
+import type {
+  ChatRecord,
+  Config,
+  GoalJournal,
+  GoalStateRecordPayloadV2,
 } from '@qwen-code/qwen-code-core';
+import { createGoalRuntime } from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import type { LoadedSettings } from './config/settings.js';
 import {
   CommandKind,
@@ -45,8 +45,7 @@ import { SkillCommandLoader } from './services/SkillCommandLoader.js';
 import type { ICommandLoader } from './services/types.js';
 
 const recordAutoSkillUsageMock = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/skills/skill-curator.js', () => ({
   recordAutoSkillUsage: recordAutoSkillUsageMock,
 }));
 
@@ -479,6 +478,33 @@ describe('handleSlashCommand', () => {
     expect(mockCommand.action).toHaveBeenCalledWith(
       expect.objectContaining({ abortSignal: abortController.signal }),
       'check this',
+    );
+  });
+
+  it('passes the abort signal to built-in compress commands', async () => {
+    const mockCommand = {
+      name: 'compress',
+      description: 'Compress context',
+      kind: CommandKind.BUILT_IN,
+      supportedModes: ['non_interactive', 'acp'] as const,
+      action: vi.fn().mockResolvedValue({
+        type: 'message',
+        messageType: 'info',
+        content: 'ok',
+      }),
+    };
+    mockGetCommands.mockReturnValue([mockCommand]);
+
+    await handleSlashCommand(
+      '/compress',
+      abortController,
+      mockConfig,
+      mockSettings,
+    );
+
+    expect(mockCommand.action).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: abortController.signal }),
+      '',
     );
   });
 
@@ -1201,6 +1227,29 @@ describe('handleSlashCommand', () => {
       expect(result.content).toBe('Command executed successfully.');
       expect(result.messageType).toBe('info');
     }
+  });
+
+  it('does not report success when a void-returning command was aborted', async () => {
+    const mockCommand = {
+      name: 'compress',
+      description: 'Compress context',
+      kind: CommandKind.BUILT_IN,
+      supportedModes: ['non_interactive', 'acp'] as const,
+      action: vi.fn().mockImplementation(async () => {
+        abortController.abort();
+        return undefined;
+      }),
+    };
+    mockGetCommands.mockReturnValue([mockCommand]);
+
+    await expect(
+      handleSlashCommand(
+        '/compress',
+        abortController,
+        mockConfig,
+        mockSettings,
+      ),
+    ).rejects.toThrow('Operation cancelled.');
   });
 
   describe('disabled slash commands', () => {

@@ -12,6 +12,20 @@ import {
   FORK_TO_MANAGED_MESSAGES_ZH,
   FORK_TO_MANAGED_MESSAGES_ZH_TW,
 } from './fork-to-managed-messages.js';
+import {
+  WORKTREE_OWNERSHIP_MESSAGES_AR,
+  WORKTREE_OWNERSHIP_MESSAGES_EN,
+  WORKTREE_OWNERSHIP_MESSAGES_RU,
+  WORKTREE_OWNERSHIP_MESSAGES_ZH,
+  WORKTREE_OWNERSHIP_MESSAGES_ZH_TW,
+} from './worktree-cleanup/worktree-ownership-messages.js';
+import {
+  WORKTREE_CLEANUP_MESSAGES_AR,
+  WORKTREE_CLEANUP_MESSAGES_EN,
+  WORKTREE_CLEANUP_MESSAGES_RU,
+  WORKTREE_CLEANUP_MESSAGES_ZH,
+  WORKTREE_CLEANUP_MESSAGES_ZH_TW,
+} from './worktree-cleanup/worktree-cleanup-messages.js';
 
 type MessageEntry =
   | string
@@ -122,7 +136,45 @@ export const DAEMON_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'No configured channels found in this workspace.',
   'daemonOps.channel.failed': (v) =>
     `Channel restart failed: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'Stop runtime',
+  'daemonOps.workspaceStop.checking': 'Checking runtime…',
+  'daemonOps.workspaceStop.confirm': 'Confirm stop',
+  'daemonOps.workspaceStop.stopping': 'Stopping runtime…',
+  'daemonOps.workspaceStop.recheck': 'Re-check',
+  'daemonOps.workspaceStop.cancel': 'Cancel',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'Stop this workspace runtime? No active sessions will be interrupted.';
+    }
+    return count === 1
+      ? 'Stop this workspace runtime? 1 active session will be interrupted.'
+      : `Stop this workspace runtime? ${count} active sessions will be interrupted.`;
+  },
+  'daemonOps.workspaceStop.blockedTitle':
+    'Runtime cannot be stopped right now:',
+  'daemonOps.workspaceStop.notFound':
+    'This workspace has no stoppable managed runtime.',
+  'daemonOps.workspaceStop.unsupported':
+    'Stopping workspace runtimes is not supported by this daemon.',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `Workspace state changed since preview (${v?.['error'] ?? ''}). Re-check before stopping.`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) return 'Workspace runtime stopped.';
+    return count === 1
+      ? 'Workspace runtime stopped (1 session closed).'
+      : `Workspace runtime stopped (${count} sessions closed).`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `Runtime stop did not complete cleanly: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `Failed to stop runtime: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `Failed to inspect runtime: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_EN,
+  ...WORKTREE_OWNERSHIP_MESSAGES_EN,
+  ...WORKTREE_CLEANUP_MESSAGES_EN,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -217,7 +269,39 @@ export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
     `已重启 ${v?.['ok'] ?? 0} 个；失败：${v?.['failed'] ?? ''}`,
   'daemonOps.channel.noneConfigured': '该工作区未发现已配置的频道。',
   'daemonOps.channel.failed': (v) => `频道重启失败：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': '停止 Runtime',
+  'daemonOps.workspaceStop.checking': '正在检查运行时…',
+  'daemonOps.workspaceStop.confirm': '确认停止',
+  'daemonOps.workspaceStop.stopping': '正在停止运行时…',
+  'daemonOps.workspaceStop.recheck': '重新检查',
+  'daemonOps.workspaceStop.cancel': '取消',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '确认停止此工作区 Runtime？当前无活跃会话受影响。'
+      : `确认停止此工作区 Runtime？将中断 ${count} 个活跃会话。`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': '当前无法停止此工作区 Runtime：',
+  'daemonOps.workspaceStop.notFound': '此工作区当前没有可停止的受管 Runtime。',
+  'daemonOps.workspaceStop.unsupported':
+    '当前 Daemon 不支持停止工作区 Runtime。',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `预检后工作区状态已变化（${v?.['error'] ?? ''}），请重新检查后再停止。`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '工作区 Runtime 已停止。'
+      : `工作区 Runtime 已停止（已关闭 ${count} 个会话）。`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `Runtime 停止未完全完成：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `停止 Runtime 失败：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `检查 Runtime 状态失败：${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_ZH,
+  ...WORKTREE_OWNERSHIP_MESSAGES_ZH,
+  ...WORKTREE_CLEANUP_MESSAGES_ZH,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -314,7 +398,38 @@ export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `已重新啟動 ${v?.['ok'] ?? 0} 個；失敗：${v?.['failed'] ?? ''}`,
   'daemonOps.channel.noneConfigured': '此工作區未發現已設定的頻道。',
   'daemonOps.channel.failed': (v) => `頻道重新啟動失敗：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': '停止執行時',
+  'daemonOps.workspaceStop.checking': '正在檢查執行時…',
+  'daemonOps.workspaceStop.confirm': '確認停止',
+  'daemonOps.workspaceStop.stopping': '正在停止執行時…',
+  'daemonOps.workspaceStop.recheck': '重新檢查',
+  'daemonOps.workspaceStop.cancel': '取消',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '確認停止此工作區執行時？目前無活躍工作階段受影響。'
+      : `確認停止此工作區執行時？將中斷 ${count} 個活躍工作階段。`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': '目前無法停止此工作區執行時：',
+  'daemonOps.workspaceStop.notFound': '此工作區目前沒有可停止的受管執行時。',
+  'daemonOps.workspaceStop.unsupported': '目前 Daemon 不支援停止工作區執行時。',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `預檢後工作區狀態已變化（${v?.['error'] ?? ''}），請重新檢查後再停止。`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '工作區執行時已停止。'
+      : `工作區執行時已停止（已關閉 ${count} 個工作階段）。`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `執行時停止未完全完成：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `停止執行時失敗：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `檢查執行時狀態失敗：${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_ZH_TW,
+  ...WORKTREE_OWNERSHIP_MESSAGES_ZH_TW,
+  ...WORKTREE_CLEANUP_MESSAGES_ZH_TW,
 };
 
 export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -430,7 +545,46 @@ export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'В этой рабочей области не найдены настроенные каналы.',
   'daemonOps.channel.failed': (v) =>
     `Не удалось перезапустить канал: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'Остановить runtime',
+  'daemonOps.workspaceStop.checking': 'Проверка runtime…',
+  'daemonOps.workspaceStop.confirm': 'Подтвердить остановку',
+  'daemonOps.workspaceStop.stopping': 'Остановка runtime…',
+  'daemonOps.workspaceStop.recheck': 'Проверить снова',
+  'daemonOps.workspaceStop.cancel': 'Отмена',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'Остановить runtime этого рабочего пространства? Активных сессий нет.';
+    }
+    return `Остановить runtime этого рабочего пространства? Будет прервано: ${count} ${ruPlural(
+      count,
+      'активная сессия',
+      'активные сессии',
+      'активных сессий',
+    )}.`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': 'Сейчас нельзя остановить runtime:',
+  'daemonOps.workspaceStop.notFound':
+    'У этого рабочего пространства нет управляемого runtime для остановки.',
+  'daemonOps.workspaceStop.unsupported':
+    'Этот daemon не поддерживает остановку runtime рабочих пространств.',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `Состояние рабочего пространства изменилось после проверки (${v?.['error'] ?? ''}). Проверьте снова перед остановкой.`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? 'Runtime рабочего пространства остановлен.'
+      : `Runtime рабочего пространства остановлен (закрыто: ${count}).`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `Остановка runtime не завершилась полностью: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `Не удалось остановить runtime: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `Не удалось проверить runtime: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_RU,
+  ...WORKTREE_OWNERSHIP_MESSAGES_RU,
+  ...WORKTREE_CLEANUP_MESSAGES_RU,
 };
 
 export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -544,5 +698,54 @@ export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'لم يتم العثور على قنوات مهيأة في مساحة العمل هذه.',
   'daemonOps.channel.failed': (v) =>
     `فشلت إعادة تشغيل القناة: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'إيقاف بيئة التشغيل',
+  'daemonOps.workspaceStop.checking': 'جارٍ فحص بيئة التشغيل…',
+  'daemonOps.workspaceStop.confirm': 'تأكيد الإيقاف',
+  'daemonOps.workspaceStop.stopping': 'جارٍ إيقاف بيئة التشغيل…',
+  'daemonOps.workspaceStop.recheck': 'إعادة الفحص',
+  'daemonOps.workspaceStop.cancel': 'إلغاء',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'إيقاف بيئة تشغيل مساحة العمل هذه؟ لا توجد جلسات نشطة ستنقطع.';
+    }
+    return `إيقاف بيئة تشغيل مساحة العمل هذه؟ ستنقطع ${arPlural(
+      count,
+      '0 جلسة نشطة',
+      'جلسة نشطة واحدة',
+      'جلستان نشطتان',
+      `${count} جلسات نشطة`,
+      `${count} جلسة نشطة`,
+      `${count} جلسة نشطة`,
+    )}.`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': 'لا يمكن إيقاف بيئة التشغيل حالياً:',
+  'daemonOps.workspaceStop.notFound':
+    'لا توجد بيئة تشغيل مُدارة قابلة للإيقاف في مساحة العمل هذه.',
+  'daemonOps.workspaceStop.unsupported':
+    'لا يدعم هذا الخادم إيقاف بيئات تشغيل مساحات العمل.',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `تغيّرت حالة مساحة العمل منذ المعاينة (${v?.['error'] ?? ''}). أعد الفحص قبل الإيقاف.`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) return 'تم إيقاف بيئة تشغيل مساحة العمل.';
+    return `تم إيقاف بيئة تشغيل مساحة العمل (أُغلقت ${arPlural(
+      count,
+      '0 جلسة',
+      'جلسة واحدة',
+      'جلستان',
+      `${count} جلسات`,
+      `${count} جلسة`,
+      `${count} جلسة`,
+    )}).`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `لم يكتمل إيقاف بيئة التشغيل بالكامل: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `تعذّر إيقاف بيئة التشغيل: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `تعذّر فحص بيئة التشغيل: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_AR,
+  ...WORKTREE_OWNERSHIP_MESSAGES_AR,
+  ...WORKTREE_CLEANUP_MESSAGES_AR,
 };

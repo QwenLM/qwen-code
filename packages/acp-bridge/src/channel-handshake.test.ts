@@ -14,11 +14,18 @@ import {
   ACTIVE_WORK_HOLD_CATEGORIES,
   ACTIVE_WORK_NOTIFICATION_METHOD,
   CHANNEL_LIVENESS_META_KEY,
+  MODEL_ROUTE_HEALTH_META_KEY,
 } from './bridgeTypes.js';
+import { createChannelInitializeRequest } from './channel-handshake.js';
 import { CHANNEL_LIVENESS_INTERVAL_MS } from './channel-liveness.js';
 import { SERVE_STATUS_EXT_METHODS } from './status.js';
 
 describe('channel handshake', () => {
+  it('advertises model route health ingestion in the initialize request meta', () => {
+    const request = createChannelInitializeRequest('private-parent', false);
+    expect(request._meta?.[MODEL_ROUTE_HEALTH_META_KEY]).toBe(1);
+  });
+
   it.each([2, '1'])(
     'does not enable optional capabilities for unsupported version %s',
     async (version) => {

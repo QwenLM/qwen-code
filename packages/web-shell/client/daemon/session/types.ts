@@ -76,6 +76,7 @@ import type {
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
 import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
+import type { DaemonConnectionRetryStatus } from './retry-status.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -170,6 +171,8 @@ export interface DaemonConnectionState {
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
+  /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
+  retryStatus?: DaemonConnectionRetryStatus;
   /** Browser-owned send, including the gap before an authoritative user echo. */
   localPrompt?: {
     sessionId: string;
@@ -192,6 +195,13 @@ export interface DaemonConnectionState {
   loadingTranscript?: boolean;
   /** True while replaying buffered events after a reconnect. */
   catchingUp?: boolean;
+  /**
+   * True when the active session was freshly created by this client
+   * (`attached === false`, empty replay snapshot, no active prompt or
+   * background work). Cleared automatically on the first session activity,
+   * reload, or reconnect.
+   */
+  freshEmptySession?: boolean;
   /**
    * Restored artifact snapshot embedded in the load response. Available before
    * the replay renders so a session-level artifact entry can appear early;
@@ -407,6 +417,7 @@ export type DaemonNoticeOperation =
   | 'continue_session'
   | 'send_shell_command'
   | 'switch_model'
+  | 'retry_now'
   | 'set_reasoning_effort'
   | 'set_workflow_mode'
   | 'set_approval_mode'
@@ -419,6 +430,7 @@ export type DaemonNoticeOperation =
   | 'close_session'
   | 'rename_session'
   | 'bind_session_pr'
+  | 'unbind_session_pr'
   | 'release_session'
   | 'list_sessions'
   | 'load_context'
@@ -494,6 +506,9 @@ export interface DaemonModelInfo {
   };
   baseUrl?: string;
   envKey?: string;
+  preferenceKey?: string;
+  registryRouteKey?: string;
+  endpointHost?: string;
   isRuntime?: boolean;
   reasoningPreview?: DaemonReasoningControls;
 }
@@ -680,6 +695,7 @@ export interface DaemonSessionActions {
     },
   ): Promise<SubmitPromptResult>;
   cancel(): Promise<void>;
+  retryNow(): Promise<{ skipped: boolean }>;
   setModel(modelId: string): Promise<SetModelResult>;
   refreshModels(
     beforeRefresh?: (target: {
@@ -790,7 +806,9 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -832,6 +850,11 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
+  /** Explicitly remove a bound GitHub PR from the current session. */
+  unbindSessionPr(target: {
+    number: number;
+    url?: string;
+  }): Promise<SessionMetadataResult>;
   recapSession(options?: {
     trigger?: 'automatic';
   }): Promise<DaemonSessionRecapResult>;

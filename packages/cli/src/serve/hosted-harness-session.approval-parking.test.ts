@@ -2265,6 +2265,26 @@ describe('idle suspension', () => {
     return clientId;
   }
 
+  // A failed attempt must not leak a resident session into the next retry.
+  async function discardResidentSession(server: Server, clientId?: string) {
+    const removed = await headers(
+      supertest(server).delete(`/session/${SESSION_ID}`),
+    );
+    if (removed.status !== 409 || !clientId) return;
+    await headers(supertest(server).post(`/session/${SESSION_ID}/cancel`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({});
+    await vi.waitFor(
+      async () => {
+        const { status, body } = await statusOf(server, clientId);
+        const idle = status === 404 || body?.['hasActivePrompt'] === false;
+        expect(idle).toBe(true);
+      },
+      { timeout: shellRecoveryTransitionTimeoutMs },
+    );
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+  }
+
   async function savedShellCall(
     saved: Awaited<ReturnType<typeof mockPublicShellApproval>>['saved'],
     shellLane = false,
@@ -2822,6 +2842,8 @@ describe('idle suspension', () => {
                 'approval writer interrupted',
               ),
             );
+      let activeServer: Server | undefined;
+      let activeClientId: string | undefined;
       try {
         const original = await app(
           true,
@@ -2829,22 +2851,24 @@ describe('idle suspension', () => {
           true,
           parks ? { idleSuspendMs: 150 } : undefined,
         );
+        activeServer = original;
         const clientId = await promptPublicShellApproval(
           original,
           60_000,
           definition,
           session,
         );
+        activeClientId = clientId;
         let server = original;
         if (parks) {
           await vi.waitFor(() => expect(state.wakeStamps).toHaveLength(1), {
-            timeout: 5000,
+            timeout: shellRecoveryTransitionTimeoutMs,
           });
           await vi.waitFor(
             async () => {
               expect((await statusOf(original, clientId)).status).toBe(404);
             },
-            { timeout: 5000 },
+            { timeout: shellRecoveryTransitionTimeoutMs },
           );
           expect(state.wakeStamps[0]).toMatchObject({
             parkedTurn: { promptId: PROMPT_ID },
@@ -2858,13 +2882,14 @@ describe('idle suspension', () => {
                 recoveryBlocked: true,
               });
             },
-            { timeout: 5000 },
+            { timeout: shellRecoveryTransitionTimeoutMs },
           );
           await (
             wakeDeps.last as { session: { managed: ManagedSession } }
           ).session.managed.close();
           wait!.mockRestore();
           server = await app(true);
+          activeServer = server;
         }
         const loaded = await headers(
           supertest(server).post(`/session/${SESSION_ID}/load`),
@@ -2879,6 +2904,7 @@ describe('idle suspension', () => {
           })
           .expect(200);
         const resumedClient = loaded.body.clientId as string;
+        activeClientId = resumedClient;
         const requestId = (await readSessionJournal()).events.findLast(
           (event) =>
             event.kind === 'action.changed' &&
@@ -2903,7 +2929,7 @@ describe('idle suspension', () => {
               recoveryBlocked: false,
             });
           },
-          { timeout: 5000 },
+          { timeout: shellRecoveryTransitionTimeoutMs },
         );
 
         if (!parks) expect(state.wakeStamps).toEqual([]);
@@ -2964,9 +2990,11 @@ describe('idle suspension', () => {
             async () => {
               expect((await statusOf(server, resumedClient)).status).toBe(404);
             },
-            { timeout: 5000 },
+            { timeout: shellRecoveryTransitionTimeoutMs },
           );
       } finally {
+        if (activeServer)
+          await discardResidentSession(activeServer, activeClientId);
         wait?.mockRestore();
         saved.mockRestore();
         state.wakeDispatch = false;

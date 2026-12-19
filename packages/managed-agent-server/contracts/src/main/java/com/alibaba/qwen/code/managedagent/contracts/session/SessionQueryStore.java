@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -7,7 +8,9 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -17,6 +20,19 @@ import java.util.Optional;
  * lifecycle-operation views.
  */
 public interface SessionQueryStore {
+    String EXTERNAL_PACKAGE_SESSION_CREATION = "CREATE_EXTERNAL_PACKAGE_AGENT_SESSION";
+
+    /** Whether the creation receipt pinned the external process-package child protocol. */
+    default boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return false;
+    }
+
+    /** An admitted root returns empty. An admitted child returns exactly its pinned package's server names. */
+    default Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
+            List<Map<String, Object>> packages) {
+        throw new UnsupportedOperationException("The external child package launch is unavailable");
+    }
+
     default Optional<SessionRecord> findSession(String tenantId, String sessionId) {
         return findSessionById(sessionId).filter(session -> tenantId.equals(session.tenantId()));
     }
@@ -47,6 +63,33 @@ public interface SessionQueryStore {
 
     public Optional<TurnRecord> findTurn(String tenantId, String sessionId,
             String turnId);
+
+    /**
+     * Reads sanitized phase timings and optional validated W3C {@code traceId} (never
+     * {@code tracestate} or {@code spanId}) for one Turn.
+     */
+    default Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(
+            String tenantId, String sessionId, String turnId) {
+        return Optional.empty();
+    }
+
+    /**
+     * Lists sanitized phase timings and optional validated W3C {@code traceId} for Turns
+     * belonging to a Session ordered by {@code gmt_create ASC, turn_id ASC}.
+     */
+    default List<TurnPhaseDiagnostics> listTurnPhaseDiagnostics(
+            String tenantId, String sessionId) {
+        return List.of();
+    }
+
+    /**
+     * Reads sanitized phase timings and optional validated W3C {@code traceId} for Turns
+     * in a Session matching the requested {@code promptId} values.
+     */
+    default List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
+            String tenantId, String sessionId, Collection<String> promptIds) {
+        return List.of();
+    }
 
     /** The active Turn of each given Session, in one round trip. */
     public Map<String, TurnSummary> findActiveTurns(String tenantId,

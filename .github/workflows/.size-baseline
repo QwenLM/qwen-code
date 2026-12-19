@@ -24,7 +24,7 @@
 2222 cd-mobile-mcp.yml
 899 ci-weekly-report.yml
 241323 ci.yml
-4193 codeql.yml
+8025 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
 65470 desktop-release.yml
@@ -39,7 +39,7 @@
 14543 managed-agent-gate.yml
 7194 managed-agent-loop.yml
 65666 main-ci-failure-issue.yml
-9992 main-ci-failure-resolve.yml
+18044 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
 4716 pnpm-store.yml
 7060 pnpm-worktree-smoke.yml

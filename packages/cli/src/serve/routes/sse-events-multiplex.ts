@@ -55,6 +55,7 @@ import {
   SSE_STREAM_ID_HEADER,
   type RegisterSseEventsRoutesDeps,
 } from './sse-events.js';
+import { createSseDeltaCoalescer } from './sse-delta-coalescer.js';
 
 export const MUX_STREAM_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
 export const MAX_SUBSCRIPTIONS_PER_MUX_STREAM = 64;
@@ -86,6 +87,7 @@ interface ServerMuxStream {
   write(
     frame: string,
     countEventFrame?: boolean,
+    signal?: AbortSignal,
   ): Promise<'settled' | 'closed'>;
   emitDiagnostic(
     diagnostic: EventBusSubscriberDiagnostic,
@@ -341,9 +343,10 @@ export function registerSseMultiplexRoutes(
     const doWrite = (
       chunk: string,
       countEventFrame: boolean,
+      signal?: AbortSignal,
     ): Promise<'settled' | 'closed'> =>
       new Promise((resolve, reject) => {
-        if (closed || res.writableEnded || res.destroyed) {
+        if (closed || signal?.aborted || res.writableEnded || res.destroyed) {
           resolve('closed');
           return;
         }
@@ -393,8 +396,11 @@ export function registerSseMultiplexRoutes(
     const write = (
       chunk: string,
       countEventFrame = false,
+      signal?: AbortSignal,
     ): Promise<'settled' | 'closed'> => {
-      const next = writeChain.then(() => doWrite(chunk, countEventFrame));
+      const next = writeChain.then(() =>
+        doWrite(chunk, countEventFrame, signal),
+      );
       writeChain = next.then(
         () => undefined,
         () => undefined,
@@ -1049,10 +1055,61 @@ export function registerSseMultiplexRoutes(
     void (async () => {
       let closeReason = 'source_complete';
       let errorText: string | undefined;
+      const handleWriteFailure = () => {
+        if (!subAbort.signal.aborted && !stream.closed) {
+          stream.cleanup('socket_error');
+        }
+        return 'closed' as const;
+      };
+      const coalescer = createSseDeltaCoalescer({
+        windowMs: deps.sseCoalesceWindowMs,
+        maxCoalescedBytes: deps.sseCoalesceMaxBytes,
+        emit: async (event) => {
+          if (stream.closed || subAbort.signal.aborted) return 'closed';
+          return stream
+            .write(
+              formatMuxFrame({
+                v: 1,
+                type: 'mux_event',
+                subscriptionId,
+                sessionId,
+                event: prepareSseEventPayload(event, workspaceTrusted),
+              }),
+              true,
+              subAbort.signal,
+            )
+            .catch(handleWriteFailure);
+        },
+        onBackgroundClosed: () => {
+          coalescer.dispose();
+          if (
+            !stream.closed &&
+            (stream.res.writableEnded || stream.res.destroyed)
+          ) {
+            stream.cleanup('socket_error');
+          }
+        },
+        onBackgroundError: () => {
+          coalescer.dispose();
+          if (!subAbort.signal.aborted && !stream.closed) {
+            stream.cleanup('socket_error');
+          }
+        },
+      });
+      const onSubAbort = () => coalescer.dispose();
+      subAbort.signal.addEventListener('abort', onSubAbort, { once: true });
+      if (subAbort.signal.aborted || stream.closed) {
+        coalescer.dispose();
+      }
       try {
         while (!stream.closed && !subAbort.signal.aborted) {
           const next = await iter.next();
-          if (next.done) break;
+          if (next.done) {
+            if (!stream.closed && !subAbort.signal.aborted) {
+              await coalescer.flush().catch(() => 'closed' as const);
+            }
+            break;
+          }
           if (stream.closed || subAbort.signal.aborted) break;
           if (next.value.type === 'client_evicted') {
             closeReason = 'event_bus_evicted';
@@ -1062,22 +1119,23 @@ export function registerSseMultiplexRoutes(
           ) {
             closeReason = 'session_terminal';
           }
-          const outcome = await stream
-            .write(
-              formatMuxFrame({
-                v: 1,
-                type: 'mux_event',
-                subscriptionId,
-                sessionId,
-                event: prepareSseEventPayload(next.value, workspaceTrusted),
-              }),
-              true,
-            )
+          const outcome = await coalescer
+            .push(next.value)
             .catch(() => 'closed' as const);
           if (outcome === 'closed') break;
         }
       } catch (err) {
         if (!subAbort.signal.aborted && !stream.closed) {
+          const flushOutcome = await coalescer
+            .flush()
+            .catch(() => 'closed' as const);
+          if (
+            flushOutcome === 'closed' ||
+            subAbort.signal.aborted ||
+            stream.closed
+          ) {
+            return;
+          }
           closeReason = 'iterator_error';
           errorText = errorMessage(err);
           const errorKind = mapDomainErrorToErrorKind(err);
@@ -1108,6 +1166,8 @@ export function registerSseMultiplexRoutes(
             .catch(() => undefined);
         }
       } finally {
+        subAbort.signal.removeEventListener('abort', onSubAbort);
+        coalescer.dispose();
         const wasActive =
           stream.subscriptions.get(subscriptionId) === activeSub;
         if (wasActive) {

@@ -12,6 +12,26 @@ import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { SESSION_PR_ISSUE_LIST_LIMIT } from '../utils/github-pr-issues.js';
+import {
+  hasControlOrBidiCharacter,
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
+  type SessionPrVerification,
+  type SessionPrVerificationReason,
+  type SessionPrVerificationStatus,
+} from '../utils/pr-comment-insights.js';
+
+export {
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
+  type SessionPrVerification,
+  type SessionPrVerificationReason,
+  type SessionPrVerificationStatus,
+};
 
 const debugLogger = createDebugLogger('SESSION_PR');
 
@@ -29,6 +49,25 @@ export interface SessionPrCommentActivity {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export function isSessionPrVerificationStatus(
+  value: unknown,
+): value is SessionPrVerificationStatus {
+  return (
+    typeof value === 'string' &&
+    (SESSION_PR_VERIFICATION_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+export function isSessionPrVerificationReason(
+  value: unknown,
+): value is SessionPrVerificationReason {
+  return (
+    typeof value === 'string' &&
+    (SESSION_PR_VERIFICATION_REASONS as readonly string[]).includes(value)
+  );
 }
 
 export type SessionPrReviewDecision =
@@ -78,6 +117,7 @@ export interface SessionPrActivity {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
+  verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }
@@ -98,8 +138,9 @@ export interface SessionPr {
   source?: SessionPrSource;
   /**
    * The job this session does for the PR (role-aware bound delivery).
-   * Assigned by the command-position backfill (`/review`, `/verify-pr`) or
-   * explicitly through the metadata route; absent means untyped.
+   * Assigned by the command-position backfill (`/review`, `/verify-pr`,
+   * `/autofix-pr`) or explicitly through the metadata route; absent means
+   * untyped.
    */
   role?: SessionPrRole;
   /**
@@ -144,9 +185,9 @@ export type SessionPrSource = 'create' | 'worktree' | 'review';
  * The job a bound session does for a PR — the routing axis of the GitHub
  * channel's role-aware bound delivery (one winner per role, fan-out across
  * roles). A closed vocabulary: the command-position backfill assigns
- * `review` / `verify` from `/review` / `/verify-pr`, `fix` is bound
- * explicitly through the session metadata route. Absent means untyped:
- * every binding persisted before roles existed stays valid.
+ * `review` / `verify` / `fix` from `/review` / `/verify-pr` / `/autofix-pr`;
+ * `fix` is also bound explicitly through the session metadata route. Absent
+ * means untyped: every binding persisted before roles existed stays valid.
  */
 export const PR_BINDING_ROLES = ['review', 'verify', 'fix'] as const;
 
@@ -237,10 +278,12 @@ function isValidTimestamp(value: unknown): value is string {
   );
 }
 
-function isValidCommentActivity(
+export function isValidSessionPrCommentActivity(
   value: unknown,
 ): value is SessionPrCommentActivity {
-  if (value === null || typeof value !== 'object') return false;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
   const v = value as Record<string, unknown>;
   return (
     typeof v['id'] === 'string' &&
@@ -252,8 +295,78 @@ function isValidCommentActivity(
       (typeof v['author'] === 'string' &&
         v['author'].length > 0 &&
         v['author'].length <= 100 &&
-        !hasControlCharacter(v['author'])))
+        !hasControlCharacter(v['author']))) &&
+    (v['excerpt'] === undefined ||
+      (typeof v['excerpt'] === 'string' &&
+        v['excerpt'].length > 0 &&
+        v['excerpt'].length <= SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH &&
+        v['excerpt'].trim().length > 0 &&
+        !hasControlOrBidiCharacter(v['excerpt'])))
   );
+}
+
+function isValidAssertionCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= SESSION_PR_VERIFICATION_ASSERTION_MAX
+  );
+}
+
+export function isValidSessionPrVerification(
+  value: unknown,
+): value is SessionPrVerification {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  if (!isSessionPrVerificationStatus(v['status'])) return false;
+  if (
+    v['reason'] !== undefined &&
+    !isSessionPrVerificationReason(v['reason'])
+  ) {
+    return false;
+  }
+  if (
+    v['headSha'] !== undefined &&
+    (typeof v['headSha'] !== 'string' ||
+      !/^[0-9a-f]{7,64}$/i.test(v['headSha']))
+  ) {
+    return false;
+  }
+  const passed = v['assertionsPassed'];
+  const failed = v['assertionsFailed'];
+  const total = v['assertionsTotal'];
+  const anyAssertion =
+    passed !== undefined || failed !== undefined || total !== undefined;
+  if (anyAssertion) {
+    if (
+      !isValidAssertionCount(passed) ||
+      !isValidAssertionCount(failed) ||
+      !isValidAssertionCount(total) ||
+      passed + failed !== total
+    ) {
+      return false;
+    }
+  }
+  if (!isValidTimestamp(v['updatedAt'])) return false;
+  if (
+    v['commentId'] !== undefined &&
+    (typeof v['commentId'] !== 'string' ||
+      v['commentId'].length === 0 ||
+      v['commentId'].length > 256 ||
+      hasControlCharacter(v['commentId']))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidCommentActivity(
+  value: unknown,
+): value is SessionPrCommentActivity {
+  return isValidSessionPrCommentActivity(value);
 }
 
 function isValidActivity(value: unknown): value is SessionPrActivity {
@@ -329,6 +442,8 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['pendingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
       isValidCommentActivity(v['latestComment'])) &&
+    (v['verification'] === undefined ||
+      isValidSessionPrVerification(v['verification'])) &&
     (v['unresolvedReviewThreads'] === undefined ||
       (typeof v['unresolvedReviewThreads'] === 'number' &&
         Number.isInteger(v['unresolvedReviewThreads']) &&
@@ -1269,6 +1384,24 @@ function sameIssues(
   );
 }
 
+function sameSessionPrVerification(
+  left: SessionPrVerification | undefined,
+  right: SessionPrVerification | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return (
+    left.status === right.status &&
+    left.reason === right.reason &&
+    left.headSha === right.headSha &&
+    left.assertionsPassed === right.assertionsPassed &&
+    left.assertionsFailed === right.assertionsFailed &&
+    left.assertionsTotal === right.assertionsTotal &&
+    left.updatedAt === right.updatedAt &&
+    left.commentId === right.commentId
+  );
+}
+
 export function sameSessionPrActivity(
   left: SessionPrActivity | undefined,
   right: SessionPrActivity | undefined,
@@ -1277,7 +1410,8 @@ export function sameSessionPrActivity(
   const sameComment =
     left.latestComment?.id === right.latestComment?.id &&
     left.latestComment?.createdAt === right.latestComment?.createdAt &&
-    left.latestComment?.author === right.latestComment?.author;
+    left.latestComment?.author === right.latestComment?.author &&
+    left.latestComment?.excerpt === right.latestComment?.excerpt;
   return (
     left.observedAt === right.observedAt &&
     left.commentsObservedAt === right.commentsObservedAt &&
@@ -1294,6 +1428,7 @@ export function sameSessionPrActivity(
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
     sameComment &&
+    sameSessionPrVerification(left.verification, right.verification) &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
     (left.failingChecks ?? []).every(
       (name, index) => name === right.failingChecks?.[index],
@@ -1447,6 +1582,59 @@ export function moveSessionPrSidecar(
       await fs.unlink(sourcePath);
     }),
   );
+}
+
+export interface SessionPrUnbindTarget {
+  number: number;
+  url?: string;
+}
+
+export interface RemoveSessionPrResult {
+  status: 'ok' | 'absent' | 'invalid';
+  prs: SessionPr[];
+  removed: boolean;
+  removedPr?: SessionPr;
+}
+
+/**
+ * Remove a single PR binding from the sidecar inside the same per-path queue
+ * and cross-process file lock used by upserts. Matches by PR number, and also
+ * requires canonical URL equality when `target.url` is provided.
+ *
+ * Removing the final binding writes an explicit `{"prs": []}` tombstone so
+ * downstream PR Watch and channel-routing scans observe the unbind. Absent
+ * and invalid sidecars are left untouched (fail-closed).
+ */
+export function removeSessionPr(
+  filePath: string,
+  target: SessionPrUnbindTarget,
+): Promise<RemoveSessionPrResult> {
+  return enqueuePrMutation(filePath, async () => {
+    const detailed = await readSessionPrsDetailed(filePath);
+    if (detailed.status !== 'ok') {
+      return { status: detailed.status, prs: [], removed: false };
+    }
+    if (
+      !Number.isInteger(target.number) ||
+      target.number <= 0 ||
+      (target.url !== undefined && !isValidSessionPrUrl(target.url))
+    ) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const targetCanonical =
+      target.url !== undefined ? canonicalSessionPrUrl(target.url) : undefined;
+    const matches = (entry: SessionPr): boolean =>
+      entry.number === target.number &&
+      (targetCanonical === undefined ||
+        canonicalSessionPrUrl(entry.url) === targetCanonical);
+    const removedPr = detailed.prs.find(matches);
+    if (!removedPr) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const next = detailed.prs.filter((entry) => !matches(entry));
+    await writeSessionPrs(filePath, next);
+    return { status: 'ok', prs: next, removed: true, removedPr };
+  });
 }
 
 /**

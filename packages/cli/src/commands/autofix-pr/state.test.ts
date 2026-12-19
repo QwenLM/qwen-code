@@ -428,6 +428,8 @@ describe('stateDefect', () => {
       ['watch', { every: 2, reply: true, instructions: 'a\nb' }],
       ['lastPush', { sha: 'not-a-sha', snapshotRoundId: 'r1' }],
       ['lastPush', { sha: 'a'.repeat(40), snapshotRoundId: '' }],
+      ['alreadyOnRemoteSha', 'not-a-sha'],
+      ['alreadyOnRemoteSha', 123],
       ['watch', { every: 2, reply: true, instructions: 'a\u0085b' }],
       ['watch', { every: 2, reply: true, instructions: 'a\u202eb' }],
       ['watch', { every: 2, reply: true, instructions: '', task: 'x; id' }],

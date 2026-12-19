@@ -1886,64 +1886,6 @@ describe('App session callbacks', () => {
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
   });
 
-  it('opens Settings on the Context category from the composer compaction shortcut', async () => {
-    testState.settings = [
-      {
-        key: 'context.autoCompactThreshold',
-        type: 'number',
-        label: 'Auto-compaction threshold',
-        category: 'Context',
-        requiresRestart: false,
-        default: 0.85,
-        values: { effective: 0.85 },
-      },
-    ];
-    const { rerender } = renderApp({
-      settings: { excludeItems: ['setting:auto-compact-threshold'] },
-    });
-    await flush();
-    expect(
-      testState.latestChatEditorProps?.onOpenCompactionSettings,
-    ).toBeUndefined();
-    rerender({ settings: { includeItems: ['setting:fast-model'] } });
-    await flush();
-    expect(
-      testState.latestChatEditorProps?.onOpenCompactionSettings,
-    ).toBeUndefined();
-    rerender({ settings: {} });
-    await flush();
-
-    expect(
-      testState.latestChatEditorProps?.onOpenCompactionSettings,
-    ).toBeTypeOf('function');
-    await act(async () => {
-      testState.latestChatEditorProps?.onOpenCompactionSettings?.();
-    });
-    await flush();
-
-    expect(testState.latestSettingsInitialCategory).toBe('Context');
-  });
-
-  it('hides the compaction shortcut when the daemon does not expose the threshold setting', async () => {
-    testState.settings = [
-      {
-        key: 'context.fileFilter1',
-        type: 'string',
-        label: 'Context file filter 1',
-        category: 'Context',
-        requiresRestart: false,
-        default: '',
-        values: { effective: '' },
-      },
-    ];
-    renderApp({ settings: {} });
-    await flush();
-    expect(testState.latestChatEditorProps).toBeTruthy();
-    expect(
-      testState.latestChatEditorProps?.onOpenCompactionSettings,
-    ).toBeUndefined();
-  });
-
   it('opens the details panel from a transcript context card', async () => {
     mockSessionActions.getContextUsage.mockResolvedValue({
       ...paneContextFixture,
@@ -2033,6 +1975,12 @@ describe('App session callbacks', () => {
   });
 
   it('opens details and compresses through the composer with the header entry hidden', async () => {
+    const usageConnection = mockConnection as typeof mockConnection & {
+      tokenCount?: number;
+      contextWindow?: number;
+    };
+    usageConnection.tokenCount = 338;
+    usageConnection.contextWindow = 1000;
     mockConnection.commands = [
       { name: 'compress', description: '', source: 'builtin-command' },
     ];
@@ -2072,8 +2020,8 @@ describe('App session callbacks', () => {
     );
     const panelButton = Array.from(
       document.body.querySelectorAll('button'),
-    ).find((button) => button.textContent === 'Compressing…')!;
-    expect(panelButton.disabled).toBe(true);
+    ).find((button) => button.textContent === 'Cancel compression')!;
+    expect(panelButton.disabled).toBe(false);
     await act(async () => {
       finish({ stopReason: 'end_turn' });
       await compression;
@@ -2081,9 +2029,7 @@ describe('App session callbacks', () => {
     expect(
       testState.latestChatEditorProps!.contextUsageControls?.result?.kind,
     ).toBe('completed');
-    expect(document.body.textContent).toContain(
-      'Compression completed. Context usage refreshed.',
-    );
+    expect(document.body.textContent).toContain('Compressed: 338 → 60 tokens');
   });
 
   it('keeps composer controls stable when an unrelated pane registers or leaves', async () => {

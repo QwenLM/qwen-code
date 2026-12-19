@@ -147,7 +147,6 @@ export function hasToolLifecycleHooks(config: Config): boolean {
 export function shouldEnableStreamingToolDispatch(
   options: AgentLoopOptions,
 ): boolean {
-  if (options.useEventBus !== true) return false;
   if (options.streamingToolDispatch === false) return false;
   if (options.config.isStreamingToolDispatchEnabled?.() !== true) return false;
   // Custom executors only participate when explicitly opted in by the caller

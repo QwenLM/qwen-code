@@ -18,6 +18,7 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
+import { redactMcpServerError } from './mcp-status.js';
 import {
   connectionIdOf,
   isPoolable,
@@ -26,9 +27,13 @@ import {
   POOLED_TRANSPORTS_DEFAULT,
   type McpTransportKind,
 } from './mcp-pool-key.js';
-import { SessionMcpView } from './session-mcp-view.js';
+import {
+  SessionMcpView,
+  type SessionPromptRegistry,
+  type SessionResourceRegistry,
+  type SessionToolRegistry,
+} from './session-mcp-view.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
-import type { ResourceRegistry } from '../resources/resource-registry.js';
 import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
@@ -43,6 +48,14 @@ import {
 import { BudgetExhaustedError } from './mcp-client-manager.js';
 
 const debugLogger = createDebugLogger('McpPool');
+
+/**
+ * Session-owned tool registry accepted by the pool: the `SessionMcpView`
+ * contract plus the `mcpStatusIsolated` flag the unpooled `McpClient` reads.
+ * Prompt/resource registries need only their `SessionMcpView` contract.
+ */
+type PoolSessionToolRegistry = SessionToolRegistry &
+  Pick<ToolRegistry, 'mcpStatusIsolated'>;
 
 /**
  * Pool-wide configuration. Caller (typically `QwenAgent` in daemon
@@ -211,9 +224,9 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
@@ -607,7 +620,10 @@ export class McpTransportPool {
           return {
             entryIndex: entry.entryIndex,
             restarted: false,
-            reason: String(err instanceof Error ? err.message : err),
+            reason: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           };
         }
       }),
@@ -783,7 +799,10 @@ export class McpTransportPool {
           errors.push({
             entryIndex: entry.entryIndex,
             serverName: entry.serverName,
-            error: String(err instanceof Error ? err.message : err),
+            error: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           });
         }),
     );
@@ -856,9 +875,9 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
   ): PooledConnection {
     const view = new SessionMcpView(
       sessionToolRegistry,
@@ -1079,7 +1098,7 @@ export class McpTransportPool {
     } catch (err) {
       debugLogger.error(
         `Failed to spawn pool entry for '${serverName}' ` +
-          `(id=${id}, transport=${transport}): ${String(err)}`,
+          `(id=${id}, transport=${transport}): ${redactMcpServerError(serverName, String(err))}`,
       );
       // Don't leak the entry. McpClient self-flips status to
       // DISCONNECTED on discoverAndReturn error.
@@ -1151,9 +1170,9 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
   ): Promise<PooledConnection> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const id: ConnectionId =
