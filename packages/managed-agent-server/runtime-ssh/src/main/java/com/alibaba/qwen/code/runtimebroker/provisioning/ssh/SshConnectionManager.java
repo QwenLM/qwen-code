@@ -53,6 +53,17 @@ public final class SshConnectionManager implements SshConnections {
     private static final String ATTR_SSH_FORWARD_MS = "managed_agent.runtime.ssh.forward_ms";
     private static final int RECORD_LIMIT = 64 * 1024;
     private static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(60);
+    private static final CommandRunner HOST_RUNNER = new CommandRunner() {
+        @Override
+        public Result run(List<String> command, byte[] input, Duration timeout) {
+            return HostCommandRunner.run(command, input, timeout);
+        }
+
+        @Override
+        public Result probe(List<String> command, Duration timeout) {
+            return HostCommandRunner.probe(command, timeout);
+        }
+    };
     private final URI publicationEndpoint;
     private final Path socketDirectory;
     private final CommandRunner runner;
@@ -69,11 +80,11 @@ public final class SshConnectionManager implements SshConnections {
     private volatile boolean closed;
 
     public SshConnectionManager(URI publicationEndpoint) {
-        this(publicationEndpoint, defaultDirectory(publicationEndpoint), HostCommandRunner::run);
+        this(publicationEndpoint, defaultDirectory(publicationEndpoint), HOST_RUNNER);
     }
 
     public SshConnectionManager(URI publicationEndpoint, Path controlDirectory) {
-        this(publicationEndpoint, controlDirectory, HostCommandRunner::run);
+        this(publicationEndpoint, controlDirectory, HOST_RUNNER);
     }
 
     SshConnectionManager(URI publicationEndpoint, CommandRunner runner) {
@@ -143,7 +154,7 @@ public final class SshConnectionManager implements SshConnections {
             if (fields.containsKey("files")) {
                 List<String> help = new ArrayList<>(command);
                 help.set(help.size() - 1, help.getLast() + " --help");
-                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), upload);
+                WorkspaceFileProcess.requireCapability(runner.probe(List.copyOf(help), COMMAND_TIMEOUT), upload);
             }
             if (upload) {
                 command.set(command.size() - 1, command.getLast() + " --workspace-file-upload");
@@ -747,6 +758,16 @@ public final class SshConnectionManager implements SshConnections {
     @FunctionalInterface
     interface CommandRunner {
         Result run(List<String> command, byte[] input, Duration timeout);
+
+        /**
+         * Runs a capability probe whose stdout must be captured even though it reads no stdin.
+         * The default fails closed: {@code run} may legitimately discard stdout for empty input,
+         * which would turn a valid capability response into an empty one. Runners must opt in.
+         */
+        default Result probe(List<String> command, Duration timeout) {
+            throw new UnsupportedOperationException(
+                    "CommandRunner.probe must capture stdout and be implemented explicitly");
+        }
     }
 
     private record Forward(URI endpoint, boolean ready) {
