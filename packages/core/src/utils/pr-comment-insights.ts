@@ -1713,13 +1713,14 @@ function extractInlineTokensText(
       const { state, summaryFallbacks } = details;
       if (token.type === 'html') {
         const htmlRaw = (token as Tokens.HTML).raw;
+        const wasCollapsed = state.detailsStack.includes(false);
         const visibleRaw = removeCollapsedDetails(
           htmlRaw,
           state,
           summaryFallbacks,
         );
+        const collapsed = state.detailsStack.includes(false);
         if (captureCollapsedSummaries) {
-          const collapsed = state.detailsStack.includes(false);
           if (/^<summary\b/i.test(htmlRaw) && collapsed) {
             if (summaryCaptureDepth === 0) capturedSummary = '';
             summaryCaptureDepth += 1;
@@ -1746,6 +1747,7 @@ function extractInlineTokensText(
         const lineBreak = hasBrLineBreak(visibleRaw);
         if (
           lineBreak ||
+          (!wasCollapsed && collapsed) ||
           (blockBoundaries
             ? BLOCK_HTML_TAG_TEST_RE.test(htmlRaw)
             : shouldBreakInlineBlockTag(htmlRaw, openBlockTags))

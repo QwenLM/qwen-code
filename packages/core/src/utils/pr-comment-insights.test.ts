@@ -222,12 +222,12 @@ describe('extractCommentExcerpt', () => {
       extractCommentExcerpt(
         'Fix this <details> Logs secret stack</details> please',
       ),
-    ).toBe('Fix this please');
+    ).toBe('Fix this');
     expect(
       extractCommentExcerpt(
         'Fix this <details><summary>Logs</summary>secret stack</details> please',
       ),
-    ).toBe('Fix this please');
+    ).toBe('Fix this');
     expect(
       extractCommentExcerpt(
         '<details><summary>Logs</summary>secret stack</details>',

@@ -794,7 +794,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
     ).toBe('after close');
   });
 
-  it('boundaries block-level tags when stripping but keeps inline prose intact', () => {
+  it('keeps the first rendered line before block-level tags', () => {
     expect(
       extractCommentExcerpt(
         '<div>Fix A</div><details>log</details><div>Fix B</div>',
@@ -804,8 +804,8 @@ describe('extractCommentExcerpt rendered semantics', () => {
       extractCommentExcerpt(
         'Fix this <details><summary>Logs</summary>secret stack</details> please',
       ),
-    ).toBe('Fix this please');
-    // An inline region removed inside a block's prose must not split that prose.
+    ).toBe('Fix this');
+    // Keep inline prose within a raw HTML block.
     expect(
       extractCommentExcerpt(
         '<div>Fix this <details><summary>s</summary>x</details> please</div>',
@@ -1072,7 +1072,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
     expect(extractCommentExcerpt('Start <section>hello</section> tail')).toBe(
       'Start',
     );
-    // Inline multiline tags and details keep their existing semantics.
+    // Inline multiline tags keep adjacent prose on the same line.
     expect(
       extractCommentExcerpt('Start <span\nclass="x">hello</span> tail'),
     ).toBe('Start hello tail');
@@ -1083,7 +1083,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
       extractCommentExcerpt(
         'Fix this <details><summary>Logs</summary>secret stack</details> please',
       ),
-    ).toBe('Fix this please');
+    ).toBe('Fix this');
   });
 
   it('ignores stray closing block tags and whitespace tags inside comments or attributes', () => {
