@@ -18,6 +18,7 @@ import type {
 import { SettingScope } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
+import { getExtensionUpdateErrorMessage } from '../../../../commands/extensions/update-error.js';
 import { ExtensionUpdateState } from '../../../state/extensions.js';
 import {
   PluginDetailView,
@@ -128,9 +129,9 @@ export const ExtensionActionsView = ({
   const [checkedUpdateState, setCheckedUpdateState] = useState<
     string | undefined
   >(undefined);
+  const currentUpdateState = checkedUpdateState ?? updateState;
   const hasUpdate =
-    (checkedUpdateState ?? updateState) ===
-    ExtensionUpdateState.UPDATE_AVAILABLE;
+    currentUpdateState === ExtensionUpdateState.UPDATE_AVAILABLE;
 
   const settingScopeFor = (s: ExtensionScope) =>
     s === 'user' ? SettingScope.User : SettingScope.Workspace;
@@ -302,7 +303,10 @@ export const ExtensionActionsView = ({
             break;
         }
       } catch (error) {
-        onStatus({ type: 'error', text: getErrorMessage(error) });
+        onStatus({
+          type: 'error',
+          text: getExtensionUpdateErrorMessage(error),
+        });
       }
     },
     [
@@ -482,6 +486,11 @@ export const ExtensionActionsView = ({
       isFavorite={isFavorite}
       showFavorite={showFavorite}
       hasUpdateAvailable={hasUpdate}
+      updateCheckError={
+        currentUpdateState === 'git_credentials_required'
+          ? t('Check your Git credentials and retry the update.')
+          : undefined
+      }
       isFocused={isActive && sub === 'detail'}
       initialAction={lastActivatedAction}
       onAction={handleAction}

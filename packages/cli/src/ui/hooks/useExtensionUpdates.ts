@@ -11,7 +11,9 @@ import { getErrorMessage } from '../../utils/errors.js';
 import {
   ExtensionUpdateState,
   extensionUpdatesReducer,
+  getExtensionUpdateFailure,
   initialExtensionUpdatesState,
+  type ExtensionUpdateDisplayState,
 } from '../state/extensions.js';
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
@@ -280,10 +282,10 @@ export const useExtensionUpdates = (
       if (extensionsToCheck.length === 0) return;
       dispatchExtensionStateUpdate({ type: 'BATCH_CHECK_START' });
       await extensionManager.checkForAllExtensionUpdates(
-        (extensionName: string, state: ExtensionUpdateState) => {
+        (extensionName, state, reason) => {
           dispatchExtensionStateUpdate({
             type: 'SET_STATE',
-            payload: { name: extensionName, state },
+            payload: { name: extensionName, state, reason },
           });
         },
       );
@@ -378,12 +380,12 @@ export const useExtensionUpdates = (
   }, [extensions, extensionManager, extensionsUpdateState, addItem, cwd]);
 
   const extensionsUpdateStateComputed = useMemo(() => {
-    const result = new Map<string, ExtensionUpdateState>();
+    const result = new Map<string, ExtensionUpdateDisplayState>();
     for (const [
       key,
       value,
     ] of extensionsUpdateState.extensionStatuses.entries()) {
-      result.set(key, value.status);
+      result.set(key, getExtensionUpdateFailure(value) ?? value.status);
     }
     return result;
   }, [extensionsUpdateState]);

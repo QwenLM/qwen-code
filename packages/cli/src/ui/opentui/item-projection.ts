@@ -32,6 +32,11 @@ import type {
   SessionMetrics,
   SkillLevel,
 } from '@qwen-code/qwen-code-core';
+import { getCurrentLanguage, t } from '../../i18n/index.js';
+import {
+  getExtensionUpdateFailure,
+  type ExtensionUpdateStatus,
+} from '../state/extensions.js';
 import type { HistoryItem, HistoryItemWithoutId } from '../types.js';
 import { isCollapsibleTool } from '../utils/tool-group-summary.js';
 import { ToolCallStatus } from '../types.js';
@@ -64,7 +69,7 @@ export interface ItemProjectionContext {
   /** Merged settings (model pricing, …) — ink reads these via useSettings. */
   settings?: LoadedSettings;
   /** Live extension update states (ExtensionsList's context data). */
-  extensionsUpdateState?: Map<string, unknown>;
+  extensionsUpdateState?: Map<string, ExtensionUpdateStatus>;
 }
 
 function fmtTokensShort(n: number): string {
@@ -824,7 +829,7 @@ export function projectMcpStatus(item: Record<string, unknown>): string {
 /** Parity of views/ExtensionsList (reads config.getExtensions()). */
 export function projectExtensionsList(
   config: Config | null | undefined,
-  extensionsUpdateState: Map<string, unknown> | undefined,
+  extensionsUpdateState: Map<string, ExtensionUpdateStatus> | undefined,
 ): string {
   const extensions = config?.getExtensions?.() ?? [];
   if (extensions.length === 0) return 'No extensions installed.';
@@ -832,16 +837,16 @@ export function projectExtensionsList(
   for (const extension of extensions) {
     const displayName = getExtensionDisplayName(
       extension,
-      // getCurrentLanguage is i18n-internal; the list itself is hardcoded
-      // English in ink, so the default locale resolution is fine here.
-      'en',
+      getCurrentLanguage(),
     );
+    const update = extensionsUpdateState?.get(extension.name);
     const stateText =
-      (extensionsUpdateState?.get(extension.name) as string | undefined) ??
-      'unknown state';
+      getExtensionUpdateFailure(update) === 'git_credentials_required'
+        ? t('Check your Git credentials and retry the update.')
+        : t(update?.status ?? 'unknown state');
     lines.push(
       ` ${displayName} (v${extension.version}) - ${
-        extension.isActive ? 'active' : 'disabled'
+        extension.isActive ? t('active') : t('disabled')
       } (${stateText})`,
     );
     if (extension.resolvedSettings && extension.resolvedSettings.length > 0) {
