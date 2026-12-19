@@ -28,7 +28,18 @@ interface RemoteAccessStatus {
   port?: number;
   generation?: string;
   encrypted?: boolean;
+  certificate?: {
+    subject: string;
+    issuer: string;
+    fingerprintSha256: string;
+    validTo: string;
+  };
   origins?: string[];
+  rejectedOrigins?: Array<{
+    origin: string;
+    count: number;
+    lastSeenAt: number;
+  }>;
   token?: string;
 }
 
@@ -229,6 +240,11 @@ export function RemoteAccessSettingsCard() {
       .split(/\r?\n/)
       .map((value) => value.trim())
       .filter(Boolean);
+  const allowOrigin = (origin: string) => {
+    const next = configuredOrigins();
+    if (!next.includes(origin)) next.push(origin);
+    void perform('origins', { origins: next });
+  };
   const canManage =
     available && status?.canManage && !status.externallyConfigured;
 
@@ -377,6 +393,45 @@ export function RemoteAccessSettingsCard() {
               status.encrypted ? 'remoteAccess.encrypted' : 'remoteAccess.http',
             )}
           </p>
+          {status.encrypted && status.certificate && (
+            <div className="flex flex-col gap-1 rounded-md border border-border p-2 text-xs text-muted-foreground">
+              <dl className="flex flex-col gap-1">
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateSubject')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.subject}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateIssuer')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.issuer}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateFingerprint')}:
+                  </dt>
+                  <dd className="min-w-0 break-all font-mono">
+                    {status.certificate.fingerprintSha256}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateValidTo')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.validTo}
+                  </dd>
+                </div>
+              </dl>
+              <p>{t('remoteAccess.certificateTrust')}</p>
+            </div>
+          )}
         </div>
       )}
       {canManage && (
@@ -427,6 +482,41 @@ export function RemoteAccessSettingsCard() {
               >
                 {t('remoteAccess.apply')}
               </Button>
+            )}
+            {status?.active && (status.rejectedOrigins?.length ?? 0) > 0 && (
+              <div className="flex flex-col gap-1 rounded-md border border-border p-2">
+                <p className="text-sm font-medium">
+                  {t('remoteAccess.rejectedOrigins')}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {t('remoteAccess.rejectedOriginsHint')}
+                </p>
+                <ul className="flex flex-col gap-1">
+                  {status.rejectedOrigins!.map((entry) => (
+                    <li
+                      key={entry.origin}
+                      className="flex items-center justify-between gap-2 text-sm"
+                    >
+                      <span className="min-w-0 flex-1 break-all">
+                        {entry.origin}{' '}
+                        <span className="text-xs text-muted-foreground">
+                          {t('remoteAccess.rejectedOriginCount', {
+                            count: entry.count,
+                          })}
+                        </span>
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => allowOrigin(entry.origin)}
+                      >
+                        {t('remoteAccess.allowOrigin')}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
         </details>
