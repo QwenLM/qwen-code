@@ -189,7 +189,6 @@ export interface ManagedDiagnosticsProvider {
     options: ManagedAgentRequestOptions & { cursor?: string; limit?: number },
   ): Promise<ManagedDiagnosticAgentTrace>;
 }
-export type ManagedAgentDiagnosticsProvider = ManagedDiagnosticsProvider;
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
 export type ManagedTurnCancelOperation =
   components['schemas']['WebShellCommandOperation'];
