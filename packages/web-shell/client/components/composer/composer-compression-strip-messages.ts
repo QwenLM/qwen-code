@@ -15,7 +15,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_EN: Record<
   'composerCompression.ringCompressingShort': 'Compressing…',
   'composerCompression.ringCompressingLabel': 'Compressing context',
   'composerCompression.stripCompressing': 'Compressing context…',
-  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0}s`,
   'composerCompression.cancel': 'Cancel',
   'composerCompression.view': 'View',
   'composerCompression.completedComparison': (v) =>
@@ -42,10 +41,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_EN: Record<
   'composerCompression.retry': 'Retry',
   'composerCompression.viewDetails': 'View details',
   'composerCompression.dismiss': 'Dismiss',
-  'composerCompression.highWatermark': (v) =>
-    `Context usage is ${v?.percent ?? '0.0'}%. Compress manually to keep responses responsive.`,
-  'composerCompression.compressNow': 'Compress now',
-  'composerCompression.ignore': 'Ignore',
   'composerCompression.attachmentsUnsupported':
     'Remove attachments before /compress.',
 };
@@ -57,7 +52,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
   'composerCompression.ringCompressingShort': '压缩中…',
   'composerCompression.ringCompressingLabel': '正在压缩上下文',
   'composerCompression.stripCompressing': '正在压缩上下文…',
-  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} 秒`,
   'composerCompression.cancel': '取消',
   'composerCompression.view': '查看',
   'composerCompression.completedComparison': (v) =>
@@ -83,10 +77,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
   'composerCompression.retry': '重试',
   'composerCompression.viewDetails': '查看详情',
   'composerCompression.dismiss': '关闭',
-  'composerCompression.highWatermark': (v) =>
-    `上下文已用 ${v?.percent ?? '0.0'}%，建议手动压缩以保持响应质量`,
-  'composerCompression.compressNow': '立即压缩',
-  'composerCompression.ignore': '忽略',
   'composerCompression.attachmentsUnsupported':
     '请先移除附件再使用 /compress。',
 };
@@ -98,7 +88,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
   'composerCompression.ringCompressingShort': '壓縮中…',
   'composerCompression.ringCompressingLabel': '正在壓縮上下文',
   'composerCompression.stripCompressing': '正在壓縮上下文…',
-  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} 秒`,
   'composerCompression.cancel': '取消',
   'composerCompression.view': '檢視',
   'composerCompression.completedComparison': (v) =>
@@ -124,10 +113,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
   'composerCompression.retry': '重試',
   'composerCompression.viewDetails': '檢視詳情',
   'composerCompression.dismiss': '關閉',
-  'composerCompression.highWatermark': (v) =>
-    `上下文已用 ${v?.percent ?? '0.0'}%，建議手動壓縮以保持回應品質`,
-  'composerCompression.compressNow': '立即壓縮',
-  'composerCompression.ignore': '忽略',
   'composerCompression.attachmentsUnsupported':
     '請先移除附件再使用 /compress。',
 };
@@ -139,7 +124,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
   'composerCompression.ringCompressingShort': 'Сжатие…',
   'composerCompression.ringCompressingLabel': 'Сжатие контекста',
   'composerCompression.stripCompressing': 'Сжатие контекста…',
-  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} с`,
   'composerCompression.cancel': 'Отмена',
   'composerCompression.view': 'Просмотр',
   'composerCompression.completedComparison': (v) =>
@@ -166,10 +150,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
   'composerCompression.retry': 'Повторить',
   'composerCompression.viewDetails': 'Подробнее',
   'composerCompression.dismiss': 'Закрыть',
-  'composerCompression.highWatermark': (v) =>
-    `Использовано ${v?.percent ?? '0.0'}% контекста. Сожмите вручную, чтобы ответы оставались быстрыми.`,
-  'composerCompression.compressNow': 'Сжать сейчас',
-  'composerCompression.ignore': 'Игнорировать',
   'composerCompression.attachmentsUnsupported':
     'Удалите вложения перед /compress.',
 };
@@ -181,7 +161,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
   'composerCompression.ringCompressingShort': 'جارٍ الضغط…',
   'composerCompression.ringCompressingLabel': 'جارٍ ضغط السياق',
   'composerCompression.stripCompressing': 'جارٍ ضغط السياق…',
-  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} ث`,
   'composerCompression.cancel': 'إلغاء',
   'composerCompression.view': 'عرض',
   'composerCompression.completedComparison': (v) =>
@@ -208,10 +187,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
   'composerCompression.retry': 'إعادة المحاولة',
   'composerCompression.viewDetails': 'عرض التفاصيل',
   'composerCompression.dismiss': 'إغلاق',
-  'composerCompression.highWatermark': (v) =>
-    `تم استخدام ${v?.percent ?? '0.0'}% من السياق. اضغط السياق يدويًا للحفاظ على سرعة الاستجابات.`,
-  'composerCompression.compressNow': 'ضغط الآن',
-  'composerCompression.ignore': 'تجاهل',
   'composerCompression.attachmentsUnsupported':
     'أزل المرفقات قبل استخدام /compress.',
 };

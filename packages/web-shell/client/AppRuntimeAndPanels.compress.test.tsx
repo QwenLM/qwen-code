@@ -27,10 +27,17 @@ describe('App typed /compress', () => {
       '/compress',
       { suppressInputHistory: true },
     );
-    const strip = document.body.querySelector<HTMLElement>(
-      '[data-web-shell-composer-compression]',
-    );
-    expect(strip?.dataset['state']).toBe('compressing');
+    expect(
+      testState.latestChatEditorProps!.contextUsageControls?.compressing,
+    ).toBe(true);
+    expect(
+      document.body.querySelector(
+        '[data-web-shell-streaming-status], [data-testid="streaming-status"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('[data-web-shell-composer-compression]'),
+    ).toBeNull();
   });
 
   it('forwards focus instructions typed after /compress', async () => {
@@ -56,7 +63,7 @@ describe('App typed /compress', () => {
     mockConnection.commands = [
       { name: 'compress', description: '', source: 'builtin-command' },
     ];
-    mockSessionActions.sendPrompt.mockReturnValueOnce(new Promise(() => {}));
+    mockSessionActions.sendPrompt.mockRejectedValueOnce(new Error('boom'));
     const original = window.matchMedia;
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
@@ -76,18 +83,22 @@ describe('App typed /compress', () => {
           true,
         );
         await Promise.resolve();
+        await Promise.resolve();
       });
       const strip = container.querySelector<HTMLElement>(
         '[data-web-shell-composer-compression]',
       );
-      const cancelButton = Array.from(strip!.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Cancel',
+      expect(strip?.dataset['result']).toBe('failed');
+      const dismissButton = strip!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Dismiss"]',
       )!;
       await act(async () => {
-        cancelButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        dismissButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await Promise.resolve();
       });
-      expect(mockSessionActions.cancel).toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-web-shell-composer-compression]'),
+      ).toBeNull();
       expect(editorFocus).not.toHaveBeenCalled();
     } finally {
       if (original === undefined) {

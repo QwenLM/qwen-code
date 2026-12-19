@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/sdk/daemon';
@@ -6,13 +12,14 @@ import postcss from 'postcss';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebShellCustomizationProvider } from '../../customization';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { getTranslator, I18nProvider } from '../../i18n';
-import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import { AR } from '../../i18n-ar';
 import { RU } from '../../i18n-ru';
 import { ZH } from '../../i18n-zh-cn';
 import { ZH_TW } from '../../i18n-zh-tw';
+import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   ComposerCompressionStrip,
   type ComposerCompressionStripProps,
@@ -25,11 +32,24 @@ import {
   COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
 } from './composer-compression-strip-messages';
 import {
+  COMPOSER_COMPRESSION_NARROW_QUERY,
   buildComposerCompressionStripProps,
-  composerCompressionHighWatermarkLevel,
+  isComposerCompressionHighWatermarkUsage,
 } from './composer-compression-strip-policy';
 import * as messagesReal from './composer-compression-strip-messages';
 import * as messagesStub from './composer-compression-strip-messages.transcript-stub';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const mocks = vi.hoisted(() => ({
+  streamingState: 'idle' as string,
+}));
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useStreamingState: () => mocks.streamingState,
+  useTranscriptBlocks: () => [],
+}));
+
+const { StreamingStatus } = await import('../StreamingStatus');
 
 const CONFIG_PATH = resolve(__dirname, '../../../vite.lib.config.ts');
 const MESSAGE_MODULE =
@@ -51,47 +71,31 @@ function transcriptStubPairs(): string[][] {
   return pairs;
 }
 
-function mediaRuleDeclarations(sheet: postcss.Root, mediaQuery: string) {
-  const entries: Array<{
-    selector: string;
-    declarations: Record<string, string>;
-  }> = [];
-  sheet.walkAtRules('media', (atRule) => {
-    if (!atRule.params.includes(mediaQuery)) return;
-    atRule.walkRules((rule) => {
-      rule.walkDecls((decl) => {
-        for (const selector of rule.selectors) {
-          entries.push({
-            selector,
-            declarations: { [decl.prop]: decl.value },
-          });
-        }
-      });
-    });
-  });
-  return entries;
-}
-
-function declarationsFor(
-  sheet: postcss.Root,
-  mediaQuery: string,
-  selector: string,
-): Record<string, string> {
-  const merged: Record<string, string> = {};
-  for (const entry of mediaRuleDeclarations(sheet, mediaQuery)) {
-    if (entry.selector === selector) {
-      Object.assign(merged, entry.declarations);
-    }
-  }
-  return merged;
-}
-
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
+const originalMatchMedia = window.matchMedia;
+
+function setNarrowViewport(narrow: boolean) {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({
+      matches: narrow && query === COMPOSER_COMPRESSION_NARROW_QUERY,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  });
+}
 
 afterEach(async () => {
   await act(async () => roots.splice(0).forEach((root) => root.unmount()));
   document.body.replaceChildren();
+  mocks.streamingState = 'idle';
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: originalMatchMedia,
+  });
   vi.useRealTimers();
 });
 
@@ -174,85 +178,51 @@ const buttonByText = (root: ParentNode, text: string) => {
 };
 
 describe('ComposerCompressionStrip', () => {
-  it('shows elapsed time and optional cancel/view actions while compressing', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    const onCancelCompress = vi.fn();
-    const onOpenContextUsage = vi.fn();
-    const h = await mount({
-      controls: controls({ compressing: true, canCompress: false }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-      onCancelCompress,
-      onOpenContextUsage,
-    });
+  it('stays hidden at high watermark and while compressing on both wide and narrow viewports', async () => {
+    for (const narrow of [false, true]) {
+      setNarrowViewport(narrow);
+      const high = await mount({
+        controls: controls(),
+        tokenCount: 92_000,
+        contextWindow: 100_000,
+        sessionId: 's1',
+      });
+      expect(high.strip()).toBeNull();
 
-    expect(h.strip()?.dataset['state']).toBe('compressing');
-    expect(h.strip()?.getAttribute('role')).toBe('status');
-    expect(h.strip()?.textContent).toContain('Compressing context…');
-    expect(h.strip()?.textContent).toContain('0s');
-    const elapsed = () =>
-      Array.from(h.strip()!.querySelectorAll('span')).find((span) =>
-        /^\d+s$/.test(span.textContent ?? ''),
-      );
-    expect(elapsed()?.textContent).toBe('0s');
-    expect(elapsed()?.getAttribute('aria-hidden')).toBe('true');
-
-    await act(async () => vi.advanceTimersByTimeAsync(6000));
-    expect(h.strip()?.textContent).toContain('6s');
-    expect(elapsed()?.textContent).toBe('6s');
-    expect(elapsed()?.getAttribute('aria-hidden')).toBe('true');
-
-    await click(buttonByText(h.strip()!, 'Cancel'));
-    await click(buttonByText(h.strip()!, 'View'));
-    expect(onCancelCompress).toHaveBeenCalledOnce();
-    expect(onOpenContextUsage).toHaveBeenCalledOnce();
-  });
-
-  it('omits optional compressing actions when the host does not provide them', async () => {
-    const h = await mount({
-      controls: controls({ compressing: true }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-    });
-    expect(h.strip()?.querySelectorAll('button')).toHaveLength(0);
-  });
-
-  it('hides Cancel once the compression request can no longer be cancelled', async () => {
-    const h = await mount({
-      controls: controls({ compressing: true, canCancel: false }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      onCancelCompress: vi.fn(),
-    });
-    expect(h.strip()?.querySelectorAll('button')).toHaveLength(0);
+      await high.render({
+        controls: controls({ compressing: true, canCompress: false }),
+        tokenCount: 92_000,
+        contextWindow: 100_000,
+        sessionId: 's1',
+        onCancelCompress: vi.fn(),
+      });
+      expect(high.strip()).toBeNull();
+    }
   });
 
   it('compares usage before and after completion and auto-hides after 5s', async () => {
     vi.useFakeTimers();
     const compress = vi.fn().mockResolvedValue(undefined);
-    let nextControls = controls({ compress });
     const h = await mount({
-      controls: nextControls,
+      controls: controls({ compress }),
       tokenCount: 84_200,
       contextWindow: 100_000,
       sessionId: 's1',
     });
 
-    nextControls = controls({ compressing: true, compress });
     await h.render({
-      controls: nextControls,
+      controls: controls({ compressing: true, compress }),
       tokenCount: 84_200,
       contextWindow: 100_000,
       sessionId: 's1',
     });
-    nextControls = controls({
-      compress,
-      result: { kind: 'completed', usage: usageStatus(21_500, 100_000) },
-    });
+    expect(h.strip()).toBeNull();
+
     await h.render({
-      controls: nextControls,
+      controls: controls({
+        compress,
+        result: { kind: 'completed', usage: usageStatus(21_500, 100_000) },
+      }),
       tokenCount: 21_500,
       contextWindow: 100_000,
       sessionId: 's1',
@@ -260,6 +230,7 @@ describe('ComposerCompressionStrip', () => {
 
     expect(h.strip()?.dataset['state']).toBe('result');
     expect(h.strip()?.dataset['result']).toBe('completed');
+    expect(h.strip()?.dataset['compact']).toBe('true');
     expect(h.strip()?.getAttribute('role')).toBe('status');
     expect(h.strip()?.textContent).toContain(
       'Context compressed: 84.2% → 21.5% (released 62.7k tokens)',
@@ -269,6 +240,53 @@ describe('ComposerCompressionStrip', () => {
     expect(h.strip()).not.toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(h.strip()).toBeNull();
+  });
+
+  it('uses compact result copy on narrow viewports so metrics stay untruncated', async () => {
+    setNarrowViewport(true);
+    const h = await mount({
+      controls: controls({ compressing: true }),
+      tokenCount: 84_200,
+      contextWindow: 100_000,
+      sessionId: 's-narrow',
+    });
+    expect(h.strip()).toBeNull();
+
+    await h.render({
+      controls: controls({
+        result: {
+          kind: 'completed',
+          usage: usageStatus(20_000, 100_000, 's-narrow'),
+        },
+      }),
+      tokenCount: 20_000,
+      contextWindow: 100_000,
+      sessionId: 's-narrow',
+    });
+    expect(h.strip()?.dataset['compact']).toBe('true');
+    expect(h.strip()?.textContent).toContain(
+      'Compressed 84.2% → 20.0% (-64.2k)',
+    );
+
+    await h.render({
+      controls: controls({ result: { kind: 'failed' } }),
+      tokenCount: 84_200,
+      contextWindow: 100_000,
+      sessionId: 's-narrow',
+    });
+    expect(h.strip()?.textContent).toContain('Compression failed');
+    expect(h.strip()?.textContent).toContain('Retry');
+
+    await h.render({
+      controls: controls({ result: { kind: 'refreshFailed' } }),
+      tokenCount: 84_200,
+      contextWindow: 100_000,
+      sessionId: 's-narrow',
+      onOpenContextUsage: vi.fn(),
+    });
+    expect(h.strip()?.textContent).toContain('Compressed; refresh failed');
+    expect(h.strip()?.textContent).toContain('View');
+    expect(h.strip()?.textContent).not.toContain('View details');
   });
 
   it('renders comparison without released tokens when compression frees nothing', async () => {
@@ -292,33 +310,10 @@ describe('ComposerCompressionStrip', () => {
     expect(text).not.toContain('released');
   });
 
-  it('invokes the host focus handoff after actions that replace focused controls', async () => {
+  it('invokes the host focus handoff after result actions', async () => {
     const onReturnFocus = vi.fn();
     const compress = vi.fn().mockResolvedValue(undefined);
     const h = await mount({
-      controls: controls({ compress }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-      onReturnFocus,
-    });
-    await click(buttonByText(h.strip()!, 'Compress now'));
-    expect(onReturnFocus).toHaveBeenCalledTimes(1);
-    await click(h.strip()!.querySelector('button[aria-label="Ignore"]')!);
-    expect(onReturnFocus).toHaveBeenCalledTimes(2);
-
-    await h.render({
-      controls: controls({ compressing: true, canCompress: false }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-      onCancelCompress: vi.fn(),
-      onReturnFocus,
-    });
-    await click(buttonByText(h.strip()!, 'Cancel'));
-    expect(onReturnFocus).toHaveBeenCalledTimes(3);
-
-    await h.render({
       controls: controls({
         canCompress: false,
         result: { kind: 'failed' },
@@ -334,7 +329,7 @@ describe('ComposerCompressionStrip', () => {
         .strip()!
         .querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!,
     );
-    expect(onReturnFocus).toHaveBeenCalledTimes(4);
+    expect(onReturnFocus).toHaveBeenCalledTimes(1);
 
     await h.render({
       controls: controls({
@@ -348,7 +343,7 @@ describe('ComposerCompressionStrip', () => {
       onReturnFocus,
     });
     await click(buttonByText(h.strip()!, 'Retry'));
-    expect(onReturnFocus).toHaveBeenCalledTimes(5);
+    expect(onReturnFocus).toHaveBeenCalledTimes(2);
   });
 
   it('dismisses completed feedback immediately with the close button', async () => {
@@ -469,7 +464,7 @@ describe('ComposerCompressionStrip', () => {
     expect(h.strip()).toBeNull();
   });
 
-  it('keeps failed feedback persistent, disables retry without permission, and closes on demand', async () => {
+  it('keeps failed, cancelled, and interrupted feedback persistent and closes cleanly', async () => {
     vi.useFakeTimers();
     const compress = vi.fn().mockResolvedValue(undefined);
     const failed = { kind: 'failed' as const };
@@ -500,7 +495,7 @@ describe('ComposerCompressionStrip', () => {
       .strip()!
       .querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!;
     await click(dismiss);
-    expect(h.strip()?.dataset['state']).toBe('high-watermark');
+    expect(h.strip()).toBeNull();
 
     await h.render({
       controls: controls({
@@ -555,244 +550,39 @@ describe('ComposerCompressionStrip', () => {
     ).toBe(false);
   });
 
-  it('guides high-watermark usage, remembers ignored thresholds, and resets per session', async () => {
-    const compress = vi.fn().mockResolvedValue(undefined);
-    const h = await mount({
-      controls: controls({ compress }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('high-watermark');
-    expect(h.strip()?.textContent).toContain(
-      'Context usage is 84.2%. Compress manually to keep responses responsive.',
+  it('keeps message keys identical across all five locales and registers them in catalogs', () => {
+    const enKeys = Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_EN).sort();
+    expect(Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH).sort()).toEqual(
+      enKeys,
     );
-    await click(buttonByText(h.strip()!, 'Compress now'));
-    expect(compress).toHaveBeenCalledOnce();
-
-    await click(h.strip()!.querySelector('button[aria-label="Ignore"]')!);
-    expect(h.strip()).toBeNull();
-
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 85_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()).toBeNull();
-
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 91_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('high-watermark');
-    expect(h.strip()?.textContent).toContain('91.2%');
-
-    await click(h.strip()!.querySelector('button[aria-label="Ignore"]')!);
-    expect(h.strip()).toBeNull();
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 95_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()).toBeNull();
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 100_100,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()).not.toBeNull();
-
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's2',
-    });
-    expect(h.strip()?.textContent).toContain('84.2%');
-  });
-
-  it('pins exact high-watermark thresholds at 80, 90, and 100 percent', async () => {
-    const compress = vi.fn().mockResolvedValue(undefined);
-    expect(composerCompressionHighWatermarkLevel(80)).toBe(80);
-    expect(composerCompressionHighWatermarkLevel(89.999)).toBe(80);
-    expect(composerCompressionHighWatermarkLevel(90)).toBe(90);
-    expect(composerCompressionHighWatermarkLevel(99.999)).toBe(90);
-    expect(composerCompressionHighWatermarkLevel(100)).toBe(100);
-
-    const h = await mount({
-      controls: controls({ compress }),
-      tokenCount: 80_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('high-watermark');
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 79_999,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()).toBeNull();
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    await click(h.strip()!.querySelector('button[aria-label="Ignore"]')!);
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 89_999,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()).toBeNull();
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 90_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('high-watermark');
-    await click(h.strip()!.querySelector('button[aria-label="Ignore"]')!);
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 99_999,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()).toBeNull();
-    await h.render({
-      controls: controls({ compress }),
-      tokenCount: 100_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('high-watermark');
-  });
-
-  it('requires compress permission and >=80% for the high-watermark strip', async () => {
-    const below = await mount({
-      controls: controls(),
-      tokenCount: 79_900,
-      contextWindow: 100_000,
-    });
-    expect(below.strip()).toBeNull();
-
-    const disabled = await mount({
-      controls: controls({ canCompress: false }),
-      tokenCount: 90_000,
-      contextWindow: 100_000,
-    });
-    expect(disabled.strip()).toBeNull();
-
-    const result = await mount({
-      controls: controls({ result: { kind: 'noop' } }),
-      tokenCount: 90_000,
-      contextWindow: 100_000,
-    });
-    expect(result.strip()?.dataset['state']).toBe('result');
-
-    const compressing = await mount({
-      controls: controls({ compressing: true }),
-      tokenCount: 90_000,
-      contextWindow: 100_000,
-    });
-    expect(compressing.strip()?.dataset['state']).toBe('compressing');
-  });
-
-  it('allows the ignored high-watermark to return after a completed compression', async () => {
-    vi.useFakeTimers();
-    const compress = vi.fn().mockResolvedValue(undefined);
-    const h = await mount({
-      controls: controls({ compress }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    await click(h.strip()!.querySelector('button[aria-label="Ignore"]')!);
-    expect(h.strip()).toBeNull();
-
-    await h.render({
-      controls: controls({ compressing: true, compress }),
-      tokenCount: 84_200,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('compressing');
-
-    const completed = controls({
-      compress,
-      result: { kind: 'completed', usage: usageStatus(20_000, 100_000) },
-    });
-    await h.render({
-      controls: completed,
-      tokenCount: 20_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('result');
-    await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(h.strip()).toBeNull();
-
-    await h.render({
-      controls: completed,
-      tokenCount: 81_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(h.strip()?.dataset['state']).toBe('high-watermark');
-    expect(h.strip()?.textContent).toContain('81.0%');
-  });
-
-  it('keeps all five locale packs complete and wired into the catalogs', () => {
-    const packs = {
-      en: COMPOSER_COMPRESSION_STRIP_MESSAGES_EN,
-      zh: COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH,
-      zhTw: COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
-      ru: COMPOSER_COMPRESSION_STRIP_MESSAGES_RU,
-      ar: COMPOSER_COMPRESSION_STRIP_MESSAGES_AR,
-    };
-    const keys = Object.keys(packs.en).sort();
-    for (const pack of Object.values(packs)) {
-      expect(Object.keys(pack).sort()).toEqual(keys);
-      for (const value of Object.values(pack)) {
-        expect(typeof value === 'function' ? value({}) : value).toBeTruthy();
-      }
-    }
-    const catalogs = [ZH, ZH_TW, RU, AR];
-    for (const catalog of catalogs) {
-      for (const key of keys) {
-        expect(catalog[key]).toBeDefined();
+    expect(
+      Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW).sort(),
+    ).toEqual(enKeys);
+    expect(Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_RU).sort()).toEqual(
+      enKeys,
+    );
+    expect(Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_AR).sort()).toEqual(
+      enKeys,
+    );
+    for (const catalog of [ZH, ZH_TW, RU, AR]) {
+      for (const key of enKeys) {
+        expect(catalog).toHaveProperty(key);
       }
     }
     expect(
       COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH[
-        'composerCompression.completedComparison'
-      ]({ from: '84.2', to: '21.5', released: '62.7k' }),
-    ).toBe('上下文已压缩：84.2% → 21.5%（释放 62.7k tokens）');
-    expect(
-      COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH[
-        'composerCompression.highWatermark'
-      ]({ percent: '84.2' }),
-    ).toBe('上下文已用 84.2%，建议手动压缩以保持响应质量');
+        'composerCompression.stripCompressing'
+      ],
+    ).toBe('正在压缩上下文…');
   });
 
   it('translates every key away from English and keeps zh-TW free of Simplified-only glyphs', () => {
     const vars = {
-      seconds: 6,
       from: '84.2',
       to: '21.5',
       released: '62.7k',
-      percent: '84.2',
     };
     const parameterized: Record<string, string[]> = {
-      'composerCompression.elapsed': ['6'],
       'composerCompression.completedComparison': ['84.2', '21.5', '62.7k'],
       'composerCompression.completedComparisonNoRelease': ['84.2', '21.5'],
       'composerCompression.compactCompletedComparison': [
@@ -804,7 +594,6 @@ describe('ComposerCompressionStrip', () => {
         '84.2',
         '21.5',
       ],
-      'composerCompression.highWatermark': ['84.2'],
     };
     expect(
       Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_EN)
@@ -848,82 +637,129 @@ describe('ComposerCompressionStrip', () => {
     ]);
   });
 
-  it('pins touch targets and reduced-motion handling to their rules', () => {
-    const css = readFileSync(
-      resolve(__dirname, 'ComposerCompressionStrip.module.css'),
-      'utf8',
+  it('pins frameless compact stylesheet rules in ComposerStatusStack and ComposerCompressionStrip', () => {
+    const stackCss = postcss.parse(
+      readFileSync(
+        resolve(__dirname, '../ComposerStatusStack.module.css'),
+        'utf8',
+      ),
     );
-    const sheet = postcss.parse(css);
-    for (const selector of [
-      '.action',
-      '.primaryAction',
-      '.ignoreAction',
-      '.iconButton',
-    ]) {
-      const declarations = declarationsFor(sheet, 'pointer: coarse', selector);
-      expect(declarations['min-width']).toBe('44px');
-      expect(declarations['min-height']).toBe('44px');
+    let hasFramelessStack = false;
+    stackCss.walkRules((rule) => {
+      if (rule.selector.includes("[data-compact='true']")) {
+        const decls = new Map<string, string>();
+        rule.walkDecls((d) => decls.set(d.prop, d.value));
+        if (
+          decls.get('border') === '0' &&
+          decls.get('background') === 'transparent'
+        ) {
+          hasFramelessStack = true;
+        }
+      }
+    });
+    expect(hasFramelessStack).toBe(true);
+
+    const stripCss = postcss.parse(
+      readFileSync(
+        resolve(__dirname, 'ComposerCompressionStrip.module.css'),
+        'utf8',
+      ),
+    );
+    let compactHeight: string | undefined;
+    stripCss.walkRules((rule) => {
+      if (rule.selector.trim() === '.root') {
+        rule.walkDecls('min-height', (d) => {
+          compactHeight = d.value;
+        });
+      }
+    });
+    expect(compactHeight).toBe('24px');
+  });
+});
+
+describe('StreamingStatus compression reuse', () => {
+  it('surfaces active compression in a single line on both wide and narrow viewports', () => {
+    for (const [narrow, expectedLabel] of [
+      [false, 'Compressing context…'],
+      [true, 'Compressing…'],
+    ] as const) {
+      setNarrowViewport(narrow);
+      mocks.streamingState = 'idle';
+      const onCancelCompress = vi.fn();
+      const onReturnFocus = vi.fn();
+      const onTurnCancel = vi.fn();
+      const container = document.createElement('div');
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider value={{}}>
+              <StreamingStatus
+                onCancel={onTurnCancel}
+                compression={{
+                  controls: controls({
+                    canCompress: false,
+                    compressing: true,
+                    canCancel: true,
+                  }),
+                  onCancelCompress,
+                  onReturnFocus,
+                }}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+      const status = container.querySelector<HTMLElement>(
+        '[data-web-shell-streaming-status]',
+      );
+      expect(status?.dataset['compressionStatus']).toBe('compressing');
+      expect(status?.textContent).toContain(expectedLabel);
+      const cancelBtn = status?.querySelector<HTMLButtonElement>(
+        '[data-web-shell-streaming-cancel]',
+      );
+      expect(cancelBtn?.textContent).toBe('Cancel');
+      act(() => cancelBtn?.click());
+      expect(onCancelCompress).toHaveBeenCalledTimes(1);
+      expect(onReturnFocus).toHaveBeenCalledTimes(1);
+      expect(onTurnCancel).not.toHaveBeenCalled();
+
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider value={{}}>
+              <StreamingStatus
+                onCancel={onTurnCancel}
+                compression={{
+                  controls: controls({
+                    canCompress: false,
+                    compressing: true,
+                    canCancel: false,
+                  }),
+                  onCancelCompress,
+                }}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+      expect(
+        container.querySelector('[data-web-shell-streaming-cancel]'),
+      ).toBeNull();
     }
-    expect(
-      declarationsFor(sheet, 'prefers-reduced-motion: reduce', '.spinner')[
-        'animation'
-      ],
-    ).toBe('none');
   });
 });
 
 describe('composer compression strip policy', () => {
-  it('gates visibility from rendered controls and usage readings', async () => {
-    const missingControls = await mount({
-      controls: undefined,
-      tokenCount: 100_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(missingControls.strip()).toBeNull();
+  it('checks the 80% high-watermark helper and builds normalized props', () => {
+    expect(isComposerCompressionHighWatermarkUsage(0, 0)).toBe(false);
+    expect(isComposerCompressionHighWatermarkUsage(79_999, 100_000)).toBe(
+      false,
+    );
+    expect(isComposerCompressionHighWatermarkUsage(80_000, 100_000)).toBe(true);
 
-    const unknownUsage = await mount({
-      controls: controls(),
-      tokenCount: 0,
-      contextWindow: 0,
-      sessionId: 's1',
-    });
-    expect(unknownUsage.strip()).toBeNull();
-
-    const compressing = await mount({
-      controls: controls({ compressing: true }),
-      tokenCount: 0,
-      contextWindow: 0,
-      sessionId: 's1',
-    });
-    expect(compressing.strip()?.dataset['state']).toBe('compressing');
-
-    const failed = await mount({
-      controls: controls({ result: { kind: 'failed' } }),
-      tokenCount: 0,
-      contextWindow: 0,
-      sessionId: 's1',
-    });
-    expect(failed.strip()?.dataset['state']).toBe('result');
-
-    const below = await mount({
-      controls: controls(),
-      tokenCount: 79_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(below.strip()).toBeNull();
-
-    const high = await mount({
-      controls: controls(),
-      tokenCount: 84_000,
-      contextWindow: 100_000,
-      sessionId: 's1',
-    });
-    expect(high.strip()?.dataset['state']).toBe('high-watermark');
-  });
-
-  it('builds normalized props from host inputs', () => {
     const compress = vi.fn().mockResolvedValue(undefined);
     const cancelCompress = vi.fn();
     const onOpenContextUsage = vi.fn();

@@ -47,7 +47,7 @@ interface StreamingStatusProps {
   cancelArmed?: boolean;
   /** Optional control rendered after the status metadata, e.g. the minigame. */
   trailing?: ReactNode;
-  /** Optional compression state folded into this status line on narrow screens. */
+  /** Optional compression state folded into this single status line. */
   compression?: ComposerCompressionStripProps;
 }
 
@@ -102,10 +102,9 @@ export function StreamingStatus({
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
   const isNarrow = useIsLargeScreen(COMPOSER_COMPRESSION_NARROW_QUERY);
-  const narrowCompressing =
-    isNarrow && Boolean(compression?.controls?.compressing);
+  const isCompressing = Boolean(compression?.controls?.compressing);
   const isActive =
-    streamingState !== 'idle' || hasActivePrompt === true || narrowCompressing;
+    streamingState !== 'idle' || hasActivePrompt === true || isCompressing;
   const {
     estimatedOutputTokens,
     actualOutputTokens,
@@ -284,7 +283,7 @@ export function StreamingStatus({
   };
 
   const handleCancelClick = () => {
-    if (narrowCompressing && compression?.onCancelCompress) {
+    if (isCompressing && compression?.onCancelCompress) {
       compression.onCancelCompress();
       compression.onReturnFocus?.();
       return;
@@ -292,7 +291,7 @@ export function StreamingStatus({
     onCancel?.();
   };
   const showCompressionCancel =
-    narrowCompressing &&
+    isCompressing &&
     compression?.controls?.canCancel !== false &&
     Boolean(compression?.onCancelCompress ?? onCancel);
 
@@ -301,16 +300,20 @@ export function StreamingStatus({
       <div
         className={styles.status}
         data-web-shell-streaming-status=""
-        data-compression-status={narrowCompressing ? 'compressing' : undefined}
+        data-compression-status={isCompressing ? 'compressing' : undefined}
         data-has-background-label={
-          !narrowCompressing && backgroundStatus ? '' : undefined
+          !isCompressing && backgroundStatus ? '' : undefined
         }
       >
         <span className={styles.spinner}>{spinnerChar}</span>
-        {narrowCompressing ? (
+        {isCompressing ? (
           <>
             <span className={styles.compressionLabel}>
-              {t('composerCompression.ringCompressingShort')}
+              {t(
+                isNarrow
+                  ? 'composerCompression.ringCompressingShort'
+                  : 'composerCompression.stripCompressing',
+              )}
             </span>
             <span className={`${styles.meta} ${styles.streamingMeta}`}>
               {' · '}
@@ -416,12 +419,12 @@ export function StreamingStatus({
       </div>
       {/* Outside the status div so the visible line's text stays exact for
           assistive tech and text assertions alike. */}
-      {!narrowCompressing && backgroundStatus && (
+      {!isCompressing && backgroundStatus && (
         <span id={backgroundDescriptionId} className={styles.srOnly}>
           {backgroundStatus.title}
         </span>
       )}
-      {!narrowCompressing && estimatedOutputTokens > 0 && (
+      {!isCompressing && estimatedOutputTokens > 0 && (
         <span id={estimateDescriptionId} className={styles.srOnly}>
           {t('stream.tokensEstimate')}
         </span>

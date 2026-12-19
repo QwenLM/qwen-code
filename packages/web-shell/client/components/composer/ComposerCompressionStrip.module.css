@@ -2,13 +2,13 @@
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
-  min-height: 42px;
-  padding: 8px 12px;
+  min-height: 24px;
+  padding: 2px 4px;
   color: var(--muted-foreground);
-  font-size: var(--web-shell-text-sm, 13px);
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.25;
 }
 
@@ -16,36 +16,14 @@
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
-  color: var(--foreground);
+  color: var(--muted-foreground);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.root[data-state='high-watermark'] .message {
-  color: var(--muted-foreground);
-}
-
-.elapsed {
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted-foreground);
-}
-
-.spinner {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  box-sizing: border-box;
-  border: 2px solid color-mix(in srgb, var(--agent-blue-500) 26%, transparent);
-  border-top-color: var(--agent-blue-500);
-  border-radius: 50%;
-  animation: composerCompressionSpin 0.9s linear infinite;
-}
-
-@keyframes composerCompressionSpin {
-  to {
-    transform: rotate(360deg);
-  }
+.root[data-result='failed'] .message,
+.root[data-result='refreshFailed'] .message {
+  color: var(--error-color, var(--foreground));
 }
 
 .actions {
@@ -56,18 +34,17 @@
 }
 
 .action,
-.primaryAction,
-.ignoreAction,
 .iconButton {
+  position: relative;
   appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-height: 28px;
-  padding: 0 8px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
@@ -75,96 +52,32 @@
   white-space: nowrap;
 }
 
-.action:hover:not(:disabled),
-.ignoreAction:hover:not(:disabled),
-.iconButton:hover:not(:disabled) {
-  background: var(--muted);
-  color: var(--foreground);
-}
-
-.primaryAction {
-  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
-  color: var(--agent-blue-500);
-  font-weight: 500;
-}
-
-.primaryAction:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--agent-blue-500) 20%, transparent);
-}
-
-.action:focus-visible,
-.primaryAction:focus-visible,
-.ignoreAction:focus-visible,
-.iconButton:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent);
-}
-
-.action:disabled,
-.primaryAction:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.iconButton {
-  min-width: 28px;
-  padding: 0;
-  font-size: var(--web-shell-text-lg, 16px);
-  line-height: 1;
-}
-
-@media (pointer: coarse) {
-  .root {
-    min-height: 48px;
-  }
-
-  .action,
-  .primaryAction,
-  .ignoreAction,
-  .iconButton {
-    min-width: 44px;
-    min-height: 44px;
-  }
-}
-
-.root[data-compact='true'] {
-  min-height: 24px;
-  padding: 2px 4px;
-  gap: 6px;
-  font-size: var(--web-shell-text-xs, 12px);
-}
-
-.root[data-compact='true'] .message {
-  color: var(--muted-foreground);
-}
-
-.root[data-compact='true'][data-result='failed'] .message,
-.root[data-compact='true'][data-result='refreshFailed'] .message {
-  color: var(--error-color, var(--foreground));
-}
-
-.root[data-compact='true'] .action,
-.root[data-compact='true'] .iconButton {
-  position: relative;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0 6px;
-}
-
-.root[data-compact='true'] .iconButton {
-  padding: 0;
-  font-size: var(--web-shell-text-sm, 13px);
-}
-
-.root[data-compact='true'] .action::after,
-.root[data-compact='true'] .iconButton::after {
+.action::after,
+.iconButton::after {
   content: '';
   position: absolute;
   inset: -8px -6px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
+.action:hover:not(:disabled),
+.iconButton:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.action:focus-visible,
+.iconButton:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+.action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.iconButton {
+  padding: 0;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1;
 }

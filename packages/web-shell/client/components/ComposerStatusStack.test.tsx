@@ -154,11 +154,11 @@ describe('ComposerStatusStack', () => {
         controls: {
           canCompress: true,
           compressing: false,
+          result: { kind: 'failed' },
           compress: vi.fn().mockResolvedValue(undefined),
         },
         tokenCount: 84_200,
         contextWindow: 100_000,
-        known: true,
         sessionId: 's1',
       },
     });
@@ -167,7 +167,7 @@ describe('ComposerStatusStack', () => {
     expect(
       node.children[2].hasAttribute('data-web-shell-composer-compression'),
     ).toBe(true);
-    expect(node.textContent).toContain('84.2%');
+    expect(node.textContent).toContain('Context compression failed.');
   });
 
   it('defines a live root rule and the child-coupling selectors in the stylesheet', () => {

@@ -229,7 +229,34 @@ vi.mock('./TranscriptViewport', () => ({
 }));
 
 vi.mock('./StreamingStatus', () => ({
-  StreamingStatus: () => null,
+  StreamingStatus: ({
+    compression,
+  }: {
+    compression?: {
+      controls?: { compressing?: boolean; canCancel?: boolean };
+      onCancelCompress?: () => void;
+      onReturnFocus?: () => void;
+    };
+  }) =>
+    compression?.controls?.compressing ? (
+      <div
+        data-web-shell-streaming-status=""
+        data-compression-status="compressing"
+      >
+        {compression.controls.canCancel !== false &&
+          compression.onCancelCompress && (
+            <button
+              type="button"
+              onClick={() => {
+                compression.onCancelCompress?.();
+                compression.onReturnFocus?.();
+              }}
+            >
+              Cancel
+            </button>
+          )}
+      </div>
+    ) : null,
 }));
 
 vi.mock('../hooks/useComposerCore', async (importOriginal) => {
@@ -412,11 +439,14 @@ describe('ChatPane compression controls', () => {
     expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress', {
       suppressInputHistory: true,
     });
-    const strip = container!.querySelector<HTMLElement>(
-      '[data-web-shell-composer-compression]',
+    expect(
+      container!.querySelector('[data-web-shell-composer-compression]'),
+    ).toBeNull();
+    const status = container!.querySelector<HTMLElement>(
+      '[data-web-shell-streaming-status][data-compression-status="compressing"]',
     );
-    expect(strip?.dataset['state']).toBe('compressing');
-    const cancelButton = Array.from(strip!.querySelectorAll('button')).find(
+    expect(status).not.toBeNull();
+    const cancelButton = Array.from(status!.querySelectorAll('button')).find(
       (button) => button.textContent === 'Cancel',
     )!;
     const editor = container!.querySelector<HTMLElement>(
@@ -447,7 +477,7 @@ describe('ChatPane compression controls', () => {
     );
   });
 
-  it('mounts the compression strip for typed /compress without a context usage opener', async () => {
+  it('surfaces typed /compress in StreamingStatus without a context usage opener', async () => {
     connectionState.commands = [
       { name: 'compress', source: 'builtin-command' },
     ];
@@ -457,12 +487,12 @@ describe('ChatPane compression controls', () => {
       expect(latestOnSubmit!('/compress')).toBe(true);
       await Promise.resolve();
     });
-    const strip = container!.querySelector<HTMLElement>(
-      '[data-web-shell-composer-compression]',
+    const status = container!.querySelector<HTMLElement>(
+      '[data-web-shell-streaming-status][data-compression-status="compressing"]',
     );
-    expect(strip?.dataset['state']).toBe('compressing');
+    expect(status).not.toBeNull();
     expect(
-      Array.from(strip!.querySelectorAll('button')).some(
+      Array.from(status!.querySelectorAll('button')).some(
         (button) => button.textContent === 'Cancel',
       ),
     ).toBe(true);
@@ -508,10 +538,10 @@ describe('ChatPane compression controls', () => {
         expect(latestOnSubmit!('/compress')).toBe(true);
         await Promise.resolve();
       });
-      const strip = container!.querySelector<HTMLElement>(
-        '[data-web-shell-composer-compression]',
+      const status = container!.querySelector<HTMLElement>(
+        '[data-web-shell-streaming-status][data-compression-status="compressing"]',
       );
-      const cancelButton = Array.from(strip!.querySelectorAll('button')).find(
+      const cancelButton = Array.from(status!.querySelectorAll('button')).find(
         (button) => button.textContent === 'Cancel',
       )!;
       const editor = container!.querySelector<HTMLElement>(

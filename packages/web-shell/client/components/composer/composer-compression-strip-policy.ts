@@ -8,8 +8,6 @@ import type { ContextCompressionControls } from '../../hooks/useContextUsageCont
 import type { ComposerCompressionStripProps } from './ComposerCompressionStrip';
 
 export const COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT = 80;
-export const COMPOSER_COMPRESSION_NEXT_THRESHOLD_PCT = 90;
-export const COMPOSER_COMPRESSION_FULL_PCT = 100;
 export const COMPOSER_COMPRESSION_NARROW_QUERY = '(max-width: 520px)';
 
 export interface ComposerCompressionStripVisibilityInput {
@@ -38,16 +36,6 @@ export function composerCompressionPercentage(
   return contextWindow > 0 ? (tokenCount / contextWindow) * 100 : 0;
 }
 
-export function composerCompressionHighWatermarkLevel(pct: number): number {
-  if (pct >= COMPOSER_COMPRESSION_FULL_PCT) {
-    return COMPOSER_COMPRESSION_FULL_PCT;
-  }
-  if (pct >= COMPOSER_COMPRESSION_NEXT_THRESHOLD_PCT) {
-    return COMPOSER_COMPRESSION_NEXT_THRESHOLD_PCT;
-  }
-  return COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT;
-}
-
 export function isComposerCompressionHighWatermarkUsage(
   tokenCount = 0,
   contextWindow = 0,
@@ -59,15 +47,6 @@ export function isComposerCompressionHighWatermarkUsage(
     composerCompressionPercentage(tokenCount, contextWindow) >=
     COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT
   );
-}
-
-export function isComposerCompressionHighWatermarkCandidate({
-  controls,
-  tokenCount = 0,
-  contextWindow = 0,
-}: ComposerCompressionStripVisibilityInput): boolean {
-  if (!controls?.canCompress) return false;
-  return isComposerCompressionHighWatermarkUsage(tokenCount, contextWindow);
 }
 
 export function hasComposerSubmissionAttachments(
