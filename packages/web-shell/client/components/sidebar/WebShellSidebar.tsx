@@ -47,6 +47,7 @@ import {
   type DaemonSessionGroupHexColor,
   type DaemonSessionGroupPresetColor,
   type DaemonSessionSummary,
+  type DaemonStatusReportIssue,
   type DaemonStatusReportLevel,
   type DaemonWorkspaceCapability,
   type SessionMetadataResult,
@@ -237,6 +238,12 @@ import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
+import {
+  selectEventInboxWorkspaceCwds,
+  useEventInboxAttentionCount,
+} from '../event-inbox/event-inbox-attention';
+import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
+import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
   SessionPrBadge,
   describeSessionWatch,
@@ -787,6 +794,7 @@ interface WebShellSidebarProps {
   onInspectDiskSpace?: () => void;
   daemonHealthStatus?: DaemonStatusReportLevel;
   daemonIssueCount?: number;
+  daemonIssues?: readonly DaemonStatusReportIssue[];
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1336,6 +1344,7 @@ export function WebShellSidebar({
   onInspectDiskSpace,
   daemonHealthStatus,
   daemonIssueCount,
+  daemonIssues,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -1474,6 +1483,10 @@ export function WebShellSidebar({
     () => new Set(primaryNavOptions?.items ?? DEFAULT_PRIMARY_NAV_ITEMS),
     [primaryNavOptions?.items],
   );
+  const eventInboxNavigationEnabled =
+    projectFeaturesEnabled &&
+    primaryNavItems.has('eventInbox') &&
+    Boolean(onOpenEventInbox);
   const primaryNavCustomItems = useMemo(
     () => normalizeCustomSidebarItems(primaryNavOptions?.customItems),
     [primaryNavOptions?.customItems],
@@ -1960,6 +1973,10 @@ export function WebShellSidebar({
     () => new Set(liveStateWorkspaceCwds),
     [liveStateWorkspaceCwds],
   );
+  const eventInboxWorkspaceCwds = useMemo(
+    () => selectEventInboxWorkspaceCwds(sidebarWorkspaces, isAbsolutePath),
+    [sidebarWorkspaces],
+  );
   const workspaceSessionLiveStateEnabled =
     workspaceSessionLiveStateSupported && liveStateWorkspaceCwds.length > 0;
   const primaryWorkspaceSessionLiveStateEnabled = Boolean(
@@ -2228,6 +2245,7 @@ export function WebShellSidebar({
   const [standaloneSessionIds, setStandaloneSessionIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const standaloneAttention = useStandaloneAttentionSessions();
   const [creatingSession, setCreatingSession] = useState(false);
   const creatingSessionRef = useRef(false);
   // The workspace whose header menu is open: its action wrapper must stay
@@ -4045,6 +4063,15 @@ export function WebShellSidebar({
     }
     return undefined;
   }, [completedUnreadIds, getIdentityForSession, statusSessions]);
+  const eventInboxAttentionCount = useEventInboxAttentionCount({
+    client: workspace.client,
+    enabled: eventInboxNavigationEnabled,
+    workspaceCwds: eventInboxWorkspaceCwds,
+    sessions: statusSessions,
+    standaloneSessions: standaloneAttention.sessions,
+    daemonIssues: daemonIssues ?? [],
+    prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
+  });
   const collapsedSessionStatusLabel = collapsedSessionStatus
     ? t(
         collapsedSessionStatus === 'approval'
@@ -8256,6 +8283,7 @@ export function WebShellSidebar({
         groupByParent={groupByParent}
         client={workspace.client}
         onVisibleRowsChange={setVisibleRecentRows}
+        onStandaloneSessionsChange={standaloneAttention.onRecent}
         onNewSession={() => handleNewSession(undefined, true)}
         newSessionDisabled={newSessionDisabled}
         refreshPaused={sessionTransitioning}
@@ -8874,18 +8902,15 @@ export function WebShellSidebar({
       onClick: () => openNavigation(onOpenSessions),
     });
   }
-  if (
-    projectFeaturesEnabled &&
-    onOpenEventInbox &&
-    primaryNavItems.has('eventInbox')
-  ) {
-    primaryNavEntries.push({
-      key: 'event-inbox',
-      label: t('eventInbox.navTitle'),
-      active: activePage === 'event-inbox',
-      icon: <InboxIcon size={16} strokeWidth={1.2} />,
-      onClick: () => openNavigation(onOpenEventInbox),
-    });
+  if (eventInboxNavigationEnabled) {
+    primaryNavEntries.push(
+      buildEventInboxNavEntry({
+        t,
+        active: activePage === 'event-inbox',
+        attentionCount: eventInboxAttentionCount,
+        onClick: () => openNavigation(onOpenEventInbox),
+      }),
+    );
   }
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
     primaryNavEntries.push({
@@ -11428,6 +11453,7 @@ export function WebShellSidebar({
                   }
                   onMutated={handleStandaloneMutation}
                   onSessionIdsChange={setStandaloneSessionIds}
+                  onSessionsChange={standaloneAttention.onStandalone}
                   onError={onError}
                   onNotice={onStandaloneNotice}
                   renderRecent={renderRecent}
