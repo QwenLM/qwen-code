@@ -2266,7 +2266,11 @@ try {
       r,
       `committed and rebuilt project-export ${name} outputs differ`,
     );
-    if (expectStatus === 'changed') {
+    // The helper's dev/ino identity comparison is cfg(unix), so Windows cannot
+    // report `changed` for those two cases. Binary-vs-binary parity above still
+    // covers them on every platform.
+    const devInoCase = name === 'devonly' || name === 'inoonly';
+    if (expectStatus === 'changed' && (isUnix || !devInoCase)) {
       assert.ok(
         c.startsWith('s\t'),
         `project-export ${name} must emit a status frame`,
@@ -2276,7 +2280,7 @@ try {
         { status: 'changed' },
         `project-export ${name} must report changed`,
       );
-    } else {
+    } else if (expectStatus !== 'changed') {
       assert.ok(
         c.startsWith('h\t'),
         `project-export ${name} with matching expectations must project`,
@@ -2621,8 +2625,12 @@ try {
   assert.equal(ptCommittedMap.get('mismatch')?.status, 'session_mismatch');
   assert.equal(ptCommittedMap.get('empty')?.status, 'empty');
   assert.equal(ptCommittedMap.get('glued')?.status, 'fallback');
-  assert.equal(ptCommittedMap.get('sym')?.status, 'fallback');
-  assert.equal(ptCommittedMap.get('fifo')?.status, 'fallback');
+  // Both fixtures are created only on Unix; on Windows the paths do not exist,
+  // so these would assert missing-file handling rather than symlink/FIFO refusal.
+  if (isUnix) {
+    assert.equal(ptCommittedMap.get('sym')?.status, 'fallback');
+    assert.equal(ptCommittedMap.get('fifo')?.status, 'fallback');
+  }
 
   const ptBudgetReq =
     JSON.stringify({
@@ -2790,31 +2798,50 @@ try {
     ['dir-fingerprint', w10Dir, '--threads', '2'],
     { encoding: 'utf8', timeout: helperTimeout },
   );
-  // dir-fingerprint is NDJSON: a header line plus one tuple per line.
-  const parseFingerprint = (text) => {
-    const lines = text.split('\n').filter((l) => l.trim() !== '');
-    const header = JSON.parse(lines[0]);
-    const entries = lines.slice(1).map((l) => JSON.parse(l));
-    assert.equal(
-      entries.length,
-      header.entryCount,
-      'dir-fingerprint entryCount does not match the emitted tuple lines',
+  // dir-fingerprint is cfg(unix): the Windows build answers with a single
+  // `unsupported` frame instead of NDJSON, so pin that shape there and keep the
+  // entry-level parity assertions on Unix.
+  if (!isUnix) {
+    for (const [label, text] of [
+      ['committed', fpCommitted],
+      ['rebuilt', fpRebuilt],
+    ]) {
+      assert.deepEqual(
+        JSON.parse(text.trim()),
+        { version: 1, kind: 'unsupported' },
+        `dir-fingerprint ${label} must report unsupported on Windows`,
+      );
+    }
+  } else {
+    // dir-fingerprint is NDJSON: a header line plus one tuple per line.
+    const parseFingerprint = (text) => {
+      const lines = text.split('\n').filter((l) => l.trim() !== '');
+      const header = JSON.parse(lines[0]);
+      const entries = lines.slice(1).map((l) => JSON.parse(l));
+      assert.equal(
+        entries.length,
+        header.entryCount,
+        'dir-fingerprint entryCount does not match the emitted tuple lines',
+      );
+      return { header, entries };
+    };
+    const fpParsed = parseFingerprint(fpCommitted);
+    const fpRebuiltParsed = parseFingerprint(fpRebuilt);
+    assert.equal(fpParsed.header.version, 1);
+    assert.equal(fpParsed.header.kind, 'fingerprinted');
+    assert.deepEqual(
+      [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+      [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+      'committed and rebuilt dir-fingerprint entries differ',
     );
-    return { header, entries };
-  };
-  const fpParsed = parseFingerprint(fpCommitted);
-  const fpRebuiltParsed = parseFingerprint(fpRebuilt);
-  assert.equal(fpParsed.header.version, 1);
-  assert.equal(fpParsed.header.kind, 'fingerprinted');
-  assert.deepEqual(
-    [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
-    [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
-    'committed and rebuilt dir-fingerprint entries differ',
-  );
-  // This lane has no built TS, so it must not grow a third hand-synced copy of
-  // the relevance predicate. Rust against the live exported JS predicate over a
-  // generated filename matrix is pinned by the TS suite instead.
-  assert.ok(fpParsed.entries.length > 0, 'dir-fingerprint emitted no entries');
+    // This lane has no built TS, so it must not grow a third hand-synced copy of
+    // the relevance predicate. Rust against the live exported JS predicate over a
+    // generated filename matrix is pinned by the TS suite instead.
+    assert.ok(
+      fpParsed.entries.length > 0,
+      'dir-fingerprint emitted no entries',
+    );
+  }
 
   // select-restore & select-transcript-page parity across rebuilt/committed and 1T/4T
   const selSize = Buffer.byteLength(ptMtContent);
