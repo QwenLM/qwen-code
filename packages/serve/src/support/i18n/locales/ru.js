@@ -2600,6 +2600,7 @@ export default {
   'toolDisplayName.CronList': 'Список расписаний',
   'toolDisplayName.CronDelete': 'Удалить расписание',
   'toolDisplayName.AutofixPr': 'Автоисправление PR',
+  'toolDisplayName.AutofixCi': 'Автоисправление CI',
   'toolDisplayName.LoopWakeup': 'Пробуждение цикла',
   'toolDisplayName.CreateSubSession': 'Создать подсессию',
   'toolDisplayName.ListSubSessions': 'Список подсессий',

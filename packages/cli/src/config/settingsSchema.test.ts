@@ -41,6 +41,46 @@ import {
 } from '../commands/autofix-ci/types.js';
 
 describe('SettingsSchema', () => {
+  it('bounds dialog numeric settings that previously lacked schema limits', () => {
+    const schema = getSettingsSchema();
+    expect(schema.review.properties.reverseAuditRounds).toMatchObject({
+      type: 'number',
+      default: 0,
+      minimum: 0,
+      showInDialog: true,
+    });
+    expect(schema.review.properties.reverseAuditRounds).not.toHaveProperty(
+      'maximum',
+    );
+    expect(schema.review.properties.approachRounds).toMatchObject({
+      type: 'number',
+      default: 0,
+      minimum: 0,
+      showInDialog: true,
+    });
+    expect(schema.review.properties.approachRounds).not.toHaveProperty(
+      'maximum',
+    );
+    expect(schema.ui.properties.shellOutputMaxLines).toMatchObject({
+      type: 'number',
+      default: 5,
+      minimum: 0,
+      showInDialog: true,
+    });
+    expect(schema.ui.properties.shellOutputMaxLines).not.toHaveProperty(
+      'maximum',
+    );
+    expect(
+      schema.tools.properties.toolSearch.properties.threshold,
+    ).toMatchObject({
+      type: 'number',
+      default: 0,
+      minimum: 0,
+      maximum: 100,
+      showInDialog: true,
+    });
+  });
+
   it('defaults regular subagents to background execution and requires a restart', () => {
     expect(
       getSettingsSchema().agents.properties.defaultBackground,

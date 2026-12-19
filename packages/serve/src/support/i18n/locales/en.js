@@ -288,6 +288,7 @@ export default {
   'toolDisplayName.CronList': 'toolDisplayName.CronList',
   'toolDisplayName.CronDelete': 'toolDisplayName.CronDelete',
   'toolDisplayName.AutofixPr': 'toolDisplayName.AutofixPr',
+  'toolDisplayName.AutofixCi': 'toolDisplayName.AutofixCi',
   'toolDisplayName.LoopWakeup': 'toolDisplayName.LoopWakeup',
   'toolDisplayName.CreateSubSession': 'toolDisplayName.CreateSubSession',
   'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',

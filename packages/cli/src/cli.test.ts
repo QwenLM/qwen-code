@@ -25,7 +25,13 @@ import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getServeHost,
+  resetServeHost,
+  type ServeHost,
+} from '@qwen-code/serve/host.js';
 import { AlreadyReportedError } from './utils/errors.js';
+import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
@@ -2490,6 +2496,18 @@ describe('bootstrap error handling', () => {
     expect(output).toContain('run failed');
     expect(output).toContain('Error handler failed:');
     expect(output).toContain('handler failed');
+  });
+
+  it('installs the CLI serve host before the CLI runs', async () => {
+    resetServeHost();
+    let host: ServeHost | undefined;
+
+    await runCliEntryPoint(async () => {
+      host = getServeHost();
+    });
+
+    expect(host).toBe(cliServeHost);
+    resetServeHost();
   });
 
   it('wires stampCliEntryEnv into the entry point', () => {

@@ -2460,6 +2460,7 @@ export default {
   'toolDisplayName.CronList': 'Llista tasques programades',
   'toolDisplayName.CronDelete': 'Suprimeix tasca programada',
   'toolDisplayName.AutofixPr': 'Autocorrecció de PR',
+  'toolDisplayName.AutofixCi': 'Autocorrecció de CI',
   'toolDisplayName.LoopWakeup': 'Desperta el bucle',
   'toolDisplayName.CreateSubSession': 'Crea subsessió',
   'toolDisplayName.ListSubSessions': 'Llista les subsessions',

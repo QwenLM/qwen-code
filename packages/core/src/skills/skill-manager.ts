@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { closeFileWatcher } from '../utils/file-watcher-cleanup.js';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { watch as watchFs, type FSWatcher } from 'chokidar';
+import { watch as watchFs } from 'chokidar';
+import {
+  acquireSharedSkillWatcher,
+  type SharedSkillWatcherLease,
+} from './shared-skill-watcher.js';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { parse as parseYaml } from '../utils/yaml-parser.js';
 import type {
@@ -118,8 +121,9 @@ export class SkillManager {
   private parseErrors: Map<string, SkillError> = new Map();
   private discoveryHasErrors = false;
   private discoveryHasReadErrors = false;
-  private readonly watchers: Map<string, FSWatcher> = new Map();
+  private readonly watchers: Map<string, SharedSkillWatcherLease> = new Map();
   private watchStarted = false;
+  private watchGeneration = 0;
   private refreshTimer: NodeJS.Timeout | null = null;
   private readonly bundledSkillsDir: string;
   private activationRegistry: SkillActivationRegistry | null = null;
@@ -746,8 +750,12 @@ export class SkillManager {
 
     debugLogger.info('Starting skill directory watchers...');
     this.watchStarted = true;
+    const generation = ++this.watchGeneration;
     await this.ensureUserSkillsDir();
     await this.refreshCache({ reuseDiscovery: !this.skillsCache });
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
     this.updateWatchersFromCache();
     debugLogger.info('Skill directory watchers started');
   }
@@ -757,13 +765,12 @@ export class SkillManager {
    */
   stopWatching(): void {
     debugLogger.info('Stopping skill directory watchers...');
-    for (const watcher of this.watchers.values()) {
-      void closeFileWatcher(watcher).catch((error) => {
-        debugLogger.warn('Failed to close skills watcher:', error);
-      });
+    this.watchStarted = false;
+    this.watchGeneration += 1;
+    for (const lease of this.watchers.values()) {
+      lease.release();
     }
     this.watchers.clear();
-    this.watchStarted = false;
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
@@ -1462,14 +1469,7 @@ export class SkillManager {
 
     for (const existingPath of this.watchers.keys()) {
       if (!watchTargets.has(existingPath)) {
-        void closeFileWatcher(this.watchers.get(existingPath)).catch(
-          (error) => {
-            debugLogger.warn(
-              `Failed to close skills watcher for ${existingPath}:`,
-              error,
-            );
-          },
-        );
+        this.watchers.get(existingPath)?.release();
         this.watchers.delete(existingPath);
       }
     }
@@ -1479,36 +1479,43 @@ export class SkillManager {
         continue;
       }
 
-      try {
-        const watcher = watchFs(watchPath, {
-          ignoreInitial: true,
-          ignored: watcherIgnored,
-          depth: WATCHER_MAX_DEPTH,
-        })
-          .on('all', () => {
-            this.scheduleRefresh();
-          })
-          .on('error', (error) => {
-            debugLogger.warn(`Skills watcher error for ${watchPath}:`, error);
-          });
-        this.watchers.set(watchPath, watcher);
-      } catch (error) {
-        debugLogger.warn(
-          `Failed to watch skills directory at ${watchPath}:`,
-          error,
-        );
+      const lease = acquireSharedSkillWatcher(
+        watchPath,
+        () => {
+          this.scheduleRefresh();
+        },
+        (targetPath) =>
+          watchFs(targetPath, {
+            ignoreInitial: true,
+            ignored: watcherIgnored,
+            depth: WATCHER_MAX_DEPTH,
+          }),
+      );
+      if (lease) {
+        this.watchers.set(watchPath, lease);
       }
     }
   }
 
   private scheduleRefresh(): void {
+    if (!this.watchStarted) {
+      return;
+    }
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
     }
 
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
-      void this.refreshCache().then(() => this.updateWatchersFromCache());
+      if (!this.watchStarted) {
+        return;
+      }
+      const generation = this.watchGeneration;
+      void this.refreshCache().then(() => {
+        if (this.watchStarted && this.watchGeneration === generation) {
+          this.updateWatchersFromCache();
+        }
+      });
     }, 150);
   }
 

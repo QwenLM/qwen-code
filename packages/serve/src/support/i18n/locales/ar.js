@@ -318,6 +318,7 @@ export default {
   'toolDisplayName.CronList': 'قائمة المهام المجدولة',
   'toolDisplayName.CronDelete': 'حذف مهمة مجدولة',
   'toolDisplayName.AutofixPr': 'إصلاح PR تلقائيًا',
+  'toolDisplayName.AutofixCi': 'إصلاح CI تلقائيًا',
   'toolDisplayName.LoopWakeup': 'إيقاظ الحلقة',
   'toolDisplayName.CreateSubSession': 'إنشاء جلسة فرعية',
   'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
