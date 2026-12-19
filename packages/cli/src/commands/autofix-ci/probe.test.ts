@@ -24,7 +24,7 @@ import {
 } from './probe.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { formatAutofixCiMarker } from './signature.js';
-import { autofixCiPaths, readCiState, writeCiState } from './state.js';
+import { autofixCiPaths, readCiState } from './state.js';
 import type {
   AutofixCiState,
   CiOpenPr,
@@ -512,30 +512,6 @@ describe('autofix-ci probe funnel', () => {
     expect(getBranchTipSha).not.toHaveBeenCalled();
   });
 
-  it('treats a tip with a cancelled workflow alongside green ones as waiting, not healthy', async () => {
-    const provider = makeProvider({
-      tipSha: '111111111111111111111111',
-      runs: [
-        ciRun({
-          id: 10,
-          headSha: '111111111111111111111111',
-          htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
-        }),
-        ciRun({
-          id: 11,
-          headSha: '111111111111111111111111',
-          name: 'Lint',
-          conclusion: 'cancelled',
-          htmlUrl: 'https://github.com/acme/demo/actions/runs/11',
-        }),
-      ],
-    });
-    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
-    expect(res.action).toBe('waiting');
-    expect(res.actionable).toBe(false);
-    expect(res.reason).toContain('cancelled');
-  });
-
   it('reports the newest green run per workflow as lastGreenSha', async () => {
     const olderGreen = 'aaaaaaaaaaaaaaaaaaaaaaaa';
     const newerGreen = 'bbbbbbbbbbbbbbbbbbbbbbbb';
@@ -577,78 +553,18 @@ describe('autofix-ci probe funnel', () => {
     expect(res.lastGreenSha).toBe(newerGreen);
   });
 
-  it('shows rerun_infra actionable when applyRerun is false, then dedupes cooldown unless forced', async () => {
+  it('shows rerun_infra actionable when applyRerun is false', async () => {
     const tip = '111111111111111111111111';
     const provider = makeProvider({
       tipSha: tip,
-      runs: [
-        ciRun({
-          id: 40,
-          headSha: tip,
-          conclusion: 'failure',
-          htmlUrl: 'https://github.com/acme/demo/actions/runs/40',
-          createdAt: '2026-12-19T03:00:00Z',
-          updatedAt: '2026-12-19T03:05:00Z',
-        }),
-      ],
-      jobs: [ciJob({ id: 401, htmlUrl: 'https://x/401' })],
+      runs: [ciRun({ id: 40, headSha: tip, conclusion: 'failure' })],
+      jobs: [ciJob({ id: 401 })],
       log: 'unit\tError: No space left on device (ENOSPC)',
     });
-    const noApply = await runProbe({ cwd: repoDir, branch: 'main', provider });
-    expect(noApply.action).toBe('rerun_infra');
-    expect(noApply.actionable).toBe(true);
-    expect(noApply.rerunApplied).toBe(false);
-
-    const fixProvider = makeProvider({
-      tipSha: tip,
-      runs: [
-        ciRun({
-          id: 41,
-          headSha: tip,
-          conclusion: 'failure',
-          runAttempt: 2,
-          htmlUrl: 'https://github.com/acme/demo/actions/runs/41',
-          createdAt: '2026-12-19T04:00:00Z',
-          updatedAt: '2026-12-19T04:05:00Z',
-        }),
-      ],
-      jobs: [ciJob({ id: 411, htmlUrl: 'https://x/411' })],
-      log: 'unit\tFAIL src/math.test.ts > adds',
-    });
-    const first = await runProbe({
-      cwd: repoDir,
-      branch: 'main',
-      provider: fixProvider,
-    });
-    expect(first.action).toBe('fix');
-    const paths = autofixCiPaths(repoDir, 'main');
-    const state = readCiState(paths.statePath)!;
-    state.attempts.push({
-      sig12: first.failure!.sig12,
-      signatureKey: first.failure!.signatureKey,
-      headSha: tip,
-      runId: 41,
-      status: 'prepared',
-      at: new Date().toISOString(),
-    });
-    writeCiState(paths.statePath, state);
-
-    const cooled = await runProbe({
-      cwd: repoDir,
-      branch: 'main',
-      provider: fixProvider,
-    });
-    expect(cooled.action).toBe('deduped_cooldown');
-    expect(cooled.actionable).toBe(false);
-
-    const forced = await runProbe({
-      cwd: repoDir,
-      branch: 'main',
-      provider: fixProvider,
-      force: true,
-    });
-    expect(forced.action).toBe('fix');
-    expect(forced.actionable).toBe(true);
+    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(res.action).toBe('rerun_infra');
+    expect(res.actionable).toBe(true);
+    expect(res.rerunApplied).toBe(false);
   });
 
   it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {

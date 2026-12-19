@@ -75,6 +75,10 @@ describe('autofix_ci on-demand tool activation', () => {
     expect(registry.getAllToolNames()).not.toContain(ToolNames.AUTOFIX_CI);
     expect(config.isAutofixCiSessionActive()).toBe(false);
 
+    await config.enableAutofixCiTool('fix the autofix-ci bug');
+    expect(config.isAutofixCiSessionActive()).toBe(false);
+    expect(registry.getAllToolNames()).not.toContain(ToolNames.AUTOFIX_CI);
+
     await config.enableAutofixCiTool('/autofix-ci --once');
 
     expect(config.isAutofixCiSessionActive()).toBe(true);

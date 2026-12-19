@@ -16,7 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runPrepare, runPublish } from './lifecycle.js';
+import { runCleanup, runPrepare, runPublish } from './lifecycle.js';
 import type { CiGuardProvider } from './provider.js';
 import { autofixCiPaths, readCiState } from './state.js';
 
@@ -279,6 +279,89 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(published.pushRemote).toBe('origin');
     expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
       `alice:${published.branchName}`,
+    );
+  });
+
+  it('auto pushRemote prefers canonical remote over same-owner mirror', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const mirrorBare = join(repo.root, 'mirror.git');
+    execFileSync('git', ['init', '--bare', mirrorBare], { stdio: 'ignore' });
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${repo.bareDir}.insteadOf`,
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'set-url',
+      'origin',
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'add',
+      'backup',
+      'https://github.com/acme/mirror.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${mirrorBare}.insteadOf`,
+      'https://github.com/acme/mirror.git',
+    );
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider: makeProvider(repo.brokenSha),
+    });
+    writeFileSync(
+      join(prepared.worktreePath, 'calc.js'),
+      'export const add = (a, b) => a + b;\n',
+    );
+    gitIn(prepared.worktreePath, 'add', 'calc.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
+    const createDraftPr = vi.fn(
+      async (_input: {
+        headRef: string;
+        baseBranch: string;
+      }): Promise<{ number: number; url: string }> => ({
+        number: 91,
+        url: 'https://github.com/acme/demo/pull/91',
+      }),
+    );
+    const published = await runPublish({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      reproCommand: 'node -e "process.exit(0)"',
+      verifyCommand: 'node -e "process.exit(0)"',
+      provider: makeProvider(repo.brokenSha, { createDraftPr }),
+    });
+    expect(published.pushRemote).toBe('origin');
+    expect(gitIn(mirrorBare, 'for-each-ref', 'refs/heads')).toBe('');
+    expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
+      published.branchName,
+    );
+  });
+
+  it('prunes missing registered worktrees during cleanup', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const first = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider: makeProvider(repo.brokenSha),
+    });
+    rmSync(first.worktreePath, { recursive: true, force: true });
+    await runCleanup({ cwd: repo.cloneDir, branch: 'main' });
+    expect(gitIn(repo.cloneDir, 'worktree', 'list')).not.toContain(
+      first.worktreePath,
     );
   });
 });

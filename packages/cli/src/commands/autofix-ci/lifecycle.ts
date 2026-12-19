@@ -457,17 +457,29 @@ function resolvePushRemote(
       const parsed = parseRemoteRepo(root, name);
       if (
         parsed &&
-        (parsed.owner.toLowerCase() !== canonical.owner.toLowerCase() ||
-          parsed.repo.toLowerCase() !== canonical.repo.toLowerCase())
+        parsed.owner.toLowerCase() !== canonical.owner.toLowerCase() &&
+        parsed.repo.toLowerCase() === canonical.repo.toLowerCase()
       ) {
+        // GitHub forks keep the canonical repo name. A different owner with a
+        // different repo, or a same-owner mirror/backup, is not a PR head source.
         return { remoteName: name, forkOwner: parsed.owner };
       }
     }
-    const fallback = remotes.includes('origin')
-      ? 'origin'
-      : remotes.includes('upstream')
-        ? 'upstream'
-        : stateRemote;
+    const canonicalRemote = ordered.find((name) => {
+      const parsed = parseRemoteRepo(root, name);
+      return (
+        parsed &&
+        parsed.owner.toLowerCase() === canonical.owner.toLowerCase() &&
+        parsed.repo.toLowerCase() === canonical.repo.toLowerCase()
+      );
+    });
+    const fallback =
+      canonicalRemote ??
+      (remotes.includes('origin')
+        ? 'origin'
+        : remotes.includes('upstream')
+          ? 'upstream'
+          : stateRemote);
     const chosen = requireRemote(fallback);
     return {
       remoteName: chosen,
