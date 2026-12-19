@@ -354,6 +354,32 @@ describe('voice-transcriber DNS pinning', () => {
     ).rejects.toThrow('Voice transcription request redirected.');
     expect(destroyMock).toHaveBeenCalledTimes(1);
     expect(closeMock).not.toHaveBeenCalled();
+
+    // When a test or host replaces `globalThis.fetch`, honor it instead of
+    // switching to the pinned undici dispatcher.
+    loadUndiciSpy.mockClear();
+    const originalGlobalFetch = globalThis.fetch;
+    const stubbedGlobalFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'stubbed global fetch ok' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    ) as unknown as typeof fetch;
+    globalThis.fetch = stubbedGlobalFetch;
+    try {
+      const stubbedText = await transcribeVoiceAudio(
+        { data: new Uint8Array([1, 2, 3, 4]), mimeType: 'audio/wav' },
+        args,
+      );
+      expect(stubbedText).toBe('stubbed global fetch ok');
+      expect(stubbedGlobalFetch).toHaveBeenCalledTimes(1);
+      expect(loadUndiciSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalGlobalFetch;
+    }
   });
 
   it('forwards pinned lookup into both streaming WebSocket transports', async () => {

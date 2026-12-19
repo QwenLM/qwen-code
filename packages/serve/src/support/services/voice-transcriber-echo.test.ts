@@ -382,6 +382,20 @@ describe('voice-transcriber keyterm echo', () => {
         globalKeyterms,
       ),
     ).toBe(true);
+    // Pairs without a terminating delimiter (`,` / `;` / `}`) must not match
+    // `objectPairRe`, pinning the trailing lookahead against pure deletion.
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} {alpha:'one' beta:'two' end}`,
+        globalKeyterms,
+      ),
+    ).toBe(false);
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} {"alpha":'one' "beta":'two' end}`,
+        globalKeyterms,
+      ),
+    ).toBe(false);
 
     // Pin the 64 KiB `MAX_ECHO_GUARD_CHARS` prefix bound: code syntax inside
     // the prefix triggers `hasCodeSyntax`, whereas identical syntax pushed
