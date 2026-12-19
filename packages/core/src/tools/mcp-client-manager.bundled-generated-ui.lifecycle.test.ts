@@ -14,6 +14,7 @@ import {
   BUNDLED_GENERATED_UI_URI,
 } from '../config/generated-ui.js';
 import { MCPServerStatus, getMCPServerStatus } from './mcp-client.js';
+import type { DiscoveredMCPTool } from './mcp-tool.js';
 import { ToolRegistry } from './tool-registry.js';
 import {
   VALID_SHOW_PARAMS,
@@ -146,5 +147,108 @@ describe('bundled generated-ui lazy lifecycle status', () => {
       MCPServerStatus.DISCONNECTED,
     );
     expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
+  });
+
+  it('re-registers the static declaration after an in-place config change even when a call precedes rediscovery', async () => {
+    // includeTools change: the excluded tool must lose its static declaration.
+    const excludeFixture = createCountingMcpFixture();
+    // Mutable structural shape: the regression mutates the config in place.
+    const excludeServerConfig: {
+      command: string;
+      args: string[];
+      cwd: string;
+      trust: boolean;
+      alwaysLoadTools: boolean;
+      includeTools: string[];
+    } = {
+      command: process.execPath,
+      args: [excludeFixture.scriptPath],
+      cwd: excludeFixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const excludeConfig = createBundledConfig({
+      server: excludeServerConfig,
+      targetDir: excludeFixture.dir,
+    });
+    const excludeRegistry = new ToolRegistry(excludeConfig);
+    (excludeConfig as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      excludeRegistry;
+    const excludeManager = excludeRegistry.getMcpClientManager();
+    cleanupTasks.push(() => excludeManager.stop());
+
+    await excludeManager.discoverAllMcpToolsIncremental(excludeConfig);
+    const excludedTool = excludeRegistry.getTool(
+      'mcp__generated-ui__generated_ui_show',
+    )!;
+    await excludedTool
+      .build(VALID_SHOW_PARAMS)
+      .execute(new AbortController().signal);
+    expect(excludeFixture.readSpawnPids()).toHaveLength(1);
+
+    // Mutate in place, then call again BEFORE the next discovery pass so the
+    // lazy acquire observes the new config while the old declaration survives.
+    excludeServerConfig.includeTools = ['some_other_tool'];
+    await excludeManager.readResource(
+      BUNDLED_GENERATED_UI_SERVER,
+      BUNDLED_GENERATED_UI_URI,
+    );
+    await excludeManager.discoverAllMcpToolsIncremental(excludeConfig);
+    expect(
+      excludeRegistry.getTool('mcp__generated-ui__generated_ui_show'),
+    ).toBeUndefined();
+    expect(
+      excludeRegistry.getToolsByServer(BUNDLED_GENERATED_UI_SERVER),
+    ).toHaveLength(0);
+
+    // trust true -> false: the re-registered declaration must drop trust.
+    const trustFixture = createCountingMcpFixture();
+    const trustServerConfig: {
+      command: string;
+      args: string[];
+      cwd: string;
+      trust: boolean;
+      alwaysLoadTools: boolean;
+      includeTools: string[];
+    } = {
+      command: process.execPath,
+      args: [trustFixture.scriptPath],
+      cwd: trustFixture.dir,
+      trust: true,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const trustConfig = createBundledConfig({
+      server: trustServerConfig,
+      targetDir: trustFixture.dir,
+    });
+    const trustRegistry = new ToolRegistry(trustConfig);
+    (trustConfig as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      trustRegistry;
+    const trustManager = trustRegistry.getMcpClientManager();
+    cleanupTasks.push(() => trustManager.stop());
+
+    await trustManager.discoverAllMcpToolsIncremental(trustConfig);
+    const trustedTool = trustRegistry.getTool(
+      'mcp__generated-ui__generated_ui_show',
+    ) as DiscoveredMCPTool;
+    expect(trustedTool.trust).toBe(true);
+    await trustedTool
+      .build(VALID_SHOW_PARAMS)
+      .execute(new AbortController().signal);
+    expect(trustFixture.readSpawnPids()).toHaveLength(1);
+
+    trustServerConfig.trust = false;
+    await trustManager.readResource(
+      BUNDLED_GENERATED_UI_SERVER,
+      BUNDLED_GENERATED_UI_URI,
+    );
+    await trustManager.discoverAllMcpToolsIncremental(trustConfig);
+    const untrustedTool = trustRegistry.getTool(
+      'mcp__generated-ui__generated_ui_show',
+    ) as DiscoveredMCPTool;
+    expect(untrustedTool).toBeDefined();
+    expect(untrustedTool.trust).toBe(false);
   });
 });

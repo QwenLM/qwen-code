@@ -3988,16 +3988,15 @@ export class McpClientManager {
 
     // A direct `disconnectServer` clears `bundledLazyRegistered` but leaves the
     // static tool/resource registered so the next call respawns. Restore the
-    // flag (and its config key) here so the lazy declaration stays consistent
-    // with that surviving registration: once the respawned child is idle
-    // reclaimed, `releaseBundledGeneratedUiTransport(false)` republishes
-    // CONNECTED and `getServerStatus` agrees with the global status instead of
-    // reporting DISCONNECTED while the global pill still shows CONNECTED.
+    // flag here so the lazy declaration stays consistent with that surviving
+    // registration: once the respawned child is idle reclaimed,
+    // `releaseBundledGeneratedUiTransport(false)` republishes CONNECTED and
+    // `getServerStatus` agrees with the global status instead of reporting
+    // DISCONNECTED while the global pill still shows CONNECTED. Leave
+    // `bundledLazyConfigKey` stale on purpose: after an in-place config change
+    // the next incremental discovery must re-register the declaration with the
+    // current filter/trust metadata even when a call preceded rediscovery.
     this.bundledLazyRegistered = true;
-    this.bundledLazyConfigKey = this.singleSessionConnectedKeyOf(
-      BUNDLED_GENERATED_UI_SERVER,
-      serverConfig,
-    );
 
     if (this.pool) {
       const existing = this.pooledConnections.get(BUNDLED_GENERATED_UI_SERVER);
