@@ -35,6 +35,16 @@ export type {
   DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
 export type {
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
@@ -593,6 +603,8 @@ export type {
   DaemonSkillInstallOptions,
   DaemonSkillMutationResult,
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonPermissionRuleSet,
   DaemonPermissionRuleType,
   DaemonPermissionScope,
@@ -1298,5 +1310,12 @@ export type {
   DaemonHostResourceLimitsSnapshot,
   DaemonHostResourceProcessTreeSnapshot,
 } from './host-resource-limits-types.js';
+
+export type {
+  DaemonAvailableMemorySource,
+  DaemonMemoryPressureLevel,
+  DaemonMemoryPressureSource,
+  DaemonTreeMemoryPressure,
+} from './memory-pressure-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';
