@@ -29,7 +29,7 @@ vi.mock('./lib/git.js', async (importOriginal) => ({
   repoRoot: () => mocks.root,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
 }));

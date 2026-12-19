@@ -767,7 +767,7 @@ function testLinuxReleaseLegsHaveGlibcContracts() {
     if (leg.rpm === 'true') {
       assert.match(
         leg.container,
-        /^(?:docker\.io|quay\.io)\/[^@]+@sha256:[0-9a-f]{64}$/,
+        /^(?:docker\.io|quay\.io|ghcr\.io\/qwenlm\/qwen-code-mirror)\/[^@]+@sha256:[0-9a-f]{64}$/,
         `${leg.name} must use a digest-pinned container`,
       );
       assert.doesNotMatch(
@@ -2578,17 +2578,6 @@ function testBootstrapBridgeConfiguration() {
     [...registered].sort(),
     'build.rs must list exactly the commands main.rs registers.',
   );
-  for (const command of listed) {
-    assert.ok(
-      capability.permissions.includes(`allow-${command.replaceAll('_', '-')}`),
-      `The bootstrap capability must grant ${command}.`,
-    );
-  }
-  assert.ok(
-    registered.includes('change_zoom'),
-    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
-  );
-
   const webShellCapability = JSON.parse(
     fs.readFileSync(
       path.join(
@@ -2600,14 +2589,28 @@ function testBootstrapBridgeConfiguration() {
       'utf8',
     ),
   );
+  for (const command of listed) {
+    const permission = `allow-${command.replaceAll('_', '-')}`;
+    assert.ok(
+      capability.permissions.includes(permission) ||
+        webShellCapability.permissions.includes(permission),
+      `A desktop capability must grant ${command}.`,
+    );
+  }
+  assert.ok(
+    registered.includes('change_zoom'),
+    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
+  );
+
   assert.equal(webShellCapability.local, false);
   assert.deepEqual(webShellCapability.remote, {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, and the desktop Conversations-folder setting (#19428). The
-  // workspace, updater, and log commands stay bootstrap-only.
+  // shortcut, the desktop Conversations-folder setting (#19428), and the
+  // live Web Preview origin registration (#21395). The workspace, updater,
+  // and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2618,6 +2621,7 @@ function testBootstrapBridgeConfiguration() {
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
+    'allow-set-web-preview-origin',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);

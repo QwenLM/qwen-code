@@ -14,6 +14,7 @@ import {
   ManagedSessionStoreHttpError,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import {
+  admitsPublicChildMcpTool,
   parsePublicChildModelRoute,
   type PublicChildModelRoute,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
@@ -45,7 +46,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isServeDebugMode } from '../debug-mode.js';
 import {
   hostedApprovalResumeShapeRefusal,
@@ -77,6 +78,7 @@ import { HostedChannelSession } from '../hosted-channel-session.js';
 import { HostedChildAgentSession } from '../hosted-child-agent-session.js';
 import { HostedChildRunSession } from '../hosted-child-run-session.js';
 import { HostedCronSession } from '../hosted-cron-session.js';
+import { createHostedDeliverableTrackingState } from '../hosted-deliverable-publisher.js';
 import {
   type HostedChildExtensionAgent,
   hostedChildExtensionApplyCommand,
@@ -96,6 +98,7 @@ import {
   parseHostedHarnessPlacement,
 } from '../hosted-harness-instance.js';
 import { createHostedLoopFireClassifier } from '../hosted-harness-model.js';
+import { hostedRecoveryImages } from '../hosted-harness-profile.js';
 import {
   hostedConfigScopedOwnerId,
   HostedHookSession,
@@ -247,6 +250,18 @@ import {
 } from './workspace-restore.js';
 
 const debugLogger = createDebugLogger('HOSTED_HARNESS_SESSION');
+
+function sessionOpenFailed(res: Response, cause: unknown): void {
+  // A busy Store guard can be acquired by a later load. Writer fencing,
+  // corrupt history and other open failures share the outer refusal code.
+  const reason =
+    cause instanceof ManagedSessionStoreHttpError &&
+    cause.status === 503 &&
+    cause.remoteCode === 'tenant_guard_contended'
+      ? 'tenant_guard_contended'
+      : undefined;
+  error(res, 503, 'managed_session_open_failed', reason);
+}
 
 /** A Session's gate runner and the release for probes it no longer asks. */
 function gateOptions(options: HostedAutomationGateRunnerOptions): {
@@ -583,6 +598,7 @@ export function registerHostedSessionOpenRoutes({
     let toolProfile = body?.['toolProfile'];
     let captureBytes = body?.['captureBytes'];
     const publicChildAgentsVersion = body?.['publicChildAgentsVersion'] ?? 0;
+    const externalPackageChildren = body?.['externalPackageChildren'];
     let publicChildModelRoute: PublicChildModelRoute | undefined;
     let publicChildExtensionAgent: HostedChildExtensionAgent | undefined;
     let initialSelection: ManagedExtensionApplyCommand | undefined;
@@ -630,6 +646,19 @@ export function registerHostedSessionOpenRoutes({
           HOSTED_WORKSPACE_SHELL_PROFILE_V3,
         ) ||
         contract.lifecycleV2Profiles?.includes('hosted-workspace-shell/4'));
+    if (
+      externalPackageChildren !== undefined &&
+      (externalPackageChildren !== true ||
+        !contract.features?.includes('external-workspace-package-children/1') ||
+        !contract.features?.includes('session-extension-packages/1') ||
+        !contract.lifecycleV2Profiles?.includes('hosted-workspace-shell/1') ||
+        toolProfile !== 'hosted-workspace-shell/1' ||
+        publicChildAgentsVersion !== 1 ||
+        !agentDefinition ||
+        (publicChildModelRoute &&
+          (!publicChildExtensionAgent || publicChildModelRoute.origin)))
+    )
+      return error(res, 400, 'hosted_tool_profile_unavailable');
     if (
       publicChildAgentsVersion === 1 &&
       (!isHostedWorkspacePublicShellProfile(toolProfile) ||
@@ -720,6 +749,12 @@ export function registerHostedSessionOpenRoutes({
       error(res, 400, 'invalid_hosted_mcp_servers');
       return;
     }
+    if (
+      externalPackageChildren &&
+      publicChildExtensionAgent &&
+      (mcpServers?.length || hookCatalog)
+    )
+      return error(res, 400, 'hosted_tool_profile_unavailable');
     // The mode is pinned at creation, so a deployment's later mode affects
     // only new Sessions; a load uses the saved one.
     const approval =
@@ -828,6 +863,11 @@ export function registerHostedSessionOpenRoutes({
       return error(res, 409, 'hosted_lifecycle_profile_unavailable');
     }
     let resident = sessions.get(sessionId);
+    if (
+      resident &&
+      resident.externalPackageChildren !== externalPackageChildren
+    )
+      return error(res, 409, 'hosted_tool_profile_conflict');
     if (resident && !isDeepStrictEqual(resident.placement, placement)) {
       if (
         create ||
@@ -877,6 +917,11 @@ export function registerHostedSessionOpenRoutes({
       resident = sessions.get(sessionId);
       if (resident && !isDeepStrictEqual(resident.placement, placement))
         return error(res, 409, 'hosted_harness_placement_mismatch');
+      if (
+        resident &&
+        resident.externalPackageChildren !== externalPackageChildren
+      )
+        return error(res, 409, 'hosted_tool_profile_conflict');
     }
     // H4f × H4d-b: the load of a stopped run's child carries the stop, so
     // its wake pump starts none of its message inputs, not even the first
@@ -980,7 +1025,7 @@ export function registerHostedSessionOpenRoutes({
       const attachedSession = resident;
       await attachedSession.stores!.assertWritable().then(
         () => sendAttachment(res, sessionId, attachedSession),
-        () => error(res, 503, 'managed_session_open_failed'),
+        (cause: unknown) => sessionOpenFailed(res, cause),
       );
       return;
     }
@@ -1160,6 +1205,15 @@ export function registerHostedSessionOpenRoutes({
           (depth as number) > 8
         )
           throw new Error('Invalid child lineage.');
+        if (
+          externalPackageChildren &&
+          (!publicChildExtensionAgent ||
+            depth !== 1 ||
+            parentSessionId !== rootSessionId)
+        )
+          throw new Error(
+            'External package children require direct pinned lineage.',
+          );
         lineage = {
           parentSessionId,
           rootSessionId,
@@ -1212,7 +1266,7 @@ export function registerHostedSessionOpenRoutes({
       } catch (cause) {
         resident.stores!.setLifecycleAuthority(previous);
         debugLogger.warn('Hosted lifecycle attachment claim rejected:', cause);
-        error(res, 503, 'managed_session_open_failed');
+        sessionOpenFailed(res, cause);
       } finally {
         resident.hooksBusy = false;
       }
@@ -1813,6 +1867,7 @@ export function registerHostedSessionOpenRoutes({
       sessionId,
     };
     let stores: ReturnType<typeof createHttpManagedSessionStores>;
+    const recoveryImages = hostedRecoveryImages();
     try {
       stores = createHttpManagedSessionStores({
         baseUrl: store.baseUrl,
@@ -1826,6 +1881,7 @@ export function registerHostedSessionOpenRoutes({
           ? {}
           : { allowInsecureHttp: store.allowInsecureHttp }),
         ...(isServeDebugMode() ? { fetchFn: hostedTurnStoreFetch } : {}),
+        ...(recoveryImages === undefined ? {} : { recoveryImages }),
       });
     } catch (cause) {
       debugLogger.warn('managed session store descriptor refused:', cause);
@@ -1866,6 +1922,9 @@ export function registerHostedSessionOpenRoutes({
                   ...(memoryStoreId ? { memoryStoreId } : {}),
                   ...(publicChildAgentsVersion === 1
                     ? { publicChildAgentsVersion }
+                    : {}),
+                  ...(externalPackageChildren
+                    ? { externalPackageChildren }
                     : {}),
                   ...(publicChildModelRoute ? { publicChildModelRoute } : {}),
                   ...(publicChildExtensionAgent
@@ -2106,7 +2165,8 @@ export function registerHostedSessionOpenRoutes({
         throw new Error('Initial extension selection changed.');
       if (
         (definition?.['publicChildAgentsVersion'] ?? 0) !==
-        publicChildAgentsVersion
+          publicChildAgentsVersion ||
+        definition?.['externalPackageChildren'] !== externalPackageChildren
       ) {
         await managed.close();
         error(res, 409, 'hosted_tool_profile_conflict');
@@ -2221,6 +2281,9 @@ export function registerHostedSessionOpenRoutes({
         ...(publicChildAgentsVersion === 1
           ? { publicChildAgentsVersion: 1 as const }
           : {}),
+        ...(externalPackageChildren
+          ? { externalPackageChildren: true as const }
+          : {}),
         ...(publicChildModelRoute ? { publicChildModelRoute } : {}),
         ...(publicChildExtensionAgent ? { publicChildExtensionAgent } : {}),
         ...(initialSelection ? { initialSelection } : {}),
@@ -2238,6 +2301,7 @@ export function registerHostedSessionOpenRoutes({
         admissions: new Map(),
         blocked: false,
         childConsumption: new Set(),
+        deliverableTracking: createHostedDeliverableTrackingState(create),
         onApprovalRecoveryStart: recordApprovalRecoveryStart,
         heldRuntimeTurns: new Set(),
         mcpRecovering: 0,
@@ -2284,6 +2348,16 @@ export function registerHostedSessionOpenRoutes({
         ...(stopMessages ? { messagesStopped: true } : {}),
       };
       const savedLineage = object(definition?.['lineage']);
+      if (
+        externalPackageChildren &&
+        (publicChildExtensionAgent
+          ? savedLineage?.['depth'] !== 1 ||
+            savedLineage['parentSessionId'] !== savedLineage['rootSessionId']
+          : definition?.['lineage'] !== undefined)
+      ) {
+        await managed.close();
+        return error(res, 409, 'hosted_tool_profile_conflict');
+      }
       if (
         savedLineage &&
         Number.isSafeInteger(savedLineage['depth']) &&
@@ -2436,8 +2510,28 @@ export function registerHostedSessionOpenRoutes({
         );
         if (
           !agent ||
+          descriptor.mcpGrants?.some(
+            (grant) =>
+              !externalPackageChildren ||
+              !Object.hasOwn(contributions.mcpServers, grant.serverName) ||
+              !admitsPublicChildMcpTool(
+                grant.serverName,
+                grant.operationName,
+                agent.tools,
+                agent.disallowedTools,
+                member.pin.extensionId,
+              ) ||
+              !source.mcpServers.some(
+                (pin) =>
+                  pin.serverId ===
+                    `${member.pin.extensionId}:${grant.serverName}` &&
+                  pin.definitionDigest === grant.definitionDigest,
+              ),
+          ) ||
           descriptor.toolNames.some(
             (name) =>
+              (externalPackageChildren &&
+                (!agent.tools?.includes(name) || name.startsWith('mcp_'))) ||
               (agent.tools && !agent.tools.includes(name)) ||
               agent.disallowedTools?.includes(name),
           ) ||
@@ -2454,7 +2548,9 @@ export function registerHostedSessionOpenRoutes({
         );
         if (agent.maxTurns !== undefined)
           session.extensionAgentMaxTurns = agent.maxTurns;
-        session.extensionAgentPins = source.packages.map((entry) => entry.pin);
+        session.extensionAgentPins = externalPackageChildren
+          ? [member.pin]
+          : source.packages.map((entry) => entry.pin);
         if (!passiveRecovery)
           await extensionManagement.bootstrap(
             hostedChildExtensionApplyCommand(
@@ -2517,6 +2613,7 @@ export function registerHostedSessionOpenRoutes({
                 extensionBundle.configRevision,
               )
             : undefined,
+          !!(externalPackageChildren && publicChildExtensionAgent),
         );
       if (extensionBundle && extensionManagement)
         selectExtensionCatalog(
@@ -3680,7 +3777,7 @@ export function registerHostedSessionOpenRoutes({
                 : cause,
             ),
         );
-        error(res, 503, 'managed_session_open_failed');
+        sessionOpenFailed(res, cause);
       }
     } finally {
       openings.inFlight.delete(sessionId);

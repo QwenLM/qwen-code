@@ -7,7 +7,15 @@
 import fs, { readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1623,6 +1631,81 @@ describe('Managed Tool worker admission seal', () => {
     }
   });
 
+  it('omits deliverable artifact metadata and ambient stat for retained file mutations', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'qwen-retained-artifact-'),
+    );
+    const invoke = vi.fn(async () => ({
+      llmContent: 'owned write',
+      returnDisplay: 'owned write',
+    }));
+    const fileHistory = {
+      directory,
+      ownerSessionId: reference.sessionId,
+      execute: async <T>(_file: string, fn: () => Promise<T>) => fn(),
+    } as unknown as NonNullable<ManagedToolSet['fileHistory']>;
+    const executor = new ManagedToolExecutor(async () => ({
+      sessionId: reference.sessionId,
+      directory,
+      workspaceRoot: directory,
+      retainedFileHistory: {} as NonNullable<
+        ManagedToolSet['retainedFileHistory']
+      >,
+      fileHistory,
+      admitsDirectory: () => true,
+      tools: new Map([
+        [
+          'write_file',
+          {
+            build: () => ({ execute: invoke }),
+          } as unknown as AnyDeclarativeTool,
+        ],
+        [
+          'edit',
+          {
+            build: () => ({ execute: invoke }),
+          } as unknown as AnyDeclarativeTool,
+        ],
+      ]),
+    }));
+    const observations = [
+      vi.spyOn(fs.promises, 'stat'),
+      vi.spyOn(fs.promises, 'realpath'),
+      vi.spyOn(fs.promises, 'lstat'),
+      vi.spyOn(fs.promises, 'readlink'),
+    ];
+    syncBuiltinESMExports();
+    try {
+      const written = await executor.execute(reference, 'write_file', {
+        file_path: 'reports/summary.md',
+        content: '# Summary\n',
+      });
+      expect(written.executionStatus).toBe('success');
+      expect(written.artifacts).toBeUndefined();
+
+      const edited = await executor.execute(
+        { ...reference, callId: 'retained-edit' },
+        'edit',
+        {
+          file_path: 'reports/summary.md',
+          old_string: '# Summary',
+          new_string: '# Updated',
+        },
+      );
+      expect(edited.executionStatus).toBe('success');
+      expect(edited.artifacts).toBeUndefined();
+
+      expect(invoke).toHaveBeenCalledTimes(2);
+      for (const observation of observations)
+        expect(observation).not.toHaveBeenCalled();
+    } finally {
+      await executor.close();
+      for (const observation of observations) observation.mockRestore();
+      syncBuiltinESMExports();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['missing', 'foreign'] as const)(
     'refuses a %s retained composer history before mutation',
     async (fault) => {
@@ -3180,4 +3263,467 @@ describe('ManagedToolExecutor acknowledgement', () => {
     expect(executor.acknowledge(sessionReference)).toBeNull();
     expect(executor.status(sessionReference)).toBeNull();
   });
+
+  it('injects isolated session, prompt, and tool call env vars into concurrent foreground shell executions', async () => {
+    const root = workspace();
+    const executor = ManagedToolExecutor.forWorkspace(root, 'runtime-01');
+    const script =
+      'setTimeout(() => process.stdout.write(JSON.stringify({sessionId:process.env.QWEN_CODE_SESSION_ID,promptId:process.env.QWEN_CODE_PROMPT_ID,toolCallId:process.env.QWEN_CODE_TOOL_CALL_ID})), Number(process.argv[1]))';
+    const inputA = {
+      command: `"${process.execPath}" -e "${script}" 40`,
+    };
+    const inputB = {
+      command: `"${process.execPath}" -e "${script}" 10`,
+    };
+    const refA: ManagedToolReference = {
+      sessionId: 'session-a',
+      promptId: 'turn-alpha',
+      callId: 'call-alpha',
+      argsDigest: managedToolDigest(inputA),
+    };
+    const refB: ManagedToolReference = {
+      sessionId: 'session-a',
+      promptId: 'turn-beta',
+      callId: 'call-beta',
+      argsDigest: managedToolDigest(inputB),
+    };
+    try {
+      const [resA, resB] = await Promise.all([
+        executor.execute(refA, 'run_shell_command', inputA),
+        executor.execute(refB, 'run_shell_command', inputB),
+      ]);
+      expect(resA.executionStatus).toBe('success');
+      expect(resB.executionStatus).toBe('success');
+      const outputA = JSON.stringify(resA.responseParts);
+      const outputB = JSON.stringify(resB.responseParts);
+      // Shell subprocesses keep `tools.sessionId` as `QWEN_CODE_SESSION_ID`
+      // (for `QWEN_CODE_PROJECT_DIR` lookup) alongside per-call prompt & call IDs.
+      expect(outputA).toContain('\\"sessionId\\":\\"runtime-01\\"');
+      expect(outputA).toContain('\\"promptId\\":\\"turn-alpha\\"');
+      expect(outputA).toContain('\\"toolCallId\\":\\"call-alpha\\"');
+      expect(outputB).toContain('\\"sessionId\\":\\"runtime-01\\"');
+      expect(outputB).toContain('\\"promptId\\":\\"turn-beta\\"');
+      expect(outputB).toContain('\\"toolCallId\\":\\"call-beta\\"');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('injects reference.promptId and reference.callId into foreground v3 shell executions while preserving tools.sessionId', async () => {
+    const root = workspace();
+    const script =
+      'process.stdout.write(JSON.stringify({sessionId:process.env.QWEN_CODE_SESSION_ID,promptId:process.env.QWEN_CODE_PROMPT_ID,toolCallId:process.env.QWEN_CODE_TOOL_CALL_ID}))';
+    const input = { command: `"${process.execPath}" -e "${script}"` };
+    const reference: ManagedToolReference = {
+      sessionId: 'runtime-session-v3',
+      promptId: 'prompt-v3-fg',
+      callId: 'call-v3-fg',
+      argsDigest: managedToolDigest(input),
+    };
+    const capture: LocalShellCaptureRequest['capture'] = {
+      tenantId: 'tenant-a',
+      sessionId: 'logical-session-a',
+      // Deliberately distinct from reference.promptId to pin that Worker lanes
+      // consistently bind reference.promptId (in production Broker enforces
+      // capture.turnId === reference.promptId === ma_turn.prompt_id).
+      turnId: 'synthetic-capture-turn-id',
+      executionCallId: 'exec-v3-fg',
+      bindingGeneration: '1',
+      capturePolicy: 'complete_required',
+    };
+    const stdoutChunks: Buffer[] = [];
+    const sink = {
+      setStarted: () => {},
+      write: async (stream: 'stdout' | 'stderr', chunk: Buffer) => {
+        if (stream === 'stdout') stdoutChunks.push(chunk);
+      },
+      finish: async () => {},
+      setProcessResult: () => {},
+      setStopRequested: () => {},
+      finalize: async (
+        executionStatus: ToolResultEnvelope['executionStatus'],
+        responseParts: unknown[],
+      ): Promise<ToolResultEnvelope> => ({
+        executionStatus,
+        responseParts,
+        capture: {
+          captureStatus: 'complete',
+          captureReason: null,
+          manifest: null,
+          previewTruncated: false,
+          deliveryStatus: 'committed',
+        },
+      }),
+    };
+    const executor = new ManagedToolExecutor(
+      async () => createManagedToolSet(root, 'worker-session-key'),
+      {
+        prepare: async () =>
+          ({ identity: {}, sink }) as unknown as Awaited<
+            ReturnType<ManagedShellCapturePublisher['prepare']>
+          >,
+      },
+    );
+    try {
+      const view = await executor.executeV3({
+        reference,
+        capture,
+        toolName: 'run_shell_command',
+        input,
+      });
+      expect(view.state).toBe('settled');
+      expect(view.result?.executionStatus).toBe('success');
+      expect(JSON.parse(Buffer.concat(stdoutChunks).toString('utf8'))).toEqual({
+        sessionId: 'worker-session-key',
+        promptId: 'prompt-v3-fg',
+        toolCallId: 'call-v3-fg',
+      });
+    } finally {
+      await executor.close();
+    }
+  });
 });
+
+describe.skipIf(process.platform === 'win32')(
+  'deliverable artifacts & bounded chunk reads in the Worker',
+  () => {
+    let workspace: string;
+    let outside: string;
+    let runtimeDir: string;
+
+    function ref(callId: string, input: unknown): ManagedToolReference {
+      return {
+        sessionId: 'session-deliv',
+        promptId: 'prompt-deliv',
+        callId,
+        argsDigest: managedToolDigest(input as Record<string, unknown>),
+      };
+    }
+
+    beforeEach(async () => {
+      workspace = await mkdtemp(path.join(tmpdir(), 'qwen-worker-deliv-'));
+      outside = await mkdtemp(path.join(tmpdir(), 'qwen-worker-outside-'));
+      runtimeDir = await mkdtemp(path.join(tmpdir(), 'qwen-worker-rt-'));
+      Storage.setRuntimeBaseDir(runtimeDir);
+    });
+
+    afterEach(async () => {
+      Storage.setRuntimeBaseDir(undefined);
+      await rm(workspace, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+      await rm(runtimeDir, { recursive: true, force: true });
+    });
+
+    it('emits bounded artifact metadata on write_file and edit without altering llmContent reminders', async () => {
+      const exec = ManagedToolExecutor.forWorkspace(workspace, 'session-deliv');
+      try {
+        const mdWrite = await exec.execute(
+          ref('w-md', {
+            file_path: 'reports/summary.md',
+            content: '# Summary\n',
+          }),
+          'write_file',
+          { file_path: 'reports/summary.md', content: '# Summary\n' },
+        );
+        expect(mdWrite.executionStatus).toBe('success');
+        expect(mdWrite.artifacts).toEqual([
+          expect.objectContaining({
+            title: 'summary.md',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'reports/summary.md',
+          }),
+        ]);
+        expect(mdWrite.artifacts![0]!.updateOnly).toBeUndefined();
+        expect(JSON.stringify(mdWrite.responseParts)).not.toContain(
+          formatRecordArtifactReminder('reports/summary.md'),
+        );
+
+        const mdEdit = await exec.execute(
+          ref('e-md', {
+            file_path: 'reports/summary.md',
+            old_string: '# Summary',
+            new_string: '# Updated Summary',
+          }),
+          'edit',
+          {
+            file_path: 'reports/summary.md',
+            old_string: '# Summary',
+            new_string: '# Updated Summary',
+          },
+        );
+        expect(mdEdit.executionStatus).toBe('success');
+        expect(mdEdit.artifacts).toEqual([
+          expect.objectContaining({
+            workspacePath: 'reports/summary.md',
+            storage: 'workspace',
+          }),
+        ]);
+
+        const txtWrite = await exec.execute(
+          ref('w-txt', { file_path: 'notes.txt', content: 'plain text\n' }),
+          'write_file',
+          { file_path: 'notes.txt', content: 'plain text\n' },
+        );
+        expect(txtWrite.executionStatus).toBe('success');
+        expect(txtWrite.artifacts).toEqual([
+          expect.objectContaining({
+            workspacePath: 'notes.txt',
+            storage: 'workspace',
+            updateOnly: true,
+          }),
+        ]);
+      } finally {
+        await exec.close();
+      }
+    });
+
+    it('executes record_artifact, scrubs physical host directory, and enforces containment', async () => {
+      await writeFile(path.join(workspace, 'report.csv'), 'a,b\n1,2\n');
+      await writeFile(path.join(outside, 'secret.csv'), 'x,y\n9,9\n');
+      await symlink(
+        path.join(outside, 'secret.csv'),
+        path.join(workspace, 'escape.csv'),
+      );
+      const exec = ManagedToolExecutor.forWorkspace(workspace, 'session-deliv');
+      try {
+        expect(exec.hasTool('record_artifact')).toBe(true);
+        const recorded = await exec.execute(
+          ref('rec-1', { title: 'Report', workspacePath: 'report.csv' }),
+          'record_artifact',
+          { title: 'Report', workspacePath: 'report.csv' },
+        );
+        expect(recorded.executionStatus).toBe('success');
+        expect(recorded.artifacts).toEqual([
+          expect.objectContaining({
+            title: 'report.csv',
+            storage: 'workspace',
+            workspacePath: 'report.csv',
+          }),
+        ]);
+        expect(JSON.stringify(recorded.responseParts)).not.toContain(workspace);
+
+        const escaped = await exec.execute(
+          ref('rec-escape', { title: 'Escape', workspacePath: 'escape.csv' }),
+          'record_artifact',
+          { title: 'Escape', workspacePath: 'escape.csv' },
+        );
+        expect(escaped.executionStatus).toBe('error');
+        expect(escaped.artifacts).toBeUndefined();
+
+        // Worker result payload clamps metadata entries to the 64-entry Java transport limit.
+        const oversizedMeta: Record<string, string> = {};
+        for (let i = 0; i < 70; i++) {
+          oversizedMeta[`k${i}`] = `v${i}`;
+        }
+        const boundedMeta = await exec.execute(
+          ref('rec-meta', {
+            title: 'Bounded Meta',
+            workspacePath: 'report.csv',
+            metadata: oversizedMeta,
+          }),
+          'record_artifact',
+          {
+            title: 'Bounded Meta',
+            workspacePath: 'report.csv',
+            metadata: oversizedMeta,
+          },
+        );
+        expect(boundedMeta.executionStatus).toBe('success');
+        expect(
+          Object.keys(boundedMeta.artifacts?.[0]?.metadata ?? {}).length,
+        ).toBeLessThanOrEqual(64);
+      } finally {
+        await exec.close();
+      }
+    });
+
+    it('streams bounded chunks safely, rejects symlinks, detects mutations and oversized files', async () => {
+      const payload = Buffer.from('0123456789abcdefXYZ');
+      await mkdir(path.join(workspace, 'sub'), { recursive: true });
+      await writeFile(path.join(workspace, 'sub', 'data.bin'), payload);
+      await writeFile(path.join(outside, 'secret.bin'), 'secret');
+      await symlink(
+        path.join(outside, 'secret.bin'),
+        path.join(workspace, 'link.bin'),
+      );
+      const exec = ManagedToolExecutor.forWorkspace(workspace, 'session-deliv');
+      try {
+        const first = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 0,
+          maxBytes: 10,
+          maxTotalBytes: 1024,
+        });
+        expect(first.status).toBe('ok');
+        if (first.status !== 'ok') throw new Error('expected ok');
+        expect(first.eof).toBe(false);
+        expect(first.workspacePath).toBe('sub/data.bin');
+        expect(first.sizeBytes).toBe(payload.byteLength);
+
+        const second = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 10,
+          maxBytes: 10,
+          maxTotalBytes: 1024,
+          expectedFingerprint: first.fingerprint,
+        });
+        expect(second.status).toBe('ok');
+        if (second.status !== 'ok') throw new Error('expected ok');
+        expect(second.eof).toBe(true);
+        const reassembled = Buffer.concat([
+          Buffer.from(first.bytesBase64, 'base64'),
+          Buffer.from(second.bytesBase64, 'base64'),
+        ]);
+        expect(reassembled.equals(payload)).toBe(true);
+
+        const oversized = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 0,
+          maxBytes: 10,
+          maxTotalBytes: 5,
+        });
+        expect(oversized).toEqual({
+          status: 'oversized',
+          workspacePath: 'sub/data.bin',
+          sizeBytes: payload.byteLength,
+        });
+
+        await writeFile(path.join(workspace, 'sub', 'data.bin'), 'changed!');
+        const changed = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 10,
+          maxBytes: 10,
+          maxTotalBytes: 1024,
+          expectedFingerprint: first.fingerprint,
+        });
+        expect(changed).toEqual({ status: 'changed' });
+
+        // Same-size rewrite with updated mtime must also trip fingerprint mismatch.
+        const sameSizeTarget = path.join(workspace, 'sub', 'same-size.bin');
+        await writeFile(sameSizeTarget, 'aaaaaaaaaa');
+        const beforeRewrite = await exec.readDeliverableFileChunk(
+          'session-deliv',
+          {
+            kind: 'deliverable-file-chunk',
+            path: 'sub/same-size.bin',
+            offset: 0,
+            maxBytes: 5,
+            maxTotalBytes: 1024,
+          },
+        );
+        expect(beforeRewrite.status).toBe('ok');
+        if (beforeRewrite.status !== 'ok') throw new Error('expected ok');
+        await writeFile(sameSizeTarget, 'bbbbbbbbbb');
+        await utimes(
+          sameSizeTarget,
+          new Date(2_000_000_000_000),
+          new Date(2_000_000_000_000),
+        );
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: 'sub/same-size.bin',
+            offset: 5,
+            maxBytes: 5,
+            maxTotalBytes: 1024,
+            expectedFingerprint: beforeRewrite.fingerprint,
+          }),
+        ).toEqual({ status: 'changed' });
+
+        // Case-folded reserved directories (.GIT, .Qwen-Managed-*, .Qwen-Child-Workspaces) are rejected.
+        for (const reserved of [
+          '.GIT/config',
+          '.Qwen-Managed-tmp/secret.txt',
+          '.Qwen-Child-Workspaces/child/file.txt',
+        ]) {
+          expect(
+            await exec.readDeliverableFileChunk('session-deliv', {
+              kind: 'deliverable-file-chunk',
+              path: reserved,
+              offset: 0,
+              maxBytes: 10,
+              maxTotalBytes: 1024,
+            }),
+          ).toEqual({ status: 'outside_workspace' });
+        }
+
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: 'link.bin',
+            offset: 0,
+            maxBytes: 10,
+            maxTotalBytes: 1024,
+          }),
+        ).toEqual({ status: 'outside_workspace' });
+
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: '../outside.bin',
+            offset: 0,
+            maxBytes: 10,
+            maxTotalBytes: 1024,
+          }),
+        ).toEqual({ status: 'outside_workspace' });
+
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: 'missing.bin',
+            offset: 0,
+            maxBytes: 10,
+            maxTotalBytes: 1024,
+          }),
+        ).toEqual({ status: 'not_found' });
+      } finally {
+        await exec.close();
+      }
+    });
+
+    it('resolves deliverable chunks via directoryForSession without invoking toolsFor', async () => {
+      await writeFile(path.join(workspace, 'fast.txt'), 'fast-chunk');
+      const toolsFor = vi.fn(async () => {
+        throw new Error('toolsFor must not be called for deliverable chunks');
+      });
+      const directoryForSession = vi.fn(async () => ({
+        directory: workspace,
+        isActive: () => true,
+      }));
+      const exec = new ManagedToolExecutor(
+        toolsFor,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { directoryForSession },
+      );
+      try {
+        const chunk = await exec.readDeliverableFileChunk('session-fast', {
+          kind: 'deliverable-file-chunk',
+          path: 'fast.txt',
+          offset: 0,
+          maxBytes: 64,
+          maxTotalBytes: 1024,
+        });
+        expect(chunk).toMatchObject({
+          status: 'ok',
+          workspacePath: 'fast.txt',
+          eof: true,
+        });
+        expect(directoryForSession).toHaveBeenCalledTimes(1);
+        expect(toolsFor).not.toHaveBeenCalled();
+      } finally {
+        await exec.close();
+      }
+    });
+  },
+);

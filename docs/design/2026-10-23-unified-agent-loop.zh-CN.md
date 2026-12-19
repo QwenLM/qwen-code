@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore、Ink TUI 和 OpenTUI 已删除各自的当前 loop（第 5 步）；该设置对 ACP 会话已不再生效，它的当前 loop 等单测都运行在共享 loop 上之后删除。
+- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore、Ink TUI、OpenTUI 和 ACP 已删除各自的当前 loop（第 5 步）。
 - **日期**：2026-10-23，基于 upstream `779a4d5d0d`。
 - **相关**：
   - 跟踪 issue #15327，剩余步骤、灰度和能力台账的跟踪 issue #17045，以及承载其留出工作的后续 issue #17284；
@@ -368,11 +368,20 @@ prompt 循环里的共享模型轮改为三个循环共用的方法。prompt 循
 
 这一步对 core 的改动：`userTurnRecordedByHost` 也覆盖 `Cron` 和 `Notification` 发送，表示由宿主记录 prompt 或通知。
 
+Goal 占用模型期间，client 只接受带 Goal 精确轮次许可的轮次。因此 cron 或通知轮次和 CLI 上一样，作为 Goal 排队的下一轮运行：每个模型轮都带这一轮的许可，cron 或通知的 prompt 取代这一轮的续跑 prompt。这一轮不会标记为已送达，所以模型还没看到的目标变更仍由下一次续跑告知；这一轮也像 Goal 轮次一样收尾：用户取消会暂停 Goal，新 prompt 会接过许可，在第一条请求之前离开的轮次会释放许可。Goal 队列即将启动续跑时，如果有 cron 触发或后台结果在等待，等待的轮次先接过这一轮。否则每次续跑都会先拿到会话锁，结果要到 Goal 停下后才会送达，通常是在无进展上限暂停 Goal 之后。没有排队的轮次可接时，例如 Goal 正在验证、恢复或被搁置，这一轮会等下一轮，或等 Goal 不再占用模型；Goal 状态变化会唤醒它。恢复会话时，在 Goal 恢复完成之前启动的轮次读不到 Goal，和以前一样不带许可发送。ACP 为这类轮次写入的 cron prompt 或通知记录不带 Goal 轮次上下文，CLI 的 client 写入的记录则带；这一轮的工具结果带有它。其他会话发来的 peer 消息走同一个通知队列，因此同样会接过 Goal 的下一轮；CLI 则把 peer 消息留在输入队列中，直到 Goal 不再处于 active 状态。旧循环不变。
+
 #17045 的第 3 步让 ACP 轮次的每次模型请求和它的工具批在一次 `runAgentLoop` 调用中运行，prompt、Goal、cron 和后台通知轮次都是如此，与两个 TUI 相同。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次仍通过会话的回调报告每个事件，之后做什么仍由轮次决定。工具批在 `onRoundEnd` 中等待，直到轮次交出会话的调度器、历史中已应答的调用、这一批自己的工具 signal、启动检查和结果回调；与之前相同，工具批自己记录它的结果。轮次如果在交接之前离开（因为模型轮结束了轮次，或轮次被取消），就在它的 `finally` 中关闭这一轮的调用，工具批随之跳过。工具批的工具在交接时的 async 上下文中运行，其中带有轮次的 prompt ID、todo 工作链和整轮模型覆盖。模型轮仍在排队输入会中止的 signal 下运行：排队输入会截断响应，或在 stop 点把轮次留给会话。内核把这两种情况都当作取消，模型轮的结束方式与过程式 loop 相同，都在上限之内。这个 signal 只在没有调用的响应前后中止，所以工具批运行时它只会随轮次一起中止，只有被取消的轮次的工具批才可能触及上限。被 UserPromptSubmit 拦下的 prompt 的第一轮不发送任何内容，也在它自己的一次调用中运行。从 PR 2d 起，带 live tools 的会话和只读的 Agent Host 会话也走共享工具批。ACP 对拍套件把每个场景在两个设置都开启时再跑一次，并按 prompt ID 把事件总线适配器的日志与会话的轮次对应起来。
 
 Managed 会话之外，内核上被取消的轮次会越过收尾上限等待正在执行的工具批，和过程式 loop 一样，这样批内工具仍在运行时下一条提示不会开始。取消仍然达到收尾上限时（例如在 Managed 会话中），ACP 对已结算的工具响应应用输出预算，并只记录一次。这条路径使用已有的输出和恢复文件。尚未完成的调用由现有的历史修复处理。客户端恢复读取后，已结算调用的工具卡片更新可以继续发送。即使这些更新或审批处理仍在等待，ACP 也会释放轮次。
 
-第 5 步分两部分让 ACP 离开它的当前 loop。先让 `experimental.unifiedAgentLoop` 及其环境变量对 ACP 会话不再生效：各类轮次都运行在共享 loop 上，对拍套件比较共享 loop 与内核。当前 loop 的代码暂时保留，因为会话的不少单测通过不带该开关的测试配置仍会走到它；这些单测都运行在共享 loop 上之后再删除。
+第 5 步分两部分让 ACP 离开它的当前 loop。先让 `experimental.unifiedAgentLoop` 及其环境变量对 ACP 会话不再生效：各类轮次都运行在共享 loop 上，对拍套件比较共享 loop 与内核。随后会话的单测迁到共享 loop 上，当前 loop 的代码随之删除：它自己的 chat 发送（连同其中的压缩和会话 token 检查）、Stop hook 循环及其续写、它自己的 MessageDisplay hook 派发，以及它为 Mod 和重试状态读取模型流的代码。会话自己的工具步保留，用于它在模型轮之外运行的调用：daemon 重启后恢复的 `ask_user_question` 调用，以及来自 MCP App 的工具调用。单测固定了以下此前没有列出的差异：
+
+- 会话 token 上限拦下 Todo Stop Guard 的续写时，Guard 的续写提示先显示、这次尝试先用掉，上限才拦下请求；当前 loop 先检查上限；
+- 会话 token 上限在 Stop hook 续写发出之前拦下它时，续写的文本不写入历史，与 CLI 相同；
+- 被更新的 prompt 取代、但响应仍然完成的轮次，记录的结果文本为空，而不是它流式输出的文本；
+- 同时带有内容和 `error` 的工具结果，发给模型的是该错误的消息，与 CLI 相同，而不是内容；它的失败更新带有失败 hook 的 artifact，但不带工具自己的 artifact；
+- 工具抛出拒绝或超时以外的类型化错误时，span 以 tool exception 结束，审批记为来自系统的 error；调用在权限检查之前就失败时（例如未知工具），span 同样以 tool exception 结束；当前 loop 对两者都以 tool error 结束，前者不记审批；
+- PermissionRequest hook 替换了输入、目标是命名工作区的 `create_sub_session` 调用，如果审批模式在它的权限检查之后从 default 切换为 YOLO，会被拒绝，与不带替换的同一调用一致；当前 loop 会启动它。
 
 ### Ink TUI 迁到共享 loop（PR 3）
 

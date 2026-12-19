@@ -8,7 +8,7 @@ import express from 'express';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createHostedHarnessContract } from './hosted-harness-contract.js';
 import {
   createHostedHarnessLocalDispatch,
@@ -19,10 +19,15 @@ import {
   startHostedHarnessWorkPoll,
 } from './hosted-harness-work-poll.js';
 
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/stdioHelpers.js')>()),
-  writeStderrLineSafe: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLineSafe: vi.fn(),
+  }),
+);
 
 const BOOT_ID = '11111111-1111-4111-8111-111111111111';
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
@@ -210,10 +215,12 @@ describe('Hosted Harness work poll', () => {
         capabilityDigest: contract.capabilityDigest,
         features: contract.features,
         freeSlots: 3,
-        waitMillis: 20_000,
+        waitMillis: 0,
         capabilities: DEFAULT_CAPABILITIES,
       },
     });
+    await vi.waitFor(() => expect(java.polls.length).toBeGreaterThanOrEqual(2));
+    expect(java.polls[1]!.body).toMatchObject({ waitMillis: 20_000 });
     // Without a Turn limit the control plane does not hold prompts back.
     expect(java.polls[0]!.body).not.toHaveProperty('turnSlots');
     expect(contract.features).toContain('work-pull/1');
@@ -532,7 +539,7 @@ describe('Hosted Harness work poll', () => {
     );
     expect(java.polls[0]!.body).toMatchObject({
       turnSlots: 1,
-      waitMillis: 20_000,
+      waitMillis: 0,
     });
     expect(
       java.polls.find((poll) => poll.body['turnSlots'] === 0)!.body,
@@ -597,7 +604,7 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(java.polls.length).toBeGreaterThan(2));
     expect(java.polls[0]!.body).toMatchObject({
       freeSlots: 1,
-      waitMillis: 20_000,
+      waitMillis: 0,
     });
     expect(java.polls[2]!.body).toMatchObject({
       freeSlots: 0,
@@ -1635,6 +1642,58 @@ describe('Hosted Harness work poll', () => {
         /^qwen serve: Harness work poll failed: .*ECONNREFUSED/u,
       ),
     );
+  });
+
+  it('uses zero-wait handshake on startup and retries quickly during bootstrap', async () => {
+    const java = await controlPlane((poll) =>
+      poll <= 2
+        ? { status: 503, body: {} }
+        : poll === 3
+          ? { status: 200, body: { claims: [], requests: [] } }
+          : undefined,
+    );
+    const self = await harness();
+    // Large pauseMs verifies initial failures retry quickly during bootstrap
+    // rather than sleeping 5s before connecting to a booting control plane.
+    start(java.url, self.dispatch, () => 3, {
+      pauseMs: 5_000,
+      retryCapMs: 5_000,
+    });
+
+    await vi.waitFor(
+      () => expect(java.polls.length).toBeGreaterThanOrEqual(4),
+      {
+        timeout: 2_000,
+      },
+    );
+    expect(java.polls.map((poll) => poll.body['waitMillis'])).toEqual([
+      0, 0, 0, 20_000,
+    ]);
+    expect(java.polls[2]!.at - java.polls[0]!.at).toBeLessThan(1_000);
+  });
+
+  it('uses zero-wait handshake again when recovering after a mid-run poll failure', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [] } }
+        : poll === 2
+          ? { status: 503, body: {} }
+          : poll === 3
+            ? { status: 200, body: { claims: [], requests: [] } }
+            : undefined,
+    );
+    const self = await harness();
+    start(java.url, self.dispatch, () => 3, { pauseMs: 10 });
+
+    await vi.waitFor(
+      () => expect(java.polls.length).toBeGreaterThanOrEqual(4),
+      {
+        timeout: 2_000,
+      },
+    );
+    expect(java.polls.map((poll) => poll.body['waitMillis'])).toEqual([
+      0, 20_000, 0, 20_000,
+    ]);
   });
 
   it('stops a held poll at once', async () => {

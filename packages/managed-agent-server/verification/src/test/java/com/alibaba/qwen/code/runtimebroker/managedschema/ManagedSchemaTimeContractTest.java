@@ -65,7 +65,8 @@ class ManagedSchemaTimeContractTest {
             "ma_acp_control_request=deadline_at,gmt_create,gmt_modified",
             "ma_acp_ticket=expires_at,gmt_create",
             "ma_hosted_cleanup_retry=claim_lease_until,gmt_create,gmt_modified",
-            "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified");
+            "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified",
+            "ma_recovery_image=gmt_create");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -91,7 +92,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(124, count);
+        assertEquals(125, count);
         assertAll(checks);
     }
 

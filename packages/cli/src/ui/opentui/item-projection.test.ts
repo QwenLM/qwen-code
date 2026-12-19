@@ -16,12 +16,9 @@ import {
   type UiEvent,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { ApiResponseEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
-import {
-  CompressionStatus,
-  ToolDisplayNames,
-  type Config,
-  type SessionMetrics,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SessionMetrics } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   extractPromptText,
   projectAbout,
@@ -63,14 +60,19 @@ import type {
 // R1-93 tests the cached-items upgrade from the DISCONNECTED base state;
 // the real registry reports unknown servers as disconnected anyway, but the
 // mock makes that independent of core's global state.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    getMCPServerStatus: () => actual.MCPServerStatus.DISCONNECTED,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-status.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >();
+    return {
+      ...actual,
+      getMCPServerStatus: () => actual.MCPServerStatus.DISCONNECTED,
+    };
+  },
+);
 
 function makeMetrics(): SessionMetrics {
   return {
@@ -941,6 +943,19 @@ describe('projectCompression (CompressionMessage parity, R1-7/76)', () => {
       }),
     ).toBe(
       'Could not compress chat history because it is too large for the context window.',
+    );
+    expect(
+      projectCompression({
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+      }),
+    ).toBe('Could not compress chat history due to an API error.');
+    expect(
+      projectCompression({
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      }),
+    ).toBe(
+      'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
     );
     expect(
       projectCompression({ compressionStatus: CompressionStatus.NOOP }),

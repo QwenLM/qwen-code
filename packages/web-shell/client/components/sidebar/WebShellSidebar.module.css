@@ -1,3 +1,12 @@
+/* Shared touch sizes for the sidebar and the portal root sheets mount into.
+   This block carries only custom properties; the portal root must never
+   inherit the sidebar's layout box. */
+.sidebar,
+[data-web-shell-portal-root] {
+  --sidebar-touch-target: 40px;
+  --sidebar-touch-target-lg: 44px;
+}
+
 .sidebar {
   position: relative;
   width: min(
@@ -34,8 +43,8 @@
   gap: 8px;
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 2px 8px;
   font-weight: 600;
 }
 
@@ -210,7 +219,8 @@
 
 .newChatButton,
 .pluginButton {
-  height: 32px;
+  min-height: 32px;
+  padding-block: 4px;
 }
 
 .newChatButton {
@@ -272,7 +282,7 @@
   padding: 4px 6px;
   border-radius: 6px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   text-align: start;
   cursor: pointer;
   background: var(--warning-bg);
@@ -443,13 +453,13 @@
 .prWatchesNavBadge {
   margin-left: auto;
   min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-height: 18px;
+  padding: 1px 5px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -509,6 +519,16 @@
   margin-inline-end: 4px;
 }
 
+.mobileDrawerClose {
+  display: inline-flex;
+  margin: -8px -4px;
+}
+
+.mobileDrawerClose .collapseButton {
+  width: 44px;
+  height: 44px;
+}
+
 .moreMenu.navigationSheet {
   width: 100%;
   min-width: 0;
@@ -549,7 +569,7 @@
 
 .navigationSheet .navigationPair .footerButtonLabel,
 .navigationSheet .navigationPair .collapseButton > span,
-.navigationSheet .navigationPair .moreLocalFiles::after,
+.navigationSheet .navigationPair .moreLocalFiles [data-web-shell-more-label],
 .navigationSheet .navigationPair .version {
   flex-basis: auto;
   white-space: normal;
@@ -567,7 +587,8 @@
 }
 
 .navigationSheet .navIcon svg,
-.navigationSheet .collapseButton > svg {
+.navigationSheet .collapseButton > svg,
+.navigationSheet .moreLocalFiles > svg {
   width: 18px;
   height: 18px;
   stroke-width: 1.65;
@@ -629,9 +650,9 @@
 .brandName,
 .sectionHeader {
   color: var(--sidebar-foreground);
-  font-size: 18px;
+  font-size: calc(var(--web-shell-text-lg, 16px) * 1.125);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.11112;
 }
 
 .brandName {
@@ -659,9 +680,9 @@
 
 .workspacePickerLabel {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1.33334;
 }
 
 .workspacePickerHeader {
@@ -725,7 +746,7 @@
   min-height: 30px;
   padding: 4px 8px;
   color: var(--sidebar-foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
 }
 
 .livePendingHeader {
@@ -776,9 +797,10 @@ button.livePendingSession:hover {
   .liveSessionSpinner {
     animation: none;
   }
-  /* The popover dot is a surface this status line adds; the row's own pulse
-     predates the guard and stays untouched here. */
   .sessionDetailsStatusDot .sessionStatusDot {
+    animation: none;
+  }
+  .sessionDetailsStatusDot .sessionStatusShape svg {
     animation: none;
   }
 }
@@ -787,8 +809,9 @@ button.livePendingSession:hover {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  height: 32px;
+  min-height: 32px;
   gap: 4px;
+  padding-block: 2px;
   padding-inline-start: 8px;
   color: var(--muted-foreground);
 }
@@ -845,7 +868,7 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 4px;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 500;
   cursor: pointer;
 }
@@ -889,7 +912,7 @@ button.livePendingSession:hover {
   border: none;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   cursor: pointer;
   transition: background 0.1s;
 }
@@ -922,16 +945,16 @@ button.livePendingSession:hover {
 .sectionTitle {
   padding: 8px 8px 0;
   color: var(--muted-foreground);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.42858;
 }
 
 .projectRow {
   position: relative;
   flex: 0 0 auto;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: 1.57143;
 }
 
 .projectRowExpanded {
@@ -1067,18 +1090,18 @@ button.livePendingSession:hover {
 
 .sessionGroupHeader {
   min-width: 0;
-  height: 32px;
+  min-height: 32px;
   flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-block: 0;
+  padding-block: 4px;
   padding-inline: 20px 8px;
   border-radius: 8px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
-  line-height: 20px;
+  line-height: 1.53847;
   text-align: start;
   cursor: pointer;
 }
@@ -1191,8 +1214,8 @@ button.livePendingSession:hover {
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
   cursor: pointer;
 }
 
@@ -1217,6 +1240,10 @@ button.livePendingSession:hover {
   border-radius: 8px;
   color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   cursor: pointer;
+}
+
+.sessionRow[role='status'] {
+  pointer-events: none;
 }
 
 .sessionRow:where([data-session-reorder]) {
@@ -1280,13 +1307,21 @@ button.livePendingSession:hover {
   width: 12px;
 }
 
+.sessionRow.sessionTreeRow[data-session-tree-depth='1']
+  .sessionStatusShape.sessionStatusShape
+  svg {
+  width: 11px;
+  height: 11px;
+}
+
 .sessionTreeToggle {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  height: 20px;
+  min-height: 20px;
+  padding-block: 1px;
   padding-inline: 6px 4px;
   margin-inline-start: 2px;
   border: 1px solid
@@ -1294,7 +1329,7 @@ button.livePendingSession:hover {
   border-radius: 999px;
   background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -1312,49 +1347,85 @@ button.livePendingSession:hover {
   outline-offset: 1px;
 }
 
-.sessionTreeToggle[data-child-status='approval'],
-.sessionTreeToggle[data-child-status='input'] {
+.sessionTreeToggle[data-child-status='approval'] {
   border-color: color-mix(
     in srgb,
-    var(--warning-color, #d29922) 45%,
+    var(--session-approval-color) 40%,
     transparent
   );
   background: color-mix(
     in srgb,
-    var(--warning-color, #d29922) 14%,
+    var(--session-approval-color) 10%,
     transparent
   );
-  color: var(--warning-color, #d29922);
+  color: var(--session-approval-color);
+}
+
+.sessionTreeToggle[data-child-status='input'] {
+  border-color: color-mix(
+    in srgb,
+    var(--session-question-color) 40%,
+    transparent
+  );
+  background: color-mix(
+    in srgb,
+    var(--session-question-color) 10%,
+    transparent
+  );
+  color: var(--session-question-color);
 }
 
 .sessionTreeToggle[data-child-status='error'] {
   border-color: color-mix(
     in srgb,
-    var(--destructive, #f85149) 45%,
+    var(--session-error-color, var(--destructive, #f85149)) 40%,
     transparent
   );
-  background: color-mix(in srgb, var(--destructive, #f85149) 14%, transparent);
-  color: var(--destructive, #f85149);
+  background: color-mix(
+    in srgb,
+    var(--session-error-color, var(--destructive, #f85149)) 10%,
+    transparent
+  );
+  color: var(--session-error-color, var(--destructive, #f85149));
 }
 
 .sessionTreeToggle[data-child-status='running'] {
   border-color: color-mix(
     in srgb,
-    var(--success-color, #3fb950) 40%,
+    var(
+        --session-running-color,
+        var(--status-running-fg, var(--agent-blue-500))
+      )
+      40%,
     transparent
   );
   background: color-mix(
     in srgb,
-    var(--success-color, #3fb950) 12%,
+    var(
+        --session-running-color,
+        var(--status-running-fg, var(--agent-blue-500))
+      )
+      10%,
     transparent
   );
-  color: var(--success-color, #3fb950);
+  color: var(
+    --session-running-color,
+    var(--status-running-fg, var(--agent-blue-500))
+  );
 }
 
 .sessionTreeToggle[data-child-status='unread'] {
-  border-color: color-mix(in srgb, var(--agent-blue-500) 40%, transparent);
-  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
-  color: var(--agent-blue-500);
+  border-color: color-mix(
+    in srgb,
+    var(--session-running-color, var(--agent-blue-500)) 40%,
+    transparent
+  );
+  background: color-mix(
+    in srgb,
+    var(--session-running-color, var(--agent-blue-500)) 10%,
+    transparent
+  );
+  color: var(--session-running-color, var(--agent-blue-500));
 }
 
 .sessionTreeCountBadgeDot {
@@ -1373,23 +1444,43 @@ button.livePendingSession:hover {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding-inline: 5px;
+  min-height: 20px;
+  padding: 1px 5px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: var(--web-shell-text-3xs, 10px);
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
 .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
-  animation: sidebarPulse 1.6s ease-in-out infinite;
+  width: 11px;
+  height: 11px;
+  border-radius: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+  stroke-width: 2.2;
+  animation: sidebarSpin 1.15s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
+    animation: none;
+  }
+
+  .sessionTreeToggle[data-child-status='running']
+    .sessionTreeCountBadgeDot
+    svg {
     animation: none;
   }
 }
@@ -1444,8 +1535,8 @@ button.livePendingSession:hover {
   align-items: stretch;
   gap: 10px;
   padding: 12px 14px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.66667;
 }
 
 .sessionDetailsHeader,
@@ -1465,8 +1556,11 @@ button.livePendingSession:hover {
   min-width: 0;
   overflow: hidden;
   color: var(--popover-foreground);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
+  /* Own leading: the tooltip's 1.67 ratio is derived from its 12px font and
+     would compute 23.4px over this 14px title instead of the original 20px. */
+  line-height: 1.42858;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1608,6 +1702,11 @@ button.livePendingSession:hover {
   white-space: nowrap;
 }
 
+/* Let sidebarPulse's 18px box-shadow halo fade round past the 14px icon slot. */
+.sessionDetailsRow .sessionDetailsStatusDot {
+  overflow: visible;
+}
+
 /* Match the session-row badge text: neutral muted tone, not the global link
    blue — a blue/purple link would clash with the merged state icon's purple. */
 .sessionDetailsRow a {
@@ -1666,7 +1765,7 @@ button.livePendingSession:hover {
   border-radius: 4px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.4;
   text-align: start;
   cursor: pointer;
@@ -1763,7 +1862,7 @@ button.livePendingSession:hover {
 .sessionDetailsCopied {
   flex: 0 0 auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 /* Path row in the workspace details popover: the path truncates, the
@@ -1792,8 +1891,8 @@ button.livePendingSession:hover {
   margin-inline-end: 4px;
   overflow: hidden;
   color: currentColor;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.53847;
 }
 
 /* The fade hints at a clipped tail; only overflowing titles clip, and the
@@ -1826,8 +1925,8 @@ button.livePendingSession:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.33334;
   color: color-mix(in srgb, currentColor 55%, transparent);
 }
 
@@ -1854,19 +1953,61 @@ button.livePendingSession:hover {
 }
 
 .sessionStatusDot {
-  color: var(--agent-blue-500);
+  color: var(--session-running-color, var(--agent-blue-500));
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 14%, transparent);
-  animation: sidebarPulse 1.6s ease-in-out infinite;
+  box-shadow: none;
+  animation: none;
 }
 
-/* A running turn gets the same pulsing dot in green, so busy sessions are
-   scannable without waiting for the right-edge spinner. */
+.sessionStatusDot[data-web-shell-session-completed-unread],
+.sessionStatusDot[data-web-shell-session-status-icon='unread'] {
+  animation: none;
+}
+
+.sessionStatusShape {
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: none;
+}
+
+/* Outrank `.sessionDetailsRow svg` (specificity 0,1,1) so details popovers
+   inherit the exact status color instead of falling back to muted gray. */
+.sessionStatusShape.sessionStatusShape svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: inherit;
+  stroke-width: 1.7;
+}
+
 .sessionStatusDotRunning {
-  color: var(--success-color, #3fb950);
+  color: var(
+    --session-running-color,
+    var(--status-running-fg, var(--agent-blue-500))
+  );
+}
+
+.sessionStatusDotRunning svg {
+  animation: sidebarSpin 1.15s linear infinite;
+}
+
+/* Backoff waits stay static so concurrent retrying rows do not compete with
+   the running spinner for motion attention. */
+.sessionStatusDotRetrying {
+  color: var(--session-retrying-color, var(--warning-color, #d29922));
+}
+
+.sessionErrorDot {
+  color: var(--session-error-color, var(--error-color, var(--destructive)));
 }
 
 .sessionSourceIcon {
@@ -1894,16 +2035,16 @@ button.livePendingSession:hover {
   height: 6px;
   border-radius: 999px;
   background: currentColor;
-  color: var(--agent-blue-500);
+  color: var(--session-running-color, var(--agent-blue-500));
   animation: sidebarPulse 1.6s ease-in-out infinite;
 }
 
 .collapsedSessionStatusApproval {
-  color: color-mix(in srgb, var(--success-color) 95%, var(--foreground));
+  color: var(--session-approval-color);
 }
 
 .collapsedSessionStatusQuestion {
-  color: color-mix(in srgb, var(--agent-blue-500) 95%, var(--foreground));
+  color: var(--session-question-color);
 }
 
 .sessionTitlePin {
@@ -1953,6 +2094,8 @@ button.livePendingSession:hover {
     :has(
       .sessionLoading,
       .sessionAttention,
+      .sessionRetryingBadge,
+      .sessionErrorBadge,
       .sessionContinuation,
       .sessionGitIcon,
       .sessionSourceIcon
@@ -1963,36 +2106,137 @@ button.livePendingSession:hover {
 }
 
 .sessionAttention {
-  height: 22px;
+  min-height: 18px;
   display: inline-flex;
   align-items: center;
-  padding: 0 9px;
+  padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--success-color) 10%, transparent);
-  color: color-mix(in srgb, var(--success-color) 95%, var(--foreground));
-  font-size: 12px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
+  color: var(--session-approval-color);
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .sessionAttentionUserInput {
-  background: color-mix(in srgb, var(--agent-blue-500) 10%, transparent);
-  color: color-mix(in srgb, var(--agent-blue-500) 95%, var(--foreground));
+  color: var(--session-question-color);
 }
 
 .sessionContinuation {
-  height: 22px;
+  min-height: 18px;
   display: inline-flex;
   align-items: center;
-  padding: 0 9px;
+  padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
-  color: color-mix(in srgb, var(--warning-color) 95%, var(--foreground));
-  font-size: 12px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
+  color: var(--session-continuation-color, var(--muted-foreground));
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.sessionRetryingBadge {
+  min-height: 18px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--session-retrying-color, var(--warning-color));
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-weight: 500;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sessionErrorBadge,
+.sessionBackgroundBadge {
+  min-height: 18px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-weight: 500;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sessionErrorBadge {
+  color: var(--session-error-color, var(--error-color, var(--destructive)));
+}
+
+.sessionBackgroundBadge {
+  color: var(--session-background-color);
+}
+
+/* De-emphasize repeated status pills inside Recent so primary workspace rows
+   carry the visual hierarchy while keeping badges readable (opacity: 1) when
+   a workspace is collapsed or in standalone mode. */
+.sidebar
+  [data-testid='recent-sessions']
+  :is(
+    .sessionAttention,
+    .sessionContinuation,
+    .sessionRetryingBadge,
+    .sessionErrorBadge
+  ) {
+  background: transparent;
+  box-shadow: none;
+}
+
+.sidebar
+  [data-testid='recent-sessions']
+  .sessionRow:not(.detailedRow)
+  :is(
+    .sessionAttention,
+    .sessionContinuation,
+    .sessionRetryingBadge,
+    .sessionErrorBadge
+  ) {
+  padding-inline: 2px;
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionAttention {
+  color: color-mix(
+    in srgb,
+    var(--session-approval-color) 72%,
+    var(--muted-foreground)
+  );
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionAttentionUserInput {
+  color: color-mix(
+    in srgb,
+    var(--session-question-color) 72%,
+    var(--muted-foreground)
+  );
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionRetryingBadge {
+  color: color-mix(
+    in srgb,
+    var(--session-retrying-color, var(--warning-color)) 72%,
+    var(--muted-foreground)
+  );
+}
+
+.sidebar [data-testid='recent-sessions'] .sessionErrorBadge {
+  color: color-mix(
+    in srgb,
+    var(--session-error-color, var(--error-color, var(--destructive))) 72%,
+    var(--muted-foreground)
+  );
 }
 
 .sessionGitIcon {
@@ -2022,15 +2266,16 @@ button.livePendingSession:hover {
   animation: sidebarSpin 0.8s linear infinite;
 }
 
-/* Same amber as the background status dot, so the two markers read as one
-   state whether or not a turn is also in flight. */
-.sessionLoadingBackground {
-  border-color: color-mix(
-    in srgb,
-    var(--warning-color, #d29922) 28%,
-    transparent
-  );
-  border-top-color: var(--warning-color, #d29922);
+@media (prefers-reduced-motion: reduce) {
+  .sessionRow .sessionStatusDot,
+  .sessionLoading,
+  .collapsedSessionStatusDot {
+    animation: none;
+  }
+
+  .sessionRow .sessionStatusShape svg {
+    animation: none;
+  }
 }
 
 .sessionActions {
@@ -2063,6 +2308,10 @@ button.livePendingSession:hover {
     .sessionMetaSlot:has([data-state='open']) .sessionLoading,
     .sessionMetaSlot:has(.sessionActions:focus-within) .sessionAttention,
     .sessionMetaSlot:has([data-state='open']) .sessionAttention,
+    .sessionMetaSlot:has(.sessionActions:focus-within) .sessionRetryingBadge,
+    .sessionMetaSlot:has([data-state='open']) .sessionRetryingBadge,
+    .sessionMetaSlot:has(.sessionActions:focus-within) .sessionErrorBadge,
+    .sessionMetaSlot:has([data-state='open']) .sessionErrorBadge,
     .sessionMetaSlot:has(.sessionActions:focus-within) .sessionContinuation,
     .sessionMetaSlot:has([data-state='open']) .sessionContinuation,
     .sessionMetaSlot:has(.sessionActions:focus-within) .sessionSourceIcon,
@@ -2095,13 +2344,14 @@ button.livePendingSession:hover {
      .sessionSecondaryMeta sibling, where the drawer's opacity protection
      cannot reach them and a row hover would erase the only status cue. */
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionAttention,
+  .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionRetryingBadge,
+  .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionErrorBadge,
   .sessionRow:hover:not(.runningSession) .sessionMetaSlot .sessionContinuation,
-  /* A background-only row is not .runningSession, so a row hover reveals the
-     actions over the busy marker; hide it like the other markers. */
-  .sessionRow:hover:not(.runningSession) .sessionLoading,
   .sessionMetaSlot:hover .sessionGitIcon,
   .sessionMetaSlot:hover .sessionLoading,
   .sessionMetaSlot:hover .sessionAttention,
+  .sessionMetaSlot:hover .sessionRetryingBadge,
+  .sessionMetaSlot:hover .sessionErrorBadge,
   .sessionMetaSlot:hover .sessionContinuation {
     opacity: 0;
   }
@@ -2129,6 +2379,7 @@ button.livePendingSession:hover {
 
 /* Two-line mobile/touch secondary metadata row aligned with the title start. */
 .sessionSecondaryMeta {
+  --session-secondary-meta-height: 20px;
   flex: 1 0 100%;
   min-width: 0;
   max-width: 100%;
@@ -2137,6 +2388,10 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 4px 6px;
   padding-inline-end: 4px;
+}
+
+.sessionSecondaryMetaPlaceholder {
+  height: var(--session-secondary-meta-height);
 }
 
 .sessionSecondaryMeta [data-web-shell-pr-badge] {
@@ -2177,14 +2432,22 @@ button.livePendingSession:hover {
 
 .sessionSecondaryMeta .sessionSourceIcon {
   width: 18px;
-  height: 20px;
+  height: var(--session-secondary-meta-height);
 }
 
 .sessionSecondaryMeta .sessionAttention,
 .sessionSecondaryMeta .sessionContinuation {
-  height: 20px;
-  font-size: 11px;
-  line-height: 18px;
+  min-height: var(--session-secondary-meta-height);
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.63637;
+}
+
+.sessionSecondaryMeta .sessionRetryingBadge,
+.sessionSecondaryMeta .sessionErrorBadge,
+.sessionSecondaryMeta .sessionBackgroundBadge {
+  min-height: var(--session-secondary-meta-height);
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.63637;
 }
 
 .sessionWorktreeBadge {
@@ -2192,8 +2455,8 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 3px;
   max-width: 140px;
-  height: 20px;
-  padding: 0 6px;
+  min-height: var(--session-secondary-meta-height);
+  padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(
     in srgb,
@@ -2201,8 +2464,8 @@ button.livePendingSession:hover {
     transparent
   );
   color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.63637;
 }
 
 .sessionWorktreeBadge svg {
@@ -2228,13 +2491,13 @@ button.livePendingSession:hover {
 .sessionRow.detailedRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: 18px 20px;
+  grid-template-rows: minmax(18px, auto) minmax(20px, auto);
   gap: 0 2px;
   padding-block: 6px 4px;
 }
 
 .detailedRow .sessionText {
-  line-height: 18px;
+  line-height: 1.38462;
 }
 
 .detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(
@@ -2262,10 +2525,12 @@ button.livePendingSession:hover {
 .detailedRow .sessionMetaSlot {
   grid-column: 3;
   height: 26px;
+  /* Keep the 26px hit target out of the 18px title track's intrinsic size. */
+  margin-block: -4px;
 }
 
 .detailedRow .sessionStatusSlot {
-  top: 15px;
+  top: calc(6px + var(--web-shell-text-sm, 13px) * 1.38462 / 2);
 }
 
 .detailedRow .sessionSecondaryMeta {
@@ -2303,6 +2568,13 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
+/* The filled position pill needs the same breathing room as the branch badge.
+   Its neighbour is the PR number (2px of inline padding, so 8px of ink) or,
+   without a PR, the branch badge (no padding, so exactly 6px). */
+.detailedRow .sessionStackBadge {
+  margin-inline-end: 3px;
+}
+
 @container (max-width: 70px) {
   .detailedRow .sessionWorktreeBadge > svg {
     display: none;
@@ -2327,7 +2599,7 @@ button.livePendingSession:hover {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .detailedRow time:not(:only-child) {
@@ -2341,6 +2613,15 @@ button.livePendingSession:hover {
 .detailedRow :is(.sessionAttention, .sessionContinuation) {
   order: -1;
   background: none;
+  box-shadow: none;
+  padding-inline: 0;
+}
+
+.detailedRow
+  :is(.sessionRetryingBadge, .sessionErrorBadge, .sessionBackgroundBadge) {
+  order: -1;
+  background: none;
+  box-shadow: none;
   padding-inline: 0;
 }
 
@@ -2371,7 +2652,7 @@ button.livePendingSession:hover {
   .detailedRow:not(:has(.sessionTreeToggle))
   .sessionText {
   align-self: end;
-  line-height: 16px;
+  line-height: 1.23077;
 }
 
 /* Keep the full PR hit area below the title while raising its label. */
@@ -2392,11 +2673,14 @@ button.livePendingSession:hover {
 
 .sidebar[data-action-sheet] .sessionRow.detailedRow {
   padding-block: 0;
-  grid-template-rows: 20px 36px;
+  grid-template-rows: minmax(20px, auto) minmax(36px, auto);
 }
 
 .sidebar[data-action-sheet] .detailedRow .sessionStatusSlot {
-  top: 12px;
+  top: max(
+    calc(var(--web-shell-text-sm, 13px) * 1.23077 / 2),
+    calc(20px - var(--web-shell-text-sm, 13px) * 1.23077 / 2)
+  );
 }
 
 .sidebar[data-action-sheet] .detailedRow .sessionMetaSlot {
@@ -2420,6 +2704,26 @@ button.livePendingSession:hover {
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
   .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge]) {
   grid-template-rows: 28px 36px;
+}
+
+/* The touch rule below grows the toggle to --sidebar-touch-target, so the track
+   hosting it must grow too: a 40px pill centred in a fixed 28px track overflows
+   onto the row divider and the secondary line. Same scope as that min-height
+   rule, including the ultra-narrow exclusion. */
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle) {
+  grid-template-rows: var(--sidebar-touch-target) 28px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle)
+  .sessionStatusSlot {
+  top: calc(var(--sidebar-touch-target) / 2);
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge]) {
+  grid-template-rows: var(--sidebar-touch-target) 36px;
 }
 
 .sessionRow.sessionRowTwoLine .sessionText {
@@ -2551,10 +2855,9 @@ button.livePendingSession:hover {
   }
 
   /* Complementary to the wide `[data-action-sheet]:not([data-ultra-narrow])`
-     toggle rule below, which owns every roomier drawer at 28px. Keying both on
-     the same attribute keeps them mutually exclusive: a `data-narrow` key here
-     would tie on specificity and lose to that later rule on 320/390px phones,
-     leaving this declaration shadowed exactly where it reads as applicable. */
+     toggle rule below, which owns every roomier drawer at 40px. Keying both on
+     the same attribute keeps them mutually exclusive so ultra-narrow (<=280px)
+     drawers retain their compact 24px height. */
   .sidebar.mobileOpen[data-ultra-narrow]
     .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
@@ -2629,11 +2932,11 @@ button.livePendingSession:hover {
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
   .sessionRow:not(.archivedRow)
   .sessionTreeToggle {
-  min-height: 28px;
-  min-width: 38px;
+  min-height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
   padding-inline: 8px 6px;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .sidebar[data-action-sheet] .sessionRow:not(.archivedRow) .sessionMetaSlot {
@@ -2692,6 +2995,8 @@ button.livePendingSession:hover {
     .sessionGitIcon,
     .sessionLoading,
     .sessionAttention,
+    .sessionRetryingBadge,
+    .sessionErrorBadge,
     .sessionContinuation,
     .sessionSourceIcon
   ),
@@ -2702,6 +3007,8 @@ button.livePendingSession:hover {
     .sessionGitIcon,
     .sessionLoading,
     .sessionAttention,
+    .sessionRetryingBadge,
+    .sessionErrorBadge,
     .sessionContinuation,
     .sessionSourceIcon
   ) {
@@ -2769,15 +3076,15 @@ button.livePendingSession:hover {
 
 .searchInput {
   width: calc(100% - 16px);
-  height: 44px;
+  min-height: 44px;
   margin: -2px 8px 2px;
-  padding: 0 10px;
+  padding: 6px 10px;
   border: 1px solid var(--sidebar-border);
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.53847;
 }
 
 .searchInput:focus-visible,
@@ -2793,8 +3100,8 @@ button.livePendingSession:hover {
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
 }
 
 .dialogInput:focus-visible,
@@ -2824,16 +3131,16 @@ button.livePendingSession:hover {
 .groupMenuItem {
   width: 100%;
   min-width: 0;
-  height: 34px;
+  min-height: 34px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 10px;
+  padding: 4px 10px;
   border-radius: 6px;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.53847;
   text-align: start;
   cursor: pointer;
 }
@@ -2887,7 +3194,7 @@ button.livePendingSession:hover {
 .groupMenuCheck {
   flex: 0 0 auto;
   color: var(--agent-blue-500);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 700;
 }
 
@@ -2999,8 +3306,8 @@ button.livePendingSession:hover {
 .retry {
   padding: 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
   text-align: start;
 }
 
@@ -3024,8 +3331,8 @@ button.livePendingSession:hover {
 .confirmDescription {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: calc(1.57143 * var(--web-shell-leading-scale, 1));
 }
 
 .confirmActions {
@@ -3046,27 +3353,27 @@ button.livePendingSession:hover {
   flex-direction: column;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
 }
 
 .dialogSelect {
   width: 100%;
-  height: 32px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 4px 8px;
 }
 
 .dialogInput {
   width: 100%;
-  height: 32px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 4px 8px;
   border: 1px solid var(--sidebar-border);
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.53847;
 }
 
 .groupCustomColorRow {
@@ -3092,25 +3399,25 @@ button.livePendingSession:hover {
   flex-direction: column;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
 }
 
 .groupColorError {
   grid-column: 2;
   color: var(--destructive, #dc2626);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.45455;
 }
 
 .secondaryButton,
 .dangerButton {
-  height: 28px;
-  padding: 0 12px;
+  min-height: 28px;
+  padding: 3px 12px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.66667;
   cursor: pointer;
 }
 
@@ -3234,7 +3541,7 @@ button.livePendingSession:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -3443,18 +3750,18 @@ button.livePendingSession:hover {
 .actionMenuItem {
   appearance: none;
   width: 100%;
-  height: 32px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 8px;
+  padding: 4px 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--popover-foreground);
   font: inherit;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.53847;
   text-align: start;
   cursor: pointer;
 }
@@ -3542,9 +3849,9 @@ button.livePendingSession:hover {
   min-width: 0;
   max-width: 100%;
   margin-right: 0;
-  font-size: 13.5px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.42858;
   color: var(--foreground);
 }
 
@@ -3570,8 +3877,8 @@ button.livePendingSession:hover {
 .archivedCardTime {
   grid-column: 1 / 4;
   grid-row: 2;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.33334;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -3633,13 +3940,13 @@ button.livePendingSession:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 12px;
+  min-height: 28px;
+  padding: 3px 12px;
   border: 1px solid var(--border);
   border-radius: 9999px;
   background: var(--secondary);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -3665,6 +3972,12 @@ button.livePendingSession:hover {
   display: flex;
   z-index: 50;
 }
+.sidebar[data-compact] .brandName {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
 .sidebar[data-compact] .resizeHandle {
   display: none;
 }
@@ -3672,19 +3985,27 @@ button.livePendingSession:hover {
 .projectsHeaderCount {
   display: inline-flex;
   align-items: center;
-  height: 16px;
-  padding: 0 6px;
+  min-height: 16px;
+  padding: 1px 6px;
   border-radius: 8px;
   background: var(--sidebar-accent);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .sessionBackgroundRunning {
-  color: var(--warning-color, #d29922);
+  color: var(--session-background-color);
+}
+
+.sessionApprovalDot {
+  color: var(--session-approval-color);
+}
+
+.sessionQuestionDot {
+  color: var(--session-question-color);
 }
 
 /* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on
@@ -3831,15 +4152,22 @@ button.livePendingSession:hover {
   overflow-y: auto;
 }
 
+.moreMenu:not(.navigationSheet) {
+  gap: 0;
+  padding: 6px;
+}
+
 .moreMenu .footer,
 .moreMenu .footerVersion,
 .moreMenu .footerPrimary,
-.moreMenu .footerActions {
+.moreMenu .footerActions,
+.moreMenu .moreBridgeSection,
+.moreMenu .moreAppearanceSection {
   position: static;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -3849,8 +4177,58 @@ button.livePendingSession:hover {
 }
 
 .moreMenu .footerVersion:empty,
-.moreMenu .footerPrimary:empty {
+.moreMenu .footerPrimary:empty,
+.moreMenu .footerVersion > div:empty,
+.moreMenu .moreBridgeSection > div:empty,
+.moreMenu [data-web-shell-more-section='views']:not(:has(button)),
+.moreMenu [data-web-shell-more-section='bridge']:not(:has(button)),
+.moreMenu
+  [data-web-shell-more-section='appearance']:not(
+    :has(button, [data-web-shell-font-scale-switcher])
+  ),
+.moreMenu [data-web-shell-more-section='meta']:not(:has(.version, button)) {
   display: none;
+}
+
+.moreMenu .footerVersion > div:not(:empty),
+.moreMenu .moreBridgeSection > div:not(:empty) {
+  display: contents;
+}
+
+.moreMenu:not(.navigationSheet)
+  .footer
+  > :is(
+    [data-web-shell-more-section='views']:has(button),
+    [data-web-shell-more-section='bridge']:has(button),
+    [data-web-shell-more-section='appearance']:has(
+      button,
+      [data-web-shell-font-scale-switcher]
+    )
+  )
+  ~ :is(
+    [data-web-shell-more-section='bridge']:has(button),
+    [data-web-shell-more-section='appearance']:has(
+      button,
+      [data-web-shell-font-scale-switcher]
+    ),
+    [data-web-shell-more-section='meta']:has(.version, button)
+  ) {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--sidebar-border);
+}
+
+.moreMenu:not(.navigationSheet) .footerVersion {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 8px;
+}
+
+.moreMenu:not(.navigationSheet) .footerVersion .version {
+  padding: 0;
 }
 
 .moreMenu .footerButton,
@@ -3862,8 +4240,8 @@ button.livePendingSession:hover {
   justify-content: flex-start;
   gap: 8px;
   width: 100%;
-  height: 36px;
-  padding: 0 8px;
+  min-height: 36px;
+  padding: 4px 8px;
   border-radius: 6px;
   font: inherit;
   color: inherit;
@@ -3872,11 +4250,33 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
+.moreMenu:not(.navigationSheet) .footerVersion [data-web-shell-update] {
+  width: auto;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: var(--web-shell-text-xs, 12px);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.moreMenu:not(.navigationSheet)
+  .footerVersion
+  [data-web-shell-update]:hover:where(:not(:disabled)),
+.moreMenu:not(.navigationSheet)
+  .footerVersion
+  [data-web-shell-update]:focus-visible {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
 .moreOverflowNav {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   width: 100%;
 }
 
@@ -3887,7 +4287,15 @@ button.livePendingSession:hover {
   background: var(--sidebar-border);
 }
 
-.moreMenu .footerButton[aria-current='page'] {
+.moreMenu:not(.navigationSheet)
+  .moreMenuDivider:has(
+    + .footer:not(:has(button, .version, [data-web-shell-font-scale-switcher]))
+  ) {
+  display: none;
+}
+
+.moreMenu .footerButton[aria-current='page'],
+.moreMenu .collapseButton[aria-current='page'] {
   background: var(--accent);
   color: var(--accent-foreground);
 }
@@ -3926,9 +4334,9 @@ button.livePendingSession:hover {
   opacity: 0.48;
 }
 
-.moreLocalFiles::after {
-  content: attr(aria-label);
+.moreLocalFiles [data-web-shell-more-label] {
   min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3983,4 +4391,132 @@ button.livePendingSession:hover {
 .workspaceHeaderAction:disabled:focus-visible {
   background: none;
   color: inherit;
+}
+
+.sessionDetailsSheet .sessionDetailsRow a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 4px;
+  margin: -4px -4px;
+  border-radius: 6px;
+}
+
+.sessionDetailsSheet .sessionDetailsRowActions {
+  gap: 6px;
+}
+
+.sessionDetailsSheet
+  .sessionDetailsRow
+  button:not(.sessionDetailsCopyButtonSheet) {
+  min-width: var(--sidebar-touch-target-lg, 44px);
+  min-height: var(--sidebar-touch-target-lg, 44px);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 20px;
+}
+
+.sidebar.mobileOpen .projectsHeader {
+  height: auto;
+  min-height: var(--sidebar-touch-target);
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.sidebar.mobileOpen .projectsHeaderToggle {
+  min-height: var(--sidebar-touch-target);
+  flex: 1 0 auto;
+  white-space: nowrap;
+}
+
+.sidebar.mobileOpen .projectsHeaderActions {
+  flex: 0 0 auto;
+  gap: 4px;
+  opacity: 1;
+}
+
+.sidebar.mobileOpen .projectsHeaderAction,
+.sidebar.mobileOpen .projectsHeaderActions .workspaceHeaderAction {
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
+  flex: 0 0 var(--sidebar-touch-target);
+  border-radius: 8px;
+}
+
+.sidebar.mobileOpen
+  .workspaceHeaderActions[data-workspace-actions]
+  .workspaceHeaderAction {
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
+}
+
+.sidebar.mobileOpen .showAllSessions {
+  align-self: stretch;
+  width: calc(100% - 30px);
+  min-height: var(--sidebar-touch-target);
+  margin-block: 2px;
+  padding: 8px 0;
+  border-radius: 8px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 20px;
+  text-align: start;
+  display: flex;
+  align-items: center;
+}
+
+@media (pointer: coarse) {
+  .projectsHeader {
+    height: auto;
+    min-height: var(--sidebar-touch-target);
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .projectsHeaderToggle {
+    min-height: var(--sidebar-touch-target);
+    flex: 1 0 auto;
+    white-space: nowrap;
+  }
+
+  .projectsHeaderActions {
+    flex: 0 0 auto;
+    gap: 4px;
+    opacity: 1;
+  }
+
+  .projectsHeaderAction,
+  .projectsHeaderActions .workspaceHeaderAction {
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+    flex: 0 0 var(--sidebar-touch-target);
+    border-radius: 8px;
+  }
+
+  .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+  }
+
+  .showAllSessions {
+    align-self: stretch;
+    width: calc(100% - 30px);
+    min-height: var(--sidebar-touch-target);
+    margin-block: 2px;
+    padding: 8px 0;
+    border-radius: 8px;
+    font-size: var(--web-shell-text-sm, 13px);
+    line-height: 20px;
+    text-align: start;
+    display: flex;
+    align-items: center;
+  }
 }

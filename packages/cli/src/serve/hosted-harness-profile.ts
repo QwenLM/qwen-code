@@ -46,6 +46,31 @@ export function hostedHarnessMaxTurns(): number | undefined {
   return positiveLimit(HOSTED_HARNESS_MAX_TURNS_ENV);
 }
 
+const HOSTED_RECOVERY_IMAGE_ENV = 'QWEN_HOSTED_RECOVERY_IMAGE';
+
+/**
+ * How Hosted Sessions use recovery images: `publish` binds them at seal,
+ * `shadow` also checks each one against a full replay, `read` restores from
+ * them. Off when unset.
+ */
+export function hostedRecoveryImages():
+  | 'publish'
+  | 'shadow'
+  | 'read'
+  | undefined {
+  const value = process.env[HOSTED_RECOVERY_IMAGE_ENV];
+  if (
+    value === undefined ||
+    value === 'publish' ||
+    value === 'shadow' ||
+    value === 'read'
+  )
+    return value;
+  throw new Error(
+    `${HOSTED_RECOVERY_IMAGE_ENV} must be publish, shadow or read.`,
+  );
+}
+
 export function hostedHarnessDrainTimeoutMs(
   env: NodeJS.ProcessEnv = process.env,
 ): number {
@@ -76,6 +101,7 @@ export function validateHostedHarnessProfile(
     if (
       opts.managedRuntimeBrokerUrl === undefined &&
       opts.managedRuntimeBrokerToken === undefined &&
+      opts.managedRuntimeBrokerRequireTls !== false &&
       opts.hostedHarnessCapabilityDigest === undefined
     ) {
       return;
@@ -125,7 +151,10 @@ export function validateHostedHarnessProfile(
     ) {
       throw new Error('Hosted Runtime Broker requires both URL and token.');
     }
-    resolveManagedRuntimeBrokerBaseUrl(opts.managedRuntimeBrokerUrl);
+    resolveManagedRuntimeBrokerBaseUrl(
+      opts.managedRuntimeBrokerUrl,
+      opts.managedRuntimeBrokerRequireTls,
+    );
   }
   if (
     !opts.hostedHarnessCapabilityDigest ||
@@ -149,4 +178,5 @@ export function validateHostedHarnessProfile(
   hostedHarnessMaxSessions();
   hostedHarnessMaxTurns();
   hostedHarnessDrainTimeoutMs();
+  hostedRecoveryImages();
 }

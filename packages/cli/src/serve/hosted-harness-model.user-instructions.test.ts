@@ -21,7 +21,7 @@ const state = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     merged: {},
     getSystemHooks: () => undefined,
@@ -83,7 +83,7 @@ function config(events: Array<{ type: LlmEventType; value?: unknown }>) {
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => false,
+    isUnifiedAgentLoopEnabled: () => true,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory,

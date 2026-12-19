@@ -104,6 +104,7 @@ import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
+  delimitedPreviewKind,
   downloadWorkspaceFile,
   fileExtensionLabel,
   formatArtifactSize,
@@ -115,8 +116,11 @@ import {
   isAutomationSnapshotArtifact,
   isCodeReviewArtifact,
   isDownloadOnlyWorkspaceArtifact,
+  isDelimitedTableFile,
   isDocxFile,
   isExcelFile,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   isPdfArtifact,
   isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
@@ -149,6 +153,7 @@ import {
   WorkspaceFileDownloadFrame,
 } from './WorkspaceFileDownloadBar';
 import DocxPreview from './DocxPreview';
+import DelimitedTablePreview from './DelimitedTablePreview';
 import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
@@ -167,13 +172,12 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { TokenUsagePanel } from './TokenUsagePanel';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { ChangeOverviewPanel } from './ChangeOverviewPanel';
-import { TrajectoryPanel } from './TrajectoryPanel';
+import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
+import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
 import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
-import { ContextUsagePanel } from './ContextUsagePanel';
 import {
   useArtifactWorkspaceTarget,
   resolveArtifactWorkspaceOwner,
@@ -385,6 +389,11 @@ export type ArtifactPanelTab =
       sessionId: string;
       workspaceCwd: string;
       remote?: RemoteSessionTarget;
+      /**
+       * Sent a reply to this view's session, as the daemon recorded, so a
+       * view locked to one workspace still shows it when it runs in another.
+       */
+      repliedHere?: boolean;
     }
   | {
       id: string;
@@ -510,6 +519,8 @@ interface ArtifactPanelProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
+  currentSessionId?: string;
+  currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
   error?: string | null;
@@ -551,6 +562,7 @@ interface ArtifactPanelProps {
    * than for any trajectory tab at all.
    */
   trajectoryTabId?: string;
+  trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
@@ -785,6 +797,8 @@ export function ArtifactPanel({
   selectedReviewPath,
   panelWidth,
   workspaceCwd,
+  currentSessionId,
+  currentModel,
   loading,
   restoring = false,
   error,
@@ -800,6 +814,7 @@ export function ArtifactPanel({
   onOpenTerminal,
   onOpenTrajectory,
   trajectoryTabId,
+  trajectoryNavigation,
   onOpenFiles,
   onReferenceFile,
   onOpenWebPreview,
@@ -1650,7 +1665,12 @@ export function ArtifactPanel({
               }
               previewKind={
                 sourceHtmlPreview ||
-                (activeTab.previewOnly && !attachmentPreview)
+                (activeTab.previewOnly &&
+                  !attachmentPreview &&
+                  !isDelimitedTableFile(
+                    activeTab.workspacePath,
+                    activeTab.previewMimeType || activeTab.previewData?.type,
+                  ))
                   ? 'source'
                   : undefined
               }
@@ -1758,25 +1778,23 @@ export function ArtifactPanel({
               {activeTab.loadError ?? t('common.loading')}
             </div>
           )
-        ) : activeTab.kind === 'context_usage' ? (
-          <ContextUsagePanel
-            key={activeTab.id}
-            controls={contextUsageControls?.[activeTab.sessionId]}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+        ) : activeTab.kind === 'context_usage' ||
+          activeTab.kind === 'token_usage' ||
+          activeTab.kind === 'trajectory' ? (
+          <SessionAnalyticsTabPanel
+            tab={activeTab}
+            controls={
+              activeTab.kind === 'context_usage'
+                ? contextUsageControls?.[activeTab.sessionId]
+                : undefined
+            }
             onOpenMemoryFile={onOpenMemoryFile}
-          />
-        ) : activeTab.kind === 'trajectory' ? (
-          <TrajectoryPanel
-            key={activeTab.id}
-            loadPage={activeTab.loadPage}
-            historyGapRevision={activeTab.historyGapRevision}
-          />
-        ) : activeTab.kind === 'token_usage' ? (
-          <TokenUsagePanel
-            key={activeTab.id}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+            navigation={trajectoryNavigation}
+            currentModel={
+              activeTab.sessionId && activeTab.sessionId === currentSessionId
+                ? currentModel
+                : undefined
+            }
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
@@ -3920,6 +3938,7 @@ export function ArtifactDetail({
       isDownloadOnlyWorkspaceArtifact(artifact) ||
       ((isDocxFile(artifact.workspacePath, artifact.mimeType) ||
         isExcelFile(artifact.workspacePath, artifact.mimeType) ||
+        isDelimitedTableFile(artifact.workspacePath, artifact.mimeType) ||
         isPdfArtifact(artifact)) &&
         artifact.status !== 'available' &&
         artifact.status !== 'changed')
@@ -3953,7 +3972,10 @@ export function ArtifactDetail({
               ? 'markdown'
               : imageMimeType
                 ? 'image'
-                : 'source'
+                : delimitedPreviewKind(
+                    artifact.workspacePath,
+                    artifact.mimeType,
+                  )
         }
       />
     );
@@ -4123,27 +4145,6 @@ function CodeReviewWorkspaceRequired() {
     <div className={styles.previewError} role="alert">
       {t('codeReview.workspaceRequired')}
     </div>
-  );
-}
-
-function isHtmlArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    artifact.kind === 'html' ||
-    path.endsWith('.html') ||
-    path.endsWith('.htm') ||
-    mimeType === 'text/html'
-  );
-}
-
-function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    path.endsWith('.md') ||
-    path.endsWith('.markdown') ||
-    mimeType === 'text/markdown'
   );
 }
 
@@ -4496,7 +4497,7 @@ function WorkspaceFilePreview({
   previewData?: Blob;
   previewMimeType?: string;
   imageMimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
   showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
@@ -4598,7 +4599,7 @@ function WorkspaceFilePreview({
         ? 'markdown'
         : resolvedImageMimeType
           ? 'image'
-          : 'source');
+          : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
       <ImageArtifactPreview
@@ -4629,6 +4630,20 @@ function WorkspaceFilePreview({
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
       />
+    ) : resolvedPreviewKind === 'delimited' ? (
+      <DelimitedTablePreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+        mimeType={previewMimeType}
+        renderSource={(rawContent) => (
+          <FileArtifactPreview
+            {...commonProps}
+            previewContent={rawContent}
+            previewOnly
+            sourceRenderer={sourceRenderer}
+          />
+        )}
+      />
     ) : (
       <FileArtifactPreview {...commonProps} sourceRenderer={sourceRenderer} />
     );
@@ -4658,7 +4673,7 @@ function AttachmentBlobPreview({
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
   mimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -4688,6 +4703,7 @@ function AttachmentBlobPreview({
       workspacePath={workspacePath}
       workspaceActions={workspaceActions}
       data={data}
+      mimeType={resolvedMimeType}
       previewKind={previewKind}
       onLoadError={onLoadError}
     />
@@ -4698,13 +4714,15 @@ function TextAttachmentPreview({
   workspacePath,
   workspaceActions,
   data,
+  mimeType,
   previewKind,
   onLoadError,
 }: {
   workspacePath: string;
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  mimeType?: string;
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4735,6 +4753,7 @@ function TextAttachmentPreview({
       workspaceActions={workspaceActions}
       previewContent={content}
       previewSizeBytes={data.size}
+      previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
     />

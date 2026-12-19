@@ -881,7 +881,7 @@ describe('workspace git worktree routes against real git', () => {
     expect(fs.existsSync(repo)).toBe(true);
   }, 20_000);
 
-  it('refuses a worktree that hosts a live session until forced', async () => {
+  it('refuses a worktree that hosts a live session at every force level', async () => {
     const { repo, worktrees } = makeRepo(['swift-fox']);
     const app = mount([
       runtime(repo, [{ sessionId: 'live', worktree: { path: worktrees[0] } }]),
@@ -898,11 +898,17 @@ describe('workspace git worktree routes against real git', () => {
     });
     expect(fs.existsSync(worktrees[0])).toBe(true);
 
+    // Force overrides dirty/locked/unmerged, never a running session: the
+    // checkout the session is working in has to survive the second click.
     const forced = await request(app)
       .post('/workspaces/primary/git/worktrees/remove')
       .send({ path: listed, force: true });
-    expect(forced.status).toBe(200);
-    expect(fs.existsSync(worktrees[0])).toBe(false);
+    expect(forced.status).toBe(409);
+    expect(forced.body).toMatchObject({
+      code: 'worktree_in_use',
+      sessions: 1,
+    });
+    expect(fs.existsSync(worktrees[0])).toBe(true);
   }, 20_000);
 
   it('lists a bare repository first and refuses to remove it', async () => {

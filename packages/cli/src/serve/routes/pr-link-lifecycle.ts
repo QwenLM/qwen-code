@@ -114,6 +114,10 @@ export function expectedAutofixTask(
       `Run /autofix-pr tick ${repo}#${state.prNumber}` +
       (watch.task ? ` --task ${watch.task}` : '') +
       (state.inPlace ? ' --in-place' : '') +
+      (state.autonomous && state.authorCanPush === true
+        ? ' --autonomous'
+        : '') +
+      (state.strict === true ? ' --strict' : '') +
       (watch.reply ? '' : ' --no-reply') +
       (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),
@@ -124,7 +128,7 @@ function digest(...values: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
-function identity(task: Task) {
+export function prTaskIdentity(task: Task) {
   if (
     !task.sessionId ||
     !task.recurring ||
@@ -149,6 +153,7 @@ function identity(task: Task) {
       pr: Number(fix[1]),
       repo: fix[2]!,
       host: fix[3]!,
+      task: fix[5]!,
     };
   }
   const verify = parseVerifyPrWatchGate(task.gate);
@@ -180,7 +185,7 @@ function identity(task: Task) {
 }
 
 export function lifecycleView(task: Task) {
-  const target = identity(task);
+  const target = prTaskIdentity(task);
   if (!target || (!task.prLink && task.enabled === false)) return;
   const { role, repo, pr } = target;
   return {
@@ -256,7 +261,7 @@ function authority(
   task: Task,
 ) {
   runtime.generationGuard?.assertOpen();
-  const target = identity(task);
+  const target = prTaskIdentity(task);
   if (!target || !runtime.trusted || runtime.provenance === 'live-conversation')
     return;
   const owner = resolve(task.sessionId!);
@@ -289,7 +294,14 @@ function authority(
     )
       return;
     const paths = autofixPrPaths(root, pr);
-    const state = readState(paths.statePath);
+    // Mirror `autofixOwnsCursor` and the gate: only a regular file can be an
+    // Autofix watch state. A directory or symlink at that path throws inside
+    // `readState`, which would turn Verify into a permanent 409 here while the
+    // sibling scan and gate ignore it. A malformed regular file still throws
+    // and fails closed; a fix watch still requires a valid `state.watch.task`.
+    const state = isRegularFile(paths.statePath)
+      ? readState(paths.statePath)
+      : null;
     let host: string;
     let token: string;
     if (role === 'fix') {
@@ -412,10 +424,17 @@ export interface LinkRequest {
 type AutofixGateParse =
   | { kind: 'none' }
   | { kind: 'unknown' }
-  | { kind: 'snapshot'; pr: number; session?: string; task?: string };
+  | {
+      kind: 'snapshot';
+      pr: number;
+      session?: string;
+      task?: string;
+      repo?: string;
+      host?: string;
+    };
 
 // Only for detecting competing gates. Authorization requires the exact schedule.
-function parseAutofixGate(gate: string): AutofixGateParse {
+export function parseAutofixGate(gate: string): AutofixGateParse {
   const words = shellWords(gate.replace('"${QWEN_CODE_CLI:-qwen}"', 'qwen'));
   if (!words) {
     return gate.includes('autofix-pr') ? { kind: 'unknown' } : { kind: 'none' };
@@ -497,6 +516,8 @@ function parseAutofixGate(gate: string): AutofixGateParse {
     pr,
     session: options.get('session'),
     task: options.get('task'),
+    repo: options.get('repo'),
+    host: options.get('host'),
   };
 }
 

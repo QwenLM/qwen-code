@@ -59,24 +59,28 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { loadSettings, type LoadedSettings } from '../../config/settings.js';
+import {
+  loadSettings,
+  readSettingsSnapshot,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getProjectHooksApprovalState,
   getProjectHooksForApprovalFromRawWorkspace,
   hashProjectHooks,
   loadHookApprovals,
   summarizeProjectHooks,
-} from '../../config/hook-approvals.js';
+} from '@qwen-code/serve/support/config/hook-approvals.js';
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
-} from '../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   getWorkspaceTrustStatus,
   loadTrustedFolders,
   TrustLevel,
-} from '../../config/trustedFolders.js';
-import { buildPermissionSettings } from '../../config/permission-settings.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
+import { buildPermissionSettings } from '@qwen-code/serve/support/config/permission-settings.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
   buildWorkspaceVoiceStatus,
@@ -84,12 +88,16 @@ import {
   voiceSettingsScopeToWire,
   WorkspaceVoiceError,
   type WorkspaceVoiceSettingsWrite,
-} from '../../services/voice-service.js';
+} from '@qwen-code/serve/support/services/voice-service.js';
 import { WorkspaceVoiceStatusCache } from '../voice/voice-status-cache.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import {
+  enrichWorkspaceHooksStatus,
+  sanitizeChildHooksStatus,
+} from '../workspace-hooks-status.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -295,6 +303,7 @@ export function createDaemonWorkspaceService(
       skipLoadEnvironment: skipLoadEnvironment || !workspaceTrusted,
       skipWorkspaceSettings: !workspaceTrusted,
       workspaceTrusted,
+      preserveInvalidWorkspaceSettings: true,
     });
   };
   const assertActiveGeneration = () => assertGenerationOpen?.();
@@ -832,15 +841,38 @@ export function createDaemonWorkspaceService(
       } as ServeWorkspacePreflightStatus;
     },
 
-    async getWorkspaceHooksStatus(
-      _ctx: WorkspaceRequestContext,
-      options?: { includeHealth?: boolean },
-    ) {
-      const status = await queryWorkspaceStatus(
+    async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext, options) {
+      const { includeHealth, environment } = options ?? {};
+      let status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
-        options,
+        includeHealth !== undefined ? { includeHealth } : undefined,
       );
+      // Project child data before any fallback that could return it directly.
+      status = sanitizeChildHooksStatus(status);
+      // Management enrichment (hookKey, health, persisted disable state) is
+      // best-effort: a settings read failure still answers the base status.
+      try {
+        const settings = environment
+          ? readSettingsSnapshot(boundWorkspace, {
+              environment,
+              workspaceTrusted: isWorkspaceTrusted(),
+            })
+          : (() => {
+              const workspaceTrusted = isWorkspaceTrusted();
+              // A read-only poll must never let the loader reset a malformed
+              // workspace file; the throw falls into the catch below.
+              return loadSettings(boundWorkspace, {
+                skipLoadEnvironment: true,
+                skipWorkspaceSettings: !workspaceTrusted,
+                workspaceTrusted,
+                preserveInvalidWorkspaceSettings: true,
+              });
+            })();
+        status = enrichWorkspaceHooksStatus(status, settings, environment);
+      } catch {
+        // keep the unenriched status
+      }
       // The approval prompt must appear on a cold daemon too: no live ACP
       // child means the idle placeholder, which knows nothing about the
       // workspace file. Read the same pending-decision truth locally.

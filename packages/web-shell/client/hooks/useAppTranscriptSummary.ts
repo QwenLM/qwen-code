@@ -345,6 +345,8 @@ export function useAppTranscriptSummary(
       collectAttachmentAndToolDeps(blocks);
 
     const toolChanged =
+      // Paging can change the first turn's output key without touching tools.
+      blocks[0]?.id !== memo.blocks?.[0]?.id ||
       !sameReferenceList(toolDeps, memo.toolDeps) ||
       userAfterPlanOrTodo !== memo.userAfterPlanOrTodo;
     let toolActivityMessages = memo.toolMessages;

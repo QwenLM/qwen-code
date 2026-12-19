@@ -41,7 +41,7 @@ import { HostedMcpSession } from './hosted-mcp-session.js';
 import { installAccessLogMiddleware } from './server/access-log.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 describe('Hosted Harness refusal reasons', () => {
   beforeEach(async () => {

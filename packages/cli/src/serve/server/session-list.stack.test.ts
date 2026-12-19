@@ -328,6 +328,40 @@ describe('session-list stack metadata and PR branch refs', () => {
       );
       const row = result.sessions.find((s) => s.sessionId === sessionId);
       expect(row?.dependsOnSessionIds).toEqual([upstreamId]);
+      // Both surfaces are published wire fields. Leaving the live copy on the
+      // nested one would let a consumer render a stack link the durable
+      // sidecar says was cleared.
+      expect(row?.worktree?.dependsOnSessionIds).toEqual([upstreamId]);
+    });
+
+    it('publishes an explicitly cleared durable list over a live entry', async () => {
+      await seedSession({ dependsOnSessionIds: [] });
+      const live = {
+        sessionId,
+        workspaceCwd,
+        createdAt: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        clientCount: 1,
+        hasActivePrompt: false,
+        dependsOnSessionIds: ['live-only'],
+        worktree: {
+          slug: 'stacked-task',
+          path: path.join(workspaceCwd, '.qwen', 'worktrees', 'stacked-task'),
+          branch: '',
+          dependsOnSessionIds: ['live-only'],
+        },
+      };
+      const bridge = {
+        listWorkspaceSessions: vi.fn(() => [live]),
+      } as unknown as AcpSessionBridge;
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      const row = result.sessions.find((s) => s.sessionId === sessionId);
+      expect(row?.dependsOnSessionIds).toEqual([]);
+      expect(row?.worktree?.dependsOnSessionIds).toEqual([]);
     });
 
     it('carries a live-only dependency list for a session with no sidecar yet', async () => {

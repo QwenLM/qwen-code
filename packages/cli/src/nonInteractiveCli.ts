@@ -108,6 +108,10 @@ import { ModSession, type ModTurn } from './services/mod-session.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
+import {
+  finishTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
@@ -747,12 +751,14 @@ export async function runNonInteractive(
     const startTime = Date.now();
     let activeInteractionPromptId = prompt_id;
     let activeInteractionOwner: ReturnType<typeof getActiveInteractionSpan>;
+    let activeTurnTimingOwner: ReturnType<typeof getActiveTurnTiming>;
     const selectActiveInteraction = (
       promptId: string,
       startsInteraction = false,
     ) => {
       if (startsInteraction || activeInteractionPromptId !== promptId) {
         activeInteractionOwner = undefined;
+        activeTurnTimingOwner = undefined;
       }
       activeInteractionPromptId = promptId;
     };
@@ -760,6 +766,7 @@ export async function runNonInteractive(
       activeInteractionOwner ??= getActiveInteractionSpan(
         activeInteractionPromptId,
       );
+      activeTurnTimingOwner ??= getActiveTurnTiming(activeInteractionPromptId);
       return activeInteractionOwner;
     };
     const endActiveInteraction = (
@@ -770,6 +777,11 @@ export async function runNonInteractive(
       } = {},
     ) => {
       const owner = captureActiveInteractionOwner();
+      if (activeTurnTimingOwner) {
+        finishTurnTiming(activeInteractionPromptId, status, {
+          expectedOwner: activeTurnTimingOwner,
+        });
+      }
       if (
         !owner ||
         getActiveInteractionSpan(activeInteractionPromptId) !== owner
@@ -2048,8 +2060,8 @@ export async function runNonInteractive(
               'tool_call',
             );
           }
-          endActiveInteraction('ok');
         }
+        endActiveInteraction('ok');
         await failClosedActiveGoalTurn(
           'Headless Goal ended with structured output',
           GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
@@ -2407,6 +2419,29 @@ export async function runNonInteractive(
               );
               adapter.processEvent(event);
               scope.onEvent?.(event);
+              if (event.type === LlmEventType.UserPromptSubmitBlocked) {
+                process.stderr.write(
+                  `${sanitizeTerminalText(event.value.reason)}\n`,
+                );
+              }
+              if (
+                event.type === LlmEventType.ChatCompressed &&
+                (event.value?.triggerReason === 'repetitive_tool_calls' ||
+                  event.value?.triggerReason === 'stalled_tool_calls') &&
+                outputFormat === OutputFormat.TEXT
+              ) {
+                const orig = event.value.originalTokenCountIsEstimated
+                  ? `~${event.value.originalTokenCount}`
+                  : String(event.value.originalTokenCount);
+                const next = event.value.newTokenCountIsEstimated
+                  ? `~${event.value.newTokenCount}`
+                  : String(event.value.newTokenCount);
+                process.stderr.write(
+                  event.value.triggerReason === 'stalled_tool_calls'
+                    ? `Repeated tool calls made no progress. Session automatically compacted (${orig} to ${next} tokens).\n`
+                    : `Session was rejected for repetitive tool calls and was automatically compacted to recover (${orig} to ${next} tokens).\n`,
+                );
+              }
               if (
                 event.type === LlmEventType.HookSystemMessage &&
                 outputFormat === OutputFormat.TEXT

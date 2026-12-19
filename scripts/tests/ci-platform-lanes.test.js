@@ -508,40 +508,28 @@ it('pins the build-to-shard artifact handoff on both ends', () => {
   const built = new Map(
     (ci.jobs.test_build.steps ?? []).map((step) => [step.name, step]),
   );
-  const shard = new Map(
-    (ci.jobs.test.steps ?? []).map((step) => [step.name, step]),
-  );
-
-  // The shards install with QWEN_SKIP_PREPARE and never build packages/*/dist
-  // themselves, so the archive must define the tree with the same path list
-  // `pack` uses — a local copy that drifts ships a tree nothing tested.
   const archive = built.get('Archive the built tree');
-  expect(archive.env.PACK_OUTCOME).toBe(
-    `\${{ steps.${built.get('Pack the build cache').id}.outcome }}`,
-  );
   expect(archive.run).toContain('node scripts/ci-build-cache.mjs paths');
   expect(archive.run).not.toContain('git ls-files');
-
-  // Four coupled literals tie the producer to the consumers. Renaming any one
-  // fails both shards at unpack after a full build, on the required
-  // check, so the name has to be pinned in one place.
-  const name = built.get('Upload the built tree').with.name;
-  expect(name).toBeTruthy();
-  expect(shard.get('Download the built tree').with.name).toBe(name);
-  expect(shard.get('Retry downloading the built tree').with.name).toBe(name);
-  // Both attempts have to outlast the slow tail, not the median: two shards
-  // fetch this same artifact at once, the slowest completed one on main took
-  // just under five minutes, and one exceeded the old five-minute cap on two
-  // runs in a row, skipping the unpack entirely.
-  for (const step of [
-    'Download the built tree',
-    'Retry downloading the built tree',
-  ]) {
-    expect(shard.get(step)?.['timeout-minutes'], step).toBe(15);
+  const upload = built.get('Upload the built tree').with;
+  expect(upload.name).toBe('unit-test-tree');
+  expect(upload.path).toBe('${{ runner.temp }}/unit-test-tree.tar.xz');
+  expect(upload['compression-level']).toBe(0);
+  for (const job of ['test', 'integration_no_ak', 'web_shell_e2e_smoke']) {
+    const steps = new Map(ci.jobs[job].steps.map((s) => [s.name, s]));
+    for (const step of [
+      'Download the built tree',
+      'Retry downloading the built tree',
+    ]) {
+      const download = steps.get(step);
+      expect(download.with.name).toBe(upload.name);
+      expect(download.with.path).toBe('${{ runner.temp }}/unit-test-tree');
+      expect(download['timeout-minutes']).toBe(15);
+    }
+    expect(steps.get('Unpack the built tree').run).toContain(
+      '${RUNNER_TEMP}/unit-test-tree/unit-test-tree.tar.xz',
+    );
   }
-  expect(shard.get('Unpack the built tree').run).toContain(
-    `\${RUNNER_TEMP}/${name}/${name}.tgz`,
-  );
 });
 
 it.skipIf(process.platform === 'win32').each([
@@ -583,7 +571,7 @@ export function copyOpenTuiAssets() {
       mkdirSync(artifact, { recursive: true });
       execFileSync(
         'tar',
-        ['-czf', join(artifact, 'unit-test-tree.tgz'), 'dist'],
+        ['-cJf', join(artifact, 'unit-test-tree.tar.xz'), 'dist'],
         {
           cwd: root,
         },
@@ -662,11 +650,10 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   const smoke = ci.jobs.web_shell_e2e_smoke.steps.find(
     (step) => step.name === 'Run web-shell browser smoke',
   );
-  // Each of the two shards runs half of the smoke at the hosted
-  // worker count; the transcript gate runs once, on the first shard.
-  expect(smoke.run).toMatch(
-    / -- --shard=\$\{\{ matrix\.shard \}\}\/2 --workers=2$/,
-  );
+  // Both the hosted fallback and the isolated command must cover the full matrix.
+  const shardArgs =
+    '--shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2';
+  expect(smoke.run.match(/--shard=.+$/gm)).toEqual([shardArgs, shardArgs]);
   // On self-hosted runners, the smoke command runs in an isolated loopback-only
   // network namespace so sibling Docker/veth churn cannot trigger Chromium
   // net::ERR_NETWORK_CHANGED aborts. Keep the `-f` guard for open PRs whose
@@ -678,12 +665,12 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
     'bash .github/scripts/ci/run-in-isolated-netns.sh -- ',
   );
   expect(smoke.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
-  expect(ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard).toEqual([1, 2]);
+  expect(ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard).toEqual([
+    1, 2, 3, 4,
+  ]);
   expect(ci.jobs.web_shell_e2e_smoke.strategy['fail-fast']).toBe(false);
-  // Same denominator contract as the unit lane: the per-shard name must
-  // track the matrix, not sit behind it on the next retune.
   expect(ci.jobs.web_shell_e2e_smoke.name).toBe(
-    `web-shell E2E Smoke (shard \${{ matrix.shard }}/${ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard.length})`,
+    'web-shell E2E Smoke (shard ${{ matrix.shard }}/${{ strategy.job-total }})',
   );
   const result = ci.jobs.web_shell_e2e_smoke_result;
   expect(result.name).toBe('web-shell E2E Smoke (ubuntu-latest, Node 22.x)');
@@ -724,8 +711,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(transcript.run).not.toContain('run-in-isolated-netns.sh');
   // Slow hosted browser installs took over 23 min, so reserve time in the
   // 75-minute job for transcript/smoke tests and artifact upload, while the
-  // install step itself stays bounded. Two shards run half the suite each,
-  // so the cap carries the headroom the four-way split had at 60.
+  // install step itself stays bounded.
   expect(timeoutMinutesOn('web_shell_e2e_smoke', ECS_RUNNER)).toBe(75);
   expect(timeoutMinutesOn('web_shell_e2e_smoke', HOSTED_RUNNER)).toBe(75);
   expect(timeoutMinutesOn('web_shell_e2e_smoke', '')).toBe(75);
@@ -1491,6 +1477,9 @@ describe('post-merge push lane', () => {
       'fetch --no-tags --deepen=300 --filter=blob:none',
     );
     expect(fetchCode).toContain('git merge-base --all "${LINT_BASE_SHA}" HEAD');
+    expect(fetchCode).toContain(
+      '[ "${merge_base}" != "${LINT_BASE_SHA}" ] || return 0',
+    );
     expect(fetchCode).toContain('history_usable || state=$?');
     expect(fetchCode).toContain("reason='deepen fetch aborted'; break;");
     expect(fetchCode).toContain(
@@ -1602,13 +1591,32 @@ describe('post-merge push lane', () => {
   );
 
   it.each([
-    ['first fetch aborts', 1, 99, 99, 1, 0, 'deepen fetch aborted'],
-    ['third fetch aborts', 3, 99, 99, 3, 2, 'deepen fetch aborted'],
-    ['cap exhausted', 0, 99, 99, 3, 3, 'deepen cap reached'],
-    ['initially ambiguous', 0, 99, 0, 0, 0, 'ambiguous merge base'],
-    ['ambiguous after final deepen', 0, 99, 3, 3, 3, 'ambiguous merge base'],
-    ['already usable', 0, 0, 99, 0, 0, null],
-    ['shallow boundary recovered', 0, 1, 99, 1, 1, null],
+    ['first fetch aborts', 1, 99, 99, 1, 0, 'deepen fetch aborted', false],
+    ['third fetch aborts', 3, 99, 99, 3, 2, 'deepen fetch aborted', false],
+    ['cap exhausted', 0, 99, 99, 3, 3, 'deepen cap reached', false],
+    ['initially ambiguous', 0, 99, 0, 0, 0, 'ambiguous merge base', false],
+    [
+      'ambiguous after final deepen',
+      0,
+      99,
+      3,
+      3,
+      3,
+      'ambiguous merge base',
+      false,
+    ],
+    ['already usable', 0, 0, 99, 0, 0, null, false],
+    ['shallow boundary recovered', 0, 1, 99, 1, 1, null, false],
+    [
+      'base already merged despite shallow boundary',
+      0,
+      99,
+      99,
+      0,
+      0,
+      null,
+      true,
+    ],
   ])(
     'reports incremental history: %s',
     (
@@ -1619,6 +1627,7 @@ describe('post-merge push lane', () => {
       attempts,
       deepens,
       reason,
+      baseMerged,
     ) => {
       const dir = mkdtempSync(join(tmpdir(), 'qwen-lint-history-'));
       try {
@@ -1675,7 +1684,7 @@ describe('post-merge push lane', () => {
               ...process.env,
               LINT_BASE_SHA: 'a'.repeat(40),
               LINT_HEAD_SHA: 'b'.repeat(40),
-              MERGE_BASE: 'c'.repeat(40),
+              MERGE_BASE: (baseMerged ? 'a' : 'c').repeat(40),
               BOUNDARY: 'e'.repeat(40),
               SHALLOW_PATH: shallow,
               GITHUB_STEP_SUMMARY: summary,
@@ -1770,8 +1779,10 @@ ${run}`;
     // most likely to breach the 500 KB workflow limit), and the helper-checks
     // step IS the github_ci_only fast path.
     const ratchetStep = 'Check TypeScript file sizes';
+    const folderShapeStep = 'Check production folder shape';
     const FULL_PAYLOAD = [
       ratchetStep,
+      folderShapeStep,
       'Audit critical runtime dependencies',
       'Check lockfile',
       'Check package boundaries',
@@ -1852,24 +1863,31 @@ ${run}`;
       'Set up Node.js 22.x (hosted)',
       'Use pre-installed Node.js (self-hosted)',
       ratchetStep,
+      folderShapeStep,
       'Install dependencies',
     ];
     expect(
       [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
     ).toEqual(ratchetOrder);
-    const tsFileSizeStep = stepByName.get(ratchetStep);
-    // Whole literal, not a substring: the step is pull_request-only, so a
-    // `github.event.before` or `merge_group.base_sha` arm here would mean a
-    // post-merge run reached it with PR_NUMBER empty and the bypass label it
-    // depends on unreachable.
-    expect(tsFileSizeStep?.env?.BASE_SHA).toBe(
-      '${{ github.event.pull_request.base.sha }}',
-    );
-    expect(tsFileSizeStep?.env?.HEAD_SHA).toBe(
-      '${{ github.event.pull_request.head.sha }}',
-    );
-    expect(tsFileSizeStep?.env?.PR_NUMBER).toContain('pull_request.number');
-    expect(tsFileSizeStep?.env?.GITHUB_TOKEN).toContain('secrets.GITHUB_TOKEN');
+    for (const guardStepName of [ratchetStep, folderShapeStep]) {
+      const guardStep = stepByName.get(guardStepName);
+      // Whole literal, not a substring: the step is pull_request-only, so a
+      // `github.event.before` or `merge_group.base_sha` arm here would mean a
+      // post-merge run reached it with PR_NUMBER empty and the bypass label it
+      // depends on unreachable.
+      expect(guardStep?.env?.BASE_SHA, guardStepName).toBe(
+        '${{ github.event.pull_request.base.sha }}',
+      );
+      expect(guardStep?.env?.HEAD_SHA, guardStepName).toBe(
+        '${{ github.event.pull_request.head.sha }}',
+      );
+      expect(guardStep?.env?.PR_NUMBER, guardStepName).toContain(
+        'pull_request.number',
+      );
+      expect(guardStep?.env?.GITHUB_TOKEN, guardStepName).toContain(
+        'secrets.GITHUB_TOKEN',
+      );
+    }
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
@@ -1927,6 +1945,7 @@ ${run}`;
     // body containing that word would pass with its command unpinned.
     const LOAD_BEARING_RUN = {
       [ratchetStep]: 'node scripts/ts-file-size-ratchet.mjs',
+      [folderShapeStep]: 'node scripts/check-folder-shape.mjs',
       'Audit critical runtime dependencies': 'npm run audit:runtime:critical',
       'Check lockfile': 'npm run check:lockfile',
       'Check package boundaries': 'npm run check:serve-boundary &',
@@ -1962,21 +1981,23 @@ ${run}`;
     // next main push (#16958 item 3). It does NOT take docs_only — a
     // documentation-only change contains nothing ESLint opens. Both widened
     // gates still contain the `ci_profile == 'full'` substring, so both stay
-    // in FULL_PAYLOAD above; only the literals differ. The TypeScript size
-    // check excludes Java-only changes, which use the full lint profile. It is
-    // also the one payload step deliberately narrowed to `pull_request`: it
-    // budgets growth per PR, `PR_NUMBER` (its only bypass source) exists on no
-    // other event, and a post-merge push spanning two compliant PRs would add
-    // their budgets together and redden main with no way to clear it.
+    // in FULL_PAYLOAD above; only the literals differ. The TypeScript size and
+    // folder-shape checks exclude Java-only changes, which use the full lint
+    // profile, and both are deliberately narrowed to `pull_request`: they
+    // budget growth per PR, `PR_NUMBER` (their only bypass source) exists on
+    // no other event, and a post-merge push spanning two compliant PRs would
+    // add their budgets together and redden main with no way to clear it.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+    const PR_FULL_NON_JAVA_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}";
     const PROFILE_GATES = {
-      [ratchetStep]:
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
+      [ratchetStep]: PR_FULL_NON_JAVA_GATE,
+      [folderShapeStep]: PR_FULL_NON_JAVA_GATE,
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
     };
@@ -2176,8 +2197,11 @@ ${run}`;
                 ? `${sourceRepo || github.repository}-`
                 : '';
               const refPart = headRef || (isCi ? ref : github.ref_name);
+              // Only ci.yml gives each main push tip its own group; e2e.yml
+              // coalesces queued main pushes per ref to spare the macOS pool.
+              const bySha = isCi && perSha;
               expect(group).toBe(
-                `${workflow.name}-${event}-${repoPart}${perSha ? sha : refPart}`,
+                `${workflow.name}-${event}-${repoPart}${bySha ? sha : refPart}`,
               );
             }
           }
@@ -2376,7 +2400,7 @@ describe('GitHub helper tests', () => {
     // setup-node and install steps are gated on all three profiles (full,
     // docs_only, github_ci_only) to provide the lockfile's Prettier, but the
     // fast lane consumes nothing from that install, so every
-    // suite it lists must import node: builtins only. These 11 suites import
+    // suite it lists must import node: builtins only. These 12 suites import
     // the `yaml` npm package; letting the fast lane run the full list made an
     // ECS-updater-only fork PR fail closed with ERR_MODULE_NOT_FOUND on a
     // fresh hosted runner (#10548 review R6-1). The full-profile helper step
@@ -2398,6 +2422,7 @@ describe('GitHub helper tests', () => {
       '.github/scripts/assign-issue-owner.test.mjs',
       '.github/scripts/auto-minimize-spam.test.mjs',
       '.github/scripts/ci-runner-routing.test.mjs',
+      '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs',
       '.github/scripts/assign-pr-owner.test.mjs',
       '.github/scripts/ci-disk-pressure.test.mjs',
       '.github/scripts/e2e-build.test.mjs',

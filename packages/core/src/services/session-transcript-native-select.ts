@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import type * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -21,7 +22,19 @@ import {
   readSessionAttributionSidecarAsync,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
+import {
+  collectReplayUiTelemetryEvents,
+  filterActiveTelemetrySidecarRecords,
+  mergeTelemetryRecordsIntoMessages,
+  readSessionTelemetrySidecarRecords,
+  selectPageTelemetrySidecarRecords,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
 import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
+import {
+  RestoredPageBudgetTracker,
+  restoredPageByteBudget,
+} from './transcript-page-restored-budget.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
@@ -1085,7 +1098,9 @@ async function forEachSelectedRecordBatched(params: {
     length: number,
   ) => void | Promise<void>;
   readonly signal?: AbortSignal;
-  readonly onRecord: (record: ChatRecord) => void | Promise<void>;
+  readonly onRecord: (
+    record: ChatRecord,
+  ) => boolean | void | Promise<boolean | void>;
 }): Promise<void> {
   const {
     handle,
@@ -1124,7 +1139,7 @@ async function forEachSelectedRecordBatched(params: {
       const preloaded = preloadedRecords?.get(uuid);
       if (preloaded) {
         preloadedRecords?.delete(uuid);
-        await onRecord(preloaded);
+        if ((await onRecord(preloaded)) === false) return;
         continue;
       }
       const segments = segmentsByUuid.get(uuid);
@@ -1139,7 +1154,7 @@ async function forEachSelectedRecordBatched(params: {
         createSnapshotUnavailableError,
         onSelectedLineRead,
       );
-      if (record) await onRecord(record);
+      if (record && (await onRecord(record)) === false) return;
       const totalBytes = segments.reduce((sum, [, len]) => sum + len, 0);
       await maybeYield(totalBytes);
     }
@@ -1194,7 +1209,7 @@ async function forEachSelectedRecordBatched(params: {
     }
     const batchRecords = await Promise.all(batchPromises);
     for (const record of batchRecords) {
-      if (record) await onRecord(record);
+      if (record && (await onRecord(record)) === false) return;
     }
     await maybeYield(batchBytes);
   }
@@ -1673,11 +1688,55 @@ export async function tryReadRestoreProjectionWithRustSelect(
   const customTitle = persistedTitle.title;
   const titleSource = persistedTitle.source;
 
+  const deletedTelemetry: TelemetryDeletionIds = {};
+  for (const field of TELEMETRY_DELETION_FIELDS) {
+    const ids = raw.deletedTelemetry[field];
+    if (ids && ids.length > 0) deletedTelemetry[field] = [...ids];
+  }
+  const sidecarTelemetryRecords = filterActiveTelemetrySidecarRecords(
+    await readSessionTelemetrySidecarRecords(
+      sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+    ),
+    {
+      sessionId,
+      activeUuids: new Set([
+        ...runtimeSelectedUuids,
+        ...segmentsByUuid.keys(),
+        ...(replaySelection?.uuids ?? []),
+        raw.leafUuid,
+        raw.firstRecordUuid,
+      ]),
+      deletedTelemetry,
+      resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
+        path.resolve(path.dirname(filePath), '..'),
+        sessionId,
+      ),
+    },
+  );
+  uiTelemetryEvents.push(
+    ...collectReplayUiTelemetryEvents(sidecarTelemetryRecords),
+  );
   const replayRecords = replaySelection
     ? replaySelection.uuids
         .map((uuid) => replayRecordsByUuid.get(uuid))
         .filter((record): record is ChatRecord => record !== undefined)
     : [];
+  const replayAnchorRecordId = replayRecords[0]?.uuid;
+  if (replayRecords.length > 0 && sidecarTelemetryRecords.length > 0) {
+    const replayUuids = new Set(replayRecords.map((record) => record.uuid));
+    const replaySidecar = sidecarTelemetryRecords.filter((record) =>
+      record.parentUuid === null
+        ? replayUuids.has(raw.firstRecordUuid)
+        : replayUuids.has(record.parentUuid),
+    );
+    if (replaySidecar.length > 0) {
+      replayRecords.splice(
+        0,
+        replayRecords.length,
+        ...mergeTelemetryRecordsIntoMessages(replayRecords, replaySidecar),
+      );
+    }
+  }
   const replayGoalRecords = replaySelection
     ? goalRecords.filter((record) => replayGoalSet.has(record.uuid))
     : [];
@@ -1700,8 +1759,8 @@ export async function tryReadRestoreProjectionWithRustSelect(
       records: replayRecords,
       gaps: [...raw.gaps],
       hasMore: replaySelection.hasMore,
-      ...(replaySelection.hasMore && replayRecords[0]
-        ? { anchorRecordId: replayRecords[0].uuid }
+      ...(replaySelection.hasMore && replayAnchorRecordId
+        ? { anchorRecordId: replayAnchorRecordId }
         : {}),
       ...(replayBranchPoints
         ? { branchPointsByAssistantUuid: replayBranchPoints }
@@ -1728,11 +1787,6 @@ export async function tryReadRestoreProjectionWithRustSelect(
   const restoredFileHistory = fileHistory.finish();
   const artifactSnapshot = artifacts.finish();
   const completedToolCallIds = apiHistory.getCompletedToolCallIds();
-  const deletedTelemetry: TelemetryDeletionIds = {};
-  for (const field of TELEMETRY_DELETION_FIELDS) {
-    const ids = raw.deletedTelemetry[field];
-    if (ids && ids.length > 0) deletedTelemetry[field] = [...ids];
-  }
 
   const executionSnapshot = {
     filePath,
@@ -1768,6 +1822,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
     ...(raw.gaps.length > 0 ? { historyGaps: [...raw.gaps] } : {}),
     recording: {
       lastCompletedUuid: raw.leafUuid,
+      ...apiHistory.getSummaryTurnState(),
       turnParentUuids: [...raw.turnState.turnParentUuids],
       turnPromptIds: raw.turnState.turnPromptIds.map((v) => v ?? undefined),
       turnDaemonPromptIds: raw.turnState.turnDaemonPromptIds.map(
@@ -2125,20 +2180,40 @@ export async function tryReadPageWithRustSelect(
       ]);
     }
 
+    const budgetTracker = new RestoredPageBudgetTracker(
+      restoredPageByteBudget(maxBytes, expandedPageBytes),
+      atRecordId,
+    );
+    const readUuids =
+      direction === 'backward' ? [...raw.pageUuids].reverse() : raw.pageUuids;
     await forEachSelectedRecordBatched({
       handle,
       filePath,
       expectedSessionId,
-      uuids: raw.pageUuids,
+      uuids: readUuids,
       segmentsByUuid,
       preloadedRecords: preloadedAtRecord,
       createSnapshotUnavailableError,
       onSelectedLineRead,
       signal,
       onRecord: (record) => {
+        if (!budgetTracker.accept(record)) return false;
         records.push(record);
+        return undefined;
       },
     });
+    budgetTracker.finish();
+    if (budgetTracker.wasTrimmed) {
+      modeHookForTest?.({
+        op: 'page',
+        filePath,
+        mode: 'fallback',
+        reason: 'restored_page_budget',
+        stdoutBytes: cmdResult.stdoutBytes,
+      });
+      return { kind: 'fallback' };
+    }
+    if (direction === 'backward') records.reverse();
 
     if (raw.goalStateBeforeUuid !== null) {
       const goalSegs = segmentsByUuid.get(raw.goalStateBeforeUuid);
@@ -2163,6 +2238,30 @@ export async function tryReadPageWithRustSelect(
     }
   } finally {
     await handle.close().catch(() => {});
+  }
+
+  if (records.length > 0) {
+    const sidecarTelemetry = await readSessionTelemetrySidecarRecords(
+      sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+    );
+    const pageTelemetry = selectPageTelemetrySidecarRecords(
+      sidecarTelemetry,
+      records,
+      sessionId,
+    );
+    if (pageTelemetry.length > 0) {
+      // Rust select-page does not carry deletion tombstones or root-agent
+      // ownership metadata; fall back to the indexed JS path so deleted or
+      // abandoned-branch sidecar telemetry cannot be resurrected.
+      modeHookForTest?.({
+        op: 'page',
+        filePath,
+        mode: 'fallback',
+        reason: 'telemetry_sidecar_page_filter',
+        stdoutBytes: cmdResult.stdoutBytes,
+      });
+      return { kind: 'fallback' };
+    }
   }
 
   const resolvedStartTime = raw.startTime ?? lastUpdated;

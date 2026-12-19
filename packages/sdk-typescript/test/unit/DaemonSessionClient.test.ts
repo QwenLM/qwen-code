@@ -215,6 +215,31 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]!.headers['x-qwen-client-id']).toBe('workflow-client');
   });
 
+  it('forwards shell control identity and signal through the session client', async () => {
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 'shell-session',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'shell-client',
+      },
+    });
+    const abort = new AbortController();
+    await session.shellCommand('pwd', abort.signal, 'shell-exec-1');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      url: 'http://daemon/session/shell-session/shell',
+      headers: { 'x-qwen-client-id': 'shell-client' },
+      signal: abort.signal,
+    });
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      command: 'pwd',
+      executionId: 'shell-exec-1',
+    });
+  });
+
   it('binds continuation admission to the session without waiting for SSE', async () => {
     const body = {
       accepted: true,
@@ -410,6 +435,36 @@ describe('DaemonSessionClient', () => {
     );
     expect(calls[0]?.url).toBe('http://daemon/session/s-1/turn-index?limit=10');
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+  });
+
+  it('binds bookmark mutations to the session and client identity', async () => {
+    const body = { bookmarks: [] };
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, body));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 's/1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+
+    await expect(session.addTurnBookmark('turn/1')).resolves.toEqual(body);
+    await expect(session.removeTurnBookmark('turn/1')).resolves.toEqual(body);
+
+    expect(calls).toMatchObject([
+      {
+        method: 'PUT',
+        url: 'http://daemon/session/s%2F1/bookmarks/turn%2F1',
+        headers: { 'x-qwen-client-id': 'client-1' },
+      },
+      {
+        method: 'DELETE',
+        url: 'http://daemon/session/s%2F1/bookmarks/turn%2F1',
+        headers: { 'x-qwen-client-id': 'client-1' },
+      },
+    ]);
   });
 
   it('reads a saved workflow definition for its own session', async () => {
@@ -2342,7 +2397,11 @@ describe('DaemonSessionClient', () => {
       },
     });
     const ctrl = new AbortController();
-    const result = await session.recap({ signal: ctrl.signal });
+    const result = await session.recap({
+      signal: ctrl.signal,
+      trigger: 'automatic',
+    });
+    expect(calls[0]?.body).toBe('{"trigger":"automatic"}');
     expect(result).toEqual({
       sessionId: 's-1',
       recap: 'Refactoring the auth flow. Next: run the integration tests.',
@@ -2351,6 +2410,8 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.method).toBe('POST');
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     expect(calls[0]?.signal).toBe(ctrl.signal);
+    await session.recap();
+    expect(calls[1]?.body).toBe('{}');
   });
 
   it('forwards generation through DaemonClient with the bound clientId', async () => {
@@ -2635,6 +2696,33 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
   });
 
+  it('posts the queued message, target and position for the bound client', async () => {
+    const stale = { reordered: false };
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, stale));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 's/1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+
+    const result = await session.reorderMidTurnMessages('c', 'a', 'before');
+    expect(result).toEqual(stale);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://daemon/session/s%2F1/mid-turn-messages/reorder',
+      headers: {
+        'content-type': 'application/json',
+        'x-qwen-client-id': 'client-1',
+      },
+    });
+    const body: unknown = JSON.parse(calls[0]!.body!);
+    expect(body).toEqual({ messageId: 'c', targetId: 'a', position: 'before' });
+  });
+
   it('maps pending prompt HTTP failures through DaemonClient errors', async () => {
     const { fetch } = recordingFetch(() =>
       jsonResponse(404, { error: 'not found' }),
@@ -2655,6 +2743,9 @@ describe('DaemonSessionClient', () => {
     await expect(session.removePendingPrompt('p-1')).rejects.toMatchObject({
       status: 404,
     });
+    await expect(
+      session.reorderMidTurnMessages('a', 'c', 'after'),
+    ).rejects.toMatchObject({ status: 404 });
   });
 
   it('forwards session-scoped operations through DaemonClient', async () => {

@@ -478,6 +478,38 @@ test('measure succeeds on real git repo left in blobless state by prior step', a
   }
 });
 
+test('measure reads headLines from headSha rather than a trial-merged working tree', async () => {
+  const mergeBase = '12345678'.repeat(5);
+  const headSha = 'abcdef01'.repeat(5);
+  const { result } = await measure({
+    fetchJson: async () => ({ merge_base_commit: { sha: mergeBase } }),
+    runGit: async (...args) => {
+      if (args[0] === 'cat-file') return '';
+      if (args.includes('--name-status')) {
+        return 'M\0scripts/tests/example.test.js\0';
+      }
+      if (args.includes('--numstat')) {
+        return '10\t2\tscripts/tests/example.test.js\0';
+      }
+      if (
+        args[0] === 'show' &&
+        args[1] === `${headSha}:scripts/tests/example.test.js`
+      ) {
+        return 'line\n'.repeat(42);
+      }
+      throw new Error(`unexpected git call: ${args.join(' ')}`);
+    },
+    repo: 'QwenLM/qwen-code',
+    baseSha: 'base',
+    headSha,
+  });
+
+  assert.equal(result.red.length, 0);
+  assert.equal(result.green.length, 1);
+  assert.equal(result.green[0].headLines, 42);
+  assert.equal(result.green[0].netDelta, 8);
+});
+
 test('measure detects non-ASCII test filenames via NUL-delimited diffs', async () => {
   const execFileAsync = promisify(execFile);
   const dir = mkdtempSync(join(tmpdir(), 'test-file-size-unicode-'));

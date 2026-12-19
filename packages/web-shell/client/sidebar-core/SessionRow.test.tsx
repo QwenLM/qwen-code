@@ -19,6 +19,7 @@ it('keeps the focus and tooltip anchor on the row across state changes', () => {
           ref={ref}
           active={active}
           running={running}
+          aria-disabled={running}
           scrollTitle={!running}
           status={<i />}
           onFocus={focus}
@@ -53,6 +54,7 @@ it('keeps the focus and tooltip anchor on the row across state changes', () => {
     render(false, true);
     expect(ref.current).toBe(row);
     expect(row.hasAttribute('aria-current')).toBe(false);
+    expect(row.getAttribute('aria-disabled')).toBe('true');
     expect(row.classList.contains(styles.runningSession)).toBe(true);
     title.style.removeProperty('--session-title-scroll-distance');
     row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));

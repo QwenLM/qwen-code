@@ -84,7 +84,7 @@ args}`；`validateToolParams` **只查名字成员资格**——没有复审闸�
 
 ### 1. 设置 `skills.listing`
 
-- 枚举 `'full' | 'names'`，**默认 `'names'`**（决策 D2），`requiresRestart: true`。
+- 枚举 `'full' | 'names'`，**默认 `'full'`**（决策 D2），`requiresRestart: true`。
 - 管线沿用现有 `skills.*` 模板：`settingsSchema.ts` → `loadCliConfig`
   （`packages/cli/src/config/config.ts`）→ `ConfigParameters` +
   `Config.getSkillListingMode()`（`packages/core/src/config/config.ts`）→
@@ -164,11 +164,9 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
   契约绑定 ToolRegistry（复审闸、指纹、CodeMode）；新工具会新增常驻声明。`query`
   参数只增加 ~250 字符 schema、零新声明，在 Skill 工具所在处皆可用（含子代理），
   且无需复审闸（调用本就只查名字成员资格）。
-- **D2 —— 默认 `'names'`。** 维护者明确选择完全按需。skill 调用只需要名字（不像
-  工具 schema 需要完整参数 schema 才能正确调用），因此 names-only 对 skill 比对
-  工具更可行。针对 #12702 顾虑的缓解：(a) Skill 描述指示在没有名字明确匹配时先
-  query；(b) 事件驱动增量带完整 description；(c) `full` 是一行回退开关。反证
-  （#12702、治理计划）已记录于上；若 E2E 显示选择退化，发布前翻转默认值。
+- **D2 —— 默认 `'full'`。** #20187 合入后，维护者反馈只列名称时效果变差。
+  调用技能只需要名称，但名称不一定能说明何时该选它。因此默认展示描述，
+  需要节省上下文的用户可以显式选择 `'names'`。
 - **D3 —— names 模式保留 XML 骨架。** 比纯名字列表多 ~1,100 字符，换来*常驻*消费方
   （`/context` 正则、逐条行、去重、opener 锚）零契约改动。但骨架对并非所有消费方都
   形状中性：bundled generated-UI 投影需要 location 锚，故落地为两个按形状区分的正则
@@ -222,8 +220,8 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
 - **名字晦涩时的选择退化（漏选/错选）。** 缓解：query 指引、全量事件增量、`full`
   回退开关；E2E 选择组。
 - **query 的额外往返。** 一次调用；指引偏向在名字明确匹配时直接调用。
-- **默认值变更影响所有用户。** 回退开关 + 已记录决策；维护者本人发起（核心 triage
-  闸豁免）。
+- **启动上下文开销上升。** 只影响未显式配置的用户。将 `skills.listing` 设为
+  `'names'` 即可保留精简列表。
 
 ## 验证计划
 
@@ -231,7 +229,7 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
   去引号 / 关键词 / `select:*` / 上限 / 排序夹具）；query 成员资格不变量
   （disabled / hidden / path-gated 不泄漏）与 query 回显 sanitization；校验
   （skill vs query）；core Config 档位 + 派生继承；cli `loadCliConfig` 映射
-  （默认 names、full opt-out、bare/safe full）；names 模式 generated-UI
+  （默认 full、显式选择 names、bare/safe full）；names 模式 generated-UI
   enable/disable 投影；names 快照下的去重；names 块上的 `/context` 正则；追加
   指引后的 opener 谓词。
 - **E2E**（计划在 `.qwen/e2e-tests/skill-listing-on-demand.md`）：基线全局 `qwen`
@@ -251,5 +249,5 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
 
 ## 已决问题
 
-- 默认值 `'names'` vs `'full'`：**已决**——维护者于 2026-12-12 选择完全按需，本 PR
-  以 `'names'` 为产品默认落地（D2）；`'full'` 仍为一行回退开关。无未决决策。
+- **已决（2026-12-15）：** 恢复默认 `'full'`，保留显式选择 `'names'` 的能力
+  （D2）。此决定取代 2026-12-12 的决定。

@@ -520,7 +520,10 @@ class HostedAutomationFaultGatesIT {
         // during setup would otherwise admit a scheduled occurrence of its own.
         scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
                 ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
+        long epoch = placementEpoch(session);
         String id = createSettledCrashSchedule(session);
+        // The killed Harness's last poll may still be held; it must not take the new Session's claim.
+        assertThat(placementEpoch(session)).as("claims of the new Session").isEqualTo(epoch + 1);
         String key = "settled-crash-run";
         String runId = AutomationLedgerStore.automationRunId(id,
                 "manual:" + key);
@@ -2715,6 +2718,11 @@ class HostedAutomationFaultGatesIT {
             request.header("Idempotency-Key", key);
         }
         return request;
+    }
+
+    private long placementEpoch(String session) {
+        return jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ?", Long.class, tenant, session);
     }
 
     private long writerGeneration(String session) {
