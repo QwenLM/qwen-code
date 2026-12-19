@@ -25,7 +25,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
 vi.mock('../config/sandboxConfig.js', () => ({
   loadSandboxConfig: mocks.legacy,
 }));
-vi.mock('../config/execution-sandbox-config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/execution-sandbox-config.js', () => ({
   createExecutionSandboxPolicy: (policy: object, workspace: string) => ({
     ...policy,
     requestedBackend: 'auto',
