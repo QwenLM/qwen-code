@@ -312,4 +312,26 @@ describe('composerTaskHelpers', () => {
     expect(formatShellTaskSummary('A=1|x')).toBe('A=1|x');
     expect(formatShellTaskSummary('A=1>out npm test')).toBe('npm test');
   });
+
+  it('ignores operators inside a substitution but keeps unquoted ones', () => {
+    // An operator nested in $(…) or ${…} belongs to the value, not to the
+    // segment: treating it as a pipe/background marker would drop the whole
+    // assignment chain from the summary instead of just its leading part.
+    expect(formatShellTaskSummary('FOO=$(echo a | b) && npm test')).toBe(
+      'npm test',
+    );
+    expect(formatShellTaskSummary('FOO=$(echo a & b) && npm test')).toBe(
+      'npm test',
+    );
+    expect(formatShellTaskSummary('FOO=$(echo a; b) && npm test')).toBe(
+      'npm test',
+    );
+    expect(formatShellTaskSummary('FOO=${A:-x | y} && npm test')).toBe(
+      'npm test',
+    );
+    // Outside a substitution the same operator is meaningful and survives.
+    expect(formatShellTaskSummary('echo a | tee out.log')).toBe(
+      'echo a | tee out.log',
+    );
+  });
 });
