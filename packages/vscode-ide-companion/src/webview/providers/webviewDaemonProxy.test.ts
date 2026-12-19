@@ -491,7 +491,8 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
 
     const upstreamSignals: Record<string, AbortSignal | undefined> = {};
     const upstreamFetch = vi.fn<typeof globalThis.fetch>((url, init) => {
-      upstreamSignals[new URL(String(url)).pathname] = init?.signal;
+      upstreamSignals[new URL(String(url)).pathname] =
+        init?.signal ?? undefined;
       return globalThis.fetch(url, init);
     });
 
@@ -539,7 +540,7 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
     try {
       let detachSignal: AbortSignal | undefined;
       const upstreamFetch = vi.fn<typeof globalThis.fetch>((_url, init) => {
-        detachSignal = init?.signal;
+        detachSignal = init?.signal ?? undefined;
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => {
             reject(init.signal?.reason ?? new Error('aborted'));
@@ -577,7 +578,8 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
   it('keeps forwarding a keepalive teardown request when the webview transport is disposed', async () => {
     const upstreamSignals: Record<string, AbortSignal | undefined> = {};
     const upstreamFetch = vi.fn<typeof globalThis.fetch>((url, init) => {
-      upstreamSignals[new URL(String(url)).pathname] = init?.signal;
+      upstreamSignals[new URL(String(url)).pathname] =
+        init?.signal ?? undefined;
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => {
           reject(init.signal?.reason ?? new Error('aborted'));
