@@ -319,6 +319,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'model.invalidOption': (v) => `Invalid /model option "${v?.option ?? ''}".`,
   'model.invalidVisionTimeout': (v) =>
     `Invalid --timeout value "${v?.value ?? ''}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.`,
+  'settings.label.worktree.cleanArchived': 'Clean Archived Session Worktrees',
+  'settings.description.worktree.cleanArchived':
+    'When true and worktree.maxRetained is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while worktree.maxRetained is 0. Has no effect when worktree.maxRetained is greater than 0, where archived worktrees are already reclaimed.',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -870,6 +873,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.worktree.maxRetained': '保留的会话 Worktree 上限',
   'settings.description.worktree.maxRetained':
     '每个归属唯一的管理根保留最近相应数量的合规会话 worktree，默认 15。活跃及置顶会话不占删除候选配额。设为 0 只关闭自动清扫，不禁止显式恢复快照。归属不明、根重叠或配置不可读时保留；不顺带删除孤儿快照。不影响工具/agent worktree。',
+  'settings.label.worktree.cleanArchived': '清理已归档会话 Worktree',
+  'settings.description.worktree.cleanArchived':
+    '开启且 worktree.maxRetained 为 0 时，保留清扫仍会删除符合条件的已归档会话 worktree；置顶会话、cron 绑定会话以及拥有开放非评审 PR 的会话仍受保护。worktree.maxRetained 为 0 时活跃会话 worktree 保持不动。worktree.maxRetained 大于 0 时此项不生效（已归档 worktree 本就会被回收）。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -1475,6 +1481,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.worktree.maxRetained': 'Лимит сохраняемых worktree',
   'settings.description.worktree.maxRetained':
     'Для каждого управляемого корня с уникальным владельцем сохраняйте до N самых недавних worktree для сеансов (по умолчанию N = 15). Активные и закреплённые сессии не входят в квоту на удаление. Значение 0 отключает только автоматическую очистку, но не явное восстановление снимков. При неясном владельце, перекрывающихся корнях или нечитаемой конфигурации состояние сохраняется. Сиротские снимки не удаляются. Рабочие деревья инструментов и агентов не затрагиваются.',
+  'settings.label.worktree.cleanArchived': 'Очищать worktree архивных сессий',
+  'settings.description.worktree.cleanArchived':
+    'Если включено и worktree.maxRetained равен 0, автоматическая очистка всё равно удаляет подходящие worktree архивных сессий. Закреплённые сессии, сессии с cron-привязкой и сессии с открытым PR (не ревью) остаются защищёнными. При worktree.maxRetained = 0 worktree активных сессий не затрагиваются. Не влияет при worktree.maxRetained > 0, где архивные worktree уже освобождаются.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -2021,4 +2030,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.agents.arena.preserveArtifacts': 'الاحتفاظ بمخرجات الساحة',
   'settings.description.agents.arena.preserveArtifacts':
     'الاحتفاظ بأشجار العمل وملفات الحالة لجلسات Arena بعد انتهاء الجلسة.',
+  'settings.label.worktree.cleanArchived': 'تنظيف أشجار عمل الجلسات المؤرشفة',
+  'settings.description.worktree.cleanArchived':
+    'عند التفعيل مع تعيين worktree.maxRetained إلى 0، تستمر عمليات التنظيف في إزالة أشجار العمل المؤهلة للجلسات المؤرشفة. تظل الجلسات المثبتة والمرتبطة بـ cron والجلسات التي تملك طلب سحب مفتوحًا (غير المراجعات) محمية. تبقى أشجار عمل الجلسات النشطة دون تغيير عندما يكون worktree.maxRetained = 0. لا تأثير له عندما يكون worktree.maxRetained أكبر من 0 حيث تُستعاد أشجار العمل المؤرشفة بالفعل.',
 };

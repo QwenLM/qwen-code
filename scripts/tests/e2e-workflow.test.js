@@ -211,6 +211,18 @@ describe('TUI product evidence', () => {
       ['component', 'render'],
     ],
     [
+      'packages/serve/src/support/ui/utils/export/export-transcript-document.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/markdown.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ['component'],
+    ],
+    [
       'packages/serve/src/support/ui/voice/voice-stream-session.ts',
       ['component', 'recovery'],
     ],
