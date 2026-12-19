@@ -66,13 +66,40 @@ describe('sessions list command', () => {
 
     const calls = mockWriteStdoutLine.mock.calls.map((c) => c[0]);
     expect(calls.some((c) => c.includes('SESSION ID'))).toBe(true);
-    expect(calls.some((c) => c.includes('STARTED'))).toBe(true);
+    // The time is rendered in UTC, so the header says so: near midnight the
+    // date differs from the reader's clock, and without the marker it reads
+    // as a wrong date.
+    expect(calls.some((c) => c.includes('UPDATED (UTC)'))).toBe(true);
     expect(calls.some((c) => c.includes('TITLE'))).toBe(true);
     expect(calls.some((c) => c.includes('BRANCH'))).toBe(true);
     expect(calls.some((c) => c.includes('PROMPT'))).toBe(true);
     expect(
       calls.some((c) => c.includes('a1b2c3d4') && c.includes('React 组件开发')),
     ).toBe(true);
+  });
+
+  it('should show the last-activity time, not the creation time', async () => {
+    mockListSessions.mockResolvedValue({
+      items: [
+        {
+          ...sampleSession,
+          startTime: '2026-06-15T10:30:00.000Z',
+          mtime: Date.parse('2026-06-20T08:15:00.000Z'),
+        },
+      ],
+      hasMore: false,
+    });
+
+    await handleList({});
+
+    const calls = mockWriteStdoutLine.mock.calls.map((c) => c[0]);
+    const dataLine = calls.find(
+      (c) => c.includes('a1b2c3d4') && !c.includes('SESSION ID'),
+    );
+    expect(dataLine).toBeDefined();
+    // The table is ordered by last activity, so the time column must show it.
+    expect(dataLine).toContain('2026-06-20 08:15');
+    expect(dataLine).not.toContain('2026-06-15 10:30');
   });
 
   it('should display dash for missing git branch', async () => {
@@ -393,12 +420,13 @@ describe('sessions list command', () => {
   });
 
   it('should sanitize and truncate the time column', async () => {
-    // An invalid startTime hits the isNaN fallback in formatTime, returning
-    // the raw string. sanitize + truncate must prevent raw injection there.
+    // An invalid timestamp hits the isNaN fallback in formatTime, returning
+    // the raw value. sanitize + truncate must prevent raw injection there.
     mockListSessions.mockResolvedValue({
       items: [
         {
           ...sampleSession,
+          mtime: Number.NaN,
           startTime: 'not-a-date\r\n\x1b[31mEVIL\x1b[0m',
         },
       ],
