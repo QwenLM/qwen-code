@@ -30,11 +30,11 @@
 
 - 在 `packages/acp-bridge/src/session-pr-merge.ts` 抽取纯逻辑合并函数
   `mergeSessionPrsFromSidecar`，并在 `AcpSessionBridge` 暴露
-  `reconcileSessionPrs(sessionId, prs)`；保留 `seedSessionPrs` 原有语义，确保
-  既有调用方与变更前水合契约不受影响。
-- 在 live bridge 会话条目上跟踪内存标记 `hasUnpersistedPrWrite`：当
-  `updateSessionMetadata` 在落盘前修改 `entry.prs` 时置为 `true`，当
-  `setSessionPrs` 提交已落盘权威列表后清回 `false`。
+  `reconcileSessionPrs(sessionId, prs)`；保留 `seedSessionPrs` 的水合与已有绑定
+  no-op 语义，并使其共用未落盘解绑过滤。
+- 在 live bridge 条目上跟踪内存 PR 写入状态（未落盘写入标记与按规范化 URL 限定
+  身份的解绑集合）：当 `updateSessionMetadata` 在落盘前修改 `entry.prs` 时置位/记录，
+  当 `setSessionPrs` 提交已落盘权威列表后统一清除。
 - 在 `hydrateSessionPrsForStatus` 中优先调用 `bridge.reconcileSessionPrs`，若
   轻量测试桩仅实现旧接口则回退到 `seedSessionPrs`。
 - 按 PR 标识（`number` + 规范化 URL）逐条合并规则：
@@ -60,10 +60,13 @@
     过期的 live 角色（未落盘写入除外）；`issues`、`headRefName`、`baseRefName` 优先取
     更新一侧（缺失时补用另一侧）。
   - **显式 unbind 墓碑与未落盘写入的区分**：当 sidecar 为合法空列表
-    `{ "prs": [] }` 时，仅在 `hasUnpersistedPrWrite` 为 `false` 时清空 live 条目；
-    当 `hasUnpersistedPrWrite` 为 `true` 时，保留尚未落盘的 live 绑定（覆盖写盘
-    前并发窗口或写盘失败场景），同时仍将磁盘上匹配 PR 的更新快照合并进来。损坏或
-    不可读 sidecar 保持非破坏性，并在无 live 绑定时继续上报 `prsUnreadable: true`。
+    `{ "prs": [] }` 时，仅在无未落盘 live 写入时清空 live 条目；存在未落盘写入时，
+    保留尚未落盘的 live 绑定（覆盖写盘前并发窗口或写盘失败场景），同时仍将磁盘上
+    匹配 PR 的更新快照合并进来。未落盘
+    的元数据解绑（`unbindPr`）按 PR 号的规范化 URL 身份记录被移除项，使写盘前读到的
+    过期 sidecar 无法在状态对齐或 `seedSessionPrs` 水合时将其复活；重新绑定同一 PR
+    会清除该抑制，而同号跨仓库 PR 不受影响。损坏或不可读 sidecar 保持非破坏性，
+    并在无 live 绑定时继续上报 `prsUnreadable: true`。
 - 读时对齐保持静默：仅更新内存条目，不递增会话目录版本、不推送 SSE 元数据事件。
 
 ### 2. 将 `hasRunningBackgroundTasks` 接入 `useBackgroundTasks`
@@ -128,7 +131,7 @@ completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引�
 
 - `seedSessionPrs` 在 live 条目已存在绑定时维持原有 no-op 语义不变。
 - `GET /session/:id/status` 绝不回退更新的内存 PR 快照、绝不覆盖未落盘的
-  `PATCH /session/:id/metadata` PR 写入，且读路径绝不递增目录版本。
+  `PATCH /session/:id/metadata` PR 写入（绑定或解绑），且读路径绝不递增目录版本。
 - `useBackgroundTasks` 在未连接、无 `sessionId`、或所有活跃信号
   （`taskActivityKey`、`scheduledTaskActivityKey`、`hasRunningBackgroundTasks`、
   `refreshTrigger`）均不成立时发出零请求。

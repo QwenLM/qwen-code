@@ -169,4 +169,105 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     await bridge.closeSession(session.sessionId);
     await bridge.shutdown();
   });
+
+  it('does not resurrect an unpersisted unbind from a stale sidecar until persistence is confirmed', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const prA = {
+      number: 20427,
+      url: 'https://github.com/QwenLM/qwen-code/pull/20427',
+      state: 'open' as const,
+    };
+    const prB = {
+      number: 20428,
+      url: 'https://github.com/QwenLM/qwen-code/pull/20428',
+      state: 'open' as const,
+    };
+    bridge.updateSessionMetadata(session.sessionId, { pr: prA });
+    bridge.updateSessionMetadata(session.sessionId, { pr: prB });
+
+    bridge.updateSessionMetadata(session.sessionId, {
+      unbindPr: { number: prA.number },
+    });
+    bridge.reconcileSessionPrs?.(session.sessionId, [prA, prB]);
+    expect(
+      bridge.getSessionSummary(session.sessionId).prs?.map((p) => p.number),
+    ).toEqual([prB.number]);
+
+    bridge.updateSessionMetadata(session.sessionId, {
+      unbindPr: { number: prB.number },
+    });
+    bridge.seedSessionPrs?.(session.sessionId, [prA, prB]);
+    expect(bridge.getSessionSummary(session.sessionId).prs).toBeUndefined();
+    bridge.reconcileSessionPrs?.(session.sessionId, [prA, prB]);
+    expect(bridge.getSessionSummary(session.sessionId).prs).toBeUndefined();
+
+    // Persistence confirmation clears the suppression; later reads follow disk.
+    bridge.setSessionPrs?.(session.sessionId, []);
+    bridge.reconcileSessionPrs?.(session.sessionId, [prA]);
+    expect(
+      bridge.getSessionSummary(session.sessionId).prs?.map((p) => p.number),
+    ).toEqual([prA.number]);
+
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
+
+  it('does not suppress a same-number PR in another repository after an unpersisted unbind', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const repoA = {
+      number: 20427,
+      url: 'https://github.com/acme/api/pull/20427',
+      state: 'open' as const,
+    };
+    const repoB = {
+      number: 20427,
+      url: 'https://github.com/acme/web/pull/20427',
+      state: 'open' as const,
+    };
+    bridge.updateSessionMetadata(session.sessionId, { pr: repoA });
+    bridge.updateSessionMetadata(session.sessionId, {
+      unbindPr: { number: repoA.number },
+    });
+
+    bridge.reconcileSessionPrs?.(session.sessionId, [repoB]);
+    expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+      expect.objectContaining({ number: repoB.number, url: repoB.url }),
+    ]);
+
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
+
+  it('clears an unbind suppression when the same PR is rebound before persistence', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const pr = {
+      number: 20427,
+      url: 'https://github.com/QwenLM/qwen-code/pull/20427',
+      state: 'open' as const,
+    };
+    bridge.updateSessionMetadata(session.sessionId, { pr });
+    bridge.updateSessionMetadata(session.sessionId, {
+      unbindPr: { number: pr.number },
+    });
+    bridge.updateSessionMetadata(session.sessionId, { pr });
+
+    bridge.reconcileSessionPrs?.(session.sessionId, [
+      { ...pr, state: 'merged' as const },
+    ]);
+    expect(bridge.getSessionSummary(session.sessionId).prs?.[0]?.state).toBe(
+      'merged',
+    );
+
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
 });

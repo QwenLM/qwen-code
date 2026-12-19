@@ -7,6 +7,7 @@
 import {
   capSessionPrListByAuthority,
   canonicalSessionPrUrl,
+  SESSION_PR_LIST_LIMIT,
   sessionPrSourceAuthority,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -26,7 +27,7 @@ function parseTimestampMs(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
-function prIdentityKey(pr: SessionPrInfo): string {
+function prIdentityKey(pr: { number: number; url: string }): string {
   return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
 }
 
@@ -316,14 +317,73 @@ export function resolveMetadataPrSource(
     : next;
 }
 
+type SessionPrWriteEntry = { prs?: SessionPrInfo[] };
+type SessionPrWriteState = {
+  hasWrite: boolean;
+  unboundKeys: Set<string>;
+};
+
+const sessionPrWriteStates = new WeakMap<object, SessionPrWriteState>();
+
+/**
+ * Records a live metadata PR write or its persistence confirmation. Unbinds
+ * keep URL-qualified identities so read-path reconciliation does not resurrect
+ * a just-removed binding from the pre-write sidecar.
+ */
+export function recordSessionPrWrite(
+  entry: SessionPrWriteEntry,
+  mode: 'bind' | 'unbind' | 'persisted',
+  pr?: { number: number; url: string },
+): void {
+  if (mode === 'persisted') {
+    sessionPrWriteStates.delete(entry);
+    return;
+  }
+  let state = sessionPrWriteStates.get(entry);
+  if (!state) {
+    state = { hasWrite: true, unboundKeys: new Set<string>() };
+    sessionPrWriteStates.set(entry, state);
+  }
+  state.hasWrite = true;
+  if (!pr) return;
+  const key = prIdentityKey(pr);
+  if (mode === 'unbind') {
+    state.unboundKeys.add(key);
+  } else {
+    state.unboundKeys.delete(key);
+  }
+}
+
 export function reconcileSessionPrList(
-  entry: { prs?: SessionPrInfo[]; hasUnpersistedPrWrite?: boolean },
+  entry: SessionPrWriteEntry | undefined,
   sidecarPrs: readonly SessionPrInfo[],
 ): void {
+  if (!entry) return;
+  const state = sessionPrWriteStates.get(entry);
   const next = mergeSessionPrsFromSidecar(
     entry.prs,
-    sidecarPrs.map(toSessionPrInfo),
-    { preserveLiveOnly: entry.hasUnpersistedPrWrite === true },
+    filterUnboundSidecarPrs(entry, sidecarPrs).map(toSessionPrInfo),
+    { preserveLiveOnly: state?.hasWrite === true },
   );
   entry.prs = next.length > 0 ? next : undefined;
+}
+
+function filterUnboundSidecarPrs(
+  entry: SessionPrWriteEntry,
+  sidecarPrs: readonly SessionPrInfo[],
+): readonly SessionPrInfo[] {
+  const unbound = sessionPrWriteStates.get(entry)?.unboundKeys;
+  return unbound && unbound.size > 0
+    ? sidecarPrs.filter((pr) => !unbound.has(prIdentityKey(pr)))
+    : sidecarPrs;
+}
+
+export function seedSessionPrList(
+  entry: SessionPrWriteEntry | undefined,
+  prs: readonly SessionPrInfo[],
+): void {
+  if (!entry || (entry.prs && entry.prs.length > 0)) return;
+  entry.prs = filterUnboundSidecarPrs(entry, prs)
+    .map(toSessionPrInfo)
+    .slice(-SESSION_PR_LIST_LIMIT);
 }

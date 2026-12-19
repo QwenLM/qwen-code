@@ -40,10 +40,11 @@ Shell and the daemon status endpoint:
   `packages/acp-bridge/src/session-pr-merge.ts` (`mergeSessionPrsFromSidecar`)
   and expose `reconcileSessionPrs(sessionId, prs)` on `AcpSessionBridge`
   while preserving `seedSessionPrs` for existing callers and pre-mutation
-  hydration.
-- Track an in-memory `hasUnpersistedPrWrite` flag on live bridge session
-  entries: set it when `updateSessionMetadata` mutates `entry.prs` before
-  persistence, and clear it when `setSessionPrs` commits the persisted list.
+  hydration (sharing the unpersisted-unbind filter).
+- Track in-memory per-entry PR write state — an unpersisted-write flag plus
+  URL-qualified unbound identities — set when `updateSessionMetadata` mutates
+  `entry.prs` before persistence, and cleared when `setSessionPrs` commits the
+  persisted list.
 - In `hydrateSessionPrsForStatus`, invoke `bridge.reconcileSessionPrs` when
   available (falling back to `seedSessionPrs` for lightweight mocks that only
   implement the legacy hook).
@@ -77,12 +78,16 @@ Shell and the daemon status endpoint:
     and `baseRefName` from the fresher side (falling back to the other side
     when absent).
   - **Explicit unbind tombstones vs. unpersisted writes**: When the sidecar is
-    a valid empty list (`{ "prs": [] }`), clear the live entry only when
-    `hasUnpersistedPrWrite` is false. When `hasUnpersistedPrWrite` is true,
-    keep live-only bindings (including across the bind-before-write window or
-    disk write failures) while still merging fresher sidecar snapshots onto
-    matching PRs. Corrupt or unreadable sidecars remain non-destructive and
-    keep `prsUnreadable: true` when no live bindings exist.
+    a valid empty list (`{ "prs": [] }`), clear the live entry only when no
+    unpersisted live write is pending. When one is pending, keep live-only
+    bindings (including across the bind-before-write window or disk write
+    failures) while still merging fresher sidecar snapshots onto matching PRs. An unpersisted metadata unbind (`unbindPr`) records the
+    removed PR's URL-qualified identity so stale sidecars read before the
+    sidecar write lands cannot resurrect it through status reconciliation or
+    `seedSessionPrs` hydration; rebinding the same PR clears its suppression,
+    while a same-number PR in another repository is not suppressed. Corrupt or
+    unreadable sidecars remain non-destructive and keep `prsUnreadable: true`
+    when no live bindings exist.
 - Reconciliation on read is silent: it updates the live entry without bumping
   the session catalog version or publishing SSE metadata events.
 
@@ -165,8 +170,8 @@ Shell and the daemon status endpoint:
 - `seedSessionPrs` preserves its existing no-op semantics when a live entry
   already holds bindings.
 - `GET /session/:id/status` never regresses a newer in-memory PR snapshot or
-  clobbers an unpersisted `PATCH /session/:id/metadata` PR write, and never
-  bumps the session catalog version on read.
+  clobbers an unpersisted `PATCH /session/:id/metadata` PR write (bind or
+  unbind), and never bumps the session catalog version on read.
 - `useBackgroundTasks` makes zero requests when disconnected, without a
   `sessionId`, or when all activity signals (`taskActivityKey`,
   `scheduledTaskActivityKey`, `hasRunningBackgroundTasks`, `refreshTrigger`) are
@@ -181,10 +186,10 @@ Shell and the daemon status endpoint:
    `commentsObservedAt`, checks, unresolved review threads, or terminal state
    (`merged`/`closed`), `GET /session/:id/status` returns the merged fresher
    snapshot instead of the stale in-memory snapshot.
-2. When the live bridge holds a newer snapshot or an unpersisted metadata bind,
-   `GET /session/:id/status` preserves it; when the live entry is already
-   persisted and the sidecar becomes an explicit `{ "prs": [] }` tombstone,
-   `GET /session/:id/status` clears the stale bindings.
+2. When the live bridge holds a newer snapshot or an unpersisted metadata bind
+   or unbind, `GET /session/:id/status` preserves it; when the live entry is
+   already persisted and the sidecar becomes an explicit `{ "prs": [] }`
+   tombstone, `GET /session/:id/status` clears the stale bindings.
 3. Opening a session whose tail window contains no task tool calls
    (`taskActivityKey === ''`) but whose `hasRunningBackgroundTasks` is `true`
    immediately polls `/session/:id/tasks` and renders running tasks; transitioning

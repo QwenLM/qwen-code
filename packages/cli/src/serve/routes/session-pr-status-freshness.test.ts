@@ -249,4 +249,55 @@ describe('GET /session/:id/status PR freshness reconciliation', () => {
     expect(corruptRes.body.prs).toBeUndefined();
     expect(corruptRes.body.prsUnreadable).toBe(true);
   });
+
+  it('does not resurrect an unpersisted unbind when a concurrent status read reconciles the stale sidecar', async () => {
+    const fixedSessionId = '33333333-3333-4333-8333-333333333333';
+    bridge = makeBridge({
+      boundWorkspace: workspaceCwd,
+      channelFactory: async () =>
+        makeChannel({
+          newSessionImpl: () => ({ sessionId: fixedSessionId }),
+        }).channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd });
+    const sidecarPath = new SessionService(
+      workspaceCwd,
+    ).getPrSessionPathForArchiveState(session.sessionId, 'active');
+    const prA = {
+      number: 20427,
+      url: 'https://github.com/QwenLM/qwen-code/pull/20427',
+      createdAt: '2026-12-14T00:00:00.000Z',
+      state: 'open' as const,
+      source: 'create' as const,
+    };
+    const prB = {
+      number: 20428,
+      url: 'https://github.com/QwenLM/qwen-code/pull/20428',
+      createdAt: '2026-12-14T00:00:00.000Z',
+      state: 'open' as const,
+      source: 'create' as const,
+    };
+    await writeSessionPrs(sidecarPath, [prA, prB]);
+    const app = createAppWithRealBridge(bridge);
+    const initial = await request(app)
+      .get(`/session/${session.sessionId}/status`)
+      .set('Host', `127.0.0.1:${PORT}`);
+    expect(initial.status).toBe(200);
+    expect(
+      initial.body.prs?.map((pr: { number: number }) => pr.number),
+    ).toEqual([prA.number, prB.number]);
+
+    // Window between the synchronous live unbind and the awaited sidecar write:
+    // the disk still lists both PRs while the live entry holds only prB.
+    bridge.updateSessionMetadata(session.sessionId, {
+      unbindPr: { number: prA.number },
+    });
+    const during = await request(app)
+      .get(`/session/${session.sessionId}/status`)
+      .set('Host', `127.0.0.1:${PORT}`);
+    expect(during.status).toBe(200);
+    expect(during.body.prs?.map((pr: { number: number }) => pr.number)).toEqual(
+      [prB.number],
+    );
+  });
 });
