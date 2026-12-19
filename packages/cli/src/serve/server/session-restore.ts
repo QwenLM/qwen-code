@@ -726,28 +726,49 @@ export async function restoreSessionCore(options: {
         } else if (isInternalWorkspaceRuntime(runtime)) {
           throw new SessionNotFoundError(sessionId);
         }
-        const location = await assertSessionRestorable(
-          workspaceCwd,
-          restoredStorageSessionId,
-          sessionId,
-          runtime.sessionRuntimeBaseDir,
-          resolveRuntimeWorktreeRootSetting(runtime),
-        );
+        const isLiveConversation = runtime.provenance === 'live-conversation';
+        const [locationResult, metadataResult, sidecarBeforeRestoreResult] =
+          await Promise.allSettled([
+            (async () =>
+              assertSessionRestorable(
+                workspaceCwd,
+                restoredStorageSessionId,
+                sessionId,
+                runtime.sessionRuntimeBaseDir,
+                resolveRuntimeWorktreeRootSetting(runtime),
+              ))(),
+            // Recover the persisted parent lineage so the restored live entry
+            // reports it (the bridge otherwise creates the entry without it, and
+            // status calls would show a restored sub-session as top-level).
+            (async () =>
+              isLiveConversation
+                ? readLoadableLiveConversationMetadata(
+                    restoredStorageSessionId,
+                    sessionService,
+                  )
+                : sessionService.readCreationMetadata(
+                    restoredStorageSessionId,
+                  ))(),
+            (async () =>
+              isLiveConversation
+                ? undefined
+                : readWorktreeSessionStrict(
+                    sessionService.getWorktreeSessionPath(
+                      restoredStorageSessionId,
+                    ),
+                  ))(),
+          ]);
+        if (locationResult.status === 'rejected') {
+          throw locationResult.reason;
+        }
+        const location = locationResult.value;
         if (location === undefined && isInternalWorkspaceRuntime(runtime)) {
           throw new SessionNotFoundError(sessionId);
         }
-        // Recover the persisted parent lineage so the restored live entry
-        // reports it (the bridge otherwise creates the entry without it, and
-        // status calls would show a restored sub-session as top-level).
-        const metadata =
-          runtime.provenance === 'live-conversation'
-            ? await readLoadableLiveConversationMetadata(
-                restoredStorageSessionId,
-                sessionService,
-              )
-            : await sessionService.readCreationMetadata(
-                restoredStorageSessionId,
-              );
+        if (metadataResult.status === 'rejected') {
+          throw metadataResult.reason;
+        }
+        const metadata = metadataResult.value;
         // The reserved standalone source is hidden only on the internal
         // Conversations runtime. Ordinary workspace restores keep
         // loading legacy transcripts that happen to carry the reserved
@@ -790,10 +811,11 @@ export async function restoreSessionCore(options: {
           restoreRequestMetadata.sourceType === 'channel';
         let isPart4AWorktreeRestore = false;
         let part4AWorktreeKey: string | undefined;
-        if (runtime.provenance !== 'live-conversation') {
-          const sidecarBeforeRestore = await readWorktreeSessionStrict(
-            sessionService.getWorktreeSessionPath(restoredStorageSessionId),
-          );
+        if (!isLiveConversation) {
+          if (sidecarBeforeRestoreResult.status === 'rejected') {
+            throw sidecarBeforeRestoreResult.reason;
+          }
+          const sidecarBeforeRestore = sidecarBeforeRestoreResult.value!;
           if (
             requireWorktreeOwnershipMarker &&
             sidecarBeforeRestore.state === 'valid' &&
@@ -1221,11 +1243,25 @@ export async function restoreSessionCore(options: {
         // (fail-closed) and must never fail the load itself.
       }
     }
-    const hydratedDisplayName = await hydrateSessionDisplayName({
-      liveDisplayName: session.displayName,
-      storageSessionId: restoredStorageSessionId,
-      sessionService: createWorkspaceRuntimeSessionService(runtime),
-    });
+    const postRestoreSessionService =
+      createWorkspaceRuntimeSessionService(runtime);
+    const [hydratedDisplayNameResult, recentPromptTerminalsResult] =
+      await Promise.allSettled([
+        (async () =>
+          hydrateSessionDisplayName({
+            liveDisplayName: session.displayName,
+            storageSessionId: restoredStorageSessionId,
+            sessionService: postRestoreSessionService,
+          }))(),
+        (async () =>
+          action === 'load'
+            ? readRecentPromptTerminals(postRestoreSessionService, sessionId)
+            : undefined)(),
+      ]);
+    if (hydratedDisplayNameResult.status === 'rejected') {
+      throw hydratedDisplayNameResult.reason;
+    }
+    const hydratedDisplayName = hydratedDisplayNameResult.value;
     try {
       assertRuntimeGenerationOpen?.();
     } catch (error) {
@@ -1236,14 +1272,15 @@ export async function restoreSessionCore(options: {
       `session ${action}${session.attached ? ' (attached)' : ''}`,
       { sessionId: session.sessionId, clientId: session.clientId },
     );
+    if (recentPromptTerminalsResult.status === 'rejected') {
+      throw recentPromptTerminalsResult.reason;
+    }
     // The load response embeds the replay snapshot inline; redact the
     // skill bodies there just like the SSE egress does (#9234).
-    const restoredSessionService =
-      createWorkspaceRuntimeSessionService(runtime);
     const restoredFollowupSuggestion =
       action === 'load' && !session.hasActivePrompt
         ? await readRestoredFollowupSuggestion({
-            sessionService: restoredSessionService,
+            sessionService: postRestoreSessionService,
             sessionId: session.sessionId,
             storageSessionId: restoredStorageSessionId,
             workspaceCwd: runtime.workspaceCwd,
@@ -1256,9 +1293,7 @@ export async function restoreSessionCore(options: {
         hydratedDisplayName && session.displayName !== hydratedDisplayName
           ? { ...session, displayName: hydratedDisplayName }
           : session,
-        action === 'load'
-          ? await readRecentPromptTerminals(restoredSessionService, sessionId)
-          : undefined,
+        recentPromptTerminalsResult.value,
       ),
       restoredFollowupSuggestion,
     );

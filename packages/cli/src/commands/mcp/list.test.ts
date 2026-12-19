@@ -21,14 +21,15 @@ import { loadMcpApprovals } from '@qwen-code/serve/support/config/mcpApprovals.j
 import {
   createMcpClient,
   createTransport,
-  ExtensionManager,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
   getMCPServerLastError,
-  getStderrTail,
   recordMCPServerLastError,
   removeMCPServerStatus,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { getStderrTail } from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
 import * as mcpEnvResolver from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
-import { recordMCPServerLastError as realRecordLastError } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 
 /** Every server name these cases seed into the real status registry. */
 const SEEDED_SERVER_NAMES = [
@@ -46,6 +47,11 @@ const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const mockRecordMCPServerLastError = vi.hoisted(() => vi.fn());
 const mockGetStderrTail = vi.hoisted(() => vi.fn());
+const realRecordLastErrorHolder = vi.hoisted(() => ({
+  fn: undefined as unknown as (serverName: string, error: string) => void,
+}));
+const realRecordLastError = (serverName: string, error: string): void =>
+  realRecordLastErrorHolder.fn(serverName, error);
 
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
@@ -67,64 +73,79 @@ vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
 vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(),
 }));
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const stderrMod = await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js')
-  >('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js');
-  const statusMod = await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
-  >('@qwen-code/qwen-code-core/tools/mcp-status.js');
-  // Real registry behind a recording spy: stubbing the read would let the write
-  // key and the read key disagree while every assertion stayed green.
-  mockRecordMCPServerLastError.mockImplementation(
-    statusMod.recordMCPServerLastError,
-  );
-  return {
-    createTransport: vi.fn(),
-    createMcpClient: vi.fn(),
-    MCPServerStatus: {
-      CONNECTED: 'CONNECTED',
-      CONNECTING: 'CONNECTING',
-      DISCONNECTED: 'DISCONNECTED',
-    },
-    ExtensionManager: vi.fn(),
-    // Mirrors core's real template so `redundantTimeout`'s prefix match is
-    // exercised against the message production actually records.
-    runWithTimeout: <T>(task: Promise<T>, timeoutMs: number, label: string) =>
-      new Promise<T>((resolve, reject) => {
-        const timer = setTimeout(
-          () =>
-            reject(
-              new Error(
-                `Timed out after ${timeoutMs}ms: ${label}. The MCP server may be hung.`,
-              ),
+vi.mock('@qwen-code/qwen-code-core/tools/mcp-client.js', () => ({
+  createTransport: vi.fn(),
+  createMcpClient: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
+  ExtensionManager: vi.fn(),
+}));
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-status.js',
+  async (importOriginal) => {
+    const statusMod =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >();
+    realRecordLastErrorHolder.fn = statusMod.recordMCPServerLastError;
+    // Real registry behind a recording spy: stubbing the read would let the write
+    // key and the read key disagree while every assertion stayed green.
+    mockRecordMCPServerLastError.mockImplementation(
+      statusMod.recordMCPServerLastError,
+    );
+    return {
+      ...statusMod,
+      MCPServerStatus: {
+        CONNECTED: 'CONNECTED',
+        CONNECTING: 'CONNECTING',
+        DISCONNECTED: 'DISCONNECTED',
+      },
+      recordMCPServerLastError: mockRecordMCPServerLastError,
+    };
+  },
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js',
+  async (importOriginal) => {
+    const stderrMod =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js')
+      >();
+    return {
+      ...stderrMod,
+      getStderrTail: mockGetStderrTail,
+    };
+  },
+);
+vi.mock('@qwen-code/qwen-code-core/tools/mcp-discovery-timeout.js', () => ({
+  // Mirrors core's real template so `redundantTimeout`'s prefix match is
+  // exercised against the message production actually records.
+  runWithTimeout: <T>(task: Promise<T>, timeoutMs: number, label: string) =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              `Timed out after ${timeoutMs}ms: ${label}. The MCP server may be hung.`,
             ),
-          timeoutMs,
-        );
-        task.then(
-          (value) => {
-            clearTimeout(timer);
-            resolve(value);
-          },
-          (error) => {
-            clearTimeout(timer);
-            reject(error);
-          },
-        );
-      }),
-    getErrorMessage: (e: unknown) =>
-      e instanceof Error ? e.message : String(e),
-    isGatedMcpScope: (scope: string | undefined) =>
-      scope === 'project' || scope === 'workspace',
-    getMCPServerLastError: statusMod.getMCPServerLastError,
-    removeMCPServerStatus: statusMod.removeMCPServerStatus,
-    recordMCPServerLastError: mockRecordMCPServerLastError,
-    getStderrTail: mockGetStderrTail,
-    appendStderrContext: stderrMod.appendStderrContext,
-    sanitizeStderrText: stderrMod.sanitizeStderrText,
-    truncateMiddleSafeUtf16: stderrMod.truncateMiddleSafeUtf16,
-  };
-});
+          ),
+        timeoutMs,
+      );
+      task.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    }),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errors.js', () => ({
+  getErrorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+}));
 
 const mockedLoadSettings = loadSettings as Mock;
 const mockedAssembleMcpServers = assembleMcpServers as Mock;

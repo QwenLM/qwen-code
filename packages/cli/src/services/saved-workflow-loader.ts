@@ -31,11 +31,9 @@
  */
 
 import type { Config, SavedWorkflowEntry } from '@qwen-code/qwen-code-core';
-import {
-  listSavedWorkflows,
-  ToolNames,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+import { listSavedWorkflows } from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { ICommandLoader } from './types.js';
 import type {
   CommandContext,
