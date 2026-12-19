@@ -19,7 +19,23 @@ const DEFAULT_MAX_CANDIDATES = 5;
 const MAX_ACTIONS = 3;
 const ACTIONS = new Set(['rerun', 'comment', 'no_action']);
 const DEFLAKE_MARKER = 'qwen-deflake';
-const DEFLAKE_LABELS = ['status/ready-for-agent', 'autofix/approved'];
+// A deflake issue used to be created with only the two autofix labels, and the
+// triage labels arrived in a second round when qwen-triage.yml ran on the
+// `opened` event — on #18696 that was 3.5 minutes after creation. Triage runs
+// either way, so this is not about avoiding it: it is about the issue carrying
+// the same label set as every other deflake issue from the moment it exists,
+// instead of being an outlier for anything that reads it in that window (the
+// autofix loop's scheduled scans among them).
+// `priority/P3` is a placeholder until triage assigns a real one. `scope/*` and
+// `category/*` stay out on purpose — they are per-issue (web-shell, cli, core,
+// ui, development) and triage picks the right pair.
+const DEFLAKE_LABELS = [
+  'type/bug',
+  'scope/testing',
+  'priority/P3',
+  'status/ready-for-agent',
+  'autofix/approved',
+];
 const DEFLAKE_MAX_CHARS = 200;
 
 function timeMs(value) {
