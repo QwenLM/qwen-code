@@ -186,6 +186,7 @@ import {
   mergeModelMetadata,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
+import { readModelBoundary } from './model-selection.js';
 import {
   selectDaemonActiveTodoList,
   selectDaemonPendingPermissions,
@@ -3928,7 +3929,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               client,
             });
           const readRecovery =
-            !canReuseSessionMetadata || !!atLoad.context?.recovery;
+            !canReuseSessionMetadata ||
+            !!atLoad.modelBoundary ||
+            !!atLoad.context?.recovery;
           const recoveryGeneration = readRecovery
             ? advanceSessionRecoveryGeneration(
                 sessionRecoveryGenerationRef.current,
@@ -4129,6 +4132,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   current.supportedCommands === atLoad.supportedCommands
                     ? (supportedCommands ?? current.supportedCommands)
                     : current.supportedCommands,
+                modelBoundary:
+                  context?.state !== undefined
+                    ? readModelBoundary(
+                        activeSession.sessionId,
+                        context.state['modelBoundary'],
+                        current.modelBoundary,
+                      )
+                    : current.modelBoundary?.sessionId ===
+                        activeSession.sessionId
+                      ? current.modelBoundary
+                      : undefined,
                 context: nextContext
                   ? {
                       ...nextContext,

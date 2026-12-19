@@ -919,6 +919,19 @@ describe('sendPrompt client registration recovery', () => {
 });
 
 describe('getConnectionAfterSessionClear', () => {
+  it('drops the cleared session model boundary', () => {
+    const next = getConnectionAfterSessionClear(
+      {
+        status: 'connected',
+        sessionId: 'session-a',
+        workspaceCwd: '/workspace',
+        modelBoundary: { sessionId: 'session-a', revision: 1, id: 'intent' },
+      } as DaemonConnectionState,
+      'session-a',
+    );
+    expect(next.modelBoundary).toBeUndefined();
+  });
+
   it('rechecks the MCP App source before an SDK recovery retry', async () => {
     const resume = createDeferred<Response>();
     let promptCount = 0;

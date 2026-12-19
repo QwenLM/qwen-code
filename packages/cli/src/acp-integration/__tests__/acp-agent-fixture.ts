@@ -629,6 +629,7 @@ async function setupSessionMocks(sessionId: string) {
     ) => {
       const sessionMock = {
         sessionId: createdSessionId,
+        getModelDefaultScope: () => 'User',
         getRecoveryStatusForClient: vi.fn().mockReturnValue({
           kind: 'clean',
           canContinue: false,

@@ -10037,6 +10037,7 @@ class QwenAgent implements Agent {
             .getChatRecordingService()
             ?.getContextSummaryCount?.(),
           authType: config.getAuthType(),
+          modelDefaultScope: session.getModelDefaultScope(),
         },
         models: this.buildAvailableModels(config),
         modes: this.buildModesData(config),

@@ -10,6 +10,53 @@ import {
 } from '../../test/daemon-session-actions';
 
 describe('model catalog refresh races', () => {
+  it('keeps a queued picker change separate from confirmation and cancels by id', async () => {
+    const h = createModelRefreshHarness();
+    const setSessionModel = vi
+      .fn()
+      .mockResolvedValueOnce({
+        _meta: {
+          modelBoundary: { id: 'one', modelId: 'new-model', revision: 1 },
+        },
+      })
+      .mockResolvedValueOnce({ _meta: { modelBoundary: { revision: 2 } } });
+    Object.assign(h.session.client, { setSessionModel });
+    await h.actions.setModel('new-model', {});
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'session-a',
+      'new-model',
+      h.session.clientId,
+      { persistDefault: false, atTurnBoundary: true },
+    );
+    expect(h.getConnection().currentModel).toBe('old-model');
+    expect(h.getConnection().modelBoundary?.id).toBe('one');
+    await h.actions.setModel('new-model', { cancelPending: 'one' });
+    expect(setSessionModel).toHaveBeenLastCalledWith(
+      'session-a',
+      'new-model',
+      h.session.clientId,
+      expect.objectContaining({ cancelPending: 'one', persistDefault: false }),
+    );
+    expect(h.getConnection().modelBoundary?.id).toBeUndefined();
+    expect(h.getConnection().currentModel).toBe('old-model');
+    expect(h.session.setModel).not.toHaveBeenCalled();
+  });
+  it('uses the selected default scope and waits for the exact selector', async () => {
+    const h = createModelRefreshHarness();
+    const setSessionModel = vi.fn().mockResolvedValue({});
+    Object.assign(h.session.client, { setSessionModel });
+    await h.actions.setModel('new-model', { defaultScope: 'User' });
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'session-a',
+      'new-model',
+      h.session.clientId,
+      { persistDefault: true, defaultScope: 'User', atTurnBoundary: true },
+    );
+    expect(h.getConnection().currentModel).toBe('old-model');
+    h.context.state.models = { currentModelId: 'new-model' };
+    await h.actions.setModel('new-model', {});
+    expect(h.getConnection().currentModel).toBe('new-model');
+  });
   it('keeps the old catalog and selection during a failed provider readback', async () => {
     const h = createModelRefreshHarness();
     h.replaceConnection({

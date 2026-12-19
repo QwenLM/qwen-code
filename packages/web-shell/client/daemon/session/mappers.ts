@@ -5,6 +5,7 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
+import { readModelBoundary } from './model-selection.js';
 import {
   getSessionUpdatePayload,
   parseDaemonBackgroundTurn,
@@ -460,6 +461,11 @@ export function applySessionConfigContext(
       ...current,
       ...(mergedModels ? { models: mergedModels } : {}),
       currentModel: models?.currentModel ?? current.currentModel,
+      modelBoundary: readModelBoundary(
+        context.sessionId,
+        context.state['modelBoundary'],
+        current.modelBoundary,
+      ),
       currentMode: mode ?? current.currentMode,
       planExecutionMode:
         mode !== undefined
@@ -803,6 +809,23 @@ export function updateConnectionFromDaemonEvent(
                 : undefined,
         }));
       }
+      break;
+    }
+    case 'model_pending_changed': {
+      const sessionId = getString(getRecord(event.data), 'sessionId');
+      if (sessionId)
+        setConnection((current) =>
+          current.sessionId === sessionId
+            ? {
+                ...current,
+                modelBoundary: readModelBoundary(
+                  sessionId,
+                  event.data,
+                  current.modelBoundary,
+                ),
+              }
+            : current,
+        );
       break;
     }
     case 'model_switched': {

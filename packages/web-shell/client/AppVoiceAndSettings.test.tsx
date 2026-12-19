@@ -727,14 +727,18 @@ describe('App session callbacks', () => {
       mockSessionActions.setModel.mockResolvedValueOnce({
         _meta: { qwenModelSwitch: summary },
       });
-      renderApp();
+      const { rerender } = renderApp();
       await flush();
 
       await act(async () => {
         await testState.latestChatEditorProps?.onSelectModel?.(modelId);
       });
 
-      expect(mockSessionActions.setModel).toHaveBeenCalledWith(modelId);
+      expect(mockSessionActions.setModel).toHaveBeenCalledWith(modelId, {});
+      expect(testState.latestChatEditorProps?.currentModel).not.toBe(modelId);
+      mockConnection.currentModel = modelId;
+      rerender();
+      await flush();
       expect.soft(testState.latestChatEditorProps?.currentModel).toBe(modelId);
       expect(testState.latestChatEditorProps?.availableModels).toEqual([
         { id: modelId, label: 'Auto' },
@@ -743,7 +747,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('updates the selected model without dispatching confirmation when the label is unavailable', async () => {
+  it('does not mark an unconfirmed selection current when the label is unavailable', async () => {
     mockConnection.models = [{ id: 'default(openai)' }];
     mockSessionActions.setModel.mockResolvedValueOnce({
       _meta: {
@@ -762,8 +766,11 @@ describe('App session callbacks', () => {
       await testState.latestChatEditorProps?.onSelectModel?.('default(openai)');
     });
 
-    expect(mockSessionActions.setModel).toHaveBeenCalledWith('default(openai)');
-    expect(testState.latestChatEditorProps?.currentModel).toBe(
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith(
+      'default(openai)',
+      {},
+    );
+    expect(testState.latestChatEditorProps?.currentModel).not.toBe(
       'default(openai)',
     );
     expect(mockStore.dispatch).not.toHaveBeenCalled();

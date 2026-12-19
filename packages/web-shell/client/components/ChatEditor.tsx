@@ -192,6 +192,8 @@ import {
 } from './ui/popover';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Button } from './ui/button';
+import { guardModelItems, useModelScope } from './ModelScope';
+import type { ModelSelection, ModelScopeState } from './ModelScope';
 import { Switch } from './ui/switch';
 import {
   Dialog,
@@ -417,7 +419,11 @@ interface ChatEditorProps {
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onSelectMode?: (mode: string) => void;
-  onSelectModel?: (model: string) => SelectionResult;
+  modelScope?: ModelScopeState;
+  onSelectModel?: (
+    model: string,
+    selection?: ModelSelection,
+  ) => SelectionResult;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -848,8 +854,10 @@ function ToolbarPopover({
   modelPicker,
   pickerContext,
   hover,
+  scopeControl,
 }: {
   hover?: ReturnType<typeof useComposerHover>['hover']['model'];
+  scopeControl?: ReactNode;
   open: boolean;
   items: DropdownItem[];
   activeId: string;
@@ -1055,6 +1063,7 @@ function ToolbarPopover({
         </div>
       )}
       {pickerHeader}
+      {scopeControl}
       <ModelShortcutRows
         items={visibleItems}
         recentChoices={
@@ -1944,6 +1953,7 @@ export const ChatEditor = memo(
       modelHealthById,
       onRefreshModelHealth,
       modelPickerScope,
+      modelScope,
       modelShortcutsKey,
       modelRoutes,
       availableModels = [],
@@ -2697,12 +2707,28 @@ export const ChatEditor = memo(
     useEffect(() => {
       if (modelDropdownOpen) void onRefreshModelHealthRef.current?.();
     }, [modelDropdownOpen]);
+    const rowBlocked = Boolean(modelScope?.busy && !modelScope.pending);
+    const shortcutItems = useModelShortcuts(
+      onSelectModel ? modelShortcutsKey : undefined,
+      availableModels,
+      unavailableModels,
+      modelRoutes,
+    );
+    const modelItems = guardModelItems(shortcutItems, rowBlocked, currentModel);
+    const { scopeControl, selectModel, pendingModel } = useModelScope(
+      modelScope,
+      modelPickerScope,
+      modelDropdownOpen,
+      onSelectModel,
+      modelItems,
+      modelControlsDisabled,
+    );
     const choices = useComposerEffort({
       scope: pickerContext,
       currentModel,
       reasoning,
       disabled: modelControlsDisabled,
-      onModel: onSelectModel,
+      onModel: selectModel,
       onEffort: onSelectReasoningEffort,
       open: modelDropdownOpen,
       close: () => {
@@ -3009,12 +3035,6 @@ export const ChatEditor = memo(
     }, [showWorkflowChip, handOffChipFocus]);
     const showModelAction = showToolbarAction('model');
     const showCommandAction = showToolbarAction('commands');
-    const modelItems = useModelShortcuts(
-      onSelectModel ? modelShortcutsKey : undefined,
-      availableModels,
-      unavailableModels,
-      modelRoutes,
-    );
 
     const handleModeSelect = useCallback(
       (modeId: string) => {
@@ -3038,11 +3058,13 @@ export const ChatEditor = memo(
     const handleModelSelect = (modelId: string, source?: 'sheet') => {
       if (
         modelControlsDisabled ||
+        rowBlocked ||
         choices.busy ||
-        modelItems.some((item) => item.id === modelId && item.disabled)
-      )
+        modelItems.some((item) => item.id === modelId && item.disabled) ||
+        (source === 'sheet' && modelId === currentModel)
+      ) {
         return;
-      if (source === 'sheet' && modelId === currentModel) return;
+      }
       void choices.selectModel(modelId);
       if (source !== 'sheet') {
         setModelDropdownOpen(false);
@@ -4223,7 +4245,7 @@ export const ChatEditor = memo(
               hover={hover.model}
               open={modelDropdownOpen}
               items={modelItems}
-              modelRefresh={modelRefresh}
+              modelRefresh={modelScope?.busy ? undefined : modelRefresh}
               modelHealthById={modelHealthById}
               onConnectModel={onConnectModel}
               activeId={currentModel}
@@ -4231,9 +4253,10 @@ export const ChatEditor = memo(
                 setModelDropdownOpen(open);
                 if (open) {
                   setModeDropdownOpen(false);
-                  void modelRefresh?.refresh?.();
+                  if (!modelScope?.busy) void modelRefresh?.refresh?.();
                 }
               }}
+              scopeControl={scopeControl}
               onSelect={handleModelSelect}
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
@@ -4745,6 +4768,7 @@ export const ChatEditor = memo(
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
       >
+        {pendingModel}
         {renderFirstTasks &&
           welcomeComposer &&
           !disabled &&

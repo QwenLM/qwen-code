@@ -1010,4 +1010,35 @@ describe('ChatEditor mobile sheet and context placement', () => {
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
     expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
   });
+
+  it('keeps pinned models blocked while legacy busy without a pending intent', () => {
+    const props: ChatEditorRenderProps = {
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [{ id: 'model-a' }, { id: 'model-b' }],
+      modelShortcutsKey: 'qwen:model-shortcuts:busy',
+      onSelectModel: vi.fn(),
+    };
+    const container = renderChatEditor(props);
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
+        .click(),
+    );
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!
+        .parentElement!.querySelector<HTMLButtonElement>(
+          '[data-model-favorite]',
+        )!
+        .click(),
+    );
+    rerenderChatEditor(container, { ...props, modelScope: { busy: true } });
+    const pinned = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="model-b"]',
+    )!;
+    expect(pinned.getAttribute('aria-disabled')).toBe('true');
+    act(() => pinned.click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
+  });
 });

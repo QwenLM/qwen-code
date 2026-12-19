@@ -146,6 +146,8 @@ describe('ChatEditor model route health UI', () => {
     currentModel: string;
     modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
     onRefreshModelHealth?: () => void;
+    modelRefresh?: Parameters<typeof ChatEditor>[0]['modelRefresh'];
+    modelScope?: Parameters<typeof ChatEditor>[0]['modelScope'];
   }) {
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -168,6 +170,8 @@ describe('ChatEditor model route health UI', () => {
               onSelectModel={vi.fn()}
               modelHealthById={options.modelHealthById}
               onRefreshModelHealth={options.onRefreshModelHealth}
+              modelRefresh={options.modelRefresh}
+              modelScope={options.modelScope}
             />
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,
@@ -451,5 +455,29 @@ describe('ChatEditor model route health UI', () => {
     expect(
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
+  });
+
+  it('suppresses model refresh and its error while busy', () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const host = renderEditor({
+      currentModel: 'ds-slow-403',
+      modelRefresh: {
+        refresh,
+        refreshing: false,
+        error: 'boom',
+      } as unknown as Parameters<typeof ChatEditor>[0]['modelRefresh'],
+      modelScope: { busy: true },
+    });
+    const modelBtn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-model-button]',
+    )!;
+    act(() => {
+      modelBtn.click();
+    });
+    expect(
+      host.querySelector('[data-web-shell-toolbar-popover]'),
+    ).not.toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 });

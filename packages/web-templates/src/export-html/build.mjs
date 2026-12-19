@@ -654,6 +654,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,220
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
 // Re-track with the same 713 / 1,713 margins.
+// Merging main cb63fb1e2c70 on top of the Web Shell model-scope slice (four
+// model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
+// slice's component modules staying out of the document entry) measures
+// 2,176,214 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,159),
+// +1,994 over the 2,174,220 row above. Third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
 // Merging main 5e03aefe1085 (through #20553 composer compression strip and
 // #21320) with this PR's compression feedback/cancel work — unifying the S1
 // feedback layer with the S2 cancelCompress engine and keeping both the
@@ -661,10 +667,23 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,175,830 injected JS bytes on Node 22.23.4 x64 (component CSS
 // 2,017,014). The FORBIDDEN_DOCUMENT_INPUTS guard passes; re-track with the
 // same 713 / 1,713 margins.
+// Merging main 021bb0a9974d (through #20570 manual compression feedback/cancel
+// and #21281 CLI Git guard) on top of the Web Shell model-scope slice (four
+// model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
+// slice's component modules staying out of the document entry) measures
+// 2,176,421 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,014),
+// +591 over the 2,175,830 row above. Third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
 // Keep the higher main 5e4f5f11656 measurement of 2,175,911 JS bytes on
 // Node 22.24.0. The nightly version added 26 bytes, taking #21393 four
 // bytes over the former 2,175,933 ceiling.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_911;
+// Merging main babde7e5d8fb on top of the Web Shell model-scope slice (four
+// model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
+// slice's component modules staying out of the document entry) measures
+// 2,176,419 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,861),
+// +508 over the 2,175,911 row above. Third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_176_419;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

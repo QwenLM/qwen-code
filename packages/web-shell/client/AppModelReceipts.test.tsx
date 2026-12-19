@@ -149,4 +149,57 @@ describe('composer selection receipts', () => {
     }
     expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
   });
+
+  it('returns queued without marking a next-turn switch current', async () => {
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {},
+    };
+    mockConnection.currentModel = 'model-a';
+    mockSessionActions.setModel.mockResolvedValueOnce({
+      _meta: {
+        modelBoundary: {
+          revision: 1,
+          id: 'pending-1',
+          modelId: 'model-b',
+          defaultScope: 'Workspace',
+        },
+      },
+    });
+    renderApp();
+    await flush();
+
+    await act(async () => {
+      expect(
+        await testState.latestChatEditorProps?.onSelectModel?.('model-b', {
+          defaultScope: 'Workspace',
+        }),
+      ).toBe('queued');
+    });
+    expect(mockSessionActions.setModel).toHaveBeenLastCalledWith('model-b', {
+      defaultScope: 'Workspace',
+    });
+    expect(testState.latestChatEditorProps?.currentModel).toBe('model-a');
+  });
+
+  it('routes a /model argument command through the session-only boundary request', async () => {
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {},
+    };
+    mockConnection.currentModel = 'model-a';
+    renderApp();
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/model model-b');
+      await flush();
+    });
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('model-b', {});
+    expect(testState.latestChatEditorProps?.currentModel).toBe('model-a');
+  });
 });

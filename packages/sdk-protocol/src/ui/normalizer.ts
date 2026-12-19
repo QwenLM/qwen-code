@@ -136,6 +136,8 @@ export function normalizeDaemonEvent(
             'Model switch failed (no details available)',
         },
       ];
+    case 'model_pending_changed':
+      return [];
     case 'session_died': {
       // Hoist `asDaemonErrorKind` to a const — original
       // double-eval walked the record + Set twice per event.

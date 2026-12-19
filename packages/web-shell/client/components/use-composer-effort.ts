@@ -4,15 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 import type { DaemonReasoningControls } from '@qwen-code/web-shell/daemon-react-sdk';
 
-export type SelectionResult = void | boolean | Promise<void | boolean>;
+export type SelectionResult =
+  | void
+  | boolean
+  | 'queued'
+  | Promise<void | boolean | 'queued'>;
 export type EffortSelectOptions =
   | 'toggle'
   | { dismiss?: boolean; source?: 'toggle' };
 type Choice = { id: string; effort: ReasoningSelection };
+const PENDING_CONFIRM_TIMEOUT_MS = 1000;
 
 export function reasoningPreviewSupports(
   reasoning: DaemonReasoningControls,
@@ -128,6 +139,7 @@ export function useComposerEffort({
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<{
     id: string;
+    sourceModel: string;
     effort?: ReasoningSelection;
     token: symbol;
   }>();
@@ -193,8 +205,14 @@ export function useComposerEffort({
       const result = onModel(id);
       const success = result instanceof Promise ? await result : result;
       if (request.current !== token) return;
+      if (success === 'queued') {
+        request.current = null;
+        setBusy(false);
+        close();
+        return;
+      }
       if (success !== false) {
-        setPending({ id, effort, token });
+        setPending({ id, sourceModel: currentModel, effort, token });
         return;
       }
     } catch {
@@ -207,10 +225,20 @@ export function useComposerEffort({
   // Read the committed target's controls and callback, never the previous render's.
   useLayoutEffect(() => {
     if (!pending || pending.token !== request.current) return;
+    if (currentModel !== pending.id) {
+      // The displayed model can trail the confirmed connection state by one
+      // layout pass. Hold the pending effort until the prop catches up, but
+      // release it once the target moves elsewhere or the control is disabled.
+      if (!disabled && currentModel === pending.sourceModel) return;
+      request.current = null;
+      setPending(undefined);
+      setBusy(false);
+      return;
+    }
     request.current = null;
     setPending(undefined);
     setBusy(false);
-    if (currentModel !== pending.id || disabled) return;
+    if (disabled) return;
     if (!pending.effort) {
       if (reasoning) {
         remember(key, {
@@ -227,6 +255,18 @@ export function useComposerEffort({
     }
     void selectEffort(pending.effort);
   }, [pending, currentModel, reasoning, disabled, selectEffort, key, close]);
+
+  useEffect(() => {
+    if (!pending || pending.token !== request.current) return;
+    if (currentModel === pending.id) return;
+    const timer = setTimeout(() => {
+      if (request.current !== pending.token) return;
+      request.current = null;
+      setPending(undefined);
+      setBusy(false);
+    }, PENDING_CONFIRM_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [pending, currentModel]);
   const active = reasoning?.enabled ? reasoning.effort : 'none';
   return {
     busy,

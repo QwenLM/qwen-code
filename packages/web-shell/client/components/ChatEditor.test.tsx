@@ -549,6 +549,7 @@ interface ChatEditorRenderProps
     | 'workflowModePending'
     | 'onWorkflowModeChange'
     | 'modelPickerScope'
+    | 'modelScope'
     | 'onCollapseComposer'
   > {
   composerTags?: WebShellComposerTag[];
@@ -10641,5 +10642,34 @@ describe('ChatEditor composerIntegrations boundary', () => {
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
 
     slot.remove();
+  });
+});
+
+describe('ChatEditor legacy busy model guard', () => {
+  it('disables model rows while busy without a pending intent', () => {
+    const onSelectModel = vi.fn();
+    const c = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'qwen-plus',
+      availableModels: [{ id: 'qwen-plus' }, { id: 'qwen-max' }],
+      modelScope: { busy: true },
+      onSelectModel,
+    });
+    act(() => {
+      c.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )?.click();
+    });
+    const row = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="qwen-max"]',
+    )!;
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    const active = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="qwen-plus"]',
+    )!;
+    expect(active.getAttribute('aria-disabled')).toBeNull();
+    expect(active.getAttribute('aria-pressed')).toBe('true');
+    act(() => row.click());
+    expect(onSelectModel).not.toHaveBeenCalled();
   });
 });

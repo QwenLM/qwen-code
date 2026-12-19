@@ -324,6 +324,10 @@ import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
+  isQueuedModelSwitch,
+  useModelScopeProps,
+} from './components/ModelScope';
+import {
   mapRestoredInputAnnotationsAfterTextChange,
   resolveComposerSubmission,
   type ContinuationDraft,
@@ -23304,11 +23308,10 @@ export function App({
               }
               const owner = sessionOwnerGuard.capture();
               sessionActions
-                .setModel(modelArg)
+                .setModel(modelArg, {})
                 .then(() => {
                   if (!owner.isCurrent()) return;
                   recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
-                  setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
                   if (!owner.isCurrent()) return;
@@ -24223,7 +24226,6 @@ export function App({
       selectedLanguage,
       modelShortcutsKey,
       modelRoutes,
-      setPendingModel,
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
@@ -25246,7 +25248,10 @@ export function App({
     composerPlaceholders?.[composerPlaceholderState];
 
   const handleModelSelect = useCallback(
-    (modelId: string) => {
+    (
+      modelId: string,
+      selection?: Parameters<DaemonSessionActions['setModel']>[1],
+    ) => {
       if (sessionWriteBlockedRef.current) return false;
       if (!connectionRef.current.sessionId) {
         selectWelcomeModel(modelId);
@@ -25260,17 +25265,18 @@ export function App({
       const modelActionToken = ++modelActionTokenRef.current;
       setModelActionBusy(true);
       return sessionActions
-        .setModel(modelId)
-        .then(() => {
+        .setModel(modelId, selection ?? {})
+        .then((result) => {
           if (
             !owner.isCurrent() ||
             modelActionTokenRef.current !== modelActionToken
           ) {
             return false;
           }
-          recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-          setPendingModel(modelId);
-          return true;
+          if (!selection?.cancelPending) {
+            recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+          }
+          return isQueuedModelSwitch(result) ? 'queued' : true;
         })
         .catch((error: unknown) => {
           if (owner.isCurrent()) reportError(error, t('model.switch'));
@@ -25286,7 +25292,6 @@ export function App({
       reportError,
       sessionActions,
       sessionOwnerGuard,
-      setPendingModel,
       selectWelcomeModel,
       modelShortcutsKey,
       modelRoutes,
@@ -27590,6 +27595,12 @@ export function App({
     messageListRef,
     artifactPanelFullscreen || useFloatingArtifactPanel,
     closeArtifactPanel,
+  );
+
+  const modelScopeProps = useModelScopeProps(
+    connection,
+    streamingState !== 'idle' || sessionHasActivePrompt,
+    modelActionBusy || sessionWriteBlocked,
   );
 
   const embeddedChatPaneProps = {
@@ -31287,7 +31298,9 @@ export function App({
                               ? () => setShowAuthDialog(true)
                               : undefined,
                           modelPickerScope,
-                          modelShortcutsKey, modelRoutes,
+                          ...(!managedMode ? modelScopeProps : {}),
+                          modelShortcutsKey,
+                          modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,

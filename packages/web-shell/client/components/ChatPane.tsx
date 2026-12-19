@@ -61,6 +61,7 @@ import { MonitorDetailsProvider } from '../monitorDetailsContext';
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
 import { useI18n } from '../i18n';
 import { getWorkflowModeMessages } from './workflow-mode-messages';
+import { isQueuedModelSwitch, useModelScopeProps } from './ModelScope';
 import {
   McpAppReadOnlyContext,
   McpAppVisibilityContext,
@@ -2297,14 +2298,19 @@ export function ChatPane({
     [modelPickerScope],
   );
   const handleSelectModel = useCallback(
-    async (modelId: string) => {
+    async (
+      modelId: string,
+      selection?: Parameters<DaemonSessionActions['setModel']>[1],
+    ) => {
       if (!connectionRef.current.sessionId) return false;
       const owner = sessionOwnerGuard.capture();
       try {
-        await actions.setModel(modelId);
+        const result = await actions.setModel(modelId, selection ?? {});
         if (!owner.isCurrent()) return false;
-        recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-        return true;
+        if (!selection?.cancelPending) {
+          recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+        }
+        return isQueuedModelSwitch(result) ? 'queued' : true;
       } catch (error) {
         if (owner.isCurrent()) reportError(error, 'Failed to switch model');
         return false;
@@ -2603,6 +2609,11 @@ export function ChatPane({
     workspace.client,
     workspace.workspaceCwd,
   ]);
+
+  const modelScopeControlProps = useModelScopeProps(
+    connection,
+    streamingState !== 'idle' || sessionHasActivePrompt,
+  );
 
   return (
     <section
@@ -3100,6 +3111,7 @@ export function ChatPane({
                       onRefreshModelHealth: refreshModelHealth,
                       availableModels,
                       modelPickerScope,
+                      ...modelScopeControlProps,
                       modelShortcutsKey,
                       modelRoutes,
                       unavailableModels,

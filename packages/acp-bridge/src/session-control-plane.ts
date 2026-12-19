@@ -49,6 +49,7 @@ import {
   type SessionTitleSuggestionDeps,
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
+import { ModelTurnBoundary } from './model-turn-boundary.js';
 import { forwardPrompt } from './channel-connection.js';
 import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
@@ -976,6 +977,7 @@ interface SessionEntry {
    * swallowed at the tail like `promptQueue`.
    */
   modelChangeQueue: Promise<void>;
+  modelBoundary: ModelTurnBoundary;
   /**
    * True while the bridge is driving a model roundtrip
    * (`setSessionModel` / `applyModelServiceId`) for this session. The
@@ -1758,6 +1760,7 @@ const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
   'prompt_cancelled',
   'model_switched',
   'model_switch_failed',
+  'model_pending_changed',
   'approval_mode_changed',
   'language_changed',
   'session_metadata_updated',
@@ -3697,6 +3700,7 @@ export function createSessionControlPlane(
     delete entry.activePromptOriginatorClientId;
     if (entry.promptActive) {
       entry.promptActive = false;
+      entry.modelBoundary.drain(entry);
       activePromptCounter--;
       entry.sessionLastSeenAt = Date.now();
       touchActivity(entry);
@@ -5110,6 +5114,7 @@ export function createSessionControlPlane(
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
         statusCache.invalidateContextAndStats(entry.events);
+        entry.modelBoundary.drain(entry);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
       },
@@ -5133,6 +5138,7 @@ export function createSessionControlPlane(
           return false;
         if (preceding && preceding.promptId === afterPromptId)
           await preceding.promise;
+        await entry.modelBoundary.waitForApplying();
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||
@@ -6355,6 +6361,7 @@ export function createSessionControlPlane(
     // wedges the HTTP handler for 10s.
     const transportClosed = getTransportClosedReject(entry);
     const work = entry.modelChangeQueue.then(async () => {
+      entry.modelBoundary.clearPending(entry);
       // A1: mark a bridge-driven model roundtrip so the agent's
       // `current_model_update` extNotification (this path also drives
       // `Session.setModel`, which emits it) is suppressed by the demux —
@@ -7572,6 +7579,7 @@ export function createSessionControlPlane(
       settledMidTurnMessageIds: [],
       promotedMidTurnMessageIds: [],
       modelChangeQueue: Promise.resolve(),
+      modelBoundary: new ModelTurnBoundary(),
       approvalModeQueue: Promise.resolve(),
       modelPublishGeneration: 0,
       approvalModePublishGeneration: 0,
@@ -12296,6 +12304,7 @@ export function createSessionControlPlane(
                   }
                   return copy;
                 })();
+                await entry.modelBoundary.waitForApplying();
                 // Resolving attachments can yield; a quarantine that began
                 // meanwhile still refuses the prompt before it is sent.
                 assertChannelAdmitsPrompts(entry);
@@ -15062,7 +15071,7 @@ export function createSessionControlPlane(
     async getSessionContextStatus(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      return statusCache.read(sessionId, 'context', async () =>
+      const status = await statusCache.read(sessionId, 'context', async () =>
         modelSwitch.guardedContext(
           entry,
           await requestSessionStatus<ServeSessionContextStatus>(
@@ -15071,6 +15080,11 @@ export function createSessionControlPlane(
           ),
         ),
       );
+      if (byId.get(sessionId) !== entry) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      const modelBoundary = entry.modelBoundary.snapshot();
+      return { ...status, state: { ...status.state, modelBoundary } };
     },
 
     async getConfirmedSessionContextStatus(sessionId) {
@@ -15713,6 +15727,21 @@ export function createSessionControlPlane(
         entry,
         context?.clientId,
       );
+      if (ModelTurnBoundary.requested(req)) {
+        return entry.modelBoundary.run(
+          entry,
+          req,
+          originatorClientId,
+          context,
+          () => {
+            assertLivePromptEntry(sessionId, entry);
+            if (entry.closing) throw new SessionNotFoundError(sessionId);
+            assertChannelAdmitsPrompts(entry);
+          },
+          (change, source) =>
+            bridgeApi.setSessionModel(sessionId, change, source),
+        );
+      }
       const persistDefault =
         req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
       const normalized: SetSessionModelRequest = {
@@ -15760,6 +15789,7 @@ export function createSessionControlPlane(
       // signal for `unstable_setSessionModel`.
       const transportClosed = getTransportClosedReject(entry);
       const apply = async (track: (call: Promise<unknown>) => void) => {
+        entry.modelBoundary.clearPending(entry);
         // A1: suppress the agent's current_model_update notification (this
         // path drives Session.setModel, which emits it) while the bridge
         // owns the change. Publish the authoritative model_switched INSIDE

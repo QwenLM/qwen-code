@@ -1652,6 +1652,10 @@ test('opens slash menu, resume dialog, model dialog, and theme dialog @smoke', a
   expect(modelRequest.path).toBe(`/session/${resumedSessionId}/model`);
   expect(requestBodyRecord(modelRequest)).toEqual({
     modelId: 'qwen-test-alt',
+    _meta: {
+      'qwen.session.modelPersistDefault': false,
+      modelAtTurnBoundary: true,
+    },
   });
 
   await page.reload();
