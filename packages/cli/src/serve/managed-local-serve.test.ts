@@ -45,6 +45,7 @@ vi.mock('./managed-local-runtime.js', () => ({
     java: '/package/jre/bin/java',
     serverJar: '/package/server.jar',
     cliEntry: '/package/cli.js',
+    serverSha256: 'f'.repeat(64),
   }),
 }));
 vi.mock('./managed-local-state.js', () => ({
@@ -287,6 +288,7 @@ describe('Managed local startup supervision', () => {
       const release = vi.fn(async () => {});
       const close = vi.fn(async () => {});
       const children: ChildProcess[] = [];
+      const killOrder: number[] = [];
       const state = {
         installationId: 'installation',
         publicToken: 'public',
@@ -326,12 +328,14 @@ describe('Managed local startup supervision', () => {
         release,
       });
       mocks.spawn.mockImplementation((_command, _args, options) => {
-        const pid = 123_456 + children.length;
+        const index = children.length;
+        const pid = 123_456 + index;
         const child = Object.assign(new EventEmitter(), {
           pid,
           exitCode: null as number | null,
           signalCode: null as NodeJS.Signals | null,
           kill: vi.fn(() => {
+            killOrder.push(index);
             Object.assign(child, { signalCode: 'SIGTERM' });
             child.emit('exit', null, 'SIGTERM');
             return true;
@@ -390,6 +394,7 @@ describe('Managed local startup supervision', () => {
         expect(release).toHaveBeenCalledOnce();
         expect(mocks.openState).toHaveBeenCalledWith(undefined, {
           serverJarPath: '/package/server.jar',
+          runtimeFingerprint: `sha256:${'f'.repeat(64)}`,
         });
         expect(markStartupReady).toHaveBeenCalledTimes(1);
         expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
@@ -471,6 +476,9 @@ describe('Managed local startup supervision', () => {
           ],
         ).toEqual(models);
         expect(children[0].kill).toHaveBeenCalledWith('SIGTERM');
+        if (interruption === 'termination signal') {
+          expect(killOrder).toEqual([0, 1]);
+        }
         expect(mocks.stdout.mock.calls.flat().join('\n')).not.toContain(
           'WebShell:',
         );
