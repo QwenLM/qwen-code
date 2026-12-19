@@ -15,15 +15,18 @@ import {
   type WebShellSettingsOptions,
 } from '../settings';
 import type { SettingsScope, WebShellRoute } from '../utils/navigationUrl';
+import { hasManagedAppMarker } from '../utils/managed-app-marker';
 
 export function resolveSettingsCrossLinkGates({
   settingsAvailable,
   managedMode,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
   hostFooter,
   settingsPresentation,
 }: {
   settingsAvailable: boolean;
   managedMode: boolean;
+  managedLocalOpsEnabled?: boolean;
   hostFooter: false | { items?: readonly string[] } | undefined;
   settingsPresentation: WebShellSettingsOptions | undefined;
 }): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
@@ -34,7 +37,8 @@ export function resolveSettingsCrossLinkGates({
       settingsAvailable &&
       footerAllowed('settings') &&
       isItemVisible('builtin:local-control', settingsPresentation),
-    canOpenDaemonStatus: !managedMode && footerAllowed('daemonStatus'),
+    canOpenDaemonStatus:
+      (!managedMode || managedLocalOpsEnabled) && footerAllowed('daemonStatus'),
   };
 }
 

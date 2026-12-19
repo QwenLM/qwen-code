@@ -237,8 +237,9 @@ describe('acp-bridge-routed core subpaths bundle from the core src tree', () => 
 
 // The core subpath specifiers the bundle reaches through @qwen-code/sdk —
 // transcriptRecords from daemon/ui/chat-record-transcript.ts, pulled in via
-// the cli tsconfig `@qwen-code/sdk/*` mapping (cli sources such as
-// ui/utils/export/export-transcript-document.ts import
+// the `@qwen-code/sdk/*` mapping of the cli and serve tsconfigs (cli sources
+// such as acp-integration/session/acp-display-translation-rows.ts and serve's
+// support/ui/utils/export/export-transcript-document.ts import
 // `@qwen-code/sdk/daemon/transcript`). mainBuild passes no `tsconfig`
 // option, so the shipped bundle resolves these by discovering
 // packages/sdk-typescript/tsconfig.json per importing file — a guard arm
@@ -394,6 +395,8 @@ const expectedServeSrcTargets = {
     'packages/core/src/utils/debugLogger.ts',
   '@qwen-code/qwen-code-core/utils/envVarResolver.js':
     'packages/core/src/utils/envVarResolver.ts',
+  '@qwen-code/qwen-code-core/utils/gitUtils.js':
+    'packages/core/src/utils/gitUtils.ts',
   '@qwen-code/qwen-code-core/utils/input-history.js':
     'packages/core/src/utils/input-history.ts',
   '@qwen-code/qwen-code-core/utils/internalPromptIds.js':
@@ -404,6 +407,8 @@ const expectedServeSrcTargets = {
     'packages/core/src/utils/partUtils.ts',
   '@qwen-code/qwen-code-core/utils/retryContext.js':
     'packages/core/src/utils/retryContext.ts',
+  '@qwen-code/qwen-code-core/utils/schemaValidator.js':
+    'packages/core/src/utils/schemaValidator.ts',
   '@qwen-code/qwen-code-core/utils/terminalSafe.js':
     'packages/core/src/utils/terminalSafe.ts',
 };
