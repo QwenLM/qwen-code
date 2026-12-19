@@ -273,7 +273,7 @@ it('times a queued message joining a hosted turn up to the first text of the nex
       },
     }),
   );
-  expect(claims).toBe(4);
+  expect(claims).toBe(3);
   // The fixture server also answers the store calls.
   const models = requests.filter((request) => request.messages);
   expect(models).toHaveLength(2);
@@ -297,17 +297,13 @@ it('times a queued message joining a hosted turn up to the first text of the nex
   const times = Object.values<number>(timing.marks);
   expect(times).toEqual([...times].sort((a, b) => a - b));
   expect(timing.store).toEqual(
-    [
-      '/user-messages:claim',
-      '/assistant',
-      '/guidance',
-      '/user-messages:claim',
-      '/transactions',
-    ].map((call) => ({
-      call: `POST ${call}`,
-      at: expect.any(Number),
-      ms: expect.any(Number),
-    })),
+    ['/user-messages:claim', '/assistant', '/guidance', '/transactions'].map(
+      (call) => ({
+        call: `POST ${call}`,
+        at: expect.any(Number),
+        ms: expect.any(Number),
+      }),
+    ),
   );
 });
 

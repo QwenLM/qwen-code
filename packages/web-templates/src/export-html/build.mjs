@@ -5,6 +5,10 @@ import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import { findUnexpectedImportMeta } from './import-meta-guard.mjs';
+import {
+  countSubstringOccurrences,
+  evaluateDocumentRuntimeBudget,
+} from './runtime-budget.mjs';
 import { TRANSCRIPT_CSS_ENTRY_FILTER } from './transcript-css-entry.mjs';
 
 const assetsDir = dirname(fileURLToPath(import.meta.url));
@@ -661,7 +665,54 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,175,830 injected JS bytes on Node 22.23.4 x64 (component CSS
 // 2,017,014). The FORBIDDEN_DOCUMENT_INPUTS guard passes; re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_830;
+// Keep the higher main 5e4f5f11656 measurement of 2,175,911 JS bytes on
+// Node 22.24.0. The nightly version added 26 bytes, taking #21393 four
+// bytes over the former 2,175,933 ceiling.
+// Merging main f2f7374f503a, which carries the rows above, with this PR's
+// remote-connection diagnostics i18n keys (EN in i18n.tsx, ZH-CN in
+// i18n-zh-cn.ts, both inlined into the transcript export) measures 2,174,965
+// injected JS bytes on Node 26.12.1 (component CSS 2,016,787; forbidden-input
+// guard passes). Re-track with the same 713 / 1,713 margins.
+// Merging main 70193acd5036 (through #21322's live-discovery fixture fix and
+// the wave-4 core-barrel migration) measures 2,174,836 injected JS bytes on
+// Node 26.12.1 (component CSS 2,016,849), -129 under the 2,174,965 row because
+// main shrank both arms. Re-track with the same 713 / 1,713 margins.
+// Merging main 67a30d848534 (20 commits, zero overlap with this PR's 25 files)
+// measures 2,174,801 injected JS bytes on Node 26.12.1 (component CSS
+// 2,017,159), -35 under the 2,174,836 row. Re-track with the same 713 / 1,713
+// margins.
+// Merging main 37cfe766aaae (through #20957's PR-watch health labels) measures
+// 2,177,483 injected JS bytes on Node 26.12.1 (component CSS 2,017,159). The
+// +2,682 growth over the 2,174,801 row is main's (main's own recorded 2,174,220
+// was stale and main itself exceeds its ceiling). The renderer does inline the
+// translation table: reverse-applying this PR's i18n net diff on the merged
+// head measured 2,175,707, so this PR's keys contribute 1,776 bytes (an earlier
+// note claiming 0 bytes came from a scratch control whose symlinked node_modules
+// resolved workspace packages into this tree). Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 2756126b48e2 (32 commits) with this PR measures 2,177,687
+// injected JS bytes on Node 26.12.1 (component CSS 2,017,159); reverse-applying
+// this PR's i18n net diff on this merged head measures 2,175,911, again a
+// 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 225788e7a341 (12 commits, including #20570's compression
+// feedback/cancel work) with this PR measures 2,177,750 injected JS bytes on
+// Node 26.12.1 (component CSS 2,017,014); reverse-applying this PR's i18n net
+// diff on this merged head measures 2,175,974, again a 1,776-byte contribution
+// from this PR's keys. Re-track with the same 713 / 1,713 margins.
+// Merging main 243f26e6195b (9 commits, including #21380's sidebar palette
+// polish and #21394's nightly budget refresh) with this PR measures 2,177,748
+// injected JS bytes on Node 26.12.1 (component CSS 2,017,537); reverse-applying
+// this PR's i18n net diff on this merged head measures 2,175,972, again a
+// 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
+// 1,713 margins.
+// Merging main b953622852f2 (24 commits, including #21185's Session Supervisor
+// AI triage view and #21420's Managed detail toggle spec fix) with this PR
+// measures 2,177,884 injected JS bytes on Node 26.12.1 (component CSS
+// 2,018,203); reverse-applying this PR's i18n net diff on this merged head
+// measures 2,176,108, again a 1,776-byte contribution from this PR's keys.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_884;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -1223,7 +1274,11 @@ const rendererBuildId = createHash('sha256')
   .digest('hex')
   .slice(0, 16);
 const localRendererVersion = `${exportTranscriptRendererPackageVersion}+${rendererBuildId}`;
-if (!documentJsBundle.text.includes(rendererVersionPlaceholder)) {
+const placeholderCount = countSubstringOccurrences(
+  documentJsBundle.text,
+  rendererVersionPlaceholder,
+);
+if (placeholderCount === 0) {
   throw new Error('Document renderer build identity placeholder is missing.');
 }
 // Delegation changes generated documents, not the identity of this asset.
@@ -1232,21 +1287,32 @@ const documentJs = documentJsBundle.text.replaceAll(
   localRendererVersion,
 );
 const documentRendererJsBytes = Buffer.byteLength(documentJs);
+const runtimeBudget = evaluateDocumentRuntimeBudget({
+  emittedBytes: documentRendererJsBytes,
+  packageVersion: exportTranscriptRendererPackageVersion,
+  placeholderCount,
+  warningBytes: DOCUMENT_RUNTIME_WARNING_BYTES,
+  maxBytes: MAX_DOCUMENT_RUNTIME_BYTES,
+});
 console.log(
   `Document export renderer JS is ${documentRendererJsBytes} bytes; ` +
     `component CSS moved to export-transcript-document.css is ${transcriptCssBytes} bytes`,
 );
-if (documentRendererJsBytes > MAX_DOCUMENT_RUNTIME_BYTES) {
+const prereleaseBudgetDetail =
+  runtimeBudget.prereleaseSuffixBytes > 0
+    ? ` (${runtimeBudget.budgetBytes} bytes excluding ${runtimeBudget.prereleaseSuffixBytes}-byte prerelease version suffix)`
+    : '';
+if (runtimeBudget.exceedsMax) {
   throw new Error(
-    `Document export renderer JS is ${documentRendererJsBytes} bytes; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
+    `Document export renderer JS is ${documentRendererJsBytes} bytes${prereleaseBudgetDetail}; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
       'Every reader of an exported file downloads and compiles this asset before the ' +
       'transcript renders; import only what the transcript needs ' +
       '(see packages/web-shell/client/transcript.ts) or raise the budget deliberately.',
   );
 }
-if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
+if (runtimeBudget.exceedsWarning) {
   console.warn(
-    `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
+    `Document export renderer JS${prereleaseBudgetDetail} exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
 const jsAsset = describeRendererAsset(

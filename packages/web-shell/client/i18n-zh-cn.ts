@@ -221,6 +221,12 @@ export const ZH: Messages = {
   'remoteAccess.http':
     'HTTP 未加密，请在可信网络使用；HTTPS 页面需要连接 HTTPS 入口。',
   'remoteAccess.encrypted': '该入口使用 HTTPS，客户端需信任其证书。',
+  'remoteAccess.certificateSubject': '主体',
+  'remoteAccess.certificateIssuer': '签发者',
+  'remoteAccess.certificateFingerprint': 'SHA-256 指纹',
+  'remoteAccess.certificateValidTo': '有效期至',
+  'remoteAccess.certificateTrust':
+    '私有 CA 证书需在浏览器所在机器信任签发根 CA（例如 mkcert 的 rootCA.pem），或直接打开一次该地址接受证书，或用受信任的 HTTPS 代理前置 daemon。',
   'remoteAccess.advanced': '高级连接设置',
   'remoteAccess.port': '端口（留空沿用当前服务器端口）',
   'remoteAccess.origins': '额外页面来源（每行一个）',
@@ -229,6 +235,11 @@ export const ZH: Messages = {
   'remoteAccess.apply': '应用来源',
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
+  'remoteAccess.rejectedOrigins': '被拒绝的页面来源',
+  'remoteAccess.rejectedOriginsHint':
+    '允许来源会应用新的来源白名单，现有远程连接将断开。',
+  'remoteAccess.rejectedOriginCount': (v) => `已拦截 ${v?.count ?? 0} 次`,
+  'remoteAccess.allowOrigin': '允许',
 
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
@@ -704,6 +715,15 @@ export const ZH: Messages = {
   'gitMode.worktree': 'Worktree 隔离',
   'gitMode.worktreeDesc': '发送首条消息时自动创建独立副本',
   'gitMode.confirmBranch': '创建分支',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'gitMode.worktreeBaseRefLabel': '基准引用',
+        'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+        'gitMode.worktreeHint':
+          '可选——基准留空使用当前 HEAD；分支留空保持分离检出',
+        'gitMode.confirmWorktree': '创建工作树',
+      }),
   'gitMode.resetToCurrent': '恢复当前分支',
   'gitLog.title': '提交历史',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} 条提交`,
@@ -804,6 +824,13 @@ export const ZH: Messages = {
   'sessionsOverview.bindPrFailed': '绑定 PR 失败',
   'sessionsOverview.bindPrUnavailable':
     '当前工作区不是 git 仓库，无法按编号查询 PR。请改用完整 PR URL。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sessionsOverview.boundPrsLabel': '已绑定 PR',
+        'sessionsOverview.unbindPrAction': (v) => `移除 PR #${v?.number ?? ''}`,
+        'sessionsOverview.unbindPrFailed': '取消绑定 PR 失败',
+      } satisfies Messages)),
   'workspace.paneLabel': (v) => `工作区：${v?.['name'] ?? ''}`,
   // Tool display names (chat-stream badge labels). Keyed by `toolName.<wire>`;
   // a wire name with no entry here falls back to the English display name via
@@ -1816,6 +1843,9 @@ export const ZH: Messages = {
     '服务或代理拒绝了请求（HTTP 403），请检查访问规则、Host 策略和允许的页面来源。',
   'daemon.connection.mixedContent':
     '当前 HTTPS 页面无法连接远端 HTTP 服务，请使用远端服务的 HTTPS 地址。',
+  'daemon.connection.copyOrigin': '复制页面来源',
+  'daemon.connection.copyOriginCopied': '已复制',
+  'daemon.connection.copyOriginFailed': '复制失败，请手动复制。',
   'daemon.connection.setup': '远程连接如何配置',
   'daemon.connection.pageOrigin': '当前页面来源',
   'daemon.connection.setupCommand':
@@ -3068,6 +3098,12 @@ export const ZH: Messages = {
     '请先打开另一个对话，再删除当前无工作区会话',
   'sidebar.deleteConfirmDescription': (v) =>
     `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.deleteConfirmWorktreeHint':
+          '干净的托管 worktree 会自动删除；有未提交改动的 worktree 会保留在磁盘上。',
+      }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
   'retryStatus.compact': (v) => {
@@ -3394,10 +3430,11 @@ export const ZH: Messages = {
   'localCommand.logNoWorkspace': '当前还没有可用于查看历史的工作区。',
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
-  'prCommand.usage': '用法：/pr <编号 | url>',
+  'prCommand.usage': '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
   'prCommand.noneBound': '本会话尚未绑定 PR。',
   'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
-  'prCommand.invalidRef': '无效的 PR 引用。用法：/pr <编号 | url>',
+  'prCommand.invalidRef':
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
   'prCommand.resolveFailed': (v) =>
     `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -3409,6 +3446,20 @@ export const ZH: Messages = {
   'prCommand.bindFailed': (v) => `绑定 PR #${v?.number ?? ''} 失败。`,
   'prCommand.bindFailedWithMessage': (v) =>
     `绑定 PR #${v?.number ?? ''} 失败：${v?.message ?? ''}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'prCommand.unbound': (v) =>
+          `已取消绑定本会话的 PR #${v?.number ?? ''}：${v?.url ?? ''}`,
+        'prCommand.notBound': (v) => `PR #${v?.number ?? ''} 未绑定到本会话。`,
+        'prCommand.urlMismatch': (v) =>
+          `本会话上的 PR #${v?.number ?? ''} 绑定的是其他 URL：${v?.url ?? ''}`,
+        'prCommand.unbindFailed': (v) =>
+          `取消绑定 PR #${v?.number ?? ''} 失败。`,
+        'prCommand.unbindFailedWithMessage': (v) =>
+          `取消绑定 PR #${v?.number ?? ''} 失败：${v?.message ?? ''}`,
+        'prCommand.unbindUnsupported': '当前 daemon 不支持取消绑定拉取请求。',
+      } satisfies Messages)),
   'prCommand.readFailed': '无法读取本会话的 PR 绑定。',
   'prCommand.attachmentsUnsupported': '使用 /pr 前请先移除附件。',
   'local.agents': '管理智能体',

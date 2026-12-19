@@ -467,6 +467,8 @@ import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
 import { ToolsDialog } from './components/dialogs/ToolsDialog';
 import { GitDialog, type GitDialogView } from './components/dialogs/GitDialog';
+import { resolveDaemonStatusWorktreesWorkspaceCwd } from './components/dialogs/GitWorktreesWorkspaceSwitcher';
+import { buildWorktreeCreateRequest } from './components/dialogs/worktree-create-request';
 import {
   BranchSessionDialog,
   type BranchSessionIsolation,
@@ -550,6 +552,7 @@ import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTarget,
 } from './components/artifacts/useArtifactWorkspaceTarget';
+import { retireStaleWorkspaceArtifacts } from './components/artifacts/workspace/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
 import {
   readContextInstructionFile,
@@ -911,6 +914,7 @@ import {
   type FloatingTodosState,
 } from './utils/todos';
 import { ThemeProvider, type ThemePresetOptions } from './themeContext';
+import { createSettingsResetHandler } from './settings-reset-effects';
 import { resolvePreset, editStyle, syncPortalPreset } from './themes/presets';
 import { BrowserAppearanceContext } from './themes/useBrowserAppearance';
 import {
@@ -4786,6 +4790,7 @@ export function App({
     setValue: setWorkspaceSetting,
     unsetValue: unsetWorkspaceSetting,
     reload: reloadWorkspaceSettings,
+    reloadWithOutcome: reloadWorkspaceSettingsWithOutcome,
   } = workspaceSettingsState;
   const workspaceSettings = useMemo(
     () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
@@ -5433,6 +5438,26 @@ export function App({
   >([]);
   const artifactPanelTabsRef = useRef(artifactPanelTabs);
   artifactPanelTabsRef.current = artifactPanelTabs;
+  useEffect(() => {
+    const tabs = artifactPanelTabsRef.current;
+    setArtifactPanelExtraArtifacts((previous) =>
+      retireStaleWorkspaceArtifacts(previous, {
+        tabs,
+        artifacts,
+        hydrated: artifactsHydrated,
+        hasProvider: Boolean(artifactsProvider),
+        connected: connection.status === 'connected' && !connection.catchingUp,
+        sessionId: connection.sessionId,
+      }),
+    );
+  }, [
+    artifacts,
+    artifactsHydrated,
+    artifactsProvider,
+    connection.catchingUp,
+    connection.sessionId,
+    connection.status,
+  ]);
   useEffect(() => {
     if (artifactPanelExtraArtifacts.length === 0 || artifacts.length === 0) {
       return;
@@ -7980,9 +8005,12 @@ export function App({
         );
       } catch (error) {
         if (!owner.isCurrent()) return;
-        const loadError = t('rightPanel.restoreFailed', {
-          error: formatError(error, t('environment.unavailable')),
-        });
+        const loadError =
+          tab.targetKind === 'artifact'
+            ? t('rightPanel.savedContentUnavailable')
+            : t('rightPanel.restoreFailed', {
+                error: formatError(error, t('environment.unavailable')),
+              });
         setArtifactPanelTabs((tabs) =>
           tabs.map((item) =>
             item.id === tab.id && item.kind === 'pending'
@@ -11654,9 +11682,11 @@ export function App({
     activeHostMemory,
     activeDiskSpace,
     activeResourceHealth,
-    daemonHealthStatus,
-    daemonIssueCount,
+    daemonIssues,
+    sidebarDaemonHealthStatus,
+    sidebarDaemonIssueCount,
     syncDaemonSummary,
+    syncManagedLocalOps,
     setStatusDialogPolling,
     mobileMenuAlert,
   } = useAppDaemonHealth({
@@ -13724,10 +13754,10 @@ export function App({
         const requestsWorktree =
           creationSessionContext?.kind === 'workspace' &&
           gitModeIntentRef.current.mode === 'worktree';
-        const worktreeRequest =
-          requestsWorktree && gitModeIntentRef.current.mode === 'worktree'
-            ? { slug: gitModeIntentRef.current.slug }
-            : undefined;
+        const worktreeRequest = buildWorktreeCreateRequest(
+          requestsWorktree,
+          gitModeIntentRef.current,
+        );
         let sidebarCreation:
           | ReturnType<typeof beginSidebarCreation>
           | undefined;
@@ -15297,17 +15327,32 @@ export function App({
       view: 'commit',
     });
   }, [connection.sessionId, gitDiffWorkspaceCwd, sessionWorktree]);
-  const handleOpenWorktrees = useCallback(() => {
-    if (!gitDiffWorkspaceCwd) return;
-    // The dialog's tab bar reaches Changes and History from here, and both
-    // read `gitCwd`. Omitting it would answer a session running in a worktree
-    // with the workspace root's diff and log.
-    setGitDialog({
-      workspaceCwd: gitDiffWorkspaceCwd,
-      gitCwd: sessionWorktree?.path,
-      view: 'worktrees',
-    });
-  }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
+  const handleOpenWorktrees = useCallback(
+    (targetCwd?: unknown) => {
+      const cwd =
+        typeof targetCwd === 'string' ? targetCwd : gitDiffWorkspaceCwd;
+      if (!cwd) return;
+      // The dialog's tab bar reaches Changes and History from here, and both
+      // read `gitCwd`. Omitting it would answer a session running in a worktree
+      // with the workspace root's diff and log.
+      setGitDialog({
+        workspaceCwd: cwd,
+        gitCwd: cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined,
+        view: 'worktrees',
+      });
+    },
+    [activeWorkspaceCwd, gitDiffWorkspaceCwd, sessionWorktree?.path],
+  );
+  const statusWorktreesCwd = resolveDaemonStatusWorktreesWorkspaceCwd({
+    projectFeaturesAvailable,
+    gitWorktreesSupported,
+    gitDiffWorkspaceCwd,
+    workspaces,
+    lockedWorkspaceCwd,
+    activeWorkspaceCwd,
+    selectedWorkspaceGitStatus,
+    fallbackWorkspaceCwd: workspace.workspaceCwd,
+  });
   const handleOpenLog = useCallback(() => {
     if (!gitDiffWorkspaceCwd) return;
     setGitDialog({
@@ -15355,6 +15400,18 @@ export function App({
     },
     [sessionActions, connection.sessionId],
   );
+  const worktreeBranchAction =
+    sessionWorktree &&
+    !sessionWorktree.branch &&
+    workspace.capabilities?.features?.includes('session_worktree_branch_v1')
+      ? handleCreateWorktreeBranch
+      : undefined;
+  const worktreeHandoffAction =
+    connection.sessionId &&
+    workspaceContextActive &&
+    workspace.capabilities?.features?.includes('session_worktree_handoff_v1')
+      ? handleHandoff
+      : undefined;
   // Every modal the shell itself tracks, plus host-registered interaction
   // blocks. View navigation hotkeys gate on this rather than dialogOpen,
   // because dialogOpen also counts activePanel and the Session Overview is
@@ -17318,6 +17375,23 @@ export function App({
     ],
   );
 
+  const handleSettingsSettingReset = createSettingsResetHandler({
+    localAppearance: hasBrowserAppearance,
+    providedTheme,
+    providedLanguage,
+    handleThemeChange,
+    handleLanguageChange,
+    setSelectedTheme,
+    setSelectedLanguage,
+    onThemeResolvedRef,
+    onLanguageResolvedRef,
+    connectionRef,
+    sessionActions,
+    reloadWorkspaceSettings: reloadWorkspaceSettingsWithOutcome,
+    reportError,
+    sessionOwnerGuard,
+  });
+
   const handleSettingsOutputLanguageChange = useCallback(
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
@@ -18142,7 +18216,7 @@ export function App({
     (options: {
       name?: string;
       atRecordId?: string;
-      worktree?: { slug?: string };
+      worktree?: { slug?: string; baseRef?: string; branch?: string };
     }) => {
       if (!workspaceContextActive) {
         pushToast('info', t('session.workspaceActionUnavailable'));
@@ -22946,9 +23020,7 @@ export function App({
               capabilities: workspace.capabilities,
               t,
               onBoundPrs: () => {
-                sessionCatalogController.invalidateWorkspace(
-                  targetWorkspaceCwd,
-                );
+                sessionCatalogController.refreshWorkspace(targetWorkspaceCwd);
               },
               dispatchStatus: (message, localCommandId) => {
                 dispatchReadOnlyStatus(message, undefined, localCommandId);
@@ -27705,6 +27777,9 @@ export function App({
             onOutputLanguageChange={handleSettingsOutputLanguageChange}
             workspaceSettingsWritable={!sessionIsStandalone}
             onThemeChange={handleThemeChange}
+            onSettingReset={handleSettingsSettingReset}
+            captureResetOwner={sessionOwnerGuard.capture}
+            isSecondaryWorkspace={Boolean(secondarySettingsWorkspaceCwd)}
             chatWidthMode={chatWidthMode}
             onChatWidthModeChange={handleChatWidthModeChange}
             connections={
@@ -27794,6 +27869,7 @@ export function App({
               overloadPaused && !managedMode ? overloadHintSource : undefined
             }
             onSummarySync={syncDaemonSummary}
+            onManagedLocalOpsSync={syncManagedLocalOps}
             onPollingActiveChange={setStatusDialogPolling}
             onOpenDaemonSettings={
               canOpenLocalControlSettings
@@ -27802,8 +27878,8 @@ export function App({
             }
             onOpenSession={handleOpenSessionFromOverview}
             onOpenWorktrees={
-              gitDiffWorkspaceCwd && gitWorktreesSupported
-                ? handleOpenWorktrees
+              statusWorktreesCwd
+                ? () => handleOpenWorktrees(statusWorktreesCwd)
                 : undefined
             }
             currentSessionId={connection.sessionId ?? undefined}
@@ -28253,14 +28329,15 @@ export function App({
               gitCwd={gitDialog.gitCwd}
               initialView={gitDialog.view}
               sessionId={gitDialog.gitSessionId ?? connection.sessionId}
+              lockedWorkspaceCwd={lockedWorkspaceCwd}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
-              onOpenSession={(sessionId) => {
-                const { workspaceCwd } = gitDialog;
+              onOpenSession={(sessionId, targetWorkspaceCwd) => {
+                const targetCwd = targetWorkspaceCwd ?? gitDialog.workspaceCwd;
                 setGitDialog(undefined);
-                handleOpenSessionFromOverview(sessionId, workspaceCwd);
+                handleOpenSessionFromOverview(sessionId, targetCwd);
               }}
-              onNewWorktreeSession={() => {
-                const { workspaceCwd } = gitDialog;
+              onNewWorktreeSession={(targetWorkspaceCwd) => {
+                const workspaceCwd = targetWorkspaceCwd ?? gitDialog.workspaceCwd;
                 setGitDialog(undefined);
                 void handleNewWorktreeSession(workspaceCwd);
               }}
@@ -28860,10 +28937,12 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
-                  daemonHealthStatus={
-                    managedMode ? undefined : daemonHealthStatus
-                  }
-                  daemonIssueCount={managedMode ? 0 : daemonIssueCount}
+                  daemonHealthStatus={sidebarDaemonHealthStatus}
+                  daemonIssueCount={sidebarDaemonIssueCount}
+                  // Unlike the health props above, the Event Inbox itself is
+                  // not managed-gated: it reconciles the same daemon issues in
+                  // every mode, so the badge has to count them here too.
+                  daemonIssues={daemonIssues}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -29079,6 +29158,11 @@ export function App({
                             gitCwd: sidebarGitCwd(workspaceCwd),
                             view: 'prs',
                           })
+                      : undefined
+                  }
+                  onOpenGitWorktrees={
+                    projectFeaturesAvailable && gitWorktreesSupported
+                      ? handleOpenWorktrees
                       : undefined
                   }
                   onOpenAddWorkspace={
@@ -31236,22 +31320,8 @@ export function App({
                             ? handleOpenLog
                             : undefined,
                           onOpenPrs: prsHandler,
-                          onCreateWorktreeBranch:
-                            sessionWorktree &&
-                            !sessionWorktree.branch &&
-                            workspace.capabilities?.features?.includes(
-                              'session_worktree_branch_v1',
-                            )
-                              ? handleCreateWorktreeBranch
-                              : undefined,
-                          onHandoff:
-                            connection.sessionId &&
-                            workspaceContextActive &&
-                            workspace.capabilities?.features?.includes(
-                              'session_worktree_handoff_v1',
-                            )
-                              ? handleHandoff
-                              : undefined,
+                          onCreateWorktreeBranch: worktreeBranchAction,
+                          onHandoff: worktreeHandoffAction,
                           chatWidthMode,
                           showChatWidthToggle: !isChatEmptyState,
                           // Before the session exists the workspace and git
@@ -31526,6 +31596,8 @@ export function App({
                     : undefined
                 }
                 onOpenGitPrs={workspaceContextActive ? prsHandler : undefined}
+                onCreateWorktreeBranch={worktreeBranchAction}
+                onHandoff={worktreeHandoffAction}
                 onOpenAgent={openEnvironmentAgent}
                 onOpenAgentWorkflow={
                   sessionAgentTraceSupported ? openAgentWorkflow : undefined

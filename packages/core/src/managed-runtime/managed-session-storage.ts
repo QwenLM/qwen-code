@@ -11,13 +11,13 @@ import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
   createManagedSessionEventInterner,
-  decodedManagedSessionCommitDigest,
-  decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarkerFromRecordJson,
   parseManagedSessionEventFromRecordJson,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  parsedManagedSessionCommitDigest,
+  parsedManagedSessionEventsDigest,
   type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
@@ -428,7 +428,7 @@ export function decodeManagedSessionJournalLine(
       record,
       byteLength,
       marker,
-      commitDigest: decodedManagedSessionCommitDigest(marker),
+      commitDigest: parsedManagedSessionCommitDigest(marker),
     } as ManagedSessionJournalLine;
   }
   return { record, byteLength } as ManagedSessionJournalLine;
@@ -563,7 +563,7 @@ function scanJournalLines(
         `session log line ${index + 1} does not cover the preceding events.`,
       );
     }
-    if (marker.eventsDigest !== decodedManagedSessionEventsDigest(pending)) {
+    if (marker.eventsDigest !== parsedManagedSessionEventsDigest(pending)) {
       throw new ManagedSessionRecordError(
         `session log line ${index + 1} does not match the preceding event content.`,
       );

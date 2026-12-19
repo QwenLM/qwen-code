@@ -10,13 +10,13 @@ import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
-import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
 import {
   nativePlatformPackageName,
   resolveNativePlatformBinary,
 } from '../utils/native-platform-package.js';
+import { resolveNativeHelperDir } from '../utils/runtime-info.js';
 import {
   LITE_READ_BUF_SIZE,
   isManagedFirstRecord,
@@ -41,7 +41,7 @@ import type { ChatRecord, TitleSource } from './chatRecordingService.js';
 
 const debugLogger = createDebugLogger('SESSION_SCANNER');
 const moduleFile = fileURLToPath(import.meta.url);
-const moduleDirectory = resolveBundleDir(import.meta.url);
+const moduleDirectory = resolveNativeHelperDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
 // Below ~1k relevant files the JS lstat loop is sub-millisecond-to-few-ms while
