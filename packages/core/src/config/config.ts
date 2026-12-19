@@ -1204,6 +1204,8 @@ export interface ConfigParameters {
    * before execution. A configured guard fails closed.
    */
   toolInvocationGuard?: ToolInvocationGuard;
+  /** Host policy: register no local tools, because the host supplies them all. */
+  localToolsDisabled?: boolean;
   workflowAncestorTrustProvider?: WorkflowAncestorTrustProvider;
   /** Internal trusted-host integration; never loaded from workspace settings. */
   shellExecutionSandbox?: Readonly<ShellExecutionSandboxPolicy>;
@@ -1461,6 +1463,11 @@ export interface ConfigParameters {
    * not produce any response or progress update within this time, the call
    * is aborted. Default: 300000 (5 minutes). Can be overridden via
    * QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.
+   *
+   * This value also governs idle reclaim of the bundled generated-ui MCP
+   * child (how long the child stays resident after its last call); there is
+   * no separate reclaim knob. `0` disables both per-call abort and idle
+   * reclaim, keeping the child resident.
    */
   mcpToolIdleTimeoutMs?: number;
   /**
@@ -2182,6 +2189,8 @@ export interface ConfigInitializeOptions {
    * is absent from the registry.
    */
   lenientToolWarmup?: boolean;
+  /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
+  skipBuiltinTools?: boolean;
 }
 
 const DEFAULT_BARE_CORE_TOOLS = [
@@ -2749,6 +2758,7 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
+  private skipBuiltinTools = false;
   private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private prepareBundledGeneratedUi?: (
     workspaceTrusted: boolean,
@@ -2762,6 +2772,7 @@ export class Config {
   private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
+  private readonly localToolsDisabled: boolean;
   private readonly workflowAncestorTrustProvider:
     | WorkflowAncestorTrustProvider
     | undefined;
@@ -3400,6 +3411,7 @@ export class Config {
     this.permissionsDeny = params.permissions?.deny || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
+    this.localToolsDisabled = params.localToolsDisabled === true;
     this.workflowAncestorTrustProvider = params.workflowAncestorTrustProvider;
     this.toolDiscoveryCommand = params.toolDiscoveryCommand;
     this.toolCallCommand = params.toolCallCommand;
@@ -4086,9 +4098,14 @@ export class Config {
     return this.provisionalWorkspace;
   }
 
+  private shouldSkipBuiltinTools(): boolean {
+    return this.skipBuiltinTools && !this.isOmniEnabled();
+  }
+
   private async initializeOnce(
     options?: ConfigInitializeOptions,
   ): Promise<void> {
+    this.skipBuiltinTools = options?.skipBuiltinTools === true;
     const ripgrepAbort = new AbortController();
     let ripgrepAvailability: Promise<boolean> | undefined;
     try {
@@ -4119,6 +4136,7 @@ export class Config {
         this.getExperimentalZedIntegration() &&
         this.getUseRipgrep() &&
         this.sessionExecutionEngine !== 'managed' &&
+        !this.shouldSkipBuiltinTools() &&
         !this.getExecutionEnvironment() &&
         !this.shellExecutionSandbox &&
         !this.getBareMode()
@@ -4427,9 +4445,12 @@ export class Config {
       options?.skipMcpDiscovery === true;
 
     recordStartupEvent('config_initialize_tool_registry_start');
+    const skipBuiltinTools = this.shouldSkipBuiltinTools();
     this.toolRegistry = await this.createToolRegistry(
       options?.sendSdkMcpMessage,
-      skipInlineMcpDiscovery ? { skipDiscovery: true } : undefined,
+      skipInlineMcpDiscovery || skipBuiltinTools
+        ? { skipDiscovery: skipInlineMcpDiscovery, skipBuiltinTools }
+        : undefined,
       ripgrepAvailability,
     );
     options?.signal?.throwIfAborted();
@@ -4460,7 +4481,7 @@ export class Config {
     // read-only replay Configs pass `lenientToolWarmup` so a tool that cannot be
     // constructed under their deliberately-skipped subsystems (e.g. SkillTool without
     // a SkillManager) is logged and skipped instead of aborting initialize().
-    if (!this.provisionalWorkspace) {
+    if (!this.provisionalWorkspace && !skipBuiltinTools) {
       recordStartupEvent('config_initialize_tool_warmup_start');
       await this.toolRegistry.warmAll({
         strict: options?.lenientToolWarmup !== true,
@@ -5176,7 +5197,11 @@ export class Config {
       if (this.isMcpServerPendingApproval(name)) {
         continue;
       }
-      if (getMCPServerStatus(name) !== MCPServerStatus.CONNECTED) {
+      const status = this.isBundledGeneratedUiServer(name)
+        ? (this.toolRegistry?.getMcpClientManager()?.getServerStatus(name) ??
+          getMCPServerStatus(name))
+        : getMCPServerStatus(name);
+      if (status !== MCPServerStatus.CONNECTED) {
         failed.push(name);
       }
     }
@@ -5973,6 +5998,7 @@ export class Config {
       this.initialized &&
       this.toolRegistry &&
       !this.shellExecutionSandbox &&
+      !this.shouldSkipBuiltinTools() &&
       this.sessionExecutionEngine !== 'managed'
     ) {
       await this.syncWebSearchToolRegistration(this.toolRegistry);
@@ -14032,7 +14058,11 @@ export class Config {
 
   async createToolRegistry(
     sendSdkMcpMessage?: SendSdkMcpMessage,
-    options?: { skipDiscovery?: boolean; forSubAgent?: boolean },
+    options?: {
+      skipDiscovery?: boolean;
+      forSubAgent?: boolean;
+      skipBuiltinTools?: boolean;
+    },
     ripgrepAvailability?: Promise<boolean>,
   ): Promise<ToolRegistry> {
     const registry = new ToolRegistry(
@@ -14040,11 +14070,17 @@ export class Config {
       this.eventEmitter,
       sendSdkMcpMessage,
     );
+    if (this.localToolsDisabled) return registry;
     // The registry refuses every other tool of a Managed session, but its
     // manager still connects a runtime-added server.
     if (this.sessionExecutionEngine === 'managed') {
       this.applyPendingMcpBudgetCallback(registry);
       await this.registerManagedRuntimeTools(registry);
+      return registry;
+    }
+    if (options?.skipBuiltinTools) {
+      this.applyPendingMcpBudgetCallback(registry);
+      if (!options.skipDiscovery) await registry.discoverAllTools();
       return registry;
     }
 
