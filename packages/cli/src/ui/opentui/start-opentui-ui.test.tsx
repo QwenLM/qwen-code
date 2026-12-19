@@ -310,6 +310,9 @@ vi.mock('../../utils/cleanup.js', () => ({
     return () => {};
   },
 }));
+vi.mock('@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js', () => ({
+  prepareFileWatchersForProcessExit: vi.fn(),
+}));
 vi.mock('./exit-lifecycle.js', () => ({
   EXIT_CODE_INTERRUPT: 130,
   exitSession: vi.fn(),
@@ -323,6 +326,7 @@ vi.mock('./early-input.js', () => ({
 import type { ReactElement } from 'react';
 import { render, renderHook, screen } from '@testing-library/react';
 import { act, cloneElement } from 'react';
+import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { exitSession } from './exit-lifecycle.js';
 import * as sessionSwitch from './session-switch.js';
 import { startOpenTuiUI } from './start-opentui-ui.js';
@@ -392,6 +396,7 @@ describe('startOpenTuiUI fallback contract', () => {
     mocks.state.liveOptions = null;
     mocks.state.keyboard = [];
     vi.mocked(exitSession).mockClear();
+    vi.mocked(prepareFileWatchersForProcessExit).mockClear();
     mocks.state.transcript = [];
     mocks.state.replayOrder = [];
     mocks.state.renderer.destroy.mockClear();
@@ -823,6 +828,9 @@ describe('startOpenTuiUI fallback contract', () => {
             { id: 42, type: 'quit', duration: '2m 3s' },
           ]);
           expect(requestShutdown).toHaveBeenCalledOnce();
+          expect(prepareFileWatchersForProcessExit).toHaveBeenCalledBefore(
+            requestShutdown,
+          );
           expect(exitSession).not.toHaveBeenCalled();
           act(() => vi.advanceTimersByTime(99));
           act(() => onQuit([]));
