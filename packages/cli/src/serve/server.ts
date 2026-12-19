@@ -146,6 +146,14 @@ import {
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import {
+  ModelRouteHealthTracker,
+  type ConfiguredProviderHealthTarget,
+} from './model-route-health.js';
+import {
+  collectConfiguredProviderHealthTargetsFromSettings,
+  registerDaemonModelHealthRoutes,
+} from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import {
   createInboxRuntimeExecutorDeps,
@@ -731,6 +739,10 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   /** Rolling metrics series for the Daemon Status charts (oldest→newest). */
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  /** Process-global model route health tracker fed by all workspaces and provider pushes. */
+  modelRouteHealthTracker?: ModelRouteHealthTracker;
+  /** Optional override for resolving configured model `healthUrl` targets. */
+  resolveConfiguredProviderHealthTargets?: () => ConfiguredProviderHealthTarget[];
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
@@ -3070,6 +3082,23 @@ export function createServeApp(
     childAdmissionEnforced:
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
+  });
+  registerDaemonModelHealthRoutes(app, {
+    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    mutate,
+    trustedLoopbackMode,
+    resolveConfiguredProviderHealthTargets:
+      deps.resolveConfiguredProviderHealthTargets ??
+      (() => {
+        try {
+          return collectConfiguredProviderHealthTargetsFromSettings(
+            loadLiveSettings(),
+            daemonEnvAtBoot,
+          );
+        } catch {
+          return [];
+        }
+      }),
   });
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;

@@ -687,6 +687,14 @@ export function createDaemonWorkspaceActions({
 
     loadDaemonStatus,
 
+    async loadDaemonModelHealth(options) {
+      const client = requireClient(getClient, 'Load model health failed');
+      return withActionTimeout(
+        client.daemonModelHealth(options),
+        'Load model health timed out',
+      );
+    },
+
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
       // Two clicks can straddle midnight in the daemon's time zone.

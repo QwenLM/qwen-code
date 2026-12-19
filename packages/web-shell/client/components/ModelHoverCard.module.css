@@ -35,6 +35,7 @@
 }
 
 .description {
+  white-space: pre-line;
   margin: 4px 0 0;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);

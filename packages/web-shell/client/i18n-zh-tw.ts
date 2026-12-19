@@ -6941,6 +6941,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.sidebar.showResourceStrip': '常駐資源水位條',
   'settings.description.ui.sidebar.showResourceStrip':
     '即使系統健康，也在 Web Shell 側欄頂部固定顯示緊湊的 Daemon 負載、記憶體與磁碟餘量條。',
+  'settings.label.ui.showModelHealth': '顯示模型健康度',
+  'settings.description.ui.showModelHealth':
+    '在 Web Shell 模型選擇器中顯示近期模型健康度指標。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
