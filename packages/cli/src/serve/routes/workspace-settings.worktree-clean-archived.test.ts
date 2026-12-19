@@ -48,8 +48,8 @@ describe('worktree.cleanArchived setting', () => {
         writableScopes: ['workspace', 'user'],
         values: {
           effective: false,
+          userEffective: true,
           user: true,
-          userEffective: false,
           workspace: false,
         },
       }),
