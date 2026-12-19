@@ -107,7 +107,11 @@ Shell and the daemon status endpoint:
   excludes `kind: 'live'` workspaces, the App-level live-state owner also keeps
   trusted Live connection workspaces covered when the sidebar is enabled, so
   the live observations (including out-of-band background-task starts) still
-  reach `useLiveBackgroundTaskFlag`.
+  reach `useLiveBackgroundTaskFlag`. Both daemon live-state routes accept
+  exact trusted internal live-conversation selectors (GET through the existing
+  live-compatibility seam; batch through managed-entry lookup with generation
+  currency) while still rejecting aliases, untrusted runtimes, and inactive
+  generations, so the poller receives `hasRunningBackgroundTasks` end-to-end.
 
 ### 3. Shared task display formatting and `EnvironmentPanel` prioritization
 

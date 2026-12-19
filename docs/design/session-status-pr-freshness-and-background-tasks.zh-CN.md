@@ -82,6 +82,10 @@
   `useBackgroundTasks`。由于侧栏按项目轮询 live-state 时会排除 `kind: 'live'`
   工作区，启用侧栏时 App 级 live-state owner 仍会保留受信任 Live 连接工作区的
   覆盖，使 live 观察（包括带外启动的后台任务）仍能到达 `useLiveBackgroundTaskFlag`。
+  daemon 的两个 live-state 路由均接受精确的受信任内部 live-conversation selector
+  （GET 走既有 live 兼容 seam；批量走 managed 条目查找并保留 generation 货币校验），
+  同时继续拒绝别名、不可信 runtime 与非活跃 generation，使该轮询端到端收到
+  `hasRunningBackgroundTasks`。
 
 ### 3. 统一任务标题格式化与 `EnvironmentPanel` 优先级展示
 
