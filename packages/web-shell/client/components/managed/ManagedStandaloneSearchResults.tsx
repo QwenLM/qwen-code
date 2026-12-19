@@ -9,7 +9,6 @@ import {
 import {
   MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS,
   matchesManagedSearchQuery,
-  replaceManagedSessionCatalog,
 } from './managed-sidebar-bridge';
 
 export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
@@ -52,8 +51,6 @@ export function planManagedSessionListFetch(
         : 0,
   };
 }
-
-export const replaceManagedSessionPage = replaceManagedSessionCatalog;
 
 export function syncManagedSessionSummary(
   rows: ManagedAgentSessionSummary[],

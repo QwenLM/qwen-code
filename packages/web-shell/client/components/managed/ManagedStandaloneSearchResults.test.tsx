@@ -12,9 +12,9 @@ import {
   MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS,
   ManagedStandaloneSearchResults,
   planManagedSessionListFetch,
-  replaceManagedSessionPage,
   syncManagedSessionSummary,
 } from './ManagedStandaloneSearchResults';
+import { replaceManagedSessionCatalog } from './managed-sidebar-bridge';
 import { ManagedStandaloneSidebar } from './ManagedStandaloneSidebar';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -116,13 +116,13 @@ describe('computeManagedStandaloneSearchItems', () => {
   });
 });
 
-describe('replaceManagedSessionPage & syncManagedSessionSummary', () => {
+describe('replaceManagedSessionCatalog & syncManagedSessionSummary', () => {
   it('replaces page entries while preserving fresher updatedAt only for sessions in the new page', () => {
     const freshA = makeSession('a', { title: 'Fresh A', updatedAt: 200 });
     const staleB = makeSession('b', { title: 'Old B', updatedAt: 100 });
     const pageA = makeSession('a', { title: 'Server A', updatedAt: 150 });
     const pageC = makeSession('c', { title: 'Server C', updatedAt: 180 });
-    const next = replaceManagedSessionPage([freshA, staleB], [pageA, pageC]);
+    const next = replaceManagedSessionCatalog([freshA, staleB], [pageA, pageC]);
     expect(next.map((s) => [s.sessionId, s.title])).toEqual([
       ['a', 'Fresh A'],
       ['c', 'Server C'],

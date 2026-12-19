@@ -102,11 +102,11 @@ import {
 } from './ManagedStandaloneSidebar';
 import {
   planManagedSessionListFetch,
-  replaceManagedSessionPage,
   syncManagedSessionSummary,
   type ManagedSessionListScope,
 } from './ManagedStandaloneSearchResults';
 import {
+  replaceManagedSessionCatalog,
   useManagedSidebarBridge,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
@@ -1879,7 +1879,7 @@ function ManagedSessionsContent({
           if (abort.signal.aborted) return;
           setSessions((current) =>
             preserveSessions
-              ? replaceManagedSessionPage(current, page.sessions)
+              ? replaceManagedSessionCatalog(current, page.sessions)
               : mergeManagedSessionCatalog(current, page.sessions),
           );
           if (!listTitleQuery) setUnfilteredSessions(page.sessions);
