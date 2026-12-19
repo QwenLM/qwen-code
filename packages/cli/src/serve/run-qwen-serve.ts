@@ -22,7 +22,6 @@ import {
 } from './runtime-app-shutdown.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
-import { isIP } from 'node:net';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
@@ -71,6 +70,7 @@ import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/
 import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
+  DAEMON_PREFERRED_PORT_ENV,
   scrubInheritedLoaderEnv,
   setLoaderKeyRejectionReporter,
   type LoaderKeyRejectionReporter,
@@ -161,7 +161,11 @@ import {
   hostAssignsIpv6Loopback,
   isOwnInterfaceAddress,
 } from './local-bind-addresses.js';
-import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
+import {
+  canonicalIpLiteral,
+  isLoopbackAddress,
+  isLoopbackBind,
+} from './loopback-binds.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import {
   installSelfOriginStripMiddleware,
@@ -422,6 +426,7 @@ import {
   daemonDiscoveryUrl,
   discoveryWorkspaceCwds,
 } from './daemon-discovery.js';
+import { getDaemonPortConflictError } from './daemon-port-conflict.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
 const QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV = 'QWEN_SERVE_CLIENT_MCP_OVER_WS';
@@ -916,23 +921,6 @@ function workspaceRuntimeEffectiveEnv(
     return runtime.env.effectiveEnv ?? {};
   }
   return runtime.env.effectiveEnv ?? daemonEnv;
-}
-
-function canonicalIpLiteral(host: string): string | undefined {
-  const inner =
-    host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  try {
-    const hostname = new URL(
-      `http://${inner.includes(':') ? `[${inner}]` : inner}`,
-    ).hostname;
-    const canonical =
-      hostname.startsWith('[') && hostname.endsWith(']')
-        ? hostname.slice(1, -1)
-        : hostname;
-    return isIP(canonical) === 0 ? undefined : canonical;
-  } catch {
-    return undefined;
-  }
 }
 
 export function formatChannelWorkerDaemonUrl(
@@ -3132,6 +3120,11 @@ async function runQwenServeImpl(
 ): Promise<RunHandle> {
   installServeBrokenPipeGuard();
   const runStartedAt = performance.now();
+  const launchEnv = getEnvironmentBeforeLoad();
+  const preferredPort =
+    process.env[DAEMON_PREFERRED_PORT_ENV] === '1' &&
+    (launchEnv === undefined || launchEnv[DAEMON_PREFERRED_PORT_ENV] === '1');
+  delete process.env[DAEMON_PREFERRED_PORT_ENV];
   // Embedded callers pass the credential through `optsIn`. Remove any ambient
   // copy before freezing runtime environments or starting auxiliary workers.
   delete process.env[EXTERNAL_TOOL_GUARD_TOKEN_ENV];
@@ -4363,7 +4356,7 @@ async function runQwenServeImpl(
         error: err instanceof Error ? err.message : String(err),
       }),
   });
-  const removeDiscoveryRecord = discoveryTracker.remove;
+  const removeDiscoveryRecord = () => discoveryTracker.remove();
 
   // Resolve the built Web Shell SPA so createServeApp can mount the UI at the
   // daemon root. --no-web (serveWebShell=false) skips it. Absent assets (e.g.
@@ -7606,8 +7599,8 @@ async function runQwenServeImpl(
             managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
             managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
             getPort: () => actualPort,
-            close: () =>
-              closeDaemonForUpdateRestart({
+            close: async () => {
+              await closeDaemonForUpdateRestart({
                 lifecycle: serveAppLifecycle,
                 deferCloseUntilDrain: () =>
                   hasPendingForgetClaimsForApp(
@@ -7620,7 +7613,10 @@ async function runQwenServeImpl(
                   ...getRuntimeBridgesForCleanup(),
                 ],
                 logWarning: writeStderrLine,
-              }),
+              });
+              // execve keeps the PID and skips the exit handler.
+              discoveryTracker.remove({ preserveToken: true });
+            },
           });
         })()
       : undefined;
@@ -12020,17 +12016,32 @@ async function runQwenServeImpl(
         }
         onListening();
       };
-      const handleError = (err: NodeJS.ErrnoException): void => {
+      const handleError = (
+        err: NodeJS.ErrnoException & { address?: string },
+      ): void => {
         server.removeListener('listening', handleListening);
         const nextPort = attemptPort + 1;
+        const portInUse = err.code === 'EADDRINUSE';
+        const holderError =
+          portInUse &&
+          opts.profile !== 'hosted-harness' &&
+          !preferredPort &&
+          opts.port !== 0 &&
+          attempt === 0
+            ? getDaemonPortConflictError(
+                attemptPort,
+                err.address ?? listenHostname,
+              )
+            : undefined;
         // The control plane names the Hosted Harness by its exact port, so a
         // moved Harness would start while no Session could reach it.
-        if (err.code === 'EADDRINUSE' && opts.profile === 'hosted-harness') {
+        if (portInUse && opts.profile === 'hosted-harness') {
           writeStderrLine(
             `qwen serve: port ${attemptPort} is in use; --profile hosted-harness does not move to another port`,
           );
         } else if (
-          err.code === 'EADDRINUSE' &&
+          !holderError &&
+          portInUse &&
           opts.port !== 0 &&
           nextPort <= 65535 &&
           attempt < MAX_PORT_ATTEMPTS - 1
@@ -12041,20 +12052,24 @@ async function runQwenServeImpl(
           tryListen(nextPort, attempt + 1);
           return;
         }
-        if (err.code === 'EADDRINUSE' && attempt > 0) {
+        if (portInUse && attempt > 0) {
           writeStderrLine(
             `qwen serve: all ports ${opts.port}–${attemptPort} are in use`,
           );
         }
+        const startupError = holderError ?? err;
         removeCurrentServePidfile();
-        markServeAppStartupFailed(err);
+        markServeAppStartupFailed(startupError);
         void serveAppLifecycle.close().then(
-          () => reject(err),
+          () => reject(startupError),
           (closeError: unknown) =>
             reject(
               closeError instanceof Error
-                ? new AggregateError([err, closeError], err.message)
-                : err,
+                ? new AggregateError(
+                    [startupError, closeError],
+                    startupError.message,
+                  )
+                : startupError,
             ),
         );
       };

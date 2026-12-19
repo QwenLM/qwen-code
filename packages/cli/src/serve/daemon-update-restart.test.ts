@@ -105,6 +105,7 @@ describe('daemon update restart', () => {
       ],
       {
         QWEN_HOME: '/home/qwen',
+        QWEN_CODE_PRIVATE_DAEMON_PREFERRED_PORT: '1',
         QWEN_SERVER_TOKEN: 'effective-secret',
         QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN: 'guard-secret',
         QWEN_MANAGED_RUNTIME_BROKER_URL: 'http://127.0.0.1:4182',
@@ -139,7 +140,7 @@ describe('daemon update restart', () => {
       expect(execve).toHaveBeenCalledWith(
         launcher,
         [launcher, 'serve', '--port', '4170'],
-        {},
+        { QWEN_CODE_PRIVATE_DAEMON_PREFERRED_PORT: '1' },
       );
     },
   );

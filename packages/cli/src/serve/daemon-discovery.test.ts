@@ -15,6 +15,7 @@ import {
   daemonTokenFilePath,
   isProcessAlive,
   readDaemonDiscoveries,
+  readDaemonDiscoveryRecord,
   readDaemonToken,
   removeDaemonDiscovery,
   removeDaemonToken,
@@ -25,6 +26,7 @@ import {
   writeDaemonToken,
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
+import { listenerIdentityVerified } from './daemon-identity.js';
 
 vi.mock('node:fs', { spy: true });
 
@@ -298,6 +300,58 @@ describe('daemon discovery records', () => {
 
   it('reports liveness for the current process', () => {
     expect(isProcessAlive(process.pid)).toBe(true);
+  });
+
+  it('verifies the identity of a record naming this live process', () => {
+    const live = record({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    });
+    expect(listenerIdentityVerified(live)).toBe(true);
+  });
+
+  describe('readDaemonDiscoveryRecord', () => {
+    it('reads the record published for a port', () => {
+      writeDaemonDiscovery(record(), dir);
+      expect(readDaemonDiscoveryRecord(4170, dir)).toEqual(record());
+    });
+
+    it('returns undefined when no record exists', () => {
+      expect(readDaemonDiscoveryRecord(4170, dir)).toBeUndefined();
+    });
+
+    it('returns undefined for a corrupt record', () => {
+      fs.writeFileSync(daemonDiscoveryFilePath(4170, dir), '{not json');
+      expect(readDaemonDiscoveryRecord(4170, dir)).toBeUndefined();
+    });
+
+    it('returns undefined when the record names another port', () => {
+      fs.writeFileSync(
+        daemonDiscoveryFilePath(4171, dir),
+        JSON.stringify(record()),
+      );
+      expect(readDaemonDiscoveryRecord(4171, dir)).toBeUndefined();
+    });
+
+    it('returns undefined for a symlinked record', (t) => {
+      // The link target names the port being read, so it would otherwise be
+      // accepted and the lstat guard is the only check that can reject it.
+      fs.writeFileSync(
+        daemonDiscoveryFilePath(4172, dir),
+        JSON.stringify({ ...record(), port: 4171 }),
+      );
+      try {
+        fs.symlinkSync(
+          daemonDiscoveryFilePath(4172, dir),
+          daemonDiscoveryFilePath(4171, dir),
+        );
+      } catch {
+        // Creating symlinks needs elevated privileges on some platforms.
+        t.skip();
+        return;
+      }
+      expect(readDaemonDiscoveryRecord(4171, dir)).toBeUndefined();
+    });
   });
 
   it('retries a transient rename failure once and still syncs the removal', () => {

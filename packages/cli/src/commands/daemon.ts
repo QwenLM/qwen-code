@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type { CommandModule, Argv } from 'yargs';
+import { DAEMON_PREFERRED_PORT_ENV } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   currentPidNamespace,
   isProcessAlive,
@@ -236,6 +237,24 @@ export function terminateTree(pid: number, force: boolean): void {
     return;
   }
   process.kill(pid, force ? 'SIGKILL' : 'SIGTERM');
+}
+
+export function describeUnpublishedRecordChild(child: {
+  pid?: number;
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
+}): string {
+  // A child that already exited will never publish a record, so the
+  // "within 30s / may still start" wording would describe a timeout that
+  // never happened — report the real exit instead.
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return `qwen daemon: daemon pid ${child.pid} exited (${
+      child.signalCode ?? `exit code ${child.exitCode}`
+    }) without publishing a discovery record; its startup output follows.`;
+  }
+  return `qwen daemon: daemon pid ${child.pid} did not publish a discovery record within ${
+    START_TIMEOUT_MS / 1000
+  }s. The detached child may still start; run \`qwen daemon status\` to check.`;
 }
 
 export function formatDaemonAge(ms: number): string {
@@ -859,6 +878,12 @@ async function handleStart(argv: StartArgs): Promise<void> {
     requireAuth: argv['require-auth'],
   });
   const env = buildDaemonStartEnv(process.env, token);
+  if (
+    argv.port === undefined ||
+    process.env[DAEMON_PREFERRED_PORT_ENV] === '1'
+  ) {
+    env[DAEMON_PREFERRED_PORT_ENV] = '1';
+  }
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(command, args, {
@@ -990,11 +1015,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
     return;
   }
 
-  writeStderrLine(
-    `qwen daemon: daemon pid ${child.pid} did not publish a discovery record within ${
-      START_TIMEOUT_MS / 1000
-    }s. The detached child may still start; run \`qwen daemon status\` to check.`,
-  );
+  writeStderrLine(describeUnpublishedRecordChild(child));
   if (spawnError) {
     writeStderrLine(`qwen daemon: spawn failed: ${spawnError.message}`);
   }
@@ -1529,6 +1550,8 @@ export function buildDaemonRestartPlan(
   const command = javaScriptEntry ? process.execPath : entry;
   const prefix = javaScriptEntry ? [...execArgv, entry] : [];
   const env = { ...baseEnv };
+  // The port selects the daemon to stop, but is only preferred for the new listener.
+  env[DAEMON_PREFERRED_PORT_ENV] = '1';
   if (bearer) {
     env['QWEN_SERVER_TOKEN'] = token!;
   } else {
@@ -1730,6 +1753,7 @@ export async function runDaemonRestart(
     .find(
       (entry) =>
         entry.record.port === record.port &&
+        entry.record.primaryWorkspace === record.primaryWorkspace &&
         (entry.record.pid !== record.pid ||
           entry.record.startedAt !== record.startedAt),
     );

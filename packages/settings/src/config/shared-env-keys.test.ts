@@ -13,6 +13,7 @@ import {
   INHERITED_LOADER_ENV_KEYS,
   isHardcodedProjectEnvExclusion,
   isLoaderEnvKey,
+  isPrivateProvenanceEnvKey,
   type LoaderKeyRejectionReporter,
   PROJECT_ENV_HARDCODED_EXCLUSIONS,
   reportRejectedLoaderKeys,
@@ -141,6 +142,12 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
   // session children, reopening the #8653 vector.
   it('excludes DEV so a project .env cannot spoof the dev harness', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain('DEV');
+  });
+
+  it('reserves the daemon preferred port marker for the launcher', () => {
+    const key = 'QWEN_CODE_PRIVATE_DAEMON_PREFERRED_PORT';
+    expect(isPrivateProvenanceEnvKey(key)).toBe(true);
+    expect(isHardcodedProjectEnvExclusion(key.toLowerCase())).toBe(true);
   });
 
   // QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME is the private daemon-to-child

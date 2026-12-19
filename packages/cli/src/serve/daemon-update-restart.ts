@@ -16,6 +16,7 @@ import {
   terminateAndReapActiveGhSubprocesses,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { normalizeServeFastPathArgv } from '@qwen-code/serve/support/utils/serve-fast-path-argv.js';
+import { DAEMON_PREFERRED_PORT_ENV } from '@qwen-code/settings/config/shared-env-keys.js';
 
 function formatCloseError(error: unknown): string {
   if (error instanceof AggregateError && error.errors.length > 0) {
@@ -226,6 +227,8 @@ export function createDaemonUpdateRestarter(options: {
     // process image: execve() keeps this PID while resetting libuv's handle
     // table, so any child left alive across execve() becomes permanent <defunct>.
     await terminateAndReapActiveGhSubprocesses();
+    // The injected --port is the previous listener's port, not a new request.
+    env[DAEMON_PREFERRED_PORT_ENV] = '1';
     if (npmLauncher) {
       execve(
         process.execPath,

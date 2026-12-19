@@ -55,6 +55,11 @@ vi.mock('./channel-worker-manager.js', async (importOriginal) => {
 });
 
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
+import {
+  readDaemonDiscoveryRecord,
+  readDaemonToken,
+  writeDaemonToken,
+} from './daemon-discovery.js';
 // Preload modules that runQwenServe dynamically imports so Vitest transforms
 // them during collection instead of inside the first test body.
 import './server.js';
@@ -195,9 +200,14 @@ describe('runQwenServe update-restart shutdown recovery', () => {
       },
     );
 
+    const port = Number(new URL(handle.url).port);
+    expect(readDaemonDiscoveryRecord(port)?.pid).toBe(process.pid);
+    writeDaemonToken(port, process.pid, 'saved-token');
     expect(capturedRestarter.close).toBeTypeOf('function');
     await expect(capturedRestarter.close!()).resolves.toBeUndefined();
     expect(handle.server.listening).toBe(false);
+    expect(readDaemonDiscoveryRecord(port)).toBeUndefined();
+    expect(readDaemonToken(port, process.pid)).toBe('saved-token');
     expect(registryKillSpy).toHaveBeenCalledOnce();
     expect(bridge.killAllSync).toHaveBeenCalledOnce();
     const stderrText = stderr.mock.calls
@@ -385,6 +395,9 @@ describe('runQwenServe update-restart shutdown recovery', () => {
       await expect(capturedRestarter.close!()).rejects.toThrow(
         'listener close failed',
       );
+      expect(
+        readDaemonDiscoveryRecord(Number(new URL(handle.url).port))?.pid,
+      ).toBe(process.pid);
       expect(registryKillSpy).not.toHaveBeenCalled();
       const stderrText = stderr.mock.calls
         .map(([chunk]) => String(chunk))

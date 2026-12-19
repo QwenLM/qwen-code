@@ -21,6 +21,8 @@ import { VERIFY_PR_COORDINATE_ENV } from './verify-pr-coordinates.js';
 export { PRIVATE_RELAUNCH_ENV_PROVENANCE };
 
 export const DEFAULT_EXCLUDED_ENV_VARS = ['DEBUG', 'DEBUG_MODE'];
+export const DAEMON_PREFERRED_PORT_ENV =
+  'QWEN_CODE_PRIVATE_DAEMON_PREFERRED_PORT';
 
 export const ENV_CORRUPTED_PATH = 'QWEN_CODE_SETTINGS_CORRUPTED_PATH';
 export const ENV_WAS_RECOVERED = 'QWEN_CODE_SETTINGS_WAS_RECOVERED';
@@ -351,6 +353,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // child as Conversations-hosted (it would force the writer lease and the
   // unbound-durable-task skip onto sessions the contract does not cover).
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
+  DAEMON_PREFERRED_PORT_ENV,
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   // Only a relaunch supervisor marks its child; a forged marker would make a
   // piped, one-shot run exit as if its supervisor had gone.
@@ -413,6 +416,7 @@ export function isHardcodedProjectEnvExclusion(key: string): boolean {
 // stay inherited; the CLI captures and deletes the Conversations marker.
 const PRIVATE_PROVENANCE_ENV_KEYS: ReadonlySet<string> = new Set([
   PRIVATE_CONVERSATIONS_RUNTIME_ENV.toLowerCase(),
+  DAEMON_PREFERRED_PORT_ENV.toLowerCase(),
   PRIVATE_RELAUNCH_ENV_PROVENANCE.toLowerCase(),
   RELAUNCH_SUPERVISED_ENV.toLowerCase(),
   NPM_RUNTIME_CONTEXT.toLowerCase(),

@@ -425,7 +425,7 @@ export interface DaemonDiscoveryTracker {
     workspaces: readonly string[],
     removedWorkspace?: string,
   ): boolean;
-  remove(): void;
+  remove(options?: { preserveToken: boolean }): void;
 }
 
 export function createDaemonDiscoveryTracker(options: {
@@ -459,7 +459,7 @@ export function createDaemonDiscoveryTracker(options: {
       published = next;
       return written;
     },
-    remove() {
+    remove(removal) {
       if (!recordPath) return;
       recordPath = undefined;
       published = undefined;
@@ -469,7 +469,9 @@ export function createDaemonDiscoveryTracker(options: {
           dir: options.dir,
           expectedPid: process.pid,
         });
-        removeDaemonToken(port, process.pid, options.dir);
+        if (!removal?.preserveToken) {
+          removeDaemonToken(port, process.pid, options.dir);
+        }
       } catch {
         // Best-effort: a stale record is pruned by `qwen daemon status`.
       }
@@ -562,5 +564,28 @@ export function isProcessAlive(pid: number): boolean {
   } catch (error) {
     // EPERM means the process exists but belongs to another user.
     return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Read and validate the discovery record published for `port`, or undefined
+ * when no record exists there or the file is unreadable or invalid. A missing
+ * record proves nothing about who holds the port — discovery is environment
+ * scoped — so callers must treat undefined as "identity unknown".
+ */
+export function readDaemonDiscoveryRecord(
+  port: number,
+  dir: string = resolveDaemonDiscoveryDir(),
+): DaemonDiscoveryRecord | undefined {
+  try {
+    const filePath = daemonDiscoveryFilePath(port, dir);
+    // Mirror readDaemonDiscoveries: a FIFO would block readFileSync forever
+    // and a symlink is not trusted, even when it points at a valid record.
+    if (!fs.lstatSync(filePath).isFile()) return undefined;
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!isValidRecord(parsed) || parsed.port !== port) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
   }
 }
