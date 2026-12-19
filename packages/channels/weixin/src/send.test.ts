@@ -318,7 +318,7 @@ describe('validateImagePath', () => {
     const missingWorkspaceDir = 'D:\\Deleted';
     const realpathWithMissingDirs = (imagePath: string) => (p: string) => {
       if (p === '/tmp/' || p === '/tmp' || p.includes('Deleted')) {
-        throw new Error(`ENOENT: no such file or directory, lstat '${p}'`);
+        throw Object.assign(new Error('no such directory'), { code: 'ENOENT' });
       }
       if (p.includes('hello.png')) return imagePath;
       if (p.includes('QwenCode\\002')) return workspaceDir;
@@ -334,13 +334,15 @@ describe('validateImagePath', () => {
       ).toBe(imagePath);
     });
 
-    it('still rejects an image outside the allowed directories', () => {
+    it('still rejects an image outside the allowed directories, and names the skipped ones', () => {
       const imagePath = 'D:\\Other\\hello.png';
       mockRealpathSync.mockImplementation(realpathWithMissingDirs(imagePath));
 
       expect(() =>
         validateImagePath(imagePath, [missingWorkspaceDir, workspaceDir]),
-      ).toThrow('Image path outside allowed directories');
+      ).toThrow(
+        /outside allowed directories: .*Skipped directories: .*Deleted \(ENOENT\)$/,
+      );
     });
   });
 
