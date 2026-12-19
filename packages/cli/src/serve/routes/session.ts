@@ -181,10 +181,9 @@ import { isClientDisconnected } from '../server/client-disconnect.js';
 import { serializeWorkspaceTranscriptResponse } from './agent-transcript.js';
 import {
   assertSessionPrSidecarReadableForUnbind,
-  mergeStatusSummaryPrs,
+  hydrateSessionPrsForStatus,
   parseSessionPrMetadataBody,
   persistSessionPrMetadataMutation,
-  readSessionPrsForStatus,
   reconcileLiveSessionPrs,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
@@ -5161,15 +5160,13 @@ export function registerSessionRoutes(
         // so hydrate the persisted binding history before reading the summary;
         // seedSessionPrs no-ops when bindings already exist, so live state is
         // never clobbered. Best-effort: an unreadable sidecar omits bindings.
-        const { prsUnreadable, sidecarPrs } = await readSessionPrsForStatus(
+        const prsUnreadable = await hydrateSessionPrsForStatus(
           service.getPrSessionPathForArchiveState(sessionId, 'active'),
           sessionId,
           runtime.bridge,
           daemonLog,
         );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
-        const mergedPrs = mergeStatusSummaryPrs(summary.prs, sidecarPrs);
-        if (mergedPrs !== undefined) summary.prs = mergedPrs;
         if (!summary.displayName?.trim()) {
           const persistedDisplayName = await hydrateSessionDisplayName({
             storageSessionId: sessionId,

@@ -14,6 +14,7 @@ import {
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   fetchAttributionRepoKeys,
   fetchGitHubPullRequests,
@@ -77,11 +78,19 @@ describe('bindSessionPrsFromPromptCommand — worktree convention after unbind (
       wtSidecar,
       JSON.stringify({
         slug: 'pr-42',
+        worktreePath: repoDir,
         worktreeBranch: 'pr-42',
-        path: repoDir,
+        originalCwd: repoDir,
+        originalBranch: 'main',
+        originalHeadCommit: '0000000000000000000000000000000000000000',
       }),
       'utf8',
     );
+    // Guard against vacuous fixture: readWorktreeSession must accept the file.
+    expect(await readWorktreeSession(wtSidecar)).toMatchObject({
+      slug: 'pr-42',
+      worktreeBranch: 'pr-42',
+    });
     const prSidecar = sessionService.getPrSessionPathForArchiveState(
       SESSION_A,
       'active',

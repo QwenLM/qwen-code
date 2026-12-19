@@ -57,7 +57,6 @@ Web Shell 与 CLI 允许用户通过 `BindSessionPrDialog` 和 `/pr <number | ur
 
 - `PATCH /session/:id/metadata`（live-session-owner 作用域）：解析 `unbindPr`、拒绝 `pr` + `unbindPr` 组合、不走 `initialDisplayName` 短路、先只读预检查 PR sidecar（损坏时在改动 bridge 前直接返回 `400 invalid_metadata`）、水合持久化 `prs`、调用 `bridge.updateSessionMetadata`、通过 `removeSessionPr` 写 active sidecar、经 `bridge.setSessionPrs` 对齐内存（依据本会话 live 是否移除了目标而非全局 catalog revision 决定是否 `forceNotify`）、失效 active 会话列表并返回 `{ sessionId, ...effective, prs: persistedPrs, unboundPr? }`。
 - `PATCH /workspaces/:workspace/session/:id/metadata`（selected-runtime / persisted-workspace 作用域）：校验、损坏 sidecar 拒绝与活会话路径同上；非活会话 fallback 按 `getSessionLocation` 定位 active 或 archived sidecar 执行 `removeSessionPr`，推进 catalog revision 并失效 active 与 archived 会话列表。该路由走 `archiveCoordinator.runSharedMany`（而非 `runExclusiveMany`），因为元数据/PR 变更不搬移会话文件，既避免与并发活会话读路径发生误报 409，又与 archive/unarchive/delete 保持互斥。
-- `GET /session/:id/status`：将持久化 sidecar 绑定与 live-only 绑定按编号合并返回，使外部写入的绑定（`gh pr create`、子 CLI `/pr`）即时可见，同时不覆盖刚绑定的 live 条目。
 - ACP `_qwen/session/update_metadata`（`acp-http/dispatch.ts`）：执行同样的损坏 sidecar 预检查，调用 `removeSessionPr` 落盘，经 `bridge.setSessionPrs` 对齐并返回权威 `prs` 与 `unboundPr`。
 
 ### Web Shell 界面（`packages/web-shell`）

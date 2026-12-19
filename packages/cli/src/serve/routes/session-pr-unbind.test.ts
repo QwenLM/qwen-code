@@ -601,7 +601,7 @@ describe('session PR unbind routes', () => {
     expect(f.setSessionPrs.mock.calls[0]).toHaveLength(2);
   });
 
-  it('forwards unbindPr.url to preserve cross-repo bindings and merges out-of-band sidecar PRs into GET /session/:id/status (R1-2, R1-10)', async () => {
+  it('forwards unbindPr.url to preserve cross-repo bindings and unbinds out-of-band sidecar PRs via metadata PATCH without clobbering status (R1-2, R1-10)', async () => {
     const f = makeFixture(new Set([SESSION_LIVE]));
     const repoA = {
       number: 42,
@@ -621,14 +621,14 @@ describe('session PR unbind routes', () => {
     await upsertSessionPr(sidecarPath, { ...repoA, source: 'create' });
     await upsertSessionPr(sidecarPath, { ...outOfBand, source: 'create' });
 
-    // R1-2: GET /session/:id/status merges out-of-band #77 even when live prs is non-empty.
+    // GET /session/:id/status keeps live bindings without clobbering them from sidecar.
     const statusRes = await request(f.app).get(
       `/session/${SESSION_LIVE}/status`,
     );
     expect(statusRes.status).toBe(200);
     expect(
       (statusRes.body.prs as Array<{ number: number }>).map((p) => p.number),
-    ).toEqual([42, 77]);
+    ).toEqual([42]);
 
     // R1-10: wrong repo URL for #42 preserves #42 in both live memory and sidecar.
     f.setSessionPrs.mockClear();
@@ -649,5 +649,19 @@ describe('session PR unbind routes', () => {
       expect.objectContaining({ number: 42, url: repoA.url }),
       expect.objectContaining({ number: 77, url: outOfBand.url }),
     ]);
+
+    // R1-2: direct PATCH unbinds out-of-band #77 and returns unboundPr even
+    // when status did not list it.
+    f.setSessionPrs.mockClear();
+    const unbindOob = await request(f.app)
+      .patch(`/session/${SESSION_LIVE}/metadata`)
+      .send({ unbindPr: { number: 77 } });
+    expect(unbindOob.status).toBe(200);
+    expect(unbindOob.body.unboundPr).toEqual(
+      expect.objectContaining({ number: 77, url: outOfBand.url }),
+    );
+    expect(
+      (unbindOob.body.prs as Array<{ number: number }>).map((p) => p.number),
+    ).toEqual([42]);
   });
 });
