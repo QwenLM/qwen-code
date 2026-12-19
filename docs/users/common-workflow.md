@@ -28,6 +28,8 @@ qwen
 give me an overview of this codebase
 ```
 
+When Qwen Code uses tools to explore the repository, the loading indicator stays visible while it prepares the next tool, including while `PreToolUse` hooks run. If a tool needs approval, respond to the confirmation prompt to continue.
+
 **4. Dive deeper into specific components**
 
 ```
