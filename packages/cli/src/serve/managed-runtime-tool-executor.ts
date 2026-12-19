@@ -42,6 +42,7 @@ import {
 } from './managed-automation-gate-tool.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import type { CreatedSessionPr } from '@qwen-code/qwen-code-core/tools/shell-pr-binding.js';
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type {
   ManagedToolMeasurements,
@@ -172,6 +173,7 @@ export interface ManagedToolResultPayload {
   readonly responseParts: unknown[];
   readonly error?: { readonly message: string; readonly type?: string };
   readonly artifacts?: readonly ToolArtifact[];
+  readonly createdPrs?: readonly CreatedSessionPr[];
 }
 
 export interface ManagedToolInvocationView {
@@ -2809,6 +2811,7 @@ export class ManagedToolExecutor {
           `Directory '${params['directory']}' is not within any of the registered workspace directories.`,
         );
       }
+      const createdPrs: CreatedSessionPr[] = [];
       const invoke = async () => {
         try {
           this.assertAdmissionOpen();
@@ -2860,7 +2863,17 @@ export class ManagedToolExecutor {
                   undefined,
                   undefined,
                   entry.captureSink,
-                  { legacyCommandEcho: true },
+                  {
+                    legacyCommandEcho: true,
+                    onSessionPrCreated: (pr) => {
+                      if (
+                        createdPrs.length < 10 &&
+                        !createdPrs.some((item) => item.url === pr.url)
+                      ) {
+                        createdPrs.push(pr);
+                      }
+                    },
+                  },
                 );
               }
               // A gate probe's command is a Shell's too: the same group
@@ -3104,7 +3117,14 @@ export class ManagedToolExecutor {
           result = { ...result, artifacts: [candidate] };
         }
       }
-      payload = toPayload(result, ManagedToolExecutor.isCancelRequested(entry));
+      const basePayload = toPayload(
+        result,
+        ManagedToolExecutor.isCancelRequested(entry),
+      );
+      payload =
+        basePayload.executionStatus === 'success' && createdPrs.length > 0
+          ? { ...basePayload, createdPrs }
+          : basePayload;
     } catch (error) {
       if (error instanceof ManagedExtensionExecutionUnknownError) {
         entry.state = 'unknown';
@@ -3192,11 +3212,15 @@ export class ManagedToolExecutor {
     }
     if (entry.version === 3) {
       try {
-        entry.v3Result = await entry.captureSink!.finalize(
+        const finalized = await entry.captureSink!.finalize(
           payload.executionStatus,
           payload.responseParts,
           payload.error,
         );
+        entry.v3Result =
+          payload.createdPrs && payload.createdPrs.length > 0
+            ? { ...finalized, createdPrs: payload.createdPrs }
+            : finalized;
         if (
           Buffer.byteLength(
             JSON.stringify({

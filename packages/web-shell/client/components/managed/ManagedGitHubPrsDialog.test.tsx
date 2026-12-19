@@ -1,0 +1,215 @@
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { BindSessionPrDialog } from '../dialogs/BindSessionPrDialog';
+import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
+
+function makeSession(
+  overrides: Partial<ManagedAgentSessionSummary> = {},
+): ManagedAgentSessionSummary {
+  return {
+    sessionId: 'session-gh-1',
+    title: 'Shared GitHub PR task',
+    workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+    phase: 'completed',
+    createdAt: Date.parse('2026-12-19T08:00:00Z'),
+    admittedAt: Date.parse('2026-12-19T08:00:00Z'),
+    updatedAt: Date.parse('2026-12-19T08:30:00Z'),
+    runtimeReady: true,
+    runtimeState: 'ready',
+    capabilities: { canSend: true, canCancel: false },
+    ...overrides,
+  };
+}
+
+describe('Managed shared GitHub PR UI', () => {
+  let container: HTMLDivElement;
+  let portal: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    portal = document.createElement('div');
+    document.body.append(container, portal);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    portal.remove();
+  });
+
+  it('renders SessionPrBadge inside ManagedSessionNavigationRow when prs are present', async () => {
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSessionNavigationRow
+              session={makeSession({
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/org/repo/pull/42',
+                    createdAt: '2026-12-19T08:00:00Z',
+                    state: 'open',
+                  },
+                ],
+              })}
+              active
+              workspaceLabel="Repo"
+              onSelect={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('#42');
+  });
+
+  it('reuses BindSessionPrDialog standalone via adapter without WorkspaceProvider', async () => {
+    const onSubmit = vi.fn();
+    const resolvePullRequest = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: 'ws-1',
+      status: 'pr',
+      number: 123,
+      url: 'https://github.com/org/repo/pull/123',
+      state: 'open',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <BindSessionPrDialog
+              workspaceCwd="ws-1"
+              busy={false}
+              adapter={{ resolvePullRequest }}
+              onSubmit={onSubmit}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const input = portal.querySelector<HTMLInputElement>('input');
+    expect(input).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, '#123');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const form = portal.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+
+    expect(resolvePullRequest).toHaveBeenCalledWith('123');
+    expect(onSubmit).toHaveBeenCalledWith({
+      number: 123,
+      url: 'https://github.com/org/repo/pull/123',
+      state: 'open',
+    });
+  });
+
+  it('reuses GitHubPrsContent and GitHubPrDetailView in ManagedGitHubPrsDialog with credential status', async () => {
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [
+          {
+            number: 88,
+            title: 'Unify Managed and Daemon GitHub PRs',
+            url: 'https://github.com/org/repo/pull/88',
+            state: 'open',
+            headRefName: 'feat/shared-gh',
+            baseRefName: 'main',
+            author: 'alice',
+            updatedAt: Math.floor(Date.parse('2026-12-19T08:00:00Z') / 1000),
+            reviewDecision: null,
+            checks: 'passing',
+          },
+        ],
+      }),
+      resolveWorkspacePr: vi.fn(),
+      listWorkspacePrFiles: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        files: [{ path: 'src/shared.ts', additions: 10, deletions: 2 }],
+        additions: 10,
+        deletions: 2,
+        hiddenCount: 0,
+        headSha: 'abc123',
+      }),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'local_gh',
+        host: null,
+        localGhFallbackEnabled: true,
+      }),
+      setCredential: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[makeSession()]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    expect(portal.textContent).toContain('Host gh CLI login');
+    expect(portal.textContent).toContain('Unify Managed and Daemon GitHub PRs');
+
+    const prButton = portal.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-row-88"]',
+    );
+    expect(prButton).not.toBeNull();
+    await act(async () => {
+      prButton!.click();
+    });
+
+    expect(githubPrs.listWorkspacePrFiles).toHaveBeenCalledWith('ws-1', 88, {
+      clientId: 'client-1',
+    });
+    expect(portal.textContent).toContain('src/shared.ts');
+  });
+});

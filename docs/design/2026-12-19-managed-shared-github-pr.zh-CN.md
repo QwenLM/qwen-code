@@ -1,0 +1,95 @@
+# Managed Agent 与 Daemon 共享 GitHub PR 支持设计（Slice 1 + Slice 2）
+
+> [English](./2026-12-19-managed-shared-github-pr.md)
+
+## 1. 背景与目标
+
+Daemon（`qwen serve`）已经基于 `packages/core/src/utils/github-prs.ts`、`packages/core/src/tools/shell-pr-binding.ts`、`packages/core/src/services/session-pr-service.ts` 以及 Web Shell 组件（`SessionPrBadge`、`BindSessionPrDialog`、`GitHubPrsDialog`）提供了完整的 GitHub PR 体验。此前 Managed Agent（包括本地 `qwen serve --managed` 与远端多租户 `managed-agent-server`）将全部 Workspace/Session 级 PR 能力标记为 `NO_MANAGED_EQUIVALENT`，导致 Managed 会话缺少原生 PR 绑定、徽标展示、`gh pr create` 自动捕获以及工作区 PR 浏览能力。
+
+本设计通过**直接复用**既有 TypeScript GitHub 引擎与 Web Shell UI 组件（避免在 Java 控制面维护第二套 GitHub 实现），同时为**本地 `qwen serve --managed`** 与**远端多租户 Managed Agent** 交付 Slice 1（会话原生 PR 绑定、自动捕获与徽标）与 Slice 2（工作区只读 PR 列表、解析、文件列表与状态刷新）。
+
+### 非目标（延后 / 边界项）
+
+- PR 写操作（`merge`、`auto-merge`、`update-branch`、`dismiss`）、`workspace/setup-github` 与 `/autofix-pr` watch 均不在 Slice 1+2 范围内。
+- 将 `pr-watch-evaluator.ts` 下沉至 `packages/core` 并统一 Daemon 与 Managed 的 PR Watch 状态机及 8 种转换词表，归入 Slice 3。
+
+## 2. 共享与分叉边界
+
+| 层次                 | 共享实现                                                                                                                                                                                                                        | 显式分叉点                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub / PR 引擎** | `packages/core/src/utils/github-prs.ts`、`packages/core/src/tools/shell-pr-binding.ts`、`packages/core/src/services/session-pr-service.ts`，运行于 Node 执行面（`managed-runtime-bootstrap` worker 与 `ManagedToolExecutor`）。 | 无分叉——Java 控制面不重写任何 `gh` CLI 调用或 GraphQL 解析。                                                                                                                                                                                                                                                                                      |
+| **持久化模型**       | 与 Daemon 同形的 JSON 结构（`SessionPrInfo` / `WebShellSessionPr`）。                                                                                                                                                           | Daemon 写本地 `chats/<sid>.pr.json`；Managed 落控制面 SQL（`ma_session_record` + `ma_resource`，零表结构迁移），保障多实例一致性。                                                                                                                                                                                                                |
+| **凭据与安全边界**   | 相同的 `env` 注入接口传入 `github-prs.ts`。                                                                                                                                                                                     | 远端多租户 Managed **严格仅认显式 token**（工作区显式凭据优先，其次回退到同工作区绑定的活跃 GitHub Channel 凭据），并隔离 `GH_CONFIG_DIR` 防止宿主机 `gh` 跨租户泄露；本地 `qwen serve --managed` 显式开启 `qwen.managed-agent.runtime-broker.local-github-auth-enabled=true`（非 `local-process` provisioner 时启动即拒）以允许回退宿主机 `gh`。 |
+| **Web Shell UI**     | `SessionPrBadge`、`BindSessionPrDialog`、`GitHubPrsDialog`、`GitHubPrDetailView`。                                                                                                                                              | 为 `BindSessionPrDialog` 和 `GitHubPrsDialog` 增加薄可选 `adapter` 属性；Daemon 默认沿用 `useWorkspace()`，行为零变化。                                                                                                                                                                                                                           |
+
+## 3. 凭据解析优先级与隔离策略
+
+每次工作区 GitHub 操作均由 `ManagedGitHubPrService` 按严格顺序解析凭据：
+
+1. **工作区显式 GitHub Token（最高优先）**：使用 `SecretProtector`（`AesGcmSecretProtector`）加密存入 `ma_extension_settings` 保留命名空间 `extension_id = "__qwen_workspace_github__"`（取最新 `settings_revision`）。API 永不返回明文 token，状态接口仅返回 `{ configured, source, host, localGhFallbackEnabled }`。
+2. **同工作区 GitHub Channel Token 回退**：若工作区未配置显式 token，则查询同 `(tenant_id, workspace_id)` 下 `platform = 'github'` 且 `state <> 'disconnected'` 的 `ma_channel_instance`，并在 `ma_extension_settings` 的保留命名空间 `extension_id = "__qwen_channel_github__:" + channelId` 读取其加密 token。
+3. **宿主机 `gh` 回退（仅本地 Managed 模式）**：仅当 `qwen.managed-agent.runtime-broker.local-github-auth-enabled=true` 时允许。`ManagedAgentProperties` 启动校验强制要求仅在 `local-process` 且未启用外部/SSH provisioner 时才允许开启该开关。
+
+显式 token 执行（`mode: "token"`）时，Node worker 仅向 `gh` 注入 `GH_TOKEN`（及可选 `GH_HOST`）并指定隔离的不存在 `GH_CONFIG_DIR` 路径，彻底杜绝 `gh` 回读宿主机 `~/.config/gh/hosts.yml`。Token 仅经 stdin JSON 传给短生命周期 worker，绝不出现在命令行参数、日志或错误文本中（报错返回前会先对 token 脱敏）。
+
+远端模式下（`local-github-auth-enabled=false`）若前两级均无可用凭据，服务端直接 fail-closed 返回 HTTP `409`（`github_credential_required`），不拉起 `gh` 子进程。
+
+## 4. 零迁移持久化方案
+
+无需修改 `V1__managed_schema.sql` 或 `FROZEN_V1_SHA256`：
+
+- **会话 PR 绑定（`JdbcManagedSessionPrStore`）**：
+  - 每个会话在 `ma_session_record` 中维护一条 `record_kind = 'DOMAIN'`、`domain = 'session_pr'`、`record_id = 'bindings'` 记录，引用内联 `ma_resource`（`storage_kind = 'MYSQL_INLINE'`、`kind = 'managed-session-pr-bindings'`、`state = 'REFERENCED'`）并写入 `ma_resource_ref`（`owner_kind = 'SESSION_RECORD'`）。
+  - 内容为 `{ "version": 1, "prs": [ ... ] }`，字段与 Daemon `SessionPrInfo` 对齐（`number`、`url`、`state`、`headRefName`、`baseRefName`、`isDraft`、`mergeStateStatus`、`source`、`role`、`activity`、`updatedAt`），数量上限与 `SESSION_PR_LIST_LIMIT`（10）一致。
+  - `ManagedAgentService.webShellSessions` / `webShellSession` 通过单次批量查询 `findSessionPrs(tenantId, sessionIds)` 将绑定结果投影到 `WebShellSession.prs`。
+- **工作区 GitHub 凭据（`JdbcWorkspaceGitHubCredentialStore`）**：
+  - 使用 `SecretProtector`（AAD 绑定 `(tenantId, workspaceId, extensionId, revision)`）加密存入 `ma_extension_settings`。清除凭据时追加空对象 `{}` 的新 revision，保持单调可审计。
+
+## 5. 共用 Node 执行通路与自动捕获
+
+### 5.1 工作区 GitHub Worker（`managed-workspace-github.ts`）
+
+直接复用 `WorkspaceFileStore` 的工作区作用域/挂载/路径校验（`LOCAL` 经 `LocalWorkspaceFiles.readGitHub` / `WorkspaceFileProcess`，`SSH_LOCAL` 经 `SshWorkspaceFiles.github` / `SshWorkspaceService`）进入 `managed-runtime-bootstrap.ts`（`operation: "probe"`，`request.github`）：
+
+- 支持操作：`list`、`resolve`、`files`、`refresh`。
+- 直接调用 `@qwen-code/qwen-code-core/utils/github-prs.js` 的 `fetchGitHubPullRequests`、`fetchPullRequestByReference`、`fetchGitHubPullRequestFiles`、`fetchGitHubPullRequestViewsBatch` 与 `fetchGitHubPullRequestCommentActivitiesBatch`。
+- `LocalWorkspaceFiles.readGitHub` 使用独立有界输出上限（`2 MiB`）和网络超时（`30s`），避免大 PR 列表或 diff 触发普通文件读取的 `64 KiB` 限制。
+
+### 5.2 `gh pr create` 自动捕获
+
+- `packages/core/src/tools/shell-pr-binding.ts` 新增可选回调 `onPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void`（Daemon 默认行为不变）。
+- `packages/core/src/tools/shell.ts` 将 `ShellToolInvocation.execute` 单次执行选项中的 `onSessionPrCreated` 透传给 `bindGhPrCreateOutcomes`。
+- `ManagedToolExecutor` 为每次 shell 调用传入收集回调，将已校验的新建 PR 放入 `ManagedToolResultPayload.createdPrs`（及 v3 `ToolResultEnvelope.createdPrs`，不进入模型侧 `managedToolDigest`）。
+- `hosted-workspace-tool-turn.ts` 使用现有 writer 凭据 best-effort 调用 `POST /internal/managed-session-store/v1/sessions/{sessionId}/prs:record`，落库至 `JdbcManagedSessionPrStore`。
+
+## 6. 控制面 API 清单
+
+全部新增路由均登记至 `SurfaceRegistry` 并受租户、Actor 与工作区权限校验约束：
+
+| 路由                                                                      | 作用域 / 鉴权 | 说明                                                                                         |
+| ------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------- |
+| `POST /api/agent/web-shell/v1/sessions/prs/bind`                          | 会话操作者    | 绑定 PR（完整 URL 可离线直接绑定，裸编号经共用 worker 解析）并落库。                         |
+| `POST /api/agent/web-shell/v1/sessions/prs/unbind`                        | 会话操作者    | 按 `number`（及可选 `url`）解绑 PR。                                                         |
+| `POST /api/agent/web-shell/v1/sessions/prs/refresh`                       | 会话读者      | 经共用 worker 刷新已绑定 PR 的最新状态、CI 与评论活动并回写。                                |
+| `POST /api/agent/web-shell/v1/workspaces/github/prs/list`                 | 工作区读者    | 只读列出工作区 PR（`state`、`author`、`search`、`limit`）。                                  |
+| `POST /api/agent/web-shell/v1/workspaces/github/prs/resolve`              | 工作区读者    | 按编号或 URL 解析单个 PR 详情。                                                              |
+| `POST /api/agent/web-shell/v1/workspaces/github/prs/files`                | 工作区读者    | 只读获取 PR 变更文件与 patch。                                                               |
+| `POST /api/agent/web-shell/v1/workspaces/github/credentials/status`       | 工作区读者    | 返回凭据配置状态（`configured`、`source`、`host`、`localGhFallbackEnabled`），绝不返回明文。 |
+| `POST /api/agent/web-shell/v1/workspaces/github/credentials/set`          | 工作区操作者  | 加密保存或清除工作区 GitHub token 及可选 host。                                              |
+| `POST /internal/managed-session-store/v1/sessions/{sessionId}/prs:record` | 内部会话写者  | 接收 Hosted Harness 自动捕获的 `gh pr create` PR 绑定。                                      |
+
+## 7. Web Shell UI 复用
+
+- `BindSessionPrDialog`：新增可选 `adapter?: SessionPrBindAdapter`（默认回退 `useWorkspace()`），Managed 侧注入基于 `JavaManagedAgentClient` 的薄适配层。
+- `GitHubPrsDialog`：新增可选 `adapter?: GitHubPrsAdapter`（默认回退 `useWorkspace()`），Managed 侧注入只读适配层（隐藏创建、autofix 与写动作，完整复用列表、筛选、搜索、文件 diff 详情与关联会话跳转）。
+- `ManagedSessionNavigationRow`：直接复用 `SessionPrBadge` 渲染 `session.prs`。
+- `ManagedSessionsPage` 与 `ManagedWorkspaceNavigation`：接入会话 PR 绑定/刷新入口、工作区 Pull Requests 只读弹窗入口，以及工作区 GitHub Token 配置/状态入口。
+
+## 8. 验收标准
+
+1. 本地 `qwen serve --managed` 在未配置工作区 token 时可开箱复用宿主机 `gh` 登录态，配置显式工作区 token 时优先使用显式 token。
+2. 远端多租户 Managed 若将 `local-github-auth-enabled=true` 与非 `local-process` provisioner 组合会在启动阶段直接拒绝；无工作区 token 且无活跃同工作区 GitHub Channel token 时 fail-closed 返回 `409 github_credential_required`。
+3. 显式工作区 token 优先级高于 Channel token 回退；明文 token 永不出现在 API 响应、日志或错误消息中。
+4. Managed 会话支持手动绑定（URL 离线 / 编号在线）、解绑、状态刷新及 `gh pr create` 自动捕获，并通过单次批量 SQL 投影到 `WebShellSession.prs`。
+5. `BindSessionPrDialog`、`GitHubPrsDialog` 与 `SessionPrBadge` 直接复用于 Managed，不复制组件且不回归 Daemon 行为。
+6. Java（`SurfaceRegistryGateTest`、`ManagedAgentPropertiesTest`、`ConfigurationReferenceGeneratorTest` 及新增 PR/凭据测试）与 TypeScript（`core`、`cli`、`web-shell`）的单测、构建、lint 与类型检查全部通过。

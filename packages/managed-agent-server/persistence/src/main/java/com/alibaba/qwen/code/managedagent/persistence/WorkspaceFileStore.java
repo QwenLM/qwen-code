@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SshWorkspaceFiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -35,7 +36,7 @@ import java.util.Objects;
 import java.util.concurrent.Semaphore;
 
 @Component
-public class WorkspaceFileStore {
+public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     private LocalWorkspaceFiles localFiles;
     @Autowired
     public void configureLocalFiles(LocalWorkspaceFiles value) { localFiles = value; }
@@ -185,6 +186,66 @@ public class WorkspaceFileStore {
         } finally {
             reads.release();
         }
+    }
+
+    @Override
+    public Map<String, Object> execute(String tenantId, String actorId,
+            String sessionId, String workspaceId, String cwdRelative,
+            Map<String, Object> githubRequest) {
+        return github(tenantId, actorId, new Locator(sessionId, workspaceId, cwdRelative), githubRequest);
+    }
+
+    public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
+        Scope before = readScope(tenant, actor, locator);
+        if (!reads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        }
+        try {
+            Map<String, Object> result;
+            if ("SSH_LOCAL".equals(before.kind())) {
+                result = ssh.github(before.binding(), github);
+            } else if ("LOCAL".equals(before.kind())) {
+                var root = guard.fileRoot(before.binding());
+                result = localGitHub(root, before.binding(), before.sessionFileScope(), github);
+                if (!root.equals(guard.fileRoot(before.binding()))) {
+                    throw changed();
+                }
+            } else {
+                throw new ManagedAgentException(409, "workspace_github_unsupported",
+                        "This Workspace storage does not support GitHub PR access.");
+            }
+            Scope after = readScope(tenant, actor, locator);
+            if (!before.revision().equals(after.revision())) {
+                throw changed();
+            }
+            if (!(result.get("github") instanceof Map<?, ?> contents) || !Integer.valueOf(1).equals(
+                    mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
+                throw LocalWorkspaceFiles.unsupported();
+            }
+            return mapper.convertValue(contents,
+                    mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+        } finally {
+            reads.release();
+        }
+    }
+
+    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding,
+            Map<String, Object> sessionFileScope, Map<String, Object> github) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("protocolVersion", 1);
+        request.put("operation", "probe");
+        request.put("nodeId", "local-files");
+        request.put("stateDirectory", properties.getRuntimeBroker().getStateDirectory());
+        request.put("root", root.get("root"));
+        request.put("allowedRoots", List.of(root.get("root")));
+        request.put("cwdRelative", binding.getCwdRelative());
+        request.put("localRootIdentity", Map.of("device", root.get("device"), "inode", root.get("inode")));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
+        request.put("github", github);
+        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(),
+                properties.getRuntimeBroker().getWorkerEntry(), request);
     }
 
     private Map<String, Object> local(Map<String, String> root, ContextBinding binding,

@@ -70,7 +70,12 @@ import {
 } from './hosted-recovery-records.js';
 import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.js';
 import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
+import {
+  postSessionPrRecord,
+  type ManagedCreatedSessionPrItem,
+} from './managed-session-pr-record.js';
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
+export type { ManagedCreatedSessionPrItem } from './managed-session-pr-record.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
   parseManagedStatisticsEnvelope,
@@ -316,6 +321,10 @@ export interface ManagedDeliverableStoreClient {
     readonly mimeType?: string;
     readonly signal?: AbortSignal;
   }): Promise<ManagedDeliverableRecord>;
+  recordSessionPrs?(request: {
+    readonly prs: readonly ManagedCreatedSessionPrItem[];
+    readonly signal?: AbortSignal;
+  }): Promise<void>;
 }
 
 export interface HttpManagedSessionStores {
@@ -617,6 +626,7 @@ export function createHttpManagedSessionStores(
       recordDeliverables: (request) => client.recordDeliverables(request),
       uploadDeliverableContent: (request) =>
         client.uploadDeliverableContent(request),
+      recordSessionPrs: (request) => client.recordSessionPrs(request),
     },
     csiRetirement: {
       joinWriter: () => client.joinOriginalCsiWriter(),
@@ -3615,6 +3625,23 @@ class ManagedSessionStoreHttpClient {
         ? payload['turnId']
         : undefined;
     return { ...(turnId ? { turnId } : {}), deliverables };
+  }
+
+  async recordSessionPrs(request: {
+    readonly prs: readonly ManagedCreatedSessionPrItem[];
+    readonly signal?: AbortSignal;
+  }): Promise<void> {
+    await postSessionPrRecord(
+      {
+        sessionKey: this.sessionKey,
+        writerId: this.writerId,
+        ensureWriter: () => this.ensureWriter(),
+        requireGrant: () => this.requireGrant(),
+        json: (path, method, body, deadline, budget, signal) =>
+          this.json(path, method, body, deadline, budget, signal),
+      },
+      request,
+    );
   }
 
   async uploadDeliverableContent(request: {

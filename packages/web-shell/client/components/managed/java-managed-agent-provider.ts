@@ -1047,6 +1047,132 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
+    githubPrs: {
+      bindSessionPr: (request, options) =>
+        client.bindSessionPr(request, options.signal),
+      unbindSessionPr: (request, options) =>
+        client.unbindSessionPr(request, options.signal),
+      refreshSessionPrs: (sessionId, options) =>
+        client.refreshSessionPrs(sessionId, options.signal),
+      async listWorkspacePrs(workspaceId, query, cwdRelative) {
+        const raw = await client.listWorkspaceGitHubPrs(
+          {
+            workspaceId,
+            ...(cwdRelative ? { cwdRelative } : {}),
+            ...(query?.state ? { state: query.state } : {}),
+            ...(query?.author ? { author: query.author } : {}),
+            ...(query?.search ? { search: query.search } : {}),
+            ...(query?.limit ? { limit: query.limit } : {}),
+          },
+          query?.signal,
+        );
+        if (raw.kind === 'ok') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: true,
+            pullRequests: raw.pullRequests ?? [],
+            truncated: Boolean(raw.truncated),
+            fetchedAt: Date.now(),
+            limit: raw.limit ?? query?.limit ?? 30,
+          };
+        }
+        if (raw.kind === 'not_a_repo') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: false,
+            pullRequests: [],
+            truncated: false,
+          };
+        }
+        const error = new Error(
+          raw.message || 'Failed to load GitHub pull requests.',
+        ) as Error & { body?: { code?: string; error?: string } };
+        error.body = {
+          code:
+            raw.kind === 'cli_unavailable'
+              ? 'github_cli_unavailable'
+              : 'github_prs_failed',
+          error: raw.message,
+        };
+        throw error;
+      },
+      async resolveWorkspacePr(workspaceId, ref, options, cwdRelative) {
+        const raw = await client.resolveWorkspaceGitHubPr(
+          {
+            workspaceId,
+            ...(cwdRelative ? { cwdRelative } : {}),
+            ref,
+          },
+          options?.signal,
+        );
+        if (raw.kind === 'ok' && raw.pr) {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            status: 'pr',
+            number: raw.pr.number,
+            url: raw.pr.url,
+            state: raw.pr.state,
+          };
+        }
+        const reason =
+          raw.reason === 'unavailable' || raw.reason === 'timeout'
+            ? raw.reason
+            : 'failed';
+        return { v: 1, workspaceCwd: workspaceId, status: 'error', reason };
+      },
+      async listWorkspacePrFiles(workspaceId, prNumber, options, cwdRelative) {
+        const raw = await client.listWorkspaceGitHubPrFiles(
+          {
+            workspaceId,
+            ...(cwdRelative ? { cwdRelative } : {}),
+            number: prNumber,
+          },
+          options?.signal,
+        );
+        if (raw.kind === 'ok') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: true,
+            files: raw.files ?? [],
+            additions: raw.additions ?? 0,
+            deletions: raw.deletions ?? 0,
+            hiddenCount: raw.hiddenCount ?? 0,
+            headSha: raw.headSha ?? '',
+          };
+        }
+        if (raw.kind === 'not_a_repo') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: false,
+            files: [],
+            additions: 0,
+            deletions: 0,
+            hiddenCount: 0,
+            headSha: '',
+          };
+        }
+        const error = new Error(
+          raw.message || 'Failed to load pull request files.',
+        ) as Error & { body?: { code?: string; error?: string } };
+        error.body = {
+          code:
+            raw.kind === 'cli_unavailable'
+              ? 'github_cli_unavailable'
+              : 'github_pr_files_failed',
+          error: raw.message,
+        };
+        throw error;
+      },
+      getCredentialStatus: (workspaceId, options) =>
+        client.getWorkspaceGitHubCredentialStatus(workspaceId, options?.signal),
+      setCredential: (request, options) =>
+        client.setWorkspaceGitHubCredential(request, options?.signal),
+    },
     async listSessions(request) {
       const page = await client.listSessions(
         {
@@ -1241,6 +1367,9 @@ function toSessionSummary(
     title: session.title || session.sessionId,
     workspace: session.workspace,
     ...(session.worktree ? { worktree: session.worktree } : {}),
+    ...(Array.isArray(session.prs) && session.prs.length > 0
+      ? { prs: session.prs }
+      : {}),
     createdAt: session.createdAt,
     admittedAt: session.activeTurn?.submittedAt ?? session.createdAt,
     updatedAt: session.updatedAt,

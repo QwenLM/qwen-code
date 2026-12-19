@@ -48,6 +48,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellResyncRequired;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionCapabilities;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellStreamRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSubmitRequest;
@@ -365,6 +366,7 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellCommandOperation")),
                     entry(WebShellTurn.class, List.of("WebShellTurn")),
                     entry(WebShellSession.class, List.of("WebShellSession")),
+                    entry(WebShellSessionPr.class, List.of("WebShellSessionPr")),
                     entry(ApiModels.WebShellModelContext.class,
                             List.of("WebShellModelContext")),
                     entry(ApiModels.WebShellModelOption.class, List.of("WebShellModelOption")),
@@ -2007,6 +2009,31 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellSessionWorktreeCleanup", 404,
                 post(WEB_SHELL + "/workspaces/worktrees/cleanup").header(TENANT, workspaceTenant).principal(actor),
                 "{\"workspaceId\":\"ws-default\",\"worktreeId\":\"missing\",\"idempotencyKey\":\"cleanup\"}");
+        String missingPrSession = "88888888-8888-4888-8888-888888888888";
+        exchange(drift, "bindWebShellSessionPr", 404,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"ref\":\"https://github.com/o/r/pull/1\"}");
+        exchange(drift, "unbindWebShellSessionPr", 404,
+                post(WEB_SHELL + "/sessions/prs/unbind").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"number\":1}");
+        exchange(drift, "refreshWebShellSessionPrs", 404,
+                post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitHubPrsList", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/list").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"workspaceId\":\"ws-missing\"}");
+        exchange(drift, "webShellWorkspaceGitHubPrResolve", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/resolve").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"workspaceId\":\"ws-missing\",\"ref\":\"#1\"}");
+        exchange(drift, "webShellWorkspaceGitHubPrFiles", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/files").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"workspaceId\":\"ws-missing\",\"number\":1}");
+        exchange(drift, "webShellWorkspaceGitHubCredentialsStatus", 404,
+                post(WEB_SHELL + "/workspaces/github/credentials/status").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"workspaceId\":\"ws-missing\"}");
+        exchange(drift, "webShellWorkspaceGitHubCredentialsSet", 404,
+                post(WEB_SHELL + "/workspaces/github/credentials/set").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"workspaceId\":\"ws-missing\",\"token\":\"ghp_contract_probe\"}");
         exchange(drift, "sessionWorktreeOptions", 200,
                 get("/v1/agents/workspaces/ws-default/worktrees/options").header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "sessionWorktreeQuery", 200,

@@ -9,6 +9,7 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonClient,
   DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestResolution,
   DaemonSessionPrInfo,
   SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
@@ -250,6 +251,13 @@ function prRepoLabel(url: string): string | undefined {
   }
 }
 
+export interface SessionPrBindAdapter {
+  resolvePullRequest?: (
+    ref: string,
+  ) => Promise<DaemonGitHubPullRequestResolution>;
+  listPullRequests?: () => Promise<DaemonGitHubPullRequestList>;
+}
+
 interface BindSessionPrDialogProps {
   workspaceCwd: string;
   busy: boolean;
@@ -259,6 +267,8 @@ interface BindSessionPrDialogProps {
   boundPrs?: readonly DaemonSessionPrInfo[];
   /** PR number currently being unbound, if any. */
   unbindingPrNumber?: number | null;
+  /** Optional custom PR resolver/lister used by Managed sessions outside Daemon WorkspaceProvider. */
+  adapter?: SessionPrBindAdapter;
   onSubmit: (pr: BindSessionPrPayload) => void;
   onUnbind?: (pr: UnbindSessionPrPayload) => void;
   onClose: () => void;
@@ -304,17 +314,57 @@ function isUnsupportedResolveError(error: unknown): boolean {
  * beyond the 30-item list cap) and falls back to the cached open-PR list
  * when speaking to an older daemon without the resolve route.
  */
-export function BindSessionPrDialog({
+export function BindSessionPrDialog(props: BindSessionPrDialogProps) {
+  if (props.adapter) {
+    return (
+      <BindSessionPrDialogContent {...props} resolvedAdapter={props.adapter} />
+    );
+  }
+  return <DaemonBindSessionPrDialog {...props} />;
+}
+
+function DaemonBindSessionPrDialog(props: BindSessionPrDialogProps) {
+  const { client } = useWorkspace();
+  const resolvedAdapter = useMemo<SessionPrBindAdapter>(() => {
+    const getWs = () =>
+      props.workspaceCwd
+        ? client.workspaceByCwd(props.workspaceCwd)
+        : undefined;
+    return {
+      resolvePullRequest: props.workspaceCwd
+        ? (ref: string) => {
+            const ws = getWs();
+            if (typeof ws?.workspaceGitHubResolvePullRequest !== 'function') {
+              const notFound = new Error('resolve unsupported') as Error & {
+                status?: number;
+              };
+              notFound.status = 404;
+              return Promise.reject(notFound);
+            }
+            return ws.workspaceGitHubResolvePullRequest(ref);
+          }
+        : undefined,
+      listPullRequests: props.workspaceCwd
+        ? () => getWs()!.workspaceGitHubPullRequests()
+        : undefined,
+    };
+  }, [client, props.workspaceCwd]);
+  return (
+    <BindSessionPrDialogContent {...props} resolvedAdapter={resolvedAdapter} />
+  );
+}
+
+function BindSessionPrDialogContent({
   workspaceCwd,
   busy,
   error,
   boundPrs,
   unbindingPrNumber,
+  resolvedAdapter,
   onSubmit,
   onUnbind,
   onClose,
-}: BindSessionPrDialogProps) {
-  const { client } = useWorkspace();
+}: BindSessionPrDialogProps & { resolvedAdapter: SessionPrBindAdapter }) {
   const { t } = useI18n();
   const [value, setValue] = useState('');
   const [localError, setLocalError] = useState<string | undefined>();
@@ -356,21 +406,24 @@ export function BindSessionPrDialog({
 
     // A cwd-less legacy session has no workspace PR routes to resolve
     // against; asking for the URL beats a request no route resolves.
-    if (!workspaceCwd) {
+    if (
+      !workspaceCwd &&
+      !resolvedAdapter.resolvePullRequest &&
+      !resolvedAdapter.listPullRequests
+    ) {
       setLocalError(t('sessionsOverview.bindPrListFailed'));
       return;
     }
 
-    const ws = client.workspaceByCwd(workspaceCwd);
     const canResolve =
       !resolveUnsupportedRef.current &&
-      typeof ws.workspaceGitHubResolvePullRequest === 'function';
+      typeof resolvedAdapter.resolvePullRequest === 'function';
 
     if (canResolve) {
       setResolving(true);
       let fallbackToList = false;
       try {
-        const resolved = await ws.workspaceGitHubResolvePullRequest(
+        const resolved = await resolvedAdapter.resolvePullRequest!(
           String(number),
         );
         if (!aliveRef.current) return;
@@ -429,9 +482,13 @@ export function BindSessionPrDialog({
 
     let list = prList;
     if (!list) {
+      if (typeof resolvedAdapter.listPullRequests !== 'function') {
+        setLocalError(t('sessionsOverview.bindPrListFailed'));
+        return;
+      }
       setResolving(true);
       try {
-        list = await ws.workspaceGitHubPullRequests();
+        list = await resolvedAdapter.listPullRequests();
         if (!aliveRef.current) return;
         setPrList(list);
       } catch (err) {

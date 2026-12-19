@@ -206,6 +206,7 @@ qwen:
       workspace-id: '${QWEN_MANAGED_AGENT_WORKSPACE_ID:}'
       workspace-creation-root: '${QWEN_MANAGED_AGENT_WORKSPACE_CREATION_ROOT:}'
       local-directory-import-enabled: '${QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED:false}'
+      local-github-auth-enabled: '${QWEN_MANAGED_AGENT_LOCAL_GITHUB_AUTH_ENABLED:false}'
       workspace-generation: '${QWEN_MANAGED_AGENT_WORKSPACE_GENERATION:1}'
       workspace-cwd: '${QWEN_MANAGED_AGENT_WORKSPACE_CWD:}'
       isolation-class: '${QWEN_MANAGED_AGENT_RUNTIME_ISOLATION:session}'

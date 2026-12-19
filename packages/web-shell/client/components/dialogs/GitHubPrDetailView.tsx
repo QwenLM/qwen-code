@@ -94,6 +94,11 @@ type FilesLoadState =
   | { kind: 'error'; cliUnavailable: boolean; detail: string | null }
   | { kind: 'ready'; data: DaemonGitHubPullRequestFiles };
 
+export interface GitHubPrDetailAdapter {
+  listFiles: (prNumber: number) => Promise<DaemonGitHubPullRequestFiles>;
+  readOnly?: boolean;
+}
+
 export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
@@ -103,13 +108,56 @@ export interface GitHubPrDetailViewProps {
   onBack: () => void;
   onActionTriggered?: () => void;
   onDecisionMutated?: () => void;
+  /** Optional adapter for Managed sessions outside Daemon WorkspaceProvider. */
+  adapter?: GitHubPrDetailAdapter;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
   extraSections?: ReactNode;
 }
 
-export function GitHubPrDetailView({
+export function GitHubPrDetailView(props: GitHubPrDetailViewProps) {
+  if (props.adapter) {
+    return (
+      <GitHubPrDetailViewContent
+        {...props}
+        listFiles={props.adapter.listFiles}
+        decisionSupported={false}
+        readOnly={props.adapter.readOnly ?? true}
+      />
+    );
+  }
+  return <DaemonGitHubPrDetailView {...props} />;
+}
+
+function DaemonGitHubPrDetailView(props: GitHubPrDetailViewProps) {
+  const { client, capabilities } = useWorkspace();
+  const decisionSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+    ) === true;
+  const listFiles = useMemo(
+    () => (prNumber: number) =>
+      client
+        .workspaceByCwd(props.workspaceCwd)
+        .workspaceGitHubPullRequestFiles(
+          prNumber,
+          props.gitCwd,
+          props.gitSessionId,
+        ),
+    [client, props.workspaceCwd, props.gitCwd, props.gitSessionId],
+  );
+  return (
+    <GitHubPrDetailViewContent
+      {...props}
+      listFiles={listFiles}
+      decisionSupported={decisionSupported}
+      readOnly={false}
+    />
+  );
+}
+
+function GitHubPrDetailViewContent({
   pr,
   workspaceCwd,
   gitCwd,
@@ -118,14 +166,16 @@ export function GitHubPrDetailView({
   onBack,
   onActionTriggered,
   onDecisionMutated,
+  listFiles,
+  decisionSupported,
+  readOnly,
   extraActions,
   extraSections,
-}: GitHubPrDetailViewProps) {
-  const { client, capabilities } = useWorkspace();
-  const decisionSupported =
-    capabilities?.features?.includes(
-      WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
-    ) === true;
+}: GitHubPrDetailViewProps & {
+  listFiles: (prNumber: number) => Promise<DaemonGitHubPullRequestFiles>;
+  decisionSupported: boolean;
+  readOnly: boolean;
+}) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -149,9 +199,7 @@ export function GitHubPrDetailView({
   useEffect(() => {
     let cancelled = false;
     setFilesState({ kind: 'loading' });
-    client
-      .workspaceByCwd(workspaceCwd)
-      .workspaceGitHubPullRequestFiles(pr.number, gitCwd, gitSessionId)
+    listFiles(pr.number)
       .then((res) => {
         if (cancelled) return;
         if (!res.available) {
@@ -173,7 +221,7 @@ export function GitHubPrDetailView({
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, pr.number, gitCwd, gitSessionId, reloadNonce]);
+  }, [listFiles, pr.number, reloadNonce]);
 
   const hiddenCount =
     filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
@@ -294,14 +342,16 @@ export function GitHubPrDetailView({
             <span>{t('githubPrDetail.openOnGitHub')}</span>
             <ExternalLinkIcon size={14} aria-hidden="true" />
           </a>
-          <AutofixPrActionButton
-            prNumber={pr.number}
-            prUrl={pr.url}
-            prState={effectiveState}
-            workspaceCwd={workspaceCwd}
-            prominent={needsAutofixAttention}
-            onTriggered={onActionTriggered}
-          />
+          {!readOnly && (
+            <AutofixPrActionButton
+              prNumber={pr.number}
+              prUrl={pr.url}
+              prState={effectiveState}
+              workspaceCwd={workspaceCwd}
+              prominent={needsAutofixAttention}
+              onTriggered={onActionTriggered}
+            />
+          )}
           {extraActions}
         </div>
       </div>

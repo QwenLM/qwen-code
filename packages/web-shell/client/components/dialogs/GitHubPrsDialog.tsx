@@ -27,6 +27,7 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestChecks,
+  DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestsQuery,
 } from '@qwen-code/sdk/daemon';
@@ -180,6 +181,7 @@ function PullRequestRow({
   workspaceCwd,
   sessionId,
   linkedSessions,
+  readOnly,
   onOpenSession,
   onNewWorktreeSession,
   onBoundToSession,
@@ -191,6 +193,7 @@ function PullRequestRow({
   workspaceCwd: string;
   sessionId?: string;
   linkedSessions: readonly LinkedPrSession[];
+  readOnly?: boolean;
   onOpenSession?: (sessionId: string) => void;
   onNewWorktreeSession?: () => void;
   onBoundToSession?: (prUrl: string, sessionId: string) => void;
@@ -284,45 +287,45 @@ function PullRequestRow({
         >
           <ExternalLinkIcon size={14} aria-hidden="true" />
         </a>
-        <AutofixPrActionButton
-          prNumber={pr.number}
-          prUrl={pr.url}
-          prState={pr.state}
-          workspaceCwd={workspaceCwd}
-          prominent={needsAutofixAttention}
-          onTriggered={onActionTriggered}
-        />
-        <GitHubPrRowActions
-          pr={pr}
-          workspaceCwd={workspaceCwd}
-          sessionId={sessionId}
-          linkedSessions={linkedSessions}
-          onOpenSession={onOpenSession}
-          onNewWorktreeSession={onNewWorktreeSession}
-          onBoundToSession={onBoundToSession}
-        />
+        {!readOnly && (
+          <>
+            <AutofixPrActionButton
+              prNumber={pr.number}
+              prUrl={pr.url}
+              prState={pr.state}
+              workspaceCwd={workspaceCwd}
+              prominent={needsAutofixAttention}
+              onTriggered={onActionTriggered}
+            />
+            <GitHubPrRowActions
+              pr={pr}
+              workspaceCwd={workspaceCwd}
+              sessionId={sessionId}
+              linkedSessions={linkedSessions}
+              onOpenSession={onOpenSession}
+              onNewWorktreeSession={onNewWorktreeSession}
+              onBoundToSession={onBoundToSession}
+            />
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-/**
- * Pull requests tab content rendered inside {@link GitDialog}.
- *
- * Clicking a PR row opens an in-app detail view with lazy-loaded changed files;
- * each row also keeps a direct external link icon button to GitHub.
- */
-export function GitHubPrsContent({
-  workspaceCwd,
-  sessionId,
-  gitCwd,
-  gitSessionId,
-  onOpenSession,
-  onNewWorktreeSession,
-  onSubtitleChange,
-  onActionTriggered,
-  onCreatePr,
-}: {
+export interface GitHubPrsAdapter {
+  listPullRequests: (
+    query: DaemonGitHubPullRequestsQuery,
+  ) => Promise<DaemonGitHubPullRequestList>;
+  listPullRequestFiles: (
+    prNumber: number,
+  ) => Promise<DaemonGitHubPullRequestFiles>;
+  supportsRefresh?: boolean;
+  readOnly?: boolean;
+  linkedSessionsByPrUrl?: ReadonlyMap<string, readonly LinkedPrSession[]>;
+}
+
+export interface GitHubPrsContentProps {
   workspaceCwd: string;
   sessionId?: string;
   gitCwd?: string;
@@ -334,17 +337,101 @@ export function GitHubPrsContent({
   onActionTriggered?: () => void;
   /** Opens the Create PR workflow directly from the Pull Requests tab. */
   onCreatePr?: () => void;
-}) {
+  /** Optional adapter for Managed workspaces outside Daemon WorkspaceProvider. */
+  adapter?: GitHubPrsAdapter;
+  /** Increment to force a fresh reload (e.g. after updating workspace GitHub token). */
+  reloadNonce?: number;
+}
+
+const EMPTY_LINKS_MAP: ReadonlyMap<string, readonly LinkedPrSession[]> =
+  new Map();
+
+/**
+ * Pull requests tab content rendered inside {@link GitDialog} or Managed PR dialog.
+ *
+ * Clicking a PR row opens an in-app detail view with lazy-loaded changed files;
+ * each row also keeps a direct external link icon button to GitHub.
+ */
+export function GitHubPrsContent(props: GitHubPrsContentProps) {
+  if (props.adapter) {
+    return (
+      <GitHubPrsContentInner
+        {...props}
+        listPullRequests={props.adapter.listPullRequests}
+        detailAdapter={{
+          listFiles: props.adapter.listPullRequestFiles,
+          readOnly: props.adapter.readOnly ?? true,
+        }}
+        supportsRefresh={props.adapter.supportsRefresh ?? true}
+        readOnly={props.adapter.readOnly ?? true}
+        linksByPrUrl={props.adapter.linkedSessionsByPrUrl ?? EMPTY_LINKS_MAP}
+      />
+    );
+  }
+  return <DaemonGitHubPrsContent {...props} />;
+}
+
+function DaemonGitHubPrsContent(props: GitHubPrsContentProps) {
   const { client, capabilities } = useWorkspace();
   const supportsRefresh =
     capabilities?.features?.includes('workspace_github_prs_refresh') === true;
+  const { linksByPrUrl, recordBoundSession } = useWorkspacePrSessionLinks(
+    props.workspaceCwd,
+  );
+  const listPullRequests = useCallback(
+    (query: DaemonGitHubPullRequestsQuery) =>
+      client
+        .workspaceByCwd(props.workspaceCwd)
+        .workspaceGitHubPullRequests(query),
+    [client, props.workspaceCwd],
+  );
+  return (
+    <GitHubPrsContentInner
+      {...props}
+      listPullRequests={listPullRequests}
+      supportsRefresh={supportsRefresh}
+      readOnly={false}
+      linksByPrUrl={linksByPrUrl}
+      recordBoundSession={recordBoundSession}
+    />
+  );
+}
+
+function GitHubPrsContentInner({
+  workspaceCwd,
+  sessionId,
+  gitCwd,
+  gitSessionId,
+  onOpenSession,
+  onNewWorktreeSession,
+  onSubtitleChange,
+  onActionTriggered,
+  onCreatePr,
+  reloadNonce,
+  listPullRequests,
+  detailAdapter,
+  supportsRefresh,
+  readOnly,
+  linksByPrUrl,
+  recordBoundSession,
+}: GitHubPrsContentProps & {
+  listPullRequests: (
+    query: DaemonGitHubPullRequestsQuery,
+  ) => Promise<DaemonGitHubPullRequestList>;
+  detailAdapter?: {
+    listFiles: (prNumber: number) => Promise<DaemonGitHubPullRequestFiles>;
+    readOnly?: boolean;
+  };
+  supportsRefresh: boolean;
+  readOnly: boolean;
+  linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>;
+  recordBoundSession?: (prUrl: string, sessionId: string) => void;
+}) {
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const restoreRowNumberRef = useRef<number | null>(null);
   const autofixCtx = useAutofixPrOptional();
   const watchIndex = autofixCtx?.watchIndex;
-  const { linksByPrUrl, recordBoundSession } =
-    useWorkspacePrSessionLinks(workspaceCwd);
 
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
   const [loading, setLoading] = useState(true);
@@ -498,9 +585,7 @@ export function GitHubPrsContent({
         signal: controller.signal,
       };
 
-      void client
-        .workspaceByCwd(workspaceCwd)
-        .workspaceGitHubPullRequests(query)
+      void listPullRequests(query)
         .then((result) => {
           if (requestSeqRef.current !== seq || controller.signal.aborted) {
             return;
@@ -528,15 +613,23 @@ export function GitHubPrsContent({
         });
     },
     [
-      client,
       committedSearch,
       limit,
+      listPullRequests,
       serverAuthor,
       stateFilter,
       supportsRefresh,
       workspaceCwd,
     ],
   );
+
+  const lastReloadNonceRef = useRef(reloadNonce ?? 0);
+  useEffect(() => {
+    const next = reloadNonce ?? 0;
+    if (next === lastReloadNonceRef.current) return;
+    lastReloadNonceRef.current = next;
+    loadPullRequests('refresh');
+  }, [reloadNonce, loadPullRequests]);
 
   useEffect(() => {
     loadPullRequests('query');
@@ -628,6 +721,7 @@ export function GitHubPrsContent({
           gitCwd={gitCwd}
           gitSessionId={gitSessionId}
           now={now}
+          adapter={detailAdapter}
           onBack={() => {
             restoreRowNumberRef.current = selectedPr.number;
             setSelectedPr(null);
@@ -706,6 +800,7 @@ export function GitHubPrsContent({
             workspaceCwd={workspaceCwd}
             sessionId={sessionId}
             linkedSessions={findLinkedSessionsForPr(linksByPrUrl, pr.url)}
+            readOnly={readOnly}
             onOpenSession={onOpenSession}
             onNewWorktreeSession={onNewWorktreeSession}
             onBoundToSession={recordBoundSession}
