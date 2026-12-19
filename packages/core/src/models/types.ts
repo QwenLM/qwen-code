@@ -72,6 +72,7 @@ export type ModelGenerationConfig = Pick<
   | 'imageDetail'
   | 'splitToolMedia'
   | 'toolResultContentFormat'
+  | 'toolParametersMandatory'
 >;
 
 export type ModelWireApi = 'chat-completions' | 'responses';
