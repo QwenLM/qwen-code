@@ -102,6 +102,64 @@ class RuntimeBindingRegistryTest {
         assertThrows(RuntimeBrokerException.class, () -> lookup.findChildDispatchBinding("tenant", "child", "prompt", true, true, true));
     }
 
+    @Test
+    void dispatchRejectsMismatchedHistoricalMemberIdentity() {
+        var members = mock(RuntimeSessionRepository.class);
+        var lookup = new RuntimeBindingRegistry(bindings, provisioner, members, null, "broker", LEASE_DURATION,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        var scope = REQUEST.getScope();
+        var original = binding(1, RuntimeBindingRecord.State.READY, LEASE);
+        when(bindings.findById("binding")).thenReturn(original);
+        for (var session : List.of(
+                new RuntimeSession("other", "prompt", "bootstrap", scope),
+                new RuntimeSession("harness", "other", "bootstrap", scope),
+                new RuntimeSession("harness", "prompt", "continuation", scope),
+                new RuntimeSession("harness", "prompt", "bootstrap",
+                        new RuntimeScope("tenant", "other", "generation", "/cwd", "digest", "session")))) {
+            when(members.findHistorical("tenant", "harness", "prompt")).thenReturn(
+                    new RuntimeSessionRecord(session, "binding", 1, RuntimeSessionRecord.State.RELEASED, 2, NOW));
+            assertEquals("runtime_session_conflict", assertThrows(RuntimeBrokerException.class,
+                    () -> lookup.findChildDispatchBinding("tenant", "harness", "prompt", true, true, true)).getCode());
+        }
+        var session = new RuntimeSession("harness", "prompt", "bootstrap", scope);
+        for (var state : List.of(RuntimeSessionRecord.State.ACQUIRING, RuntimeSessionRecord.State.FAILED)) {
+            when(members.findHistorical("tenant", "harness", "prompt")).thenReturn(
+                    new RuntimeSessionRecord(session, "binding", 1, state, 2, NOW));
+            assertNull(lookup.findChildDispatchBinding("tenant", "harness", "prompt", true, true, true));
+        }
+        var member = new RuntimeSessionRecord(session, "binding", 1, RuntimeSessionRecord.State.RELEASED, 2, NOW);
+        when(members.findHistorical("tenant", "harness", "prompt")).thenReturn(member);
+        assertSame(original, lookup.findChildDispatchBinding("tenant", "harness", "prompt", true, true, true));
+        when(members.findHistorical("foreign", "harness", "prompt")).thenReturn(member);
+        assertEquals("runtime_session_conflict", assertThrows(RuntimeBrokerException.class,
+                () -> lookup.findChildDispatchBinding("foreign", "harness", "prompt", true, true, true)).getCode());
+        var otherOwner = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(scope, "other"), 1,
+                RuntimeBindingRecord.State.READY, LEASE, false, "broker", NOW.plus(LEASE_DURATION), 9, 1, NOW, NOW);
+        when(bindings.findById("binding")).thenReturn(otherOwner);
+        assertEquals("runtime_session_conflict", assertThrows(RuntimeBrokerException.class,
+                () -> lookup.findChildDispatchBinding("tenant", "harness", "prompt", true, true, true)).getCode());
+        when(bindings.findById("binding")).thenReturn(sharedBinding(REQUEST, 1));
+        assertEquals("runtime_session_conflict", assertThrows(RuntimeBrokerException.class,
+                () -> lookup.findChildDispatchBinding("tenant", "harness", "prompt", true, true, true)).getCode());
+    }
+
+    @Test
+    void recordedDispatchRequiresTheTenantsSharedGeneration() {
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var shared = sharedBinding(new RuntimeProvisionRequest(scope, null, "local-process", "storage"), 7);
+        when(bindings.findById("shared")).thenReturn(shared);
+        when(bindings.findById("binding")).thenReturn(binding(7, RuntimeBindingRecord.State.READY, LEASE));
+        assertSame(shared, registry.recordedChildDispatchBinding("tenant", "shared", 7));
+        assertEquals("runtime_binding_changed", assertThrows(RuntimeBrokerException.class,
+                () -> registry.recordedChildDispatchBinding("tenant", "missing", 7)).getCode());
+        assertEquals("runtime_binding_changed", assertThrows(RuntimeBrokerException.class,
+                () -> registry.recordedChildDispatchBinding("foreign", "shared", 7)).getCode());
+        assertEquals("runtime_binding_changed", assertThrows(RuntimeBrokerException.class,
+                () -> registry.recordedChildDispatchBinding("tenant", "shared", 8)).getCode());
+        assertEquals("runtime_binding_changed", assertThrows(RuntimeBrokerException.class,
+                () -> registry.recordedChildDispatchBinding("tenant", "binding", 7)).getCode());
+    }
+
     private static RuntimeBindingRecord sharedBinding(RuntimeProvisionRequest request, long generation) {
         var seed = RuntimeProvisionSeed.create("shared", generation);
         var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), LEASE.getEndpoint(), seed.getToken(), seed.getLeaseId(), seed.getEpoch());

@@ -55,11 +55,13 @@ export interface ServeSelfUpdateHost {
 
 export interface ServeHost {
   getVersion(): Promise<string>;
+  getDefaultSandboxImage?(): Promise<string | undefined>;
   readonly selfUpdate?: ServeSelfUpdateHost;
 }
 
 const defaultServeHost: ServeHost = {
   getVersion: async () => process.env['CLI_VERSION'] || 'unknown',
+  getDefaultSandboxImage: async () => process.env['CLI_SANDBOX_IMAGE_URI'],
 };
 
 let activeServeHost: ServeHost = defaultServeHost;

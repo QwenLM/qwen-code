@@ -45,27 +45,16 @@ export interface SessionRowMetaProps {
 export function hasMobileSecondaryMeta(
   props: Pick<
     SessionRowMetaProps,
-    | 'hasPrBadge'
-    | 'goalMarker'
-    | 'scheduledTaskMarker'
-    | 'attention'
-    | 'retryingBadge'
-    | 'secondaryStatusBadge'
-    | 'needsContinuation'
-    | 'worktreeLabel'
+    'hasPrBadge' | 'goalMarker' | 'scheduledTaskMarker' | 'worktreeLabel'
   >,
 ): boolean {
-  // Only error promotes a mobile row to two lines; background work stays
-  // single-line unless another badge already opens the secondary line so
-  // ordinary background tasks do not bloat mobile lists.
+  // Only structural metadata opens a second line on touch/mobile rows; pure
+  // status cues (approval, input, retry ratio, error, continuation) stay
+  // inline in the trailing meta slot so rows keep a uniform single-line rhythm.
   return Boolean(
     props.hasPrBadge ||
       props.goalMarker ||
       props.scheduledTaskMarker ||
-      props.attention ||
-      props.retryingBadge ||
-      props.secondaryStatusBadge?.kind === 'error' ||
-      props.needsContinuation ||
       props.worktreeLabel,
   );
 }
@@ -202,15 +191,21 @@ export function SessionRowMeta({
     hasPrBadge,
     goalMarker,
     scheduledTaskMarker,
-    attention,
-    retryingBadge,
-    secondaryStatusBadge,
-    needsContinuation,
     worktreeLabel: branchLabel,
   });
+  const hasStatusSecondary = Boolean(
+    attention ||
+      retryingBadge ||
+      secondaryStatusBadge?.kind === 'error' ||
+      needsContinuation,
+  );
   const shortTime =
-    hasSecondaryMeta || Boolean(stackMarker) ? activity?.short : undefined;
+    hasSecondaryMeta || hasStatusSecondary || Boolean(stackMarker)
+      ? activity?.short
+      : undefined;
   const showSecondary = Boolean(details) || hasSecondaryMeta;
+  const inlineErrorNode =
+    secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null;
 
   return (
     <>
@@ -221,6 +216,14 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
+        {!showSecondary && (
+          <>
+            {attentionNode}
+            {retryingNode}
+            {inlineErrorNode}
+            {continuationNode}
+          </>
+        )}
         {loadingSpinner ?? (!details && branchIconNode)}
         {actionsContent}
       </div>

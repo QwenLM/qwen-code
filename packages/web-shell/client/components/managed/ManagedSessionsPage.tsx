@@ -1,5 +1,8 @@
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
-import { useManagedUserMessages } from './use-managed-user-messages';
+import {
+  useManagedUserMessages,
+  valuesEqual,
+} from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
@@ -21,6 +24,11 @@ import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
+import type { MessageListHandle } from '../MessageList';
+import {
+  managedTrajectoryOwnerKey,
+  useManagedTrajectoryNavigation,
+} from '../../trajectory/use-managed-trajectory-navigation';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
@@ -947,15 +955,14 @@ function ManagedSessionsContent({
     kind?: string;
     requestId: number;
   }>();
-  const openRightPanel = (target: {
-    sessionId: string;
-    itemId?: string;
-    kind?: string;
-  }) => {
-    captureOutputTrigger();
-    setDeliverablePanelState(undefined);
-    setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
-  };
+  const openRightPanel = useCallback(
+    (target: { sessionId: string; itemId?: string; kind?: string }) => {
+      captureOutputTrigger();
+      setDeliverablePanelState(undefined);
+      setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
+    },
+    [captureOutputTrigger],
+  );
   const hasAnyRightPanelSurface = hasAnyManagedRightPanelSurface(provider);
   const restoredPanelRef = useRef<{
     provider: ManagedAgentProvider;
@@ -1553,6 +1560,55 @@ function ManagedSessionsContent({
       ),
     [baseMessages, retryableTurnTarget?.errorMessageId],
   );
+  const messageListRef = useRef<MessageListHandle | null>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const trajectoryOwnerRef = useRef<string | undefined>(undefined);
+  trajectoryOwnerRef.current = managedTrajectoryOwnerKey(
+    provider.storageKey,
+    sessionId,
+  );
+  const setRightPanelFullscreen = rightPanelLayout.setFullscreen;
+  const closeRightPanelForLocate = useCallback(() => {
+    if (sessionId) {
+      markManagedPanelClosed(`${provider.storageKey}:${sessionId}`);
+    }
+    setRightPanelFullscreen(false);
+    setOutputTarget(undefined);
+  }, [provider.storageKey, sessionId, setRightPanelFullscreen]);
+  const restoreRightPanelForLocate = useCallback(
+    () => setRightPanelFullscreen(false),
+    [setRightPanelFullscreen],
+  );
+  const openTrajectoryFromChat = useCallback(
+    (targetSessionId: string) =>
+      openRightPanel({ sessionId: targetSessionId, kind: 'trajectory' }),
+    [openRightPanel],
+  );
+  const currentTrajectoryOwner = useCallback(
+    () => trajectoryOwnerRef.current,
+    [],
+  );
+  const currentTrajectoryMessages = useCallback(() => messagesRef.current, []);
+  const currentTrajectoryTranscript = useCallback(
+    () => messageListRef.current,
+    [],
+  );
+  const { trajectorySessionId, openFromChat, trajectoryNavigation } =
+    useManagedTrajectoryNavigation({
+      providerKey: provider.storageKey,
+      sessionId,
+      canOpenTrajectory: typeof provider.getTranscript === 'function',
+      interactive,
+      open: outputPanelVisible,
+      currentOwner: currentTrajectoryOwner,
+      messages: currentTrajectoryMessages,
+      transcript: currentTrajectoryTranscript,
+      floating: !canDockRightPanel || rightPanelFloating,
+      onClosePanel: closeRightPanelForLocate,
+      onRestoreLayout: restoreRightPanelForLocate,
+      onOpenTrajectory: openTrajectoryFromChat,
+    });
   const chatController = useManagedChatControllerFromState({
     provider,
     clientId,
@@ -1872,35 +1928,83 @@ function ManagedSessionsContent({
     const ids = JSON.parse(backgroundSessionIds) as string[];
     if (!ids.length) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      const results = await Promise.allSettled(
-        ids.map((id) =>
-          provider.getSession(id, { clientId, signal: abort.signal }),
-        ),
-      );
-      if (abort.signal.aborted) return;
-      const updates = new Map<string, ManagedAgentSessionSummary>();
-      results.forEach((result, index) => {
-        if (
-          result.status === 'fulfilled' &&
-          result.value.sessionId === ids[index]
-        ) {
-          updates.set(result.value.sessionId, result.value);
-        }
-      });
-      setSessions((rows) =>
-        rows.map((row) => {
-          const update = updates.get(row.sessionId);
-          return update && update.updatedAt >= row.updatedAt ? update : row;
-        }),
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    const isHidden = () =>
+      typeof document !== 'undefined' &&
+      (document.hidden || document.visibilityState === 'hidden');
+    const clearTimer = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = () => {
+      clearTimer();
+      if (abort.signal.aborted || running || isHidden()) return;
       timer = setTimeout(() => void poll(), 3000);
     };
-    timer = setTimeout(() => void poll(), 3000);
+    const poll = async () => {
+      if (abort.signal.aborted || running || isHidden()) return;
+      clearTimer();
+      running = true;
+      try {
+        const results = await Promise.allSettled(
+          ids.map((id) =>
+            provider.getSession(id, { clientId, signal: abort.signal }),
+          ),
+        );
+        if (abort.signal.aborted) return;
+        const updates = new Map<string, ManagedAgentSessionSummary>();
+        results.forEach((result, index) => {
+          if (
+            result.status === 'fulfilled' &&
+            result.value.sessionId === ids[index]
+          ) {
+            updates.set(result.value.sessionId, result.value);
+          }
+        });
+        if (updates.size > 0) {
+          setSessions((rows) => {
+            let changed = false;
+            const next = rows.map((row) => {
+              const update = updates.get(row.sessionId);
+              if (
+                update &&
+                (update.updatedAt > row.updatedAt ||
+                  (update.updatedAt === row.updatedAt &&
+                    !valuesEqual(row, update)))
+              ) {
+                changed = true;
+                return update;
+              }
+              return row;
+            });
+            return changed ? next : rows;
+          });
+        }
+      } finally {
+        running = false;
+        schedule();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (abort.signal.aborted) return;
+      if (isHidden()) {
+        clearTimer();
+      } else {
+        clearTimer();
+        void poll();
+      }
+    };
+    schedule();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       abort.abort();
-      clearTimeout(timer);
+      clearTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [provider, clientId, backgroundSessionIds, listRevision]);
 
@@ -3578,8 +3682,11 @@ function ManagedSessionsContent({
               <ChatSurface
                 controller={chatController}
                 className={pageStyles.chatSurface}
+                transcriptRef={messageListRef}
                 transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
+                  trajectorySessionId,
+                  trajectoryOpenFromChat: openFromChat,
                   userShellActions,
                   showRetryHint:
                     (Boolean(pendingHere) ||
@@ -4471,6 +4578,7 @@ function ManagedSessionsContent({
               currentModel={selectedModel ?? modelContext?.modelId ?? undefined}
               compression={compression.controls}
               contextRevision={contextUsageRevision}
+              trajectoryNavigation={trajectoryNavigation}
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
               initialKind={outputTarget.kind}

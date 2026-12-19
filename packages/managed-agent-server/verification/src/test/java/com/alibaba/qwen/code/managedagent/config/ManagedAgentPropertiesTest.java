@@ -675,6 +675,25 @@ public class ManagedAgentPropertiesTest {
     }
 
     @Test
+    public void harnessHeartbeatIntervalAcceptsZeroAndRejectsNegative() {
+        ManagedAgentProperties zero = new ManagedAgentProperties();
+        zero.getHarness().setHeartbeatInterval(java.time.Duration.ZERO);
+        assertThatCode(zero::validateWorkspaceFiles).doesNotThrowAnyException();
+
+        ManagedAgentProperties positive = new ManagedAgentProperties();
+        positive.getHarness().setHeartbeatInterval(java.time.Duration.ofSeconds(30));
+        assertThatCode(positive::validateWorkspaceFiles).doesNotThrowAnyException();
+
+        // Pull channels hard-disable the heartbeat, so nothing else reads this
+        // value; startup validation is the only place left that can refuse it.
+        ManagedAgentProperties negative = new ManagedAgentProperties();
+        negative.getHarness().setHeartbeatInterval(java.time.Duration.ofSeconds(-30));
+        assertThatThrownBy(negative::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("heartbeat-interval");
+    }
+
+    @Test
     public void theProjectionIntervalTicksOnTheArtifactScheduler() {
         // The configuration reference publishes the :1000 fallback as the
         // projection-interval default and reads it as milliseconds, a 1s

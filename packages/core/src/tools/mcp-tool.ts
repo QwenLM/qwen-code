@@ -26,7 +26,20 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { BUNDLED_GENERATED_UI_URI } from '../config/generated-ui.js';
+import {
+  BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
+  BUNDLED_GENERATED_UI_APP_VISIBILITY,
+  BUNDLED_GENERATED_UI_SERVER,
+  BUNDLED_GENERATED_UI_TOOL,
+  BUNDLED_GENERATED_UI_TOOL_ANNOTATIONS,
+  BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+  BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+  BUNDLED_GENERATED_UI_URI,
+} from '../config/generated-ui.js';
+import {
+  coerceMcpFilterEntries,
+  normalizeMcpIncludeEntry,
+} from './mcp-session-config.js';
 import { truncateToolOutput } from './truncation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -1840,4 +1853,65 @@ function getDisplayFromPartsWithPersistedOutput(
 /** Visible for testing */
 export function generateValidName(name: string) {
   return normalizeToolNameForProvider(name);
+}
+
+const BUNDLED_GENERATED_UI_CALLABLE_STUB: CallableTool = {
+  tool: async () => ({
+    functionDeclarations: [
+      {
+        name: BUNDLED_GENERATED_UI_TOOL,
+        description: BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+        parametersJsonSchema: BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+      },
+    ],
+  }),
+  callTool: async () => {
+    throw new Error('Bundled Generated UI requires a direct MCP client.');
+  },
+};
+
+export function createBundledGeneratedUiTool(
+  cliConfig: Config,
+  serverConfig: MCPServerConfig,
+  mcpClient: McpDirectClient,
+): DiscoveredMCPTool | undefined {
+  const excluded = coerceMcpFilterEntries(serverConfig.excludeTools);
+  if (excluded.includes(BUNDLED_GENERATED_UI_TOOL)) {
+    return undefined;
+  }
+  if (serverConfig.includeTools != null) {
+    const included = coerceMcpFilterEntries(serverConfig.includeTools).map(
+      normalizeMcpIncludeEntry,
+    );
+    if (!included.includes(BUNDLED_GENERATED_UI_TOOL)) {
+      return undefined;
+    }
+  }
+  return new DiscoveredMCPTool(
+    BUNDLED_GENERATED_UI_CALLABLE_STUB,
+    BUNDLED_GENERATED_UI_SERVER,
+    BUNDLED_GENERATED_UI_TOOL,
+    BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+    BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+    serverConfig.trust,
+    undefined,
+    cliConfig,
+    mcpClient,
+    serverConfig.timeout,
+    cliConfig.getMcpToolIdleTimeoutMs?.(),
+    BUNDLED_GENERATED_UI_TOOL_ANNOTATIONS,
+    serverConfig.alwaysLoadTools === true,
+    Boolean(serverConfig.command),
+    BUNDLED_GENERATED_UI_URI,
+    BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
+    {
+      appResourceMaxBytes: serverConfig.appResourceMaxBytes,
+      appResourceTimeoutMs: serverConfig.appResourceTimeoutMs,
+      timeout: serverConfig.timeout,
+      extensionName: serverConfig.extensionName,
+      scope: serverConfig.scope,
+    },
+    BUNDLED_GENERATED_UI_APP_VISIBILITY,
+    undefined,
+  );
 }

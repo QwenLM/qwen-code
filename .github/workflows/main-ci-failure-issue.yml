@@ -60,6 +60,7 @@ jobs:
       contains(fromJSON('["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification"]'), github.event.workflow.name)))) ||
       (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow.name == 'SDK Java') ||
       (github.event.workflow.name == 'Managed Agent gate' &&
+      github.event.workflow_run.conclusion == 'failure' &&
       contains(fromJSON('["pull_request","pull_request_review"]'), github.event.workflow_run.event))) }}
     runs-on: 'ubuntu-latest'
     timeout-minutes: 10
@@ -376,20 +377,28 @@ jobs:
           # Both bodies read this list; the flag lets them say when it is short.
           echo "jobs_complete=${jobs_complete}" >> "${GITHUB_OUTPUT}"
 
-          # A job that hit its execution cap concludes cancelled; the live gate
-          # only lets such a run reach here, so name and fetch it too (#16272).
+          # Infra detection needs the full list. Only attribute cancellation to
+          # a timeout for the specific jobs confirmed by the live classifier.
+          timeouts="${RUNNER_TEMP}/timeout-jobs-${WORKFLOW_RUN_ID}-${RUN_ATTEMPT}"
+          touch "${timeouts}"
+          jq --rawfile ids "${timeouts}" '
+            ($ids | split("\n")) as $timeouts |
+            .jobs |= map(select(.conclusion == "failure" or
+              (.conclusion == "cancelled" and (.id | tostring | IN($timeouts[])))))
+          ' "${jobs_json}" > "${RUNNER_TEMP}/report-jobs.json"
+          jobs_json="${RUNNER_TEMP}/report-jobs.json"
           job_ids=()
           while IFS= read -r job_id; do
             job_ids+=("${job_id}")
           done < <(
-            jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id' \
+            jq -r '.jobs[].id' \
               "${jobs_json}" 2>/dev/null
           )
           echo "Failed jobs: ${#job_ids[@]}"
 
           # Even without test results, the jobs payload names the failed job
           # and step. A missing listing costs detail, never the failure report.
-          jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | [.name] + [.steps[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | @tsv' \
+          jq -r '.jobs[] | [.name] + [.steps[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | @tsv' \
             "${jobs_json}" 2>/dev/null \
             > "${RUNNER_TEMP}/failed-jobs.tsv" || true
 
@@ -415,6 +424,7 @@ jobs:
           GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
           REPO: '${{ github.repository }}'
           RUN_ATTEMPT: '${{ github.event.workflow_run.run_attempt }}'
+          WORKFLOW_NAME: '${{ github.event.workflow.name }}'
           # Keep in sync with qwen-autofix.yml's INFRA_FAILURE_SIGNATURES — a
           # test pins the equality. There the same annotation class auto-reruns
           # a PR's red check; here it suppresses the issue failure record.
@@ -465,6 +475,17 @@ jobs:
               fi
               if grep -qiE "${INFRA_FAILURE_SIGNATURES}" <<< "${annotations}"; then
                 infra=$((infra + 1))
+              # Unlike the PR CI handoff above, this retry belongs only to E2E.
+              # Require the actual failed step as well as its timeout annotation
+              # so a recovered download cannot hide a later test failure.
+              elif [[ "${WORKFLOW_NAME}" == 'E2E Tests' ]] &&
+                grep -qE "^The action 'Download build artifact \(retry\)' has timed out after [0-9]+ minutes?\.$" <<< "${annotations}" &&
+                jq -e --arg id "${job_id}" '
+                  .jobs[] | select((.id | tostring) == $id)
+                  | [.steps[]? | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name]
+                  | . == ["Download build artifact (retry)"]
+                ' "${jobs_json}" >/dev/null; then
+                infra=$((infra + 1))
               else
                 echo "Failed job ${job_id} carries no infrastructure annotation; the run gets an issue."
               fi
@@ -479,7 +500,12 @@ jobs:
               jq -r '.jobs[] | select(.conclusion == "failure") | select(([(.steps // [])[] | select(.conclusion == "failure") | .name] | map(select(. == "Report the tier result" or . == "Require every macOS test group to pass" or . == "Require the build and every Linux test shard to pass")) | length) == 0) | [(.id | tostring), ((.check_run_url // "") | split("/")[-1])] | @tsv' \
                 "${jobs_json}" 2>/dev/null
             )
-            if [[ "${total}" -gt 0 && "${infra}" -eq "${total}" ]]; then
+            # E2E jobs have independent execution caps. A sibling can time
+            # out while running tests even when a download failure is infra.
+            if [[ "${total}" -gt 0 && "${infra}" -eq "${total}" ]] &&
+              { [[ "${WORKFLOW_NAME}" != 'E2E Tests' ]] || jq -e '
+                all(.jobs[]; .conclusion != "cancelled" and .conclusion != "timed_out")
+              ' "${jobs_json}" >/dev/null; }; then
               infra_only=true
             fi
           fi
@@ -503,14 +529,14 @@ jobs:
           node "${helper}" analyze --workflow "${WORKFLOW_NAME}" \
             --jobs "${RUNNER_TEMP}/failed-jobs.tsv" "${logs[@]}" > "${RUNNER_TEMP}/analysis.json"
           node "${helper}" comment --analysis "${RUNNER_TEMP}/analysis.json" \
-            --jobs-json "${RUNNER_TEMP}/run-jobs.json" --sha "${HEAD_SHA}" \
+            --jobs-json "${RUNNER_TEMP}/report-jobs.json" --sha "${HEAD_SHA}" \
             --run-id "${WORKFLOW_RUN_ID}" --run-url "${WORKFLOW_RUN_URL}" > "${RUNNER_TEMP}/pr-comment.md"
           delim="QWEN_CI_COMMENT_$(openssl rand -hex 16)"
           {
             echo "body<<${delim}"
             cat "${RUNNER_TEMP}/pr-comment.md"
             if [[ "${INFRA_ONLY}" == 'true' ]]; then
-              echo 'GitHub runner infrastructure failed; this result does not identify a Java test regression.'
+              echo 'CI infrastructure failed; this result does not identify a test regression.'
             fi
             if [[ "${JOBS_COMPLETE}" != 'true' ]]; then
               echo 'The job list could not be read in full, so this report may name fewer failing jobs than the run had.'
@@ -581,7 +607,8 @@ jobs:
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
     concurrency:
-      group: 'main-ci-failure-issue-${{ github.event.workflow.id }}'
+      # The Java nightly resolver can also close Managed Agent gate reports.
+      group: 'main-ci-failure-issue-${{ contains(fromJSON(''["SDK Java","Managed Agent gate"]''), github.event.workflow.name) && ''managed-java'' || github.event.workflow.id }}'
       cancel-in-progress: false
       queue: 'max'
     permissions:

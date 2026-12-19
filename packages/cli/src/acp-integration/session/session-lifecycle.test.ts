@@ -109,9 +109,9 @@ describe('Session', () => {
     });
   });
 
-  describe('async hook output delivery (ACP legacy)', () => {
-    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the real
-    // legacy send wrapper, and the outgoing chat.sendMessageStream request.
+  describe('async hook output delivery', () => {
+    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the
+    // client's send, and the outgoing chat.sendMessageStream request.
     const installAsyncOutput = (additionalContext: string) => {
       const registry = new AsyncHookRegistry();
       registry.register({
@@ -153,7 +153,7 @@ describe('Session', () => {
       );
     });
 
-    it('delivers pending async output in the outgoing legacy request', async () => {
+    it('delivers pending async output in the outgoing request', async () => {
       installAsyncOutput('async delivered context');
       await promptText('hello');
       const parts = lastSentParts();
