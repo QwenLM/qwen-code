@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/audio-capture",
-  "version": "0.30.6",
+  "version": "0.30.6-nightly.20261219.202fdcdb",
   "description": "Native microphone capture backend for Qwen Code voice input",
   "repository": {
     "type": "git",
