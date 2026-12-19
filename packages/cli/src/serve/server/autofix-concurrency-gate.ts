@@ -92,7 +92,16 @@ export type AutofixGateEnqueueResult =
       done: Promise<void>;
     };
 
+export interface AutofixRoundOwner {
+  workspaceId: string;
+  sessionId: string;
+  task: string;
+  scheduler: 'cron' | 'central' | 'native';
+}
+
 export interface AutofixConcurrencyGateOptions {
+  /** S1 lookup of live registrations only. The task is watch.task, not a cron id. */
+  registeredOwner?: (prKey: string) => AutofixRoundOwner | undefined;
   /** Global concurrency ceiling (integer 1..16, default 2). */
   maxConcurrentRounds?: number;
   /** Whether the central driver is enabled (reported in fleet snapshots). */
@@ -188,7 +197,10 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
   private readonly queuedOrder: string[] = [];
   private readonly queuedByKey = new Map<string, QueuedTaskRecord>();
 
+  readonly registeredOwner: AutofixConcurrencyGateOptions['registeredOwner'];
+
   constructor(options: AutofixConcurrencyGateOptions = {}) {
+    this.registeredOwner = options.registeredOwner;
     this.maxConcurrentRounds = validateMaxConcurrentRounds(
       options.maxConcurrentRounds,
     );
@@ -207,6 +219,17 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
 
   setCentralDriverEnabled(enabled: boolean): void {
     this.centralDriverEnabled = enabled;
+  }
+
+  canStartImmediately(prKey: string): boolean {
+    return (
+      !this.disposed &&
+      !this.paused &&
+      this.running.size < this.maxConcurrentRounds &&
+      !this.running.has(prKey) &&
+      !this.liveRunners.has(prKey) &&
+      !this.queuedByKey.has(prKey)
+    );
   }
 
   /**
@@ -268,6 +291,10 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
 
   isPaused(): boolean {
     return this.paused;
+  }
+
+  hasLiveRunner(prKey: string): boolean {
+    return this.liveRunners.has(prKey);
   }
 
   pause(): { ok: true; paused: true } {

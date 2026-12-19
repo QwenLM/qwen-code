@@ -570,6 +570,23 @@ describe('getInitialChatHistory', () => {
     vi.restoreAllMocks();
   });
 
+  it('includes the visible Agent roster as sorted, quoted user-role data', async () => {
+    const [[startup]] = await getInitialChatHistory(
+      mockConfig as Config,
+      undefined,
+      {
+        agents: [
+          { name: 'z', description: 'Last' },
+          { name: 'a', description: 'First\nline' },
+        ],
+      },
+    );
+    expect(startup.role).toBe('user');
+    expect(startup.parts?.map((part) => part.text).join('\n')).toContain(
+      '- "a": "First"\n- "z": "Last"',
+    );
+  });
+
   it('includes startup context when skipStartupContext is false', async () => {
     const [history] = await getInitialChatHistory(mockConfig as Config);
 

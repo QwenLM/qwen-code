@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import { createSharedSessionReaper } from './shared-session-reaper.js';
 import {
   createIdleSessionReaper,
   DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
@@ -167,6 +168,53 @@ describe('idle-session-eviction helpers', () => {
     vi.advanceTimersByTime(5_000);
     reaper.stop();
     expect(reaped).toEqual(['genuinely-idle']);
+  });
+
+  it('keeps the default timer idempotent and makes the shared timer session-driven', () => {
+    vi.useFakeTimers();
+    const entries = new Map<string, IdleEvictionCandidateSnapshot>();
+    const deps = {
+      sessionReapIntervalMs: 500,
+      sessionIdleTimeoutMs: 5_000,
+      isStopped: () => false,
+      getEntries: () => entries,
+      isAutoCloseCandidate: () => true,
+      onReap: () => {},
+      writeLog: () => {},
+    };
+    const plain = createIdleSessionReaper(deps);
+    plain.start();
+    plain.start();
+    expect(vi.getTimerCount()).toBe(1);
+
+    const shared = createSharedSessionReaper({
+      writeLine: () => {},
+    });
+    const lazy = createIdleSessionReaper({
+      ...deps,
+      sharedSessionReaper: shared,
+    });
+    lazy.start();
+    expect(shared.activeCount).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
+
+    entries.set('idle', {
+      sessionId: 'idle',
+      createdAt: new Date(0).toISOString(),
+    });
+    lazy.start();
+    expect(shared.activeCount).toBe(1);
+    expect(vi.getTimerCount()).toBe(2);
+
+    lazy.stop();
+    expect(shared.activeCount).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
+    lazy.start();
+    expect(vi.getTimerCount()).toBe(1);
+
+    plain.stop();
+    shared.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('treats each in-flight prompt activity clause as active on its own', () => {

@@ -60,6 +60,17 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
     missingTimingCount: 0,
   };
   for (const [index, row] of trajectory.rows.entries()) {
+    if (row.kind === 'phase') {
+      if (
+        Number.isFinite(row.timing.startedAt) &&
+        row.timing.startedAt > 0 &&
+        Number.isFinite(row.timing.durationMs) &&
+        row.timing.durationMs >= 0
+      ) {
+        summary.plottedCount++;
+      }
+      continue;
+    }
     if (row.kind !== 'request' && row.kind !== 'tool') continue;
     const name = row.kind === 'request' ? row.model : row.block.toolName;
     const id =
@@ -129,6 +140,7 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
     summary.activeMs = timeline.activeMs;
     const until = { requestActiveMs: 0, toolActiveMs: 0 };
     for (const span of timeline.spans) {
+      if (span.row.kind !== 'request' && span.row.kind !== 'tool') continue;
       const field = span.lane === 1 ? 'toolActiveMs' : 'requestActiveMs';
       const start = Math.max(span.start, until[field]);
       summary[field] = (summary[field] ?? 0) + Math.max(0, span.end - start);

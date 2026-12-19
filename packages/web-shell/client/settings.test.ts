@@ -276,6 +276,7 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-goals': 'ui.sidebar.showGoals',
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
       'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
+      'setting:model-health': 'ui.showModelHealth',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:new-session-model': 'serve.newSessionModel',
       'setting:sub-session-model': 'serve.subSessionModel',
@@ -328,6 +329,7 @@ describe('settings presentation aliases', () => {
       'setting:image-model': 'imageModel',
       'setting:worktree-root': 'worktree.root',
       'setting:worktree-retention': 'worktree.maxRetained',
+      'setting:worktree-clean-archived': 'worktree.cleanArchived',
     } satisfies Record<string, string>;
     const settingIds = WEB_SHELL_SETTING_ITEM_IDS.filter((id) =>
       id.startsWith('setting:'),

@@ -113,10 +113,20 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             transactions.executeWithoutResult(transaction -> assertThat(mysqlJdbc.queryForList(
                     "EXPLAIN SELECT MAX(id) FROM ma_user_message_queue")).singleElement()
                     .satisfies(row -> assertThat(row.get("extra")).isEqualTo("Select tables optimized away")));
+            transactions.executeWithoutResult(transaction -> assertThat(mysqlJdbc.queryForList(
+                    "EXPLAIN SELECT DISTINCT tenant_id, session_id FROM ma_user_message"
+                            + " WHERE state = 'queued' AND ((tenant_id = ? AND session_id = ?)"
+                            + " OR (tenant_id = ? AND session_id = ?))",
+                    tenant, "busy", tenant, "empty-0")).singleElement()
+                    .satisfies(row -> {
+                        assertThat(row.get("key")).isEqualTo("idx_ma_user_message_pending");
+                        assertThat(String.valueOf(row.get("extra"))).contains("Using index");
+                    }));
             AtomicBoolean changedAfterSnapshot = new AtomicBoolean();
             var maxima = new ArrayList<Long>();
             var bounds = new ArrayList<List<Object>>();
             var pageSizes = new ArrayList<Integer>();
+            var lockedSessions = new ArrayList<String>();
             var observed = new ManagedSchemaJdbcTemplate(mysqlJdbc.getDataSource()) {
                 @Override
                 public <T> T queryForObject(String sql, Class<T> type) {
@@ -128,10 +138,13 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
 
                 @Override
                 public <T> List<T> query(String sql, RowMapper<T> mapper, Object... arguments) {
-                    if (sql.startsWith("SELECT status FROM ma_session") && tenant.equals(arguments[0])
-                            && "stale-snapshot".equals(arguments[1]) && changedAfterSnapshot.compareAndSet(false, true)) {
-                        transactions.executeWithoutResult(transaction -> mysqlJdbc.update(
-                                "UPDATE ma_session SET status = 'CLOSING' WHERE tenant_id = ? AND session_id = ?", tenant, "stale-snapshot"));
+                    if (sql.startsWith("SELECT status FROM ma_session")) {
+                        lockedSessions.add((String) arguments[1]);
+                        if (tenant.equals(arguments[0]) && "stale-snapshot".equals(arguments[1])
+                                && changedAfterSnapshot.compareAndSet(false, true)) {
+                            transactions.executeWithoutResult(transaction -> mysqlJdbc.update(
+                                    "UPDATE ma_session SET status = 'CLOSING' WHERE tenant_id = ? AND session_id = ?", tenant, "stale-snapshot"));
+                        }
                     }
                     var rows = super.query(sql, mapper, arguments);
                     if (sql.startsWith("SELECT id, tenant_id, session_id FROM ma_user_message_queue")) {
@@ -199,6 +212,8 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                         .containsOnly(0L).hasSize(126);
                 assertThat(mysqlJdbc.queryForList("SELECT revision FROM ma_user_message WHERE tenant_id = ?", Long.class, tenant))
                         .containsOnly(1L).hasSize(2);
+                // Empty active queues are pre-filtered via idx_ma_user_message_pending and never lock ma_session.
+                assertThat(lockedSessions).containsExactly("busy", "stale-snapshot", "busy");
             });
         } finally {
             transactions.executeWithoutResult(transaction -> {
