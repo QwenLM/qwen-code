@@ -1029,4 +1029,31 @@ describe('Current column semantics and disabled states', () => {
       expect(props.onSelectModel).not.toHaveBeenCalled();
     },
   );
+
+  // `ModelRegistry` serves the FIRST registered config for a duplicated route,
+  // so conflicting purposes must resolve to the first entry in either order —
+  // not to whichever the dedup happens to keep.
+  it.each([
+    ['vision first', 'vision', 'chat', true],
+    ['chat first', 'chat', 'vision', false],
+  ] as const)(
+    'resolves a duplicated route to the first registered purpose (%s)',
+    (_label, first, second, expectDisabled) => {
+      const duplicated = providers();
+      duplicated[0].models[1].configurationKey = 'dup';
+      const base = { key: 'dup', authType: 'openai', modelId: 'deepseek-v4' };
+      const { container, props } = renderSection({
+        providers: duplicated,
+        configurations: [
+          { ...base, purpose: first },
+          { ...base, purpose: second },
+        ],
+      });
+      const rowRadio = radio(container, 'DeepSeek V4');
+      expect(rowRadio.disabled).toBe(expectDisabled);
+      expect(container.textContent.includes('Vision')).toBe(expectDisabled);
+      act(() => rowRadio.click());
+      expect(props.onSelectModel).toHaveBeenCalledTimes(expectDisabled ? 0 : 1);
+    },
+  );
 });

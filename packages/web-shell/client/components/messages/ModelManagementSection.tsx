@@ -236,9 +236,15 @@ function buildEntries(
     ...provider,
     models: [...provider.models],
   }));
-  const uniqueConfigurations = [
-    ...new Map(configurations.map((config) => [config.key, config])).values(),
-  ];
+  // `ModelRegistry` keeps the FIRST registered config for a duplicated route,
+  // so a later entry must not win here — otherwise the purpose shown depends on
+  // array order and can disagree with the route actually served.
+  const seenConfigurationKeys = new Set<string>();
+  const uniqueConfigurations = configurations.filter((config) => {
+    if (seenConfigurationKeys.has(config.key)) return false;
+    seenConfigurationKeys.add(config.key);
+    return true;
+  });
   const missing = uniqueConfigurations.filter(
     (config) =>
       !providers.some((provider) =>
