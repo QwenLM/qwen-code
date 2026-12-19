@@ -119,6 +119,34 @@ async function stopServer(server: http.Server): Promise<void> {
   });
 }
 
+interface JsonResponse {
+  status: number;
+  body: { pullRequests?: unknown; fetchedAt?: number };
+}
+
+function requestJson(port: number, pathname: string): Promise<JsonResponse> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(
+      { hostname: '127.0.0.1', port, path: pathname },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            body:
+              raw.length > 0 ? (JSON.parse(raw) as JsonResponse['body']) : {},
+          }),
+        );
+      },
+    );
+    req.on('error', reject);
+  });
+}
+
 describe('workspace GitHub PR list refresh, cache normalization, and cancellation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -203,44 +231,64 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
       cacheTtlMs: 60_000,
     });
 
-    const initial = await request(app).get('/workspaces/primary/github/prs');
-    expect(initial.status).toBe(200);
-    expect(initial.body.pullRequests).toEqual([PR_A]);
+    const { server, port } = await startServer(app);
+    try {
+      const initial = await requestJson(port, '/workspaces/primary/github/prs');
+      expect(initial.status).toBe(200);
+      expect(initial.body.pullRequests).toEqual([PR_A]);
 
-    let resolveRefresh!: (result: FetchGitHubPullRequestsResult) => void;
-    fetchGitHubPullRequestsMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
+      let resolveRefresh!: (result: FetchGitHubPullRequestsResult) => void;
+      let markRefreshEntered!: () => void;
+      const refreshEntered = new Promise<void>((resolve) => {
+        markRefreshEntered = resolve;
+      });
+      fetchGitHubPullRequestsMock.mockImplementationOnce(() => {
+        markRefreshEntered();
+        return new Promise((resolve) => {
           resolveRefresh = resolve;
-        }),
-    );
+        });
+      });
 
-    const p1 = request(app)
-      .get('/workspaces/primary/github/prs?refresh=1')
-      .then((res) => res);
-    const p2 = request(app)
-      .get('/workspaces/primary/github/prs?refresh=true')
-      .then((res) => res);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      let arrivals = 0;
+      let markBothArrived!: () => void;
+      const bothArrived = new Promise<void>((resolve) => {
+        markBothArrived = resolve;
+      });
+      server.on('request', () => {
+        arrivals += 1;
+        if (arrivals === 2) markBothArrived();
+      });
 
-    resolveRefresh({ kind: 'ok', pullRequests: [PR_A, PR_B] });
-    const [r1, r2] = await Promise.all([p1, p2]);
+      const p1 = requestJson(port, '/workspaces/primary/github/prs?refresh=1');
+      const p2 = requestJson(
+        port,
+        '/workspaces/primary/github/prs?refresh=true',
+      );
+      await bothArrived;
+      await refreshEntered;
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
 
-    expect(r1.status).toBe(200);
-    expect(r2.status).toBe(200);
-    expect(r1.body.pullRequests).toEqual([PR_A, PR_B]);
-    expect(r2.body.pullRequests).toEqual([PR_A, PR_B]);
-    expect(r1.body.fetchedAt).toBe(r2.body.fetchedAt);
-    expect(r1.body.fetchedAt).toBeGreaterThanOrEqual(initial.body.fetchedAt);
+      resolveRefresh({ kind: 'ok', pullRequests: [PR_A, PR_B] });
+      const [r1, r2] = await Promise.all([p1, p2]);
 
-    const cachedAfterRefresh = await request(app).get(
-      '/workspaces/primary/github/prs',
-    );
-    expect(cachedAfterRefresh.status).toBe(200);
-    expect(cachedAfterRefresh.body.pullRequests).toEqual([PR_A, PR_B]);
-    expect(cachedAfterRefresh.body.fetchedAt).toBe(r1.body.fetchedAt);
-    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r1.body.pullRequests).toEqual([PR_A, PR_B]);
+      expect(r2.body.pullRequests).toEqual([PR_A, PR_B]);
+      expect(r1.body.fetchedAt).toBe(r2.body.fetchedAt);
+      expect(r1.body.fetchedAt).toBeGreaterThanOrEqual(initial.body.fetchedAt!);
+
+      const cachedAfterRefresh = await requestJson(
+        port,
+        '/workspaces/primary/github/prs',
+      );
+      expect(cachedAfterRefresh.status).toBe(200);
+      expect(cachedAfterRefresh.body.pullRequests).toEqual([PR_A, PR_B]);
+      expect(cachedAfterRefresh.body.fetchedAt).toBe(r1.body.fetchedAt);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+    } finally {
+      await stopServer(server);
+    }
   });
 
   it('omits the canned English guidance from github_cli_unavailable 502 responses', async () => {
@@ -445,7 +493,9 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
     const staleGetPromise = request(app)
       .get('/workspaces/primary/github/prs')
       .then((res) => res);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await vi.waitFor(() =>
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1),
+    );
 
     const created = await request(app)
       .post('/workspaces/primary/github/prs/create')
@@ -502,7 +552,9 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
     const pending = request(appMid)
       .get('/workspaces/primary/github/prs')
       .then((res) => res);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await vi.waitFor(() =>
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1),
+    );
     midGuard.close();
     resolveLoad({ kind: 'ok', pullRequests: [PR_A] });
 
@@ -661,6 +713,15 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
     });
 
     const { server, port } = await startServer(app);
+    const serverRequests: Array<{ closed: Promise<void> }> = [];
+    server.on('request', (_req, res) => {
+      let markClosed!: () => void;
+      const closed = new Promise<void>((resolve) => {
+        markClosed = resolve;
+      });
+      res.on('close', () => markClosed());
+      serverRequests.push({ closed });
+    });
     try {
       // Scenario 1: Client A and Client B coalesce; A disconnects, B must succeed.
       const reqA = http.get({
@@ -695,12 +756,12 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
         },
       );
 
-      // Give request B time to attach to the shared in-flight entry.
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      // Request B has subscribed once the server has dispatched both requests.
+      await vi.waitFor(() => expect(serverRequests).toHaveLength(2));
       expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
 
       reqA.destroy();
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await serverRequests[0]!.closed;
       expect(signals[0]!.aborted).toBe(false);
 
       resolveShared({ kind: 'ok', pullRequests: [PR_A] });
@@ -726,11 +787,11 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
         path: '/workspaces/primary/github/prs',
       });
       reqD.on('error', () => {});
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.waitFor(() => expect(serverRequests).toHaveLength(4));
       expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
 
       reqC.destroy();
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await serverRequests[2]!.closed;
       expect(signals[1]!.aborted).toBe(false);
 
       reqD.destroy();
