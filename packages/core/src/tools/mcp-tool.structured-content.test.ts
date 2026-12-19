@@ -1,0 +1,151 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import type { CallableTool, Part } from '@google/genai';
+import type { Config } from '../config/config.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { DiscoveredMCPTool, type McpDirectClient } from './mcp-tool.js';
+
+const serverName = 'mock-mcp-server';
+const serverToolName = 'actual-server-tool-name';
+const inputSchema = {
+  type: 'object',
+  properties: { param: { type: 'string' } },
+  required: ['param'],
+};
+
+function makeTool(
+  client: McpDirectClient,
+  config?: unknown,
+): DiscoveredMCPTool {
+  const callable = {
+    tool: vi.fn(),
+    callTool: vi.fn(),
+  } as unknown as CallableTool;
+  return new DiscoveredMCPTool(
+    callable,
+    serverName,
+    serverToolName,
+    'A test MCP tool.',
+    inputSchema,
+    true,
+    undefined,
+    config as Config | undefined,
+    client,
+  );
+}
+
+function exec(tool: DiscoveredMCPTool) {
+  return tool.build({ param: 'test' }).execute(new AbortController().signal);
+}
+
+function textClient(text: string, structuredContent: unknown): McpDirectClient {
+  return {
+    callTool: vi.fn(async () => ({
+      content: [{ type: 'text', text }],
+      structuredContent,
+    })),
+  };
+}
+
+describe('MCP structured content deduplication', () => {
+  it('deduplicates semantically equal compatibility JSON with different escaping and key order', async () => {
+    const structuredContent = {
+      url: 'https://example.com/a?x=1&y=2',
+      tag: '<a>',
+    };
+    const compatibilityText =
+      '{ "tag": "\\u003ca\\u003e", "url": "https://example.com/a?x=1\\u0026y=2" }';
+    const client = textClient(compatibilityText, structuredContent);
+
+    const result = await exec(makeTool(client));
+    expect(result.llmContent).toEqual([{ text: compatibilityText }]);
+    expect(result.returnDisplay).toBe(compatibilityText);
+
+    const nested = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      exec(makeTool(client)),
+    );
+    expect(nested.llmContent).toEqual([{ text: compatibilityText }]);
+    expect(nested.codeModeData).toEqual({ structuredContent });
+  });
+
+  it('keeps distinct or malformed text and does not semantically match null or primitives', async () => {
+    const structuredContent = { count: 2 };
+    const summary = await exec(
+      makeTool(textClient('Summary', structuredContent)),
+    );
+    expect(summary.llmContent).toEqual([
+      { text: '{"count":2}' },
+      { text: 'Summary' },
+    ]);
+
+    for (const text of ['{"count":3}', '{"count":', '"text"']) {
+      const result = await exec(makeTool(textClient(text, structuredContent)));
+      expect(result.llmContent).toEqual([{ text: '{"count":2}' }, { text }]);
+    }
+
+    const nullResult = await exec(makeTool(textClient(' null ', null)));
+    expect(nullResult.llmContent).toEqual([
+      { text: 'null' },
+      { text: ' null ' },
+    ]);
+
+    const primitiveResult = await exec(makeTool(textClient(' 42 ', 42)));
+    expect(primitiveResult.llmContent).toEqual([
+      { text: '42' },
+      { text: ' 42 ' },
+    ]);
+  });
+
+  it('keeps code mode data for a surviving semantic duplicate and marks truncation when the text is cut', async () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-mcp-structured-'),
+    );
+    const config = {
+      getTruncateToolOutputThreshold: () => 1000,
+      getTruncateToolOutputLines: () => 50,
+      getUsageStatisticsEnabled: () => false,
+      storage: { getProjectTempDir: () => tempDir },
+      isTrustedFolder: () => true,
+    };
+    try {
+      const structuredContent = { log: '<&>'.repeat(30_000) };
+      const compatibilityText = JSON.stringify(structuredContent)
+        .replace(/&/g, '\\u0026')
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e');
+      expect(compatibilityText.length).toBeGreaterThan(500_000);
+      const client = textClient(compatibilityText, structuredContent);
+
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        exec(makeTool(client, config)),
+      );
+      expect(result.codeModeData).toEqual({
+        structuredContent: undefined,
+        truncated: true,
+      });
+      expect(
+        (result.llmContent as Part[]).some(
+          (part) => part.text === compatibilityText,
+        ),
+      ).toBe(false);
+
+      const smallStructured = { count: 2 };
+      const small = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        exec(makeTool(textClient('{ "count": 2 }', smallStructured), config)),
+      );
+      expect(small.codeModeData).toEqual({
+        structuredContent: smallStructured,
+      });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
