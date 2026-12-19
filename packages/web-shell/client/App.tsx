@@ -5434,6 +5434,45 @@ export function App({
   const artifactPanelTabsRef = useRef(artifactPanelTabs);
   artifactPanelTabsRef.current = artifactPanelTabs;
   useEffect(() => {
+    // A refreshed workspace file list supersedes the row cached at open.
+    // A disconnected session or a failed first fetch cannot establish absence.
+    if (
+      !artifactsHydrated ||
+      artifactsProvider ||
+      connection.status !== 'connected' ||
+      connection.catchingUp ||
+      !connection.sessionId
+    ) {
+      return;
+    }
+    const listed = new Set(artifacts.map((artifact) => artifact.id));
+    const missing = new Set<string>();
+    for (const tab of artifactPanelTabsRef.current) {
+      if (
+        tab.kind === 'artifact' &&
+        tab.sourceSessionId === connection.sessionId &&
+        tab.previewContent === undefined &&
+        !listed.has(tab.artifactId)
+      ) {
+        missing.add(tab.artifactId);
+      }
+    }
+    if (!missing.size) return;
+    setArtifactPanelExtraArtifacts((previous) => {
+      const next = previous.filter(
+        (item) => item.storage !== 'workspace' || !missing.has(item.id),
+      );
+      return next.length === previous.length ? previous : next;
+    });
+  }, [
+    artifacts,
+    artifactsHydrated,
+    artifactsProvider,
+    connection.catchingUp,
+    connection.sessionId,
+    connection.status,
+  ]);
+  useEffect(() => {
     if (artifactPanelExtraArtifacts.length === 0 || artifacts.length === 0) {
       return;
     }
@@ -7980,9 +8019,12 @@ export function App({
         );
       } catch (error) {
         if (!owner.isCurrent()) return;
-        const loadError = t('rightPanel.restoreFailed', {
-          error: formatError(error, t('environment.unavailable')),
-        });
+        const loadError =
+          tab.targetKind === 'artifact'
+            ? t('rightPanel.savedContentUnavailable')
+            : t('rightPanel.restoreFailed', {
+                error: formatError(error, t('environment.unavailable')),
+              });
         setArtifactPanelTabs((tabs) =>
           tabs.map((item) =>
             item.id === tab.id && item.kind === 'pending'

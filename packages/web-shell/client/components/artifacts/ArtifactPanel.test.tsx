@@ -6645,6 +6645,33 @@ describe('ArtifactPanel workspace artifact previews', () => {
     );
   });
 
+  it('shows an unavailable preview without exposing a missing file path', async () => {
+    mockWorkspaceActions.stat.mockRejectedValue(
+      new Error("GET /stat: ENOENT: lstat '/private/old-worktree/report.md'"),
+    );
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() =>
+      root.render(
+        artifactPanel(
+          codeReviewArtifact({
+            kind: 'file',
+            metadata: {},
+            workspacePath: 'report.md',
+          }),
+        ),
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain(
+      'Saved panel content is unavailable',
+    );
+    expect(container.textContent).not.toMatch(/ENOENT|old-worktree/);
+    expect(mockWorkspaceActions.readWorkspaceFile).not.toHaveBeenCalled();
+  });
+
   it.each(['html', 'md', 'txt'])(
     'stops showing loading when a %s file read fails',
     async (extension) => {
