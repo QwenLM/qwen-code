@@ -25,7 +25,7 @@ describe('page-panel-registry', () => {
   it('keeps keys, ids, mount kinds, and English titles valid for every inline panel', () => {
     const t = getTranslator('en-US');
     const entries = Object.entries(INLINE_PAGE_PANELS);
-    expect(entries).toHaveLength(14);
+    expect(entries).toHaveLength(13);
 
     for (const [key, meta] of entries) {
       expect(meta.id).toBe(key);
@@ -106,7 +106,6 @@ describe('page-panel-registry', () => {
         null,
         null,
       ],
-      monitor: ['monitor.title', null, null, false, null, false, null, null],
       extensions: [
         'extensions.manage.title',
         null,
