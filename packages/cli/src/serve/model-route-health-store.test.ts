@@ -312,4 +312,67 @@ describe('ModelRouteHealthBaselineStore', () => {
       store.dispose();
     }
   });
+
+  it('ignores far-future timestamps and out-of-bounds TTFT without evicting valid 24h buckets', () => {
+    const now = 1_700_000_000_000;
+    const store = new ModelRouteHealthBaselineStore({ now: () => now });
+    try {
+      const routeKey = 'openai/skew-guard';
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey,
+          modelId: 'skew-guard',
+          timestamp: now - 60_000,
+          ttftMs: 420,
+          generationMs: 580,
+          outputTokens: 80,
+          promptTokens: 1000,
+          cachedTokens: 800,
+        }),
+        now - 60_000,
+      );
+
+      // A skewed event 48h in the future must be rejected rather than advancing
+      // pruning cutoff and wiping valid 24h buckets.
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey,
+          modelId: 'skew-guard',
+          timestamp: now + 48 * 3600_000,
+          ttftMs: 500,
+          generationMs: 500,
+          outputTokens: 50,
+        }),
+        now + 48 * 3600_000,
+      );
+
+      // A request without cachedTokens and with an absurd TTFT (>24h) must not
+      // dilute cacheReadRate or corrupt ttftP95Ms.
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey,
+          modelId: 'skew-guard',
+          timestamp: now,
+          ttftMs: 100_000_000,
+          generationMs: 500,
+          outputTokens: 50,
+          promptTokens: 9000,
+        }),
+        now,
+      );
+
+      const summary = store.summarizeRoute(routeKey, now);
+      expect(summary).toMatchObject({
+        requests: 2,
+        ttftP50Ms: 420,
+        ttftP95Ms: 420,
+        cacheReadRate: 0.8,
+      });
+    } finally {
+      store.dispose();
+    }
+  });
 });

@@ -437,29 +437,45 @@ export class ModelRouteHealthBaselineStore {
   }
 
   recordEvent(event: ModelRouteHealthEvent, timestamp: number): void {
-    const referenceNow = Math.max(this.now(), timestamp);
-    const cutoffMs = referenceNow - this.windowMs;
+    const currentNow = this.now();
+    if (
+      !Number.isFinite(timestamp) ||
+      timestamp > currentNow + MAX_FUTURE_CLOCK_SKEW_MS
+    ) {
+      return;
+    }
+    const routeKey = readBoundedString(event.routeKey, MAX_ROUTE_KEY_LENGTH);
+    const authType = readBoundedString(event.authType, MAX_AUTH_TYPE_LENGTH);
+    const modelId = readBoundedString(event.modelId, MAX_MODEL_ID_LENGTH);
+    if (!routeKey || !authType || !modelId) {
+      return;
+    }
+    const endpointHost = readBoundedString(
+      event.endpointHost,
+      MAX_ENDPOINT_HOST_LENGTH,
+    );
+    const cutoffMs = currentNow - this.windowMs;
     const hourStart = floorToHour(timestamp);
     if (hourStart + BASELINE_HOUR_BUCKET_MS <= cutoffMs) {
       return;
     }
 
-    let record = this.routes.get(event.routeKey);
+    let record = this.routes.get(routeKey);
     if (!record) {
       this.evictOldestIfNeeded();
       record = {
-        routeKey: event.routeKey,
-        authType: event.authType,
-        modelId: event.modelId,
-        ...(event.endpointHost ? { endpointHost: event.endpointHost } : {}),
+        routeKey,
+        authType,
+        modelId,
+        ...(endpointHost ? { endpointHost } : {}),
         updatedAt: timestamp,
         buckets: [],
       };
-      this.routes.set(event.routeKey, record);
+      this.routes.set(routeKey, record);
     } else {
       record.updatedAt = Math.max(record.updatedAt, timestamp);
-      if (event.endpointHost) {
-        record.endpointHost = event.endpointHost;
+      if (endpointHost) {
+        record.endpointHost = endpointHost;
       }
     }
 
@@ -490,7 +506,8 @@ export class ModelRouteHealthBaselineStore {
       if (
         event.ttftMs !== undefined &&
         Number.isFinite(event.ttftMs) &&
-        event.ttftMs >= 0
+        event.ttftMs >= 0 &&
+        event.ttftMs <= MAX_LATENCY_MS
       ) {
         bucket.ttfts.push(Math.round(event.ttftMs));
       }
@@ -517,27 +534,21 @@ export class ModelRouteHealthBaselineStore {
       if (
         event.promptTokens !== undefined &&
         Number.isFinite(event.promptTokens) &&
-        event.promptTokens > 0
+        event.promptTokens > 0 &&
+        event.cachedTokens !== undefined &&
+        Number.isFinite(event.cachedTokens) &&
+        event.cachedTokens >= 0
       ) {
         const prompt = Math.floor(event.promptTokens);
         bucket.promptTokens += prompt;
-        if (
-          event.cachedTokens !== undefined &&
-          Number.isFinite(event.cachedTokens) &&
-          event.cachedTokens >= 0
-        ) {
-          bucket.cachedTokens += Math.min(
-            Math.floor(event.cachedTokens),
-            prompt,
-          );
-          bucket.cacheObserved = true;
-        }
+        bucket.cachedTokens += Math.min(Math.floor(event.cachedTokens), prompt);
+        bucket.cacheObserved = true;
       }
     } else {
       bucket.errors += 1;
     }
 
-    this.pruneRecord(record, referenceNow);
+    this.pruneRecord(record, currentNow);
     trimRouteTtftSamples(record.buckets, MAX_BASELINE_TTFT_SAMPLES_PER_ROUTE);
 
     if (this.filePath && !this.disposed) {

@@ -969,4 +969,48 @@ describe('ModelRouteHealthTracker', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('does not dilute cacheReadRate with requests that omit cachedTokens', () => {
+    const now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const key = resolveModelRouteKey(
+      'openai',
+      'cache-mixed',
+      'https://cache.example/v1',
+    );
+    try {
+      tracker.recordLocalEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: key,
+          modelId: 'cache-mixed',
+          timestamp: now - 2000,
+          durationMs: 1000,
+          ttftMs: 200,
+          generationMs: 800,
+          outputTokens: 80,
+          promptTokens: 1000,
+          cachedTokens: 800,
+        }),
+      );
+      tracker.recordLocalEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: key,
+          modelId: 'cache-mixed',
+          timestamp: now - 1000,
+          durationMs: 1000,
+          ttftMs: 250,
+          generationMs: 750,
+          outputTokens: 80,
+          promptTokens: 3000,
+        }),
+      );
+      const route = tracker.snapshot().routes.find((r) => r.routeKey === key);
+      expect(route?.cacheReadRate).toBe(0.8);
+      expect(route?.baseline?.cacheReadRate).toBe(0.8);
+    } finally {
+      tracker.dispose();
+    }
+  });
 });

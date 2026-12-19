@@ -887,18 +887,15 @@ export class ModelRouteHealthTracker {
         if (
           event.promptTokens !== undefined &&
           Number.isFinite(event.promptTokens) &&
-          event.promptTokens > 0
+          event.promptTokens > 0 &&
+          event.cachedTokens !== undefined &&
+          Number.isFinite(event.cachedTokens) &&
+          event.cachedTokens >= 0
         ) {
           const prompt = Math.floor(event.promptTokens);
           promptTokens += prompt;
-          if (
-            event.cachedTokens !== undefined &&
-            Number.isFinite(event.cachedTokens) &&
-            event.cachedTokens >= 0
-          ) {
-            cachedTokens += Math.min(Math.floor(event.cachedTokens), prompt);
-            cacheObserved = true;
-          }
+          cachedTokens += Math.min(Math.floor(event.cachedTokens), prompt);
+          cacheObserved = true;
         }
       } else {
         errors += 1;
