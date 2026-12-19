@@ -53,16 +53,29 @@ describe('hydrateRestoredTitle', () => {
     }
   });
 
-  it('leaves an entry that already has a title untouched', () => {
-    const entry = {
-      displayName: 'Existing',
-      displayNameSource: 'auto' as const,
-    };
-    hydrateRestoredTitle('/nonexistent/workspace', 'sid', {}, entry);
-    expect(entry).toEqual({
-      displayName: 'Existing',
-      displayNameSource: 'auto',
+  it('leaves an entry that already has a title untouched', async () => {
+    const sid = '550e8400-e29b-41d4-a716-446655440012';
+    const { runtime } = await sidecarFixture(sid, async (sidecar) => {
+      writeSessionTitleSidecar(sidecar, 'Persisted name', 'manual');
     });
+    try {
+      const entry = {
+        displayName: 'Existing',
+        displayNameSource: 'auto' as const,
+      };
+      hydrateRestoredTitle(
+        WORKSPACE,
+        sid,
+        { artifactSnapshotRuntimeBaseDir: runtime },
+        entry,
+      );
+      expect(entry).toEqual({
+        displayName: 'Existing',
+        displayNameSource: 'auto',
+      });
+    } finally {
+      await fsp.rm(runtime, { recursive: true, force: true });
+    }
   });
 
   it('leaves the entry unnamed when the sidecar is corrupt', async () => {
