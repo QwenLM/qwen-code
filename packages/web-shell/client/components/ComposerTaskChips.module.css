@@ -634,12 +634,8 @@
 }
 
 .bgIdleTagHighlighted {
-  color: var(--warning-color, #b45309);
-  background: color-mix(
-    in srgb,
-    var(--warning-color, #d29922) 16%,
-    transparent
-  );
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 16%, transparent);
 }
 
 .stopError {
