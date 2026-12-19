@@ -1027,7 +1027,9 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
           _meta: {
             bom: editData.bom,
             encoding: editData.encoding,
-            // The write payload already has the intended line endings.
+            // The write payload already has the intended line endings, including
+            // mixed endings in existing files; do not re-expand .bat/.cmd on Windows.
+            preserveLineEndings: true,
           },
         });
       }

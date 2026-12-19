@@ -792,11 +792,10 @@ function normalizedToRawOffsets(
  * change the context for later matches.
  * A whole-file span keeps the previous writer's file-wide CRLF
  * conversion because there are no outside bytes to preserve. Uniformly
- * terminated files remain byte-identical to the previous path, with one
- * exception on the splice path: a `newString` ending in a bare `\r` loses that
- * `\r` unless the tail opens with a bare `\n`, which completes the pair. A CRLF
- * tail absorbs the `\r` into the same pair in both paths; a mid-line tail or end
- * of file drops a `\r` that the previous path kept.
+ * terminated files remain byte-identical to the previous path: a `newString`
+ * ending in a bare `\r` is absorbed only when the untouched tail opens with a
+ * CRLF break, where it would otherwise double the break; a bare-LF tail,
+ * mid-line tail or end of file keeps the caller's `\r`.
  *
  * Two paths, and which one runs is decided by whether the file contains a CRLF
  * at all. A file with none applies the matched spans directly, so the replacement's
@@ -905,24 +904,18 @@ export function applyReplacementPreservingLineEndings(
           preceding.at(rawStart) ??
           (fileEnding ??= firstLineEnding(rawContent)));
     const insertedEnding = ending;
-    // A `\r` the caller wrote at the very end of `new_string` is absorbed into
-    // the break that follows the span, which is what the previous write path did
-    // and what keeps a CRLF tail from doubling. The one shape where that is not
-    // right is a tail opening with a *bare* `\n`: the caller's `\r` and that `\n`
-    // are a pair they asked for, so absorbing it rewrites the content -- `y` ->
-    // `y\r` against a tail of `\nz` has to come back as `y\r\nz`, not `y\nz`.
-    const tailOpensWithBareLf =
-      rawContent.startsWith('\n', rawEnd) &&
-      !rawContent.startsWith('\r\n', rawEnd);
+    // A `\r` the caller wrote at the very end of `new_string` is absorbed only
+    // into an untouched tail that opens with a CRLF pair, which is the one
+    // shape where keeping it would double the break. A bare-LF tail, a
+    // mid-line tail and end of file keep the caller's `\r` verbatim.
+    const tailAbsorbsCr = rawContent.startsWith('\r\n', rawEnd);
     const inserted = newString
       .split(/\r\n|\n/)
       .map((text, index, segments) => {
         // The split consumes each complete CRLF break, so a trailing `\r` in
         // an intermediate segment is user content and is always kept.
         const body =
-          index === segments.length - 1 &&
-          !tailOpensWithBareLf &&
-          text.endsWith('\r')
+          index === segments.length - 1 && tailAbsorbsCr && text.endsWith('\r')
             ? text.slice(0, -1)
             : text;
         return index === 0 ? body : `${insertedEnding}${body}`;

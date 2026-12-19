@@ -1060,11 +1060,9 @@ describe('applyReplacementPreservingLineEndings', () => {
       }
     });
 
-    it('keeps a trailing CR when the untouched tail opens with a bare LF', () => {
-      // The one shape where absorbing the CR changes what the caller wrote.
-      // The tail's `\n` is a bare LF, so the caller's `\r` is not a duplicate
-      // of a CRLF already in the file -- it is half of the CRLF the caller is
-      // asking for, and dropping it turns their `\r\n` into a bare `\n`.
+    it('keeps a trailing CR except when the untouched tail opens with CRLF', () => {
+      // A bare-LF tail keeps the caller's pair: dropping the `\r` would turn
+      // their CRLF into a bare `\n`.
       expect(splice('x\r\ny\nz', 'y', 'y\r')).toBe('x\r\ny\r\nz');
       // A CRLF tail is the doubling case, so it keeps absorbing.
       expect(splice('x\r\ny\r\nz', 'y', 'y\r')).toBe('x\r\ny\r\nz');
@@ -1072,17 +1070,16 @@ describe('applyReplacementPreservingLineEndings', () => {
       expect(splice('x\r\ny\nz', 'y', 'Y')).toBe('x\r\nY\nz');
     });
 
-    it('drops a trailing CR even when no break follows the span', () => {
-      // The one case where this differs from `main`, and where `main` was
-      // itself leaving a lone CR in the middle of a line: it merged the `\r`
-      // into the following break, and with no following break there was
-      // nothing to merge it into, so the `\r` survived as a stray. Pinned so
-      // the difference is a stated behaviour rather than an accident.
+    it('keeps a trailing CR before a mid-line tail or end of file', () => {
       const file = 'const a = 1;\r\nconst b = 2;\r\n';
-      expect(splice(file, 'const a', 'A\r')).toBe('A = 1;\r\nconst b = 2;\r\n');
-      expect(previous(file, 'const a', 'A\r')).toBe(
+      expect(splice(file, 'const a', 'A\r')).toBe(
         'A\r = 1;\r\nconst b = 2;\r\n',
       );
+      expect(splice(file, 'const a', 'A\r')).toBe(
+        previous(file, 'const a', 'A\r'),
+      );
+      expect(splice('x\r\ny', 'y', 'y\r')).toBe('x\r\ny\r');
+      expect(splice('x\r\ny', 'y', 'y\r')).toBe(previous('x\r\ny', 'y', 'y\r'));
     });
   });
 });
