@@ -35,6 +35,7 @@ import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-message
 import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -3138,6 +3139,32 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrNewCommentBy': (v) => `新留言（@${v?.author ?? ''}）`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `新留言（@${v?.author ?? ''} · ${v?.time ?? ''}）`,
+  'sidebar.sessionPrLatestComment': '最新留言',
+  'sidebar.sessionPrLatestCommentAt': (v) => `最新留言 · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `最新留言（@${v?.['author'] ?? ''}）`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `最新留言（@${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}）`,
+  'sidebar.sessionPrVerificationRunning': '沙箱驗證執行中',
+  'sidebar.sessionPrVerificationPassed': '沙箱驗證通過',
+  'sidebar.sessionPrVerificationPassedWithFindings': '沙箱驗證通過（有發現）',
+  'sidebar.sessionPrVerificationFailed': '沙箱驗證未通過',
+  'sidebar.sessionPrVerificationInconclusive': '沙箱驗證無法判定',
+  'sidebar.sessionPrVerificationIncomplete': '沙箱驗證未完成',
+  'sidebar.sessionPrVerificationStaleHead': (v) => `舊提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': '可合併',
+  'sidebar.sessionPrVerificationReasonFindings': '有發現項',
+  'sidebar.sessionPrVerificationReasonBlocked': '阻塞',
+  'sidebar.sessionPrVerificationReasonFlaky': '存在不穩定測試',
+  'sidebar.sessionPrVerificationReasonBuildFailed': '建置失敗',
+  'sidebar.sessionPrVerificationReasonCancelled': '已取消',
+  'sidebar.sessionPrVerificationReasonTimeout': '執行逾時',
+  'sidebar.sessionPrVerificationReasonInfraError': '基礎設施故障',
+  'sidebar.sessionPrVerificationReasonSkipped': '已略過',
+  'sidebar.sessionPrVerificationReasonUnavailable': '結果無法取得',
+  'sidebar.sessionPrVerificationReasonInconclusive': '無結構化判定',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} 通過 · ${v?.['failed'] ?? 0} 失敗 · 共 ${v?.['total'] ?? 0} 項`,
   'sidebar.sessionPrCommentsUnavailable': '留言狀態暫不可用',
   'sidebar.sessionPrCommentsSyncedAt': (v) => `留言同步於 ${v?.time ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': '遠端有新提交',
@@ -6726,6 +6753,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.filter': '篩選模型',
   'settings.models.noMatches': '沒有符合的模型。',
   'settings.models.actions': '模型操作',
+  'settings.models.otherWorkspaceNotice':
+    '目前顯示所選工作區的模型；新增、刪除、設為當前以及修改供應商視窗上限仍只作用於目前活動工作區，下方的每模型預設參數跟隨所選工作區。',
   'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
   'settings.models.defaults': '模型預設設定',
@@ -6912,6 +6941,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.sidebar.showResourceStrip': '常駐資源水位條',
   'settings.description.ui.sidebar.showResourceStrip':
     '即使系統健康，也在 Web Shell 側欄頂部固定顯示緊湊的 Daemon 負載、記憶體與磁碟餘量條。',
+  'settings.label.ui.showModelHealth': '顯示模型健康度',
+  'settings.description.ui.showModelHealth':
+    '在 Web Shell 模型選擇器中顯示近期模型健康度指標。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
@@ -7558,6 +7590,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S4_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
