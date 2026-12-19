@@ -5,6 +5,11 @@
  */
 
 import type {
+  DaemonModelHealthResponse,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
+import type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
@@ -31,6 +36,7 @@ import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as InboxAgent from './inbox-agent.js';
+import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -1664,6 +1670,30 @@ export class DaemonClient {
     );
   }
 
+  async daemonModelHealth(options?: {
+    refresh?: boolean;
+    signal?: AbortSignal;
+  }): Promise<DaemonModelHealthResponse> {
+    const q = options?.refresh ? '?refresh=1' : '';
+    return this.jsonRequest<DaemonModelHealthResponse>(
+      `/daemon/model-health${q}`,
+      'GET /daemon/model-health',
+      { mode: 'rest', ...(options?.signal ? { signal: options.signal } : {}) },
+    );
+  }
+
+  async reportProviderModelHealth(
+    payload:
+      | DaemonProviderModelHealthInput
+      | { routes: readonly DaemonProviderModelHealthInput[] },
+  ): Promise<DaemonProviderModelHealthPushResponse> {
+    return this.jsonRequest<DaemonProviderModelHealthPushResponse>(
+      '/daemon/model-health/provider',
+      'POST /daemon/model-health/provider',
+      { method: 'POST', body: payload, mode: 'rest' },
+    );
+  }
+
   /** Download and verify the checked release without activating it. */
   async prepareDaemonUpdate(): Promise<DaemonUpdateStatus> {
     return await this.jsonRequest<DaemonUpdateStatus>(
@@ -1680,6 +1710,26 @@ export class DaemonClient {
       'POST /daemon/update/restart',
       { method: 'POST', body: {}, mode: 'rest' },
     );
+  }
+
+  triageSessions(
+    workspaceId: string,
+    req: Supervisor.SessionSupervisorRequest,
+    signal?: AbortSignal,
+  ) {
+    const send = this.jsonRequest.bind(this);
+    return Supervisor.triageSessions(send, workspaceId, req, signal);
+  }
+
+  followUpSession(
+    workspaceId: string,
+    req: Supervisor.SessionSupervisorFollowUpRequest,
+    signal?: AbortSignal,
+  ): Promise<'sent' | 'stale'> {
+    const send = this.jsonRequest.bind(this);
+    const is409 = (e: unknown) =>
+      e instanceof DaemonHttpError && e.status === 409;
+    return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
   getInboxAgent(

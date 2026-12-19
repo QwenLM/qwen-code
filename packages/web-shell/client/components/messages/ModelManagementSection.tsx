@@ -125,6 +125,12 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   onSelectModel: (modelId: string) => void;
   onDeleteModel: (target: ModelDeleteTarget) => void;
   onAddModel: () => void;
+  /** Allow setting the active session model from this list. Defaults to true. */
+  allowSelect?: boolean;
+  /** Explain that the catalog belongs to another workspace. */
+  otherWorkspaceNotice?: boolean;
+  /** Do not mark any row as Current (secondary workspace views). */
+  suppressCurrent?: boolean;
   /** Per-model defaults, when the workspace can edit them. */
   defaults?: ModelDefaultsState;
   /** Shared defaults controller when a parent manages drafts across views. */
@@ -222,6 +228,7 @@ function buildEntries(
   configurations: DaemonModelConfiguration[],
   currentModelId: string | undefined,
   preferences: DaemonModelPreferenceRow[],
+  suppressCurrent = false,
 ): ModelEntry[] {
   const displayProviders = providers.map((provider) => ({
     ...provider,
@@ -272,7 +279,9 @@ function buildEntries(
       (model) => !isDiscontinuedSettingsModel(provider, model),
     );
   }
-  const currentRowKey = findCurrentRowKey(providers, currentModelId);
+  const currentRowKey = suppressCurrent
+    ? undefined
+    : findCurrentRowKey(providers, currentModelId);
   const byKey = new Map(preferences.map((row) => [row.key, row]));
   // Daemons that predate `preferenceKey` cannot be joined; leave defaults off
   // rather than list every model twice.
@@ -343,7 +352,8 @@ function buildEntries(
         name: row.name,
         modelId: row.modelId,
         host: host ?? row.authType,
-        current: row.isCurrent && currentRowKey === undefined,
+        current:
+          !suppressCurrent && row.isCurrent && currentRowKey === undefined,
         contextLimit: row.contextLimit,
         canSelect: false,
         preferences: row,
@@ -709,6 +719,9 @@ export function ModelManagementSection({
   onSelectModel,
   onDeleteModel,
   onAddModel,
+  allowSelect = true,
+  otherWorkspaceNotice = false,
+  suppressCurrent = false,
   defaults: defaultsState,
   defaultsController,
   externalQuery,
@@ -776,7 +789,14 @@ export function ModelManagementSection({
     providers,
     configurations,
     currentModelId,
-    defaultsState?.data?.models,
+    (defaultsState?.data?.models ?? []).filter(
+      (model) =>
+        !isDiscontinuedSettingsModel(model, {
+          baseModelId: model.modelId,
+          isCurrent: model.isCurrent,
+        }),
+    ),
+    suppressCurrent,
   );
   const models = entries.flatMap((entry) => entry.preferences ?? []);
   const localDefaults = useModelDefaults(
@@ -958,6 +978,15 @@ export function ModelManagementSection({
         )}
       </div>
 
+      {otherWorkspaceNotice && (
+        <div
+          className={styles.hint}
+          data-testid="model-management-other-workspace"
+        >
+          <span role="note">{t('settings.models.otherWorkspaceNotice')}</span>
+        </div>
+      )}
+
       {showFilter && (
         <div className={styles.filter}>
           <Input
@@ -1070,6 +1099,7 @@ export function ModelManagementSection({
                 selectionDisabled={selectionDisabled}
                 selectionHint={selectionHint}
                 allowDelete={allowDelete}
+                allowSelect={allowSelect}
                 registerActionsRef={(node) => {
                   if (node) actionsButtonRefs.current.set(entry.rowKey, node);
                   else actionsButtonRefs.current.delete(entry.rowKey);
@@ -1244,6 +1274,7 @@ function ModelRow({
   selectionDisabled,
   selectionHint,
   allowDelete,
+  allowSelect,
   registerActionsRef,
   onOpenDetails,
   onSelect,
@@ -1256,6 +1287,7 @@ function ModelRow({
   selectionDisabled: boolean;
   selectionHint: string | undefined;
   allowDelete: boolean;
+  allowSelect: boolean;
   registerActionsRef: (node: HTMLButtonElement | null) => void;
   onOpenDetails: () => void;
   onSelect: () => void;
@@ -1395,7 +1427,9 @@ function ModelRow({
             name={radioName}
             aria-label={radioAriaLabel}
             checked={entry.current}
-            disabled={busy || selectionDisabled || !entry.canSelect}
+            disabled={
+              busy || selectionDisabled || !entry.canSelect || !allowSelect
+            }
             title={radioTitle}
             onChange={onSelect}
           />

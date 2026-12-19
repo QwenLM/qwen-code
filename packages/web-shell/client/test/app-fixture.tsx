@@ -662,6 +662,7 @@ const {
       .mockResolvedValue({ enabled: false, install: { state: 'missing' } }),
     workspaceAcpPreheat: vi.fn().mockResolvedValue({ ready: true }),
     workspaceByCwd: vi.fn(() => ({
+      modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
@@ -684,7 +685,6 @@ const {
       }),
       setWorkspaceSetting: qualifiedSetWorkspaceSetting,
       unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
-      modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       updateModelConfiguration: vi
         .fn()
         .mockResolvedValue({ updated: true, requiresRestart: true }),
@@ -1393,6 +1393,17 @@ const {
         | undefined,
       latestModelManagement: null as {
         busy?: boolean;
+        providers?: DaemonWorkspaceProviderStatus[];
+        configurations?: unknown[];
+        currentModelId?: string;
+        allowAdd?: boolean;
+        allowDelete?: boolean;
+        allowSelect?: boolean;
+        otherWorkspaceNotice?: boolean;
+        onUpdateContextWindow?: (
+          key: string,
+          size: number | null,
+        ) => Promise<unknown>;
         onAddModel?: () => void;
         onSelectModel?: (modelId: string) => void;
         onDeleteModel?: (target: {
@@ -2581,7 +2592,6 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
-      onOpenLiveMonitor?: () => void;
       onOpenSplitView?: () => void;
       onAddSessionToSplitView?: (sessionId: string) => void;
       splitSessionIds?: readonly string[];
@@ -2661,6 +2671,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           'data-has-git-diff': String(Boolean(props.onOpenGitDiff)),
           'data-has-commit': String(Boolean(props.onOpenCommit)),
           'data-current-session-active': String(props.currentSessionActive),
+          'data-has-live-monitor-handler': String(
+            Object.prototype.hasOwnProperty.call(props, 'onOpenLiveMonitor'),
+          ),
           'data-can-open-sessions-overview': String(
             Boolean(props.canOpenSessionsOverview),
           ),
@@ -2941,15 +2954,6 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             onClick: props.onOpenSessions,
           },
           'sessions overview',
-        ),
-        React.createElement(
-          'button',
-          {
-            'data-testid': 'open-live-monitor',
-            type: 'button',
-            onClick: props.onOpenLiveMonitor,
-          },
-          'live monitor',
         ),
         React.createElement(
           'button',
@@ -4512,6 +4516,12 @@ beforeEach(() => {
   };
   mockConnection.gitBranch = undefined;
   mockConnection.gitStatus = undefined;
+  const usageConnection = mockConnection as typeof mockConnection & {
+    tokenCount?: number;
+    contextWindow?: number;
+  };
+  usageConnection.tokenCount = undefined;
+  usageConnection.contextWindow = undefined;
   mockConnection.backgroundTurn = undefined;
   // A loaded session always carries a Goal snapshot; tests that exercise the
   // hydration window (goalState still unknown) set it back to undefined.
@@ -4562,6 +4572,7 @@ beforeEach(() => {
   approvalModesProbe.setting = undefined;
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+    modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
@@ -4584,7 +4595,6 @@ beforeEach(() => {
     }),
     setWorkspaceSetting: qualifiedSetWorkspaceSetting,
     unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
-    modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     updateModelConfiguration: vi
       .fn()
       .mockResolvedValue({ updated: true, requiresRestart: true }),

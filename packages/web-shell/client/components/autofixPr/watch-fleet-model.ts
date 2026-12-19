@@ -498,7 +498,10 @@ export function classifyPrDecisionBucket(input: {
     pendingStart,
     localQueued,
   } = input;
-  const phase = watchEntry?.phase;
+  const phase =
+    watchEntry?.phase === 'fixing'
+      ? 'fixing'
+      : (watchEntry?.watch.health ?? watchEntry?.phase);
   const fleetState = fleetItem?.state;
   const effectiveHeadSha =
     activity?.headSha ?? headSha ?? watchEntry?.watch.headSha;
@@ -520,6 +523,7 @@ export function classifyPrDecisionBucket(input: {
     needsHumanCount > 0 ||
     hasConflict ||
     isFleetBlockedOrFailed ||
+    phase === 'needs_human' ||
     phase === 'abandonedFix' ||
     applicableAudit?.phase === 'needs_human'
   ) {
@@ -575,7 +579,13 @@ export function classifyPrDecisionBucket(input: {
     return 'ready_to_merge';
   }
 
+  if (phase === 'paused' || phase === 'degraded' || phase === 'stalled')
+    return 'needs_human';
+
+  if (phase === 'completed') return 'unwatched';
+
   if (
+    phase === 'initializing' ||
     phase === 'watching' ||
     fleetState === 'watching' ||
     fleetState === 'paused' ||
@@ -610,6 +620,7 @@ export function classifyOpenPrFleet(
     if (!prKey) continue;
 
     const watchPhaseValue = input.watchEntry?.phase;
+    const health = input.watchEntry?.watch.health;
     if (watchPhaseValue === 'merged' || watchPhaseValue === 'closed') continue;
 
     const fleetState = input.fleetItem?.state;
@@ -636,18 +647,29 @@ export function classifyOpenPrFleet(
       localQueued: input.localQueued,
     });
 
+    const healthInactive =
+      health === 'stalled' ||
+      health === 'degraded' ||
+      health === 'paused' ||
+      health === 'needs_human' ||
+      health === 'completed';
     const isActivelyWatched =
-      (input.watchEntry !== undefined &&
-        isWatchActivePhase(input.watchEntry.phase)) ||
+      input.watchEntry?.phase === 'fixing' ||
+      (health
+        ? health === 'initializing' ||
+          health === 'watching' ||
+          health === 'fixing'
+        : input.watchEntry !== undefined &&
+          isWatchActivePhase(input.watchEntry.phase)) ||
       fleetState === 'running' ||
       fleetState === 'fixing' ||
-      fleetState === 'watching' ||
-      fleetState === 'paused' ||
+      (!healthInactive &&
+        (fleetState === 'watching' || fleetState === 'paused')) ||
       bucket === 'auditing';
     const isQueued = fleetState === 'queued' || input.localQueued === true;
     const isAutonomous =
       input.fleetItem?.autonomous ??
-      (isActivelyWatched || isQueued ? defaultAutonomous : false);
+      (!health && (isActivelyWatched || isQueued) ? defaultAutonomous : false);
 
     const candidate: ClassifiedFleetPr = {
       prKey,
@@ -796,6 +818,8 @@ export function selectBatchWatchTargets(
   return items.filter(
     (item) =>
       item.canStart &&
+      !item.watchEntry?.watch.health &&
+      item.watchEntry?.phase !== 'idle' &&
       !item.isActivelyWatched &&
       !item.isQueued &&
       !item.pendingStart,

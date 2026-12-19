@@ -21,7 +21,12 @@ export function useModelConfigurations(enabled: boolean, cwd?: string) {
   );
   const result = useDaemonResource(load, { enabled, autoLoad: enabled });
   const signals = useDaemonWorkspaceEventSignals();
-  useWorkspaceEventReload(signals?.settingsVersion, result.reload, enabled);
+  useWorkspaceEventReload(
+    signals?.settingsVersion,
+    result.reload,
+    enabled,
+    enabled,
+  );
   // Attribute by the settling client-bound loader: the resource keeps the
   // previous payload and error across client and workspace swaps.
   const data = isCurrentData() ? result.data : undefined;

@@ -27,6 +27,8 @@ import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW } from './components/context-compression-ux-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
@@ -35,6 +37,7 @@ import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-message
 import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -2320,6 +2323,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPrWatches.phase.abandonedFix': '後臺修復被中斷，下一輪會重做',
   'autofixPrWatches.phase.watching': '監視中',
   'autofixPrWatches.phase.idle': '最近沒有檢查',
+  'autofixPrWatches.health.initializing': '首輪檢查中',
+  'autofixPrWatches.health.watching': '正常監視',
+  'autofixPrWatches.health.fixing': '修復中',
+  'autofixPrWatches.health.stalled': '監視中斷',
+  'autofixPrWatches.health.degraded': '監視降級',
+  'autofixPrWatches.health.needs_human': '需要人工處理',
+  'autofixPrWatches.health.paused': '已暫停',
+  'autofixPrWatches.health.completed': '已完成',
+  'autofixPrWatches.manualRecovery':
+    '無法在此恢復。請回到原工作階段，核對此 PR 和排程後再恢復。',
   'autofixPrWatches.pushes': (v) => `推送 ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `上次檢查 ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': '尚未檢查',
@@ -2352,6 +2365,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以停止此監視`,
   'autofixPrWatches.resumeFailed': '恢復監視失敗',
   'autofixPrWatches.startFailed': '啟動 /autofix-pr 失敗',
+  'autofixPrWatches.fleetPaused': '所有 PR 監視已暫停。',
   'autofixPr.action.start': '監視並修復',
   'autofixPr.action.startHint': (v) =>
     `在新會話中持續監視 PR #${v?.number ?? ''}，自動修復 CI 失敗、處理審查意見並解決合併衝突`,
@@ -2980,6 +2994,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.renameAiSuggesting': '正在產生標題…',
   'sidebar.renameAiSuggestEmpty': '對話內容不足，無法產生標題',
   'sidebar.renameAiSuggestTooLarge': '對話內容過大，無法產生標題',
+  'sidebar.renameAiSuggestNoModel':
+    '沒有可用的快速模型，請在模型設定中設定後重試',
+  'sidebar.renameAiSuggestRateLimited':
+    '快速模型被限流或額度不足，請稍後重試或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestAuthError':
+    '快速模型驗證失敗，請檢查 API Key 或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestNetworkError':
+    '無法連線到快速模型服務，請檢查網路或服務位址後重試',
+  'sidebar.renameAiSuggestTimeout':
+    '快速模型回應逾時，請稍後重試或在模型設定中更換快速模型',
+  'sidebar.renameAiSuggestInvalidResponse':
+    '快速模型回傳了無法辨識的內容，請重試或在模型設定中更換快速模型',
   'sidebar.renameAiSuggestFailed': '產生標題失敗',
   'sidebar.deleteFailed': '刪除會話失敗',
   'sidebar.newSessionFailed': '建立新會話失敗',
@@ -6767,6 +6793,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.filter': '篩選模型',
   'settings.models.noMatches': '沒有符合的模型。',
   'settings.models.actions': '模型操作',
+  'settings.models.otherWorkspaceNotice':
+    '目前顯示所選工作區的模型；新增、刪除、設為當前以及修改供應商視窗上限仍只作用於目前活動工作區，下方的每模型預設參數跟隨所選工作區。',
   'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
   'settings.models.deleteScopeFile': '設定檔案',
@@ -6997,6 +7025,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.sidebar.showResourceStrip': '常駐資源水位條',
   'settings.description.ui.sidebar.showResourceStrip':
     '即使系統健康，也在 Web Shell 側欄頂部固定顯示緊湊的 Daemon 負載、記憶體與磁碟餘量條。',
+  'settings.label.ui.showModelHealth': '顯示模型健康度',
+  'settings.description.ui.showModelHealth':
+    '在 Web Shell 模型選擇器中顯示近期模型健康度指標。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
@@ -7566,6 +7597,19 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.steps': '步驟',
   'trajectory.detail.tools': '工具',
   'trajectory.detail.modelTime': '模型耗時',
+  'trajectory.detail.wallTime': '總耗時',
+  'trajectory.detail.dispatchWait': '調度等待',
+  'trajectory.detail.environmentSetup': '環境準備',
+  'trajectory.detail.phaseBreakdown': '階段耗時分佈',
+  'trajectory.badge.env': '環境',
+  'trajectory.phase.environment': '環境準備',
+  'trajectory.phase.failed': '失敗',
+  'trajectory.phase.status.ready': '就緒',
+  'trajectory.phase.status.failed': '失敗',
+  'trajectory.turnPhase.env': (v) => `環境 ${v?.duration ?? ''}`,
+  'trajectory.turnPhase.dispatch': (v) => `調度 ${v?.duration ?? ''}`,
+  'trajectory.legend.environment': '環境準備',
+  'trajectory.inspector.turnId': '輪次 ID',
   'trajectory.detail.resize': '調整詳情寬度',
   'trajectory.detail.tokenCounts': (v) =>
     `輸入 ${v?.input ?? 0} · 快取 ${v?.cached ?? 0} · 輸出 ${v?.output ?? 0}`,
@@ -7592,6 +7636,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...CHANNELS_HUB_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
@@ -7643,6 +7689,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S4_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
