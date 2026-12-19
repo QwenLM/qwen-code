@@ -254,24 +254,25 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.filter': 'Filter models',
   'settings.models.noMatches': 'No models match the filter.',
   'settings.models.actions': 'Model actions',
+  'settings.models.otherWorkspaceNotice':
+    'Showing the selected workspace’s models. Adding, deleting, selecting the current model, and editing provider window limits stay on the active workspace; per-model defaults below follow this workspace.',
   'settings.models.deleteTitle': (v) => `Delete ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'The model is removed from your configuration and can no longer be selected.',
-  'settings.models.on': 'On',
-  'settings.models.off': 'Off',
+  'settings.models.defaults': 'Model defaults',
+  'settings.models.name': 'Model name',
+  'settings.models.thinking': 'Thinking',
+  'settings.models.modified': (v) => `${v?.count ?? 0} modified`,
   'settings.models.contextShort': (v) => `${v?.tokens ?? ''} context`,
   'settings.models.endpoint': 'Endpoint',
   'settings.models.edit': 'Edit',
-  'settings.models.save': 'Save',
-  'settings.modelPreferences.inheritedWindow': (v) =>
-    `${v?.tokens ?? ''} (inherited)`,
+  'settings.models.save': 'Save settings',
   'settings.modelPreferences.windowHint': (v) =>
-    `Leave empty to use the inherited value. Limit ${v?.tokens ?? ''}.`,
+    `Leave empty to inherit. Limit ${v?.tokens ?? ''} tokens.`,
   'settings.models.credentialEnv': 'Key environment variable',
   'settings.models.add': '+ Add Model',
   'settings.models.addDisabled': 'Adding models is disabled by the host.',
-  'settings.models.setCurrent': 'Set current',
-  'settings.models.current': 'Current',
+  'settings.models.providerConfiguration': 'Provider configuration',
   'settings.models.runtime': 'Runtime',
   'settings.models.savedConfiguration': 'Saved configuration',
   'settings.models.ambiguousWindow':
@@ -318,6 +319,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'model.invalidOption': (v) => `Invalid /model option "${v?.option ?? ''}".`,
   'model.invalidVisionTimeout': (v) =>
     `Invalid --timeout value "${v?.value ?? ''}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.`,
+  'settings.label.worktree.cleanArchived': 'Clean Archived Session Worktrees',
+  'settings.description.worktree.cleanArchived':
+    'When true and worktree.maxRetained is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while worktree.maxRetained is 0. Has no effect when worktree.maxRetained is greater than 0, where archived worktrees are already reclaimed.',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -494,23 +498,24 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.filter': '筛选模型',
   'settings.models.noMatches': '没有匹配的模型。',
   'settings.models.actions': '模型操作',
+  'settings.models.otherWorkspaceNotice':
+    '当前显示所选工作区的模型；添加、删除、设为当前以及修改供应商窗口上限仍只作用于当前活动工作区，下方的每模型默认参数跟随所选工作区。',
   'settings.models.deleteTitle': (v) => `删除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '该模型会从配置中移除，之后不能再选用。',
-  'settings.models.on': '开',
-  'settings.models.off': '关',
+  'settings.models.defaults': '模型默认设置',
+  'settings.models.name': '模型名称',
+  'settings.models.thinking': '思考',
+  'settings.models.modified': (v) => `已修改 ${v?.count ?? 0} 个模型`,
   'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
   'settings.models.endpoint': '端点',
   'settings.models.edit': '修改',
-  'settings.models.save': '保存',
-  'settings.modelPreferences.inheritedWindow': (v) =>
-    `${v?.tokens ?? ''}（继承）`,
+  'settings.models.save': '保存设置',
   'settings.modelPreferences.windowHint': (v) =>
-    `留空则使用继承值。上限 ${v?.tokens ?? ''}。`,
+    `上下文窗口上限为 ${v?.tokens ?? ''} tokens，留空继承。`,
   'settings.models.credentialEnv': '密钥环境变量',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用添加模型。',
-  'settings.models.setCurrent': '设为当前',
-  'settings.models.current': '当前',
+  'settings.models.providerConfiguration': '供应商配置',
   'settings.models.runtime': '运行时',
   'settings.models.savedConfiguration': '已保存配置',
   'settings.models.ambiguousWindow':
@@ -693,6 +698,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.sidebar.showResourceStrip': '常驻资源水位条',
   'settings.description.ui.sidebar.showResourceStrip':
     '即使系统健康，也在 Web Shell 侧栏顶部固定显示紧凑的 Daemon 负载、内存与磁盘余量条。',
+  'settings.label.ui.showModelHealth': '显示模型健康度',
+  'settings.description.ui.showModelHealth':
+    '在 Web Shell 模型选择器中显示近期模型健康度指标。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -824,12 +832,6 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.mods': 'Mods（实验性）',
   'settings.description.experimental.mods':
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
-  'settings.label.experimental.unifiedAgentLoop': '统一 Agent Loop',
-  'settings.description.experimental.unifiedAgentLoop':
-    '让会话运行在共享的 agent loop 上。未设置时，所有入口都运行在共享 loop 上：headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 对下一条输入的预测）和 Hosted Harness（它的模型轮运行在共享 loop 上，同时保留其 journal 化工具派发）。设为 `true` 时相同，设为 `false` 时 speculation 和 Hosted Harness 用各自的 loop。headless 会话、ACP 会话、Ink TUI、OpenTUI 和子代理总是运行在共享 loop 上，不受此设置和环境变量影响，因此留在自己 loop 上的会话启动的子代理仍运行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 环境变量按入口覆盖此设置：`1` 开启所有入口，`0` 关闭所有入口，逗号分隔的列表（如 `speculation,hosted=0`）强制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作为整值识别，不在列表内生效；列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
-  'settings.label.experimental.eventBusAgentLoop': '事件总线 Agent Loop',
-  'settings.description.experimental.eventBusAgentLoop':
-    '让共享 agent loop 运行在事件总线架构上。对运行在共享 agent loop 上的入口生效：默认是 headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留现有的 loop 内部实现。未设置时，headless 会话、ACP 会话、Ink TUI、OpenTUI 和子代理运行在内核上。设为 `true` 时使用内核，设为 `false` 时使用过程式路径，这五个入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 环境变量覆盖此设置：`1` 开启，`0` 关闭，逗号分隔的列表（如 `headless=0`）强制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 为保留名）。今天只有这些已接线的入口生效；裸 `1`/`0` 只作为整值识别，不在列表内生效，列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
   'settings.label.experimental.streamingToolDispatch': '流式工具提前调度',
   'settings.description.experimental.streamingToolDispatch':
     '在事件总线内核上，当 OpenAI Responses 标记单个工具调用完成（response.output_item.done）时，立即提前启动符合条件的本地只读工具（read_file、grep_search、glob、list_directory），无需等待完整模型流结束。存在工具生命周期 Hook、Mod 工具 Hook、托管远端执行或有限 headless 工具预算时自动回退标准批处理路径。可通过 QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 或 =0 覆盖；项目级 `.env` 或 `settings.env` 无法设置该变量。',
@@ -865,6 +867,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.worktree.maxRetained': '保留的会话 Worktree 上限',
   'settings.description.worktree.maxRetained':
     '每个归属唯一的管理根保留最近相应数量的合规会话 worktree，默认 15。活跃及置顶会话不占删除候选配额。设为 0 只关闭自动清扫，不禁止显式恢复快照。归属不明、根重叠或配置不可读时保留；不顺带删除孤儿快照。不影响工具/agent worktree。',
+  'settings.label.worktree.cleanArchived': '清理已归档会话 Worktree',
+  'settings.description.worktree.cleanArchived':
+    '开启且 worktree.maxRetained 为 0 时，保留清扫仍会删除符合条件的已归档会话 worktree；置顶会话、cron 绑定会话以及拥有开放非评审 PR 的会话仍受保护。worktree.maxRetained 为 0 时活跃会话 worktree 保持不动。worktree.maxRetained 大于 0 时此项不生效（已归档 worktree 本就会被回收）。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -1088,24 +1093,25 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.filter': 'Фильтр моделей',
   'settings.models.noMatches': 'Нет моделей, соответствующих фильтру.',
   'settings.models.actions': 'Действия с моделью',
+  'settings.models.otherWorkspaceNotice':
+    'Показаны модели выбранной рабочей области. Добавление, удаление, выбор текущей модели и изменение лимита окна провайдера остаются только для активной рабочей области; значения по умолчанию для моделей ниже относятся к выбранной рабочей области.',
   'settings.models.deleteTitle': (v) => `Удалить ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'Модель будет удалена из конфигурации и больше не будет доступна для выбора.',
-  'settings.models.on': 'Вкл.',
-  'settings.models.off': 'Выкл.',
+  'settings.models.defaults': 'Настройки моделей по умолчанию',
+  'settings.models.name': 'Название модели',
+  'settings.models.thinking': 'Размышление',
+  'settings.models.modified': (v) => `Изменено моделей: ${v?.count ?? 0}`,
   'settings.models.contextShort': (v) => `Контекст ${v?.tokens ?? ''}`,
   'settings.models.endpoint': 'Конечная точка',
   'settings.models.edit': 'Изменить',
   'settings.models.save': 'Сохранить',
-  'settings.modelPreferences.inheritedWindow': (v) =>
-    `${v?.tokens ?? ''} (унаследовано)`,
   'settings.modelPreferences.windowHint': (v) =>
-    `Оставьте пустым, чтобы использовать унаследованное значение. Лимит: ${v?.tokens ?? ''}.`,
+    `Оставьте поле пустым для наследования. Лимит — ${v?.tokens ?? ''} токенов.`,
   'settings.models.credentialEnv': 'Переменная окружения ключа',
   'settings.models.add': '+ Добавить модель',
   'settings.models.addDisabled': 'Хост отключил добавление моделей.',
-  'settings.models.setCurrent': 'Сделать текущей',
-  'settings.models.current': 'Текущая',
+  'settings.models.providerConfiguration': 'Настройки провайдера',
   'settings.models.runtime': 'Runtime',
   'settings.models.savedConfiguration': 'Сохранённая конфигурация',
   'settings.models.ambiguousWindow':
@@ -1282,6 +1288,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Полоса ресурсов в боковой панели',
   'settings.description.ui.sidebar.showResourceStrip':
     'Закреплять компактную полосу нагрузки, памяти и диска daemon в верхней части боковой панели Web Shell даже при нормальной работе.',
+  'settings.label.ui.showModelHealth': 'Показывать состояние моделей',
+  'settings.description.ui.showModelHealth':
+    'Показывать недавние показатели работы моделей в списке выбора модели Web Shell.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -1421,12 +1430,6 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить сотрудничество агентов',
   'settings.description.experimental.agentCollaboration':
     'Включить сотрудничество устойчивых агентов рабочей области в общих потоках задач (экспериментально). Независимо от Agent Team: ни один переключатель не подразумевает другой. Включение только разрешает сотрудничество; открытие агента внешним вызывающим, доверие к соединению и регистрация host по-прежнему требуют явной настройки. Также включается QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
-  'settings.label.experimental.unifiedAgentLoop': 'Единый Agent Loop',
-  'settings.description.experimental.unifiedAgentLoop':
-    'Запускать сессии на общем agent loop. Если настройка не задана, все входы работают на общем loop: headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI, субагенты, speculation (предсказание следующего запроса в Ink TUI) и Hosted Harness (его раунд модели на общем loop, с сохранением journal-диспетчеризации инструментов). `true` — то же самое, `false` — speculation и Hosted Harness на свои loop. Headless, ACP, Ink TUI, OpenTUI и субагенты всегда работают на общем loop, независимо от этой настройки и переменной окружения, поэтому субагент сессии, оставленной на своём loop, всё равно работает на общем loop. QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP перекрывает по входам: `1` включает все, `0` выключает все, список через запятую (например `speculation,hosted=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core, speculation, hosted). Голые `1`/`0` распознаются только как целое значение, не внутри списка; неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
-  'settings.label.experimental.eventBusAgentLoop': 'Agent Loop на шине событий',
-  'settings.description.experimental.eventBusAgentLoop':
-    'Запускать общий agent loop на архитектуре шины событий. Действует для входов, использующих общий agent loop: по умолчанию это headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты; остальные входы сохраняют свою реализацию loop. Если настройка не задана, headless, ACP, Ink TUI, OpenTUI и субагенты работают на ядре. `true` выбирает ядро, `false` — процедурный путь, в том числе для этих пяти входов. QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP перекрывает: `1` включает, `0` выключает, список через запятую (например `headless=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core; `speculation` зарезервировано). Сегодня действуют только уже подключённые входы; голые `1`/`0` — только как целое значение, не внутри списка, неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
   'settings.label.experimental.streamingToolDispatch':
     'Потоковая диспетчеризация инструментов',
   'settings.description.experimental.streamingToolDispatch':
@@ -1466,6 +1469,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.worktree.maxRetained': 'Лимит сохраняемых worktree',
   'settings.description.worktree.maxRetained':
     'Для каждого управляемого корня с уникальным владельцем сохраняйте до N самых недавних worktree для сеансов (по умолчанию N = 15). Активные и закреплённые сессии не входят в квоту на удаление. Значение 0 отключает только автоматическую очистку, но не явное восстановление снимков. При неясном владельце, перекрывающихся корнях или нечитаемой конфигурации состояние сохраняется. Сиротские снимки не удаляются. Рабочие деревья инструментов и агентов не затрагиваются.',
+  'settings.label.worktree.cleanArchived': 'Очищать worktree архивных сессий',
+  'settings.description.worktree.cleanArchived':
+    'Если включено и worktree.maxRetained равен 0, автоматическая очистка всё равно удаляет подходящие worktree архивных сессий. Закреплённые сессии, сессии с cron-привязкой и сессии с открытым PR (не ревью) остаются защищёнными. При worktree.maxRetained = 0 worktree активных сессий не затрагиваются. Не влияет при worktree.maxRetained > 0, где архивные worktree уже освобождаются.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -1511,7 +1517,24 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
   'settings.description.experimental.generatedUi':
     'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. يسري إيقاف الميزة فورًا على الجلسات الجارية. إذا بدأت الجلسة والميزة موقوفة، فأعد إنشاء الجلسة لتفعيلها.',
-  'settings.models.editWindow': 'تعديل نافذة السياق',
+  'settings.models.editWindow': 'حد نافذة السياق لدى المزوّد',
+  'settings.modelPreferences.contextWindow': 'نافذة السياق',
+  'settings.modelPreferences.tokens': 'رمزًا',
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `أدخل عددًا صحيحًا بين 1 و${v?.tokens ?? ''}.`,
+  'settings.modelPreferences.alwaysOn': 'مفعّل دائمًا',
+  'settings.modelPreferences.providerDefault': 'الإعداد الافتراضي للنموذج',
+  'settings.modelPreferences.inherit': 'استعادة القيمة الموروثة',
+  'settings.modelPreferences.source.system': 'السياسة',
+  'settings.modelPreferences.source.user': 'المستخدم',
+  'settings.modelPreferences.source.workspace': 'مساحة العمل',
+  'settings.modelPreferences.appliesNextTurn':
+    'تسري التغييرات بدءًا من الجولة التالية في كل مهمة تتبع الإعدادات الافتراضية، بما فيها المهام الحالية.',
+  'settings.modelPreferences.saveFailed': 'تعذّر حفظ تفضيلات النماذج',
+  'settings.modelPreferences.retry': 'إعادة المحاولة',
+  'settings.modelPreferences.catalogChanged':
+    'تغيّرت قائمة النماذج. أعد تحميلها لمراجعة تعديلاتك.',
+  'settings.modelPreferences.reload': 'إعادة تحميل النماذج',
   'settings.models.windowHint':
     'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',
   'settings.models.windowSaved':
@@ -1633,24 +1656,25 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.filter': 'تصفية النماذج',
   'settings.models.noMatches': 'لا توجد نماذج مطابقة للتصفية.',
   'settings.models.actions': 'إجراءات النموذج',
+  'settings.models.otherWorkspaceNotice':
+    'يُعرض هنا نماذج مساحة العمل المحددة. تبقى إضافة النماذج وحذفها واختيار النموذج الحالي وتعديل حد نافذة المزوّد مقتصرة على مساحة العمل النشطة؛ أما الإعدادات الافتراضية لكل نموذج أدناه فتتبع مساحة العمل المحددة.',
   'settings.models.deleteTitle': (v) => `حذف ${v?.model ?? ''}؟`,
   'settings.models.deleteDescription':
     'ستتم إزالة النموذج من الإعدادات ولن يعود متاحًا للاختيار.',
-  'settings.models.on': 'تشغيل',
-  'settings.models.off': 'إيقاف',
+  'settings.models.defaults': 'إعدادات النماذج الافتراضية',
+  'settings.models.name': 'اسم النموذج',
+  'settings.models.thinking': 'التفكير',
+  'settings.models.modified': (v) => `عدد النماذج المعدّلة: ${v?.count ?? 0}`,
   'settings.models.contextShort': (v) => `السياق ${v?.tokens ?? ''}`,
   'settings.models.endpoint': 'نقطة النهاية',
   'settings.models.edit': 'تعديل',
-  'settings.models.save': 'حفظ',
-  'settings.modelPreferences.inheritedWindow': (v) =>
-    `${v?.tokens ?? ''} (موروث)`,
+  'settings.models.save': 'حفظ الإعدادات',
   'settings.modelPreferences.windowHint': (v) =>
-    `اتركه فارغًا لاستخدام القيمة الموروثة. الحد ${v?.tokens ?? ''}.`,
+    `اترك الحقل فارغًا للوراثة. الحد الأقصى ${v?.tokens ?? ''} رمزًا.`,
   'settings.models.credentialEnv': 'متغير بيئة المفتاح',
   'settings.models.add': '+ إضافة نموذج',
   'settings.models.addDisabled': 'أوقف المضيف إضافة النماذج.',
-  'settings.models.setCurrent': 'تعيين كحالي',
-  'settings.models.current': 'الحالي',
+  'settings.models.providerConfiguration': 'إعدادات المزوّد',
   'settings.models.runtime': 'بيئة التشغيل',
   'settings.models.savedConfiguration': 'تهيئة محفوظة',
   'settings.models.ambiguousWindow':
@@ -1827,6 +1851,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عرض عبارات التحميل الدوّارة. أوقفه لإخفاء العبارات المدمجة وعبارات المضيف.',
   'settings.description.ui.showResponseTokensPerSecond':
     'عرض تقدير مباشر لمعدل الرموز في الثانية بجانب عداد الرموز أثناء البث.',
+  'settings.label.ui.showModelHealth': 'إظهار حالة النماذج',
+  'settings.description.ui.showModelHealth':
+    'عرض مؤشرات صحة النماذج الأخيرة في قائمة اختيار النموذج في Web Shell.',
   'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
   'settings.description.ui.showToolCallDetails':
     'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',
@@ -1960,12 +1987,6 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': 'تفعيل تعاون الوكلاء',
   'settings.description.experimental.agentCollaboration':
     'تفعيل تعاون وكلاء مساحة العمل الدائمين عبر خيوط المهام المشتركة (تجريبي).',
-  'settings.label.experimental.unifiedAgentLoop': 'حلقة الوكيل الموحّدة',
-  'settings.description.experimental.unifiedAgentLoop':
-    'تشغيل الجلسات على حلقة الوكيل المشتركة الموحّدة عبر نقاط الدخول.',
-  'settings.label.experimental.eventBusAgentLoop': 'حلقة الوكيل بناقل الأحداث',
-  'settings.description.experimental.eventBusAgentLoop':
-    'تشغيل حلقة الوكيل المشتركة على بنية ناقل الأحداث (تجريبي).',
   'settings.label.experimental.streamingToolDispatch':
     'إرسال الأدوات أثناء البث',
   'settings.description.experimental.streamingToolDispatch':
@@ -1991,4 +2012,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.agents.arena.preserveArtifacts': 'الاحتفاظ بمخرجات الساحة',
   'settings.description.agents.arena.preserveArtifacts':
     'الاحتفاظ بأشجار العمل وملفات الحالة لجلسات Arena بعد انتهاء الجلسة.',
+  'settings.label.worktree.cleanArchived': 'تنظيف أشجار عمل الجلسات المؤرشفة',
+  'settings.description.worktree.cleanArchived':
+    'عند التفعيل مع تعيين worktree.maxRetained إلى 0، تستمر عمليات التنظيف في إزالة أشجار العمل المؤهلة للجلسات المؤرشفة. تظل الجلسات المثبتة والمرتبطة بـ cron والجلسات التي تملك طلب سحب مفتوحًا (غير المراجعات) محمية. تبقى أشجار عمل الجلسات النشطة دون تغيير عندما يكون worktree.maxRetained = 0. لا تأثير له عندما يكون worktree.maxRetained أكبر من 0 حيث تُستعاد أشجار العمل المؤرشفة بالفعل.',
 };

@@ -45,13 +45,13 @@ import {
   memoryBudgetRangeError,
   MIN_MEMORY_BUDGET_MB,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memory/scopes.js';
+import { MCP_BUDGET_WARN_FRACTION } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
 import {
-  ApprovalMode,
-  MCP_BUDGET_WARN_FRACTION,
-  MEMORY_PROJECT_SCOPES,
   openBrowserSecurely,
   shouldLaunchBrowser,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
 
@@ -795,6 +795,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Private Broker credential for --profile hosted-harness; required together with URL for Workspace tool turns. Falls back to QWEN_MANAGED_RUNTIME_BROKER_TOKEN; prefer the variable, since this option puts the credential in the process list.',
       })
+      .option('managed-runtime-broker-require-tls', {
+        type: 'string',
+        choices: ['true', 'false'] as const,
+        default: 'true' as const,
+        requiresArg: true,
+        description:
+          'Require HTTPS for a non-loopback Hosted Harness Broker URL. Set to false to allow HTTP on a trusted network.',
+      })
       .option('writer-idle-timeout-ms', {
         type: 'number',
         description:
@@ -849,7 +857,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'unless released early by hard/critical memory pressure, ' +
           'maxSessions admission eviction, worktree reset, condemned-channel ' +
           'drain, or explicit teardown. 0 = disabled (immediate close). ' +
-          'Default: 90000.',
+          'Default: 300000.',
       })
       .option('max-sessions-per-child', {
         type: 'number',
@@ -1187,6 +1195,8 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         port: argv.port,
         hostname: argv.hostname,
         profile: argv.profile,
+        managedRuntimeBrokerRequireTls:
+          argv['managed-runtime-broker-require-tls'] !== 'false',
         token: argv.token,
         openaiLoggingDir:
           typeof lastOpenAILoggingDir === 'string' &&

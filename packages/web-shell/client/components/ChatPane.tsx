@@ -7,6 +7,8 @@
 import { randomUUID } from '../utils/random-uuid.js';
 import { useWorkspaceFileChanges } from './artifacts/useWorkspaceFileChanges';
 import { useModelRefresh } from '../hooks/useModelRefresh';
+import { useDaemonModelHealth } from '../daemon/workspace/hooks/useDaemonModelHealth.js';
+import { ModelHealthEnabledContext } from '../ModelHealthEnabledContext.js';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
 import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
@@ -42,6 +44,7 @@ import {
   useWorkspace,
   type DaemonSessionActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { resolveSessionRetryStatus } from '../daemon/session/retry-status';
 import {
   isDaemonRewindUserBlock,
   type DaemonInputAnnotation,
@@ -76,7 +79,10 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
-import { useFollowupTranscriptTail } from './FollowupSuggestions';
+import {
+  useFillFollowup,
+  useFollowupTranscriptTail,
+} from './FollowupSuggestions';
 import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
@@ -182,6 +188,10 @@ import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
+import {
+  buildComposerCompressionStripProps,
+  hasComposerSubmissionAttachments,
+} from './composer/composer-compression-strip-policy';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
 import { useApprovalModes } from '../hooks/useApprovalModes';
@@ -463,10 +473,24 @@ export function ChatPane({
     undefined,
   );
   const connection = useConnection();
+  const activeSessionRetryStatus = resolveSessionRetryStatus(
+    connection.retryStatus,
+    sessionSummary?.retryStatus,
+  );
   const modelRefresh = useModelRefresh(onRefreshModels);
   const actions = useActions();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const showModelHealth = useContext(ModelHealthEnabledContext);
+  const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
+    enabled:
+      showModelHealth &&
+      connection.status === 'connected' &&
+      Boolean(workspace?.actions?.loadDaemonModelHealth),
+    models: connection.models,
+    providers: connection.providers,
+    loadDaemonModelHealth: workspace?.actions?.loadDaemonModelHealth,
+  });
   const paneSettingsCwd =
     connection.sessionContext?.kind === 'standalone'
       ? undefined
@@ -945,12 +969,13 @@ export function ChatPane({
       : failedPromptBlock;
   const hidePredictions =
     readOnly || approvalActive || !!visibleFailedPromptBlock;
+  const fillFollowup = useFillFollowup(editorRef);
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
       hidden: hidePredictions,
       disabled: tailDisabled,
-      editorRef,
+      onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
     });
   const artifactsByTurn = useMemo(
@@ -1026,6 +1051,7 @@ export function ChatPane({
     workspaceFileActions: attachmentWorkspaceTarget?.actions,
     streamingState,
     sessionHasActivePrompt,
+    skipInitialReconcile: connection.freshEmptySession === true,
     sessionActions: actions,
     store,
     editorRef,
@@ -1302,9 +1328,8 @@ export function ChatPane({
         return true;
       }
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
-      const slashCommand = trimmed
-        .match(SLASH_COMMAND_PATTERN)?.[1]
-        ?.toLowerCase();
+      const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
+      const slashCommand = slashMatch?.[1]?.toLowerCase();
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1315,11 +1340,22 @@ export function ChatPane({
         );
         return true;
       }
-      if (slashCommand === 'compress' && backendCompressContext) {
-        runBackendCompressSlashCommand(contextUsageControlsRef.current, (key) =>
-          reportError(new Error(t(key)), t('messageDelete.commandFailed')),
-        );
-        return true;
+      if (slashCommand === 'compress') {
+        const controls = contextUsageControlsRef.current;
+        if (backendCompressContext || controls?.canCompress) {
+          if (hasComposerSubmissionAttachments(images, files, metadata)) {
+            const message = t('composerCompression.attachmentsUnsupported');
+            reportError(new Error(message), message);
+            return false;
+          }
+          runBackendCompressSlashCommand(
+            controls,
+            (key) =>
+              reportError(new Error(t(key)), t('messageDelete.commandFailed')),
+            trimmed.slice(slashMatch?.[0].length ?? 0).trim(),
+          );
+          return true;
+        }
       }
       const planOperation = planCommand
         ? parsePlanCommand(planCommand[1] ?? '', planMode)
@@ -1406,7 +1442,7 @@ export function ChatPane({
           capabilities: workspace.capabilities,
           t,
           onBoundPrs: () => {
-            sessionCatalogController.invalidateWorkspace(
+            sessionCatalogController.refreshWorkspace(
               catalogOwnerCwd ?? targetWorkspaceCwd,
             );
           },
@@ -2513,8 +2549,21 @@ export function ChatPane({
       : paneStatus === 'approval'
         ? styles.paneStatusApproval
         : styles.paneStatusRunning;
+  const compression = buildComposerCompressionStripProps(
+    contextUsageControls,
+    observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
+    observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
+    connection.sessionId,
+    contextUsageAvailable && onOpenContextUsage
+      ? handleOpenContextUsage
+      : undefined,
+    () => (isCoarsePointerDevice() ? undefined : editorRef.current?.focus()),
+  );
   const showComposerStatus =
-    !readOnly && (queuedPrompts.length > 0 || liveGoalSnapshot?.goal);
+    !readOnly &&
+    (queuedPrompts.length > 0 ||
+      liveGoalSnapshot?.goal ||
+      Boolean(compression.controls));
   const headerPrWorkspaces =
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
@@ -2920,11 +2969,22 @@ export function ChatPane({
                           </div>
                         )}
                         <StreamingStatus
+                          compression={compression}
                           showResponseTokensPerSecond={
                             showResponseTokensPerSecond && !approvalActive
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
+                          retryStatus={activeSessionRetryStatus}
+                          onRetryNow={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  void actions
+                                    .retryNow()
+                                    .catch(() => undefined);
+                                }
+                          }
                           onCancel={
                             readOnly
                               ? undefined
@@ -2948,6 +3008,7 @@ export function ChatPane({
                         />
                         {showComposerStatus && (
                           <ComposerStatusStack
+                            compression={compression}
                             queued={{
                               prompts: queuedPrompts,
                               t,
@@ -3009,17 +3070,13 @@ export function ChatPane({
                       queuedMessages: queuedTexts,
                       onPopQueuedMessages: editLastQueuedPrompt,
                       onClearQueuedMessages: clearQueuedPrompts,
-                      tokenCount: observedContextUsageAvailable
-                        ? (connection.tokenCount ?? 0)
-                        : 0,
-                      contextWindow: observedContextUsageAvailable
-                        ? (connection.contextWindow ?? 0)
-                        : 0,
+                      tokenCount: compression.tokenCount,
+                      contextWindow: compression.contextWindow,
                       onShowContextUsage: contextUsageAvailable
                         ? handleShowContextUsage
                         : undefined,
                       contextUsageControls: onOpenContextUsage
-                        ? contextUsageControls
+                        ? compression.controls
                         : undefined,
                       onOpenContextUsage:
                         contextUsageAvailable && onOpenContextUsage
@@ -3039,6 +3096,8 @@ export function ChatPane({
                       sessionWorkflowEnabled,
                       currentModel: connection.currentModel ?? '',
                       modelRefresh,
+                      modelHealthById,
+                      onRefreshModelHealth: refreshModelHealth,
                       availableModels,
                       modelPickerScope,
                       modelShortcutsKey,

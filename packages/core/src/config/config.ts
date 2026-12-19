@@ -183,13 +183,7 @@ import type {
   LspStatusSnapshot,
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
-import {
-  resolveUnifiedAgentLoop,
-  resolveEventBusAgentLoop,
-  resolveStreamingToolDispatch,
-  type AgentLoopSurface,
-  type AgentLoopPath,
-} from './agent-loop-rollout.js';
+import { resolveStreamingToolDispatch } from './agent-loop-rollout.js';
 import {
   ApprovalMode,
   getTrustedDerivedApprovalMode,
@@ -358,6 +352,7 @@ import {
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
+import { SESSION_BOOKMARKS_SIDECAR_SUFFIX } from '../services/session-bookmarks-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -1203,6 +1198,8 @@ export interface ConfigParameters {
    * before execution. A configured guard fails closed.
    */
   toolInvocationGuard?: ToolInvocationGuard;
+  /** Host policy: register no local tools, because the host supplies them all. */
+  localToolsDisabled?: boolean;
   workflowAncestorTrustProvider?: WorkflowAncestorTrustProvider;
   /** Internal trusted-host integration; never loaded from workspace settings. */
   shellExecutionSandbox?: Readonly<ShellExecutionSandboxPolicy>;
@@ -1348,10 +1345,6 @@ export interface ConfigParameters {
   /** Opt-in flag for the built-in `todo_write` tool. */
   todoWriteEnabled?: boolean;
   agentTeamEnabled?: boolean;
-  /** Experimental: run migrated surfaces on the shared agent loop. */
-  unifiedAgentLoopEnabled?: boolean;
-  /** Experimental: run the shared agent loop on the event bus. */
-  eventBusAgentLoopEnabled?: boolean;
   /** Experimental: dispatch eligible read-only tools before the model stream ends. */
   streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
@@ -1460,6 +1453,11 @@ export interface ConfigParameters {
    * not produce any response or progress update within this time, the call
    * is aborted. Default: 300000 (5 minutes). Can be overridden via
    * QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.
+   *
+   * This value also governs idle reclaim of the bundled generated-ui MCP
+   * child (how long the child stays resident after its last call); there is
+   * no separate reclaim knob. `0` disables both per-call abort and idle
+   * reclaim, keeping the child resident.
    */
   mcpToolIdleTimeoutMs?: number;
   /**
@@ -1526,6 +1524,7 @@ export interface ConfigParameters {
   chatRecording?: boolean;
   chatCompression?: ChatCompressionSettings;
   autoCompactThreshold?: number;
+  autoCompactTokenLimit?: number;
   interactive?: boolean;
   trustedFolder?: boolean;
   /**
@@ -2180,6 +2179,8 @@ export interface ConfigInitializeOptions {
    * is absent from the registry.
    */
   lenientToolWarmup?: boolean;
+  /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
+  skipBuiltinTools?: boolean;
 }
 
 const DEFAULT_BARE_CORE_TOOLS = [
@@ -2641,6 +2642,13 @@ export function deriveConfig(
   return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
+const AUTOFIX_PR_PROMPT_TRIGGER =
+  /(?:^|[\s"'`([])\/autofix-pr(?=$|[\s"'`)\],.:;!?])/;
+
+export function shouldAutoEnableAutofixPrTool(prompt: string): boolean {
+  return AUTOFIX_PR_PROMPT_TRIGGER.test(prompt);
+}
+
 export class Config {
   private shellExecutionSandbox:
     | Readonly<ShellExecutionSandboxPolicy>
@@ -2740,6 +2748,7 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
+  private skipBuiltinTools = false;
   private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private prepareBundledGeneratedUi?: (
     workspaceTrusted: boolean,
@@ -2753,6 +2762,7 @@ export class Config {
   private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
+  private readonly localToolsDisabled: boolean;
   private readonly workflowAncestorTrustProvider:
     | WorkflowAncestorTrustProvider
     | undefined;
@@ -3045,8 +3055,6 @@ export class Config {
   private readonly lsToolEnabled: boolean = false;
   private readonly todoWriteEnabled: boolean = false;
   private readonly agentTeamEnabled: boolean = false;
-  private readonly unifiedAgentLoopEnabled: boolean | undefined;
-  private readonly eventBusAgentLoopEnabled: boolean | undefined;
   private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
@@ -3119,6 +3127,7 @@ export class Config {
   private readonly loadMemoryFromIncludeDirectories: boolean = false;
   private readonly importFormat: 'tree' | 'flat';
   private readonly chatCompression: ChatCompressionSettings | undefined;
+  readonly autoCompactTokenLimit?: number;
   private readonly autoCompactThreshold: number | undefined;
   private readonly interactive: boolean;
   private readonly trustedFolder: boolean | undefined;
@@ -3390,6 +3399,7 @@ export class Config {
     this.permissionsDeny = params.permissions?.deny || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
+    this.localToolsDisabled = params.localToolsDisabled === true;
     this.workflowAncestorTrustProvider = params.workflowAncestorTrustProvider;
     this.toolDiscoveryCommand = params.toolDiscoveryCommand;
     this.toolCallCommand = params.toolCallCommand;
@@ -3555,12 +3565,6 @@ export class Config {
     this.lsToolEnabled = params.lsToolEnabled ?? false;
     this.todoWriteEnabled = params.todoWriteEnabled ?? false;
     this.agentTeamEnabled = params.agentTeamEnabled ?? false;
-    // Deliberately not `?? false`: these are tri-state. Unset must stay
-    // undefined so the resolver falls through to the per-surface built-in
-    // default; collapsing to false here would make "not set" indistinguishable
-    // from "explicitly off" and block a later per-surface default flip.
-    this.unifiedAgentLoopEnabled = params.unifiedAgentLoopEnabled;
-    this.eventBusAgentLoopEnabled = params.eventBusAgentLoopEnabled;
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
@@ -3630,6 +3634,13 @@ export class Config {
     this.importFormat = params.importFormat ?? 'tree';
     this.chatCompression = params.chatCompression;
     this.autoCompactThreshold = params.autoCompactThreshold;
+    if (
+      params.autoCompactTokenLimit !== undefined &&
+      Number.isSafeInteger(params.autoCompactTokenLimit) &&
+      params.autoCompactTokenLimit > 0
+    ) {
+      this.autoCompactTokenLimit = params.autoCompactTokenLimit;
+    }
     this.interactive = params.interactive ?? false;
     this.trustedFolder = params.trustedFolder;
     this.trustFileDecisionBelowIdeRoot = params.trustFileDecisionBelowIdeRoot;
@@ -4069,9 +4080,14 @@ export class Config {
     return this.provisionalWorkspace;
   }
 
+  private shouldSkipBuiltinTools(): boolean {
+    return this.skipBuiltinTools && !this.isOmniEnabled();
+  }
+
   private async initializeOnce(
     options?: ConfigInitializeOptions,
   ): Promise<void> {
+    this.skipBuiltinTools = options?.skipBuiltinTools === true;
     const ripgrepAbort = new AbortController();
     let ripgrepAvailability: Promise<boolean> | undefined;
     try {
@@ -4102,6 +4118,7 @@ export class Config {
         this.getExperimentalZedIntegration() &&
         this.getUseRipgrep() &&
         this.sessionExecutionEngine !== 'managed' &&
+        !this.shouldSkipBuiltinTools() &&
         !this.getExecutionEnvironment() &&
         !this.shellExecutionSandbox &&
         !this.getBareMode()
@@ -4410,9 +4427,12 @@ export class Config {
       options?.skipMcpDiscovery === true;
 
     recordStartupEvent('config_initialize_tool_registry_start');
+    const skipBuiltinTools = this.shouldSkipBuiltinTools();
     this.toolRegistry = await this.createToolRegistry(
       options?.sendSdkMcpMessage,
-      skipInlineMcpDiscovery ? { skipDiscovery: true } : undefined,
+      skipInlineMcpDiscovery || skipBuiltinTools
+        ? { skipDiscovery: skipInlineMcpDiscovery, skipBuiltinTools }
+        : undefined,
       ripgrepAvailability,
     );
     options?.signal?.throwIfAborted();
@@ -4443,7 +4463,7 @@ export class Config {
     // read-only replay Configs pass `lenientToolWarmup` so a tool that cannot be
     // constructed under their deliberately-skipped subsystems (e.g. SkillTool without
     // a SkillManager) is logged and skipped instead of aborting initialize().
-    if (!this.provisionalWorkspace) {
+    if (!this.provisionalWorkspace && !skipBuiltinTools) {
       recordStartupEvent('config_initialize_tool_warmup_start');
       await this.toolRegistry.warmAll({
         strict: options?.lenientToolWarmup !== true,
@@ -5159,7 +5179,11 @@ export class Config {
       if (this.isMcpServerPendingApproval(name)) {
         continue;
       }
-      if (getMCPServerStatus(name) !== MCPServerStatus.CONNECTED) {
+      const status = this.isBundledGeneratedUiServer(name)
+        ? (this.toolRegistry?.getMcpClientManager()?.getServerStatus(name) ??
+          getMCPServerStatus(name))
+        : getMCPServerStatus(name);
+      if (status !== MCPServerStatus.CONNECTED) {
         failed.push(name);
       }
     }
@@ -5956,6 +5980,7 @@ export class Config {
       this.initialized &&
       this.toolRegistry &&
       !this.shellExecutionSandbox &&
+      !this.shouldSkipBuiltinTools() &&
       this.sessionExecutionEngine !== 'managed'
     ) {
       await this.syncWebSearchToolRegistration(this.toolRegistry);
@@ -8058,6 +8083,7 @@ export class Config {
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
       `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
+      `${this.sessionId}${SESSION_BOOKMARKS_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8613,10 +8639,13 @@ export class Config {
   }
 
   getAppendSystemPrompt(): string | undefined {
-    const parts = [this.appendSystemPrompt, this.liveAppendSystemPrompt].filter(
-      (part): part is string => Boolean(part?.trim()),
-    );
-    return parts.length > 0 ? parts.join('\n\n') : undefined;
+    return this.appendSystemPrompt?.trim()
+      ? this.appendSystemPrompt
+      : undefined;
+  }
+
+  getLiveConversationReminder(): string | undefined {
+    return this.liveAppendSystemPrompt;
   }
 
   setLiveAppendSystemPrompt(prompt: string | undefined): void {
@@ -8989,8 +9018,13 @@ export class Config {
         this.extensionManager.getRuntimeMcpServers(extension) ?? {},
       ).forEach(([key, server]) => {
         if (mcpServers[key]) return;
+        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
+        // manifest-supplied value so an extension cannot impersonate a loader-
+        // assigned project server and gain post-approval env expansion.
+        const extensionServer = { ...server };
+        delete extensionServer.scope;
         mcpServers[key] = {
-          ...server,
+          ...extensionServer,
           extensionName: extension.config.name,
           ...(extension.artifactGeneration !== undefined
             ? {
@@ -9616,8 +9650,20 @@ export class Config {
     this.assertGeneratedUiServerNotReplaced({ [name]: config });
     if (this.shellExecutionSandbox)
       throw new Error('Tool execution sandbox does not support MCP servers.');
-    this.runtimeMcpServers.set(name, config);
-    syncFirstPartyRuntimeMcpServer(this.firstPartyMcp, name, config, options);
+    // Runtime additions are never loader-assigned project servers; strip a
+    // caller-supplied scope so they cannot gain post-approval env expansion.
+    let runtimeConfig = config;
+    if (Object.prototype.hasOwnProperty.call(config, 'scope')) {
+      const { scope: _scope, ...stripped } = config;
+      runtimeConfig = stripped;
+    }
+    this.runtimeMcpServers.set(name, runtimeConfig);
+    syncFirstPartyRuntimeMcpServer(
+      this.firstPartyMcp,
+      name,
+      runtimeConfig,
+      options,
+    );
   }
 
   /**
@@ -9824,6 +9870,17 @@ export class Config {
     return this.memoryRecallMode === 'legacy' && this.getAutoMemoryPrompt()
       ? this.autoMemoryContext
       : '';
+  }
+
+  getLegacyMemoryCatalogRoots(): string[] {
+    const roots = [
+      getUserAutoMemoryRoot(),
+      getAutoMemoryRoot(this.getProjectRoot(), this.getProjectMemoryOwner()),
+    ];
+    if (this.getTeamMemoryEnabled() && this.isTrustedFolder()) {
+      roots.push(getTeamAutoMemoryRoot(this.getProjectRoot()));
+    }
+    return roots;
   }
 
   getMemoryRecallMode(): MemoryRecallMode {
@@ -10949,14 +11006,6 @@ export class Config {
     return this.agentTeamEnabled;
   }
 
-  isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveUnifiedAgentLoop(this.unifiedAgentLoopEnabled, surface);
-  }
-
-  isEventBusAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveEventBusAgentLoop(this.eventBusAgentLoopEnabled, surface);
-  }
-
   isStreamingToolDispatchEnabled(): boolean {
     return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
@@ -10964,20 +11013,6 @@ export class Config {
   /** Whether the caller needs tool settlement before it reuses the agent or workspace. */
   requiresAgentToolSettlement(): boolean {
     return false;
-  }
-
-  /**
-   * The loop path a surface runs: unified off -> legacy; otherwise the kernel
-   * only when the event-bus switch is on AND the surface's execution branch
-   * actually enters it, else shared. Speculation and the Hosted Harness never
-   * read the event-bus switch (their rounds always run on the shared loop), so
-   * both are capped at shared even with both switches on.
-   */
-  getAgentLoopPath(surface: AgentLoopSurface): AgentLoopPath {
-    if (!this.isUnifiedAgentLoopEnabled(surface)) return 'legacy';
-    if (!this.isEventBusAgentLoopEnabled(surface)) return 'shared';
-    if (surface === 'speculation' || surface === 'hosted') return 'shared';
-    return 'kernel';
   }
 
   /**
@@ -11536,6 +11571,21 @@ export class Config {
     if (await this.registerAutofixPrTool(registry)) {
       await this.getLlmClient()?.setTools();
     }
+  }
+
+  /**
+   * Idempotently activates `autofix_pr` before sending a prompt that invokes
+   * `/autofix-pr` (including `Run /autofix-pr tick ...` and `after-fix`),
+   * preserving all safety gates in {@link enableAutofixPrTool}.
+   */
+  async enableAutofixPrToolForPrompt(prompt: string): Promise<void> {
+    if (!shouldAutoEnableAutofixPrTool(prompt)) return;
+    if (
+      this.getToolRegistry()?.getAllToolNames().includes(ToolNames.AUTOFIX_PR)
+    ) {
+      return;
+    }
+    await this.enableAutofixPrTool();
   }
 
   /**
@@ -13979,7 +14029,11 @@ export class Config {
 
   async createToolRegistry(
     sendSdkMcpMessage?: SendSdkMcpMessage,
-    options?: { skipDiscovery?: boolean; forSubAgent?: boolean },
+    options?: {
+      skipDiscovery?: boolean;
+      forSubAgent?: boolean;
+      skipBuiltinTools?: boolean;
+    },
     ripgrepAvailability?: Promise<boolean>,
   ): Promise<ToolRegistry> {
     const registry = new ToolRegistry(
@@ -13987,11 +14041,17 @@ export class Config {
       this.eventEmitter,
       sendSdkMcpMessage,
     );
+    if (this.localToolsDisabled) return registry;
     // The registry refuses every other tool of a Managed session, but its
     // manager still connects a runtime-added server.
     if (this.sessionExecutionEngine === 'managed') {
       this.applyPendingMcpBudgetCallback(registry);
       await this.registerManagedRuntimeTools(registry);
+      return registry;
+    }
+    if (options?.skipBuiltinTools) {
+      this.applyPendingMcpBudgetCallback(registry);
+      if (!options.skipDiscovery) await registry.discoverAllTools();
       return registry;
     }
 
@@ -14720,6 +14780,14 @@ export class Config {
   private subSessionWorkspaceResolver?: SubSessionWorkspaceResolver;
 
   private currentSessionScheduledTaskCreator?: CurrentSessionScheduledTaskCreator;
+
+  updateAutofixWatch?: (request: {
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+    takeOver?: boolean;
+  }) => Promise<void>;
 
   /**
    * Wire the sub-session spawner used by the `create_sub_session` tool. Set by

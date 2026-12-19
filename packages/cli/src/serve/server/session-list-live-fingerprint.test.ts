@@ -73,6 +73,35 @@ describe('session list live fingerprint', () => {
     expect(fingerprint([before])).not.toBe(fingerprint([after]));
   });
 
+  it('changes fingerprint when retryStatus appears, updates, or clears', () => {
+    const base = summary('session-a');
+    const retrying = summary('session-a', {
+      retryStatus: {
+        attempt: 3,
+        maxRetries: 10,
+        delayMs: 60_000,
+        retryAt: 1_800_000_000_000,
+        statusCode: 503,
+      },
+    });
+    const nextAttempt = summary('session-a', {
+      retryStatus: {
+        attempt: 4,
+        maxRetries: 10,
+        delayMs: 120_000,
+        retryAt: 1_800_000_060_000,
+        statusCode: 503,
+      },
+    });
+    expect(fingerprint([base])).not.toBe(fingerprint([retrying]));
+    expect(fingerprint([retrying])).not.toBe(fingerprint([nextAttempt]));
+    expect(fingerprint([nextAttempt])).not.toBe(fingerprint([base]));
+    expect(projectListSummary(retrying).retryStatus).toEqual(
+      retrying.retryStatus,
+    );
+    expect(projectListSummary(base)).not.toHaveProperty('retryStatus');
+  });
+
   it('projects response rows to the exact declared field set used by the fingerprint', () => {
     const raw = summary('session-a', {
       displayName: 'title',

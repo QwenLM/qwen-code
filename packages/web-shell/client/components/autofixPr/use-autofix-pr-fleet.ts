@@ -13,6 +13,7 @@ import {
 } from '../../hooks/useAutofixPrWatches';
 import { normalizePrUrlKey, nonEmptyCwd } from '../../utils/autofixPrWatches';
 import type {
+  AutofixPrBatchStartItemResult,
   AutofixPrBatchStartSummary,
   AutofixPrDirectStartRequest,
   AutofixPrFleetAuditRequest,
@@ -115,6 +116,8 @@ export function useAutofixPrFleet({
   }, []);
   const strictClient = useRef<AutofixPrStartClient | null>(null);
   const [snapshot, setSnapshot] = useState<AutofixPrFleetSnapshot | null>(null);
+  const pausedRef = useRef(false);
+  pausedRef.current = snapshot?.paused === true;
   const [fleetApiAvailable, setFleetApiAvailable] = useState(false);
   const [fleetMutationAvailable, setFleetMutationAvailable] = useState(true);
   const [auditMutationAvailable, setAuditMutationAvailable] = useState(() =>
@@ -350,12 +353,30 @@ export function useAutofixPrFleet({
         preferences?: WatchFleetPreferences;
       } = {},
     ): Promise<AutofixPrStartOutcome> => {
+      if (pausedRef.current) {
+        return {
+          ok: false,
+          transport: request.sessionId?.trim() ? 'rest' : 'legacy_new_session',
+          paused: true,
+          error: 'Autofix fleet is paused.',
+        };
+      }
       const prKey = normalizePrUrlKey(request.prUrl);
       if (prKey && pendingRef.current.has(prKey)) {
-        return { ok: true, transport: 'rest', queued: false };
+        return {
+          ok: true,
+          transport: 'rest',
+          queued: false,
+          alreadyInFlight: true,
+        };
       }
       if (prKey && admittedRef.current.has(prKey) && !options.fromBatch) {
-        return { ok: true, transport: 'rest', queued: false };
+        return {
+          ok: true,
+          transport: 'rest',
+          queued: false,
+          alreadyInFlight: true,
+        };
       }
 
       if (prKey) {
@@ -526,17 +547,26 @@ export function useAutofixPrFleet({
         queued: 0,
         degradedCount: 0,
         failed: [],
+        results: [],
       };
-      if (busyActionRef.current !== null) {
+      if (busyActionRef.current !== null || pausedRef.current) {
         return emptySummary;
       }
-      const eligible = targets.filter((target) => {
+      const eligible: AutofixPrDirectStartRequest[] = [];
+      const seenKeys = new Set<string>();
+      for (const target of targets) {
         const key = normalizePrUrlKey(target.prUrl);
-        return (
-          !key ||
-          (!pendingRef.current.has(key) && !admittedRef.current.has(key))
-        );
-      });
+        if (
+          key &&
+          (seenKeys.has(key) ||
+            pendingRef.current.has(key) ||
+            admittedRef.current.has(key))
+        ) {
+          continue;
+        }
+        if (key) seenKeys.add(key);
+        eligible.push(target);
+      }
       if (eligible.length === 0) {
         return emptySummary;
       }
@@ -551,20 +581,53 @@ export function useAutofixPrFleet({
       }
       try {
         const batchPreferences = preferencesRef.current;
-        const summary = await executeBatchWatchStarts({
+        const resultByTarget = new Map<
+          AutofixPrDirectStartRequest,
+          AutofixPrBatchStartItemResult
+        >();
+        const baseSummary = await executeBatchWatchStarts({
           targets: eligible,
           concurrency: DEFAULT_BATCH_START_CONCURRENCY,
           onProgress: (completed, total) => {
             if (aliveRef.current) setBatchProgress({ completed, total });
           },
-          startOne: (target) =>
-            executeSingleStart(target, {
+          startOne: async (target) => {
+            const outcome = await executeSingleStart(target, {
               suppressNotice: true,
               skipRefresh: true,
               fromBatch: true,
               preferences: batchPreferences,
-            }),
+            });
+            const prKey = normalizePrUrlKey(target.prUrl) ?? target.prUrl;
+            resultByTarget.set(
+              target,
+              outcome.ok && !outcome.alreadyInFlight
+                ? {
+                    prKey,
+                    prNumber: target.prNumber,
+                    prUrl: target.prUrl,
+                    status: 'started',
+                    queued: outcome.queued === true,
+                    degraded: outcome.degraded === true,
+                  }
+                : {
+                    prKey,
+                    prNumber: target.prNumber,
+                    prUrl: target.prUrl,
+                    status: 'failed',
+                    error: outcome.error ?? 'Already starting',
+                  },
+            );
+            return outcome;
+          },
         });
+        const summary: AutofixPrBatchStartSummary = {
+          ...baseSummary,
+          results: eligible.flatMap((target) => {
+            const result = resultByTarget.get(target);
+            return result ? [result] : [];
+          }),
+        };
         if (aliveRef.current) {
           if (summary.failed.length > 0) {
             setLastNotice({

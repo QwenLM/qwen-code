@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  cliInvocationArgs,
+  isCompiledBun,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { getHeapStatistics } from 'node:v8';
@@ -12,7 +16,7 @@ import { CLIENT_METHODS, type AnyMessage } from '@agentclientprotocol/sdk';
 /* eslint-disable import/no-internal-modules */
 import {
   zCreateTerminalRequest,
-  zKillTerminalCommandRequest,
+  zKillTerminalRequest,
   zReadTextFileRequest,
   zReleaseTerminalRequest,
   zRequestPermissionRequest,
@@ -64,7 +68,7 @@ const daemonClientParamValidators = new Map<
   [CLIENT_METHODS.session_request_permission, zRequestPermissionRequest],
   [CLIENT_METHODS.session_update, zSessionNotification],
   [CLIENT_METHODS.terminal_create, zCreateTerminalRequest],
-  [CLIENT_METHODS.terminal_kill, zKillTerminalCommandRequest],
+  [CLIENT_METHODS.terminal_kill, zKillTerminalRequest],
   [CLIENT_METHODS.terminal_output, zTerminalOutputRequest],
   [CLIENT_METHODS.terminal_release, zReleaseTerminalRequest],
   [CLIENT_METHODS.terminal_wait_for_exit, zWaitForTerminalExitRequest],
@@ -444,7 +448,10 @@ export function prepareAcpChildLaunch(input: {
   enforcedCeiling?: number;
   extraArgs?: readonly string[];
 }): PreparedAcpChildLaunch {
-  const cliEntry = input.sourceEnv['QWEN_CLI_ENTRY'] || process.argv[1];
+  const compiled = isCompiledBun();
+  const cliEntry = compiled
+    ? process.execPath
+    : input.sourceEnv['QWEN_CLI_ENTRY'] || process.argv[1];
   if (!cliEntry) {
     throw new MissingCliEntryError();
   }
@@ -465,7 +472,8 @@ export function prepareAcpChildLaunch(input: {
     input.enforcedCeiling !== undefined
       ? applyChildHeapLimit(execArgs, childEnv, input.enforcedCeiling)
       : undefined;
-  const nodeArgs = enforcedArgs ?? [...execArgs, ...getAcpMemoryArgs()];
+  const nodeArgs =
+    enforcedArgs ?? (compiled ? [] : [...execArgs, ...getAcpMemoryArgs()]);
   const cliArgs = ['--acp', ...(input.extraArgs ?? [])];
   return { cliEntry, childEnv, nodeArgs, cliArgs };
 }
@@ -756,7 +764,7 @@ export function createSpawnChannelFactory(
       }
       child = spawn(
         process.execPath,
-        [...launch.nodeArgs, launch.cliEntry, ...launch.cliArgs],
+        cliInvocationArgs(launch.nodeArgs, launch.cliEntry, launch.cliArgs),
         {
           cwd: workspaceCwd,
           stdio: ['pipe', 'pipe', 'pipe'],

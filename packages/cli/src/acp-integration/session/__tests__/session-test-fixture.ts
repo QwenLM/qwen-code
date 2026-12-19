@@ -20,7 +20,12 @@ import * as core from '@qwen-code/qwen-code-core';
 
 import { SettingScope } from '../../../config/settings.js';
 import * as settingsModule from '../../../config/settings.js';
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  AgentSideConnection,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionNotification,
+} from '@agentclientprotocol/sdk';
 
 import type { LoadedSettings } from '../../../config/settings.js';
 import * as nonInteractiveCliCommands from '../../../nonInteractiveCliCommands.js';
@@ -357,23 +362,39 @@ function createFailingStream(message: string, beforeThrow?: () => void) {
   })();
 }
 
-function expectCompressBeforeSend(
-  compressMock: ReturnType<typeof vi.fn>,
-  sendMock: ReturnType<typeof vi.fn>,
-  callIndex: number,
-) {
-  expect(compressMock.mock.invocationCallOrder.length).toBeGreaterThan(
-    callIndex,
-  );
-  expect(sendMock.mock.invocationCallOrder.length).toBeGreaterThan(callIndex);
-  expect(compressMock.mock.invocationCallOrder[callIndex]).toBeLessThan(
-    sendMock.mock.invocationCallOrder[callIndex],
-  );
-}
-
 let mockChat: LlmChat;
 let mockConfig: Config;
-let mockClient: AgentSideConnection;
+type SessionTestClient = AgentSideConnection & {
+  requestPermission(params: RequestPermissionRequest): Promise<
+    RequestPermissionResponse & {
+      answers?: Record<string, string>;
+    }
+  >;
+  sessionUpdate(
+    params: SessionNotification & {
+      update: {
+        _meta?: {
+          availableSkills?: string[];
+          availableSkillDetails?: Array<{ name: string }>;
+          backgroundTask?: {
+            kind?: string;
+            status?: string;
+            taskId?: string;
+            turnId?: string;
+            turnComplete?: boolean;
+          };
+          backgroundTurn?: { kind: string; label?: string };
+          goalState?: { activity: string };
+          source?: string;
+          provenance?: string;
+          subagentProgress?: boolean;
+          toolLifecycle?: unknown;
+        };
+      };
+    },
+  ): Promise<void>;
+};
+let mockClient: SessionTestClient;
 let mockSettings: LoadedSettings;
 let session: Session;
 let currentModel: string;
@@ -797,14 +818,6 @@ const allowOutput = (decision: object = {}) => ({
 });
 
 /**
- * Runs this case on ACP's legacy loop: it still depends on that loop, and
- * moves onto the shared loop or is deleted with the legacy code.
- */
-function pinLegacyLoop(): void {
-  mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
-}
-
-/**
  * Has the mocked chat count a user-content push for each send, as LlmChat
  * pushes each request's message into history: the shared loop tells a sent
  * message from an unsent one, and one response from the next, by that count.
@@ -896,7 +909,6 @@ export {
   createPreparationResponse,
   createOpenStream,
   createFailingStream,
-  expectCompressBeforeSend,
   mockChat,
   mockConfig,
   mockClient,
@@ -931,7 +943,6 @@ export {
   channelWorkflowOrigin,
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
-  pinLegacyLoop,
   countChatPushes,
   reportLastPromptTokens,
   sharedLlmClient,
@@ -1400,9 +1411,6 @@ export function setupSessionTests() {
       // Threaded into resolveDeferredToolCall so the ACP bridge applies the
       // same depth-gated AgentTool re-admission as the terminal scheduler.
       getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-      // Keep the production loop defaults when teardown restores mocks.
-      isUnifiedAgentLoopEnabled: vi.fn(() => true),
-      isEventBusAgentLoopEnabled: vi.fn(() => true),
       // Read by the real LlmClient; each reads as an unset setting.
       applyReasoningOverrides: vi.fn(),
       getAdvisorModel: vi.fn(),
@@ -1457,6 +1465,9 @@ export function setupSessionTests() {
       requestPermission: vi.fn().mockResolvedValue({
         outcome: { outcome: 'selected', optionId: 'proceed_once' },
       }),
+      unstable_createElicitation: vi.fn().mockResolvedValue({
+        action: 'decline',
+      }),
       extMethod: vi
         .fn()
         .mockImplementation(async (method: string) =>
@@ -1465,7 +1476,7 @@ export function setupSessionTests() {
             : { messages: [], hasQueuedPrompt: false },
         ),
       extNotification: vi.fn().mockResolvedValue(undefined),
-    } as unknown as AgentSideConnection;
+    } as unknown as SessionTestClient;
 
     mockSettings = {
       merged: {},
@@ -1511,7 +1522,7 @@ export function setupSessionTests() {
     session = undefined as unknown as Session;
     mockChat = undefined as unknown as LlmChat;
     mockConfig = undefined as unknown as Config;
-    mockClient = undefined as unknown as AgentSideConnection;
+    mockClient = undefined as unknown as SessionTestClient;
     mockSettings = undefined as unknown as LoadedSettings;
     mockLlmClient = undefined as unknown as typeof mockLlmClient;
     currentLlmClient = undefined;

@@ -26,12 +26,12 @@ import type {
   SetSessionModelRequest,
   SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
-import {
-  ApprovalMode,
-  Storage,
-  type GoalControlRequest,
-  type GoalSnapshotV2,
+import type {
+  GoalControlRequest,
+  GoalSnapshotV2,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
 import {
   SessionNotFoundError,
@@ -188,13 +188,8 @@ vi.mock('node:fs', async (importOriginal) => {
     realpath: wrappedAsync,
   };
 });
-// The worktree doubles live on the modules that define them, because the
-// shared restore core (`server/session-restore.ts`) imports those deep paths
-// rather than the barrel. The barrel mock below re-exports them, so a route
-// reading through the barrel and the restore reading through the deep path
-// observe the same double. The dependency runs barrel → deep only: a deep
-// factory that imported the mocked barrel would deadlock, since the barrel's
-// own `importOriginal` reaches these modules.
+// The worktree doubles live on the modules that define them; serve routes and
+// session-restore both import these leaf subpaths directly.
 vi.mock(
   '@qwen-code/qwen-code-core/services/gitWorktreeService.js',
   async (importOriginal) => {
@@ -257,29 +252,6 @@ vi.mock(
     };
   },
 );
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  const gitWorktree = await import(
-    '@qwen-code/qwen-code-core/services/gitWorktreeService.js'
-  );
-  const worktreeSession = await import(
-    '@qwen-code/qwen-code-core/services/worktreeSessionService.js'
-  );
-  return {
-    ...original,
-    createWorktreeSessionMarkerExclusive:
-      gitWorktree.createWorktreeSessionMarkerExclusive,
-    readWorktreeSessionMarkerStrict:
-      gitWorktree.readWorktreeSessionMarkerStrict,
-    readWorktreeSessionMarker: gitWorktree.readWorktreeSessionMarker,
-    GitWorktreeService: gitWorktree.GitWorktreeService,
-    readWorktreeSession: worktreeSession.readWorktreeSession,
-    readWorktreeSessionStrict: worktreeSession.readWorktreeSessionStrict,
-    writeWorktreeSession: worktreeSession.writeWorktreeSession,
-  };
-});
-
 // ── Branch git-ops mock infrastructure ─────────────────────────────
 // The branch creation route delegates git mutations to
 // ../server/git-branch-ops.js. Mock the module so the git-mutation
@@ -486,9 +458,12 @@ function assertFixtureIntervalsReleased() {
     const leaked = [...observer.scheduled.keys()].filter(
       (handle) => !observer.cleared.has(handle),
     );
+    const leakedSummary = leaked
+      .map((handle) => `${observer.scheduled.get(handle)}ms`)
+      .join(', ');
     expect(
-      leaked.map((handle) => `${observer.scheduled.get(handle)}ms`).join(', '),
-      'intervals surviving app teardown',
+      leakedSummary,
+      `intervals surviving app teardown: ${leakedSummary}`,
     ).toBe('');
   } finally {
     observer.restore();
@@ -767,6 +742,8 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
+  'workspace_github_pr_decision',
+  'workspace_github_pr_actions',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -825,6 +802,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_metadata',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -920,6 +898,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_prs_refresh' &&
       f !== 'workspace_github_pr_files' &&
       f !== 'workspace_github_pr_resolve' &&
+      f !== 'workspace_github_pr_decision' &&
+      f !== 'workspace_github_pr_actions' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -944,6 +924,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_message_deletion' &&
       f !== 'session_pr_actions' &&
       f !== 'session_pr_merge' &&
+      f !== 'session_pr_unbind' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
       f !== 'session_hooks' &&
@@ -998,6 +979,8 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
+  'workspace_github_pr_decision',
+  'workspace_github_pr_actions',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -1079,6 +1062,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_pr_refresh',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -2694,6 +2678,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     async cancelSession(sessionId, req, context) {
       cancelCalls.push({ sessionId, req, ...(context ? { context } : {}) });
       return cancelImpl(sessionId, req, context);
+    },
+    async skipRetryDelay() {
+      return { skipped: false };
     },
     subscribeEvents(sessionId, subOpts) {
       if (opts.subscribeImpl) return opts.subscribeImpl(sessionId, subOpts);

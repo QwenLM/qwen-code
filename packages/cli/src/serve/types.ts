@@ -111,6 +111,7 @@ export interface ServeArgs {
   'experimental-managed-runtime-url'?: string;
   'experimental-managed-runtime-token'?: string;
   'managed-runtime-broker-url'?: string;
+  'managed-runtime-broker-require-tls': 'true' | 'false';
   'managed-runtime-broker-token'?: string;
   'writer-idle-timeout-ms'?: number;
   'channel-idle-timeout-ms'?: number;
@@ -486,6 +487,8 @@ export interface ServeOptions {
   experimentalManagedRuntimeToken?: string;
   /** Java Runtime Broker origin used only by the Hosted Harness profile. */
   managedRuntimeBrokerUrl?: string;
+  /** Require HTTPS for a non-loopback Broker origin. Defaults to true. */
+  managedRuntimeBrokerRequireTls?: boolean;
   /** Service credential used only for Harness-to-Broker calls. */
   managedRuntimeBrokerToken?: string;
   /** Deployment-generated digest for the Hosted Harness private contract. */
@@ -521,9 +524,16 @@ export interface ServeOptions {
    * a session rebuild, unless released early by hard/critical memory pressure
    * (in `observe` mode), `maxSessions` admission eviction, worktree reset,
    * condemned-channel drain, or explicit close/kill/shutdown.
-   * Default: `90000` for `runQwenServe` (bare Bridge embedders retain `0`).
+   * Default: `300000` (5 min) for `runQwenServe` (bare Bridge embedders retain `0`).
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum detached idle sessions retained hot within
+   * `sessionPromptSettledCloseGraceMs` per workspace bridge. `0` disables
+   * detached retention; `Infinity` allows retention up to `maxSessions - 1`.
+   * Default: adaptive `clamp(Math.floor(maxSessions / 4), 4, 16)`.
+   */
+  maxDetachedRetainedSessions?: number;
   /**
    * Maximum concurrent live sessions hosted by a single ACP child process per
    * workspace before overflowing to a new ACP child shard. `0` disables

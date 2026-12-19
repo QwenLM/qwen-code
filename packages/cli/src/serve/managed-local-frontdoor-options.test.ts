@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildFrontDoorRunQwenServeOptions,
@@ -42,6 +43,7 @@ function baseArgv(
     'experimental-managed-agents': false,
     'experimental-managed-runtime-worker': false,
     'experimental-managed-runtime-auto-local': false,
+    'managed-runtime-broker-require-tls': 'true',
     'external-tool-guard-mode': 'off',
     ...overrides,
   };
@@ -400,6 +402,16 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     expect(
       buildManagedLocalServeOptionsFromArgv(baseArgv()).dataDirectory,
     ).toBeUndefined();
+  });
+
+  it('rejects --managed-data-dir containing the GIT_CEILING_DIRECTORIES delimiter', () => {
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({
+          'managed-data-dir': `/private/data${path.delimiter}backup`,
+        }),
+      ),
+    ).toThrow(/--managed-data-dir must not contain/u);
   });
 
   it('rejects repeated single-value options instead of crashing on an array', () => {
