@@ -2123,7 +2123,7 @@ sys.exit(0)
 
 ### Example 4: A Repeated-Call Guard
 
-Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. Legacy loops can continue. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
+Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
 
 **repeat_guard.py**
 
