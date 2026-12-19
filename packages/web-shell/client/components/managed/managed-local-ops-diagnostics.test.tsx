@@ -314,14 +314,16 @@ describe('managed-local-ops-diagnostics helpers', () => {
         backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
       },
     });
-    const text = formatManagedLocalOpsExportLines(
-      ops,
-      null,
-      (value) => value,
+    // A non-identity redact callback pins that the export redacts databaseTarget.
+    const text = formatManagedLocalOpsExportLines(ops, null, (value) =>
+      value.replace('qwen_managed_agent', '[REDACTED-DB]'),
     ).join('\n');
 
     expect(text).toContain('databaseEngine=mysql');
     expect(text).toContain(
+      'databaseTarget=mysql://127.0.0.1:3306/[REDACTED-DB]',
+    );
+    expect(text).not.toContain(
       'databaseTarget=mysql://127.0.0.1:3306/qwen_managed_agent',
     );
     expect(text).not.toContain('H2 backups:');
