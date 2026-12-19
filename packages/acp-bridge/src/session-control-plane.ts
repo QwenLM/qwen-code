@@ -256,6 +256,7 @@ import {
   DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY,
   DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
   LOAD_REPLAY_BULK_MODE,
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_MAX_UPDATES,
@@ -9302,6 +9303,18 @@ export function createSessionControlPlane(
       let restoreAskUserQuestionHint = false;
       // Before the restore deadline starts; this never throws.
       await deliverRememberedUserLanguage(restoreChannel);
+      const restoreInitialCwd =
+        engine !== 'managed' ? req.initialCwd : undefined;
+      const initialCwdMeta = restoreInitialCwd
+        ? {
+            [SESSION_INITIAL_CWD_META_KEY]: {
+              path: restoreInitialCwd.path,
+              ...(restoreInitialCwd.allowedRoots !== undefined
+                ? { allowedRoots: restoreInitialCwd.allowedRoots }
+                : {}),
+            },
+          }
+        : undefined;
       try {
         const rawRestore = telemetry.withSpan(
           'session.restore',
@@ -9367,6 +9380,7 @@ export function createSessionControlPlane(
                         [DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY]: true,
                       }
                     : {}),
+                  ...initialCwdMeta,
                 },
               });
               return await restoreChannel.connection.loadSession(request);
@@ -9401,6 +9415,7 @@ export function createSessionControlPlane(
                       [DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY]: true,
                     }
                   : {}),
+                ...initialCwdMeta,
               },
             });
             return await restoreChannel.connection.resumeSession(request);
@@ -9686,6 +9701,10 @@ export function createSessionControlPlane(
         workspaceKey,
         restoreEvents,
         {
+          effectiveCwd: harness.extractAppliedInitialCwd(
+            state,
+            restoreInitialCwd,
+          ),
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
           lastUserPromptAt: restoredTimeline.lastUserPromptAt,
@@ -9846,6 +9865,9 @@ export function createSessionControlPlane(
       const restored = {
         sessionId: entry.sessionId,
         workspaceCwd: entry.workspaceCwd,
+        ...(entry.effectiveCwd !== entry.workspaceCwd
+          ? { currentCwd: entry.effectiveCwd }
+          : {}),
         attached: false,
         clientId,
         createdAt: entry.createdAt,
