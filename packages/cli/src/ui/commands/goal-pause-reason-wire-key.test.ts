@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GOAL_PAUSE_REASON_COMMAND,
   validateGoalPauseReason,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import { GOAL_PAUSE_REASON_COMMAND as SDK_GOAL_PAUSE_REASON_COMMAND } from '@qwen-code/sdk/daemon';
 
 // The Web Shell pauses through the SDK's hand-duplicated wire types, which

@@ -40,11 +40,13 @@ import {
   type AutofixPrContextValue,
 } from './autofixPr/AutofixPrContext';
 import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
+import { modelRouteKeys, modelShortcutKey } from './model-shortcuts';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const catalogController = vi.hoisted(() => ({
   invalidateWorkspace: vi.fn(),
+  refreshWorkspace: vi.fn(),
   sessionCreated: vi.fn(),
   promptAdmitted: vi.fn(),
   promptAdmissionUncertain: vi.fn(),
@@ -166,10 +168,16 @@ const paneUpdateSessionMetadata = vi.fn(async () => ({
   sessionId: 'sess-1',
   prs: [],
 }));
+const paneRefreshSessionPr = vi.fn(async () => ({
+  number: 77,
+  url: 'https://github.com/o/r/pull/77',
+  state: 'open' as const,
+}));
 const workspaceByCwd = vi.fn(() => ({
   workspaceSettings: paneSettings,
   workspaceGitHubResolvePullRequest: paneResolvePr,
   updateSessionMetadata: paneUpdateSessionMetadata,
+  refreshSessionPr: paneRefreshSessionPr,
 }));
 const paneWorkspaceClient = { workspaceByCwd, sessionStatus: vi.fn() };
 const subscriptionActions = {
@@ -403,6 +411,8 @@ vi.mock('./StreamingStatus', () => ({
           props.startedAt === undefined ? 'none' : String(props.startedAt)
         }
         data-has-active-prompt={String(props.hasActivePrompt === true)}
+        data-background-label={props.backgroundLabel}
+        data-background-kind={props.backgroundKind}
         data-has-cancel={String(typeof props.onCancel === 'function')}
       >
         <button
@@ -440,6 +450,9 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           handle: new Proxy(
             {
               hasAttachments: () => false,
+              insertText,
+              getText: () => '',
+              isShellMode: () => false,
               selectFollowupChip: (text: string, commitAccepted: () => void) =>
                 args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
                 false,
@@ -484,6 +497,8 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      getText: () => '',
+      isShellMode: () => false,
       selectFollowupChip: (text: string, commitAccepted: () => void) =>
         props.onSubmit(text, undefined, undefined, commitAccepted) !== false,
       focus: () => {
@@ -720,6 +735,8 @@ beforeEach(() => {
   transcriptDispatch.mockClear();
   appendLocalUserMessage.mockClear();
   catalogController.invalidateWorkspace.mockClear();
+  catalogController.refreshWorkspace.mockClear();
+  paneRefreshSessionPr.mockClear();
   catalogController.promptAdmitted.mockClear();
   catalogController.promptAdmissionUncertain.mockClear();
   catalogController.turnCompleted.mockClear();
@@ -837,6 +854,41 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it('rejects /approval-mode in a pane when the backend disables approval', () => {
+    // Panes must gate through the same predicate the primary composer uses.
+    const onError = vi.fn();
+    render({ onError }, { backendCapabilities: { approval: false } });
+    let returned: boolean | undefined;
+    act(() => {
+      returned = latestOnSubmit!('/approval-mode yolo');
+    });
+    expect(returned).toBe(true);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'This action is not supported by the current session backend.',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('delegates /compress to the host handler in a pane instead of prompting', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    const onCompress = vi.fn().mockResolvedValue({ outcome: 'compressed' });
+    render({}, { backendCapabilities: { compressContext: onCompress } });
+    const compress = latestChatEditorProps.commands.find(
+      (c: { name: string }) => c.name === 'compress',
+    );
+    expect(compress.argumentHint).toBeUndefined();
+    await act(async () => {
+      expect(latestOnSubmit!('/compress')).toBe(true);
+    });
+    expect(onCompress).toHaveBeenCalledWith('sess-1', expect.any(AbortSignal));
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
   it.each(['summary', 'metadata', 'withheld-cwd'])(
     'keeps file changes in their execution scope (%s)',
     async (mode) => {
@@ -1000,7 +1052,7 @@ describe('ChatPane', () => {
     const onBeforeContextCompress = vi.fn();
     sendPrompt.mockReturnValue(command.promise);
     render({ registerContextUsageControls, onBeforeContextCompress });
-    let pending!: Promise<void>;
+    let pending!: Promise<unknown>;
     act(() => {
       pending = registerContextUsageControls.mock.calls.at(-1)![0].compress();
     });
@@ -3148,6 +3200,7 @@ describe('ChatPane', () => {
       await Promise.resolve();
     });
     expect(testid('pane-failed-prompt-retry')).not.toBeNull();
+    expect(latestChatEditorProps.followupState).toBeUndefined();
 
     // Background notification must not clear the indicator.
     blocksState = [
@@ -3428,6 +3481,34 @@ describe('ChatPane', () => {
     expect(testid('pane-messages')?.getAttribute('data-approval')).toBe('no');
   });
 
+  it('queues async answers only in a writable pane without occupying the composer', async () => {
+    streamingStateValue = 'responding';
+    const options = ['May', 'June'].map((s) => ({ label: s, description: s }));
+    transcriptBlocksMock = [
+      {
+        kind: 'tool',
+        toolName: 'ask_user_question_async',
+        toolCallId: 'question-1',
+        status: 'completed',
+        rawInput: {
+          questions: [{ header: 'Range', question: 'Month?', options }],
+        },
+      },
+    ];
+    render({ readOnly: true });
+    expect(testid('ask-approval')).toBeNull();
+    rerender();
+    expect(testid('ask-approval')).not.toBeNull();
+    expect(testid('pane-dialogopen')?.textContent).toBe('false');
+    expect(testid('pane-running')?.textContent).toBe('true');
+    const { onConfirm } = latestAskUserQuestionProps;
+    await onConfirm('question-1', 'submit', { 0: 'June' });
+    expect(enqueuePrompt).toHaveBeenCalledOnce();
+    expect(sendQueuedPromptNow).not.toHaveBeenCalled();
+    expect(submitPermission).not.toHaveBeenCalled();
+    expect(insertText).not.toHaveBeenCalled();
+  });
+
   it('invokes onClose from the header close button', () => {
     const onClose = vi.fn();
     render({ onClose });
@@ -3488,6 +3569,35 @@ describe('ChatPane', () => {
       });
     },
   );
+
+  it('rejects pane receipts after a failure, model drift, or owner change', async () => {
+    connectionState.currentModel = 'model-a';
+    render({ onError: vi.fn() });
+    setModel.mockRejectedValueOnce(new Error('model failed'));
+    setReasoningEffort.mockRejectedValueOnce(new Error('effort failed'));
+    await act(async () => {
+      expect(await latestChatEditorProps.onSelectModel('model-b')).toBe(false);
+      expect(
+        await latestChatEditorProps.onSelectReasoningEffort('medium'),
+      ).toBe(false);
+    });
+    setReasoningEffort.mockImplementationOnce(async () => {
+      connectionState.currentModel = 'model-b';
+    });
+    await act(async () => {
+      expect(
+        await latestChatEditorProps.onSelectReasoningEffort('medium'),
+      ).toBe(false);
+    });
+    const pending = deferred<void>();
+    setModel.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      const receipt = latestChatEditorProps.onSelectModel('model-c');
+      ownerVersion += 1;
+      pending.resolve();
+      expect(await receipt).toBe(false);
+    });
+  });
 
   it('renders no maximize toggle without onToggleMaximize', () => {
     render({ onClose: () => {} });
@@ -3615,9 +3725,15 @@ describe('ChatPane', () => {
     expect(latestFollowupAccept).toBeTypeOf('function');
     act(() => latestFollowupAccept!('test suggestion'));
     expect(insertText).toHaveBeenCalledWith('test suggestion');
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender();
+    expect(latestChatEditorProps.followupState).toBeUndefined();
+    pendingPermission = null;
+    rerender();
+    expect(testid('pane-followup')?.textContent).toBe('next idea');
   });
 
-  it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
+  it('fills the pane draft once for a live suggestion without sending', async () => {
     renderRealFollowup = true;
     renderRealChatEditor = true;
     const sessionId: string = connectionState.sessionId;
@@ -3668,32 +3784,94 @@ describe('ChatPane', () => {
       'Cafe\u0301   details',
       'Compare costs',
     ]);
-    sendPrompt.mockImplementationOnce(async (_text, options) => {
-      options?.onAdmitted?.();
-      return {};
-    });
     await act(async () => {
       const chosen = chips()[2];
       chosen.click();
       chosen.click();
     });
-    expect(sendPrompt).toHaveBeenCalledOnce();
-    expect(sendPrompt).toHaveBeenCalledWith(
-      'Compare costs',
-      expect.objectContaining({ submittedPrompt: 'Compare costs' }),
-    );
-    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('images');
-    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('files');
-    expect(insertText).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(insertText).toHaveBeenCalledExactlyOnceWith('Compare costs', {
+      position: 'end',
+    });
     act(pushRanked);
     expect(chips()).toHaveLength(0);
   });
 
-  it('surfaces a connection-loss banner when the pane connection drops', () => {
-    connectionState.error = 'socket closed';
+  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+    renderRealFollowup = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'blocked-turn';
+    messagesState = [
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+    ];
     render();
-    expect(container!.textContent).toContain('Connection lost');
-    expect(container!.textContent).toContain('socket closed');
+    act(() =>
+      settleFollowup?.({
+        sessionId,
+        promptId,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      }),
+    );
+    act(() =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        daemonPromptId: promptId,
+        suggestions: ['Show totals', 'Compare costs'],
+      }),
+    );
+    const chips = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      );
+    expect(chips()).toHaveLength(2);
+    expect(chips().every((chip) => !chip.disabled)).toBe(true);
+
+    act(() => latestChatEditorProps.onSubmitBlockedChange?.(true));
+    expect(chips().every((chip) => chip.disabled)).toBe(true);
+
+    act(() => latestChatEditorProps.onSubmitBlockedChange?.(false));
+    expect(chips().every((chip) => !chip.disabled)).toBe(true);
+
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender();
+    expect(chips()).toHaveLength(0);
+    pendingPermission = null;
+    rerender();
+    expect(chips()).toHaveLength(2);
+  });
+
+  it('hides follow-up suggestions in readOnly panes', () => {
+    renderRealFollowup = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'ro-turn';
+    messagesState = [
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+    ];
+    render({ readOnly: true });
+    act(() =>
+      settleFollowup?.({
+        sessionId,
+        promptId,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      }),
+    );
+    act(() =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        daemonPromptId: promptId,
+        suggestions: ['Show totals', 'Compare costs'],
+      }),
+    );
+    expect(
+      container!.querySelector('[data-web-shell-followup-chips]'),
+    ).toBeNull();
+    expect(
+      container!.querySelectorAll('[data-web-shell-followup-chip]'),
+    ).toHaveLength(0);
   });
 
   it('shows no connection banner when the connection is healthy', () => {
@@ -4346,6 +4524,35 @@ describe('ChatPane', () => {
     expect(setModel).toHaveBeenCalledWith('gpt-x');
   });
 
+  it("records only this pane's acknowledged model choices", async () => {
+    connectionState.models = [{ id: 'model-b' }];
+    const key = modelShortcutKey({
+      daemonBaseUrl: 'https://pane.example/daemon/proxy',
+      workspaceCwd: '/pane-workspace',
+    })!;
+    const route = modelRouteKeys(connectionState.models).get('model-b');
+    render({ workspaceCwd: '/pane-workspace' });
+    expect(latestChatEditorProps.modelShortcutsKey).toBe(key);
+    setModel.mockResolvedValueOnce({} as never);
+    await act(async () => {
+      expect(await latestChatEditorProps.onSelectModel('model-b')).toBe(true);
+    });
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toEqual([route]);
+    localStorage.removeItem(key);
+    setModel.mockRejectedValueOnce(new Error('switch failed'));
+    await act(async () => {
+      expect(await latestChatEditorProps.onSelectModel('model-b')).toBe(false);
+    });
+    const pending = deferred<void>();
+    setModel.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      const receipt = latestChatEditorProps.onSelectModel('model-b');
+      ownerVersion += 1;
+      pending.resolve();
+      expect(await receipt).toBe(false);
+    });
+    expect(localStorage.getItem(key)).toBeNull();
+  });
   it("reflects the pane session's current mode and model", () => {
     connectionState.currentMode = 'auto-edit';
     connectionState.currentModel = 'qwen-max';
@@ -4475,6 +4682,23 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     expect(status!.getAttribute('data-has-cancel')).toBe('true');
   });
 
+  it('forwards backgroundTurn label and kind to StreamingStatus', () => {
+    streamingStateValue = 'responding';
+    connectionState.backgroundTurn = {
+      turnId: 'turn-peer-pane',
+      taskId: 'task-peer-pane',
+      kind: 'peer',
+      startedAt: 10,
+      label: 'Message from another session (qwen-code-9f): ready',
+    };
+    render({ onError: vi.fn() });
+    const status = testid('pane-streaming');
+    expect(status?.getAttribute('data-background-kind')).toBe('peer');
+    expect(status?.getAttribute('data-background-label')).toBe(
+      'Message from another session (qwen-code-9f): ready',
+    );
+  });
+
   it('keeps the pane idle without a daemon active prompt', () => {
     streamingStateValue = 'idle';
     sessionHasActivePromptValue = false;
@@ -4511,6 +4735,12 @@ describe('ChatPane continuation errors', () => {
         state: {},
         recovery: { kind: 'interrupted_prompt', canContinue: true },
       };
+      connectionState.clientId = 'pane-client';
+      connectionState.currentModel = 'alpha';
+      connectionState.models = [
+        { id: 'alpha', label: 'Alpha' },
+        { id: 'beta', label: 'Beta' },
+      ];
       // Actual action + actual ChatPane/Banner; only SDK request and hook state
       // delivery are simulated. No SSE frames or provider replay are invented.
       const actions = createDaemonSessionActions({
@@ -4535,6 +4765,11 @@ describe('ChatPane continuation errors', () => {
       Object.assign(daemonActions, { continueSession: continueAction });
       try {
         render({ onError });
+        expect(
+          testid('session-recovery-banner')?.querySelector(
+            '[aria-label="Switch model and continue"]',
+          ),
+        ).toBeTruthy();
         const button = testid('session-recovery-banner')?.querySelector(
           'button',
         );
@@ -4592,6 +4827,24 @@ describe('ChatPane continuation errors', () => {
       }
     },
   );
+
+  it('omits switch model and continue in a stopped pane', () => {
+    connectionState.runtimeStopped = true;
+    connectionState.currentModel = 'alpha';
+    connectionState.models = [{ id: 'alpha' }, { id: 'beta' }];
+    connectionState.context = {
+      v: 1,
+      sessionId: 'sess-1',
+      workspaceCwd: '/w',
+      state: {},
+      recovery: { kind: 'interrupted_prompt', canContinue: true },
+    };
+    render({ onError: vi.fn() });
+    expect(testid('session-recovery-banner')).not.toBeNull();
+    expect(
+      document.querySelector('[aria-label="Switch model and continue"]'),
+    ).toBeNull();
+  });
 });
 
 it('requires an explicit resume for a stopped pane', async () => {
@@ -5886,7 +6139,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         const btn = document.querySelector<HTMLButtonElement>(
           '[data-testid="autofix-pr-action"]',
         );
-        expect(btn?.textContent).toBe('Autofix');
+        expect(btn?.textContent).toBe('Watch and fix');
         await act(async () => {
           btn!.click();
           await Promise.resolve();
@@ -5946,5 +6199,146 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         vi.useRealTimers();
       }
     });
+
+    it('wires PR refresh in header SessionDetailsTooltip for trusted workspaces and withholds it for standalone, untrusted, read-only, and legacy daemons', async () => {
+      vi.useFakeTimers();
+      try {
+        connectionState.capabilities = {
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
+          workspaceCwd: '/primary',
+          workspaces: [
+            { id: 'w-p', cwd: '/primary', primary: true, trusted: true },
+            { id: 'w-s', cwd: '/work/second', primary: false, trusted: true },
+            {
+              id: 'w-u',
+              cwd: '/work/untrusted',
+              primary: false,
+              trusted: false,
+            },
+          ],
+        };
+        const prSummary = {
+          sessionId: 'pane-pr-1',
+          createdAt: '2026-01-01T00:00:00Z',
+          prs: [
+            {
+              number: 77,
+              url: 'https://github.com/o/r/pull/77',
+              state: 'open' as const,
+            },
+          ],
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+
+        const renderPane = (extra: Record<string, unknown> = {}) => {
+          act(() => {
+            root!.render(
+              <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+                <I18nProvider language="en">
+                  <ChatPane
+                    title="Header PR Refresh"
+                    workspaceCwd="/work/second"
+                    sessionSummary={prSummary}
+                    {...extra}
+                  />
+                </I18nProvider>
+              </WebShellCustomizationProvider>,
+            );
+          });
+        };
+
+        const openHeaderDetails = () => {
+          const anchor = container!.querySelector<HTMLElement>(
+            '[data-slot="popover-anchor"]',
+          )!;
+          act(() => {
+            anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+            vi.advanceTimersByTime(300);
+          });
+        };
+
+        renderPane();
+        openHeaderDetails();
+        const refreshBtn = document.querySelector<HTMLButtonElement>(
+          '[data-web-shell-session-pr-refresh]',
+        );
+        expect(refreshBtn).not.toBeNull();
+        await act(async () => {
+          refreshBtn!.click();
+          await Promise.resolve();
+        });
+        expect(workspaceByCwd).toHaveBeenCalledWith('/work/second');
+        expect(paneRefreshSessionPr).toHaveBeenCalledWith('pane-pr-1', 77);
+        expect(catalogController.refreshWorkspace).toHaveBeenCalledWith(
+          '/work/second',
+        );
+
+        // Untrusted workspace withholds refresh.
+        renderPane({ workspaceCwd: '/work/untrusted' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Read-only pane withholds refresh.
+        renderPane({ workspaceCwd: '/work/second', readOnly: true });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Older daemon advertising workspace_qualified_rest_core without
+        // session_pr_refresh withholds refresh.
+        connectionState.capabilities = {
+          ...connectionState.capabilities,
+          features: ['workspace_qualified_rest_core'],
+        };
+        renderPane({ workspaceCwd: '/work/second' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Standalone pane withholds refresh even when capability is present.
+        connectionState.capabilities = {
+          ...connectionState.capabilities,
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
+        };
+        connectionState.sessionContext = { kind: 'standalone' };
+        renderPane({ workspaceCwd: '/work/second' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('keeps a non-413 pane error visible beside the notice flag', () => {
+    connectionState = {
+      ...connectionState,
+      error: 'restore failed',
+      errorStatus: 500,
+      transcriptTooLarge: { sessionId: 'sess-1', message: 'too large' },
+    };
+    render();
+    expect(container?.textContent).toContain('Connection lost: restore failed');
+  });
+
+  it('swaps the typed 413 banner for the card, keeps an untyped 413 banner', () => {
+    connectionState = {
+      ...connectionState,
+      error: 'too large',
+      errorStatus: 413,
+      transcriptTooLarge: { sessionId: 'sess-1', message: 'too large' },
+    };
+    render();
+    expect(container?.textContent).not.toContain('Connection lost');
+    expect(
+      container?.querySelector('[data-testid="transcript-too-large-notice"]'),
+    ).not.toBeNull();
+    connectionState = { ...connectionState, transcriptTooLarge: undefined };
+    render();
+    expect(container?.textContent).toContain('Connection lost: too large');
   });
 });

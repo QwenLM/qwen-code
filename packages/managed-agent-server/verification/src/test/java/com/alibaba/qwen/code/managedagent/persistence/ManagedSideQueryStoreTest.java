@@ -1,9 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -43,7 +45,6 @@ class ManagedSideQueryStoreTest {
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         transactions = new TransactionTemplate(manager);
@@ -55,8 +56,11 @@ class ManagedSideQueryStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:side-query-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000");
+        ManagedSchema.initialize(source);
         return source;
     }
+
+    private final ManagedTracer tracer = new SpanRecorder().tracer;
 
     private void initialize() {
         jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
@@ -70,7 +74,8 @@ class ManagedSideQueryStoreTest {
         when(registry.isSessionOwner(tenant, actor, session)).thenReturn(true);
         var models = mock(ManagedSessionModelConfigs.class);
         when(models.digest(tenant, session)).thenReturn("sha256:" + "a".repeat(64));
-        queries = new ManagedSideQueryStore(jdbc, new ObjectMapper(), mock(HarnessRules.class), registry, models, manager);
+        queries = new ManagedSideQueryStore(jdbc, new ObjectMapper(), mock(HarnessRules.class), registry, models,
+                manager, tracer);
     }
 
     @Test
@@ -78,6 +83,20 @@ class ManagedSideQueryStoreTest {
         String id = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)).query().queryId();
         Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
         assertThat(tx(() -> queries.frozen(tenant, session, id, claim)).workspaceId()).isEqualTo("ws");
+    }
+
+    @Test
+    void aReplayedAdmissionKeepsTheFirstTraceContext() {
+        String first = tracer.spanBuilder("first").call(span -> {
+            var admitted = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true));
+            assertThat(admitted.traceContext()).isEqualTo(span.traceContext().orElseThrow());
+            return admitted.traceContext().traceparent();
+        });
+        var replay = tracer.spanBuilder("second").call(span ->
+                tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)));
+        assertThat(replay.replayed()).isTrue();
+        assertThat(jdbc.queryForList("SELECT traceparent FROM ma_side_query WHERE tenant_id=?", String.class, tenant))
+                .containsExactly(first);
     }
 
     @Test
@@ -160,6 +179,23 @@ class ManagedSideQueryStoreTest {
                 .containsEntry("state", "COLLECTED").containsEntry("inline_bytes", null);
         assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id=? AND session_id=?", String.class, tenant, session))
                 .isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void expiryReconciliationInterruptsOnlyQueriesPastADeadline() {
+        String late = tx(() -> queries.admit(tenant, actor, session, btw("late", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET deadline_at = 1 WHERE query_id = ?", late);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT state, error_code FROM ma_side_query WHERE query_id = ?", late))
+                .containsEntry("state", "interrupted").containsEntry("error_code", "side_query_expired");
+
+        String unread = tx(() -> queries.admit(tenant, actor, session, btw("unread", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET read_deadline_at = 1 WHERE query_id = ?", unread);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_side_query WHERE query_id = ?", String.class, unread))
+                .isEqualTo("interrupted");
     }
 
     @Test

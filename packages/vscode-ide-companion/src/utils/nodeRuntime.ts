@@ -22,7 +22,7 @@ const PROBE_BUDGET_MS = 6_000;
 /** Extra places to look when a GUI launch gives the extension a minimal PATH. */
 const FALLBACK_NODE_PATHS = ['/usr/local/bin/node', '/usr/bin/node'];
 
-let cachedNodeExecutable: string | undefined;
+const cachedNodeExecutables = new Map<string, string>();
 
 /**
  * Returns the Node executable the bundled CLI should run under.
@@ -33,26 +33,28 @@ let cachedNodeExecutable: string | undefined;
  * a system Node that satisfies the CLI's engine requirement is preferred, and
  * the host binary is used only when no suitable Node exists.
  */
-export function getCliNodeExecutable(): string {
-  // A Node uninstalled mid-session (an nvm switch) would otherwise be spawned
-  // until the window reloads; drop a stale cache entry without re-probing.
-  if (cachedNodeExecutable !== undefined && !toRealPath(cachedNodeExecutable)) {
-    cachedNodeExecutable = undefined;
-  }
-  cachedNodeExecutable ??= resolveCliNodeExecutable();
-  return cachedNodeExecutable;
-}
-
-/** Test-only: forget the resolved runtime so the next call resolves again. */
-export function resetCliNodeExecutableForTesting(): void {
-  cachedNodeExecutable = undefined;
-}
-
-function resolveCliNodeExecutable(): string {
+export function getCliNodeExecutable(cwd: string): string {
   if (process.platform !== 'linux' || !process.versions['electron']) {
     return process.execPath;
   }
 
+  // Version-manager shims can choose a different Node for each workspace.
+  const cached = cachedNodeExecutables.get(cwd);
+  // Re-resolve if a cached Node was uninstalled mid-session.
+  if (cached !== undefined && toRealPath(cached)) {
+    return cached;
+  }
+  const executable = resolveCliNodeExecutable(cwd);
+  cachedNodeExecutables.set(cwd, executable);
+  return executable;
+}
+
+/** Test-only: forget the resolved runtime so the next call resolves again. */
+export function resetCliNodeExecutableForTesting(): void {
+  cachedNodeExecutables.clear();
+}
+
+function resolveCliNodeExecutable(cwd: string): string {
   const hostExecutable = toRealPath(process.execPath);
   const deadline = Date.now() + PROBE_BUDGET_MS;
   let budgetExhausted = false;
@@ -92,7 +94,7 @@ function resolveCliNodeExecutable(): string {
     // one only when it answered. A clipped probe that timed out must not
     // suppress the fallback's full-timeout retry for the same file on a
     // merged-/usr distro.
-    const version = probeNodeVersion(candidate, timeoutMs);
+    const version = probeNodeVersion(candidate, cwd, timeoutMs);
     if (timeoutMs === PROBE_TIMEOUT_MS || version !== undefined) {
       probed.add(realPath);
     }
@@ -128,10 +130,12 @@ function nodeCandidates(): string[] {
 
 function probeNodeVersion(
   executable: string,
+  cwd: string,
   timeoutMs = PROBE_TIMEOUT_MS,
 ): string | undefined {
   try {
     const stdout = execFileSync(executable, ['--version'], {
+      cwd,
       timeout: timeoutMs,
       // SIGTERM can be trapped, so the default would let a stubborn wrapper
       // hang the extension host past the timeout.

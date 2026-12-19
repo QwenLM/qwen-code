@@ -37,9 +37,15 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let latest: ReturnType<typeof useOtherWorkspaceSessions>;
 let enabled = true;
+let pollIntervalMs: number | undefined;
+let shouldPollWorkspace: ((workspaceCwd: string) => boolean) | undefined;
 
 function Harness() {
-  latest = useOtherWorkspaceSessions(enabled);
+  latest = useOtherWorkspaceSessions(
+    enabled,
+    pollIntervalMs,
+    shouldPollWorkspace,
+  );
   return null;
 }
 
@@ -101,6 +107,7 @@ describe('useOtherWorkspaceSessions', () => {
     // workspace-locked split).
     expect(latest.loading).toBe(false);
     expect(latest.notReadyCwds).toEqual([]);
+    expect(latest.erroredCwds).toEqual([]);
     expect(latest.queriedCwds).toEqual([]);
   });
 
@@ -150,6 +157,7 @@ describe('useOtherWorkspaceSessions', () => {
     await flush();
     // /b's session survives even though /c rejected.
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+    expect(latest.erroredCwds).toEqual(['/c']);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -337,6 +345,7 @@ describe('useOtherWorkspaceSessions', () => {
     await flush();
     // A fresh, complete page: absence can be proven.
     expect(latest.notReadyCwds).toEqual([]);
+    expect(latest.stale).toBe(false);
     // A failed refresh retains the page but marks it stale: it is no longer a
     // fresh answer from the daemon, so absence from it proves nothing.
     await act(async () => {
@@ -344,6 +353,7 @@ describe('useOtherWorkspaceSessions', () => {
     });
     await flush();
     expect(latest.notReadyCwds).toEqual(['/b']);
+    expect(latest.stale).toBe(true);
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
     warn.mockRestore();
   });
@@ -368,6 +378,51 @@ describe('useOtherWorkspaceSessions', () => {
       void latest.reload();
     });
     expect(latest.notReadyCwds).toEqual(['/b']);
+    expect(latest.stale).toBe(false);
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+  });
+
+  it('polls only workspaces permitted by shouldPollWorkspace and reacts to coverage changes', async () => {
+    vi.useFakeTimers();
+    try {
+      capabilities = {
+        workspaces: [
+          ws('/w', true, true),
+          ws('/b', false, true),
+          ws('/live', false, true),
+        ],
+      };
+      listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+        sessions: [session(`s-${cwd}`, cwd)],
+      }));
+      pollIntervalMs = 3000;
+      shouldPollWorkspace = (cwd) => cwd === '/live';
+
+      render();
+      await flush();
+      listWorkspaceSessionsPage.mockClear();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        listWorkspaceSessionsPage.mock.calls.map((call) => call[0]),
+      ).toEqual(['/live']);
+
+      // When /b loses coverage and becomes pollable, it starts polling too.
+      shouldPollWorkspace = () => true;
+      act(() => root!.render(<Harness />));
+      listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        new Set(listWorkspaceSessionsPage.mock.calls.map((call) => call[0])),
+      ).toEqual(new Set(['/b', '/live']));
+    } finally {
+      pollIntervalMs = undefined;
+      shouldPollWorkspace = undefined;
+      vi.useRealTimers();
+    }
   });
 });

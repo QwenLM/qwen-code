@@ -22,8 +22,9 @@ import {
   type ManagedSessionSkillGrantAuthorization,
 } from './managed-skill-activation.js';
 import type { ManagedExtensionPin } from './managed-extension-package.js';
+import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
@@ -47,8 +48,10 @@ import {
   parseManagedSessionEvent,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
+  type ManagedSessionHeader,
   type ManagedSessionKey,
 } from './managed-session-records.js';
 import type { ManagedSessionJsonValue } from './managed-session-inbox.js';
@@ -66,6 +69,8 @@ import {
   parseHostedRecoveryResource,
 } from './hosted-recovery-records.js';
 import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.js';
+import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
+import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
   parseManagedStatisticsEnvelope,
@@ -90,19 +95,52 @@ import {
   HOSTED_TOOL_RESULT_RESOURCE_LIMITS,
   type DurableToolResultResourceStore,
 } from './resource-tool-result-store.js';
+import type { ManagedRecoveryImage } from './managed-recovery-image.js';
+import {
+  restoreWithRecoveryImage,
+  type RecoveryImageDescriptor,
+  type RecoveryImageTracker,
+} from './http-managed-session-store-recovery-image.js';
 import {
   ManagedSessionCommitRejectedError,
   ManagedSessionIdempotencyConflictError,
   scanManagedSessionJournal,
+  scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
   type ManagedSessionCommitProof,
   type ManagedSessionCommittedTransaction,
   type ManagedSessionJournalHandle,
+  type ManagedSessionJournalLine,
   type ManagedSessionJournalScan,
   type ManagedSessionJournalStore,
+  type ManagedSessionParsedTransaction,
   type ManagedSessionResourceStore,
   type ManagedSessionWakeStamp,
 } from './managed-session-storage.js';
+import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
+  asArray,
+  asRecord,
+  boolean,
+  corrupt,
+  decodeBase64,
+  decodeLines,
+  decodeRecords,
+  digest,
+  nullableDigest,
+  nullableString,
+  parseRestoreHead,
+  parseWriterGrant,
+  readBoundedBody,
+  readBoundedStoreJson,
+  readHttpError,
+  safeCounter,
+  sha256,
+  string,
+  type RestoreHead,
+  type WriterGrant,
+} from './http-managed-session-store-wire.js';
 
 export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
   tenantHeader: 'X-Qwen-Tenant-Id',
@@ -117,9 +155,15 @@ export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
 
 const MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_SNAPSHOT_PAGE_BYTES = 16 * 1024 * 1024;
+// A restore reads its pages one after another; the store also cuts each at 8 MiB.
+const RESTORE_PAGE_LIMIT = 1_000;
 
 export function managedSessionInlineResourceBytes(kind: string): number {
-  if (kind === 'managed-checkpoint')
+  if (
+    kind === 'managed-checkpoint' ||
+    kind === 'managed-hook-plan' ||
+    kind === 'managed-hook-input'
+  )
     return MANAGED_SESSION_LIMITS.maxEventBytes;
   if (kind === 'managed-input') return MAX_ATTACHMENT_INPUT_BYTES;
   if (kind === 'managed-agent-skills') return 2 * 1024 * 1024;
@@ -161,6 +205,8 @@ export interface HttpManagedSessionStoreOptions {
    * without this flag.
    */
   readonly allowInsecureHttp?: boolean;
+  /** How recovery images are used: publish, shadow or read. Off if absent. */
+  readonly recoveryImages?: 'publish' | 'shadow' | 'read';
 }
 
 export interface ManagedSessionLifecycleAuthority {
@@ -216,9 +262,60 @@ export interface ManagedEventIngestRequest {
 
 export interface ManagedEventIngestReceipt {
   readonly cursor: number;
+  readonly deltaCursor?: number;
   readonly leaseRenewAfterMillis: number;
   /** The request recorded the Turn's terminal event. */
   readonly terminal: boolean;
+}
+
+export interface ManagedDeliverableRecordItem {
+  readonly title: string;
+  readonly kind?: string;
+  readonly storage?: string;
+  readonly source?: 'tool' | 'hook' | 'client';
+  readonly contentStatus?: 'none' | 'available' | 'oversized' | 'unavailable';
+  readonly description?: string;
+  readonly workspacePath?: string;
+  readonly managedId?: string;
+  readonly url?: string;
+  readonly mimeType?: string;
+  readonly sizeBytes?: number;
+  readonly metadata?: Record<string, string | number | boolean | null>;
+  readonly toolName?: string;
+  readonly toolCallId?: string;
+  readonly hookEventName?: string;
+  readonly updateOnly?: boolean;
+}
+
+export interface ManagedDeliverableRecord {
+  readonly id: string;
+  readonly revision: number;
+  readonly storage: string;
+  readonly content_status: string;
+  readonly workspace_path?: string;
+  readonly sha256?: string;
+  readonly size_bytes?: number;
+  readonly mime_type?: string;
+}
+
+export interface ManagedDeliverableStoreClient {
+  recordDeliverables(request: {
+    readonly promptId?: string;
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecordItem[];
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecord[];
+  }>;
+  uploadDeliverableContent(request: {
+    readonly deliverableId: string;
+    readonly body: Uint8Array | ReadableStream<Uint8Array>;
+    readonly expectedRevision?: number;
+    readonly sha256?: string;
+    readonly mimeType?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<ManagedDeliverableRecord>;
 }
 
 export interface HttpManagedSessionStores {
@@ -229,16 +326,21 @@ export interface HttpManagedSessionStores {
   /** Whether this control plane lets a background Session suspend behind the pull. */
   supportsRuntimeObservation(): boolean;
   supportsActionParking(): boolean;
+  /** Optional shorter idle delay (ms) advertised for Action parking. */
+  actionParkIdleMs?(): number | undefined;
   /** Whether a park certificate may share its seal with a background hold. */
   supportsBackgroundActionParking(): boolean;
   /** Whether a wake-started Turn's approval wait may park. */
   supportsWakeActionParking(): boolean;
   /** Whether a clean wake-sealed suspension may release its placement. */
   supportsSuspensionPlacementRelease(): boolean;
+  /** Whether events:ingest accepts anchored ephemeral text deltas. */
+  supportsEphemeralTextDeltas(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
   readonly resourceStore: ManagedSessionResourceStore;
   readonly publication: HttpToolPublicationOwner;
   readonly toolResultResources: DurableToolResultResourceStore;
+  readonly deliverables?: ManagedDeliverableStoreClient;
   readonly csiRetirement: {
     joinWriter(): Promise<void>;
     prepare(records: readonly unknown[]): Promise<{
@@ -257,6 +359,16 @@ export interface HttpManagedSessionStores {
    * requests too. An on-demand renewal for a commit still runs.
    */
   stopWriterRenewal(): void;
+  /** Pauses the renewal timer without fencing; `resumeWriterRenewal` re-arms it. */
+  pauseWriterRenewal(): void;
+  /**
+   * Clears a pause and renews at once; a writer whose boot lease lapsed is
+   * refused and re-acquires, and a transient failure is retried. False when
+   * the writer is fenced or closed.
+   */
+  resumeWriterRenewal(): Promise<boolean>;
+  /** The longest writer lease this client may hold, for gates that must outlast it. */
+  longestWriterLeaseMs(): number;
   quiesceOwnership(placement: HostedHarnessPlacement): Promise<void>;
   releaseOwnership(
     request: HostedHarnessReleaseRequest,
@@ -315,28 +427,7 @@ export interface HttpToolPublicationOwner {
   rememberAdmission(publicationId: string, ref: ManagedSessionDurableRef): void;
 }
 
-export class ManagedSessionStoreHttpError extends ManagedSessionRecordError {
-  constructor(
-    readonly status: number,
-    readonly remoteCode: string,
-    message: string,
-    readonly contentionExhausted?: boolean,
-    // The envelope's other scalar fields, such as the limit a refusal names.
-    readonly details?: Readonly<Record<string, string | number | boolean>>,
-    // The refusing store route ("POST /writers:renew", "GET /restore", …).
-    // The public message is shared across server predicates (review
-    // #14522), so the route travels in its own field.
-    readonly route?: string,
-  ) {
-    super(message);
-    this.name = 'ManagedSessionStoreHttpError';
-  }
-  // Sanitized writer-vs-store-head pairing captured at the moment of the
-  // refusal (review #14522), when the refusal carried that context.
-  writerRefusalContext?: string;
-}
-
-export class ManagedSessionStoreTransportError extends ManagedSessionRecordError {}
+export { ManagedSessionStoreHttpError, ManagedSessionStoreTransportError };
 
 /**
  * The fixed-interval /loop definition the internal `automations:create`
@@ -451,6 +542,15 @@ function parseAutomationPage(
  * reached the store. A retry is safe only against a proved head, which the
  * writer re-establishes after its lease lapses.
  */
+/** The Store refused this writer only because its boot's lease lapsed. */
+function isBootLapsed(error: unknown): boolean {
+  return (
+    error instanceof ManagedSessionStoreHttpError &&
+    error.status === 409 &&
+    error.remoteCode === 'managed_session_writer_boot_lapsed'
+  );
+}
+
 function isUncertainStoreFailure(error: unknown): boolean {
   return (
     (error instanceof ManagedSessionStoreHttpError &&
@@ -492,11 +592,13 @@ export function createHttpManagedSessionStores(
     supportsWakeDispatch: () => client.supportsWakeDispatch(),
     supportsRuntimeObservation: () => client.supportsRuntimeObservation(),
     supportsActionParking: () => client.supportsActionParking(),
+    actionParkIdleMs: () => client.actionParkIdleMs(),
     supportsBackgroundActionParking: () =>
       client.supportsBackgroundActionParking(),
     supportsWakeActionParking: () => client.supportsWakeActionParking(),
     supportsSuspensionPlacementRelease: () =>
       client.supportsSuspensionPlacementRelease(),
+    supportsEphemeralTextDeltas: () => client.supportsEphemeralTextDeltas(),
     journalStore: new HttpManagedSessionJournalStore(client),
     resourceStore: resources,
     publication: {
@@ -511,6 +613,11 @@ export function createHttpManagedSessionStores(
         client.publishToolResult(kind, bytes, resourceId),
       read: (ref) => client.readResource(ref),
     },
+    deliverables: {
+      recordDeliverables: (request) => client.recordDeliverables(request),
+      uploadDeliverableContent: (request) =>
+        client.uploadDeliverableContent(request),
+    },
     csiRetirement: {
       joinWriter: () => client.joinOriginalCsiWriter(),
       prepare: (records) => client.prepareOriginalCsiCommit(records),
@@ -520,6 +627,9 @@ export function createHttpManagedSessionStores(
     assertWritable: () => client.assertWritable(),
     stopLocal: () => client.stopLocal(),
     stopWriterRenewal: () => client.stopWriterRenewal(),
+    pauseWriterRenewal: () => client.pauseWriterRenewal(),
+    resumeWriterRenewal: () => client.resumeWriterRenewal(),
+    longestWriterLeaseMs: () => client.longestWriterLeaseMs(),
     quiesceOwnership: (placement) => client.quiesceOwnership(placement),
     releaseOwnership: (request) => client.releaseOwnership(request),
     ingestEvents: (request) => client.ingestEvents(request),
@@ -820,9 +930,12 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.lookupTransaction(operation, commandId);
   }
 
-  async appendTransaction(records: readonly unknown[]): Promise<void> {
+  async appendTransaction(
+    records: readonly unknown[],
+    parsed?: ManagedSessionParsedTransaction,
+  ): Promise<void> {
     try {
-      await this.client.appendTransaction(records);
+      await this.client.appendTransaction(records, parsed);
     } catch (error) {
       if (
         !(error instanceof ManagedSessionCommitRejectedError) &&
@@ -839,6 +952,10 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     >[0],
   ): Promise<ManagedSessionActivationLease | undefined> {
     return this.client.renewActivation(request);
+  }
+
+  bootLeaseDurationMs(): number | undefined {
+    return this.client.bootLeaseMs();
   }
 
   async settleAppend(): Promise<'landed' | 'absent'> {
@@ -869,10 +986,11 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.blockRecovery(request);
   }
 
-  seal(
+  async seal(
     _commit?: ManagedSessionCommitProof,
     wake?: ManagedSessionWakeStamp,
   ): Promise<void> {
+    await this.client.publishRecoveryImage();
     return this.client.seal(wake);
   }
 
@@ -926,6 +1044,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     string,
     { ref: ManagedSessionDurableRef; nested: ManagedSessionDurableRef[] }
   >();
+  private readonly cached = new VerifiedResourceCache();
   private client: ManagedSessionStoreHttpClient | undefined;
 
   bind(client: ManagedSessionStoreHttpClient): void {
@@ -978,12 +1097,19 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       requireSameRef(staged.ref, validated);
       return Buffer.from(staged.bytes);
     }
+    const cached = this.cached.get(validated.resourceId);
+    if (cached !== undefined) {
+      requireSameRef(cached.ref, validated);
+      return Buffer.from(cached.bytes);
+    }
     if (this.client === undefined) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session resource store is not bound.',
       );
     }
-    return this.client.readResource(validated);
+    const bytes = await this.client.readResource(validated);
+    this.cached.set(validated, bytes);
+    return bytes;
   }
 
   async readMessageBodies(
@@ -995,31 +1121,86 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         'resource',
       ),
     );
-    if (
-      this.client &&
-      validated.length > 1 &&
-      validated.length <= MANAGED_MESSAGE_READ_BATCH_SIZE &&
-      validated.every(
-        (ref) =>
-          ref.kind === MANAGED_MESSAGE_KIND &&
-          ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES &&
-          !this.staged.has(ref.resourceId),
-      ) &&
-      new Set(validated.map((ref) => ref.resourceId)).size === validated.length
-    ) {
-      const bodies = await this.client.readMessageBatch(validated);
-      if (bodies) return bodies;
+    const results = new Array<Buffer | undefined>(validated.length);
+    const missingById = new Map<
+      string,
+      { ref: ManagedSessionDurableRef; indices: number[] }
+    >();
+    let allMissingBatchable = Boolean(this.client);
+    for (let i = 0; i < validated.length; i++) {
+      const ref = validated[i]!;
+      const staged = this.staged.get(ref.resourceId);
+      if (staged !== undefined) {
+        requireSameRef(staged.ref, ref);
+        results[i] = Buffer.from(staged.bytes);
+        continue;
+      }
+      const cached = this.cached.get(ref.resourceId);
+      if (cached !== undefined) {
+        requireSameRef(cached.ref, ref);
+        results[i] = Buffer.from(cached.bytes);
+        continue;
+      }
+      const existing = missingById.get(ref.resourceId);
+      if (existing !== undefined) {
+        requireSameRef(existing.ref, ref);
+        existing.indices.push(i);
+      } else {
+        missingById.set(ref.resourceId, { ref, indices: [i] });
+        if (
+          ref.kind !== MANAGED_MESSAGE_KIND ||
+          ref.byteLength > MANAGED_MESSAGE_INLINE_BYTES
+        ) {
+          allMissingBatchable = false;
+        }
+      }
     }
-    const bodies: Buffer[] = [];
-    for (const ref of validated) bodies.push(await this.read(ref));
-    return bodies;
+    if (missingById.size === 0) {
+      return results as Buffer[];
+    }
+    if (
+      allMissingBatchable &&
+      this.client &&
+      missingById.size > 1 &&
+      missingById.size <= MANAGED_MESSAGE_READ_BATCH_SIZE
+    ) {
+      const entries = [...missingById.values()];
+      const bodies = await this.client.readMessageBatch(
+        entries.map((entry) => entry.ref),
+      );
+      if (bodies) {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]!;
+          const body = bodies[i]!;
+          this.cached.set(entry.ref, body);
+          results[entry.indices[0]!] = body;
+          for (let j = 1; j < entry.indices.length; j++) {
+            results[entry.indices[j]!] = Buffer.from(body);
+          }
+        }
+        return results as Buffer[];
+      }
+    }
+    for (const entry of missingById.values()) {
+      const body = await this.read(entry.ref);
+      results[entry.indices[0]!] = body;
+      for (let j = 1; j < entry.indices.length; j++) {
+        results[entry.indices[j]!] = Buffer.from(body);
+      }
+    }
+    return results as Buffer[];
   }
 
-  // Existence probe for the commit-side closure walk: a staged resource is
-  // present; a persisted one is present unless the store answers 404. Any other
-  // failure stays fatal (R6-1).
+  // Existence probe for the commit-side closure walk: a staged or cached
+  // resource is present; a persisted one is present unless the store answers
+  // 404. Any other failure stays fatal (R6-1).
   private async has(ref: ManagedSessionDurableRef): Promise<boolean> {
     if (this.staged.has(ref.resourceId)) return true;
+    const cached = this.cached.peek(ref.resourceId);
+    if (cached !== undefined) {
+      requireSameRef(cached.ref, ref);
+      return true;
+    }
     try {
       await this.read(ref);
       return true;
@@ -1062,15 +1243,18 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
           ref.kind === CHECKPOINT_HISTORY_KIND
             ? nested.filter((child) => this.staged.has(child.resourceId))
             : nested;
-        for (const child of children) {
+        const present = await Promise.all(
+          children.map(async (child) =>
+            LEGACY_EXTENSION_CLOSURE_KINDS.has(child.kind)
+              ? await this.has(child)
+              : true,
+          ),
+        );
+        for (let i = 0; i < children.length; i++) {
           // A re-staged legacy bundle may name a contributions child (or part)
           // that was never uploaded; degrade it like the persisted arm (R7-1).
-          if (
-            LEGACY_EXTENSION_CLOSURE_KINDS.has(child.kind) &&
-            !(await this.has(child))
-          )
-            continue;
-          pending.push(child);
+          if (!present[i]) continue;
+          pending.push(children[i]!);
         }
       } else if (
         ref.kind !== CHECKPOINT_HISTORY_KIND &&
@@ -1081,17 +1265,20 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         const children =
           known?.nested ?? collectNestedResourceRefs(ref, await this.read(ref));
         this.remember(ref, children);
-        for (const nested of children) {
+        const present = await Promise.all(
+          children.map(async (nested) =>
+            LEGACY_EXTENSION_CLOSURE_KINDS.has(nested.kind)
+              ? await this.has(nested)
+              : true,
+          ),
+        );
+        for (let i = 0; i < children.length; i++) {
           // A legacy bundle may name a contributions child (or part) that was
           // never staged — the commit-side counterpart of the read-side
           // tolerance (R6-1 / R7-1). Drop only an absent one from the closure;
           // a present or conflicting one stays fatal.
-          if (
-            LEGACY_EXTENSION_CLOSURE_KINDS.has(nested.kind) &&
-            !(await this.has(nested))
-          )
-            continue;
-          pending.push(nested);
+          if (!present[i]) continue;
+          pending.push(children[i]!);
         }
       }
     }
@@ -1114,8 +1301,11 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   releaseCommitted(refs: readonly ManagedSessionDurableRef[]): void {
     for (const ref of refs) {
       const staged = this.staged.get(ref.resourceId);
-      if (staged?.nested !== undefined)
-        this.remember(staged.ref, staged.nested);
+      if (staged !== undefined) {
+        this.cached.set(staged.ref, staged.bytes);
+        if (staged.nested !== undefined)
+          this.remember(staged.ref, staged.nested);
+      }
       this.staged.delete(ref.resourceId);
     }
   }
@@ -1123,6 +1313,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   clear(): void {
     this.staged.clear();
     this.known.clear();
+    this.cached.clear();
   }
 
   private remember(
@@ -1134,37 +1325,6 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     if (this.known.size > KNOWN_RESOURCE_LIMIT)
       this.known.delete(this.known.keys().next().value!);
   }
-}
-
-interface WriterGrant {
-  readonly activationLeaseRenewal: boolean;
-  readonly wakeDispatch: boolean;
-  readonly runtimeObservation: boolean;
-  readonly actionParking: boolean;
-  readonly backgroundActionParking: boolean;
-  readonly wakeActionParking: boolean;
-  readonly suspensionPlacementRelease: boolean;
-  readonly activationLease?: ManagedSessionActivationLease;
-  readonly writerGeneration: number;
-  readonly leaseUntil: number;
-  readonly journalRevision: number;
-  readonly committedSequence: number;
-  readonly lastCommitDigest: string | null;
-  readonly activationEpoch: number;
-}
-
-interface RestoreHead {
-  readonly activationLease?: ManagedSessionActivationLease;
-  readonly state: string;
-  readonly writerGeneration: number;
-  readonly journalRevision: number;
-  readonly committedSequence: number;
-  readonly lastCommitDigest: string | null;
-  readonly activationEpoch: number;
-  readonly latestCheckpointResourceId: string | null;
-  readonly compactedThroughRevision: number;
-  readonly recoveryStatus: string;
-  readonly recoveryDetailCode: string | null;
 }
 
 interface NativeSnapshotManifest {
@@ -1222,6 +1382,10 @@ class ManagedSessionStoreHttpClient {
     return this.grant?.actionParking === true;
   }
 
+  actionParkIdleMs(): number | undefined {
+    return this.grant?.actionParkIdleMs;
+  }
+
   supportsBackgroundActionParking(): boolean {
     return this.grant?.backgroundActionParking === true;
   }
@@ -1234,9 +1398,13 @@ class ManagedSessionStoreHttpClient {
     return this.grant?.suspensionPlacementRelease === true;
   }
 
+  supportsEphemeralTextDeltas(): boolean {
+    return this.grant?.ephemeralTextDeltas === true;
+  }
+
   readonly sessionKey: ManagedSessionKey;
   private readonly baseUrl: string;
-  private readonly writerId: string;
+  readonly writerId: string;
   private readonly writerToken: string;
   private readonly leaseDurationMs: number;
   private readonly requestTimeoutMs: number;
@@ -1257,6 +1425,14 @@ class ManagedSessionStoreHttpClient {
   private renewingAuthority?: ManagedSessionLifecycleAuthority;
   private renewTimer: NodeJS.Timeout | undefined;
   private renewalStopped = false;
+  /** The work poll stalled; unlike renewalStopped this is no fence. */
+  private renewalPaused = false;
+  private longestLeaseMs: number;
+  /**
+   * The lease the current grant was issued for, which paces its renewals: a
+   * grant may advertise the boot lease while it still carries a shorter one.
+   */
+  private grantedLeaseMs: number;
   private retirementJoin?: Promise<void>;
   private readonly writerRenewalFailures: unknown[] = [];
   private messageBatchUnavailable = false;
@@ -1315,13 +1491,14 @@ class ManagedSessionStoreHttpClient {
     promptId: string,
     initialOnly?: boolean,
   ): Promise<ManagedQueuedUserMessage[]> {
-    await this.assertWritable();
+    // The claim itself checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     let value: unknown;
     try {
       value = await this.json('/user-messages:claim', 'POST', {
         workspaceId: this.sessionKey.workspaceId,
         writerId: this.writerId,
-        writerGeneration: this.grant!.writerGeneration,
+        writerGeneration: this.requireGrant().writerGeneration,
         promptId,
         initialOnly: initialOnly ?? false,
       });
@@ -1658,6 +1835,8 @@ class ManagedSessionStoreHttpClient {
     });
   }
   private readonly publicationAdmissions = new Map<string, string>();
+  private readonly recoveryImages: HttpManagedSessionStoreOptions['recoveryImages'];
+  private images: RecoveryImageTracker | undefined;
   private readonly revisionAnchors: Array<{
     readonly firstSequence: number;
     readonly journalRevision: number;
@@ -1711,6 +1890,8 @@ class ManagedSessionStoreHttpClient {
       );
     }
     this.leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
+    this.longestLeaseMs = this.leaseDurationMs;
+    this.grantedLeaseMs = this.leaseDurationMs;
     if (
       !Number.isInteger(this.leaseDurationMs) ||
       this.leaseDurationMs <
@@ -1751,7 +1932,8 @@ class ManagedSessionStoreHttpClient {
       );
     }
     this.baseUrl = parsed.toString().replace(/\/$/, '');
-    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.fetchFn = options.fetchFn ?? managedSessionStoreFetch;
+    this.recoveryImages = options.recoveryImages;
   }
 
   async acquireWriter(): Promise<void> {
@@ -1775,6 +1957,7 @@ class ManagedSessionStoreHttpClient {
       }),
     );
     this.grant = grant;
+    this.grantedLeaseMs = this.leaseDurationMs;
     // Sanitized writer-grant observation (review #14522): the boot id and
     // generation, never the lease token.
     debugLogger.debug(
@@ -1785,15 +1968,15 @@ class ManagedSessionStoreHttpClient {
 
   async readJournal(maxBytes?: number): Promise<ManagedSessionJournalScan> {
     await this.ensureWriter();
+    const mode = maxBytes === undefined ? this.recoveryImages : undefined;
     const response = asRecord(
       await this.json(
-        `/restore?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&includeNativeSnapshot=true`,
+        `/restore?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&includeNativeSnapshot=true${mode ? '&includeRecoveryImage=true' : ''}`,
         'GET',
       ),
       'restore head',
     );
     const head = parseRestoreHead(response);
-    const usesSnapshot = response['nativeSnapshot'] != null;
     this.requireHeadMatchesGrant(head);
     // Sanitized grant/head pair (review #14522): a restored head that
     // matches the acquired writer generation proves the previous boot's
@@ -1802,13 +1985,31 @@ class ManagedSessionStoreHttpClient {
     debugLogger.debug(
       `Managed Session Store restore head matches grant: session=${this.sessionKey.sessionId} writerId=${this.writerId} acquiredWriterGeneration=${this.requireGrant().writerGeneration} headGeneration=${head.writerGeneration} journalRevision=${head.journalRevision} committedSequence=${head.committedSequence} state=${head.state}`,
     );
+    this.images = undefined;
+    if (mode === undefined) return this.replayJournal(head, response, maxBytes);
+    const restored = await restoreWithRecoveryImage(this, mode, head, response);
+    this.images = restored.tracker;
+    return restored.scan;
+  }
+
+  async replayJournal(
+    head: RestoreHead,
+    response: Record<string, unknown>,
+    maxBytes: number | undefined,
+    image?: ManagedRecoveryImage,
+  ): Promise<ManagedSessionJournalScan> {
+    const usesSnapshot = response['nativeSnapshot'] != null;
+    const chained = usesSnapshot || image !== undefined;
     const chunks: Buffer[] = [];
-    this.revisionAnchors.length = 0;
-    let afterRevision = 0;
-    let activationEpoch = 0;
-    let committedSequence = 0;
-    let lastCommitDigest: string | null = null;
-    let latestCheckpointResourceId: string | null = null;
+    const lines: ManagedSessionJournalLine[] = [];
+    this.revisionAnchors.splice(0, Infinity, ...(image?.anchors ?? []));
+    const start = image?.binding;
+    let afterRevision = start?.coveredJournalRevision ?? 0;
+    let activationEpoch = start?.activationEpoch ?? 0;
+    let committedSequence = start?.committedSequence ?? 0;
+    let lastCommitDigest = start?.lastCommitDigest ?? null;
+    let latestCheckpointResourceId = start?.latestCheckpointResourceId ?? null;
+    const intern = createManagedSessionEventInterner(this.sessionKey);
     const append = (value: unknown): TransactionDescriptor => {
       const transaction = parseStoredTransaction(value);
       if (
@@ -1827,15 +2028,16 @@ class ManagedSessionStoreHttpClient {
       ) {
         throw corrupt('transaction bytes do not match their metadata.');
       }
-      const descriptor = describeTransaction(
-        decodeRecords(bytes),
+      const decoded = decodeLines(bytes, intern);
+      const descriptor = describeDecodedTransaction(
+        decoded,
         bytes,
         activationEpoch,
         this.sessionKey,
       );
       requireStoredTransactionMatches(transaction, descriptor);
       if (
-        usesSnapshot &&
+        chained &&
         (transaction.previousCommitDigest !== lastCommitDigest ||
           (afterRevision === 0
             ? transaction.operation !== 'session.create' ||
@@ -1843,7 +2045,9 @@ class ManagedSessionStoreHttpClient {
             : transaction.operation === 'session.create' ||
               transaction.firstSequence !== committedSequence + 1))
       ) {
-        throw corrupt('snapshot transaction chain is discontinuous.');
+        throw corrupt(
+          `${image ? 'recovery image' : 'snapshot'} transaction chain is discontinuous.`,
+        );
       }
       activationEpoch = descriptor.activationEpoch;
       committedSequence = transaction.lastSequence;
@@ -1851,6 +2055,7 @@ class ManagedSessionStoreHttpClient {
       latestCheckpointResourceId =
         descriptor.latestCheckpointResourceId ?? latestCheckpointResourceId;
       chunks.push(bytes);
+      for (const line of decoded) lines.push(line);
       afterRevision = transaction.journalRevision;
       this.recordRevisionAnchor(
         transaction.firstSequence,
@@ -1877,8 +2082,8 @@ class ManagedSessionStoreHttpClient {
     while (afterRevision < head.journalRevision) {
       await this.ensureWriter();
       const limit = usesSnapshot
-        ? Math.min(100, head.journalRevision - afterRevision)
-        : 100;
+        ? Math.min(RESTORE_PAGE_LIMIT, head.journalRevision - afterRevision)
+        : RESTORE_PAGE_LIMIT;
       const page = asRecord(
         await this.json(
           `/transactions?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&afterRevision=${afterRevision}&limit=${limit}`,
@@ -1902,18 +2107,20 @@ class ManagedSessionStoreHttpClient {
         throw corrupt('transaction page ended before the journal head.');
       }
     }
-    const bytes = Buffer.concat(chunks);
-    const scan = scanManagedSessionJournal(
-      bytes,
-      this.sessionKey,
-      usesSnapshot ? undefined : maxBytes,
-    );
+    const scan =
+      usesSnapshot || maxBytes === undefined
+        ? scanManagedSessionJournalLines(lines, this.sessionKey, image?.scan)
+        : scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          );
     if (
       (usesSnapshot || maxBytes === undefined) &&
       (scan.committed !== head.committedSequence ||
         scan.lastMarkerDigest !== head.lastCommitDigest ||
         (scan.activation?.epoch ?? 0) !== head.activationEpoch ||
-        (usesSnapshot &&
+        (chained &&
           latestCheckpointResourceId !== head.latestCheckpointResourceId))
     ) {
       throw corrupt('journal bytes do not match the durable head.');
@@ -1945,7 +2152,11 @@ class ManagedSessionStoreHttpClient {
     };
     const result =
       usesSnapshot && maxBytes !== undefined
-        ? scanManagedSessionJournal(bytes, this.sessionKey, maxBytes)
+        ? scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          )
         : scan;
     return maxBytes === undefined
       ? applyActivationLease(result, head.activationLease)
@@ -2187,12 +2398,13 @@ class ManagedSessionStoreHttpClient {
       }
       await this.ensureWriter();
       const grant = this.requireGrant();
+      const leaseMillis = this.leaseMs();
       const renewed = parseWriterGrant(
         await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
-          leaseMillis: this.leaseDurationMs,
+          leaseMillis,
           activation,
         }),
       );
@@ -2206,6 +2418,7 @@ class ManagedSessionStoreHttpClient {
       )
         throw corrupt('activation renewal changed the journal head.');
       this.grant = renewed;
+      this.grantedLeaseMs = leaseMillis;
       this.scheduleRenewal();
       return renewed.activationLease;
     } catch (error) {
@@ -2225,6 +2438,7 @@ class ManagedSessionStoreHttpClient {
         throw new ManagedSessionCommitRejectedError(error);
       if (
         isUncertainStoreFailure(error) ||
+        isBootLapsed(error) ||
         (!reacquiring &&
           this.requireGrant().leaseUntil <= Date.now() &&
           error instanceof ManagedSessionStoreHttpError &&
@@ -2436,7 +2650,10 @@ class ManagedSessionStoreHttpClient {
     return snapshot;
   }
 
-  async appendTransaction(records: readonly unknown[]): Promise<void> {
+  async appendTransaction(
+    records: readonly unknown[],
+    parsed?: ManagedSessionParsedTransaction,
+  ): Promise<void> {
     if (this.pendingAppend !== undefined) await this.settleAppend();
     try {
       await this.ensureWriter();
@@ -2465,7 +2682,7 @@ class ManagedSessionStoreHttpClient {
       publicationId,
       commitBody,
       needsVersionTwo,
-    } = await this.commitBody(records, grant);
+    } = await this.commitBody(records, grant, parsed);
     let committed: unknown;
     // One contention budget shared by the whole commit: the guard retries
     // inside json() and publicationRequest() stop at this deadline and each
@@ -2569,7 +2786,7 @@ class ManagedSessionStoreHttpClient {
         const unsettled =
           !contentionSpent &&
           (isUncertainStoreFailure(error) ||
-            (grant.leaseUntil <= Date.now() &&
+            ((grant.leaseUntil <= Date.now() || isBootLapsed(error)) &&
               error instanceof ManagedSessionStoreHttpError &&
               error.status === 409));
         if (
@@ -2651,9 +2868,42 @@ class ManagedSessionStoreHttpClient {
       activationEpoch: descriptor.activationEpoch,
     };
     this.recordRevisionAnchor(descriptor.firstSequence, revision);
+    this.images?.append(records, recordBytes, descriptor, revision, parsed);
     this.resources.releaseCommitted(commitResources);
     for (const ref of descriptor.refs)
       this.publicationAdmissions.delete(ref.resourceId);
+  }
+
+  /** Publishes a recovery image of the head just before the writer seals. */
+  async publishRecoveryImage(): Promise<void> {
+    if (
+      !this.sealed &&
+      !this.locallyStopped &&
+      !this.ownershipRelease &&
+      !this.retirementJoin &&
+      this.pendingAppend === undefined
+    )
+      await this.images?.publish(this, this.grant, this.revisionAnchors);
+  }
+
+  async readRecoveryImage(
+    descriptor: RecoveryImageDescriptor,
+  ): Promise<Buffer> {
+    await this.ensureWriter();
+    const path = `/recovery-images/${encodeURIComponent(descriptor.imageId)}?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}`;
+    return this.withRetry(true, 'GET', path, async (timeoutMs) =>
+      readBoundedBody(
+        await this.request(
+          path,
+          'GET',
+          undefined,
+          timeoutMs,
+          'application/octet-stream, application/json',
+        ),
+        descriptor.byteLength,
+        'recovery image',
+      ),
+    );
   }
 
   /**
@@ -2719,6 +2969,7 @@ class ManagedSessionStoreHttpClient {
           pending.descriptor.firstSequence,
           head.journalRevision,
         );
+        this.images = undefined;
         this.pendingAppend = undefined;
         this.adoptHead(head);
         return 'landed';
@@ -2740,7 +2991,9 @@ class ManagedSessionStoreHttpClient {
           reacquired = true;
           continue;
         }
-        if (isUncertainStoreFailure(error))
+        // A boot that has not polled again refuses the re-acquisition too;
+        // the settlement waits for it instead of fencing the log.
+        if (isUncertainStoreFailure(error) || isBootLapsed(error))
           throw new ManagedSessionAppendUnsettledError(asError(error));
         throw error;
       }
@@ -2763,14 +3016,27 @@ class ManagedSessionStoreHttpClient {
     this.scheduleRenewal();
   }
 
-  private async commitBody(records: readonly unknown[], grant: WriterGrant) {
+  private async commitBody(
+    records: readonly unknown[],
+    grant: WriterGrant,
+    parsed?: ManagedSessionParsedTransaction,
+  ) {
     const recordBytes = encodeRecords(records);
-    const descriptor = describeTransaction(
-      records,
-      recordBytes,
-      grant.activationEpoch,
-      this.sessionKey,
-    );
+    const descriptor =
+      parsed === undefined
+        ? describeTransaction(
+            records,
+            recordBytes,
+            grant.activationEpoch,
+            this.sessionKey,
+          )
+        : describeParsedTransaction(
+            records,
+            parsed,
+            recordBytes,
+            grant.activationEpoch,
+            this.sessionKey,
+          );
     if (descriptor.previousCommitDigest !== grant.lastCommitDigest) {
       throw new ManagedSessionRecordError(
         'the transaction does not extend the HTTP journal head.',
@@ -3089,6 +3355,7 @@ class ManagedSessionStoreHttpClient {
             'X-Qwen-Managed-Writer-Generation': String(
               this.requireGrant().writerGeneration,
             ),
+            ...getInternalTracePropagationHeaders(),
             ...(token ? { 'X-Qwen-Tool-Publication-Token': token } : {}),
           },
           ...(readOnly ? {} : { body: JSON.stringify(body) }),
@@ -3097,6 +3364,8 @@ class ManagedSessionStoreHttpClient {
         });
         if (!response.ok) {
           const error = await readHttpError(response);
+          if (error.code === 'managed_session_writer_boot_lapsed')
+            this.expireGrant();
           // Record the refusing route alongside the code (review #14522):
           // the public message is shared across server predicates, so the
           // route must travel in its own field, not the printable text.
@@ -3173,35 +3442,7 @@ class ManagedSessionStoreHttpClient {
         timeoutMs,
         'application/octet-stream, application/json',
       );
-      if (!response.body) throw corrupt('resource response has no body.');
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let length = 0;
-      try {
-        while (true) {
-          let chunk: ReadableStreamReadResult<Uint8Array>;
-          try {
-            chunk = await reader.read();
-          } catch (error) {
-            if (error instanceof TypeError || error instanceof DOMException) {
-              throw new ManagedSessionStoreTransportError(
-                `Managed Session Store response failed: ${error.message}.`,
-              );
-            }
-            throw error;
-          }
-          if (chunk.done) break;
-          length += chunk.value.byteLength;
-          if (length > ref.byteLength) {
-            await reader.cancel();
-            throw corrupt('resource response exceeds its declared length.');
-          }
-          chunks.push(chunk.value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      const bytes = Buffer.concat(chunks);
+      const bytes = await readBoundedBody(response, ref.byteLength, 'resource');
       if (
         response.headers.get('X-Qwen-Resource-Kind') !== ref.kind ||
         response.headers.get('X-Qwen-Resource-Schema-Version') !==
@@ -3332,6 +3573,188 @@ class ManagedSessionStoreHttpClient {
     );
     requireSameRef(receipt, ref);
     return ref;
+  }
+
+  async recordDeliverables(request: {
+    readonly promptId?: string;
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecordItem[];
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecord[];
+  }> {
+    if (request.deliverables.length === 0) {
+      return { deliverables: [] };
+    }
+    request.signal?.throwIfAborted();
+    await this.ensureWriter();
+    const grant = this.requireGrant();
+    const payload = asRecord(
+      await this.json(
+        '/deliverables:record',
+        'POST',
+        {
+          workspaceId: this.sessionKey.workspaceId,
+          writerId: this.writerId,
+          writerGeneration: grant.writerGeneration,
+          ...(request.promptId ? { promptId: request.promptId } : {}),
+          ...(request.turnId ? { turnId: request.turnId } : {}),
+          deliverables: request.deliverables,
+        },
+        undefined,
+        undefined,
+        request.signal,
+      ),
+      'deliverable record response',
+    );
+    const items = asArray(payload['deliverables'], 'deliverables');
+    const deliverables = items.map((entry) => parseDeliverableRecord(entry));
+    const turnId =
+      typeof payload['turnId'] === 'string' && payload['turnId'].length > 0
+        ? payload['turnId']
+        : undefined;
+    return { ...(turnId ? { turnId } : {}), deliverables };
+  }
+
+  async uploadDeliverableContent(request: {
+    readonly deliverableId: string;
+    readonly body: Uint8Array | ReadableStream<Uint8Array>;
+    readonly expectedRevision?: number;
+    readonly sha256?: string;
+    readonly mimeType?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<ManagedDeliverableRecord> {
+    request.signal?.throwIfAborted();
+    if (this.ownershipRelease) {
+      throw corrupt('ownership release has fenced this writer.');
+    }
+    if (this.locallyStopped) {
+      throw new ManagedSessionRecordError(
+        'the HTTP Managed Session writer is locally stopped.',
+      );
+    }
+    await this.ensureWriter();
+    request.signal?.throwIfAborted();
+    const grant = this.requireGrant();
+    const query = new URLSearchParams({
+      workspaceId: this.sessionKey.workspaceId,
+      writerId: this.writerId,
+      writerGeneration: String(grant.writerGeneration),
+    });
+    if (request.expectedRevision !== undefined) {
+      query.set('expectedRevision', String(request.expectedRevision));
+    }
+    if (request.sha256) {
+      query.set('sha256', request.sha256);
+    }
+    if (request.mimeType) {
+      query.set('mimeType', request.mimeType);
+    }
+    const routePath = `/deliverables/${encodeURIComponent(request.deliverableId)}/content:upload`;
+    const isStream = !(request.body instanceof Uint8Array);
+    const budgetMs = Math.max(this.requestTimeoutMs, 120_000);
+    const deadline = Date.now() + budgetMs;
+    const uploadOnce = async (
+      attemptTimeoutMs: number,
+    ): Promise<ManagedDeliverableRecord> => {
+      request.signal?.throwIfAborted();
+      const timeoutSignal = AbortSignal.timeout(Math.max(1, attemptTimeoutMs));
+      const signal = request.signal
+        ? AbortSignal.any([request.signal, timeoutSignal])
+        : timeoutSignal;
+      let response: Response;
+      try {
+        const init: RequestInit & { duplex?: 'half' } = {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/octet-stream',
+            [HTTP_MANAGED_SESSION_STORE_CONTRACT.tenantHeader]:
+              this.sessionKey.tenantId,
+            [HTTP_MANAGED_SESSION_STORE_CONTRACT.writerTokenHeader]:
+              this.writerToken,
+            ...(this.lifecycleAuthority
+              ? {
+                  'X-Qwen-Lifecycle-Operation-Id':
+                    this.lifecycleAuthority.operationId,
+                  'X-Qwen-Lifecycle-Claim-Generation': String(
+                    this.lifecycleAuthority.claimGeneration,
+                  ),
+                }
+              : {}),
+            ...getInternalTracePropagationHeaders(),
+          },
+          body: request.body as BodyInit,
+          signal,
+          ...(isStream ? { duplex: 'half' } : {}),
+        };
+        response = await this.fetchFn(
+          `${this.sessionUrl()}${routePath}?${query.toString()}`,
+          init,
+        );
+      } catch (error) {
+        throw new ManagedSessionStoreTransportError(
+          `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}.`,
+        );
+      }
+      if (!response.ok) {
+        const error = await readHttpError(response);
+        if (error.code === 'managed_session_writer_boot_lapsed')
+          this.expireGrant();
+        throw new ManagedSessionStoreHttpError(
+          response.status,
+          error.code,
+          error.message,
+          undefined,
+          error.details,
+          `POST ${routePath}`,
+        );
+      }
+      if (response.headers.get('Cache-Control') !== 'no-store') {
+        throw corrupt(
+          'Managed Session Store response is missing Cache-Control: no-store.',
+        );
+      }
+      let json: unknown;
+      try {
+        json = await response.json();
+      } catch (error) {
+        throw corrupt(
+          `Managed Session Store returned invalid JSON: ${error instanceof Error ? error.message : String(error)}.`,
+        );
+      }
+      const envelope = asRecord(json, 'deliverable upload response');
+      return parseDeliverableRecord(envelope['deliverable']);
+    };
+    if (isStream) {
+      return await uploadOnce(budgetMs);
+    }
+    let attempt = 0;
+    for (;;) {
+      attempt++;
+      try {
+        return await uploadOnce(Math.max(1, deadline - Date.now()));
+      } catch (error) {
+        if (request.signal?.aborted) throw error;
+        const contended =
+          error instanceof ManagedSessionStoreHttpError &&
+          error.status === 503 &&
+          (error.remoteCode === 'tenant_guard_contended' ||
+            error.remoteCode === 'deliverable_upload_busy');
+        if (contended && deadline - Date.now() > 250) {
+          const delayMs = Math.min(250 * Math.min(attempt, 4), 1000);
+          debugLogger.debug(
+            `Managed Session Store POST ${routePath} attempt ${attempt} returned 503 ${error.remoteCode}; retrying in ${delayMs}ms.`,
+          );
+          await sleepAbortable(delayMs, request.signal);
+          if (request.signal?.aborted) throw error;
+          continue;
+        }
+        throw error;
+      }
+    }
   }
 
   async blockRecovery(request: {
@@ -3466,6 +3889,11 @@ class ManagedSessionStoreHttpClient {
     );
     return {
       cursor: safeCounter(receipt['cursor'], 'cursor'),
+      ...(receipt['deltaCursor'] == null
+        ? {}
+        : {
+            deltaCursor: safeCounter(receipt['deltaCursor'], 'deltaCursor'),
+          }),
       leaseRenewAfterMillis: safeCounter(
         receipt['leaseRenewAfterMillis'],
         'leaseRenewAfterMillis',
@@ -3602,6 +4030,79 @@ class ManagedSessionStoreHttpClient {
     this.stopRenewal();
   }
 
+  pauseWriterRenewal(): void {
+    this.renewalPaused = true;
+    this.stopRenewal();
+  }
+
+  async resumeWriterRenewal(): Promise<boolean> {
+    this.renewalPaused = false;
+    const grant = this.grant;
+    if (
+      grant === undefined ||
+      this.renewalStopped ||
+      this.sealed ||
+      this.locallyStopped ||
+      this.ownershipRelease ||
+      this.retirementJoin
+    )
+      return false;
+    try {
+      if (grant.leaseUntil > Date.now()) {
+        try {
+          await this.renewWriter();
+          return true;
+        } catch (error) {
+          if (!isBootLapsed(error)) throw error;
+        }
+      }
+      await this.reacquireWriter();
+    } catch (error) {
+      // A transient failure leaves the retry to the renewal timer and to the
+      // activation renewal, which re-acquires a lapsed writer itself.
+      if (!isUncertainStoreFailure(error)) throw error;
+      this.scheduleRenewal(true);
+    }
+    return true;
+  }
+
+  longestWriterLeaseMs(): number {
+    return this.longestLeaseMs;
+  }
+
+  /**
+   * The lease an activation claims while the grant carries a boot lease.
+   * Only lengthens leases configured at or above the 60 s default; a shorter
+   * configured `leaseDurationMs` asks for a tighter expiry bound than the 60 s
+   * boot lease provides.
+   */
+  bootLeaseMs(): number | undefined {
+    return this.grant?.bootLease === true &&
+      this.leaseDurationMs >= DEFAULT_LEASE_DURATION_MS
+      ? HTTP_MANAGED_SESSION_STORE_CONTRACT.maximumLeaseDurationMs
+      : undefined;
+  }
+
+  /**
+   * The lease this writer asks for: the longest one while its grant carries a
+   * boot lease, otherwise the configured one.
+   */
+  private leaseMs(): number {
+    const lease = this.bootLeaseMs() ?? this.leaseDurationMs;
+    this.longestLeaseMs = Math.max(this.longestLeaseMs, lease);
+    return lease;
+  }
+
+  /**
+   * A boot-lapse refusal spends the grant as a lapsed lease would, so every
+   * lapsed-lease path re-acquires once the boot polls again.
+   */
+  private expireGrant(): void {
+    if (this.grant === undefined) return;
+    this.grant = { ...this.grant, leaseUntil: 0 };
+    this.stopRenewal();
+  }
+
   private async ensureWriter(): Promise<void> {
     if (this.ownershipRelease)
       throw corrupt('ownership release has fenced this writer.');
@@ -3612,7 +4113,7 @@ class ManagedSessionStoreHttpClient {
     if (this.acquirePromise !== undefined)
       await this.acquirePromise.catch(() => undefined);
     const grant = this.requireGrant();
-    if (grant.leaseUntil - Date.now() <= this.leaseDurationMs / 3) {
+    if (grant.leaseUntil - Date.now() <= this.grantedLeaseMs / 3) {
       await this.renewWriter();
     }
   }
@@ -3717,12 +4218,13 @@ class ManagedSessionStoreHttpClient {
       ? { ...this.lifecycleAuthority }
       : undefined;
     const renewal = (async () => {
+      const leaseMillis = this.leaseMs();
       const renewed = parseWriterGrant(
         await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
-          leaseMillis: this.leaseDurationMs,
+          leaseMillis,
         }),
       );
       if (renewed.writerGeneration !== grant.writerGeneration) {
@@ -3737,7 +4239,12 @@ class ManagedSessionStoreHttpClient {
         backgroundActionParking: renewed.backgroundActionParking,
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
+        ephemeralTextDeltas: renewed.ephemeralTextDeltas,
+        recoveryImages: renewed.recoveryImages,
+        bootLease: renewed.bootLease,
+        actionParkIdleMs: renewed.actionParkIdleMs,
       };
+      this.grantedLeaseMs = leaseMillis;
       this.scheduleRenewal();
     })();
     const noted = renewal.catch(async (error: unknown) => {
@@ -3796,6 +4303,7 @@ class ManagedSessionStoreHttpClient {
     this.stopRenewal();
     if (
       this.renewalStopped ||
+      this.renewalPaused ||
       this.sealed ||
       this.locallyStopped ||
       this.retirementJoin ||
@@ -3806,7 +4314,7 @@ class ManagedSessionStoreHttpClient {
     const delay = Math.max(
       250,
       Math.min(
-        retrying ? 1000 : Math.floor(this.leaseDurationMs / 2),
+        retrying ? 1000 : Math.floor(this.grantedLeaseMs / 2),
         this.grant.leaseUntil - Date.now() - 500,
       ),
     );
@@ -3861,18 +4369,30 @@ class ManagedSessionStoreHttpClient {
     return this.grant;
   }
 
-  private async json(
+  async json(
     path: string,
     method: 'GET' | 'POST',
     body?: Readonly<Record<string, unknown>>,
     contentionDeadline?: number,
+    budgetMs?: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     return this.withRetry(
-      method === 'GET' || path === '/writers:renew',
+      method === 'GET' ||
+        path === '/writers:renew' ||
+        path === '/user-messages:claim',
       method,
       path,
       async (timeoutMs) => {
-        const response = await this.request(path, method, body, timeoutMs);
+        const response = await this.request(
+          path,
+          method,
+          body,
+          timeoutMs,
+          undefined,
+          undefined,
+          signal,
+        );
         try {
           return (await response.json()) as unknown;
         } catch (error) {
@@ -3891,6 +4411,8 @@ class ManagedSessionStoreHttpClient {
         }
       },
       contentionDeadline,
+      budgetMs,
+      signal,
     );
   }
 
@@ -3908,6 +4430,10 @@ class ManagedSessionStoreHttpClient {
    * commits included, until the call's budget (or the caller's shared
    * contention deadline) is spent. A terminal failure names the endpoint
    * and, once a retry actually ran, the attempt count.
+   *
+   * A user-message claim retries too: the store answers every message the
+   * prompt claimed and has not consumed, so asking again after a lost reply
+   * neither drops nor repeats one (#21255).
    */
   private async withRetry<T>(
     retryable: boolean,
@@ -3915,8 +4441,10 @@ class ManagedSessionStoreHttpClient {
     path: string,
     run: (timeoutMs: number) => Promise<T>,
     contentionDeadline?: number,
+    budgetMs = this.requestTimeoutMs,
+    signal?: AbortSignal,
   ): Promise<T> {
-    const deadline = Date.now() + this.requestTimeoutMs;
+    const deadline = Date.now() + Math.min(budgetMs, this.requestTimeoutMs);
     // A caller that retries this helper itself passes one contention
     // deadline for all of its calls, so their guard retries share a single
     // budget instead of each restarting a fresh requestTimeoutMs (#13800).
@@ -3942,11 +4470,12 @@ class ManagedSessionStoreHttpClient {
         const attemptDeadline = guardRetries > 0 ? guardDeadline : deadline;
         return await run(Math.max(1, attemptDeadline - Date.now()));
       } catch (error) {
-        // A bounded tenant-guard wait is a definite non-commit: the store
-        // rolled the transaction back before writing anything. Keep retrying
-        // it — on any route — for the rest of this request budget instead of
-        // spending the three-attempt cap in ~15 s and latching the Session's
-        // writes behind a contention window it could have outlasted (#13800).
+        if (signal?.aborted) throw error;
+        // A tenant_guard_contended 503 means the store rolled the transaction
+        // back before writing anything. Keep retrying it — on any route — for
+        // the rest of this request budget instead of spending the three-attempt
+        // cap in ~15 s and latching the Session's writes behind a contention
+        // window it could have outlasted (#13800).
         const contended =
           error instanceof ManagedSessionStoreHttpError &&
           error.status === 503 &&
@@ -3957,7 +4486,8 @@ class ManagedSessionStoreHttpClient {
             `Managed Session Store ${method} ${path} attempt ${attempt} found the tenant guard contended; retrying.`,
           );
           guardRetries++;
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          await sleepAbortable(250, signal);
+          if (signal?.aborted) throw error;
           continue;
         }
         const transient =
@@ -4014,12 +4544,11 @@ class ManagedSessionStoreHttpClient {
         debugLogger.debug(
           `Managed Session Store ${method} ${path} attempt ${attempt} failed (${error instanceof Error ? error.message : String(error)}); retrying.`,
         );
-        await new Promise((resolve) =>
-          setTimeout(
-            resolve,
-            200 * (attempt - guardRetries) + Math.floor(Math.random() * 100),
-          ),
+        await sleepAbortable(
+          200 * (attempt - guardRetries) + Math.floor(Math.random() * 100),
+          signal,
         );
+        if (signal?.aborted) throw error;
       }
     }
   }
@@ -4031,6 +4560,7 @@ class ManagedSessionStoreHttpClient {
     timeoutMs = this.requestTimeoutMs,
     accept = 'application/json',
     extraHeaders?: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
   ): Promise<Response> {
     if (this.ownershipRelease && path !== '/writers:release-ownership')
       throw corrupt('ownership release has fenced this writer.');
@@ -4060,18 +4590,25 @@ class ManagedSessionStoreHttpClient {
               }
             : {}),
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...getInternalTracePropagationHeaders(),
           ...(extraHeaders ?? {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal
+          ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+          : AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
+      const code = (error as { cause?: { code?: unknown } } | undefined)?.cause
+        ?.code;
       throw new ManagedSessionStoreTransportError(
-        `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}.`,
+        `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}${typeof code === 'string' ? ` (${code})` : ''}.`,
       );
     }
     if (!response.ok) {
       const error = await readHttpError(response);
+      if (error.code === 'managed_session_writer_boot_lapsed')
+        this.expireGrant();
       // Record the refusing route alongside the code (review #14522): the
       // public message is shared across server predicates, so the route
       // must travel in its own field, not the printable text.
@@ -4097,24 +4634,142 @@ class ManagedSessionStoreHttpClient {
   }
 }
 
+/** How the transaction check reads its records' envelopes and bodies. */
+interface TransactionRecords<T> {
+  envelope(record: T, label: string): Record<string, unknown>;
+  header(record: T, envelope: Record<string, unknown>): ManagedSessionHeader;
+  event(record: T, envelope: Record<string, unknown>): ManagedSessionEvent;
+  marker(
+    record: T,
+    envelope: Record<string, unknown>,
+  ): ManagedSessionCommitMarker;
+  commitDigest(record: T, marker: ManagedSessionCommitMarker): string;
+}
+
+// Caller objects, which may not be plain JSON: each is copied through JSON
+// and its body parsed here.
+const RAW_TRANSACTION_RECORDS: TransactionRecords<unknown> = {
+  envelope,
+  header: (_, record) => parseManagedSessionHeader(record['managedSession']),
+  event: (_, record) => parseManagedSessionEvent(record['managedSession']),
+  marker: (_, record) =>
+    parseManagedSessionCommitMarker(record['managedSession']),
+  commitDigest: (_, marker) =>
+    managedToolDigest(marker, MANAGED_SESSION_LIMITS.maxCommitMarkerBytes),
+};
+
+// Lines the journal reader decoded once: their bodies are already parsed.
+const DECODED_TRANSACTION_RECORDS: TransactionRecords<ManagedSessionJournalLine> =
+  {
+    envelope: (line, label) => asRecord(line.record, label),
+    header: (line) => line.header!,
+    event: (line) => line.event!,
+    marker: (line) => line.marker!,
+    commitDigest: (line) => line.commitDigest!,
+  };
+
 export function describeTransaction(
   records: readonly unknown[],
   bytes: Buffer,
   currentActivationEpoch: number,
   expectedSessionKey: ManagedSessionKey,
 ): TransactionDescriptor {
+  return describeRecords(
+    records,
+    RAW_TRANSACTION_RECORDS,
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+/**
+ * `describeTransaction` over records the authority built around bodies it had
+ * already parsed. The records are plain JSON, so only their size and depth
+ * are checked, and each body must be the very object the authority parsed.
+ */
+export function describeParsedTransaction(
+  records: readonly unknown[],
+  parsed: ManagedSessionParsedTransaction,
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
+  for (
+    let start = 0, end = bytes.indexOf(0x0a);
+    end !== -1;
+    start = end + 1, end = bytes.indexOf(0x0a, start)
+  ) {
+    if (end - start > MANAGED_SESSION_LIMITS.maxEventBytes) {
+      throw new ManagedSessionRecordError(
+        `record exceeds ${MANAGED_SESSION_LIMITS.maxEventBytes} UTF-8 bytes.`,
+      );
+    }
+  }
+  const events = new Set<unknown>(parsed.events);
+  const unparsed = () =>
+    new ManagedSessionRecordError(
+      'a transaction record does not carry the body the authority parsed.',
+    );
+  return describeRecords(
+    records,
+    {
+      envelope: (record, label) => {
+        assertRecordDepth(record);
+        return asRecord(record, label);
+      },
+      header: RAW_TRANSACTION_RECORDS.header,
+      event: (_, record) => {
+        if (!events.has(record['managedSession'])) throw unparsed();
+        return record['managedSession'] as ManagedSessionEvent;
+      },
+      marker: (_, record) => {
+        if (record['managedSession'] !== parsed.marker) throw unparsed();
+        return parsed.marker;
+      },
+      commitDigest: () => parsed.commitDigest,
+    },
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+/** `describeTransaction` over lines the journal reader decoded. */
+export function describeDecodedTransaction(
+  lines: readonly ManagedSessionJournalLine[],
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
+  return describeRecords(
+    lines,
+    DECODED_TRANSACTION_RECORDS,
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+function describeRecords<T>(
+  records: readonly T[],
+  read: TransactionRecords<T>,
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
   const possibleHeader =
     records.length === 2
-      ? envelope(records[1], 'possible genesis header record')
+      ? read.envelope(records[1], 'possible genesis header record')
       : undefined;
   if (possibleHeader?.['subtype'] === MANAGED_SESSION_HEADER_SUBTYPE) {
-    const first = envelope(records[0], 'genesis engine record');
+    const first = read.envelope(records[0], 'genesis engine record');
     if (first['subtype'] !== 'session_execution_engine') {
       throw new ManagedSessionRecordError(
         'the genesis transaction must contain the engine and Managed header.',
       );
     }
-    const header = parseManagedSessionHeader(possibleHeader['managedSession']);
+    const header = read.header(records[1], possibleHeader);
     if (
       !managedSessionKeysEqual(header.sessionKey, expectedSessionKey) ||
       first['sessionId'] !== expectedSessionKey.sessionId ||
@@ -4153,13 +4808,13 @@ export function describeTransaction(
     );
   }
   const eventRecords = records.slice(0, -1).map((record, index) => {
-    const parsed = envelope(record, `event record ${index + 1}`);
+    const parsed = read.envelope(record, `event record ${index + 1}`);
     if (parsed['subtype'] !== MANAGED_SESSION_EVENT_SUBTYPE) {
       throw new ManagedSessionRecordError(
         'a Managed Session transaction contains a non-event record.',
       );
     }
-    const event = parseManagedSessionEvent(parsed['managedSession']);
+    const event = read.event(record, parsed);
     if (
       !managedSessionKeysEqual(event.sessionKey, expectedSessionKey) ||
       parsed['sessionId'] !== expectedSessionKey.sessionId
@@ -4170,7 +4825,8 @@ export function describeTransaction(
     }
     return event;
   });
-  const markerRecord = envelope(records[records.length - 1], 'commit record');
+  const last = records[records.length - 1];
+  const markerRecord = read.envelope(last, 'commit record');
   if (markerRecord['subtype'] !== MANAGED_SESSION_COMMIT_SUBTYPE) {
     throw new ManagedSessionRecordError(
       'a Managed Session transaction must end with a commit marker.',
@@ -4181,9 +4837,7 @@ export function describeTransaction(
       'the commit marker belongs to a different session.',
     );
   }
-  const marker = parseManagedSessionCommitMarker(
-    markerRecord['managedSession'],
-  );
+  const marker = read.marker(last, markerRecord);
   let activationEpoch = currentActivationEpoch;
   let latestCheckpointResourceId: string | null = null;
   for (const event of eventRecords) {
@@ -4210,10 +4864,7 @@ export function describeTransaction(
     eventCount: marker.eventCount,
     eventsDigest: marker.eventsDigest,
     previousCommitDigest: marker.previousCommitDigest,
-    commitDigest: managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    ),
+    commitDigest: read.commitDigest(last, marker),
     activationEpoch,
     latestCheckpointResourceId,
     refs: dedupeRefs(
@@ -4282,17 +4933,6 @@ function encodeRecords(records: readonly unknown[]): Buffer {
     );
   }
   return bytes;
-}
-
-function decodeRecords(bytes: Buffer): unknown[] {
-  const text = bytes.toString('utf8');
-  if (!text.endsWith('\n')) throw corrupt('transaction is not complete JSONL.');
-  return text
-    .slice(0, -1)
-    .split('\n')
-    .map((line) =>
-      parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
-    );
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {
@@ -4389,87 +5029,6 @@ export function requireStoredTransactionMatches(
   ) {
     throw corrupt('stored transaction metadata does not match its records.');
   }
-}
-
-function parseWriterGrant(value: unknown): WriterGrant {
-  const record = asRecord(value, 'writer grant');
-  return {
-    activationLeaseRenewal: record['activationLeaseRenewal'] === true,
-    wakeDispatch: record['wakeDispatch'] === true,
-    runtimeObservation: record['runtimeObservation'] === true,
-    actionParking: record['actionParking'] === true,
-    backgroundActionParking: record['backgroundActionParking'] === true,
-    wakeActionParking: record['wakeActionParking'] === true,
-    suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
-    ...(record['activationLease'] == null
-      ? {}
-      : { activationLease: parseActivationLease(record['activationLease']) }),
-    writerGeneration: safeCounter(
-      record['writerGeneration'],
-      'writerGeneration',
-    ),
-    leaseUntil: safeCounter(record['leaseUntil'], 'leaseUntil'),
-    journalRevision: safeCounter(record['journalRevision'], 'journalRevision'),
-    committedSequence: safeCounter(
-      record['committedSequence'],
-      'committedSequence',
-    ),
-    lastCommitDigest: nullableDigest(
-      record['lastCommitDigest'],
-      'lastCommitDigest',
-    ),
-    activationEpoch: safeCounter(record['activationEpoch'], 'activationEpoch'),
-  };
-}
-
-function parseRestoreHead(value: unknown): RestoreHead {
-  const record = asRecord(value, 'restore head');
-  return {
-    ...(record['activationLease'] == null
-      ? {}
-      : { activationLease: parseActivationLease(record['activationLease']) }),
-    state: string(record['state'], 'state'),
-    writerGeneration: safeCounter(
-      record['writerGeneration'],
-      'writerGeneration',
-    ),
-    journalRevision: safeCounter(record['journalRevision'], 'journalRevision'),
-    committedSequence: safeCounter(
-      record['committedSequence'],
-      'committedSequence',
-    ),
-    lastCommitDigest: nullableDigest(
-      record['lastCommitDigest'],
-      'lastCommitDigest',
-    ),
-    activationEpoch: safeCounter(record['activationEpoch'], 'activationEpoch'),
-    latestCheckpointResourceId: nullableString(
-      record['latestCheckpointResourceId'],
-      'latestCheckpointResourceId',
-    ),
-    compactedThroughRevision: safeCounter(
-      record['compactedThroughRevision'],
-      'compactedThroughRevision',
-    ),
-    recoveryStatus: string(record['recoveryStatus'], 'recoveryStatus'),
-    recoveryDetailCode: nullableString(
-      record['recoveryDetailCode'],
-      'recoveryDetailCode',
-    ),
-  };
-}
-
-function parseActivationLease(value: unknown): ManagedSessionActivationLease {
-  const lease = asRecord(value, 'activation lease');
-  return {
-    activationId: assertManagedSessionStableId(
-      string(lease['activationId'], 'activationId'),
-      'activationId',
-    ),
-    epoch: safeCounter(lease['epoch'], 'activation epoch'),
-    renewalSeq: safeCounter(lease['renewalSeq'], 'activation renewalSeq'),
-    expiresAt: safeCounter(lease['expiresAt'], 'activation expiresAt'),
-  };
 }
 
 function applyActivationLease(
@@ -4698,123 +5257,49 @@ function requireSameRef(
   }
 }
 
-async function readHttpError(response: Response): Promise<{
-  code: string;
-  message: string;
-  details?: Record<string, string | number | boolean>;
-}> {
-  try {
-    const body = asRecord((await response.json()) as unknown, 'error response');
-    const error = asRecord(body['error'], 'error');
-    const details: Record<string, string | number | boolean> = {};
-    for (const [key, value] of Object.entries(error))
-      if (
-        key !== 'code' &&
-        key !== 'message' &&
-        (typeof value === 'string' ||
-          typeof value === 'number' ||
-          typeof value === 'boolean')
-      )
-        details[key] = value;
-    return {
-      code: string(error['code'], 'error.code'),
-      message: string(error['message'], 'error.message'),
-      ...(Object.keys(details).length > 0 ? { details } : {}),
+function parseDeliverableRecord(value: unknown): ManagedDeliverableRecord {
+  const record = asRecord(value, 'deliverable');
+  const id = string(record['id'], 'deliverable.id');
+  const revision = safeCounter(record['revision'], 'deliverable.revision');
+  const storage = string(record['storage'], 'deliverable.storage');
+  const contentStatus = string(
+    record['content_status'],
+    'deliverable.content_status',
+  );
+  const workspacePath = nullableString(
+    record['workspace_path'],
+    'deliverable.workspace_path',
+  );
+  const sha = nullableDigest(record['sha256'], 'deliverable.sha256');
+  const sizeBytes =
+    record['size_bytes'] === null || record['size_bytes'] === undefined
+      ? null
+      : safeCounter(record['size_bytes'], 'deliverable.size_bytes');
+  const mimeType = nullableString(record['mime_type'], 'deliverable.mime_type');
+  return {
+    id,
+    revision,
+    storage,
+    content_status: contentStatus,
+    ...(workspacePath !== null ? { workspace_path: workspacePath } : {}),
+    ...(sha !== null ? { sha256: sha } : {}),
+    ...(sizeBytes !== null ? { size_bytes: sizeBytes } : {}),
+    ...(mimeType !== null ? { mime_type: mimeType } : {}),
+  };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
     };
-  } catch {
-    return {
-      code: 'managed_session_store_http_error',
-      message: `Managed Session Store returned HTTP ${response.status}.`,
-    };
-  }
-}
-
-async function readBoundedStoreJson(
-  response: Response,
-  label: string,
-): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) throw corrupt(`${label} response has no body.`);
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    while (true) {
-      const item = await reader.read();
-      if (item.done) break;
-      length += item.value.byteLength;
-      if (length > 4 * 1024 * 1024) {
-        throw corrupt(`${label} response exceeds its byte limit.`);
-      }
-      chunks.push(item.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-}
-
-function asRecord(value: unknown, label: string): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw corrupt(`${label} must be an object.`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function asArray(value: unknown, label: string): unknown[] {
-  if (!Array.isArray(value)) throw corrupt(`${label} must be an array.`);
-  return value;
-}
-
-function string(value: unknown, label: string): string {
-  if (typeof value !== 'string' || value.length === 0) {
-    throw corrupt(`${label} must be a non-empty string.`);
-  }
-  return value;
-}
-
-function nullableString(value: unknown, label: string): string | null {
-  return value === null || value === undefined ? null : string(value, label);
-}
-
-function boolean(value: unknown, label: string): boolean {
-  if (typeof value !== 'boolean') throw corrupt(`${label} must be boolean.`);
-  return value;
-}
-
-function safeCounter(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw corrupt(`${label} must be a non-negative safe integer.`);
-  }
-  return value;
-}
-
-function digest(value: unknown, label: string): string {
-  const result = string(value, label);
-  if (!/^[0-9a-f]{64}$/.test(result)) {
-    throw corrupt(`${label} must be a lowercase SHA-256 digest.`);
-  }
-  return result;
-}
-
-function nullableDigest(value: unknown, label: string): string | null {
-  return value === null || value === undefined ? null : digest(value, label);
-}
-
-function decodeBase64(value: string, label: string): Buffer {
-  if (
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      value,
-    )
-  ) {
-    throw corrupt(`${label} must be canonical Base64.`);
-  }
-  return Buffer.from(value, 'base64');
-}
-
-function sha256(value: Buffer): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function corrupt(message: string): ManagedSessionRecordError {
-  return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

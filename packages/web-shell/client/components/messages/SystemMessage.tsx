@@ -1,9 +1,10 @@
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { useSubagentDetails } from '../../subagentDetailsContext';
 import { parseBackgroundTurn } from '../../utils/background-turn';
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useState } from 'react';
 import {
   CheckIcon,
+  ChevronRightIcon,
   CircleCheckIcon,
   CircleMinusIcon,
   CircleXIcon,
@@ -22,7 +23,7 @@ import {
   parseContextCompressionMeta,
 } from '../../utils/contextCompression';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
-import { formatTurnDuration } from '../../utils/turnDuration';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import {
   ContextUsageMessage,
   parseContextUsageMessage,
@@ -37,9 +38,13 @@ import { StatusMessage, parseStatusMessage } from './StatusMessage';
 import { useDaemonStatusCards } from './daemon-status-cards-context';
 import { GoalStatusMessage, parseGoalStatusMessage } from './GoalStatusMessage';
 import { Markdown } from './Markdown';
+import { RecapCard } from './RecapCard';
+import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 interface SystemMessageProps {
   content: string;
@@ -193,6 +198,7 @@ export const SystemMessage = memo(function SystemMessage({
   const backgroundDetails = subagentDetails?.onOpenBackground;
   const openSession = subagentDetails?.onOpenSession;
   const [copied, flashCopied] = useCopiedFlash();
+  const [taskExpanded, setTaskExpanded] = useState(false);
   const handleCopy = useCallback(() => {
     void writeClipboardText(content)
       .then(() => {
@@ -391,25 +397,35 @@ export const SystemMessage = memo(function SystemMessage({
       />
     );
   }
-  // The user ESC-cancelled a live stream. Render it right-aligned and subtle —
-  // a user-initiated stop reads as belonging to the user side of the transcript.
+  // Render the stopped marker based on the explicit cancel reason: attribute to
+  // the user only for `'user'`, show timeout copy for interaction timeouts, and
+  // fall back to a neutral "Request stopped" label when the origin is absent.
   if (source === 'prompt_cancelled') {
     const elapsedMs =
       data && typeof data === 'object' && 'elapsedMs' in data
         ? data.elapsedMs
         : undefined;
+    const reason =
+      data && typeof data === 'object' && 'reason' in data
+        ? data.reason
+        : undefined;
     return (
       <div className={styles.cancelled} role="status">
-        <span>
-          {typeof elapsedMs === 'number' &&
-          Number.isFinite(elapsedMs) &&
-          elapsedMs >= 0
-            ? t('turn.stoppedAfter', {
-                duration: formatTurnDuration(elapsedMs, t),
-              })
-            : t('turn.stopped')}
-        </span>
+        <span>{formatPromptCancelledText(reason, elapsedMs, t)}</span>
       </div>
+    );
+  }
+  // Manual recaps are inserted into the live message list, outside saved transcript blocks.
+  if (
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    variant === 'info' &&
+    source === 'recap'
+  ) {
+    return (
+      <RecapCard
+        recap={content}
+        data={data instanceof ManualRecap ? data : undefined}
+      />
     );
   }
   const contextUsage =
@@ -481,7 +497,6 @@ export const SystemMessage = memo(function SystemMessage({
 
   const preserveWhitespace =
     variant === 'info' && source === 'model_switch_summary';
-  const isRecap = variant === 'info' && source === 'recap';
   const isTaskNotification =
     variant === 'info' &&
     (source === 'background_notification' ||
@@ -574,6 +589,69 @@ export const SystemMessage = memo(function SystemMessage({
   );
 
   if (isTaskNotification) {
+    const awaitingProcessing =
+      notificationData?.['awaitingProcessing'] === true;
+    const compactTaskTitle =
+      source === 'background_task_completed'
+        ? taskKind === 'shell'
+          ? taskCommandLabel?.trim() || undefined
+          : taskKind === 'agent' || taskKind === 'monitor'
+            ? taskDescription?.trim() || undefined
+            : undefined
+        : undefined;
+
+    if (compactTaskTitle) {
+      const fullTaskText = taskI18nText ?? (content.trim() || compactTaskTitle);
+      return (
+        <button
+          type="button"
+          className={`${styles.notificationBubble} ${styles.backgroundResult} ${styles.backgroundTaskCompact} ${taskExpanded ? styles.backgroundTaskExpanded : ''}`}
+          aria-expanded={taskExpanded}
+          data-background-task-completed
+          onClick={() => setTaskExpanded((prev) => !prev)}
+        >
+          <span className={styles.backgroundTaskRow}>
+            <span
+              className={styles.notificationIcon}
+              data-tone={taskNotificationTone}
+              role="img"
+              aria-label={taskNotificationLabel}
+              title={taskNotificationLabel}
+            >
+              <TaskNotificationIcon aria-hidden="true" />
+            </span>
+            <span
+              className={
+                taskExpanded
+                  ? styles.backgroundTaskTextExpanded
+                  : styles.backgroundTaskText
+              }
+              title={taskExpanded ? undefined : fullTaskText}
+            >
+              {taskExpanded ? fullTaskText : compactTaskTitle}
+            </span>
+            {!taskExpanded && awaitingProcessing && (
+              <span
+                className={styles.backgroundTaskStatus}
+                title={t('background.pending')}
+              >
+                {t('background.pendingCompact')}
+              </span>
+            )}
+            <ChevronRightIcon
+              className={`${styles.backgroundTaskChevron} ${taskExpanded ? styles.backgroundTaskChevronExpanded : ''}`}
+              aria-hidden="true"
+            />
+          </span>
+          {taskExpanded && awaitingProcessing && (
+            <span className={styles.backgroundTaskMeta}>
+              {t('background.pending')}
+            </span>
+          )}
+        </button>
+      );
+    }
+
     return (
       <div
         className={`${styles.notificationBubble} ${styles.backgroundResult}`}
@@ -593,7 +671,7 @@ export const SystemMessage = memo(function SystemMessage({
         >
           {taskI18nText ?? <Markdown content={content} />}
         </div>
-        {notificationData?.['awaitingProcessing'] === true && (
+        {awaitingProcessing && (
           <span className="ms-auto shrink-0 text-muted-foreground">
             {t('background.pending')}
           </span>
@@ -606,7 +684,7 @@ export const SystemMessage = memo(function SystemMessage({
     <div
       className={`${styles.message} ${styles[variant]} ${
         preserveWhitespace ? styles.modelSwitch : ''
-      } ${isRecap ? styles.recap : ''}`}
+      }`}
     >
       <div className={styles.content}>
         {renderedContent}

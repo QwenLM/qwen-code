@@ -4,18 +4,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   fetchGitBranches,
   type GitBranchesResult,
 } from '@qwen-code/qwen-code-core/utils/git-branches.js';
-import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import {
+  realpathOrAsync,
+  setBoundedLru,
+  statSigAsync,
+  touchLru,
+} from '../stat-cache-utils.js';
 
-export const GIT_BRANCHES_CACHE_TTL_MS = 10_000;
+/**
+ * Hard ceiling before a fingerprint-validated `GET /git/branches` snapshot is
+ * re-probed even when all ref/HEAD/config signatures match (coarse-mtime
+ * backstop, aligned with `AUTOFIX_PR_WATCHES_CACHE_TTL_MS`).
+ */
+export const GIT_BRANCHES_CACHE_TTL_MS = 300_000;
+export const GIT_BRANCHES_BUDGET_EXHAUSTED_TTL_MS = 10_000;
+export const GIT_BRANCHES_MAX_STAT_ENTRIES = 1_000;
 const MAX_CACHE_ENTRIES = 64;
-const MAX_STAT_ENTRIES = 1_000;
+const STAT_BATCH_SIZE = 32;
 const MAX_GITDIR_POINTER_BYTES = 8_192;
 const MAX_HEAD_READ_BYTES = 256;
 
@@ -31,85 +43,116 @@ interface CacheEntry {
   result: GitBranchesResult;
 }
 
+type FingerprintResult =
+  | { kind: 'ok'; fingerprint: string }
+  | { kind: 'budget_exhausted' }
+  | { kind: 'error' };
+
 const cache = new Map<string, CacheEntry>();
+const budgetExhaustedUntil = new Map<string, number>();
 const inFlight = new Map<string, Promise<GitBranchesResult>>();
 let invalidationGeneration = 0;
 
-function realpathOr(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-}
-
-function readBoundedRegularFile(filePath: string, cap: number): string | null {
-  let fd: number | null = null;
-  try {
-    const flags = (fs.constants.O_RDONLY ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-    fd = fs.openSync(filePath, flags);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return null;
-    const buf = Buffer.alloc(cap + 1);
-    const bytes = fs.readSync(fd, buf, 0, cap + 1, 0);
-    if (bytes > cap) return null;
-    return buf.toString('utf8', 0, bytes);
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors after read settled.
+async function findGitRootAsync(directory: string): Promise<string | null> {
+  let currentDir = path.resolve(directory);
+  for (;;) {
+    try {
+      await fs.promises.access(path.join(currentDir, '.git'));
+      return currentDir;
+    } catch {
+      const parentDir = path.dirname(currentDir);
+      if (parentDir === currentDir) {
+        return null;
       }
+      currentDir = parentDir;
     }
   }
 }
 
-function resolveGitDirs(cwd: string): GitDirs | null {
-  const repoRoot = findGitRoot(cwd);
+async function readBoundedRegularFileAsync(
+  filePath: string,
+  cap: number,
+): Promise<string | null> {
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    const flags = (fs.constants.O_RDONLY ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    handle = await fs.promises.open(filePath, flags);
+    const st = await handle.stat();
+    if (!st.isFile()) return null;
+    const buf = Buffer.alloc(cap + 1);
+    let offset = 0;
+    while (offset < cap + 1) {
+      const { bytesRead } = await handle.read(
+        buf,
+        offset,
+        cap + 1 - offset,
+        offset,
+      );
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > cap) return null;
+    return buf.toString('utf8', 0, offset);
+  } catch {
+    return null;
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => {
+        // Ignore close errors after read settled.
+      });
+    }
+  }
+}
+
+async function resolveGitDirsAsync(cwd: string): Promise<GitDirs | null> {
+  const repoRoot = await findGitRootAsync(cwd);
   if (!repoRoot) return null;
   const dotgit = path.join(repoRoot, '.git');
-  let st: fs.Stats | undefined;
+  let st: fs.Stats;
   try {
-    st = fs.statSync(dotgit, { throwIfNoEntry: false });
+    st = await fs.promises.stat(dotgit);
   } catch {
     return null;
   }
-  if (!st) return null;
   if (st.isDirectory()) {
-    const canonical = realpathOr(dotgit);
+    const canonical = await realpathOrAsync(dotgit);
     return { gitDir: canonical, commonDir: canonical };
   }
   if (!st.isFile()) return null;
 
-  const content = readBoundedRegularFile(dotgit, MAX_GITDIR_POINTER_BYTES);
+  const content = await readBoundedRegularFileAsync(
+    dotgit,
+    MAX_GITDIR_POINTER_BYTES,
+  );
   if (!content) return null;
   const match = /^gitdir:\s*(\S[^\n]*?)(?:\r?\n|$)/m.exec(content);
   if (!match) return null;
   const rawTarget = (match[1] ?? '').split('\0')[0]?.trim();
   if (!rawTarget) return null;
-  const gitDir = realpathOr(path.resolve(repoRoot, rawTarget));
+  const gitDir = await realpathOrAsync(path.resolve(repoRoot, rawTarget));
 
   const commonDirFile = path.join(gitDir, 'commondir');
-  let commonDirStat: fs.Stats | undefined;
+  let commonDirExists = false;
   try {
-    commonDirStat = fs.lstatSync(commonDirFile, { throwIfNoEntry: false });
-  } catch {
-    return null;
+    await fs.promises.lstat(commonDirFile);
+    commonDirExists = true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return null;
+    }
   }
-  if (!commonDirStat) {
+  if (!commonDirExists) {
     return { gitDir, commonDir: gitDir };
   }
-  const commonDirPointer = readBoundedRegularFile(
+  const commonDirPointer = await readBoundedRegularFileAsync(
     commonDirFile,
     MAX_GITDIR_POINTER_BYTES,
   );
   if (commonDirPointer === null) return null;
   const firstLine = commonDirPointer.split('\n', 1)[0]?.split('\0')[0]?.trim();
   if (!firstLine) return null;
-  const commonDir = realpathOr(path.resolve(gitDir, firstLine));
+  const commonDir = await realpathOrAsync(path.resolve(gitDir, firstLine));
   return { gitDir, commonDir };
 }
 
@@ -142,87 +185,102 @@ function resolveEnvHome(
   return explicitHome || undefined;
 }
 
-function statSig(filePath: string, followSymlinks = true): string {
-  const st = followSymlinks
-    ? fs.statSync(filePath, { throwIfNoEntry: false })
-    : fs.lstatSync(filePath, { throwIfNoEntry: false });
-  return st ? `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : 'missing';
-}
-
-function collectRefTreeSigs(
+async function collectRefTreeSigs(
   rootDir: string,
   parts: string[],
   budget: { remaining: number },
-): boolean {
-  const rootSig = statSig(rootDir, false);
+): Promise<'ok' | 'budget_exhausted' | 'error'> {
+  const rootSig = await statSigAsync(rootDir, false);
   parts.push(`${rootDir}=${rootSig}`);
-  if (rootSig === 'missing') return true;
-  if (--budget.remaining < 0) return false;
+  if (rootSig === 'missing') return 'ok';
+  if (--budget.remaining < 0) return 'budget_exhausted';
 
   const stack = [rootDir];
   while (stack.length > 0) {
     const dir = stack.pop()!;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
-      return false;
+      return 'error';
     }
+    if (entries.length > budget.remaining) {
+      return 'budget_exhausted';
+    }
+    budget.remaining -= entries.length;
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const entry of entries) {
-      if (--budget.remaining < 0) return false;
-      const fullPath = path.join(dir, entry.name);
-      parts.push(`${fullPath}=${statSig(fullPath, false)}`);
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
+
+    for (let i = 0; i < entries.length; i += STAT_BATCH_SIZE) {
+      const batch = entries.slice(i, i + STAT_BATCH_SIZE);
+      const sigs = await Promise.all(
+        batch.map((entry) => statSigAsync(path.join(dir, entry.name), false)),
+      );
+      for (let j = 0; j < batch.length; j += 1) {
+        const entry = batch[j]!;
+        const fullPath = path.join(dir, entry.name);
+        parts.push(`${fullPath}=${sigs[j]}`);
+        if (entry.isDirectory()) {
+          stack.push(fullPath);
+        }
       }
     }
   }
-  return true;
+  return 'ok';
 }
 
-function computeFingerprint(
+async function computeFingerprint(
   dirs: GitDirs,
   env?: Readonly<Record<string, string | undefined>>,
-): string | null {
+): Promise<FingerprintResult> {
   try {
     const headPath = path.join(dirs.gitDir, 'HEAD');
-    const headContent = readBoundedRegularFile(headPath, MAX_HEAD_READ_BYTES);
+    const headContent = await readBoundedRegularFileAsync(
+      headPath,
+      MAX_HEAD_READ_BYTES,
+    );
     const home = resolveEnvHome(env);
-    const parts: string[] = [
-      `HEAD=${statSig(headPath)}:${headContent ?? 'missing'}`,
-      `logs/HEAD=${statSig(path.join(dirs.gitDir, 'logs', 'HEAD'))}`,
-      `packed-refs=${statSig(path.join(dirs.commonDir, 'packed-refs'))}`,
-      `config=${statSig(path.join(dirs.commonDir, 'config'))}`,
-      `reftable=${statSig(path.join(dirs.commonDir, 'reftable', 'tables.list'))}`,
+    const fixedTargets: Array<[string, string]> = [
+      ['HEAD', headPath],
+      ['logs/HEAD', path.join(dirs.gitDir, 'logs', 'HEAD')],
+      ['packed-refs', path.join(dirs.commonDir, 'packed-refs')],
+      ['config', path.join(dirs.commonDir, 'config')],
+      ['reftable', path.join(dirs.commonDir, 'reftable', 'tables.list')],
     ];
     if (dirs.gitDir !== dirs.commonDir) {
-      parts.push(
-        `wt-reftable=${statSig(path.join(dirs.gitDir, 'reftable', 'tables.list'))}`,
-        `wt-config=${statSig(path.join(dirs.gitDir, 'config.worktree'))}`,
+      fixedTargets.push(
+        ['wt-reftable', path.join(dirs.gitDir, 'reftable', 'tables.list')],
+        ['wt-config', path.join(dirs.gitDir, 'config.worktree')],
       );
     }
     if (home) {
-      parts.push(
-        `home-gitconfig=${statSig(path.join(home, '.gitconfig'))}`,
-        `home-xdg-gitconfig=${statSig(path.join(home, '.config', 'git', 'config'))}`,
+      fixedTargets.push(
+        ['home-gitconfig', path.join(home, '.gitconfig')],
+        ['home-xdg-gitconfig', path.join(home, '.config', 'git', 'config')],
       );
     }
-    const budget = { remaining: MAX_STAT_ENTRIES };
+    const fixedSigs = await Promise.all(
+      fixedTargets.map(([, filePath]) => statSigAsync(filePath)),
+    );
+    const parts = fixedTargets.map(([label], idx) =>
+      label === 'HEAD'
+        ? `HEAD=${fixedSigs[idx]}:${headContent ?? 'missing'}`
+        : `${label}=${fixedSigs[idx]}`,
+    );
+
+    const budget = { remaining: GIT_BRANCHES_MAX_STAT_ENTRIES };
     for (const sub of ['heads', 'remotes', 'tags']) {
-      if (
-        !collectRefTreeSigs(
-          path.join(dirs.commonDir, 'refs', sub),
-          parts,
-          budget,
-        )
-      ) {
-        return null;
+      const status = await collectRefTreeSigs(
+        path.join(dirs.commonDir, 'refs', sub),
+        parts,
+        budget,
+      );
+      if (status !== 'ok') {
+        return { kind: status };
       }
     }
-    return parts.join('\n');
+    return { kind: 'ok', fingerprint: parts.join('\n') };
   } catch {
-    return null;
+    return { kind: 'error' };
   }
 }
 
@@ -243,25 +301,50 @@ export async function getCachedGitBranches(
   env?: Readonly<Record<string, string | undefined>>,
   fetcher: typeof fetchGitBranches = fetchGitBranches,
 ): Promise<GitBranchesResult> {
-  const dirs = resolveGitDirs(cwd);
+  const dirs = await resolveGitDirsAsync(cwd);
   if (!dirs) {
     return fetcher(cwd, env);
   }
-  const fingerprint = computeFingerprint(dirs, env);
-  if (fingerprint === null) {
+
+  // Skip repeated full-budget ref walks for repos recently observed above
+  // `GIT_BRANCHES_MAX_STAT_ENTRIES`; stays fail-open (never caches stale refs)
+  // and re-probes once the short TTL expires or a write invalidates the repo.
+  const nowBeforeWalk = Date.now();
+  const exhaustedUntil = budgetExhaustedUntil.get(dirs.commonDir);
+  if (exhaustedUntil !== undefined) {
+    if (nowBeforeWalk < exhaustedUntil) {
+      touchLru(budgetExhaustedUntil, dirs.commonDir, exhaustedUntil);
+      return fetcher(cwd, env);
+    }
+    budgetExhaustedUntil.delete(dirs.commonDir);
+  }
+
+  const genAtStart = invalidationGeneration;
+  const fpResult = await computeFingerprint(dirs, env);
+  if (fpResult.kind === 'budget_exhausted') {
+    if (invalidationGeneration === genAtStart) {
+      setBoundedLru(
+        budgetExhaustedUntil,
+        dirs.commonDir,
+        Date.now() + GIT_BRANCHES_BUDGET_EXHAUSTED_TTL_MS,
+        MAX_CACHE_ENTRIES,
+      );
+    }
+    return fetcher(cwd, env);
+  }
+  if (fpResult.kind !== 'ok') {
     return fetcher(cwd, env);
   }
 
+  const { fingerprint } = fpResult;
   const cacheKey = buildCacheKey(dirs, env);
   const now = Date.now();
   const cached = cache.get(cacheKey);
   if (cached && cached.fingerprint === fingerprint && now < cached.expiresAt) {
-    cache.delete(cacheKey);
-    cache.set(cacheKey, cached);
+    touchLru(cache, cacheKey, cached);
     return cached.result;
   }
 
-  const genAtStart = invalidationGeneration;
   const flightKey = `${cacheKey}\0${fingerprint}\0${genAtStart}`;
   const pending = inFlight.get(flightKey);
   if (pending) {
@@ -271,17 +354,17 @@ export async function getCachedGitBranches(
   const request = fetcher(cwd, env)
     .then((result) => {
       if (invalidationGeneration === genAtStart) {
-        cache.delete(cacheKey);
-        cache.set(cacheKey, {
-          commonDir: dirs.commonDir,
-          fingerprint,
-          expiresAt: Date.now() + GIT_BRANCHES_CACHE_TTL_MS,
-          result,
-        });
-        if (cache.size > MAX_CACHE_ENTRIES) {
-          const oldest = cache.keys().next().value;
-          if (oldest !== undefined) cache.delete(oldest);
-        }
+        setBoundedLru(
+          cache,
+          cacheKey,
+          {
+            commonDir: dirs.commonDir,
+            fingerprint,
+            expiresAt: Date.now() + GIT_BRANCHES_CACHE_TTL_MS,
+            result,
+          },
+          MAX_CACHE_ENTRIES,
+        );
       }
       return result;
     })
@@ -295,17 +378,22 @@ export async function getCachedGitBranches(
   return request;
 }
 
-export function invalidateGitBranchesCache(cwd?: string): void {
+export async function invalidateGitBranchesCache(cwd?: string): Promise<void> {
+  // Bump synchronously before any `await` so in-flight reads started before
+  // invalidation cannot repopulate the cache with pre-mutation results.
   invalidationGeneration += 1;
   if (!cwd) {
     cache.clear();
+    budgetExhaustedUntil.clear();
     return;
   }
-  const dirs = resolveGitDirs(cwd);
+  const dirs = await resolveGitDirsAsync(cwd);
   if (!dirs) {
     cache.clear();
+    budgetExhaustedUntil.clear();
     return;
   }
+  budgetExhaustedUntil.delete(dirs.commonDir);
   for (const [key, entry] of cache) {
     if (entry.commonDir === dirs.commonDir) {
       cache.delete(key);
@@ -316,5 +404,6 @@ export function invalidateGitBranchesCache(cwd?: string): void {
 export function clearGitBranchesCacheForTesting(): void {
   invalidationGeneration += 1;
   cache.clear();
+  budgetExhaustedUntil.clear();
   inFlight.clear();
 }

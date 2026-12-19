@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
 import { isDaemonUnavailableError } from '../daemon/availability.js';
+import { resumeAudioContextAfterMic } from '../utils/audio-context-resume.js';
 import {
   bearerSubprotocol,
   describeMicError,
@@ -52,6 +53,8 @@ export interface UseVoiceCaptureOptions {
   baseUrl: string;
   token?: string;
   target: VoiceCaptureTarget | undefined;
+  /** Session the dictation's usage is recorded against, when there is one. */
+  sessionId?: string;
   /** Called with the final transcript (may be empty). */
   onFinal: (text: string) => void;
   onError?: (message: string) => void;
@@ -66,6 +69,7 @@ export interface UseVoiceCaptureReturn {
   errorMessage: string | undefined;
   start: () => void;
   stop: () => void;
+  releaseHold: () => void;
   abort: () => void;
   /**
    * Stop an active capture and resolve with its final transcript once the
@@ -78,7 +82,7 @@ export interface UseVoiceCaptureReturn {
 }
 
 const SAMPLE_RATE = 16_000;
-const FRAME_SIZE = 4096;
+const FRAME_SIZE = 2048;
 const START_TIMEOUT_MS = 60_000;
 const TRANSCRIPTION_TIMEOUT_MS = 60_000;
 const MAX_BUFFERED_PCM_BYTES =
@@ -101,6 +105,7 @@ interface CaptureSnapshot {
   generation: number;
   ownerKey: string;
   streamPath: string;
+  sessionId?: string;
   onFinal: (text: string) => void;
   onError?: (message: string) => void;
   onUnexpectedClose?: (event: VoiceUnexpectedClose) => void;
@@ -116,6 +121,7 @@ export function useVoiceCapture({
   baseUrl,
   token,
   target,
+  sessionId,
   onFinal,
   onError,
   onUnexpectedClose,
@@ -130,6 +136,7 @@ export function useVoiceCapture({
   const mountedRef = useRef(true);
   const generationRef = useRef(0);
   const stopWhenConnectedRef = useRef(false);
+  const audioReadyRef = useRef(false);
   const statusRef = useRef<VoiceCaptureStatus>('idle');
   const snapshotRef = useRef<CaptureSnapshot | undefined>(undefined);
   const flushRef = useRef<PendingFlush | null>(null);
@@ -183,6 +190,7 @@ export function useVoiceCapture({
     generationRef.current++;
     snapshotRef.current = undefined;
     stopWhenConnectedRef.current = false;
+    audioReadyRef.current = false;
     teardownAudio();
     clearTranscribeTimeout();
     const resources = resourcesRef.current;
@@ -270,7 +278,12 @@ export function useVoiceCapture({
       setAudioLevel(0);
       applyStatus('transcribing');
       try {
-        ws.send(JSON.stringify({ type: 'stop' }));
+        ws.send(
+          JSON.stringify({
+            type: 'stop',
+            ...(snapshot.sessionId ? { sessionId: snapshot.sessionId } : {}),
+          }),
+        );
         clearTranscribeTimeout();
         resourcesRef.current.transcribeTimeout = setTimeout(() => {
           if (
@@ -319,11 +332,14 @@ export function useVoiceCapture({
 
     setErrorMessage(undefined);
     setInterimText('');
+    stopWhenConnectedRef.current = false;
+    audioReadyRef.current = false;
     applyStatus('connecting');
     const snapshot: CaptureSnapshot = {
       generation: ++generationRef.current,
       ownerKey: target.ownerKey,
       streamPath: target.streamPath,
+      ...(sessionId ? { sessionId } : {}),
       onFinal,
       ...(onError ? { onError } : {}),
       ...(onUnexpectedClose ? { onUnexpectedClose } : {}),
@@ -370,6 +386,138 @@ export function useVoiceCapture({
       }
     }, START_TIMEOUT_MS);
 
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(
+        toVoiceWebSocketUrl(baseUrl, snapshot.streamPath),
+        token ? [WS_AUTH_SUBPROTOCOL, bearerSubprotocol(token)] : undefined,
+      );
+      ws.binaryType = 'arraybuffer';
+      resourcesRef.current.ws = ws;
+    } catch (error) {
+      fail(error, snapshot);
+      return;
+    }
+
+    const bufferedPcm: ArrayBuffer[] = [];
+    let bufferedPcmBytes = 0;
+    let wsOpen = false;
+    let started = false;
+    let serverResponded = false;
+
+    const completeConnectionIfReady = () => {
+      if (!wsOpen || !audioReadyRef.current || !snapshotIsCurrent(snapshot)) {
+        return;
+      }
+      clearTranscribeTimeout();
+      if (!started) {
+        try {
+          ws.send(JSON.stringify({ type: 'start' }));
+          started = true;
+          if (bufferedPcm.length > 0) {
+            for (const pcm of bufferedPcm) {
+              if (!snapshotIsCurrent(snapshot)) return;
+              ws.send(pcm);
+            }
+            bufferedPcm.length = 0;
+            bufferedPcmBytes = 0;
+          }
+        } catch {
+          fail('Failed to start voice transcription.', snapshot);
+          return;
+        }
+      }
+      if (stopWhenConnectedRef.current) {
+        stopWhenConnectedRef.current = false;
+        finalize(ws, snapshot);
+        return;
+      }
+      if (!serverResponded) {
+        resourcesRef.current.transcribeTimeout = setTimeout(() => {
+          if (
+            snapshotIsCurrent(snapshot) &&
+            statusRef.current === 'recording'
+          ) {
+            fail(
+              'No response from server. Check that the voice model is running.',
+              snapshot,
+            );
+          }
+        }, TRANSCRIPTION_TIMEOUT_MS);
+      }
+      applyStatus('recording');
+    };
+
+    ws.onopen = () => {
+      if (!snapshotIsCurrent(snapshot)) {
+        try {
+          ws.close();
+        } catch {
+          // The stale socket may already be closed.
+        }
+        return;
+      }
+      wsOpen = true;
+      completeConnectionIfReady();
+    };
+
+    ws.onmessage = (event: MessageEvent) => {
+      if (!snapshotIsCurrent(snapshot)) return;
+      if (statusRef.current === 'recording') {
+        clearTranscribeTimeout();
+      }
+      let message: { type?: string; text?: string; message?: string };
+      try {
+        message = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      serverResponded = true;
+      if (message.type === 'interim') {
+        setInterimText(message.text ?? '');
+      } else if (message.type === 'final') {
+        finishWith(message.text ?? '', snapshot);
+      } else if (message.type === 'error') {
+        fail(
+          message.message ?? message.text ?? 'Voice transcription failed.',
+          snapshot,
+        );
+      }
+    };
+
+    ws.onerror = () => {
+      // The close event carries the useful code and reason.
+    };
+    ws.onclose = (event) => {
+      // A close before a final result is never successful completion.
+      if (
+        !snapshotIsCurrent(snapshot) ||
+        !(
+          statusRef.current === 'recording' ||
+          statusRef.current === 'connecting' ||
+          statusRef.current === 'transcribing'
+        )
+      ) {
+        return;
+      }
+      if (event.code < 4000 && event.code !== 1013) void availability?.check();
+      const code = event.code || 1006;
+      const reason = event.reason || 'none';
+      try {
+        snapshot.onUnexpectedClose?.({ code, reason });
+      } catch {
+        // An observer must not prevent capture cleanup.
+      }
+      fail(
+        code === 1013
+          ? reason === 'none'
+            ? 'Voice capacity is temporarily unavailable. Retry shortly.'
+            : reason
+          : `Voice connection closed (code=${code}, reason=${reason}).`,
+        snapshot,
+      );
+    };
+
     void (async () => {
       try {
         const streamPromise = navigator.mediaDevices
@@ -394,7 +542,25 @@ export function useVoiceCapture({
             },
           );
         const [stream] = await Promise.all([streamPromise, contextReady]);
-        if (!snapshotIsCurrent(snapshot)) return;
+        if (
+          !snapshotIsCurrent(snapshot) ||
+          resourcesRef.current.context !== context
+        ) {
+          return;
+        }
+
+        availability?.assertAvailable();
+        // iOS Safari can interrupt or suspend the context while getUserMedia
+        // switches AVAudioSession to PlayAndRecord.
+        if (context.state !== 'running') {
+          await resumeAudioContextAfterMic(context);
+          if (
+            !snapshotIsCurrent(snapshot) ||
+            resourcesRef.current.context !== context
+          ) {
+            return;
+          }
+        }
 
         const source = context.createMediaStreamSource(stream);
         const processor = context.createScriptProcessor(FRAME_SIZE, 1, 1);
@@ -406,24 +572,13 @@ export function useVoiceCapture({
         resourcesRef.current.processor = processor;
         resourcesRef.current.sink = sink;
 
-        availability?.assertAvailable();
-        const ws = new WebSocket(
-          toVoiceWebSocketUrl(baseUrl, snapshot.streamPath),
-          token ? [WS_AUTH_SUBPROTOCOL, bearerSubprotocol(token)] : undefined,
-        );
-        ws.binaryType = 'arraybuffer';
-        resourcesRef.current.ws = ws;
-        const bufferedPcm: ArrayBuffer[] = [];
-        let bufferedPcmBytes = 0;
-        let streamStarted = false;
-
         processor.onaudioprocess = (event: AudioProcessingEvent) => {
           if (!snapshotIsCurrent(snapshot)) return;
           const { pcm, level } = floatToPcm16(
             event.inputBuffer.getChannelData(0),
           );
           setAudioLevel(level);
-          if (streamStarted) {
+          if (started) {
             if (ws.readyState === WebSocket.OPEN) ws.send(pcm);
           } else {
             if (bufferedPcmBytes + pcm.byteLength > MAX_BUFFERED_PCM_BYTES) {
@@ -443,99 +598,8 @@ export function useVoiceCapture({
           sink.connect(context.destination);
         }
 
-        ws.onopen = () => {
-          if (!snapshotIsCurrent(snapshot)) {
-            try {
-              ws.close();
-            } catch {
-              // The stale socket may already be closed.
-            }
-            return;
-          }
-          ws.send(JSON.stringify({ type: 'start' }));
-          streamStarted = true;
-          for (const pcm of bufferedPcm) ws.send(pcm);
-          bufferedPcm.length = 0;
-          bufferedPcmBytes = 0;
-          clearTranscribeTimeout();
-          if (stopWhenConnectedRef.current) {
-            stopWhenConnectedRef.current = false;
-            finalize(ws, snapshot);
-            return;
-          }
-          resourcesRef.current.transcribeTimeout = setTimeout(() => {
-            if (
-              snapshotIsCurrent(snapshot) &&
-              statusRef.current === 'recording'
-            ) {
-              fail(
-                'No response from server. Check that the voice model is running.',
-                snapshot,
-              );
-            }
-          }, TRANSCRIPTION_TIMEOUT_MS);
-          applyStatus('recording');
-        };
-
-        ws.onmessage = (event: MessageEvent) => {
-          if (!snapshotIsCurrent(snapshot)) return;
-          if (
-            statusRef.current === 'connecting' ||
-            statusRef.current === 'recording'
-          ) {
-            clearTranscribeTimeout();
-          }
-          let message: { type?: string; text?: string; message?: string };
-          try {
-            message = JSON.parse(String(event.data));
-          } catch {
-            return;
-          }
-          if (message.type === 'interim') {
-            setInterimText(message.text ?? '');
-          } else if (message.type === 'final') {
-            finishWith(message.text ?? '', snapshot);
-          } else if (message.type === 'error') {
-            fail(
-              message.message ?? message.text ?? 'Voice transcription failed.',
-              snapshot,
-            );
-          }
-        };
-
-        ws.onerror = () => {
-          // The close event carries the useful code and reason.
-        };
-        ws.onclose = (event) => {
-          // A close before a final result is never successful completion.
-          if (
-            !snapshotIsCurrent(snapshot) ||
-            !(
-              statusRef.current === 'recording' ||
-              statusRef.current === 'connecting' ||
-              statusRef.current === 'transcribing'
-            )
-          ) {
-            return;
-          }
-          if (event.code < 4000 && event.code !== 1013)
-            void availability?.check();
-          const code = event.code || 1006;
-          const reason = event.reason || 'none';
-          try {
-            snapshot.onUnexpectedClose?.({ code, reason });
-          } catch {
-            // An observer must not prevent capture cleanup.
-          }
-          fail(
-            code === 1013
-              ? reason === 'none'
-                ? 'Voice capacity is temporarily unavailable. Retry shortly.'
-                : reason
-              : `Voice connection closed (code=${code}, reason=${reason}).`,
-            snapshot,
-          );
-        };
+        audioReadyRef.current = true;
+        completeConnectionIfReady();
       } catch (error) {
         fail(error, snapshot);
       }
@@ -551,6 +615,7 @@ export function useVoiceCapture({
     onError,
     onFinal,
     onUnexpectedClose,
+    sessionId,
     snapshotIsCurrent,
     target,
     token,
@@ -558,20 +623,36 @@ export function useVoiceCapture({
 
   const stop = useCallback(() => {
     const snapshot = snapshotRef.current;
-    const ws = resourcesRef.current.ws;
-    if (!snapshot || !ws || ws.readyState !== WebSocket.OPEN) {
-      if (snapshot && statusRef.current === 'connecting') {
-        if (resourcesRef.current.processor) teardownAudio();
-        stopWhenConnectedRef.current = true;
-        clearTranscribeTimeout();
-        return;
-      }
+    if (!snapshot) {
       abort();
       return;
     }
     if (statusRef.current === 'transcribing') return;
+    if (statusRef.current === 'connecting') {
+      stopWhenConnectedRef.current = true;
+      if (audioReadyRef.current) {
+        if (resourcesRef.current.processor) teardownAudio();
+        clearTranscribeTimeout();
+      } else if (resourcesRef.current.stream) {
+        teardownAudio();
+      }
+      return;
+    }
+    const ws = resourcesRef.current.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      abort();
+      return;
+    }
     finalize(ws, snapshot);
   }, [abort, clearTranscribeTimeout, finalize, teardownAudio]);
+
+  const releaseHold = useCallback(() => {
+    if (!snapshotRef.current) return;
+    // Before audio setup completes there is nothing to flush. Waiting for a
+    // suspended context to resume could leave the microphone live after release.
+    if (!audioReadyRef.current) abort();
+    else stop();
+  }, [abort, stop]);
 
   const flush = useCallback((): Promise<string> => {
     if (flushRef.current) return flushRef.current.promise;
@@ -582,10 +663,11 @@ export function useVoiceCapture({
     });
     const pending: PendingFlush = { promise, resolve };
     flushRef.current = pending;
-    // stop() while still connecting clears the start timeout, so a flush
-    // needs its own bound. Route the expiry through fail() like the regular
-    // transcribe timeout: the send proceeds without the dictation, but the
-    // user sees why instead of a silent abort that also clears the error.
+    // A deferred stop while connecting clears the start timeout once audio is
+    // ready, so a flush needs its own bound. Route the expiry through fail()
+    // like the regular transcribe timeout: the send proceeds without the
+    // dictation, but the user sees why instead of a silent abort that also
+    // clears the error.
     pending.timeout = setTimeout(() => {
       const snapshot = snapshotRef.current;
       if (snapshot) fail('Transcription timed out.', snapshot);
@@ -624,6 +706,7 @@ export function useVoiceCapture({
     errorMessage,
     start,
     stop,
+    releaseHold,
     abort,
     flush,
   };

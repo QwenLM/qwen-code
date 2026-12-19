@@ -30,6 +30,7 @@ vi.mock('../utils/nodeRuntime.js', () => ({
   getCliNodeExecutable: getCliNodeExecutableMock,
 }));
 
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AcpConnection } from './acpConnection.js';
 import { ACP_ERROR_CODES } from '../constants/acpSchema.js';
 
@@ -120,14 +121,18 @@ describe('AcpConnection process spawning', () => {
     getCliNodeExecutableMock.mockReturnValueOnce('/usr/bin/node');
     spawnMock.mockReturnValue(createMockChild());
     const conn = new AcpConnection() as unknown as {
-      connect: (cliEntryPath: string) => Promise<void>;
+      connect: (cliEntryPath: string, workingDir: string) => Promise<void>;
       setupChildProcessHandlers: () => Promise<void>;
     };
     conn.setupChildProcessHandlers = vi.fn().mockResolvedValue(undefined);
 
-    await conn.connect(process.execPath);
+    await conn.connect(process.execPath, '/workspace');
 
     expect(spawnMock.mock.calls.at(-1)?.[0]).toBe('/usr/bin/node');
+    expect(getCliNodeExecutableMock).toHaveBeenLastCalledWith('/workspace');
+    expect(spawnMock.mock.calls.at(-1)?.[2]).toMatchObject({
+      cwd: '/workspace',
+    });
   });
 
   it('creates a POSIX process group for shutdown escalation', async () => {
@@ -635,6 +640,27 @@ describe('AcpConnection onDisconnected callback', () => {
 
     acpConn.onDisconnected(1, null);
     expect(spy).toHaveBeenCalledWith(1, null);
+  });
+});
+
+describe('AcpConnection.setModel', () => {
+  it('explicitly opts into persisting the default model via _meta', async () => {
+    const unstable_setSessionModel = vi.fn().mockResolvedValue({});
+    const connection = createConnection({
+      child: createMockChild(),
+      sdkConnection: { unstable_setSessionModel },
+      sessionId: 'session-1',
+    }) as unknown as AcpConnection;
+
+    await connection.setModel('qwen3-coder(openai)');
+
+    expect(unstable_setSessionModel).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      modelId: 'qwen3-coder(openai)',
+      _meta: {
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+      },
+    });
   });
 });
 

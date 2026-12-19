@@ -23,6 +23,7 @@ import type { ReasoningEffort } from '../../reasoning-effort.js';
 import { getEffectiveReasoning } from '../../reasoning-overrides.js';
 import { clampReasoningEffort } from '../../reasoning-effort.js';
 import { DefaultOpenAICompatibleProvider } from './default.js';
+import { wrapFetchForRequestDispatch } from '../../loggingContentGenerator/request-dispatch.js';
 import { buildSessionAwareFetch } from '../../outbound-session-id.js';
 import { filterIsolatedModelOverrides } from './utils.js';
 import {
@@ -269,10 +270,14 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       maxRetries,
       defaultHeaders,
       ...(runtimeOptions || {}),
-      fetch: buildSessionAwareFetch(
-        runtimeOptions?.fetch,
-        this.cliConfig,
-        withoutDashScopeSourceConfig(this.contentGeneratorConfig.customHeaders),
+      fetch: wrapFetchForRequestDispatch(
+        buildSessionAwareFetch(
+          runtimeOptions?.fetch,
+          this.cliConfig,
+          withoutDashScopeSourceConfig(
+            this.contentGeneratorConfig.customHeaders,
+          ),
+        ),
       ),
     });
   }
@@ -293,12 +298,15 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * @param reattachBlockCount - Number of trailing blocks in the last message that
    *   belong to the regenerated reattach region; the conversation cache breakpoint
    *   is placed before them. Defaults to 0 (last block of the last message).
+   * @param promptCacheSystemOnly - Mark only the system message even when
+   *   streaming, for a request whose conversation no later request resends.
    * @returns Configured request with DashScope-specific parameters applied
    */
   override buildRequest(
     request: OpenAI.Chat.ChatCompletionCreateParams,
     userPromptId: string,
     reattachBlockCount = 0,
+    promptCacheSystemOnly = false,
   ): OpenAI.Chat.ChatCompletionCreateParams {
     let messages = request.messages;
     const tools = request.tools;
@@ -323,7 +331,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       // Apply DashScope cache control if enabled (default is enabled).
       messages = this.addDashScopeCacheControl(
         request,
-        request.stream ? 'all' : 'system_only',
+        request.stream && !promptCacheSystemOnly ? 'all' : 'system_only',
         reattachBlockCount,
       );
     }
@@ -339,10 +347,10 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       ? withoutNullishThinkingKnobs(configuredExtraBody)
       : configuredExtraBody;
 
-    // qwen3.8-max accepts the unified effort tiers directly. Older qwen hybrid
-    // models still expose only the on/off `enable_thinking` switch. User
-    // extra_body wins (merged last); the disable path (reasoning: false) is
-    // handled upstream in the pipeline.
+    // The tiered-effort families accept the unified effort tiers directly.
+    // Older qwen hybrid models still expose only the on/off `enable_thinking`
+    // switch. User extra_body wins (merged last); the disable path
+    // (reasoning: false) is handled upstream in the pipeline.
     const qwenEffortConfig = this.buildQwenEffortConfig(request.model);
     const rawRequestParams = requestWithTokenLimits as unknown as Record<
       string,
@@ -541,9 +549,10 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
 
   /**
    * Translate the unified reasoning effort into the wire shape the model
-   * accepts. The tiered-effort Qwen families (qwen3.8-max,
-   * qwen-latest-series-invite-*, qwen4*) take the tiered `reasoning_effort`
-   * directly; older qwen hybrid models expose only the on/off
+   * accepts. The tiered-effort Qwen families — whatever
+   * `isTieredEffortWireModel` accepts, unless a configured reasoning protocol
+   * overrides it — take the tiered `reasoning_effort` directly; older qwen
+   * hybrid models expose only the on/off
    * `enable_thinking` switch, so the effort ladder collapses to on/off
    * there. Gated to qwen-family wire models (mirroring the pipeline's
    * disable gate) so the qwen-specific fields never leak to a non-qwen
@@ -615,7 +624,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * Resolve thinking knobs that conflict with a shipping `reasoning_effort`.
    * Preset extra_body injects `enable_thinking` for models declared with
    * enableThinking (provider-config.ts), and user extra_body merges last.
-   * Only the qwen3.8-max family reads `reasoning_effort` itself — there an
+   * Only the tiered-effort families read `reasoning_effort` itself — there an
    * effort tier ships alone: an `enable_thinking: true` alongside an effort
    * tier is a second competing knob (the shape the nested-`reasoning` strip
    * in buildRequest exists to prevent), and DashScope rejects

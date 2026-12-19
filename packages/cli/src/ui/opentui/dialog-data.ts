@@ -75,6 +75,7 @@ import type {
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
+import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
@@ -934,7 +935,8 @@ export function buildMcpServers(
   const resourceRegistry = config?.getResourceRegistry?.();
   const infos: McpServerInfo[] = [];
   for (const [name, serverConfig] of Object.entries(servers)) {
-    const typedConfig = serverConfig as {
+    const displayConfig = getDisplayMcpServerConfig(config, name, serverConfig);
+    const typedConfig = displayConfig as {
       extensionName?: string;
       scope?: string;
       command?: string;
@@ -1097,8 +1099,8 @@ export interface McpActionResult {
  * Real server actions for the OpenTUI MCP dialog (audit 01 G-6 / 05 G-13),
  * mirroring MCPManagementDialog's handlers: enable/disable via the
  * extension-scoped flag or the user/workspace `mcp.excluded` lists,
- * reconnect via re-discovery, clear-auth via the token storage + disconnect,
- * approve via the gated-approval store, and authenticate via the real
+ * reconnect via re-discovery, clear-auth via best-effort token revocation and
+ * disconnect, approve via the gated-approval store, and authenticate via the real
  * MCPOAuthProvider (auth URL surfaced through the returned message).
  */
 export async function applyMcpServerAction(
@@ -1118,8 +1120,15 @@ export async function applyMcpServerAction(
         return { message: `Reconnecting '${server.name}'…`, changed: true };
       }
       case 'clear-auth': {
-        const tokenStorage = new MCPOAuthTokenStorage();
-        await tokenStorage.deleteCredentials(server.name);
+        const rawConfig = (config.getMcpServers?.() ?? {})[server.name] as
+          | { oauth?: MCPServerConfig['oauth']; url?: string; httpUrl?: string }
+          | undefined;
+        const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+        await authProvider.revokeAndClearCredentials(
+          server.name,
+          rawConfig?.oauth,
+          rawConfig?.httpUrl || rawConfig?.url,
+        );
         if (toolRegistry) {
           await toolRegistry.disconnectServer(server.name);
         }
@@ -1459,7 +1468,9 @@ export async function applyExtensionUpdateCheck(
   state: ExtensionUpdateCheckState;
 }> {
   const manager = config?.getExtensionManager?.();
-  const extension = loadedExtension(config, name);
+  const extension =
+    manager?.getExtensionsForUpdate?.().find((e) => e.name === name) ??
+    loadedExtension(config, name);
   if (!manager || !extension)
     return {
       message: t('Extensions are not available in this environment.'),
@@ -1506,7 +1517,9 @@ export async function applyExtensionUpdate(
   name: string,
 ): Promise<ExtensionActionResult> {
   const manager = config?.getExtensionManager?.();
-  const extension = loadedExtension(config, name);
+  const extension =
+    manager?.getExtensionsForUpdate?.().find((e) => e.name === name) ??
+    loadedExtension(config, name);
   if (!manager || !extension) return extensionUnavailable();
   try {
     const result = await manager.updateExtension(

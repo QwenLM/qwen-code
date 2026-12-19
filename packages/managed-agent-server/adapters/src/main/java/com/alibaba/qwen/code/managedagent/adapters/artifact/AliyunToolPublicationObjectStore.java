@@ -14,10 +14,12 @@ import com.aliyun.oss.model.BucketVersioningConfiguration;
 import com.aliyun.oss.model.CannedAccessControlList;
 import com.aliyun.oss.model.GeneratePresignedUrlRequest;
 import com.aliyun.oss.model.GetObjectRequest;
+import com.aliyun.oss.model.OSSObject;
 import com.aliyun.oss.model.ObjectMetadata;
 import com.aliyun.oss.model.PutObjectRequest;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -29,6 +31,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /** Private OSS profile: immutable keys in a bucket that has never enabled versioning. */
@@ -161,7 +164,7 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
     // construction would break forbid-overwrite or turn deletion into a delete marker.
     @Override
     public InputStream open(String key, Runnable guard) {
-        return read(() -> client.getObject(bucket, key), guard).getObjectContent();
+        return closingStream(read(() -> client.getObject(bucket, key), guard));
     }
 
     @Override
@@ -172,11 +175,59 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
         if (length == 0) {
             return new ByteArrayInputStream(new byte[0]);
         }
-        return read(() -> {
+        return closingStream(read(() -> {
             GetObjectRequest request = new GetObjectRequest(bucket, key);
             request.setRange(offset, offset + length - 1);
             return client.getObject(request);
-        }, guard).getObjectContent();
+        }, guard));
+    }
+
+    private static InputStream closingStream(OSSObject object) {
+        return new AbortOnEarlyCloseStream(object);
+    }
+
+    private static final class AbortOnEarlyCloseStream extends FilterInputStream {
+        private final OSSObject object;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private volatile boolean eof;
+
+        private AbortOnEarlyCloseStream(OSSObject object) {
+            super(object.getObjectContent());
+            this.object = object;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value == -1) {
+                eof = true;
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            if (count == -1) {
+                eof = true;
+            }
+            return count;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
+            if (!eof) {
+                try {
+                    object.forcedClose();
+                } catch (RuntimeException ignored) {
+                    // Fall back to ordinary close when the OSSObject has no underlying HTTP response.
+                }
+            }
+            object.close();
+        }
     }
 
     private <T> T read(Supplier<T> request, Runnable guard) {

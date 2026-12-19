@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -25,7 +27,8 @@ public interface RuntimeStageStore {
             String runtimeSessionId,
             String bindingId,
             long runtimeGeneration,
-            String executionCallId) {
+            String executionCallId,
+            TraceContext trace) {
     }
 
     public record StageBatchRequest(

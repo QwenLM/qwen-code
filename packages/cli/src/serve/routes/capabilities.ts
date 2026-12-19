@@ -5,7 +5,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application } from 'express';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
@@ -15,12 +17,13 @@ import {
 import type { getAdvertisedServeFeatures } from '../capabilities.js';
 import { MAX_UPLOAD_BYTES } from '../fs/index.js';
 import { acceptsGzip, GZIP_MIN_RESPONSE_BYTES } from '../gzip-response.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import {
   MAX_SKILL_ARCHIVE_BYTES,
   MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
   MAX_SKILL_ARCHIVE_ENTRIES,
   MAX_SKILL_ARCHIVE_MANIFEST_BYTES,
-} from '../workspace-skill-management.js';
+} from '../skill-archive-limits.js';
 import {
   advertisedMaxPendingPromptsPerSession,
   advertisedMaxSessions,
@@ -31,6 +34,7 @@ import {
   type HostedHarnessCapabilities,
   type ServeOptions,
 } from '../types.js';
+import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -51,7 +55,9 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
-  agentCollaborationEnabledFor?: (workspaceCwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
+    forPass?: () => (workspaceCwd: string) => boolean;
+  };
   hostedHarness?: HostedHarnessCapabilities;
 }
 
@@ -83,55 +89,6 @@ interface CachedCapabilitiesResponse {
   gzipBuffer: Buffer | undefined;
 }
 
-function stripWeakPrefix(tag: string): string {
-  return tag.startsWith('W/') ? tag.slice(2) : tag;
-}
-
-function matchesIfNoneMatch(
-  headerValue: string | undefined,
-  etag: string,
-): boolean {
-  if (!headerValue) return false;
-  const trimmed = headerValue.trim();
-  if (trimmed === '*') return true;
-  const target = stripWeakPrefix(etag);
-  // Quote-aware scan over comma-separated entity-tags (RFC 9110 §8.8.3) so a
-  // quoted tag containing `,*,` cannot be split into a wildcard match.
-  let pos = 0;
-  while (pos < trimmed.length) {
-    while (
-      pos < trimmed.length &&
-      (trimmed[pos] === ',' || trimmed[pos] === ' ' || trimmed[pos] === '\t')
-    ) {
-      pos += 1;
-    }
-    if (pos >= trimmed.length) break;
-    const start = pos;
-    if (trimmed.startsWith('W/', pos)) {
-      pos += 2;
-    }
-    if (trimmed[pos] === '"') {
-      const close = trimmed.indexOf('"', pos + 1);
-      if (close === -1) break;
-      const candidate = trimmed.slice(start, close + 1);
-      pos = close + 1;
-      while (
-        pos < trimmed.length &&
-        (trimmed[pos] === ' ' || trimmed[pos] === '\t')
-      ) {
-        pos += 1;
-      }
-      if (pos === trimmed.length || trimmed[pos] === ',') {
-        if (stripWeakPrefix(candidate) === target) return true;
-      }
-    }
-    while (pos < trimmed.length && trimmed[pos] !== ',') {
-      pos += 1;
-    }
-  }
-  return false;
-}
-
 export function registerCapabilitiesRoutes(
   app: Application,
   deps: RegisterCapabilitiesRoutesDeps,
@@ -146,6 +103,7 @@ export function registerCapabilitiesRoutes(
       ? configuredPollIntervalMs
       : 5_000;
   let cached: CachedCapabilitiesResponse | undefined;
+  let checkFirstTask = !deps.hostedHarness;
 
   app.get('/capabilities', (req, res) => {
     const entries = deps.workspaceRegistry
@@ -168,6 +126,11 @@ export function registerCapabilitiesRoutes(
     );
     const permissionPolicy =
       activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy;
+    const agentCollaborationEnabledFor =
+      agentCollaborationFeature && deps.agentCollaborationEnabledFor
+        ? (deps.agentCollaborationEnabledFor.forPass?.() ??
+          deps.agentCollaborationEnabledFor)
+        : undefined;
     const workspaceSnapshots = entries.map((entry) => {
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
@@ -176,9 +139,10 @@ export function registerCapabilitiesRoutes(
         entry,
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
+        workspaceGeneration: activeRuntime?.generationGuard?.id,
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
-            deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
+            agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
           : undefined,
         workflowsEnabled: workflowsEnabledForRuntime(
           activeRuntime,
@@ -191,7 +155,29 @@ export function registerCapabilitiesRoutes(
       };
     });
 
+    let firstTaskAvailable = false;
+    if (
+      checkFirstTask &&
+      activePrimary?.trusted &&
+      !activePrimary.routeFileSystemFactory.sshWorkspace &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getGlobalQwenDir() &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getRuntimeBaseDir() &&
+      workspaceSnapshots.every(
+        ({ entry, kind }) => entry.primary || kind === 'live',
+      )
+    ) {
+      try {
+        firstTaskAvailable = !lstatSync(Storage.getProjectsDir(), {
+          throwIfNoEntry: false,
+        });
+      } catch {
+        // An inaccessible store is not a fresh home.
+      }
+      checkFirstTask = firstTaskAvailable;
+    }
+
     const cacheKey = JSON.stringify([
+      firstTaskAvailable,
       deps.workspaceRegistry.revision ?? null,
       features,
       permissionPolicy ?? null,
@@ -202,9 +188,11 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.displayName ?? null,
         snapshot.entry.primary,
         snapshot.trusted,
+        snapshot.workspaceGeneration ?? null,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
         runtimeRemoval ? snapshot.entry.removable : null,
+        snapshot.entry.startup === true,
         snapshot.kind ?? null,
       ]),
     ]);
@@ -212,6 +200,7 @@ export function registerCapabilitiesRoutes(
     if (!cached || cached.cacheKey !== cacheKey) {
       const envelope: CapabilitiesEnvelope = {
         v: CAPABILITIES_SCHEMA_VERSION,
+        ...(firstTaskAvailable && { firstTaskAvailable: true }),
         ...(deps.hostedHarness ? { hostedHarness: deps.hostedHarness } : {}),
         protocolVersions: getServeProtocolVersions(),
         ...(deps.qwenCodeVersion
@@ -240,6 +229,12 @@ export function registerCapabilitiesRoutes(
             deps.maxPendingPromptsPerSession,
           ),
           sessionRestoreTimeoutMs: deps.sessionRestoreTimeoutMs,
+          ...(features.includes('workspace_session_live_state_batch')
+            ? {
+                maxSessionLiveStateBatchWorkspaces:
+                  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
+              }
+            : {}),
           ...(features.includes('workspace_file_upload')
             ? { maxWorkspaceFileUploadBytes: MAX_UPLOAD_BYTES }
             : {}),
@@ -275,11 +270,15 @@ export function registerCapabilitiesRoutes(
             : {}),
           primary: snapshot.entry.primary,
           trusted: snapshot.trusted,
+          ...(snapshot.workspaceGeneration
+            ? { workspaceGeneration: snapshot.workspaceGeneration }
+            : {}),
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(snapshot.entry.startup ? { startup: true } : {}),
           ...(snapshot.kind ? { kind: snapshot.kind } : {}),
         })),
         supportedLanguages: deps.languageCodes,

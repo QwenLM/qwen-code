@@ -31,7 +31,10 @@ const CLI_BUILD_PACKAGE_PATHS = [
   'packages/channels/plugin-example',
   'packages/audio-capture',
   'packages/acp-bridge',
+  'packages/sdk-protocol',
   'packages/sdk-typescript',
+  'packages/serve',
+  'packages/settings',
   'packages/cli',
 ];
 

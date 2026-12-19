@@ -192,8 +192,9 @@ describe('StartAutofixPrDialog', () => {
     expect(onStart).toHaveBeenCalledWith({
       prompt:
         '/autofix-pr https://github.com/o/r/pull/42 --every 5 --no-reply keep API stable',
+      prUrl: 'https://github.com/o/r/pull/42',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
     expect(onClose).toHaveBeenCalledOnce();
   });
@@ -259,7 +260,7 @@ describe('StartAutofixPrDialog', () => {
     expect(onStart).toHaveBeenCalledWith({
       prompt: '/autofix-pr 99 --once',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #99',
+      sessionTitle: 'Watch PR #99',
     });
   });
 
@@ -352,7 +353,7 @@ describe('StartAutofixPrDialog', () => {
     expect(onStart).toHaveBeenCalledWith({
       prompt: '/autofix-pr 77',
       workspaceCwd: '/w/second',
-      sessionTitle: 'Autofix PR #77',
+      sessionTitle: 'Watch PR #77',
     });
     act(() => {
       document.dispatchEvent(
@@ -530,7 +531,7 @@ describe('StartAutofixPrDialog', () => {
     act(() => {
       setInputValue(prInput, '#42');
     });
-    expect(submitBtn().textContent).toBe('Start autofix');
+    expect(submitBtn().textContent).toBe('Start watching');
     await act(async () => {
       form.dispatchEvent(
         new Event('submit', { bubbles: true, cancelable: true }),
@@ -539,8 +540,9 @@ describe('StartAutofixPrDialog', () => {
     });
     expect(onStart).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/42',
+      prUrl: 'https://github.com/o/r/pull/42',
       workspaceCwd: '/work/qwen-code',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(
       'daemon busy',

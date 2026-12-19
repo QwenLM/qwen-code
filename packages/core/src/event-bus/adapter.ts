@@ -20,6 +20,11 @@ import {
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { createBusEvent } from './bus.js';
 import { createLoopEventRuntime } from './runtime.js';
+import {
+  DEFAULT_STREAMING_CLEANUP_TIMEOUT_MS,
+  shouldEnableStreamingToolDispatch,
+  StreamingToolDispatchController,
+} from './streaming-tool-dispatch.js';
 
 const debugLogger = createDebugLogger('EVENT_BUS');
 
@@ -48,12 +53,39 @@ export async function runAgentLoopOnBus(
     `(prompt ${options.first.promptId})`,
   );
   const runtime = createLoopEventRuntime();
+  const streamingDispatch = shouldEnableStreamingToolDispatch(options)
+    ? new StreamingToolDispatchController({
+        config,
+        runSignal: options.signal,
+        toolSignal: options.toolSignal ?? options.signal,
+        duplicates,
+        duplicateStateForCall: options.duplicateStateForCall,
+        ...('getHistoryToolCallFingerprints' in options.client &&
+        typeof options.client.getHistoryToolCallFingerprints === 'function'
+          ? {
+              getHistoryToolCallFingerprints: () =>
+                (
+                  options.client as {
+                    getHistoryToolCallFingerprints: () => ReadonlyMap<
+                      string,
+                      string
+                    >;
+                  }
+                ).getHistoryToolCallFingerprints(),
+            }
+          : {}),
+        canDispatchToolEarly: options.canDispatchToolEarly,
+        refuseToolCall: options.scheduler?.refuseToolCall,
+        cleanupTimeoutMs: options.streamingCleanupTimeoutMs,
+      })
+    : undefined;
   const state = runtime.store.create({
     runId,
     promptId: options.first.promptId,
     input: options,
     duplicates,
     executor,
+    ...(streamingDispatch && { streamingDispatch }),
     current: options.first,
   });
 
@@ -80,10 +112,13 @@ export async function runAgentLoopOnBus(
   );
 
   const { signal } = options;
-  const onAbort = () =>
+  let abortedAt: number | undefined;
+  const onAbort = () => {
+    abortedAt ??= Date.now();
     runtime.bus.publish(
       createBusEvent('loop.cancelled', state, { reason: 'abort' }),
     );
+  };
   try {
     runtime.bus.publish(
       createBusEvent('loop.started', state, { promptId: state.promptId }),
@@ -94,6 +129,19 @@ export async function runAgentLoopOnBus(
   } finally {
     signal.removeEventListener('abort', onAbort);
     clearTimeout(state.settleTimer);
+    if (streamingDispatch) {
+      const capMs =
+        options.streamingCleanupTimeoutMs ??
+        DEFAULT_STREAMING_CLEANUP_TIMEOUT_MS;
+      const cleanupTimeoutMs =
+        abortedAt === undefined
+          ? capMs
+          : Math.max(0, capMs - (Date.now() - abortedAt));
+      await streamingDispatch.waitForCleanup(
+        abortedAt !== undefined ? 'abort' : 'terminal_cleanup',
+        cleanupTimeoutMs,
+      );
+    }
     off();
     runtime.store.delete(runId);
     runtime.dispose();

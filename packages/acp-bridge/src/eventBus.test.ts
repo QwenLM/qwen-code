@@ -2687,4 +2687,333 @@ describe('EventBus', () => {
       expect(bus.snapshotReplay()?.degraded).toBe(true);
     });
   });
+
+  describe('client subscriber eviction and last-subscriber hook', () => {
+    it('closeClientSubscribers closes only subscriptions matching clientId without firing onLastSubscriberRemoved', async () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const iterA = bus
+        .subscribe({ clientId: 'client-a' })
+        [Symbol.asyncIterator]();
+      const iterB = bus
+        .subscribe({ clientId: 'client-b' })
+        [Symbol.asyncIterator]();
+      const iterAnon = bus.subscribe()[Symbol.asyncIterator]();
+      expect(bus.subscriberCount).toBe(3);
+
+      expect(bus.closeClientSubscribers('client-a')).toBe(1);
+      expect(bus.subscriberCount).toBe(2);
+      expect(await iterA.next()).toEqual({ value: undefined, done: true });
+
+      bus.publish({ type: 'ping', data: 1 });
+      expect((await iterB.next()).value?.type).toBe('ping');
+      expect((await iterAnon.next()).value?.type).toBe('ping');
+
+      expect(bus.closeClientSubscribers('client-b')).toBe(1);
+      expect(bus.subscriberCount).toBe(1);
+      expect(await iterB.next()).toEqual({ value: undefined, done: true });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      await iterAnon.return?.();
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('fires onLastSubscriberRemoved only on live transition to zero, never on pre-aborted subscribe or bus.close()', () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      bus.subscribe({ signal: preAborted.signal });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      const a = new AbortController();
+      const b = new AbortController();
+      bus.subscribe({ signal: a.signal });
+      bus.subscribe({ signal: b.signal });
+      a.abort();
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+      b.abort();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+
+      const c = new AbortController();
+      bus.subscribe({ signal: c.signal });
+      bus.close();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('defers onLastSubscriberRemoved until after publish fan-out completes on slow-client eviction', () => {
+      const order: string[] = [];
+      const onLastSubscriberRemoved = vi.fn(() => {
+        order.push('last-removed');
+        bus.close();
+      });
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const slowA = new AbortController();
+      const slowB = new AbortController();
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowA.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-a');
+          return true;
+        },
+      });
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowB.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-b');
+          return true;
+        },
+      });
+      bus.publish({ type: 'fill', data: 1 });
+      // Second publish overflows both subscribers; `onLastSubscriberRemoved`
+      // must run only after fan-out finishes evicting every subscriber so
+      // calling `bus.close()` inside it never disrupts in-flight iteration.
+      const published = bus.publish({ type: 'overflow', data: 2 });
+      expect(published?.type).toBe('overflow');
+      expect(order).toEqual(['evicted-a', 'evicted-b', 'last-removed']);
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('bounded oversized-frame ring retention', () => {
+    it('caps cumulative oversized ring bytes without evicting healthy small frames behind a single newest oversized frame', () => {
+      const bus = new EventBus(100, 10, undefined, {
+        maxRingBytes: 8 * 1024 * 1024,
+        oversizedFrameThresholdBytes: 1024,
+        maxOversizedRingBytes: 2500,
+        oversizedFrameRetentionMs: Infinity,
+      });
+
+      const small1 = bus.publish({ type: 'small', data: 'ok' })!;
+      const big1 = bus.publish({ type: 'big', data: 'a'.repeat(3000) })!;
+      // Single newest oversized frame must NOT pointlessly drop small1.
+      expect(bus.retentionSnapshot().earliestEventId).toBe(small1.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(2);
+
+      // Once a newer event arrives after big1, big1 (> maxOversizedRingBytes)
+      // and its prefix are evicted while keeping the newest event intact.
+      const small2 = bus.publish({ type: 'small', data: 'after' })!;
+      expect(bus.retentionSnapshot().earliestEventId).toBe(small2.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(1);
+      expect(bus.retentionSnapshot().evictedEvents).toBe(2);
+      expect(big1.id).toBeLessThan(small2.id!);
+
+      // Two 1500B oversized frames exceed 2500B cap; older oversized frame drops.
+      const big2 = bus.publish({ type: 'big', data: 'b'.repeat(1500) })!;
+      const big3 = bus.publish({ type: 'big', data: 'c'.repeat(1500) })!;
+      expect(bus.retentionSnapshot().earliestEventId).toBe(big3.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(1);
+      expect(big2.id).toBeLessThan(big3.id!);
+
+      bus.close();
+    });
+
+    it('evicts aged oversized frames after oversizedFrameRetentionMs while preserving ID contiguity and cleaning up timers on close', async () => {
+      vi.useFakeTimers();
+      try {
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1024 * 1024,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        const e1 = bus.publish({ type: 'small', data: 'before' })!;
+        const e2 = bus.publish({ type: 'big', data: 'x'.repeat(2048) })!;
+        const e3 = bus.publish({ type: 'small', data: 'after' })!;
+        expect(bus.retentionSnapshot().ringCount).toBe(3);
+
+        // Before TTL expires, e2 is still retained for immediate reconnect;
+        // streaming small events must not re-arm the expiry timer.
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        for (let i = 0; i < 20; i += 1) {
+          bus.publish({ type: 'small', data: `chunk-${i}` });
+        }
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+        setTimeoutSpy.mockRestore();
+
+        vi.advanceTimersByTime(4_999);
+        expect(bus.retentionSnapshot().ringCount).toBe(23);
+
+        // At TTL boundary, contiguous prefix [e1, e2] is evicted, leaving [e3 + 20 chunks].
+        vi.advanceTimersByTime(1);
+        const snap = bus.retentionSnapshot();
+        expect(snap.ringCount).toBe(21);
+        expect(snap.earliestEventId).toBe(e3.id);
+        expect(snap.evictedEvents).toBe(2);
+        expect(snap.ringBytes).toBeLessThan(2048);
+
+        // Reconnect from before e3 gets state_resync_required cleanly.
+        const abort = new AbortController();
+        const iter = bus
+          .subscribe({
+            lastEventId: e1.id,
+            signal: abort.signal,
+          })
+          [Symbol.asyncIterator]();
+        const first = await iter.next();
+        expect(first.value?.type).toBe('state_resync_required');
+        abort.abort();
+        expect(e2.id).toBeLessThan(e3.id!);
+
+        // Publishing another oversized frame and calling close() cancels its timer.
+        bus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        bus.close();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('re-arms the oversized expiry timer if a timer fires 1ms early relative to Date.now()', () => {
+      vi.useFakeTimers();
+      try {
+        let wallNow = 10_000;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1024 * 1024,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        bus.publish({ type: 'big', data: 'z'.repeat(2048) });
+        expect(vi.getTimerCount()).toBe(1);
+
+        // Simulate libuv waking 1ms before wall-clock Date.now() reaches TTL.
+        wallNow = 14_999;
+        vi.advanceTimersByTime(5_000);
+        // Frame is not yet expired, AND timer must still be re-armed (not dropped!).
+        expect(bus.retentionSnapshot().ringCount).toBe(1);
+        expect(vi.getTimerCount()).toBe(1);
+
+        // 1ms later wall clock crosses TTL and the re-armed timer evicts it.
+        wallNow = 15_000;
+        vi.advanceTimersByTime(1);
+        expect(bus.retentionSnapshot().ringCount).toBe(0);
+        expect(bus.retentionSnapshot().ringBytes).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+
+        bus.close();
+        nowSpy.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('advances oldestOversizedExpiresAt accurately across budget evictions and TTL expiries', () => {
+      vi.useFakeTimers();
+      try {
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 3500,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        // Publish big1 at t=0, big2 at t=2000 (both fit under 3500B cap).
+        const big1 = bus.publish({ type: 'big', data: 'a'.repeat(1400) })!;
+        vi.advanceTimersByTime(2_000);
+        const big2 = bus.publish({ type: 'big', data: 'b'.repeat(1400) })!;
+        // Publish big3 at t=3000 -> exceeds 3500B cap, evicting big1 so big2 becomes oldest!
+        vi.advanceTimersByTime(1_000);
+        const big3 = bus.publish({ type: 'big', data: 'c'.repeat(1400) })!;
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big2.id);
+
+        // At t=5000 (when big1 WOULD have expired), big2 is still fresh (expires at t=7000).
+        vi.advanceTimersByTime(2_000);
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big2.id);
+        expect(bus.retentionSnapshot().ringCount).toBe(2);
+
+        // At t=7000, big2 expires, leaving big3 (expires at t=8000).
+        vi.advanceTimersByTime(2_000);
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big3.id);
+        expect(bus.retentionSnapshot().ringCount).toBe(1);
+
+        // At t=8000, big3 expires.
+        vi.advanceTimersByTime(1_000);
+        expect(bus.retentionSnapshot().ringCount).toBe(0);
+        expect(big1.id).toBeLessThan(big2.id!);
+        bus.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clamps oversized-expiry timer delay to signed 32-bit max and resets counters across resetReplay()', () => {
+      vi.useFakeTimers();
+      try {
+        // R1-5: >2^31-1 ms retention must clamp timer delay to 2_147_483_647.
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        const longBus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          oversizedFrameRetentionMs: 3_000_000_000,
+        });
+        longBus.publish({ type: 'big', data: 'x'.repeat(2048) });
+        expect(setTimeoutSpy).toHaveBeenCalled();
+        const armedDelay = setTimeoutSpy.mock.calls.at(-1)?.[1];
+        expect(typeof armedDelay).toBe('number');
+        expect(armedDelay as number).toBeLessThanOrEqual(2_147_483_647);
+        longBus.close();
+        setTimeoutSpy.mockRestore();
+
+        // R1-10: resetReplay() clears oversizedRingBytes / oversizedRingCount
+        // so subsequent small publishes are not collapsed to 1 entry.
+        const resetBus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1500,
+          oversizedFrameRetentionMs: 60_000,
+        });
+        resetBus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        resetBus.resetReplay();
+        resetBus.publish({ type: 'small', data: 's1' });
+        resetBus.publish({ type: 'small', data: 's2' });
+        expect(resetBus.retentionSnapshot().ringCount).toBe(2);
+        resetBus.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the expiry reschedule off the hot path for tail publishes that cannot move the oldest oversized frame', () => {
+      // Counted rather than timed: a wall-clock threshold would depend on
+      // machine speed and could pass without the guard ever being reached.
+      const proto = EventBus.prototype as unknown as {
+        rescheduleOversizedExpiryTimer: (now?: number) => void;
+      };
+      const rescheduleSpy = vi.spyOn(proto, 'rescheduleOversizedExpiryTimer');
+      const bus = new EventBus(100, 10, undefined, {
+        oversizedFrameThresholdBytes: 1024,
+        oversizedFrameRetentionMs: 60_000,
+      });
+      try {
+        bus.publish({ type: 'big', data: 'x'.repeat(2048) });
+        expect(rescheduleSpy).toHaveBeenCalledTimes(1);
+
+        for (let i = 0; i < 20; i += 1) {
+          bus.publish({ type: 'small', data: `s${i}` });
+        }
+        expect(rescheduleSpy).toHaveBeenCalledTimes(1);
+        expect(bus.retentionSnapshot().ringCount).toBe(21);
+
+        // Positive control: a second oversized publish must still reschedule,
+        // so the assertion above is not passing because the call site is dead.
+        bus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        expect(rescheduleSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        bus.close();
+        rescheduleSpy.mockRestore();
+      }
+    });
+  });
 });
