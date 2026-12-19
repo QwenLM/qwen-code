@@ -1522,7 +1522,11 @@ export async function loadCliConfig(
 
   let outputLanguageFilePath: string | undefined;
   if (!bareMode && !safeMode) {
-    if (!provisionalWorkspace && fs.existsSync(projectOutputLanguagePath)) {
+    if (
+      !provisionalWorkspace &&
+      trustedFolder &&
+      fs.existsSync(projectOutputLanguagePath)
+    ) {
       outputLanguageFilePath = projectOutputLanguagePath;
     } else if (fs.existsSync(globalOutputLanguagePath)) {
       outputLanguageFilePath = globalOutputLanguagePath;
