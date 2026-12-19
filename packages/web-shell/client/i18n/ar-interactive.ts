@@ -2570,6 +2570,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.renameAiSuggesting': 'جارٍ إنشاء العنوان…',
   'sidebar.renameAiSuggestEmpty': 'لا توجد محادثة كافية لإنشاء عنوان',
   'sidebar.renameAiSuggestTooLarge': 'المحادثة كبيرة جداً لإنشاء عنوان',
+  'sidebar.renameAiSuggestNoModel':
+    'لا يوجد نموذج سريع متاح. اضبطه في إعدادات النموذج ثم أعد المحاولة.',
+  'sidebar.renameAiSuggestRateLimited':
+    'تعرّض النموذج السريع لتحديد المعدل أو نفدت حصته. أعد المحاولة لاحقاً أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestAuthError':
+    'رفض النموذج السريع المصادقة. تحقق من مفتاح API أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestNetworkError':
+    'تعذّر الوصول إلى نقطة نهاية النموذج السريع. تحقق من الشبكة أو العنوان وأعد المحاولة.',
+  'sidebar.renameAiSuggestTimeout':
+    'انتهت مهلة النموذج السريع. أعد المحاولة أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'أعاد النموذج السريع استجابة غير قابلة للاستخدام. أعد المحاولة أو اختر نموذجاً سريعاً آخر في إعدادات النموذج.',
   'sidebar.renameAiSuggestFailed': 'فشل إنشاء العنوان',
   'sidebar.deleteFailed': 'فشل حذف الجلسة',
   'sidebar.newSessionFailed': 'فشل إنشاء جلسة جديدة',

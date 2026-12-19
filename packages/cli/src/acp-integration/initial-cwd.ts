@@ -216,6 +216,12 @@ export function assertConfigAllowed(
       errorKind: 'restrictive_sandbox',
     });
   }
+  if (config.getShellExecutionSandbox?.()) {
+    throw RequestError.invalidParams(
+      { errorKind: 'unsupported_operation' },
+      `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"]\` is unavailable with tools.executionSandbox`,
+    );
+  }
   if (config.getExecutionEnvironment?.()) {
     throw RequestError.invalidParams(
       undefined,
