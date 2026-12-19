@@ -92,8 +92,7 @@ describe('Session PostToolUse updatedToolOutput', () => {
     expect(recorded).not.toContain('/tmp/full-output.txt');
   });
 
-  it('publishes channel samples for legacy session sends', async () => {
-    pinLegacyLoop();
+  it('publishes channel samples for session sends', async () => {
     mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
 
     await session.prompt({
