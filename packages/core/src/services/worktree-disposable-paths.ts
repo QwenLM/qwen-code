@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { isPathInsideWorktreeRoot } from '../utils/worktree-root.js';
 
 /**
  * Top-level (or nested directory) ignored directory names that hold purely
@@ -40,9 +41,21 @@ export const DISPOSABLE_IGNORED_SUBPATHS: readonly string[] = [
   '.qwen/worktrees',
   '.qwen/tmp',
   '.qwen/cache',
+  '.turbo/cache',
   'target/debug',
   'target/release',
 ];
+
+// The configured root belongs to the parent repository. Inside one of
+// its checkouts, the same relative path can hold ordinary user files.
+export function disposableWorktreeRoot(
+  worktreePath: string,
+  root?: string,
+): string | undefined {
+  return root && isPathInsideWorktreeRoot(worktreePath, root)
+    ? undefined
+    : root;
+}
 
 function normalizeDisposableSubpath(
   rawPath: string | undefined,
@@ -62,12 +75,10 @@ function normalizeDisposableSubpath(
   return posix;
 }
 
-function disposableSubpaths(worktreeRoot?: string): readonly string[] {
-  const custom = normalizeDisposableSubpath(worktreeRoot);
-  if (!custom || DISPOSABLE_IGNORED_SUBPATHS.includes(custom)) {
-    return DISPOSABLE_IGNORED_SUBPATHS;
-  }
-  return [...DISPOSABLE_IGNORED_SUBPATHS, custom];
+// Cargo writes these files next to debug/ and release/. Never exempt the
+// entire target/ directory, which can also contain user deliverables.
+export function isCargoCacheFile(entry: string): boolean {
+  return /(?:^|\/)target\/(?:CACHEDIR\.TAG|\.rustc_info\.json)$/.test(entry);
 }
 
 /**
@@ -78,19 +89,21 @@ export function isDisposableIgnoredEntry(
   entry: string,
   worktreeRoot?: string,
 ): boolean {
+  if (isCargoCacheFile(entry)) return true;
   const isDir = entry.endsWith('/');
   const trimmed = entry.replace(/\/+$/, '');
   if (trimmed.length === 0) return false;
-  const segments = trimmed.split('/');
-  if (DISPOSABLE_IGNORED_ROOTS.has(segments[0] ?? '')) return true;
-  if (
-    isDir &&
-    DISPOSABLE_IGNORED_ROOTS.has(segments[segments.length - 1] ?? '')
-  ) {
+  // A child listed separately by Git needs its own ignore-rule check.
+  if (DISPOSABLE_IGNORED_ROOTS.has(trimmed)) return true;
+  if (isDir && DISPOSABLE_IGNORED_ROOTS.has(path.posix.basename(trimmed))) {
     return true;
   }
-  for (const sub of disposableSubpaths(worktreeRoot)) {
-    if (trimmed === sub || trimmed.startsWith(`${sub}/`)) return true;
+  // The configured root is repository-relative. Only built-ins match at depth.
+  const custom = normalizeDisposableSubpath(worktreeRoot);
+  if (isDir && trimmed === custom) return true;
+  for (const sub of DISPOSABLE_IGNORED_SUBPATHS) {
+    if (trimmed === sub || (isDir && trimmed.startsWith(`${sub}/`)))
+      return true;
     if (isDir && trimmed.endsWith(`/${sub}`)) return true;
   }
   return false;
@@ -113,7 +126,9 @@ export function disposableSubpathsUnderIgnoredDir(
   const found = new Set<string>();
   const prefix = `${trimmed}/`;
   const lastSeg = trimmed.split('/').at(-1) ?? '';
-  for (const sub of disposableSubpaths(worktreeRoot)) {
+  const custom = normalizeDisposableSubpath(worktreeRoot);
+  if (custom?.startsWith(prefix)) found.add(custom);
+  for (const sub of DISPOSABLE_IGNORED_SUBPATHS) {
     if (sub.startsWith(prefix)) {
       found.add(sub);
     } else if (sub.includes('/')) {
@@ -156,12 +171,14 @@ export async function isCollapsedIgnoredDirOnlyDisposable(
   }
   if (entries.length === 0) return false;
   for (const entry of entries) {
+    if (entry.name.includes('\uFFFD')) return false;
     const childRel = `${trimmed}/${entry.name}`;
     const childEntry = entry.isDirectory() ? `${childRel}/` : childRel;
-    if (entry.isSymbolicLink() || (await isSymlink(childEntry))) {
-      continue;
-    }
-    if (isDisposableIgnoredEntry(childEntry, worktreeRoot)) {
+    if (
+      entry.isSymbolicLink() ||
+      isDisposableIgnoredEntry(childEntry, worktreeRoot) ||
+      (await isSymlink(childEntry))
+    ) {
       continue;
     }
     if (

@@ -275,7 +275,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
     // Run both checks concurrently — neither depends on the other and each
     // spawns its own git invocation.
     const [dirty, unmerged] = await Promise.all([
-      worktreeHasWork(worktreePath),
+      worktreeHasWork(worktreePath, undefined, { mode: 'stale-sweep' }),
       service.hasUnmergedWorktreeCommits(entry.name),
     ]);
     if (dirty || unmerged) {

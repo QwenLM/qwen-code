@@ -352,19 +352,15 @@ describe('cleanupStaleAgentWorktrees', () => {
   });
 
   it('still reaps a stale worktree whose only content is one ignored file under a disposable root', async () => {
-    // A file-level rule makes git list the entry with no trailing slash
-    // (`!! dist/archive.zip`), so only the first-segment branch of
-    // isDisposableIgnoredEntry can waive it — the nested branch requires
-    // `endsWith('/')`. Every other disposable fixture yields a collapsed
-    // `!! <name>/`, which the nested branch matches on its own, so without
-    // this case deleting the first-segment branch leaves the suite green
-    // while aged root `dist`/`coverage` checkouts stop being reapable. The
-    // rule must be committed *before* the worktree exists: the worktree
-    // branch has to carry it, or git reports `?? dist/` instead.
+    // The stale sweep has a documented exception for distribution archives
+    // even when the winning rule is a repository-wide extension glob.
     await addIgnoreRule('*.zip');
     const wtPath = await createAgentWorktree('agent-aabbccd');
     await fs.mkdir(path.join(wtPath, 'dist'), { recursive: true });
     await fs.writeFile(path.join(wtPath, 'dist', 'archive.zip'), 'zip\n');
+    await expect(worktreeHasWork(wtPath)).resolves.toBe(true);
+    const service = new GitWorktreeService(repoRoot);
+    await expect(service.hasAgentWorktreeChanges(wtPath)).resolves.toBe(true);
     await agePastCutoff(wtPath);
     worktreeServiceLogger.debug.mockClear();
 
@@ -377,6 +373,44 @@ describe('cleanupStaleAgentWorktrees', () => {
         'waiving !! dist/archive.zip (disposable-output)',
       ),
     );
+  });
+
+  it.each([
+    ['coverage/*.csv', 'coverage/report.csv'],
+    ['*.csv', 'dist/report.csv'],
+  ])('keeps the report ignored by %s after completion', async (rule, file) => {
+    await addIgnoreRule(rule);
+    const wt = await createAgentWorktree('agent-aabbccd');
+    const report = path.join(wt, file);
+    await fs.mkdir(path.dirname(report), { recursive: true });
+    await fs.writeFile(report, 'report\n');
+    const service = new GitWorktreeService(repoRoot);
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
+    await agePastCutoff(wt);
+
+    expect(await cleanupStaleAgentWorktrees(repoRoot)).toBe(0);
+    expect(await fs.readFile(report, 'utf8')).toBe('report\n');
+  });
+
+  it('reaps Cargo output but keeps a sibling report under target/', async () => {
+    await addIgnoreRule('target/');
+    const build = await createAgentWorktree('agent-aabbccd');
+    const report = await createAgentWorktree('agent-aabbcce');
+    for (const wt of [build, report]) {
+      await fs.mkdir(path.join(wt, 'target/debug'), { recursive: true });
+      await fs.writeFile(path.join(wt, 'target/debug/bin'), 'binary');
+      await fs.writeFile(path.join(wt, 'target/CACHEDIR.TAG'), 'cache');
+      await fs.writeFile(path.join(wt, 'target/.rustc_info.json'), '{}');
+    }
+    await fs.writeFile(path.join(report, 'target/report.csv'), 'keep');
+    await agePastCutoff(build);
+    await agePastCutoff(report);
+
+    expect(await cleanupStaleAgentWorktrees(repoRoot)).toBe(1);
+    await expect(fs.access(build)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(
+      await fs.readFile(path.join(report, 'target/report.csv'), 'utf8'),
+    ).toBe('keep');
   });
 
   it('preserves a stale worktree holding a nested ignored directory outside the disposable set', async () => {
