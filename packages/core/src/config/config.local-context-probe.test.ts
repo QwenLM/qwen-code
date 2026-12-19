@@ -54,7 +54,11 @@ describe('Config.refreshAuth local OpenAI-compatible context window probing (#13
     }
   });
 
-  const vllmConfig = (sessionId: string, baseUrl: string) =>
+  const vllmConfig = (
+    sessionId: string,
+    baseUrl: string,
+    apiKey = 'local-key',
+  ) =>
     new Config({
       sessionId,
       targetDir: process.cwd(),
@@ -62,7 +66,7 @@ describe('Config.refreshAuth local OpenAI-compatible context window probing (#13
       debugMode: false,
       model: 'Qwen/Qwen3.5-9B',
       authType: AuthType.USE_OPENAI,
-      generationConfig: { apiKey: 'local-key', baseUrl },
+      generationConfig: { apiKey, baseUrl },
       generationConfigSources: {
         model: { kind: 'cli', detail: '--model' },
         apiKey: { kind: 'env', envKey: 'OPENAI_API_KEY' },
@@ -328,6 +332,71 @@ describe('Config.refreshAuth local OpenAI-compatible context window probing (#13
     await after.refreshAuth(AuthType.USE_OPENAI);
     expect(requests).toEqual(['/v1/models']);
     expect(after.getContentGeneratorConfig().contextWindowSize).toBe(131_072);
+  });
+
+  const transientAnswers: Array<[string, (res: http.ServerResponse) => void]> =
+    [
+      ['a server error', (res) => res.writeHead(503).end('{}')],
+      ['a rate limit', (res) => res.writeHead(429).end('{}')],
+      [
+        'a redirect to another host',
+        (res) =>
+          res.writeHead(302, { Location: 'http://example.invalid/' }).end(),
+      ],
+    ];
+
+  it.each(transientAnswers)(
+    'probes again after %s',
+    async (_answer, transient) => {
+      const requests: string[] = [];
+      let ready = false;
+      const server = await startMockServer((req, res) => {
+        requests.push(req.url ?? '');
+        if (!ready) return transient(res);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            data: [{ id: 'Qwen/Qwen3.5-9B', max_model_len: 131_072 }],
+          }),
+        );
+      });
+      activeClose = server.close;
+
+      await vllmConfig('local-probe-transient', server.baseUrl).refreshAuth(
+        AuthType.USE_OPENAI,
+      );
+      ready = true;
+      const after = vllmConfig('local-probe-recovered', server.baseUrl);
+      await after.refreshAuth(AuthType.USE_OPENAI);
+
+      expect(requests).toEqual(['/v1/models', '/props', '/v1/models']);
+      expect(after.getContentGeneratorConfig().contextWindowSize).toBe(131_072);
+    },
+  );
+
+  it('keeps answers for different API keys apart', async () => {
+    const keys: Array<string | undefined> = [];
+    const server = await startMockServer((req, res) => {
+      keys.push(req.headers.authorization);
+      const window =
+        req.headers.authorization === 'Bearer key-a' ? 131_072 : 65_536;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          data: [{ id: 'Qwen/Qwen3.5-9B', max_model_len: window }],
+        }),
+      );
+    });
+    activeClose = server.close;
+
+    const first = vllmConfig('local-probe-key-a', server.baseUrl, 'key-a');
+    const second = vllmConfig('local-probe-key-b', server.baseUrl, 'key-b');
+    await first.refreshAuth(AuthType.USE_OPENAI);
+    await second.refreshAuth(AuthType.USE_OPENAI);
+
+    expect(keys).toEqual(['Bearer key-a', 'Bearer key-b']);
+    expect(first.getContentGeneratorConfig().contextWindowSize).toBe(131_072);
+    expect(second.getContentGeneratorConfig().contextWindowSize).toBe(65_536);
   });
 
   it('falls back to 256K instead of commercial 1M when local server exposes no context metadata', async () => {

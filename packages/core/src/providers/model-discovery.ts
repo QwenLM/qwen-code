@@ -12,6 +12,7 @@ import {
   fetchWithPolicy,
   isConnectionLevelError,
   isPrivateHost,
+  type FetchPolicyResult,
 } from '../utils/fetch.js';
 import { isQwenCommercialBaseUrl, normalize } from '../core/tokenLimits.js';
 import type { ModelSpec } from './types.js';
@@ -335,7 +336,17 @@ export async function probeServerContextWindow(
   return (await probeContextWindow(options)).contextWindow;
 }
 
-/** `reusable`: no request failed and every body read parsed. */
+/** A rate limit, a server error or an unfollowed redirect may clear up soon. */
+function isTransientProbeResult(result: FetchPolicyResult): boolean {
+  return (
+    result.kind !== 'response' || result.status === 429 || result.status >= 500
+  );
+}
+
+/**
+ * `reusable`: no request failed or got a transient answer, and every body
+ * read parsed.
+ */
 async function probeContextWindow({
   baseUrl,
   apiKey,
@@ -374,6 +385,7 @@ async function probeContextWindow({
       retryTransient: false,
       headers,
     });
+    if (isTransientProbeResult(modelsResult)) reusable = false;
     if (
       modelsResult.kind === 'response' &&
       modelsResult.status >= 200 &&
@@ -411,6 +423,7 @@ async function probeContextWindow({
       retryTransient: false,
       headers,
     });
+    if (isTransientProbeResult(propsResult)) reusable = false;
     if (
       propsResult.kind === 'response' &&
       propsResult.status >= 200 &&
