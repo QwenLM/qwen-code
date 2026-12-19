@@ -20,7 +20,11 @@ import {
 import { GIT_TIMEOUT_MS, gitOpt, gitProbe, gitRaw } from '../review/lib/git.js';
 import { shellQuotePath } from '../review/lib/shell-quote.js';
 import { redirectedAncestor, sanitizedGitEnv } from '../review/lib/worktree.js';
-import type { AutofixPrPaths } from './state.js';
+import {
+  trustAnchor,
+  type AutofixPrPaths,
+  type AutofixPrState,
+} from './state.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /**
@@ -624,6 +628,95 @@ export function hasUncommittedChanges(worktreePath: string): boolean {
 }
 
 /**
+ * Whether this checkout created `head` itself, in the round that started at
+ * `roundStartedAt`, which also has to be ahead of `base`. HEAD's reflog is the
+ * witness: git writes a `commit…` entry for a commit made here, and a
+ * `merge`/`pull` entry for one made here that merged, while a fast-forwarding
+ * `merge`/`pull`, a `checkout` and a `reset` are a head that arrived from
+ * elsewhere — the difference ancestry and the remote cannot tell, since a
+ * commit another client fetched into this checkout is indistinguishable by
+ * content from one this checkout made. The head, not merely some commit
+ * between: a foreign
+ * revert pushed on top of this round's own fix leaves that fix inside the
+ * range, and adopting the revert would resolve the threads it undid. That
+ * round's head, not any commit this checkout ever made: an earlier round's
+ * commit stays in the reflog, and once it reaches the PR branch it is a
+ * descendant of the current snapshot head like this round's own — adopting it
+ * would resolve the threads of a round that never made it. The round is dated
+ * to whole seconds, the only granularity a reflog entry carries. A null
+ * `roundStartedAt` (no snapshot to date the round by), like any git answer that
+ * is not a clear yes, is false: a caller that grants review-thread resolution
+ * on it fails closed.
+ */
+export function createdInCheckout(
+  worktreePath: string,
+  base: string,
+  head: string,
+  roundStartedAt: number | null,
+): boolean {
+  if (roundStartedAt === null) return false;
+  const range = gitOpt('-C', worktreePath, 'rev-list', `${base}..${head}`);
+  if (range === null || range === '') return false;
+  let log: string;
+  try {
+    // gitRaw, not gitOpt: a long-lived checkout's reflog runs past the 1 MiB
+    // default, and a read that fails must not pass for "created elsewhere".
+    log = gitRaw(
+      '-C',
+      worktreePath,
+      'reflog',
+      'show',
+      'HEAD',
+      '--date=unix',
+      '--format=%H%x09%gs%x09%gd',
+    ).toString('utf8');
+  } catch {
+    return false;
+  }
+  const roundStart = Math.floor(roundStartedAt / 1000);
+  for (const line of log.split('\n')) {
+    const tab = line.indexOf('\t');
+    if (tab <= 0 || line.slice(0, tab) !== head) continue;
+    // git's entries for a commit made here: `commit`, `commit (amend)`,
+    // `commit (merge)`, and a `merge`/`pull` that produced a merge commit —
+    // what the clean `git merge --no-edit` the skill prescribes for an
+    // advancing PR head writes, whose subject never says `commit`. A
+    // fast-forward moves HEAD onto a commit made elsewhere, so it does not
+    // count, and requiring git's own `Merge made by` marker keeps a future
+    // wording change failing closed rather than open. Lossy decoding is fine —
+    // the SHA before the tab and these ASCII subjects are all that is read.
+    const subject = line.slice(tab + 1, line.lastIndexOf('\t'));
+    const createdMerge =
+      (subject.startsWith('merge ') || subject.startsWith('pull ')) &&
+      subject.includes('Merge made by') &&
+      !subject.endsWith(': Fast-forward');
+    // A reflog time is whole seconds, so the round's start is compared in the
+    // same unit: a commit made in the second the snapshot read the PR is this
+    // round's. That second cannot be split — refusing it refuses ordinary
+    // rounds, whose snapshot and own fix commit routinely share one, and
+    // nothing else in the reflog orders an entry against a millisecond read.
+    // NaN never compares true, so an undatable entry is not this round's.
+    if (
+      (subject.startsWith('commit') || createdMerge) &&
+      entrySeconds(line) >= roundStart
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The time git wrote a reflog entry, in whole seconds, or NaN. The selector
+ * `%gd` is the line's last field, so a commit subject holding a tab cannot
+ * move it; NaN never compares true, which reads as "not this round's". */
+function entrySeconds(line: string): number {
+  const selector = line.slice(line.lastIndexOf('\t') + 1);
+  const open = selector.indexOf('{');
+  const close = selector.indexOf('}', open);
+  return open < 0 || close < 0 ? NaN : Number(selector.slice(open + 1, close));
+}
+
+/**
  * Whether `ancestor` is an ancestor of (or equal to) `descendant`, asked in
  * the worktree. Exit 1 is git's "no"; anything else means it could not tell.
  */
@@ -645,4 +738,52 @@ export function isAncestor(
   throw new Error(
     `git cannot compare ${ancestor.slice(0, 12)} with ${descendant.slice(0, 12)} in ${worktreePath}`,
   );
+}
+
+/**
+ * Whether `push --adopt` could succeed on this checkout's own evidence: HEAD
+ * builds on the round snapshot head, and this checkout created HEAD in the
+ * round that snapshot started (`roundStartedAt`). Those are the two local
+ * questions `push --adopt` answers before it asks the remote, and a helper
+ * that prints a recovery command asks them too — a hint naming a command that
+ * cannot succeed sends the round down a dead end. Presence is not origin: a
+ * commit another client pulled into this checkout sits on the PR head exactly
+ * like this round's own, and so does an earlier round's own commit.
+ *
+ * Fail-closed, because the answer is advice: no confirmed trust anchor, a
+ * worktree whose git directory the clone does not keep, and any git answer
+ * that is not a clear yes all mean "do not recommend adoption". Only the
+ * worktree's own git directory is read — `merge-base` and `reflog show` enter
+ * no submodule — so the submodule git directories are not asked about.
+ */
+export function adoptableInCheckout(
+  paths: AutofixPrPaths,
+  state: AutofixPrState,
+  snapshotHead: string,
+  head: string,
+  roundStartedAt: number | null,
+): boolean {
+  // An in-place watch works in the checkout the state names, not the worktree
+  // path the PR number alone derives.
+  const worktreePath =
+    state.inPlace === true ? state.worktreePath : paths.worktreePath;
+  let trustRoot: string;
+  try {
+    trustRoot = trustAnchor(state);
+  } catch {
+    return false;
+  }
+  const untrusted =
+    state.inPlace === true
+      ? untrustedCheckoutGit(worktreePath, trustRoot)
+      : untrustedGitfile(worktreePath, trustRoot);
+  if (untrusted !== null) return false;
+  try {
+    return (
+      isAncestor(worktreePath, snapshotHead, head) &&
+      createdInCheckout(worktreePath, snapshotHead, head, roundStartedAt)
+    );
+  } catch {
+    return false;
+  }
 }

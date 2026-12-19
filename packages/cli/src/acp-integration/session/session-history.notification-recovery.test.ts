@@ -18,7 +18,6 @@ import {
   mockLlmClient,
   mockBackgroundShellRegistry,
   session,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 
 function backgroundTurnEnded(): boolean {
@@ -159,15 +158,9 @@ describe('Session daemon notification recovery (#12042)', () => {
     });
   });
 
-  it.each([
-    ['enqueueBackgroundNotification', false],
-    ['enqueueBackgroundNotification', true],
-    ['callback', false],
-    ['callback', true],
-  ] as const)(
-    'recovers a failed live daemon notification turn as interrupted_prompt (%s, shared=%s)',
-    async (ingress, shared) => {
-      if (!shared) pinLegacyLoop();
+  it.each(['enqueueBackgroundNotification', 'callback'] as const)(
+    'recovers a failed live daemon notification turn as interrupted_prompt (%s)',
+    async (ingress) => {
       const envelope =
         '<task-notification><task-id>task-fail-1</task-id>' +
         '<status>completed</status><summary>done</summary></task-notification>';
@@ -268,41 +261,21 @@ describe('Session daemon notification recovery (#12042)', () => {
         getUserContentPushCount: vi.fn(() => pushCount),
       });
 
-      if (shared) {
-        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
-          async function* (request, _signal, _promptId, options) {
-            const parts = Array.isArray(request)
-              ? (request as Part[])
-              : [{ text: String(request) }];
-            const entry: Content = { role: 'user', parts };
-            if (options?.type === core.SendMessageType.Notification) {
-              markApiHistoryDeliveredNotificationTurn(entry);
-            }
-            liveHistory.push(entry);
-            pushCount++;
-            yield* [];
-            throw new Error('simulated mid-stream provider failure');
-          },
-        );
-      } else {
-        mockChat.sendMessageStream = vi.fn(
-          async (_model, request, _promptId, _goal, options) => {
-            const parts = Array.isArray(request.message)
-              ? (request.message as Part[])
-              : [{ text: String(request.message) }];
-            const entry: Content = { role: 'user', parts };
-            if (options?.deliveredNotificationTurn) {
-              markApiHistoryDeliveredNotificationTurn(entry);
-            }
-            liveHistory.push(entry);
-            pushCount++;
-            return (async function* () {
-              yield* [];
-              throw new Error('simulated mid-stream provider failure');
-            })();
-          },
-        );
-      }
+      vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+        async function* (request, _signal, _promptId, options) {
+          const parts = Array.isArray(request)
+            ? (request as Part[])
+            : [{ text: String(request) }];
+          const entry: Content = { role: 'user', parts };
+          if (options?.type === core.SendMessageType.Notification) {
+            markApiHistoryDeliveredNotificationTurn(entry);
+          }
+          liveHistory.push(entry);
+          pushCount++;
+          yield* [];
+          throw new Error('simulated mid-stream provider failure');
+        },
+      );
 
       if (ingress === 'enqueueBackgroundNotification') {
         await expect(
@@ -355,15 +328,9 @@ describe('Session daemon notification recovery (#12042)', () => {
     },
   );
 
-  it.each([
-    ['enqueueBackgroundNotification', false],
-    ['enqueueBackgroundNotification', true],
-    ['callback', false],
-    ['callback', true],
-  ] as const)(
-    'persists an unmarked record when a daemon notification turn is refused before send commits (%s, shared=%s)',
-    async (ingress, shared) => {
-      if (!shared) pinLegacyLoop();
+  it.each(['enqueueBackgroundNotification', 'callback'] as const)(
+    'persists an unmarked record when a daemon notification turn is refused before send commits (%s)',
+    async (ingress) => {
       const envelope =
         '<task-notification><task-id>task-refused-1</task-id>' +
         '<status>completed</status><summary>done</summary></task-notification>';
@@ -445,23 +412,21 @@ describe('Session daemon notification recovery (#12042)', () => {
 
       vi.mocked(mockConfig.getSessionTokenLimit).mockReturnValue(10);
       vi.mocked(mockChat.getLastPromptTokenCount).mockReturnValue(100);
-      if (shared) {
-        Object.assign(mockChat, {
-          getUserContentPushCount: vi.fn(() => 0),
-        });
-        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
-          async function* () {
-            yield {
-              type: core.LlmEventType.SessionTokenLimitExceeded,
-              value: {
-                currentTokens: 100,
-                limit: 10,
-                message: 'limit exceeded',
-              },
-            };
-          },
-        );
-      }
+      Object.assign(mockChat, {
+        getUserContentPushCount: vi.fn(() => 0),
+      });
+      vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+        async function* () {
+          yield {
+            type: core.LlmEventType.SessionTokenLimitExceeded,
+            value: {
+              currentTokens: 100,
+              limit: 10,
+              message: 'limit exceeded',
+            },
+          };
+        },
+      );
 
       if (ingress === 'enqueueBackgroundNotification') {
         await expect(
@@ -526,98 +491,86 @@ describe('Session daemon notification recovery (#12042)', () => {
     },
   );
 
-  it.each([false, true] as const)(
-    'persists the dropped-notification summary when the turn carrying it is refused before send commits (shared=%s)',
-    async (shared) => {
-      if (!shared) pinLegacyLoop();
-      const internals = session as unknown as {
-        pendingPrompt: AbortController | null;
-        notificationQueue: Array<{ taskId: string }>;
-        droppedNotifications: { count: number };
-      };
-      // Park the queue so the overflow tally builds without a turn draining it.
-      internals.pendingPrompt = new AbortController();
-      const shellCallback = mockBackgroundShellRegistry.setNotificationCallback
-        .mock.calls[0]?.[0] as
-        | ((
-            displayText: string,
-            modelText: string,
-            meta: { shellId: string; status: string },
-          ) => void)
-        | undefined;
-      expect(shellCallback).toBeTypeOf('function');
-      for (
-        let index = 0;
-        index <= core.MAX_BACKGROUND_NOTIFICATION_QUEUE;
-        index++
-      ) {
-        shellCallback?.('shell done', `<shell-${index} />`, {
-          shellId: `shell-${index}`,
-          status: 'completed',
-        });
-      }
-      expect(internals.droppedNotifications.count).toBe(1);
-      internals.notificationQueue = [];
-      internals.pendingPrompt = null;
-      vi.mocked(mockChatRecordingService.recordNotification).mockClear();
+  it('persists the dropped-notification summary when the turn carrying it is refused before send commits', async () => {
+    const internals = session as unknown as {
+      pendingPrompt: AbortController | null;
+      notificationQueue: Array<{ taskId: string }>;
+      droppedNotifications: { count: number };
+    };
+    // Park the queue so the overflow tally builds without a turn draining it.
+    internals.pendingPrompt = new AbortController();
+    const shellCallback = mockBackgroundShellRegistry.setNotificationCallback
+      .mock.calls[0]?.[0] as
+      | ((
+          displayText: string,
+          modelText: string,
+          meta: { shellId: string; status: string },
+        ) => void)
+      | undefined;
+    expect(shellCallback).toBeTypeOf('function');
+    for (
+      let index = 0;
+      index <= core.MAX_BACKGROUND_NOTIFICATION_QUEUE;
+      index++
+    ) {
+      shellCallback?.('shell done', `<shell-${index} />`, {
+        shellId: `shell-${index}`,
+        status: 'completed',
+      });
+    }
+    expect(internals.droppedNotifications.count).toBe(1);
+    internals.notificationQueue = [];
+    internals.pendingPrompt = null;
+    vi.mocked(mockChatRecordingService.recordNotification).mockClear();
 
-      vi.mocked(mockConfig.getSessionTokenLimit).mockReturnValue(10);
-      vi.mocked(mockChat.getLastPromptTokenCount).mockReturnValue(100);
-      if (shared) {
-        Object.assign(mockChat, {
-          getUserContentPushCount: vi.fn(() => 0),
-        });
-        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
-          async function* () {
-            yield {
-              type: core.LlmEventType.SessionTokenLimitExceeded,
-              value: {
-                currentTokens: 100,
-                limit: 10,
-                message: 'limit exceeded',
-              },
-            };
+    vi.mocked(mockConfig.getSessionTokenLimit).mockReturnValue(10);
+    vi.mocked(mockChat.getLastPromptTokenCount).mockReturnValue(100);
+    Object.assign(mockChat, {
+      getUserContentPushCount: vi.fn(() => 0),
+    });
+    vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+      async function* () {
+        yield {
+          type: core.LlmEventType.SessionTokenLimitExceeded,
+          value: {
+            currentTokens: 100,
+            limit: 10,
+            message: 'limit exceeded',
           },
-        );
-      }
+        };
+      },
+    );
 
-      await expect(
-        session.enqueueBackgroundNotification({
-          displayText: 'Worker completed.',
-          modelText:
-            '<task-notification><task-id>task-refused-2</task-id>' +
-            '<status>completed</status><summary>done</summary></task-notification>',
-          taskId: 'task-refused-2',
-          status: 'completed',
-          kind: 'agent',
-        }),
-      ).resolves.toEqual({ accepted: true });
-      await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
-      await session.waitForActiveTurnsToSettle();
+    await expect(
+      session.enqueueBackgroundNotification({
+        displayText: 'Worker completed.',
+        modelText:
+          '<task-notification><task-id>task-refused-2</task-id>' +
+          '<status>completed</status><summary>done</summary></task-notification>',
+        taskId: 'task-refused-2',
+        status: 'completed',
+        kind: 'agent',
+      }),
+    ).resolves.toEqual({ accepted: true });
+    await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
+    await session.waitForActiveTurnsToSettle();
 
-      // `droppedNotifications.take()` destroyed the tally and the summary was
-      // already displayed, so this record is the only copy that can survive.
-      const summaryCalls = vi
-        .mocked(mockChatRecordingService.recordNotification)
-        .mock.calls.filter((call) =>
-          String(call[1] ?? '').includes('Dropped 1 background notification'),
-        );
-      expect(summaryCalls).toHaveLength(1);
-      // Two arguments only — the delivered overload passes deliveredTurn as the
-      // fifth, so this also pins the summary record as unmarked.
-      expect(summaryCalls[0]).toHaveLength(2);
-    },
-  );
+    // `droppedNotifications.take()` destroyed the tally and the summary was
+    // already displayed, so this record is the only copy that can survive.
+    const summaryCalls = vi
+      .mocked(mockChatRecordingService.recordNotification)
+      .mock.calls.filter((call) =>
+        String(call[1] ?? '').includes('Dropped 1 background notification'),
+      );
+    expect(summaryCalls).toHaveLength(1);
+    // Two arguments only — the delivered overload passes deliveredTurn as the
+    // fifth, so this also pins the summary record as unmarked.
+    expect(summaryCalls[0]).toHaveLength(2);
+  });
 
-  it.each([
-    ['enqueueBackgroundNotification', false],
-    ['enqueueBackgroundNotification', true],
-    ['callback', false],
-    ['callback', true],
-  ] as const)(
-    'persists an unmarked record when the notification send throws before returning (%s, shared=%s)',
-    async (ingress, shared) => {
-      if (!shared) pinLegacyLoop();
+  it.each(['enqueueBackgroundNotification', 'callback'] as const)(
+    'persists an unmarked record when the notification send throws before returning (%s)',
+    async (ingress) => {
       const envelope =
         '<task-notification><task-id>task-throw-1</task-id>' +
         '<status>completed</status><summary>done</summary></task-notification>';
@@ -700,21 +653,15 @@ describe('Session daemon notification recovery (#12042)', () => {
       // The send rejects before it returns, so nothing reaches history and no
       // response stream exists: neither loop reaches its own recording site.
       const preSendFailure = new Error('simulated pre-send failure');
-      if (shared) {
-        Object.assign(mockChat, {
-          getUserContentPushCount: vi.fn(() => 0),
-        });
-        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
-          async function* () {
-            yield* [];
-            throw preSendFailure;
-          },
-        );
-      } else {
-        mockChat.sendMessageStream = vi.fn(async () => {
+      Object.assign(mockChat, {
+        getUserContentPushCount: vi.fn(() => 0),
+      });
+      vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+        async function* () {
+          yield* [];
           throw preSendFailure;
-        });
-      }
+        },
+      );
 
       if (ingress === 'enqueueBackgroundNotification') {
         await expect(
@@ -777,81 +724,71 @@ describe('Session daemon notification recovery (#12042)', () => {
     },
   );
 
-  it.each([false, true] as const)(
-    'persists the dropped-notification summary when the send throws before returning (shared=%s)',
-    async (shared) => {
-      if (!shared) pinLegacyLoop();
-      const internals = session as unknown as {
-        pendingPrompt: AbortController | null;
-        notificationQueue: Array<{ taskId: string }>;
-        droppedNotifications: { count: number };
-      };
-      // Park the queue so the overflow tally builds without a turn draining it.
-      internals.pendingPrompt = new AbortController();
-      const shellCallback = mockBackgroundShellRegistry.setNotificationCallback
-        .mock.calls[0]?.[0] as
-        | ((
-            displayText: string,
-            modelText: string,
-            meta: { shellId: string; status: string },
-          ) => void)
-        | undefined;
-      expect(shellCallback).toBeTypeOf('function');
-      for (
-        let index = 0;
-        index <= core.MAX_BACKGROUND_NOTIFICATION_QUEUE;
-        index++
-      ) {
-        shellCallback?.('shell done', `<shell-${index} />`, {
-          shellId: `shell-${index}`,
-          status: 'completed',
-        });
-      }
-      expect(internals.droppedNotifications.count).toBe(1);
-      internals.notificationQueue = [];
-      internals.pendingPrompt = null;
-      vi.mocked(mockChatRecordingService.recordNotification).mockClear();
+  it('persists the dropped-notification summary when the send throws before returning', async () => {
+    const internals = session as unknown as {
+      pendingPrompt: AbortController | null;
+      notificationQueue: Array<{ taskId: string }>;
+      droppedNotifications: { count: number };
+    };
+    // Park the queue so the overflow tally builds without a turn draining it.
+    internals.pendingPrompt = new AbortController();
+    const shellCallback = mockBackgroundShellRegistry.setNotificationCallback
+      .mock.calls[0]?.[0] as
+      | ((
+          displayText: string,
+          modelText: string,
+          meta: { shellId: string; status: string },
+        ) => void)
+      | undefined;
+    expect(shellCallback).toBeTypeOf('function');
+    for (
+      let index = 0;
+      index <= core.MAX_BACKGROUND_NOTIFICATION_QUEUE;
+      index++
+    ) {
+      shellCallback?.('shell done', `<shell-${index} />`, {
+        shellId: `shell-${index}`,
+        status: 'completed',
+      });
+    }
+    expect(internals.droppedNotifications.count).toBe(1);
+    internals.notificationQueue = [];
+    internals.pendingPrompt = null;
+    vi.mocked(mockChatRecordingService.recordNotification).mockClear();
 
-      const preSendFailure = new Error('simulated pre-send failure');
-      if (shared) {
-        Object.assign(mockChat, {
-          getUserContentPushCount: vi.fn(() => 0),
-        });
-        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
-          async function* () {
-            yield* [];
-            throw preSendFailure;
-          },
-        );
-      } else {
-        mockChat.sendMessageStream = vi.fn(async () => {
-          throw preSendFailure;
-        });
-      }
+    const preSendFailure = new Error('simulated pre-send failure');
+    Object.assign(mockChat, {
+      getUserContentPushCount: vi.fn(() => 0),
+    });
+    vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+      async function* () {
+        yield* [];
+        throw preSendFailure;
+      },
+    );
 
-      await expect(
-        session.enqueueBackgroundNotification({
-          displayText: 'Worker completed.',
-          modelText:
-            '<task-notification><task-id>task-throw-2</task-id>' +
-            '<status>completed</status><summary>done</summary></task-notification>',
-          taskId: 'task-throw-2',
-          status: 'completed',
-          kind: 'agent',
-        }),
-      ).resolves.toEqual({ accepted: true });
-      await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
-      await session.waitForActiveTurnsToSettle();
+    await expect(
+      session.enqueueBackgroundNotification({
+        displayText: 'Worker completed.',
+        modelText:
+          '<task-notification><task-id>task-throw-2</task-id>' +
+          '<status>completed</status><summary>done</summary></task-notification>',
+        taskId: 'task-throw-2',
+        status: 'completed',
+        kind: 'agent',
+      }),
+    ).resolves.toEqual({ accepted: true });
+    await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
+    await session.waitForActiveTurnsToSettle();
 
-      // The tally was already taken and displayed, so this record is the only
-      // copy of the summary that can survive the throw.
-      const summaryCalls = vi
-        .mocked(mockChatRecordingService.recordNotification)
-        .mock.calls.filter((call) =>
-          String(call[1] ?? '').includes('Dropped 1 background notification'),
-        );
-      expect(summaryCalls).toHaveLength(1);
-      expect(summaryCalls[0]).toHaveLength(2);
-    },
-  );
+    // The tally was already taken and displayed, so this record is the only
+    // copy of the summary that can survive the throw.
+    const summaryCalls = vi
+      .mocked(mockChatRecordingService.recordNotification)
+      .mock.calls.filter((call) =>
+        String(call[1] ?? '').includes('Dropped 1 background notification'),
+      );
+    expect(summaryCalls).toHaveLength(1);
+    expect(summaryCalls[0]).toHaveLength(2);
+  });
 });

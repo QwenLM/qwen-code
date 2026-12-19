@@ -345,6 +345,62 @@ describe('Session transcript window', () => {
       });
     });
 
+    it('preserves deletion IDs across a window cut without reusing deleted turns', async () => {
+      const deleted = `${sessionId}########3`;
+      const records: ChatRecord[] = [
+        record('u1', null, 'before'),
+        {
+          ...record('deleted', 'u1', ''),
+          type: 'system',
+          message: undefined,
+          promptId: deleted,
+          deletedTelemetryPromptIds: [deleted, 'shared'],
+          deletedTelemetryAgentLaunchIds: ['old-launch', 'shared-launch'],
+        },
+        sys('rewind', 'u1', 'rewind', { truncatedCount: 0 }),
+        {
+          ...record('recent', 'rewind', ''),
+          type: 'system',
+          message: undefined,
+          deletedTelemetryPromptIds: ['shared', 'recent'],
+          deletedTelemetryAgentLaunchIds: ['shared-launch', 'new-launch'],
+        },
+        record('u2', 'recent', 'after'),
+        record('a2', 'u2', 'answer'),
+      ];
+      await writeOverCap(records, 3);
+      const restored = await coldProjection();
+      expect(restored?.runtime.initialTurn).toBe(3);
+      expect(restored?.runtime.recording.deletedTelemetryPromptIds).toEqual([
+        deleted,
+        'shared',
+        'recent',
+      ]);
+      expect(
+        restored?.runtime.recording.deletedTelemetryAgentLaunchIds,
+      ).toEqual(['old-launch', 'shared-launch', 'new-launch']);
+    });
+
+    it('bounds deletion IDs retained from the prefix', async () => {
+      await writeOverCap(
+        [
+          record('u1', null, 'before'),
+          ...Array.from({ length: 24 }, (_, i) => ({
+            ...record(`deleted-${i}`, 'u1', ''),
+            type: 'system' as const,
+            message: undefined,
+            deletedTelemetryPromptIds: [`deleted-prompt-${i}`],
+          })),
+          record('u2', 'u1', 'after'),
+          record('a2', 'u2', 'answer'),
+        ],
+        2,
+      );
+      await expect(coldProjection()).rejects.toMatchObject({
+        name: 'SessionTranscriptTooLargeError',
+      });
+    });
+
     it('lets a setting the window records again win over the prefix', async () => {
       await writeOverCap(
         [

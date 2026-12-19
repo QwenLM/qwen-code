@@ -164,7 +164,6 @@ import {
 } from '../goals/goal-persistence.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import {
-  readDeletedTelemetryIds,
   TELEMETRY_DELETION_FIELDS,
   type TelemetryDeletionIds,
 } from '../utils/message-group-deletion.js';
@@ -298,6 +297,7 @@ import {
   findWindowStart,
   forEachLineInSnapshot,
   getSessionTranscriptMaxLineBytes,
+  indexTelemetryDeletions,
   isObjectRecord,
   newIndexEntry,
   recordTranscriptReadBytes,
@@ -305,6 +305,7 @@ import {
   scanTranscriptPrefix,
   SessionTranscriptPageTooLargeError,
   SessionTranscriptSnapshotUnavailableError,
+  type DeletedTelemetryIndex,
   type RecordSegment,
   type SessionTranscriptNavigationTurnKind,
   type TranscriptWindow,
@@ -2293,7 +2294,7 @@ async function forEachAggregatedRecord(
     const entry = index.byUuid.get(uuid);
     if (!entry) {
       const retainedRecord = index.window?.retainedRecords.get(uuid);
-      if (retainedRecord) await onRecord(retainedRecord);
+      if (retainedRecord && (await onRecord(retainedRecord)) === false) return;
       continue;
     }
     const preloadedRecord = context.preloadedRecords?.get(uuid);
@@ -2574,9 +2575,7 @@ async function buildIndex(params: {
     );
 
     const createScanAccumulators = () => {
-      const deletedTelemetry: Partial<
-        Record<keyof TelemetryDeletionIds, Set<string>>
-      > = {};
+      const deletedTelemetry: DeletedTelemetryIndex = {};
       for (const field of TELEMETRY_DELETION_FIELDS) {
         const ids = usedBase?.index.deletedTelemetry?.[field];
         if (ids) deletedTelemetry[field] = new Set(ids);
@@ -2618,6 +2617,9 @@ async function buildIndex(params: {
     };
 
     let acc = createScanAccumulators();
+    const reserveIndexBytes = (bytes: number) => {
+      acc.estimatedIndexBytes += bytes;
+    };
 
     const budgets = computeIndexHeapBudgets();
     const {
@@ -2667,21 +2669,11 @@ async function buildIndex(params: {
           INDEX_CONTAINER_SLOT_BYTES +
           estimatePhysicalRecordHintBytes(physicalHint);
         if (record.type === 'system' && record.sessionId === sessionId) {
-          for (const field of TELEMETRY_DELETION_FIELDS) {
-            const deletedIds = readDeletedTelemetryIds(record, field);
-            if (!deletedIds?.length) continue;
-            if (!acc.deletedTelemetry[field]) {
-              acc.deletedTelemetry[field] = new Set();
-              acc.estimatedIndexBytes += INDEX_CONTAINER_BASE_BYTES;
-            }
-            const ids = acc.deletedTelemetry[field];
-            for (const id of deletedIds) {
-              if (ids.has(id)) continue;
-              ids.add(id);
-              acc.estimatedIndexBytes +=
-                INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
-            }
-          }
+          indexTelemetryDeletions(
+            acc.deletedTelemetry,
+            record,
+            reserveIndexBytes,
+          );
         }
         const segment = {
           offset,
@@ -2988,6 +2980,14 @@ async function buildIndex(params: {
         )
       ) {
         throw tooLarge('managed log');
+      }
+      // Deletion markers apply even off the active chain. Keep file order
+      // and the prompt ID high-water mark across the cut.
+      for (const field of TELEMETRY_DELETION_FIELDS) {
+        const ids = prefix.deletedTelemetry[field];
+        if (!ids) continue;
+        for (const id of deletedTelemetry[field] ?? []) ids.add(id);
+        deletedTelemetry[field] = ids;
       }
       if (prefix.splitRecords.size > 0) {
         await withAggregatedRecordReadContext({ filePath }, async (context) => {
@@ -5355,11 +5355,7 @@ export class SessionTranscriptReader {
       warmIndexEntry.expiresAt > Date.now();
 
     let projection: CompactTurnHookProjection | undefined;
-    if (
-      snapshotSize > 0 &&
-      snapshotSize <= getSessionTranscriptMaxIndexBytes() &&
-      !hasWarmFullIndex
-    ) {
+    if (snapshotSize > 0 && !hasWarmFullIndex) {
       const scheduler = new CooperativeReadScheduler();
       projection = await resolveCompactTurnProjectionSnapshot({
         sessionId,

@@ -1562,6 +1562,29 @@ describe('HistoryReplayer', () => {
       expect(newIdx).toBeGreaterThan(gapIdx);
     });
 
+    it('explains a window cut before replaying the first loaded turn', async () => {
+      await replayer.replay(
+        [userRec('new', 'recent turn')],
+        [
+          {
+            childUuid: 'new',
+            missingParentUuid: 'old',
+            reason: 'transcript_window',
+          },
+        ],
+      );
+      const texts = sentUpdates().map((update) => {
+        const content = update['content'] as { text?: string } | undefined;
+        return content?.text ?? '';
+      });
+      const notice = texts.findIndex((text) => text.includes('was not loaded'));
+      expect(notice).toBeGreaterThanOrEqual(0);
+      expect(
+        texts.findIndex((text) => text.includes('recent turn')),
+      ).toBeGreaterThan(notice);
+      expect(texts.join('')).not.toContain('could not be recovered');
+    });
+
     it('emits no gap notice when there are no gaps', async () => {
       await replayer.replay([userRec('a', 'a turn')]);
       const hasGap = sentUpdates().some((u) => {

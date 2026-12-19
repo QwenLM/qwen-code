@@ -340,10 +340,9 @@ export async function read<T = unknown>(
       snapshotSize === undefined ? Infinity : snapshotSize - 1,
       options.maxBytes ?? Infinity,
     );
-    const stream = fs.createReadStream(
-      filePath,
-      Number.isFinite(end) ? { end } : undefined,
-    );
+    const stream = Number.isFinite(end)
+      ? fs.createReadStream(filePath, { end })
+      : fs.createReadStream(filePath);
     fileStream = stream;
     let input: Readable = stream;
     let streamDone: Promise<void> | undefined;

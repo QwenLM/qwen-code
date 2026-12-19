@@ -21,7 +21,18 @@ import {
   isLifecycleUiTelemetryEvent,
   isTranscriptConversationRecord,
   projectUserTranscriptForDisplay,
+  type TranscriptRecordInput,
 } from '../utils/transcript-records.js';
+import {
+  readDeletedTelemetryIds,
+  TELEMETRY_DELETION_FIELDS,
+  type TelemetryDeletionIds,
+} from '../utils/message-group-deletion.js';
+import {
+  estimateStringBytes,
+  INDEX_CONTAINER_BASE_BYTES,
+  INDEX_MAP_ENTRY_BYTES,
+} from './session-prompt-time-scanner.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isGoalRecoveryCandidate } from '../goals/goal-persistence.js';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
@@ -488,6 +499,31 @@ export function appendIndexFragment(
   ).countsAsUserPrompt;
 }
 
+export type DeletedTelemetryIndex = Partial<
+  Record<keyof TelemetryDeletionIds, Set<string>>
+>;
+
+export function indexTelemetryDeletions(
+  index: DeletedTelemetryIndex,
+  record: TranscriptRecordInput,
+  reserve: (bytes: number) => void,
+): void {
+  for (const field of TELEMETRY_DELETION_FIELDS) {
+    const deletedIds = readDeletedTelemetryIds(record, field);
+    if (!deletedIds?.length) continue;
+    if (!index[field]) {
+      reserve(INDEX_CONTAINER_BASE_BYTES);
+      index[field] = new Set();
+    }
+    const ids = index[field];
+    for (const id of deletedIds) {
+      if (ids.has(id)) continue;
+      reserve(INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id));
+      ids.add(id);
+    }
+  }
+}
+
 interface PrefixSplitRecord {
   entry: UuidIndexEntry;
   bytes: number;
@@ -520,6 +556,7 @@ export async function scanTranscriptPrefix(params: {
   sourceReadComplete: boolean;
   containsMissingParent: boolean;
   managed: boolean;
+  deletedTelemetry: DeletedTelemetryIndex;
   /** Earlier fragments and their authoritative first-fragment identity. */
   splitRecords: Map<string, PrefixSplitRecord>;
 }> {
@@ -531,6 +568,7 @@ export async function scanTranscriptPrefix(params: {
     branchPointRecords,
   } = params;
   const splitRecords = new Map<string, PrefixSplitRecord>();
+  const deletedTelemetry: DeletedTelemetryIndex = {};
   let prefixBytes = 0;
   const reserve = (bytes: number): void => {
     if (prefixBytes + bytes > params.maxRetainedBytes) {
@@ -594,6 +632,9 @@ export async function scanTranscriptPrefix(params: {
             `transcript session mismatch session=${sessionId} uuid=${parsed.uuid}`,
           );
           throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+        }
+        if (parsed.type === 'system') {
+          indexTelemetryDeletions(deletedTelemetry, parsed, reserve);
         }
         const record = parsed as unknown as ChatRecord;
         if (
@@ -707,6 +748,7 @@ export async function scanTranscriptPrefix(params: {
     sourceReadComplete,
     containsMissingParent: containsMissingParent ?? false,
     managed,
+    deletedTelemetry,
     splitRecords,
   };
 }

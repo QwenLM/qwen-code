@@ -89,6 +89,11 @@ unavailable. The scan keeps only:
   attribution snapshot;
 - the model of the last assistant record.
 
+The scan also records deleted prompt and agent launch IDs, including markers
+outside the active chain. These IDs count against the prefix budget. Merging
+them in file order with those in the window keeps deleted telemetry hidden
+and prevents reuse of deleted turn numbers after resume.
+
 These records are stored on the index as `window.retainedRecords` and served by
 uuid when the index has no entry for them.
 
@@ -154,8 +159,8 @@ catalogs include this notice.
   checks the source size before reading and rejects files over 1 GiB with
   `transcript_too_large` for branches and side tasks. Fork output is staged one
   record at a time with compact tool displays, avoiding the runtime's aggregate
-  string length limit. The source snapshot excludes later appends. A separate
-  byte budget still checks for overflow within that snapshot.
+  string length limit. The source snapshot excludes later appends. JSONL
+  callers that also set `maxBytes` still detect overflow within that snapshot.
   A windowed session can be resumed and paged.
 - **Rewind.** Turns before the window are not in the restored turn list or file
   history, so they cannot be selected as rewind targets.
@@ -169,8 +174,8 @@ catalogs include this notice.
 
 ## Constraints and risks
 
-- The prefix is still parsed, so opening a very large transcript takes time
-  proportional to its size.
+- Building a window takes time proportional to the file size. After an append,
+  the first read that builds a window for the new snapshot scans the prefix again.
 - Restored state from before the window is limited to the retained kinds.
   Earlier UI telemetry, goal records, artifacts and file history are not
   restored, and the window gap marks the session as partial.
@@ -203,8 +208,9 @@ catalogs include this notice.
 ## Acceptance criteria
 
 - An over-cap transcript within the record and prefix budgets loads, pages and
-  restores without `transcript_too_large`, and its first loaded page shows the
-  window notice.
+  restores without `transcript_too_large`. When the window cuts the active chain,
+  the gap carries `transcript_window`. The terminal and ACP display a localized
+  notice before the first retained record in that chain.
 - Session-level settings recorded only before the window are restored.
 - A gap whose parent is missing from the whole file is still reported as a
   storage gap.
