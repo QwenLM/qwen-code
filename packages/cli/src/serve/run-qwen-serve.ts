@@ -5470,6 +5470,9 @@ async function runQwenServeImpl(
         modelRouteHealth(event) {
           modelRouteHealthTracker.recordLocalEvent(event);
         },
+        turnTiming(summary) {
+          metricsRing.recordTurnTiming(summary);
+        },
       };
       return telemetry;
     };
@@ -8880,6 +8883,7 @@ async function runQwenServeImpl(
       getMetricsSeries: () => metricsRing.snapshot(),
       modelRouteHealthTracker,
       getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
+      getTurnTiming: () => metricsRing.turnTimingSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??
