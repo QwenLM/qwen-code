@@ -4737,9 +4737,10 @@ export class GitWorktreeService {
       try {
         // Use the lexical `<sourceRepoPath>/.git` spelling when it is a real
         // directory so the written value matches `git rev-parse
-        // --git-common-dir` from sourceRepoPath (the fast read's realpath
-        // commonDir would change the configured value on macOS) without
-        // spawning git; linked worktrees/separate gitdirs fall back to layout.
+        // --git-common-dir` from sourceRepoPath without spawning git (a linked
+        // worktree's `.git` pointer can record a differently spelled path such
+        // as `/private/var` on macOS); linked worktrees and separate gitdirs
+        // fall back to `repoLayout.getCommonDir()`.
         let resolvedCommonDir: string | null = null;
         const sourceGitDir = path.join(this.sourceRepoPath, '.git');
         try {
@@ -4763,10 +4764,10 @@ export class GitWorktreeService {
     }
     if (!hooksPath) return;
 
-    if (fastRead.value !== null && fastRead.value !== '') {
-      if (fastRead.value !== hooksPath) {
+    if (fastRead !== null && fastRead.trim() !== '') {
+      if (fastRead !== hooksPath) {
         debugLogger.debug(
-          `configureHooksPath: preserving existing core.hooksPath=${fastRead.value} (Qwen would have set it to ${hooksPath})`,
+          `configureHooksPath: preserving existing core.hooksPath=${fastRead} (Qwen would have set it to ${hooksPath})`,
         );
       }
       return;
@@ -4777,7 +4778,7 @@ export class GitWorktreeService {
       unsafe: { allowUnsafeHooksPath: true },
     });
     let existing = '';
-    if (fastRead.value === null) {
+    if (fastRead === null) {
       try {
         existing = (
           await worktreeGit.raw(['config', '--local', 'core.hooksPath'])

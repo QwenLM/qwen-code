@@ -3062,12 +3062,6 @@ export function registerSessionRoutes(
           res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
         }
-        if (canUseStandby && !claimed) {
-          void worktreeStandbyPools.warmForWorkspace(workspaceCwd, {
-            worktreeRoot: worktreeRootParsed.normalized,
-            env: runtime.env?.effectiveEnv,
-          });
-        }
         worktreeMeta = {
           slug,
           path: wtResult.worktree.path,
@@ -3075,6 +3069,13 @@ export function registerSessionRoutes(
           baseCommit: worktreeBaseCommit,
           baseBranch: worktreeBaseBranch,
         };
+        assertRuntimeGenerationOpen?.();
+        if (canUseStandby && !claimed) {
+          void worktreeStandbyPools.warmForWorkspace(workspaceCwd, {
+            worktreeRoot: worktreeRootParsed.normalized,
+            env: runtime.env?.effectiveEnv,
+          });
+        }
         worktreeAllowedRoots = await wtInit.resolveWorktreeCreateAllowedRoots(
           workspaceCwd,
           worktreeRootParsed.segments,
