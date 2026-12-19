@@ -13,7 +13,6 @@ import {
   setFakeHome,
   createStreamWithChunks,
   createFailingStream,
-  expectCompressBeforeSend,
   mockChat,
   mockConfig,
   mockClient,
@@ -22,7 +21,6 @@ import {
   mockLlmClient,
   mockMemoryManager,
   mockToolRegistry,
-  pinLegacyLoop,
   countChatPushes,
   reportLastPromptTokens,
 } from './__tests__/session-test-fixture.js';
@@ -43,78 +41,6 @@ describe('Session', () => {
 
   describe('prompt', () => {
     describe('auto-compress', () => {
-      it('wraps tool execution with the sleep inhibitor (acquire before execute, release after)', async () => {
-        // On the shared loop, core's tool scheduler holds the inhibitor
-        // around execution; its own tests cover it.
-        pinLegacyLoop();
-        const releaseSpy = vi.fn();
-        const acquireSpy = vi
-          .spyOn(core, 'acquireSleepInhibitor')
-          .mockReturnValue({ release: releaseSpy });
-        try {
-          const executeSpy = vi.fn().mockResolvedValue({
-            llmContent: 'file contents',
-            returnDisplay: 'file contents',
-          });
-          const tool = {
-            name: 'read_file',
-            kind: core.Kind.Read,
-            build: vi.fn().mockReturnValue({
-              params: { path: '/tmp/test.txt' },
-              getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-              getDescription: vi.fn().mockReturnValue('Read file'),
-              toolLocations: vi.fn().mockReturnValue([]),
-              execute: executeSpy,
-            }),
-          };
-
-          mockToolRegistry.getTool.mockReturnValue(tool);
-          mockConfig.getApprovalMode = vi
-            .fn()
-            .mockReturnValue(ApprovalMode.YOLO);
-          mockChat.sendMessageStream = vi
-            .fn()
-            .mockResolvedValueOnce(
-              createStreamWithChunks([
-                {
-                  type: core.StreamEventType.CHUNK,
-                  value: {
-                    functionCalls: [
-                      {
-                        id: 'call-1',
-                        name: 'read_file',
-                        args: { path: '/tmp/test.txt' },
-                      },
-                    ],
-                  },
-                },
-              ]),
-            )
-            .mockResolvedValueOnce(createEmptyStream());
-
-          await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'read file' }],
-          });
-
-          expect(executeSpy).toHaveBeenCalledTimes(1);
-          expect(acquireSpy).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.stringContaining('read_file'),
-          );
-          expect(releaseSpy).toHaveBeenCalledTimes(1);
-          // Ordering: acquire → execute → release.
-          expect(acquireSpy.mock.invocationCallOrder[0]).toBeLessThan(
-            executeSpy.mock.invocationCallOrder[0],
-          );
-          expect(executeSpy.mock.invocationCallOrder[0]).toBeLessThan(
-            releaseSpy.mock.invocationCallOrder[0],
-          );
-        } finally {
-          acquireSpy.mockRestore();
-        }
-      });
-
       it('stops tool response follow-up before sending when the session token limit is exceeded', async () => {
         const executeSpy = vi.fn().mockResolvedValue({
           llmContent: 'file contents',
@@ -191,153 +117,6 @@ describe('Session', () => {
         });
       });
 
-      it('runs automatic compression before Stop-hook continuation sends', async () => {
-        // On the shared loop the chat compacts inside its send, and a Stop
-        // hook's continuation is the client's send under the turn's prompt id.
-        pinLegacyLoop();
-        const messageBus = {
-          request: vi
-            .fn()
-            .mockResolvedValueOnce({
-              success: true,
-              output: {
-                decision: 'block',
-                reason: 'Continue after Stop hook',
-              },
-            })
-            .mockResolvedValueOnce({
-              success: true,
-              output: {},
-            }),
-        };
-        mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-        mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-        mockConfig.hasHooksForEvent = vi
-          .fn()
-          .mockImplementation((eventName: string) => eventName === 'Stop');
-        mockChat.getHistory = vi
-          .fn()
-          .mockReturnValue([
-            { role: 'model', parts: [{ text: 'response text' }] },
-          ]);
-        mockChat.getLastModelMessageText = vi
-          .fn()
-          .mockReturnValue('response text');
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream());
-
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'hello' }],
-        });
-
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          'test-session-id########1_stop_hook_1',
-          false,
-          expect.any(AbortSignal),
-        );
-
-        const sendMessageStream = mockChat.sendMessageStream as ReturnType<
-          typeof vi.fn
-        >;
-        // The Stop-hook continuation rewrites the prompt id with a suffix, but
-        // the ledger key stays the turn's base id (R7-3); the initial send has
-        // no suffix and therefore no ledgerTurnKey override.
-        expect(sendMessageStream.mock.calls[0][2]).toBe(
-          'test-session-id########1',
-        );
-        expect(sendMessageStream.mock.calls[0][4]).not.toHaveProperty(
-          'ledgerTurnKey',
-        );
-        expect(sendMessageStream.mock.calls[1][2]).toBe(
-          'test-session-id########1_stop_hook_1',
-        );
-        expect(sendMessageStream.mock.calls[1][4]).toMatchObject({
-          isSessionTurn: true,
-          ledgerTurnKey: 'test-session-id########1',
-        });
-        expectCompressBeforeSend(
-          mockLlmClient.tryCompressChat,
-          sendMessageStream,
-          1,
-        );
-      });
-
-      it('skips automatic compression after the first Stop-hook continuation', async () => {
-        // On the shared loop the chat compacts inside its send.
-        pinLegacyLoop();
-        const messageBus = {
-          request: vi
-            .fn()
-            .mockResolvedValueOnce({
-              success: true,
-              output: {
-                decision: 'block',
-                reason: 'Continue after first Stop hook',
-              },
-            })
-            .mockResolvedValueOnce({
-              success: true,
-              output: {
-                decision: 'block',
-                reason: 'Continue after second Stop hook',
-              },
-            })
-            .mockResolvedValueOnce({
-              success: true,
-              output: {},
-            }),
-        };
-        mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-        mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-        mockConfig.hasHooksForEvent = vi
-          .fn()
-          .mockImplementation((eventName: string) => eventName === 'Stop');
-        mockChat.getHistory = vi
-          .fn()
-          .mockReturnValue([
-            { role: 'model', parts: [{ text: 'response text' }] },
-          ]);
-        mockChat.getLastModelMessageText = vi
-          .fn()
-          .mockReturnValue('response text');
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream());
-
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'hello' }],
-        });
-
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          'test-session-id########1_stop_hook_1',
-          false,
-          expect.any(AbortSignal),
-        );
-        expect(mockLlmClient.tryCompressChat).not.toHaveBeenCalledWith(
-          'test-session-id########1_stop_hook_2',
-          false,
-          expect.any(AbortSignal),
-        );
-
-        const sendMessageStream = mockChat.sendMessageStream as ReturnType<
-          typeof vi.fn
-        >;
-        expect(sendMessageStream.mock.calls[2]?.[2]).toBe(
-          'test-session-id########1_stop_hook_2',
-        );
-      });
-
       it('stops Stop-hook continuation before sending when the session token limit is exceeded', async () => {
         const messageBus = {
           request: vi
@@ -407,58 +186,6 @@ describe('Session', () => {
             },
           },
         });
-      });
-
-      it('runs automatic compression before cron-fired ACP prompt sends', async () => {
-        // On the shared loop the chat compacts inside its send.
-        pinLegacyLoop();
-        const scheduler = {
-          size: 1,
-          hasPendingWork: true,
-          start: vi.fn((callback: (job: { prompt: string }) => void) => {
-            callback({ prompt: 'scheduled prompt' });
-          }),
-          stop: vi.fn(),
-          getExitSummary: vi.fn().mockReturnValue(undefined),
-        };
-        mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
-        mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream());
-
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'hello' }],
-        });
-
-        await vi.waitFor(() => {
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        });
-
-        expect(scheduler.start).toHaveBeenCalledTimes(1);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          1,
-          'test-session-id########1',
-          false,
-          expect.any(AbortSignal),
-        );
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          expect.stringMatching(/^test-session-id########cron\d+$/),
-          false,
-          expect.any(AbortSignal),
-        );
-
-        const sendMessageStream = mockChat.sendMessageStream as ReturnType<
-          typeof vi.fn
-        >;
-        expectCompressBeforeSend(
-          mockLlmClient.tryCompressChat,
-          sendMessageStream,
-          1,
-        );
       });
 
       it('captures a successful prompt without channel delivery metadata', async () => {
