@@ -70,6 +70,9 @@ export interface ManagedDingtalkOutboundSegment {
  * creating a second one. `mode: 'text'` records an overflow fallback so later
  * segments stay on the text path; its body is dropped because nothing can render it
  * again (R3-1).
+ *
+ * `outTrackId` is re-derivable from the deliveryId, but persisting it keeps the
+ * handle and the body it names in one atomic write.
  */
 export interface ManagedDingtalkCardProgress {
   outTrackId: string;
@@ -162,6 +165,10 @@ export function validManagedDingtalkState(
 }
 
 export class ManagedDingtalkStateStore extends ManagedLedgerStore<ManagedDingtalkState> {
+  // Two instances of the same robot app contend for one connection lock even across
+  // destinations, or both would run concurrently and duplicate inbound processing.
+  // The Legacy DingTalk channel keeps no on-disk state and takes no lock, so this
+  // lock does not arbitrate against it.
   constructor(name: string, cwd: string, clientId: string, identityKey = '') {
     super({
       directory: managedChannelEntryDir(cwd, 'dingtalk', [name, clientId]),

@@ -290,6 +290,8 @@ export function validManagedGithubState(
 }
 
 export class ManagedGithubStateStore extends ManagedLedgerStore<ManagedGithubState> {
+  // The lock does not cross-lock the Legacy GitHub channel, so the operator must run
+  // exactly one consumer per bot identity.
   constructor(name: string, cwd: string, baseUrl: string, identityKey = '') {
     super({
       directory: managedChannelEntryDir(cwd, 'github', [name, baseUrl]),

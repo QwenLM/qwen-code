@@ -853,6 +853,14 @@ export class ManagedDingtalkAdapter {
     this.persist();
   }
 
+  /**
+   * Decide the surface for one segment (H5e). Card mode engages only when the
+   * adapter declares cards, a template is configured and the deps provide the card
+   * send. The first segment creates the card; later segments edit it with the
+   * accumulated body. An overflow — or a missing progress entry for a non-first
+   * segment, which is what makes eviction safe — falls back to text rather than
+   * re-creating a card the provider may already hold.
+   */
   private cardDecision(
     deliveryId: string,
     segment: { ordinal: number; text: string },
@@ -907,7 +915,8 @@ export class ManagedDingtalkAdapter {
 
   // Same tail re-insert + defineProperty discipline as the webhook cache, so the cap
   // evicts the least-recently-touched delivery and a '__proto__' key stays an own
-  // enumerable entry.
+  // enumerable entry. An evicted in-flight delivery is safe: cardDecision reads its
+  // absence as text, never as "create a second card".
   private touchCardProgress(
     deliveryId: string,
     progress: ManagedDingtalkCardProgress,

@@ -72,6 +72,23 @@ export interface ManagedWecomState {
   recent: string[];
 }
 
+/**
+ * Fail closed on any missing required field so the store refuses the file for
+ * repair rather than loading a partial claim.
+ *
+ * The re-drive reads these fields: a partial state that loads would drop the
+ * already-accepted claim with a misleading line (allowlist) or submit it without
+ * chat/scope (open). The nested carriers are load-bearing too — the re-drive
+ * submits the whole event (the base contract fixes `scope.senderId` to null) and
+ * the send addresses the reply through `replyContext.chatId` and gates on
+ * `replyContext.senderId`, so shallow checks would load a hand-repaired state whose
+ * claim is then refused (scope) or whose reply settles rejected, silently, with no
+ * startup refusal naming the file.
+ *
+ * `held` is persisted and re-read at startup: the stall re-arm reads truthiness
+ * while the lift and the probe sort require `=== true`, so a non-boolean (e.g.
+ * "false") must fail closed, not load.
+ */
 export function validManagedWecomState(
   value: unknown,
 ): value is ManagedWecomState {
@@ -146,6 +163,10 @@ export function validManagedWecomState(
 }
 
 export class ManagedWecomStateStore extends ManagedLedgerStore<ManagedWecomState> {
+  // WeCom admits one connection per bot and kicks the other, so the entry lock must
+  // be shared across destinations or both instances would reach connect() and
+  // displace each other. The Legacy WeCom channel keeps no on-disk state and takes
+  // no lock, so this lock does not arbitrate against it.
   constructor(name: string, cwd: string, botId: string, identityKey = '') {
     super({
       directory: managedChannelEntryDir(cwd, 'wecom', [name, botId]),
