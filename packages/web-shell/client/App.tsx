@@ -11658,6 +11658,7 @@ export function App({
     activeHostMemory,
     activeDiskSpace,
     activeResourceHealth,
+    daemonIssues,
     sidebarDaemonHealthStatus,
     sidebarDaemonIssueCount,
     syncDaemonSummary,
@@ -28914,6 +28915,10 @@ export function App({
                   overloadDetail={overloadDetail}
                   daemonHealthStatus={sidebarDaemonHealthStatus}
                   daemonIssueCount={sidebarDaemonIssueCount}
+                  // Unlike the health props above, the Event Inbox itself is
+                  // not managed-gated: it reconciles the same daemon issues in
+                  // every mode, so the badge has to count them here too.
+                  daemonIssues={daemonIssues}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
