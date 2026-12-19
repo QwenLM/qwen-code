@@ -1,0 +1,838 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type React from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type {
+  DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
+  DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestResult,
+  DaemonModelEditablePurpose,
+  DaemonModelWireApi,
+} from '@qwen-code/sdk/daemon';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
+import { Field, FieldDescription, FieldLabel } from '../ui/field';
+import { Input } from '../ui/input';
+import styles from './ModelProviderEditDialog.module.css';
+
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_ENV_KEY_LENGTH = 128;
+const MAX_CONTEXT_WINDOW = 10_000_000;
+
+const EDITABLE_PURPOSES: readonly DaemonModelEditablePurpose[] = [
+  'chat',
+  'fast',
+  'vision',
+  'image',
+  'voice',
+];
+
+export interface ModelProviderEditDialogEntry {
+  rowKey: string;
+  name: string;
+  modelId: string;
+  description?: string;
+  baseUrl?: string;
+  envKey?: string;
+  details: string[];
+  configuration?: DaemonModelConfiguration;
+}
+
+export interface ModelProviderEditDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onRestoreFocus?: () => void;
+  onSavedKey?: (nextKey: string) => void;
+  entry: ModelProviderEditDialogEntry | undefined;
+  busy: boolean;
+  onUpdateConfiguration?: (
+    key: string,
+    patch: DaemonModelConfigurationPatch,
+  ) => Promise<DaemonModelConfigurationUpdateResult>;
+  onUpdateContextWindow?: (
+    key: string,
+    contextWindowSize: number | null,
+  ) => Promise<DaemonModelConfigurationUpdateResult>;
+  onTestConnection?: (key: string) => Promise<DaemonModelConnectionTestResult>;
+}
+
+interface ProviderEditDraft {
+  name: string;
+  baseUrl: string;
+  envKey: string;
+  wireApi: DaemonModelWireApi;
+  purpose: DaemonModelEditablePurpose;
+  contextWindowSize: string;
+}
+
+function isOpenAiConfiguration(config: DaemonModelConfiguration): boolean {
+  return (
+    config.authType === 'openai' ||
+    config.authType === 'openai-responses' ||
+    config.wireApi !== undefined
+  );
+}
+
+function resolveInitialWireApi(
+  config: DaemonModelConfiguration,
+): DaemonModelWireApi {
+  if (config.wireApi === 'responses' || config.wireApi === 'chat-completions') {
+    return config.wireApi;
+  }
+  return config.authType === 'openai-responses'
+    ? 'responses'
+    : 'chat-completions';
+}
+
+function resolveInitialPurpose(
+  config: DaemonModelConfiguration,
+): DaemonModelEditablePurpose {
+  return config.purpose === 'realtime' ? 'chat' : config.purpose;
+}
+
+function createInitialDraft(
+  config: DaemonModelConfiguration,
+): ProviderEditDraft {
+  return {
+    name: config.name ?? '',
+    baseUrl: config.baseUrl ?? '',
+    envKey: config.envKey ?? '',
+    wireApi: resolveInitialWireApi(config),
+    purpose: resolveInitialPurpose(config),
+    contextWindowSize: config.contextWindowSize?.toString() ?? '',
+  };
+}
+
+function isValidBaseUrlInput(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 1024) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidEnvKeyInput(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return trimmed.length <= MAX_ENV_KEY_LENGTH && ENV_KEY_PATTERN.test(trimmed);
+}
+
+function isValidContextWindowInput(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return (
+    /^\d+$/.test(trimmed) &&
+    Number(trimmed) >= 1 &&
+    Number(trimmed) <= MAX_CONTEXT_WINDOW
+  );
+}
+
+function formatPurposeLabel(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  purpose: DaemonModelConfigurationPurpose,
+): string {
+  if (purpose === 'chat') return t('auth.purpose.chat');
+  if (purpose === 'image') return t('auth.purpose.image');
+  if (purpose === 'voice') return t('auth.purpose.voice');
+  if (purpose === 'fast') return t('settings.models.purpose.fast');
+  if (purpose === 'vision') return t('settings.models.purpose.vision');
+  return t('settings.models.purpose.realtime');
+}
+
+function formatWireApiLabel(
+  t: (key: string) => string,
+  wireApi: DaemonModelWireApi,
+): string {
+  return wireApi === 'responses'
+    ? t('settings.models.wireApi.responses')
+    : t('settings.models.wireApi.chatCompletions');
+}
+
+function buildConfigurationPatch(
+  config: DaemonModelConfiguration,
+  draft: ProviderEditDraft,
+): DaemonModelConfigurationPatch {
+  const patch: DaemonModelConfigurationPatch = {};
+  const trimmedName = draft.name.trim();
+  const initialName = (config.name ?? '').trim();
+  if (trimmedName !== initialName) {
+    patch.name = trimmedName || null;
+  }
+
+  const trimmedBaseUrl = draft.baseUrl.trim().replace(/\/$/, '');
+  const initialBaseUrl = (config.baseUrl ?? '').trim().replace(/\/$/, '');
+  if (trimmedBaseUrl !== initialBaseUrl) {
+    patch.baseUrl = trimmedBaseUrl || null;
+  }
+
+  const trimmedEnvKey = draft.envKey.trim();
+  const initialEnvKey = (config.envKey ?? '').trim();
+  if (trimmedEnvKey !== initialEnvKey) {
+    patch.envKey = trimmedEnvKey || null;
+  }
+
+  if (isOpenAiConfiguration(config)) {
+    const initialWireApi = resolveInitialWireApi(config);
+    if (draft.wireApi !== initialWireApi) {
+      patch.wireApi = draft.wireApi;
+    }
+  }
+
+  if (config.purpose !== 'realtime') {
+    const initialPurpose = resolveInitialPurpose(config);
+    if (draft.purpose !== initialPurpose) {
+      patch.purpose = draft.purpose;
+    }
+  }
+
+  const nextWindow = draft.contextWindowSize.trim()
+    ? Number(draft.contextWindowSize.trim())
+    : null;
+  const initialWindow = config.contextWindowSize ?? null;
+  if (nextWindow !== initialWindow) {
+    patch.contextWindowSize = nextWindow;
+  }
+
+  if (Object.keys(patch).length === 0) {
+    patch.contextWindowSize = nextWindow;
+  }
+  return patch;
+}
+
+export function ModelProviderEditDialog({
+  open,
+  onOpenChange,
+  onRestoreFocus,
+  onSavedKey,
+  entry,
+  busy,
+  onUpdateConfiguration,
+  onUpdateContextWindow,
+  onTestConnection,
+}: ModelProviderEditDialogProps) {
+  const { t, language } = useI18n();
+  const baseId = useId();
+  const configuration = entry?.configuration;
+  const configKey = configuration?.key;
+  const [draftsByKey, setDraftsByKey] = useState<
+    Record<string, ProviderEditDraft>
+  >({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [saveNotice, setSaveNotice] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [probeResult, setProbeResult] = useState<
+    DaemonModelConnectionTestResult | undefined
+  >();
+  const [probeError, setProbeError] = useState('');
+  const [savedKeyOverride, setSavedKeyOverride] = useState<
+    { forKey: string; nextKey: string } | undefined
+  >();
+  const probeTokenRef = useRef(0);
+  const invalidateProbe = () => {
+    probeTokenRef.current += 1;
+    setTesting(false);
+    setProbeResult(undefined);
+    setProbeError('');
+  };
+
+  useEffect(() => {
+    setSavedKeyOverride((prev) =>
+      prev && configKey && prev.nextKey === configKey ? undefined : prev,
+    );
+    invalidateProbe();
+    setSaveError('');
+  }, [configKey]);
+
+  useEffect(() => {
+    if (!open) {
+      invalidateProbe();
+      setSaveError('');
+    }
+  }, [open]);
+
+  const draft = configKey ? draftsByKey[configKey] : undefined;
+  const setCurrentDraft = (
+    updater: (
+      prev: ProviderEditDraft | undefined,
+    ) => ProviderEditDraft | undefined,
+  ) => {
+    if (!configKey) return;
+    setDraftsByKey((prev) => {
+      const nextValue = updater(prev[configKey]);
+      if (nextValue === undefined) {
+        if (!(configKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[configKey];
+        return copy;
+      }
+      return { ...prev, [configKey]: nextValue };
+    });
+  };
+
+  const canEdit = Boolean(
+    configuration && configuration.canEditContextWindow !== false,
+  );
+  const canEditFull = Boolean(canEdit && onUpdateConfiguration);
+  const canEditWindowOnly = Boolean(
+    canEdit && !onUpdateConfiguration && onUpdateContextWindow,
+  );
+  const canEditAny = canEditFull || canEditWindowOnly;
+  const activeKey =
+    configKey && savedKeyOverride?.forKey === configKey
+      ? savedKeyOverride.nextKey
+      : configKey;
+  const activeNotice =
+    saveNotice && (saveNotice.key === configKey || saveNotice.key === activeKey)
+      ? saveNotice.message
+      : '';
+  const configLabel = configuration
+    ? configuration.name || configuration.modelId
+    : (entry?.name ?? '');
+  const openAi = configuration ? isOpenAiConfiguration(configuration) : false;
+  const displayBaseUrl = (entry?.baseUrl ?? configuration?.baseUrl)?.split(
+    /[?#]/,
+  )[0];
+  const displayEnvKey = entry?.envKey ?? configuration?.envKey;
+  const displayWireApi =
+    configuration && openAi ? resolveInitialWireApi(configuration) : undefined;
+
+  const hasUnsavedConnectionEdits = Boolean(
+    configuration &&
+      draft &&
+      canEditFull &&
+      (draft.baseUrl.trim().replace(/\/$/, '') !==
+        (configuration.baseUrl ?? '').trim().replace(/\/$/, '') ||
+        draft.envKey.trim() !== (configuration.envKey ?? '').trim() ||
+        (openAi && draft.wireApi !== resolveInitialWireApi(configuration))),
+  );
+
+  const baseUrlValid =
+    !draft || !canEditFull || isValidBaseUrlInput(draft.baseUrl);
+  const envKeyValid =
+    !draft || !canEditFull || isValidEnvKeyInput(draft.envKey);
+  const windowValid =
+    !draft || isValidContextWindowInput(draft.contextWindowSize);
+  const voiceWireValid = !(
+    draft &&
+    canEditFull &&
+    configuration &&
+    openAi &&
+    configuration.purpose !== 'realtime' &&
+    draft.purpose === 'voice' &&
+    draft.wireApi === 'responses'
+  );
+  const formValid =
+    baseUrlValid && envKeyValid && windowValid && voiceWireValid;
+
+  const startEditing = () => {
+    if (!configuration) return;
+    setCurrentDraft(() => createInitialDraft(configuration));
+    setSaveError('');
+    setSaveNotice(null);
+  };
+
+  const handleTestConnection = () => {
+    if (
+      !onTestConnection ||
+      !activeKey ||
+      testing ||
+      saving ||
+      busy ||
+      hasUnsavedConnectionEdits
+    ) {
+      return;
+    }
+    const token = ++probeTokenRef.current;
+    setTesting(true);
+    setProbeResult(undefined);
+    setProbeError('');
+    onTestConnection(activeKey)
+      .then((result) => {
+        if (probeTokenRef.current !== token) return;
+        setProbeResult(result);
+      })
+      .catch((err: unknown) => {
+        if (probeTokenRef.current !== token) return;
+        setProbeError(
+          err instanceof Error ? err.message : t('settings.models.testFailed'),
+        );
+      })
+      .finally(() => {
+        if (probeTokenRef.current === token) setTesting(false);
+      });
+  };
+
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (
+      !configuration ||
+      !draft ||
+      !activeKey ||
+      !formValid ||
+      saving ||
+      busy
+    ) {
+      return;
+    }
+    setSaving(true);
+    setSaveError('');
+    const submittedKey = configuration.key;
+    const request = onUpdateConfiguration
+      ? onUpdateConfiguration(
+          activeKey,
+          buildConfigurationPatch(configuration, draft),
+        )
+      : onUpdateContextWindow!(
+          activeKey,
+          draft.contextWindowSize.trim()
+            ? Number(draft.contextWindowSize.trim())
+            : null,
+        );
+    request
+      .then((result) => {
+        const nextKey = result.key ?? activeKey;
+        if (result.key && result.key !== submittedKey) {
+          setSavedKeyOverride({ forKey: submittedKey, nextKey: result.key });
+          onSavedKey?.(result.key);
+        }
+        setDraftsByKey((prev) => {
+          const copy = { ...prev };
+          delete copy[submittedKey];
+          if (nextKey !== submittedKey) delete copy[nextKey];
+          return copy;
+        });
+        setProbeResult(undefined);
+        setProbeError('');
+        setSaveNotice({
+          key: nextKey,
+          message:
+            result.runtimeSync?.status === 'failed'
+              ? t('settings.models.runtimeSyncFailed')
+              : result.requiresRestart
+                ? t('settings.models.windowSaved')
+                : t('settings.models.saved'),
+        });
+      })
+      .catch((err: unknown) => {
+        setSaveError(
+          err instanceof Error ? err.message : t('settings.models.saveFailed'),
+        );
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const probeFeedback = probeError ? (
+    <div role="alert" className={styles.probeError}>
+      {t('settings.models.testFailed')}: {probeError}
+    </div>
+  ) : probeResult ? (
+    probeResult.ok ? (
+      <div role="status" className={styles.probeSuccess}>
+        {t('settings.models.testConnected', {
+          ...(probeResult.latencyMs !== undefined
+            ? { latencyMs: probeResult.latencyMs }
+            : {}),
+        })}
+      </div>
+    ) : (
+      <div role="alert" className={styles.probeError}>
+        {t('settings.models.testFailed')}: {probeResult.message}
+        {probeResult.latencyMs !== undefined
+          ? ` (${probeResult.latencyMs} ms)`
+          : ''}
+      </div>
+    )
+  ) : null;
+
+  return (
+    <Dialog open={open && entry !== undefined} onOpenChange={onOpenChange}>
+      {entry && (
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            onRestoreFocus?.();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {t('settings.models.providerConfiguration')}
+            </DialogTitle>
+            <DialogDescription>{entry.name}</DialogDescription>
+          </DialogHeader>
+
+          <div className={styles.summary}>
+            <span>
+              <bdi className={styles.modelId} dir="ltr">
+                {entry.modelId}
+              </bdi>
+              {entry.details.map((detail) => ` · ${detail}`)}
+            </span>
+            {entry.description && <span>{entry.description}</span>}
+            {displayBaseUrl && (
+              <span>
+                {t('settings.models.endpoint')}{' '}
+                <bdi className={styles.modelBaseUrl} dir="ltr">
+                  {displayBaseUrl}
+                </bdi>
+              </span>
+            )}
+            {displayEnvKey && (
+              <span>
+                {t('settings.models.credentialEnv')}{' '}
+                <code>{displayEnvKey}</code>
+              </span>
+            )}
+            {displayWireApi && (
+              <span>
+                {t('settings.models.wireApi')}{' '}
+                {formatWireApiLabel(t, displayWireApi)}
+              </span>
+            )}
+            {configuration?.scope && (
+              <span>
+                {t('settings.models.scope')}{' '}
+                {t(
+                  configuration.scope === 'workspace'
+                    ? 'settings.modelPreferences.source.workspace'
+                    : 'settings.modelPreferences.source.user',
+                )}
+              </span>
+            )}
+            {configuration && configuration.purpose !== 'chat' && (
+              <span>{formatPurposeLabel(t, configuration.purpose)}</span>
+            )}
+            {configuration?.canEditContextWindow === false && (
+              <span>{t('settings.models.ambiguousWindow')}</span>
+            )}
+          </div>
+
+          {configuration && draft === undefined && (
+            <>
+              {canEditAny && (
+                <div className={styles.windowLimit}>
+                  <span>
+                    {t('settings.models.editWindow')}{' '}
+                    {configuration.contextWindowSize?.toLocaleString(
+                      language,
+                    ) ?? t('common.auto')}
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`${t('settings.models.editWindow')} ${configLabel}`}
+                    onClick={startEditing}
+                  >
+                    {t('settings.models.edit')}
+                  </Button>
+                  {activeNotice && (
+                    <span role="status" className={styles.windowNotice}>
+                      {activeNotice}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {(canEditFull || (canEdit && onTestConnection)) && (
+                <div className={styles.actionRow}>
+                  {canEditFull && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || testing}
+                      onClick={startEditing}
+                    >
+                      {t('settings.models.editConfiguration')}
+                    </Button>
+                  )}
+                  {canEdit && onTestConnection && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || testing}
+                      onClick={handleTestConnection}
+                    >
+                      {testing
+                        ? t('settings.models.testingConnection')
+                        : t('settings.models.testConnection')}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {canEdit && probeFeedback}
+            </>
+          )}
+
+          {canEditAny && configuration && draft !== undefined && (
+            <form className={styles.form} onSubmit={handleSubmit}>
+              {canEditFull && (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor={`${baseId}-name`}>
+                      {t('settings.models.displayName')}
+                    </FieldLabel>
+                    <Input
+                      id={`${baseId}-name`}
+                      value={draft.name}
+                      placeholder={configuration.modelId}
+                      disabled={saving || busy}
+                      onChange={(event) =>
+                        setCurrentDraft((prev) =>
+                          prev ? { ...prev, name: event.target.value } : prev,
+                        )
+                      }
+                    />
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor={`${baseId}-base-url`}>
+                      {t('settings.models.endpoint')}
+                    </FieldLabel>
+                    <Input
+                      id={`${baseId}-base-url`}
+                      type="url"
+                      dir="ltr"
+                      value={draft.baseUrl}
+                      placeholder="https://api.openai.com/v1"
+                      disabled={saving || busy}
+                      aria-invalid={!baseUrlValid}
+                      aria-describedby={
+                        baseUrlValid ? undefined : `${baseId}-base-url-error`
+                      }
+                      onChange={(event) => {
+                        invalidateProbe();
+                        setCurrentDraft((prev) =>
+                          prev
+                            ? { ...prev, baseUrl: event.target.value }
+                            : prev,
+                        );
+                      }}
+                    />
+                    {!baseUrlValid && (
+                      <FieldDescription id={`${baseId}-base-url-error`}>
+                        {t('settings.models.invalidBaseUrl')}
+                      </FieldDescription>
+                    )}
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor={`${baseId}-env-key`}>
+                      {t('settings.models.credentialEnv')}
+                    </FieldLabel>
+                    <Input
+                      id={`${baseId}-env-key`}
+                      dir="ltr"
+                      value={draft.envKey}
+                      placeholder="OPENAI_API_KEY"
+                      disabled={saving || busy}
+                      aria-invalid={!envKeyValid}
+                      aria-describedby={
+                        envKeyValid ? undefined : `${baseId}-env-key-error`
+                      }
+                      onChange={(event) => {
+                        invalidateProbe();
+                        setCurrentDraft((prev) =>
+                          prev ? { ...prev, envKey: event.target.value } : prev,
+                        );
+                      }}
+                    />
+                    {!envKeyValid && (
+                      <FieldDescription id={`${baseId}-env-key-error`}>
+                        {t('settings.models.invalidEnvKey')}
+                      </FieldDescription>
+                    )}
+                  </Field>
+
+                  <div className={styles.fieldRow}>
+                    {openAi && (
+                      <Field>
+                        <FieldLabel htmlFor={`${baseId}-wire-api`}>
+                          {t('settings.models.wireApi')}
+                        </FieldLabel>
+                        <select
+                          id={`${baseId}-wire-api`}
+                          className={styles.select}
+                          value={draft.wireApi}
+                          disabled={saving || busy}
+                          onChange={(event) => {
+                            invalidateProbe();
+                            setCurrentDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    wireApi: event.target
+                                      .value as DaemonModelWireApi,
+                                  }
+                                : prev,
+                            );
+                          }}
+                        >
+                          <option value="chat-completions">
+                            {t('settings.models.wireApi.chatCompletions')}
+                          </option>
+                          <option value="responses">
+                            {t('settings.models.wireApi.responses')}
+                          </option>
+                        </select>
+                      </Field>
+                    )}
+
+                    {configuration.purpose !== 'realtime' && (
+                      <Field>
+                        <FieldLabel htmlFor={`${baseId}-purpose`}>
+                          {t('settings.models.purpose')}
+                        </FieldLabel>
+                        <select
+                          id={`${baseId}-purpose`}
+                          className={styles.select}
+                          value={draft.purpose}
+                          disabled={saving || busy}
+                          aria-invalid={!voiceWireValid}
+                          onChange={(event) =>
+                            setCurrentDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    purpose: event.target
+                                      .value as DaemonModelEditablePurpose,
+                                  }
+                                : prev,
+                            )
+                          }
+                        >
+                          {EDITABLE_PURPOSES.map((purpose) => (
+                            <option key={purpose} value={purpose}>
+                              {formatPurposeLabel(t, purpose)}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    )}
+                  </div>
+
+                  {!voiceWireValid && (
+                    <p role="alert" className={styles.probeError}>
+                      {t('settings.models.invalidVoiceWireApi')}
+                    </p>
+                  )}
+                </>
+              )}
+
+              <Field>
+                <FieldLabel htmlFor={`${baseId}-window`}>
+                  {t('settings.models.editWindow')}
+                </FieldLabel>
+                <Input
+                  id={`${baseId}-window`}
+                  value={draft.contextWindowSize}
+                  inputMode="numeric"
+                  placeholder={t('common.auto')}
+                  disabled={saving || busy}
+                  aria-invalid={!windowValid}
+                  aria-describedby={`${baseId}-window-hint`}
+                  onChange={(event) =>
+                    setCurrentDraft((prev) =>
+                      prev
+                        ? { ...prev, contextWindowSize: event.target.value }
+                        : prev,
+                    )
+                  }
+                />
+                <FieldDescription id={`${baseId}-window-hint`}>
+                  {windowValid
+                    ? t('settings.models.windowHint')
+                    : t('auth.advanced.tokenLimitInvalid', {
+                        field: t('auth.advanced.contextWindow'),
+                      })}
+                </FieldDescription>
+              </Field>
+
+              {saveError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {saveError}
+                </p>
+              )}
+
+              <div className={styles.actionRow}>
+                <Button
+                  type="submit"
+                  size="sm"
+                  aria-label={`${t('common.save')} ${configLabel}`}
+                  disabled={!formValid || saving || busy}
+                >
+                  {t('common.save')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={saving || busy}
+                  aria-label={`${t('settings.models.cancel')} ${configLabel}`}
+                  onClick={() => {
+                    setCurrentDraft(() => undefined);
+                    setSaveError('');
+                  }}
+                >
+                  {t('settings.models.cancel')}
+                </Button>
+                {onTestConnection && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      busy || saving || testing || hasUnsavedConnectionEdits
+                    }
+                    onClick={handleTestConnection}
+                  >
+                    {testing
+                      ? t('settings.models.testingConnection')
+                      : t('settings.models.testConnection')}
+                  </Button>
+                )}
+              </div>
+
+              {hasUnsavedConnectionEdits && onTestConnection && (
+                <p className={styles.probeHint}>
+                  {t('settings.models.testSaveFirst')}
+                </p>
+              )}
+
+              {probeFeedback}
+            </form>
+          )}
+        </DialogContent>
+      )}
+    </Dialog>
+  );
+}

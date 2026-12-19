@@ -16708,6 +16708,8 @@ class QwenAgent implements Agent {
             );
             config.setBaseUrlOverrideLayers?.(reloadedLayers);
             if (config !== this.config) updateSubscriptionCatalog(config);
+            config.setFastModel?.(merged.fastModel);
+            config.setCompactionModel?.(merged.compactionModel);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
           } catch {
@@ -16940,6 +16942,8 @@ class QwenAgent implements Agent {
                 `reload: setImageModel failed for session ${id}: ${err}`,
               );
             }
+            config.setFastModel?.(newMerged.fastModel);
+            config.setCompactionModel?.(newMerged.compactionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
@@ -19019,6 +19023,8 @@ class QwenAgent implements Agent {
           settings.merged.providerProtocol ?? {},
         );
         baseUrlLayers.syncHostConfig(this, config, settings.merged);
+        config.setFastModel?.(settings.merged.fastModel);
+        config.setCompactionModel?.(settings.merged.compactionModel);
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadWorkspaceEnvironment(

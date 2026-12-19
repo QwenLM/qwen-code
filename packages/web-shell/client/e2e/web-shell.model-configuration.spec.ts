@@ -654,7 +654,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
   await roleSetting(page, 'Advisor Model').click();
-  await advisor.getByRole('option', { name: /Use main model/ }).click();
+  await advisor.getByRole('option', { name: /Disabled/ }).click();
   await expect
     .poll(() =>
       daemon.requests

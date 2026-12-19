@@ -13,7 +13,11 @@ import { getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs';
 import {
   buildCompactionPickerModels,
+  buildFallbackModelOptions,
   buildModelDialogCatalogs,
+  formatAuxModelValue,
+  formatModelFallbacksValue,
+  formatSubDialogTooltip,
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
   settingsKeyToModelDialogMode,
@@ -154,6 +158,7 @@ describe('model-setting-target compactionModel helpers', () => {
       currentVisionModel: undefined,
       compactionCanUseMain: true,
       useMainLabel: 'Use main model',
+      disabledLabel: 'Disabled',
       roleModelsReady: false,
       providers: [],
       providersReady: false,
@@ -175,6 +180,7 @@ describe('model-setting-target compactionModel helpers', () => {
       currentVisionModel: undefined,
       compactionCanUseMain: true,
       useMainLabel: 'Use main model',
+      disabledLabel: 'Disabled',
       roleModelsReady: false,
       providers: [
         {
@@ -202,6 +208,124 @@ describe('model-setting-target compactionModel helpers', () => {
         modalities: undefined,
       },
     ]);
+  });
+
+  it('uses disabledLabel for the empty advisorModel option while keeping useMainLabel for compactionModel', () => {
+    const catalogs = buildModelDialogCatalogs({
+      scopedCatalogActive: false,
+      scopedCatalogReady: false,
+      pickerProviders: [],
+      connectionModels: [],
+      currentFastModel: undefined,
+      currentCompactionModel: undefined,
+      currentVisionModel: undefined,
+      compactionCanUseMain: true,
+      useMainLabel: 'Use main model',
+      disabledLabel: 'Disabled',
+      roleModelsReady: true,
+      providers: [
+        {
+          authType: 'openai',
+          models: [
+            {
+              modelId: 'qwen-max(openai)',
+              baseModelId: 'qwen-max',
+              name: 'Qwen Max',
+              configurationKey: 'cfg-1',
+            },
+          ],
+        },
+      ],
+      providersReady: true,
+      modelConfigurations: [{ key: 'cfg-1', advisorModel: 'openai:qwen-max' }],
+      isVisibleModel: () => true,
+    });
+
+    expect(catalogs.advisorModels[0]).toEqual({ id: '', label: 'Disabled' });
+    expect(catalogs.advisorModels[1]?.id).toBe('openai:qwen-max');
+    expect(catalogs.compactionPickerModels[0]).toEqual({
+      id: '',
+      label: 'Use main model',
+    });
+  });
+
+  it('formats auxiliary model selectors and modelFallbacks cleanly with lookup and raw fallbacks', () => {
+    const lookup = {
+      providers: [
+        {
+          authType: 'openai',
+          models: [
+            {
+              modelId: 'qwen3-coder-flash(openai)',
+              baseModelId: 'qwen3-coder-flash',
+              name: 'Qwen3 Coder Flash',
+              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            },
+            {
+              modelId: 'deepseek-v3(openai)',
+              baseModelId: 'deepseek-v3',
+              name: 'DeepSeek V3',
+            },
+            {
+              modelId: 'qwen-route:v1:opaque-fast',
+              baseModelId: 'qwen-turbo',
+            },
+          ],
+        },
+      ],
+      configurations: [
+        {
+          authType: 'openai',
+          modelId: 'qwen3-coder-flash',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        },
+        {
+          authType: 'openai',
+          modelId: 'wanx-v1',
+          name: 'Wanx Image',
+          baseUrl: 'https://images.example/v1',
+          imageModel: 'openai:wanx-v1\0https://images.example/v1',
+        },
+      ],
+    };
+
+    expect(
+      formatAuxModelValue(
+        'openai:qwen3-coder-flash\0https://dashscope.aliyuncs.com/compatible-mode/v1',
+        lookup,
+      ),
+    ).toBe('Qwen3 Coder Flash · dashscope.aliyuncs.com');
+    expect(formatAuxModelValue('qwen-route:v1:opaque-fast', lookup)).toBe(
+      'qwen-turbo',
+    );
+    expect(
+      formatAuxModelValue(
+        'openai:qwen3-coder-flash\0https://dashscope.aliyuncs.com/compatible-mode/v1',
+      ),
+    ).toBe('qwen3-coder-flash · dashscope.aliyuncs.com');
+    expect(
+      formatAuxModelValue('openai:wanx-v1\0https://images.example/v1', lookup),
+    ).toBe('Wanx Image · images.example');
+    expect(formatAuxModelValue('openai:gpt-4o:online')).toBe('gpt-4o:online');
+    expect(formatAuxModelValue('gpt-4o:online')).toBe('gpt-4o:online');
+    expect(
+      formatModelFallbacksValue('qwen3-coder-flash,deepseek-v3', lookup),
+    ).toBe('Qwen3 Coder Flash, DeepSeek V3');
+    expect(formatModelFallbacksValue('qwen3-coder-flash,deepseek-v3')).toBe(
+      'qwen3-coder-flash, deepseek-v3',
+    );
+    expect(
+      formatSubDialogTooltip(
+        'fastModel',
+        'openai:qwen3-coder-flash\0https://dashscope.aliyuncs.com/compatible-mode/v1',
+      ),
+    ).toBe(
+      'openai:qwen3-coder-flash · https://dashscope.aliyuncs.com/compatible-mode/v1',
+    );
+    expect(formatSubDialogTooltip('advisorModel', '')).toBeUndefined();
+    expect(
+      formatSubDialogTooltip('modelFallbacks', 'qwen3-coder-flash,deepseek-v3'),
+    ).toBe('qwen3-coder-flash, deepseek-v3');
   });
 
   it('matches /model --fast and --compaction slash arguments in all flag orders', () => {
@@ -283,18 +407,141 @@ describe('model-setting-target compactionModel helpers', () => {
     expect(fallbackUnset).toHaveBeenCalledWith('user', 'compactionModel');
   });
 
-  it('provides localized compactionModel strings across all Web Shell locales without simplified glyphs in zh-TW', () => {
-    const keys = [
+  it('tracks fastUserScopeSet independently of workspace overrides in readCurrentModelSettings', () => {
+    const providers = [
+      {
+        authType: 'openai',
+        models: [
+          { modelId: 'user-fast(openai)', baseModelId: 'user-fast' },
+          { modelId: 'ws-fast(openai)', baseModelId: 'ws-fast' },
+        ],
+      },
+    ];
+    const withUserFastSettings = [
+      makeSetting('fastModel', {
+        effective: 'openai:user-fast',
+        user: 'openai:user-fast',
+        workspace: undefined,
+      }),
+    ];
+    const withUserFast = readCurrentModelSettings({
+      scope: 'workspace',
+      modelSettingWorkspaceCwd: undefined,
+      secondarySnapshot: undefined,
+      workspaceSettings: withUserFastSettings,
+      targetedWorkspaceSettings: withUserFastSettings,
+      providers,
+      connectionModels: [],
+    });
+    expect(withUserFast.currentFastModel).toBeUndefined();
+    expect(withUserFast.fastUserScopeSet).toBe(true);
+
+    const withoutUserFastSettings = [
+      makeSetting('fastModel', {
+        effective: 'openai:ws-fast',
+        user: '',
+        workspace: 'openai:ws-fast',
+      }),
+    ];
+    const withoutUserFast = readCurrentModelSettings({
+      scope: 'workspace',
+      modelSettingWorkspaceCwd: undefined,
+      secondarySnapshot: undefined,
+      workspaceSettings: withoutUserFastSettings,
+      targetedWorkspaceSettings: withoutUserFastSettings,
+      providers,
+      connectionModels: [],
+    });
+    expect(withoutUserFast.currentFastModel).toBe('ws-fast(openai)');
+    expect(withoutUserFast.fastUserScopeSet).toBe(false);
+  });
+
+  it('deduplicates fallback options by baseId and summarizes provider/host routes cleanly', () => {
+    const options = buildFallbackModelOptions(
+      [
+        {
+          id: 'gpt-4o(openai)',
+          baseModelId: 'gpt-4o',
+          label: 'GPT-4o',
+          authType: 'openai',
+          baseUrl: 'https://user:secret@api.openai.com/v1',
+        },
+        {
+          id: 'gpt-4o(openai)#2',
+          baseModelId: 'gpt-4o',
+          label: 'GPT-4o Mirror',
+          authType: 'openai',
+          baseUrl: 'https://proxy.corp.internal/v1',
+        },
+        {
+          id: 'gpt-4o(anthropic)',
+          baseModelId: 'gpt-4o',
+          authType: 'anthropic',
+          baseUrl: 'https://api.anthropic.com/v1',
+        },
+        {
+          id: 'qwen-coder(qwen-oauth)',
+          baseModelId: 'qwen-coder',
+          label: 'Qwen Coder',
+          authType: 'qwen-oauth',
+          baseUrl: 'https://oauth.hidden.example/v1',
+        },
+        {
+          id: 'plain-model',
+        },
+      ],
+      (raw) => raw,
+    );
+
+    expect(options).toEqual([
+      {
+        baseId: 'gpt-4o',
+        label: 'GPT-4o',
+        providerHint:
+          'openai · api.openai.com, openai · proxy.corp.internal +1',
+      },
+      {
+        baseId: 'qwen-coder',
+        label: 'Qwen Coder',
+        providerHint: 'qwen-oauth',
+      },
+      {
+        baseId: 'plain-model',
+        label: 'plain-model',
+      },
+    ]);
+    expect(options[0]?.providerHint).not.toContain('secret');
+  });
+
+  it('provides localized compactionModel and model-dialog strings across all Web Shell locales without simplified glyphs in zh-TW', () => {
+    const staticKeys = [
       'model.setCompaction',
+      'model.autoVision',
+      'model.capability.vision',
+      'model.capability.audio',
       'settings.label.compactionModel',
       'settings.description.compactionModel',
+      'settings.models.fallbacks.selectedOrder',
+    ] as const;
+    const dynamicKeys = [
+      'settings.models.fallbacks.moveUp',
+      'settings.models.fallbacks.moveDown',
+      'settings.models.fallbacks.remove',
     ] as const;
     for (const lang of WEB_SHELL_LANGUAGES) {
       const t = getTranslator(lang);
-      for (const key of keys) {
+      for (const key of staticKeys) {
         const value = t(key);
         expect(value, `${lang}:${key}`).not.toBe(key);
         expect(value.trim().length, `${lang}:${key}`).toBeGreaterThan(0);
+        if (lang === 'zh-TW') {
+          expect(`${key}: ${value}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+      for (const key of dynamicKeys) {
+        const value = t(key, { model: 'Alpha' });
+        expect(value, `${lang}:${key}`).not.toBe(key);
+        expect(value, `${lang}:${key}`).toContain('Alpha');
         if (lang === 'zh-TW') {
           expect(`${key}: ${value}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }

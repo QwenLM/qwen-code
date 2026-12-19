@@ -17,6 +17,11 @@ import {
 } from '../../../themeContext';
 import { isSettingHonoredInScope } from '../settings-search';
 import { isUserOnlySetting } from '../settings-scope-policy';
+import {
+  formatAuxModelValue,
+  formatModelFallbacksValue,
+  type ModelValueLookup,
+} from '../../../settings/model-setting-target';
 
 export type ChatWidthMode = '1000' | 'wide';
 export type Scope = 'user' | 'workspace';
@@ -26,13 +31,20 @@ export type Translator = (
   vars?: Record<string, string | number>,
 ) => string;
 
-export const SUB_DIALOG_KEYS = new Set([
+export const AUX_MODEL_SETTING_KEYS = new Set([
   'advisorModel',
   'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
   'voiceModel',
+]);
+export const SESSION_DEFAULT_MODEL_KEYS = new Set([
+  'serve.newSessionModel',
+  'serve.subSessionModel',
+]);
+export const SUB_DIALOG_KEYS = new Set([
+  ...AUX_MODEL_SETTING_KEYS,
   'modelFallbacks',
 ]);
 export const HIDDEN_SETTING_KEYS = new Set([
@@ -95,6 +107,9 @@ export function formatSettingOption(
   label: string,
   t: Translator,
 ): string {
+  if (setting.key === 'model.reasoningEffort' && value === 'none') {
+    return t('reasoning.effort.none');
+  }
   return translateSettingText(
     t,
     `settings.option.${setting.key}.${String(value)}`,
@@ -115,16 +130,25 @@ export function formatValue(
   setting: DaemonSettingDescriptor,
   scope: Scope,
   t: Translator,
+  lookup?: ModelValueLookup,
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
   if (
-    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    (setting.key === 'compactionModel' || setting.key === 'fastModel') &&
     effective === ''
   )
     return t('model.useMain');
-  if (setting.key === 'imageModel' && effective === '')
+  if (setting.key === 'visionModel' && effective === '')
+    return t('model.autoVision');
+  if (
+    (setting.key === 'advisorModel' ||
+      setting.key === 'imageModel' ||
+      setting.key === 'voiceModel') &&
+    effective === ''
+  )
     return t('model.disabled');
+  if (effective === '') return '';
   if (setting.key === THEME_SETTING_KEY) {
     const theme = themeSettingToWebShellTheme(effective, WebShellThemeId.Dark);
     return t(`theme.${theme}`);
@@ -141,10 +165,17 @@ export function formatValue(
     const opt = setting.options.find((o) => o.value === effective);
     return opt
       ? formatSettingOption(setting, opt.value, opt.label, t)
-      : String(effective);
+      : setting.key === 'model.reasoningEffort' && effective === 'none'
+        ? t('reasoning.effort.none')
+        : String(effective);
   }
-  const s = String(effective).replaceAll('\0', ' · ');
-  return s.length > 24 ? `${s.slice(0, 21)}…` : s;
+  if (setting.key === 'modelFallbacks') {
+    return formatModelFallbacksValue(effective, lookup);
+  }
+  if (AUX_MODEL_SETTING_KEYS.has(setting.key)) {
+    return formatAuxModelValue(String(effective), lookup);
+  }
+  return String(effective).replaceAll('\0', ' · ');
 }
 
 export function scopeHasValue(

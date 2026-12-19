@@ -1,23 +1,36 @@
 import type { WebShellModelManagementOptions } from '../../modelManagement';
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type {
   DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
   DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestResult,
   DaemonModelPreferenceRow,
   DaemonModelPreferenceScope,
+  DaemonSettingDescriptor,
+  DaemonStatusCell,
 } from '@qwen-code/sdk/daemon';
-import { MoreHorizontalIcon } from 'lucide-react';
+import {
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  MoreHorizontalIcon,
+  RefreshCwIcon,
+} from 'lucide-react';
+import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
-import { Field, FieldLabel, FieldDescription } from '../ui/field';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '../ui/dialog';
 import { TooltipProvider } from '../ui/tooltip';
 import {
   DropdownMenu,
@@ -43,13 +56,32 @@ import {
 import { useI18n } from '../../i18n';
 import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
 import {
+  ModelDefaultsDiscardDialog,
   ModelDefaultsEditor,
   useModelDefaults,
+  useModelDraftLeaveGuard,
   useWorkspaceModelDefaults,
   type ModelDefaults,
   type ModelDefaultsState,
 } from './ModelPreferencesSection';
+import {
+  ModelProviderEditDialog,
+  type ModelProviderEditDialogEntry,
+} from './ModelProviderEditDialog';
+import {
+  computeModelDeleteImpact,
+  type ModelDeleteImpactEntry,
+} from './model-delete-impact';
+import {
+  matchModelManagementFilter,
+  matchesModelEntryQuery,
+  type ModelManagementSearchMatch,
+  type SearchableModelEntry,
+} from './settings-search';
 import styles from './ModelManagementSection.module.css';
+
+const EMPTY_PREFERENCE_ROWS: DaemonModelPreferenceRow[] = [];
+const EMPTY_MODEL_ENTRIES: ModelEntry[] = [];
 
 export interface ModelDeleteTarget {
   key?: string;
@@ -60,17 +92,36 @@ export interface ModelDeleteTarget {
 
 export interface ModelManagementProps extends WebShellModelManagementOptions {
   providers: DaemonWorkspaceProviderStatus[];
+  /** Warnings or errors returned by GET /workspace/providers (or qualified sibling). */
+  providerWarnings?: readonly DaemonStatusCell[];
   configurations?: DaemonModelConfiguration[];
+  onUpdateConfiguration?: (
+    key: string,
+    patch: DaemonModelConfigurationPatch,
+  ) => Promise<DaemonModelConfigurationUpdateResult>;
   onUpdateContextWindow?: (
     key: string,
     size: number | null,
   ) => Promise<DaemonModelConfigurationUpdateResult>;
-  /** Effective current model id (ACP or base form), for the Default radio. */
+  onTestConnection?: (key: string) => Promise<DaemonModelConnectionTestResult>;
+  /** Effective current model id (ACP or base form), for the Current radio. */
   currentModelId: string | undefined;
   loading: boolean;
   error: Error | undefined;
   /** True while a select/delete request is in flight. */
   busy: boolean;
+  /** Disables the Current radio (e.g. session write-blocked or viewing another workspace). */
+  selectionDisabled?: boolean;
+  /** User-visible explanation for disabled switching or welcome pre-selection. */
+  selectionHint?: string;
+  /** Monotonic counter bumped after mutations so scoped defaults reload. */
+  catalogVersion?: number;
+  /** Manually reloads providers, model configurations, and scoped defaults. */
+  onRefreshModels?: () => void | Promise<unknown>;
+  /** True while a manual or background catalog refresh is in flight. */
+  refreshing?: boolean;
+  /** Active workspace settings snapshot used to preview delete impacts. */
+  workspaceSettings?: readonly DaemonSettingDescriptor[];
   onSelectModel: (modelId: string) => void;
   onDeleteModel: (target: ModelDeleteTarget) => void;
   onAddModel: () => void;
@@ -82,12 +133,36 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   suppressCurrent?: boolean;
   /** Per-model defaults, when the workspace can edit them. */
   defaults?: ModelDefaultsState;
+  /** Shared defaults controller when a parent manages drafts across views. */
+  defaultsController?: ModelDefaults;
+  /** Search query supplied by a parent search bar to filter visible rows. */
+  externalQuery?: string;
+  /** Show only models with saved overrides or unsaved edits in the active scope. */
+  modifiedOnly?: boolean;
 }
+
+type NonChatModelPurpose = Exclude<DaemonModelConfigurationPurpose, 'chat'>;
+
+const PURPOSE_BADGE_KEYS: Record<NonChatModelPurpose, string> = {
+  fast: 'settings.models.badge.fast',
+  vision: 'settings.models.badge.vision',
+  image: 'settings.models.badge.image',
+  voice: 'settings.models.badge.voice',
+  realtime: 'settings.models.badge.realtime',
+};
+
+const PURPOSE_FULL_LABEL_KEYS: Record<NonChatModelPurpose, string> = {
+  fast: 'settings.models.purpose.fast',
+  vision: 'settings.models.purpose.vision',
+  image: 'auth.purpose.image',
+  voice: 'auth.purpose.voice',
+  realtime: 'settings.models.purpose.realtime',
+};
 
 /** Rows past which the list offers a filter field. */
 const FILTER_THRESHOLD = 8;
 
-interface ModelEntry {
+export interface ModelEntry {
   rowKey: string;
   name: string;
   modelId: string;
@@ -97,6 +172,8 @@ interface ModelEntry {
   provider?: DaemonWorkspaceProviderStatus;
   model?: DaemonWorkspaceProviderModel;
   configuration?: DaemonModelConfiguration;
+  /** Purpose resolved even for an ambiguous route, where `configuration` is withheld. */
+  purposeConfiguration?: DaemonModelConfiguration;
   canSelect: boolean;
   preferences?: DaemonModelPreferenceRow;
 }
@@ -219,6 +296,20 @@ function buildEntries(
       const candidates = configurations.filter(
         (config) => config.key === model.configurationKey,
       );
+      // A duplicated route makes the daemon omit `configurationKey`, and can
+      // also list the same key twice. The window editor stays withheld in that
+      // case, but the purpose must still resolve — otherwise an ambiguous
+      // non-chat route silently becomes selectable as the chat model.
+      const purposeCandidates = model.configurationKey
+        ? uniqueConfigurations.filter(
+            (config) => config.key === model.configurationKey,
+          )
+        : uniqueConfigurations.filter(
+            (config) =>
+              config.authType === provider.authType &&
+              config.modelId === model.baseModelId &&
+              (config.baseUrl ?? '') === (model.baseUrl ?? ''),
+          );
       const rowKey = rowKeyFor(provider, model);
       const canSelect = providers.some((source) =>
         source.models.includes(model),
@@ -264,6 +355,8 @@ function buildEntries(
         provider,
         model,
         configuration: candidates.length === 1 ? candidates[0] : undefined,
+        purposeConfiguration:
+          purposeCandidates.length === 1 ? purposeCandidates[0] : undefined,
         canSelect,
         preferences: preferenceRow,
       });
@@ -288,80 +381,18 @@ function buildEntries(
   return entries;
 }
 
-/**
- * Settings → Models with the workspace's per-model defaults attached. Keyed by
- * daemon and workspace so a switch never shows another workspace's drafts.
- */
-export function WorkspaceModelSettings({
-  workspaceCwd,
-  scope,
-  ...props
-}: ModelManagementProps & {
-  workspaceCwd: string;
-  scope: DaemonModelPreferenceScope;
-}) {
-  const { client, baseUrl } = useWorkspace();
-  return (
-    <ScopedModelSettings
-      key={`${baseUrl}:${workspaceCwd}`}
-      client={client}
-      workspaceCwd={workspaceCwd}
-      scope={scope}
-      {...props}
-    />
-  );
-}
-
-function ScopedModelSettings({
-  client,
-  workspaceCwd,
-  scope,
-  ...props
-}: ModelManagementProps & {
-  client: ReturnType<typeof useWorkspace>['client'];
-  workspaceCwd: string;
-  scope: DaemonModelPreferenceScope;
-}) {
-  const defaults = useWorkspaceModelDefaults(client, workspaceCwd, scope);
-  return <ModelManagementSection {...props} defaults={defaults} />;
-}
-
-export function ModelManagementSection({
-  allowAdd = true,
-  allowDelete = true,
-  providers,
-  configurations = [],
-  onUpdateContextWindow,
-  currentModelId,
-  loading,
-  error,
-  busy,
-  onSelectModel,
-  onDeleteModel,
-  onAddModel,
-  allowSelect = true,
-  otherWorkspaceNotice = false,
+export function buildModelEntries(
+  providers: DaemonWorkspaceProviderStatus[],
+  configurations: DaemonModelConfiguration[] = [],
+  currentModelId?: string,
+  preferences: DaemonModelPreferenceRow[] = [],
   suppressCurrent = false,
-  defaults: defaultsState,
-}: ModelManagementProps) {
-  const { t, language } = useI18n();
-  const filterId = useId();
-  const [filter, setFilter] = useState('');
-  const [pendingDelete, setPendingDelete] = useState<{
-    label: string;
-    target: ModelDeleteTarget;
-  } | null>(null);
-  const radioName = useId();
-
-  useEffect(() => {
-    if (!allowDelete) setPendingDelete(null);
-  }, [allowDelete]);
-
-  const entries = buildEntries(
+): ModelEntry[] {
+  return buildEntries(
     providers,
     configurations,
     currentModelId,
-    (defaultsState?.data?.models ?? []).filter(
+    preferences.filter(
       (model) =>
         !isDiscontinuedSettingsModel(model, {
           baseModelId: model.modelId,
@@ -370,29 +401,488 @@ export function ModelManagementSection({
     ),
     suppressCurrent,
   );
+}
+
+export interface WorkspaceModelDefaultsSnapshot {
+  workspaceCwd: string;
+  storageKey: string;
+  state: Omit<ModelDefaultsState, 'scope'>;
+}
+
+/**
+ * Headless bridge that loads workspace per-model defaults once per daemon and
+ * workspace so SettingsMessage can count overrides and preserve unsaved drafts
+ * across category switches and search/filter toggles.
+ */
+export function WorkspaceModelDefaultsBridge({
+  workspaceCwd,
+  catalogVersion,
+  onChange,
+}: {
+  workspaceCwd: string;
+  catalogVersion?: number;
+  onChange: (snapshot: WorkspaceModelDefaultsSnapshot | undefined) => void;
+}) {
+  const { client, baseUrl } = useWorkspace();
+  const storageKey = `${baseUrl}:${workspaceCwd}`;
+  return (
+    <WorkspaceModelDefaultsBridgeInner
+      key={storageKey}
+      workspaceCwd={workspaceCwd}
+      storageKey={storageKey}
+      catalogVersion={catalogVersion}
+      client={client}
+      onChange={onChange}
+    />
+  );
+}
+
+function WorkspaceModelDefaultsBridgeInner({
+  workspaceCwd,
+  storageKey,
+  catalogVersion,
+  client,
+  onChange,
+}: {
+  workspaceCwd: string;
+  storageKey: string;
+  catalogVersion?: number;
+  client: ReturnType<typeof useWorkspace>['client'];
+  onChange: (snapshot: WorkspaceModelDefaultsSnapshot | undefined) => void;
+}) {
+  const { data, loading, error, onReload, onSave } = useWorkspaceModelDefaults(
+    client,
+    workspaceCwd,
+    'user',
+    catalogVersion,
+  );
+  useEffect(() => {
+    onChange({
+      workspaceCwd,
+      storageKey,
+      state: { data, loading, error, onReload, onSave },
+    });
+  }, [
+    data,
+    error,
+    loading,
+    onChange,
+    onReload,
+    onSave,
+    storageKey,
+    workspaceCwd,
+  ]);
+  useEffect(() => () => onChange(undefined), [onChange]);
+  return null;
+}
+
+export function useSettingsModelDefaults({
+  enabled,
+  props,
+  workspaceCwd,
+  workspaceControl,
+  scope,
+  isFiltering,
+  normalizedQuery,
+  modifiedOnly,
+}: {
+  enabled: boolean;
+  props: ModelManagementProps | undefined;
+  workspaceCwd: string | undefined;
+  workspaceControl: ReactNode;
+  scope: DaemonModelPreferenceScope;
+  isFiltering: boolean;
+  normalizedQuery: string;
+  modifiedOnly: boolean;
+}) {
+  const { t } = useI18n();
+  const [workspaceDefaults, setWorkspaceDefaults] = useState<
+    WorkspaceModelDefaultsSnapshot | undefined
+  >();
+  const updateWorkspaceDefaults = useCallback(
+    (next: WorkspaceModelDefaultsSnapshot | undefined) => {
+      setWorkspaceDefaults((prev) => {
+        if (prev === next) return prev;
+        if (
+          prev &&
+          next &&
+          prev.workspaceCwd === next.workspaceCwd &&
+          prev.storageKey === next.storageKey &&
+          prev.state.data === next.state.data &&
+          prev.state.loading === next.state.loading &&
+          prev.state.error === next.state.error &&
+          prev.state.onReload === next.state.onReload &&
+          prev.state.onSave === next.state.onSave
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+  const canLoadBridge = enabled && Boolean(workspaceCwd) && !props?.defaults;
+  const defaultsState = useMemo<ModelDefaultsState | undefined>(() => {
+    if (!enabled) return undefined;
+    if (props?.defaults) return { ...props.defaults, scope };
+    if (workspaceCwd && workspaceDefaults?.workspaceCwd === workspaceCwd) {
+      return { ...workspaceDefaults.state, scope };
+    }
+    return undefined;
+  }, [enabled, props?.defaults, scope, workspaceCwd, workspaceDefaults]);
+
+  const entries = useMemo(
+    () =>
+      enabled && props
+        ? buildModelEntries(
+            props.providers,
+            props.configurations,
+            props.currentModelId,
+            defaultsState?.data?.models,
+          )
+        : EMPTY_MODEL_ENTRIES,
+    [defaultsState?.data?.models, enabled, props],
+  );
+  const preferenceRows = useMemo(
+    () => entries.flatMap((entry) => entry.preferences ?? []),
+    [entries],
+  );
+  const controller = useModelDefaults(defaultsState, preferenceRows);
+  const { discardAll } = controller;
+  const activeStorageKey = canLoadBridge
+    ? workspaceDefaults?.storageKey
+    : undefined;
+  const prevStorageKeyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!canLoadBridge) {
+      if (prevStorageKeyRef.current !== undefined) {
+        prevStorageKeyRef.current = undefined;
+        discardAll();
+      }
+      return;
+    }
+    if (!activeStorageKey) return;
+    if (
+      prevStorageKeyRef.current !== undefined &&
+      prevStorageKeyRef.current !== activeStorageKey
+    ) {
+      discardAll();
+    }
+    prevStorageKeyRef.current = activeStorageKey;
+  }, [activeStorageKey, canLoadBridge, discardAll]);
+
+  const leaveGuard = useModelDraftLeaveGuard(
+    controller.totalDirty > 0,
+    controller.discardAll,
+  );
+  const searchableEntries = useMemo<SearchableModelEntry[]>(
+    () =>
+      entries.map((entry) => ({
+        name: entry.name,
+        modelId: entry.modelId,
+        host: entry.host,
+        preferenceKey: entry.preferences?.key,
+      })),
+    [entries],
+  );
+  const filterMatch = useMemo<ModelManagementSearchMatch | null>(
+    () =>
+      isFiltering && enabled
+        ? matchModelManagementFilter({
+            entries: searchableEntries,
+            normalizedQuery,
+            modifiedOnly,
+            modifiedPreferenceKeys: controller.modifiedKeys,
+            t,
+          })
+        : null,
+    [
+      controller.modifiedKeys,
+      enabled,
+      isFiltering,
+      modifiedOnly,
+      normalizedQuery,
+      searchableEntries,
+      t,
+    ],
+  );
+
+  const overlays = (
+    <>
+      {canLoadBridge && workspaceCwd && (
+        <WorkspaceModelDefaultsBridge
+          workspaceCwd={workspaceCwd}
+          catalogVersion={props?.catalogVersion}
+          onChange={updateWorkspaceDefaults}
+        />
+      )}
+      <ModelDefaultsDiscardDialog
+        open={leaveGuard.dialogOpen}
+        onCancel={leaveGuard.cancelDiscard}
+        onConfirm={leaveGuard.confirmDiscard}
+      />
+    </>
+  );
+
+  const guardedWorkspaceControl = useMemo(
+    () =>
+      guardWorkspaceControl(
+        workspaceControl,
+        controller.totalDirty > 0,
+        leaveGuard.guardNavigation,
+      ),
+    [controller.totalDirty, leaveGuard.guardNavigation, workspaceControl],
+  );
+
+  return {
+    defaultsState,
+    controller,
+    leaveGuard,
+    filterMatch,
+    guardedWorkspaceControl,
+    overlays,
+  };
+}
+
+export function guardWorkspaceControl(
+  workspaceControl: ReactNode,
+  hasDirty: boolean,
+  guardNavigation: (action: () => void) => void,
+): ReactNode {
+  if (
+    !hasDirty ||
+    !isValidElement<{
+      value?: string;
+      onValueChange?: (next: string) => void;
+    }>(workspaceControl) ||
+    typeof workspaceControl.props.onValueChange !== 'function'
+  ) {
+    return workspaceControl;
+  }
+  const { value, onValueChange } = workspaceControl.props;
+  return cloneElement(workspaceControl, {
+    onValueChange: (next: string) => {
+      if (next === value) return;
+      guardNavigation(() => onValueChange(next));
+    },
+  });
+}
+
+export function ModelManagementSection({
+  allowAdd = true,
+  allowDelete = true,
+  providers,
+  providerWarnings,
+  configurations = [],
+  onUpdateConfiguration,
+  onUpdateContextWindow,
+  onTestConnection,
+  currentModelId,
+  loading,
+  error,
+  busy,
+  selectionDisabled = false,
+  selectionHint,
+  onRefreshModels,
+  refreshing = false,
+  workspaceSettings,
+  onSelectModel,
+  onDeleteModel,
+  onAddModel,
+  allowSelect = true,
+  otherWorkspaceNotice = false,
+  suppressCurrent = false,
+  defaults: defaultsState,
+  defaultsController,
+  externalQuery,
+  modifiedOnly = false,
+}: ModelManagementProps) {
+  const { t, language } = useI18n();
+  const filterId = useId();
+  const [filter, setFilter] = useState('');
+  const [refreshPending, setRefreshPending] = useState(false);
+  const refreshTokenRef = useRef(0);
+  const [pendingDelete, setPendingDelete] = useState<{
+    label: string;
+    target: ModelDeleteTarget;
+    impactEntry?: ModelDeleteImpactEntry;
+  } | null>(null);
+  const [openDialogTarget, setOpenDialogTarget] = useState<{
+    rowKey: string;
+    configKey?: string;
+  } | null>(null);
+  const lastDialogEntryRef = useRef<ModelProviderEditDialogEntry | undefined>(
+    undefined,
+  );
+  const actionsButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const radioName = useId();
+
+  useEffect(() => {
+    return () => {
+      refreshTokenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!allowDelete) setPendingDelete(null);
+  }, [allowDelete]);
+
+  const isRefreshing = Boolean(
+    refreshing || refreshPending || defaultsState?.loading,
+  );
+  const handleRefreshModels = () => {
+    if (!onRefreshModels || busy || isRefreshing) return;
+    let result: void | Promise<unknown>;
+    try {
+      result = onRefreshModels();
+    } catch {
+      return;
+    }
+    if (
+      result !== null &&
+      result !== undefined &&
+      typeof (result as PromiseLike<unknown>).then === 'function'
+    ) {
+      const token = ++refreshTokenRef.current;
+      setRefreshPending(true);
+      Promise.resolve(result)
+        .catch(() => {
+          /* Loader hooks surface fetch errors in state. */
+        })
+        .finally(() => {
+          if (refreshTokenRef.current === token) setRefreshPending(false);
+        });
+    }
+  };
+
+  const entries = buildModelEntries(
+    providers,
+    configurations,
+    currentModelId,
+    defaultsState?.data?.models ?? [],
+    suppressCurrent,
+  );
   const models = entries.flatMap((entry) => entry.preferences ?? []);
-  const defaults = useModelDefaults(defaultsState, models);
+  const localDefaults = useModelDefaults(
+    defaultsController ? undefined : defaultsState,
+    defaultsController ? EMPTY_PREFERENCE_ROWS : models,
+  );
+  const defaults = defaultsController ?? localDefaults;
   const showDefaults = models.length > 0;
   const title = t(
     showDefaults ? 'settings.models.defaults' : 'settings.models.title',
   );
-  const showFilter = entries.length > FILTER_THRESHOLD;
+  const baseEntries = modifiedOnly
+    ? entries.filter(
+        (entry) =>
+          entry.preferences !== undefined &&
+          defaults.modifiedKeys.has(entry.preferences.key),
+      )
+    : entries;
+  const normalizedExternalQuery = externalQuery?.trim().toLowerCase() ?? '';
+  const showFilter =
+    !normalizedExternalQuery && baseEntries.length > FILTER_THRESHOLD;
   useEffect(() => {
     if (!showFilter) setFilter('');
   }, [showFilter]);
 
   const current = entries.find((entry) => entry.current);
-  const query = showFilter ? filter.trim().toLowerCase() : '';
+  const query =
+    normalizedExternalQuery || (showFilter ? filter.trim().toLowerCase() : '');
   const visible = query
-    ? entries.filter((entry) =>
-        [entry.name, entry.modelId, entry.host]
-          .join('\n')
-          .toLowerCase()
-          .includes(query),
-      )
-    : entries;
+    ? baseEntries.filter((entry) => matchesModelEntryQuery(entry, query))
+    : baseEntries;
   const compact = new Intl.NumberFormat(language, { notation: 'compact' });
   const defaultsError = defaultsState?.error;
+  const normalizedWarnings = (() => {
+    if (!providerWarnings?.length) return [];
+    const seen = new Set<string>();
+    const items: Array<{ message: string; isError: boolean }> = [];
+    for (const cell of providerWarnings) {
+      if (cell.status !== 'warning' && cell.status !== 'error') continue;
+      const message = cell.error?.trim();
+      if (!message || seen.has(message)) continue;
+      seen.add(message);
+      items.push({ message, isError: cell.status === 'error' });
+    }
+    return items;
+  })();
+  const hasProviderError = normalizedWarnings.some((item) => item.isError);
+
+  const activeDialogEntry = openDialogTarget
+    ? entries.find(
+        (entry) =>
+          (openDialogTarget.configKey !== undefined &&
+            entry.configuration?.key === openDialogTarget.configKey) ||
+          entry.rowKey === openDialogTarget.rowKey,
+      )
+    : undefined;
+  const dialogEntryPayload: ModelProviderEditDialogEntry | undefined =
+    activeDialogEntry
+      ? {
+          rowKey: activeDialogEntry.rowKey,
+          name: activeDialogEntry.name,
+          modelId: activeDialogEntry.modelId,
+          description: activeDialogEntry.model?.description ?? undefined,
+          baseUrl: activeDialogEntry.model?.baseUrl,
+          envKey: activeDialogEntry.model?.envKey,
+          details: [
+            activeDialogEntry.contextLimit
+              ? t('settings.models.contextShort', {
+                  tokens: compact.format(activeDialogEntry.contextLimit),
+                })
+              : undefined,
+            ...MODALITIES.filter(
+              ([key]) => activeDialogEntry.model?.modalities?.[key],
+            ).map(([, label]) => t(label)),
+          ].filter((item): item is string => Boolean(item)),
+          configuration: activeDialogEntry.configuration,
+        }
+      : undefined;
+  if (dialogEntryPayload) {
+    lastDialogEntryRef.current = dialogEntryPayload;
+  } else if (openDialogTarget === null) {
+    lastDialogEntryRef.current = undefined;
+  }
+  const resolvedDialogEntry =
+    openDialogTarget !== null
+      ? (dialogEntryPayload ?? lastDialogEntryRef.current)
+      : undefined;
+
+  const toDeleteImpactEntry = (
+    entry: ModelEntry,
+  ): ModelDeleteImpactEntry | undefined => {
+    if (!entry.provider || !entry.model) return undefined;
+    return {
+      rowKey: entry.rowKey,
+      authType: entry.provider.authType,
+      modelId: entry.model.baseModelId,
+      baseUrl: entry.model.baseUrl ?? entry.configuration?.baseUrl,
+      isCurrent: entry.current,
+      isRuntime: entry.model.isRuntime,
+      configuration: entry.configuration,
+    };
+  };
+  const allImpactEntries = entries
+    .map(toDeleteImpactEntry)
+    .filter((item): item is ModelDeleteImpactEntry => item !== undefined);
+  const activeDeleteImpactEntry = pendingDelete?.impactEntry
+    ? (allImpactEntries.find(
+        (item) => item.rowKey === pendingDelete.impactEntry?.rowKey,
+      ) ?? pendingDelete.impactEntry)
+    : undefined;
+  const deleteImpact = activeDeleteImpactEntry
+    ? computeModelDeleteImpact(
+        activeDeleteImpactEntry,
+        allImpactEntries,
+        workspaceSettings,
+      )
+    : undefined;
+  const hasAffectedReferences = Boolean(
+    deleteImpact &&
+      (deleteImpact.clearsActiveModel ||
+        deleteImpact.affectedReferences.length > 0),
+  );
 
   return (
     <div className={styles.section} data-testid="model-management">
@@ -412,16 +902,43 @@ export function ModelManagementSection({
             </span>
           )}
         </div>
-        {allowAdd && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={onAddModel}
-          >
-            {t('settings.models.add')}
-          </Button>
+        {(onRefreshModels || allowAdd) && (
+          <div className={styles.headerActions}>
+            {onRefreshModels && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || isRefreshing}
+                aria-label={t('settings.models.refreshModels')}
+                aria-busy={isRefreshing || undefined}
+                title={t('settings.models.refreshModels')}
+                onClick={handleRefreshModels}
+              >
+                <RefreshCwIcon
+                  aria-hidden="true"
+                  data-icon="inline-start"
+                  className={
+                    isRefreshing
+                      ? 'animate-spin motion-reduce:animate-none'
+                      : undefined
+                  }
+                />
+                <span>{t('settings.models.refresh')}</span>
+              </Button>
+            )}
+            {allowAdd && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onAddModel}
+              >
+                {t('settings.models.add')}
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
@@ -448,6 +965,34 @@ export function ModelManagementSection({
       )}
 
       {error && <div className={styles.hint}>{error.message}</div>}
+      {normalizedWarnings.length > 0 && (
+        <div className={styles.providerWarningsWrap}>
+          <Alert
+            variant={hasProviderError ? 'destructive' : 'default'}
+            data-testid="provider-warnings"
+          >
+            {hasProviderError ? (
+              <AlertCircleIcon aria-hidden="true" />
+            ) : (
+              <AlertTriangleIcon aria-hidden="true" />
+            )}
+            <AlertTitle>
+              {t('settings.models.providerWarningsTitle')}
+            </AlertTitle>
+            <AlertDescription>
+              {normalizedWarnings.length === 1 ? (
+                <span>{normalizedWarnings[0]!.message}</span>
+              ) : (
+                <ul className={styles.providerWarningsList}>
+                  {normalizedWarnings.map((item) => (
+                    <li key={item.message}>{item.message}</li>
+                  ))}
+                </ul>
+              )}
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
       {(defaultsError || defaults.needsReload) && (
         <div className={styles.notice}>
           <span role="alert">
@@ -475,6 +1020,11 @@ export function ModelManagementSection({
       {!loading && entries.length === 0 && !error && (
         <div className={styles.hint}>{t('settings.models.empty')}</div>
       )}
+      {entries.length > 0 && selectionHint && (
+        <div className={styles.hint} role="status">
+          {selectionHint}
+        </div>
+      )}
       {entries.length > 0 && visible.length === 0 && (
         <div className={styles.hint}>{t('settings.models.noMatches')}</div>
       )}
@@ -500,22 +1050,34 @@ export function ModelManagementSection({
                 </>
               )}
               <span role="columnheader" className={styles.defaultCell}>
-                {t('settings.source.default')}
+                {t('settings.models.current')}
               </span>
             </div>
             {visible.map((entry) => (
               <ModelRow
                 key={entry.rowKey}
                 entry={entry}
-                compact={compact}
                 radioName={radioName}
                 defaults={showDefaults ? defaults : undefined}
                 busy={busy}
+                selectionDisabled={selectionDisabled}
+                selectionHint={selectionHint}
                 allowDelete={allowDelete}
                 allowSelect={allowSelect}
-                onUpdateContextWindow={onUpdateContextWindow}
+                registerActionsRef={(node) => {
+                  if (node) actionsButtonRefs.current.set(entry.rowKey, node);
+                  else actionsButtonRefs.current.delete(entry.rowKey);
+                }}
+                onOpenDetails={() =>
+                  setOpenDialogTarget({
+                    rowKey: entry.rowKey,
+                    configKey: entry.configuration?.key,
+                  })
+                }
                 onSelect={() =>
-                  entry.model && onSelectModel(entry.model.modelId)
+                  !selectionDisabled &&
+                  entry.model &&
+                  onSelectModel(entry.model.modelId)
                 }
                 onDelete={() => {
                   const { model, provider } = entry;
@@ -530,6 +1092,7 @@ export function ModelManagementSection({
                       modelId: model.baseModelId,
                       ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
                     },
+                    impactEntry: toDeleteImpactEntry(entry),
                   });
                 }}
               />
@@ -538,6 +1101,30 @@ export function ModelManagementSection({
         )}
       </TooltipProvider>
       {showDefaults && defaults.footer}
+
+      <ModelProviderEditDialog
+        open={openDialogTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setOpenDialogTarget(null);
+        }}
+        onRestoreFocus={() => {
+          const targetRowKey =
+            activeDialogEntry?.rowKey ?? openDialogTarget?.rowKey;
+          if (targetRowKey) {
+            actionsButtonRefs.current.get(targetRowKey)?.focus();
+          }
+        }}
+        onSavedKey={(nextKey) => {
+          setOpenDialogTarget((prev) =>
+            prev ? { ...prev, configKey: nextKey } : prev,
+          );
+        }}
+        entry={resolvedDialogEntry}
+        busy={busy}
+        onUpdateConfiguration={onUpdateConfiguration}
+        onUpdateContextWindow={onUpdateContextWindow}
+        onTestConnection={onTestConnection}
+      />
 
       <AlertDialog
         open={pendingDelete !== null}
@@ -556,6 +1143,79 @@ export function ModelManagementSection({
               {t('settings.models.deleteDescription')}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {activeDeleteImpactEntry && (
+            <div className={styles.note}>
+              <span>
+                <bdi className={styles.modelId} dir="ltr">
+                  {activeDeleteImpactEntry.modelId}
+                </bdi>
+              </span>
+              {activeDeleteImpactEntry.baseUrl && (
+                <span>
+                  {t('settings.models.endpoint')}{' '}
+                  <bdi className={styles.modelBaseUrl} dir="ltr">
+                    {activeDeleteImpactEntry.baseUrl.split(/[?#]/)[0]}
+                  </bdi>
+                </span>
+              )}
+            </div>
+          )}
+          {deleteImpact && (deleteImpact.scope || hasAffectedReferences) && (
+            <div className={styles.deleteImpact} data-testid="delete-impact">
+              {deleteImpact.scope && (
+                <div className={styles.deleteImpactScope}>
+                  <span className={styles.deleteImpactLabel}>
+                    {t('settings.models.deleteScopeFile')}
+                  </span>
+                  <span>
+                    {t(
+                      deleteImpact.scope === 'workspace'
+                        ? 'settings.modelPreferences.source.workspace'
+                        : 'settings.modelPreferences.source.user',
+                    )}
+                  </span>
+                  <code dir="ltr">
+                    {deleteImpact.scope === 'workspace'
+                      ? '.qwen/settings.json'
+                      : '~/.qwen/settings.json'}
+                  </code>
+                </div>
+              )}
+              {hasAffectedReferences && (
+                <div className={styles.deleteImpactAffected}>
+                  <div className={styles.deleteImpactHeading}>
+                    {t('settings.models.deleteImpactTitle')}
+                  </div>
+                  <ul className={styles.deleteImpactList}>
+                    {deleteImpact.clearsActiveModel && (
+                      <li>{t('settings.models.deleteImpactActiveModel')}</li>
+                    )}
+                    {deleteImpact.affectedReferences.map((ref) => {
+                      const label = t(`settings.label.${ref.kind}`);
+                      const text =
+                        ref.kind === 'modelFallbacks'
+                          ? t('settings.models.deleteImpactFallbacks', {
+                              label,
+                            })
+                          : label;
+                      const scopeSummary = ref.scopes
+                        .map((s) =>
+                          t(
+                            s === 'workspace'
+                              ? 'settings.modelPreferences.source.workspace'
+                              : 'settings.modelPreferences.source.user',
+                          ),
+                        )
+                        .join(', ');
+                      return (
+                        <li key={ref.kind}>{`${text} · ${scopeSummary}`}</li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('settings.models.cancel')}</AlertDialogCancel>
             <AlertDialogAction
@@ -585,43 +1245,70 @@ const MODALITIES = [
 
 function ModelRow({
   entry,
-  compact,
   radioName,
   defaults,
   busy,
+  selectionDisabled,
+  selectionHint,
   allowDelete,
   allowSelect,
-  onUpdateContextWindow,
+  registerActionsRef,
+  onOpenDetails,
   onSelect,
   onDelete,
 }: {
   entry: ModelEntry;
-  compact: Intl.NumberFormat;
   radioName: string;
   defaults: ModelDefaults | undefined;
   busy: boolean;
+  selectionDisabled: boolean;
+  selectionHint: string | undefined;
   allowDelete: boolean;
   allowSelect: boolean;
-  onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
+  registerActionsRef: (node: HTMLButtonElement | null) => void;
+  onOpenDetails: () => void;
   onSelect: () => void;
   onDelete: () => void;
 }) {
   const { t } = useI18n();
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [windowDraft, setWindowDraft] = useState<string>();
-  const actionsRef = useRef<HTMLButtonElement>(null);
   const { model, configuration } = entry;
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
-  const capabilities = MODALITIES.filter(([key]) => model?.modalities?.[key]);
-  const details = [
-    entry.contextLimit
-      ? t('settings.models.contextShort', {
-          tokens: compact.format(entry.contextLimit),
+  const currentLabel = t('settings.models.current');
+  const purposeSource = entry.purposeConfiguration ?? configuration;
+  const nonChatPurpose: NonChatModelPurpose | undefined =
+    purposeSource && purposeSource.purpose !== 'chat'
+      ? purposeSource.purpose
+      : undefined;
+  const purposeBadgeLabel = nonChatPurpose
+    ? t(PURPOSE_BADGE_KEYS[nonChatPurpose])
+    : undefined;
+  const purposeFullLabel = nonChatPurpose
+    ? t(PURPOSE_FULL_LABEL_KEYS[nonChatPurpose])
+    : undefined;
+  const showSavedFallback = Boolean(
+    model && !entry.canSelect && !nonChatPurpose,
+  );
+  const showVisionCapability = Boolean(
+    !nonChatPurpose && model?.modalities?.image,
+  );
+  const scopeLabel = configuration?.scope
+    ? t(
+        configuration.scope === 'workspace'
+          ? 'settings.modelPreferences.source.workspace'
+          : 'settings.modelPreferences.source.user',
+      )
+    : undefined;
+  const nonChatDisabledReason =
+    nonChatPurpose && purposeBadgeLabel
+      ? t('settings.models.purposeNotSelectable', {
+          purpose: purposeBadgeLabel,
         })
-      : undefined,
-    ...capabilities.map(([, label]) => t(label)),
-  ].filter(Boolean);
-  const defaultLabel = t('settings.source.default');
+      : undefined;
+  const radioTitle =
+    nonChatDisabledReason ?? (selectionDisabled ? selectionHint : undefined);
+  const radioAriaLabel = nonChatDisabledReason
+    ? `${entry.name} · ${currentLabel} — ${nonChatDisabledReason}`
+    : `${entry.name} · ${currentLabel}`;
 
   return (
     <div role="row" className={styles.row} data-current={entry.current}>
@@ -631,7 +1318,7 @@ function ModelRow({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
-                ref={actionsRef}
+                ref={registerActionsRef}
                 type="button"
                 variant="ghost"
                 size="icon-sm"
@@ -643,7 +1330,7 @@ function ModelRow({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              <DropdownMenuItem onSelect={() => setDetailsOpen(true)}>
+              <DropdownMenuItem onSelect={onOpenDetails}>
                 {t('settings.models.providerConfiguration')}
               </DropdownMenuItem>
               {canDelete && (
@@ -654,17 +1341,44 @@ function ModelRow({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <div className={styles.host}>
-          <bdi dir="ltr">{entry.host}</bdi>
+        <div className={styles.metaRow}>
+          <span className={styles.host}>
+            <bdi dir="ltr">{entry.host}</bdi>
+          </span>
+          {model?.isRuntime && (
+            <Badge variant="outline" className={styles.metaBadge}>
+              {t('settings.models.runtime')}
+            </Badge>
+          )}
+          {purposeBadgeLabel && (
+            <Badge
+              variant="secondary"
+              className={styles.metaBadge}
+              title={purposeFullLabel}
+            >
+              {purposeBadgeLabel}
+            </Badge>
+          )}
+          {showSavedFallback && (
+            <Badge variant="outline" className={styles.metaBadge}>
+              {t('settings.models.savedConfiguration')}
+            </Badge>
+          )}
+          {showVisionCapability && (
+            <Badge
+              variant="outline"
+              className={styles.metaBadge}
+              title={t('settings.models.visionCapableHint')}
+            >
+              {t('settings.models.badge.vision')}
+            </Badge>
+          )}
+          {scopeLabel && (
+            <Badge variant="outline" className={styles.scopeBadge}>
+              {scopeLabel}
+            </Badge>
+          )}
         </div>
-        {model?.isRuntime && (
-          <Badge variant="outline">{t('settings.models.runtime')}</Badge>
-        )}
-        {model && !entry.canSelect && (
-          <Badge variant="outline">
-            {t('settings.models.savedConfiguration')}
-          </Badge>
-        )}
       </div>
       {defaults &&
         (entry.preferences ? (
@@ -684,197 +1398,25 @@ function ModelRow({
           </>
         ))}
       <div role="cell" className={styles.defaultCell}>
-        <label>
-          <span className={styles.mobile}>{defaultLabel}</span>
+        <label title={radioTitle}>
+          <span className={styles.mobile}>{currentLabel}</span>
           <input
             type="radio"
             name={radioName}
-            aria-label={`${entry.name} · ${defaultLabel}`}
+            aria-label={radioAriaLabel}
             checked={entry.current}
-            disabled={busy || !entry.canSelect || !allowSelect}
+            disabled={
+              busy ||
+              selectionDisabled ||
+              !entry.canSelect ||
+              !allowSelect ||
+              Boolean(nonChatPurpose)
+            }
+            title={radioTitle}
             onChange={onSelect}
           />
         </label>
       </div>
-      <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
-        <DialogContent
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            actionsRef.current?.focus();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t('settings.models.providerConfiguration')}
-            </DialogTitle>
-            <DialogDescription>{entry.name}</DialogDescription>
-          </DialogHeader>
-          <div className={styles.note}>
-            <span>
-              <bdi className={styles.modelId} dir="ltr">
-                {entry.modelId}
-              </bdi>
-              {details.map((detail) => ` · ${detail}`)}
-            </span>
-            {model?.description && <span>{model.description}</span>}
-            {model?.baseUrl && (
-              <span>
-                {t('settings.models.endpoint')}{' '}
-                <bdi className={styles.modelBaseUrl} dir="ltr">
-                  {model.baseUrl.split(/[?#]/)[0]}
-                </bdi>
-              </span>
-            )}
-            {model?.envKey && (
-              <span>
-                {t('settings.models.credentialEnv')} <code>{model.envKey}</code>
-              </span>
-            )}
-            {configuration && configuration.purpose !== 'chat' && (
-              <span>{t(`auth.purpose.${configuration.purpose}`)}</span>
-            )}
-            {configuration?.canEditContextWindow === false && (
-              <span>{t('settings.models.ambiguousWindow')}</span>
-            )}
-          </div>
-          {configuration &&
-            onUpdateContextWindow &&
-            configuration.canEditContextWindow !== false && (
-              <ModelWindowEditor
-                configuration={configuration}
-                busy={busy}
-                onSave={onUpdateContextWindow}
-                value={windowDraft}
-                setValue={setWindowDraft}
-              />
-            )}
-        </DialogContent>
-      </Dialog>
     </div>
-  );
-}
-
-function ModelWindowEditor({
-  configuration,
-  busy,
-  onSave,
-  value,
-  setValue,
-}: {
-  value: string | undefined;
-  setValue: (value: string | undefined) => void;
-  configuration: DaemonModelConfiguration;
-  busy: boolean;
-  onSave: NonNullable<ModelManagementProps['onUpdateContextWindow']>;
-}) {
-  const { t, language } = useI18n();
-  const id = useId();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  if (value === undefined)
-    return (
-      <div className={styles.windowLimit}>
-        <span>
-          {t('settings.models.editWindow')}{' '}
-          {configuration.contextWindowSize?.toLocaleString(language) ??
-            t('common.auto')}
-        </span>
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={busy}
-          aria-label={`${t('settings.models.editWindow')} ${configuration.name || configuration.modelId}`}
-          onClick={() => {
-            setValue(configuration.contextWindowSize?.toString() ?? '');
-            setError('');
-            setNotice('');
-          }}
-        >
-          {t('settings.models.edit')}
-        </Button>
-        {notice && (
-          <span role="status" className={styles.windowNotice}>
-            {notice}
-          </span>
-        )}
-      </div>
-    );
-  const valid =
-    !value.trim() ||
-    (/^\d+$/.test(value.trim()) &&
-      Number(value) >= 1 &&
-      Number(value) <= 10_000_000);
-  return (
-    <form
-      className="mt-3 flex max-w-md flex-col gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!valid || saving || busy) return;
-        setSaving(true);
-        setError('');
-        onSave(configuration.key, value.trim() ? Number(value) : null)
-          .then((result) => {
-            setValue(undefined);
-            setNotice(
-              result.runtimeSync?.status === 'failed'
-                ? t('settings.models.runtimeSyncFailed')
-                : result.requiresRestart
-                  ? t('settings.models.windowSaved')
-                  : t('settings.models.saved'),
-            );
-          })
-          .catch((err: unknown) =>
-            setError(err instanceof Error ? err.message : String(err)),
-          )
-          .finally(() => setSaving(false));
-      }}
-    >
-      <Field>
-        <FieldLabel htmlFor={id}>{t('settings.models.editWindow')}</FieldLabel>
-        <Input
-          id={id}
-          value={value}
-          inputMode="numeric"
-          placeholder={t('common.auto')}
-          disabled={saving || busy}
-          aria-invalid={!valid}
-          aria-describedby={`${id}-hint`}
-          onChange={(event) => setValue(event.target.value)}
-        />
-        <FieldDescription id={`${id}-hint`}>
-          {valid
-            ? t('settings.models.windowHint')
-            : t('auth.advanced.tokenLimitInvalid', {
-                field: t('auth.advanced.contextWindow'),
-              })}
-        </FieldDescription>
-      </Field>
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          aria-label={`${t('common.save')} ${configuration.name || configuration.modelId}`}
-          disabled={!valid || saving || busy}
-        >
-          {t('common.save')}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={saving || busy}
-          aria-label={`${t('settings.models.cancel')} ${configuration.name || configuration.modelId}`}
-          onClick={() => setValue(undefined)}
-        >
-          {t('settings.models.cancel')}
-        </Button>
-      </div>
-    </form>
   );
 }

@@ -1,0 +1,79 @@
+# Web Shell Settings → Model: In-Place Provider Editing, On-Demand Connection Test, and Provider Warnings
+
+[English](web-shell-model-settings-provider-edit.md) | [简体中文](web-shell-model-settings-provider-edit.zh-CN.md)
+
+## Problem Statement
+
+Prior to Slice S4, managing saved provider entries in Web Shell Settings → Model had three usability and observability gaps:
+
+1. **Read-only provider metadata**: Inside the **Provider configuration** dialog, every field except `contextWindowSize` (`PATCH /workspace/models` and `PATCH /workspaces/:workspace/models`) was read-only. Fixing a typo in `baseUrl`, updating `envKey`, renaming a model's display `name`, switching OpenAI `wireApi` (`chat-completions` vs `responses`), or changing `purpose` required deleting and re-adding the model — which also scrubbed `modelFallbacks` and auxiliary model references.
+2. **No on-demand reachability/auth verification**: Users had no way to test whether a saved provider's endpoint and configured environment variable actually authenticate until starting a session and hitting a runtime error.
+3. **Dropped provider diagnostics**: `GET /workspace/providers` and `GET /workspaces/:workspace/providers` already return `errors` cells (`status: 'warning' | 'error'`) for invalid or duplicate provider entries, but `buildSettingsModelManagementProps` dropped them before reaching `ModelManagementSection`.
+
+## Design Decisions
+
+### 1. In-Place Provider Configuration Editing (`PATCH /workspace/models` & `PATCH /workspaces/:workspace/models`)
+
+Editing logic is extracted into `packages/cli/src/serve/model-configuration-edit.ts` and wired into both primary and workspace-qualified PATCH routes in `packages/cli/src/serve/routes/workspace-models.ts`, remaining 100% backwards-compatible with existing `{ key, contextWindowSize }` callers:
+
+- **Editable fields** (at least one required):
+  - `name?: string | null`: trimmed display name (`<= 256` chars, no ASCII control characters); `null` or `''` clears custom name.
+  - `baseUrl?: string | null`: validated with the same `http(s)` and `allowPrivateAuthBaseUrl` rules as `workspace-auth.ts`, plus strict rejection of userinfo, query parameters, and fragments; trailing slash normalized; `null` or `''` clears custom URL.
+  - `envKey?: string | null`: validated against `/^[A-Za-z_][A-Za-z0-9_]*$/` (`<= 128` chars); `null` or `''` clears.
+  - `wireApi?: 'chat-completions' | 'responses' | null`: accepted only for OpenAI-compatible provider protocols (`openai` / `openai-responses`); rejected with HTTP `400` (`invalid_wire_api`) for other protocols. Pairing `purpose: 'voice'` with `wireApi: 'responses'` is rejected with HTTP `400` (`invalid_voice_model`).
+  - `purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice'`: maps to mutually exclusive flags on `ProviderModelConfig` (`fastOnly`, `visionOnly`, `imageOnly` + `supportsImageGeneration`, `voiceOnly`, or none for `'chat'`). Clearing `imageOnly` also clears `supportsImageGeneration` when transitioning away from an image-only entry. Omitting `purpose` preserves `realtimeOnly` on existing realtime routes.
+  - `contextWindowSize?: number | null`: existing integer range `[1, 10_000_000]` validation preserved.
+- **Collision & concurrency safety**:
+  - Stale or ambiguous keys return HTTP `409` (`stale_or_ambiguous`) without writes.
+  - Changing `baseUrl` or `wireApi` to match another configured entry's `(authType, modelId, baseUrl)` route returns HTTP `409` (`duplicate_model_route`).
+  - Optimistic concurrency checks the target scope's `originalSettings` inside `persistSettings` before committing.
+- **Atomic same-scope migration & non-destructive guarantees**:
+  - Untouched fields preserve raw `${VAR}` placeholders and sibling properties (`apiKey`, `customHeaders`, `samplingParams`, etc.).
+  - When `baseUrl` or `authType` changes, matching `model.preferences` keys (computed via `getModelPreferenceKey`) in the same scope are migrated to the new key unless the target key already exists.
+  - When `baseUrl` changes and `model.name` + `model.baseUrl` in the same scope pointed to the old entry (matching auth family), `model.baseUrl` is updated atomically in the same scope's `setValues` batch so active selection is not orphaned.
+  - In-place edits **never** scrub `modelFallbacks` or auxiliary model pointers (`fastModel`, `visionModel`, `advisorModel`, `imageModel`, `voiceModel`, `compactionModel`).
+- **Response & metadata**:
+  - PATCH returns `{ updated: true, key: nextKey, requiresRestart: true, runtimeSync? }` so callers track the refreshed route hash when `baseUrl` or `wireApi` changes.
+  - `listModelConfigurations` also exposes `wireApi` (for OpenAI-compatible entries), `scope` (`'user' | 'workspace'`), and accurate `purpose` (`'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime'`).
+
+### 2. On-Demand Connection Test (`POST /workspace/models/test` & `POST /workspaces/:workspace/models/test`)
+
+Implemented in `packages/cli/src/serve/model-connection-probe.ts` and mounted on both primary and workspace-qualified routes:
+
+| Route                                     | Ownership        | Failure Semantics & Isolation                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /workspace/models/test`             | legacy-primary   | Protected by `mutate({ strict: true })`; reads settings snapshot with primary `deps.env` and guards generation via `captureGenerationAssertion`.                                                                                                                                                                                                                                                   |
+| `POST /workspaces/:workspace/models/test` | selected-runtime | Protected by `mutate({ strict: true })`; resolves runtime via `resolveWorkspaceRuntimeFromParam` + `requireTrustedWorkspaceRuntime`; enforces `runtime.generationGuard.assertOpen()` before and after the probe; reads credentials strictly from `runtime.env.effectiveEnv`. Unknown (`400`), untrusted (`403`), or draining/closed (`503`) workspaces fail closed and never fall back to primary. |
+
+**Probe safety & protocol behavior**:
+
+- **Strictly on-demand**: triggered only by explicit user action ("Test connection"); never called automatically on page mount or dialog open.
+- **Credential short-circuit**: if `envKey` is configured and absent in the target runtime's `env` (or a public host has no resolved API key), immediately returns `{ ok: false, code: 'missing_credential', envKey, message }` with zero network requests. Private/local hosts explicitly allowed by `allowPrivateAuthBaseUrl` may probe keyless (for local inference servers such as Ollama/vLLM).
+- **SSRF & redirect protection**: rejects invalid schemes, credentials, queries, or fragments (`invalid_base_url`). When `allowPrivateAuthBaseUrl` is false, blocks both literal private/loopback/link-local/metadata hosts and DNS hostnames resolving to blocked addresses (`blocked_host`) before issuing any HTTP request. Requests use `redirect: 'manual'` and an 8-second `AbortSignal.timeout`.
+- **Non-destructive protocol probes**:
+  - OpenAI / OpenAI Responses: `GET <baseUrl>/models` (or `/v1/models` on bare origin) with `Authorization: Bearer <key>`.
+  - Anthropic: `GET <baseUrl>/v1/models` (or `/models` if path ends in `/v1`) with `x-api-key` and `anthropic-version: 2023-06-01`.
+  - Gemini: `GET <baseUrl>/v1beta/models` (or `/models` if path ends in `/v1` or `/v1beta`) with `x-goog-api-key` header (never query string).
+  - OAuth / subscription protocols return structured `{ ok: false, code: 'unsupported_protocol', message }`.
+- **Secret-free structured output**: classifies 2xx (`ok` + `latencyMs`), 401/403 (`auth_failed`), 404 (`not_found`), 429 (`rate_limited`), 3xx/5xx (`http_error`), timeouts (`timeout`), and network/TLS errors (`network_error`) using sanitized endpoint paths (`origin + pathname`) and fixed error-code messages that never echo raw API keys, URLs with credentials, or upstream error bodies.
+
+### 3. Provider Warnings & Web Shell UI Integration
+
+- **SDK (`@qwen-code/sdk/daemon`)**: new model-configuration patch/probe types live in `model-configuration-types.ts`, request builders live in `model-configuration-requests.ts`, and `DaemonClient` + `WorkspaceDaemonClient` expose `updateModelConfiguration(key, patch, opts?)` and `testModelConnection(key, opts?)` while keeping `updateModelContextWindow` as a backwards-compatible wrapper.
+- **Extracted `ModelProviderEditDialog.tsx`**: keeps `ModelManagementSection.tsx` lean and lifts the dialog above row keys so changing `baseUrl` or `wireApi` keeps the dialog anchored on the refreshed `result.key` without closing abruptly. Supports inline validation, minimal-diff PATCH payloads (preserving untouched `${VAR}` placeholders), draft preservation across reopen, and on-demand "Test connection" (disabled with a prompt to save first when connection fields have unsaved edits).
+- **Provider Warnings Banner**: `buildSettingsModelManagementProps` forwards `providersState.data?.errors` as `providerWarnings`, and `ModelManagementSection` renders a deduplicated accessible `Alert` banner (`role="alert"`) when warnings or errors are present.
+- **Localization**: all new UI strings are provided across all 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
+
+## Constraints & Non-Goals
+
+- Does not touch sibling-owned files (`SettingsMessage.tsx`, `settings-search.ts`, `ModelDialog.tsx`, `ModelFallbacksDialog.tsx`).
+- Does not auto-probe providers on Settings mount (passive health stats are handled separately).
+- Keeps `App.tsx`, `DaemonClient.ts`, `types.ts`, and `server.ts` strictly within repository TS file-size ratchet limits (`<= +30` net lines; `App.tsx <= +15`).
+- Uses `rem`-scaled typography tokens only (zero raw-`px` `font-size` rules in new/updated CSS).
+
+## Acceptance Criteria
+
+- Users can edit `name`, `baseUrl`, `envKey`, `wireApi` (OpenAI-compatible only), `purpose`, and `contextWindowSize` in-place for both primary and secondary trusted workspaces without scrubbing `modelFallbacks` or auxiliary models, with atomic `model.preferences` and `model.baseUrl` migration on endpoint changes.
+- Clicking "Test connection" triggers `POST /workspace/models/test` (or `/workspaces/:workspace/models/test` for secondary workspaces) strictly on demand, short-circuits missing credentials without network calls, enforces SSRF/private-host policy, never leaks secrets, and displays latency or actionable error feedback.
+- Non-empty `providers.errors` warnings/errors render in an accessible banner inside `ModelManagementSection`.
+- Multi-workspace isolation fails closed for unknown, untrusted, or closed runtimes without falling back to primary.

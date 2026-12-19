@@ -214,6 +214,45 @@ interface SettingsResponse {
 
 const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
 
+const LIVE_RELOAD_AUX_MODEL_KEYS = new Set([
+  'imageModel',
+  'fastModel',
+  'compactionModel',
+]);
+
+const REASONING_EFFORT_NONE_OPTION: SettingEnumOption = {
+  value: 'none',
+  label: 'Off',
+};
+
+function optionsForWebShellSetting(
+  key: string,
+  def: SettingDefinition,
+): readonly SettingEnumOption[] | undefined {
+  if (key === 'model.reasoningEffort' && def.options?.length) {
+    return def.options.some((option) => option.value === 'none')
+      ? def.options
+      : [REASONING_EFFORT_NONE_OPTION, ...def.options];
+  }
+  if (def.options?.length) return def.options;
+  if (key === 'general.outputLanguage') return OUTPUT_LANGUAGE_OPTIONS;
+  return undefined;
+}
+
+function validateWebShellSettingValue(
+  key: string,
+  def: SettingDefinition,
+  value: unknown,
+): string | undefined {
+  if (key === 'model.reasoningEffort' && def.options?.length) {
+    return validateSettingValue(
+      { ...def, options: optionsForWebShellSetting(key, def) },
+      value,
+    );
+  }
+  return validateSettingValue(def, value);
+}
+
 /** Both restriction lists, for the membership test the write guard needs. */
 const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
@@ -480,11 +519,7 @@ function buildSettingsResponse(
 
     // `general.outputLanguage` declares no schema options, but hosts render a
     // combobox, so it ships the supported language names as suggestions.
-    const options = def.options?.length
-      ? def.options
-      : key === 'general.outputLanguage'
-        ? OUTPUT_LANGUAGE_OPTIONS
-        : undefined;
+    const options = optionsForWebShellSetting(key, def);
 
     const scopePolicy: SettingDescriptor['scopePolicy'] =
       WORKSPACE_RESTRICTED_KEYS.has(key)
@@ -678,7 +713,7 @@ function settingUpdateResponse(params: {
     requiresRestart: boolean;
     restartCheckCoversAllWorkspaces?: boolean;
   };
-  imageSyncFailed: boolean;
+  auxModelSyncFailed: boolean;
 }): DaemonSettingUpdateResult {
   const {
     key,
@@ -687,7 +722,7 @@ function settingUpdateResponse(params: {
     publicValue,
     def,
     generatedUiReload,
-    imageSyncFailed,
+    auxModelSyncFailed,
   } = params;
   return {
     key,
@@ -695,7 +730,7 @@ function settingUpdateResponse(params: {
     ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
     requiresRestart:
       (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-      imageSyncFailed,
+      auxModelSyncFailed,
     restartCheckCoversAllWorkspaces:
       generatedUiReload?.restartCheckCoversAllWorkspaces,
   };
@@ -836,8 +871,10 @@ export interface WorkspaceSettingsRouteDeps {
     value: unknown,
     assertGenerationOpen?: () => void,
   ) => Promise<void>;
-  syncImageModel?: (
+  syncAuxModel?: (
     scope: SettingScope,
+    key: string,
+    routeLabel: string,
   ) => Promise<{ status: 'applied' | 'deferred' | 'failed' }>;
   updateSessionWorkflow: (enabled: boolean) => Promise<unknown>;
   /**
@@ -1065,7 +1102,7 @@ export function registerWorkspaceSettingsRoutes(
             new Set(value).size === value.length
             ? undefined
             : 'Expected a list of distinct Web Shell approval modes'
-          : (validateSettingValue(def, value) ??
+          : (validateWebShellSettingValue(key, def, value) ??
             validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
@@ -1316,15 +1353,16 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    let imageSyncFailed = false;
-    if (key === 'imageModel') {
+    let auxModelSyncFailed = false;
+    if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        imageSyncFailed =
-          !deps.syncImageModel ||
-          (await deps.syncImageModel(settingScope)).status === 'failed';
+        auxModelSyncFailed =
+          !deps.syncAuxModel ||
+          (await deps.syncAuxModel(settingScope, key, routeLabel)).status ===
+            'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        imageSyncFailed = true;
+        auxModelSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1341,7 +1379,7 @@ export function registerWorkspaceSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        imageSyncFailed,
+        auxModelSyncFailed,
       }),
     );
   };
@@ -1507,7 +1545,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       return;
     }
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError = validateWebShellSettingValue(key, def, value);
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -1711,19 +1749,19 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         }
       }
     }
-    let imageSyncFailed = false;
-    if (key === 'imageModel') {
+    let auxModelSyncFailed = false;
+    if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        imageSyncFailed =
+        auxModelSyncFailed =
           (
             await runtime.workspaceService.reloadModelProviders({
-              route: `${routeLabel} imageModel`,
+              route: `${routeLabel} ${key}`,
               workspaceCwd: runtime.workspaceCwd,
             })
           ).status === 'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        imageSyncFailed = true;
+        auxModelSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1740,7 +1778,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        imageSyncFailed,
+        auxModelSyncFailed,
       }),
     );
   };

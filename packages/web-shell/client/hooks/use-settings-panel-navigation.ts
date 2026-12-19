@@ -42,6 +42,41 @@ export function resolveSettingsCrossLinkGates({
   };
 }
 
+export function reloadModelCatalogs(args: {
+  includeSettings: boolean;
+  includeSecondary: boolean;
+  reloadModelConfigurations: () => Promise<unknown>;
+  reloadProviders: () => Promise<unknown>;
+  reloadWorkspaceSettings: () => Promise<unknown>;
+  reloadSecondaryModelConfigurations: () => Promise<unknown>;
+  reloadSecondaryProviders: () => Promise<unknown>;
+  reloadSecondarySettings?: () => Promise<unknown>;
+  bumpCatalogVersion: () => void;
+}) {
+  const tasks: Array<Promise<unknown>> = [
+    args.reloadModelConfigurations(),
+    args.reloadProviders(),
+    ...(args.includeSettings ? [args.reloadWorkspaceSettings()] : []),
+    ...(args.includeSecondary
+      ? [
+          args.reloadSecondaryModelConfigurations(),
+          args.reloadSecondaryProviders(),
+          ...(args.reloadSecondarySettings
+            ? [args.reloadSecondarySettings()]
+            : []),
+        ]
+      : []),
+  ];
+  args.bumpCatalogVersion();
+  return Promise.allSettled(
+    tasks.map((task) =>
+      task.catch((err: unknown) => {
+        console.warn('[web-shell] failed to reload model catalogs', err);
+      }),
+    ),
+  );
+}
+
 export interface SettingsNavigationSyncController {
   route: WebShellRoute;
   revision: number;
