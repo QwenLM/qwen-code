@@ -452,7 +452,6 @@ describe('ChatEditor model route health UI', () => {
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
   });
-
   it('keeps route-health meta and alias editing on channel rows across desktop and mobile', () => {
     const health: WebShellModelRouteHealth = {
       routeKey: 'openai/m',

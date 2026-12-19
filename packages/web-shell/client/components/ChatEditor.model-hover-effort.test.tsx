@@ -315,7 +315,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     ).not.toBeNull();
     expect(localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`)).toBeNull();
   });
-
   it('preserves a composition Escape without closing the model popover', () => {
     const channelKey = 'a'.repeat(64);
     localStorage.clear();
@@ -354,7 +353,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
       document.querySelector('[data-web-shell-toolbar-popover]'),
     ).not.toBeNull();
   });
-
   it('keeps channel identity and alias editing when a custom mount falls back', () => {
     localStorage.clear();
     const container = renderChatEditor({
@@ -388,7 +386,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(second.textContent).toContain('#bbbbbbbb');
     expect(document.querySelectorAll('[data-channel-alias]')).toHaveLength(2);
   });
-
   it('mounts a channel custom row once and keeps channel details in its name', () => {
     localStorage.clear();
     const channelKey = 'a'.repeat(64);
@@ -428,7 +425,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(mountRow).toHaveBeenCalledTimes(1);
     expect(dispose).not.toHaveBeenCalled();
   });
-
   it('falls back cleanly when a channel custom row update throws', () => {
     localStorage.clear();
     const dispose = vi.fn();
@@ -999,7 +995,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
       row(modelA.id).querySelector('[data-web-shell-model-row-effort]'),
     ).toBeNull();
   });
-
   it('keeps channel details and thinking-off text in recent row accessible names', () => {
     localStorage.clear();
     const channelKey = 'a'.repeat(64);

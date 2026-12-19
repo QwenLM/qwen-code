@@ -144,7 +144,6 @@ function endObservation(
   }
   observation?.finish(outcome, error);
 }
-
 const streamThenThrow = (error: unknown) =>
   (async function* () {
     yield* [] as GenerateContentResponse[];
@@ -422,7 +421,6 @@ describe('LlmChat retry backoff governance', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(generateContentStream).toHaveBeenCalledTimes(1);
   });
-
   it('records failed and successful samples across an invalid-stream retry', async () => {
     vi.useFakeTimers();
     const { chat, generateContentStream } = createHarness();
@@ -756,5 +754,34 @@ describe('LlmChat retry backoff governance', () => {
     expect(hasChunkText(events, 'Fallback answered')).toBe(true);
     expect(fallback).toHaveBeenCalledTimes(1);
     expect(onChannelSample).not.toHaveBeenCalled();
+  });
+  it('pins channel identity to the request snapshot when the live catalog differs', async () => {
+    let runtimeReads = 0;
+    const route = { authType: AuthType.USE_OPENAI, id: 'test-model' };
+    const { chat, generateContentStream } = createHarness(
+      { baseUrl: 'a' },
+      {
+        getActiveRuntimeModelSnapshot: () => (runtimeReads++, undefined),
+        getAllConfiguredModels: () => [
+          { ...route, baseUrl: runtimeReads ? 'a' : 'b' },
+        ],
+      },
+    );
+    generateContentStream.mockImplementationOnce(async () => {
+      endObservation('snapshot-attempt', 'success');
+      return textStream('Snapshot response');
+    });
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test' },
+      'prompt-snapshot',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    expect(hasChunkText(await collect(stream), 'Snapshot response')).toBe(true);
+    expect(onChannelSample.mock.calls[0]?.[0]?.channelKey).toBe(
+      modelChannelKey('openai', 'test-model', 'a'),
+    );
   });
 });

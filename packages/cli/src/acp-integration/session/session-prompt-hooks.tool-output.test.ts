@@ -91,15 +91,12 @@ describe('Session PostToolUse updatedToolOutput', () => {
     expect(recorded).toContain('API_KEY=[redacted]');
     expect(recorded).not.toContain('/tmp/full-output.txt');
   });
-
   it('publishes channel samples for session sends', async () => {
     mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
-
     await session.prompt({
       sessionId: 'test-session-id',
       prompt: [{ type: 'text', text: 'hello' }],
     });
-
     const options = vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[4];
     expect(options?.onChannelSample).toEqual(expect.any(Function));
     const sample = {

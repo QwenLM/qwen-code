@@ -5,7 +5,6 @@ import {
   replayCompleteEvent,
   type WebShellDaemonScenario,
 } from './utils/mockDaemon';
-
 function channelScenario(
   alphaKey: string,
   betaKey: string,
@@ -82,7 +81,6 @@ async function openSheet(
   await expect(sheet).toBeVisible();
   return sheet;
 }
-
 test('selects the next same-name channel on the first touch tap while saving a fresh alias @smoke', async ({
   page,
 }, testInfo) => {
@@ -100,6 +98,9 @@ test('selects the next same-name channel on the first touch tap while saving a f
   const input = page.locator('[data-channel-input]');
   await expect(input).toBeVisible();
   await input.fill('TouchBlue');
+  await beta.dispatchEvent('pointerdown');
+  await input.blur();
+  await expect(input).toBeVisible();
   await beta.tap();
   await expect.poll(() => scenario.currentModel).toBe('model-b');
   await expect
