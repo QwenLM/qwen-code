@@ -80,7 +80,7 @@
 - [x] 六枚二进制均内嵌源码摘要 `ff0869ab37eab8680f72c8368092f7f872a9f50866cd13f6395bda17fc998b1e`：`x64-linux` 与 `riscv64-linux` 本机重编，其余四枚在校验格式与内嵌摘要后从 `Verify Session Scan helper` run `50471494666` 回填。
 - [x] digest 守卫覆盖每个发货 target：列表从 `NATIVE_PLATFORM_SPECS` 推导（`.exe` 叶名取自 `NATIVE_VENDOR_TOOLS`），不再硬编码四个。
 - [x] 已发布包兼容性保持：`macos-native-helpers` 夹具补齐新成员，`nativeToolShipsAtVersion` 在 `bundle-cli-from-npm` 与 SDK tarball 校验器中按 0.30.7 门控两个晚到 target。
-- [x] `x64-win32/qwen-session-scan.exe` 提交权限位为 `100644`，与 `ripgrep/x64-win32/rg.exe` 及下方步骤一致。
+- [x] `x64-win32/qwen-session-scan.exe` 提交权限位为 `100644`，与 `ripgrep/x64-win32/rg.exe` 及下方步骤一致。出于同一原因，helper 工作流对已提交二进制的断言改为按平台分支（win32 用 `test -f`，其余用 `test -x`），与本就排除 `-win32` 的 `check-release-tarball-exec-bits.mjs` 对齐；该分支由工作流用例钉住。
 - [ ] **后续：** 为 `search_text.rs` / `dir_fingerprint.rs` / `usage.rs` 中既有的 `cfg(unix)` 测试辅助函数加门控，使 Windows 测试模块在 `-D warnings` 下可编译，再为 `x64-win32` 恢复原生 `cargo test`；在 helper battery 中补充 `walk-contained` parity 门禁。
 
 ### 回填步骤

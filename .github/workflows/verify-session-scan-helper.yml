@@ -184,5 +184,12 @@ jobs:
         run: |-
           committed="packages/core/vendor/session-scan/${TARGET}/qwen-session-scan${BINARY_SUFFIX}"
           rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}${BINARY_SUFFIX}"
-          test -x "${committed}"
+          # Windows carries no POSIX exec bit — the committed .exe is 0644 like
+          # its ripgrep sibling, and check-release-tarball-exec-bits.mjs skips
+          # win32 for the same reason. Presence is the meaningful assertion.
+          if [ "${TARGET}" = 'x64-win32' ]; then
+            test -f "${committed}"
+          else
+            test -x "${committed}"
+          fi
           node .github/scripts/verify-session-scan-helper-parity.cjs "${committed}" "${rebuilt}"

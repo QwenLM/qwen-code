@@ -112,4 +112,18 @@ describe('verify-session-scan-helper matrix covers every shipped prebuilt target
     expect(win.rust_target).toBe('');
     expect(win.binary_suffix).toBe('.exe');
   });
+
+  it('asserts presence rather than a POSIX exec bit for the Windows committed binary', () => {
+    const verifyStep = parsed.jobs.verify.steps.find((step) =>
+      String(step.name ?? '').startsWith('Verify committed binary'),
+    );
+    expect(verifyStep).toBeDefined();
+    const run = String(verifyStep.run);
+    // The committed .exe is 0644 like ripgrep's, so a blanket `test -x` would
+    // red the Windows leg on a file that is correct by convention.
+    expect(run).toContain('if [ "${TARGET}" = \'x64-win32\' ]; then');
+    expect(run).toContain('test -f "${committed}"');
+    expect(run).toContain('test -x "${committed}"');
+    expect(run.indexOf('test -f')).toBeLessThan(run.indexOf('test -x'));
+  });
 });

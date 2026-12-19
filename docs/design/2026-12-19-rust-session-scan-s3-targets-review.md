@@ -80,7 +80,7 @@ A maintainer review left four Rust items deferred. They were deferred precisely 
 - [x] All six binaries embed source digest `ff0869ab37eab8680f72c8368092f7f872a9f50866cd13f6395bda17fc998b1e`: `x64-linux` and `riscv64-linux` rebuilt locally, the other four backfilled from `Verify Session Scan helper` run `50471494666` after verifying format and embedded digest.
 - [x] Digest guard covers every shipped target by deriving the list from `NATIVE_PLATFORM_SPECS` (with the `.exe` leaf from `NATIVE_VENDOR_TOOLS`), not a hardcoded four.
 - [x] Published-package compatibility preserved: `macos-native-helpers` fixtures carry the new members, and `nativeToolShipsAtVersion` gates the two late targets at 0.30.7 in `bundle-cli-from-npm` and the SDK tarball validator.
-- [x] `x64-win32/qwen-session-scan.exe` committed mode `100644`, matching `ripgrep/x64-win32/rg.exe` and the procedure below.
+- [x] `x64-win32/qwen-session-scan.exe` committed mode `100644`, matching `ripgrep/x64-win32/rg.exe` and the procedure below. The helper workflow's committed-binary assertion is platform-aware for the same reason (`test -f` on win32, `test -x` elsewhere), mirroring `check-release-tarball-exec-bits.mjs`, which already excludes `-win32` from exec-bit enforcement; a workflow test pins that branch.
 - [ ] **Follow-up:** gate the pre-existing `cfg(unix)` test helpers in `search_text.rs` / `dir_fingerprint.rs` / `usage.rs` so the Windows test module compiles under `-D warnings`, then re-enable native `cargo test` for `x64-win32`; add `walk-contained` parity checks to the helper battery.
 
 ### Backfill procedure
