@@ -34,6 +34,7 @@ const mkRoute = (
   label: model,
   model,
   protocol,
+  registryRouteKey: `${protocol}/${model}`,
   endpoint,
   apiKey: 's',
 });

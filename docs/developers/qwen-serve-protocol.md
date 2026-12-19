@@ -1160,6 +1160,14 @@ largeTranscripts, backups, reclaimableSummary }`. Each `worktrees[]` entry
 separates total bytes from `reclaimableBytes` (`node_modules` and `dist`) and
 marks `inUse` (`registered-workspace` / `active-session`).
 
+### `POST /workspaces/:workspaceId/session-supervisor/triage` and `POST /workspaces/:workspaceId/session-supervisor/follow-up`
+
+Both require strict mutation authorization and the primary daemon credential on the primary listener (or open primary mode). They operate only on the selected trusted runtime, never on a fallback. Responses are `no-store`.
+
+Triage accepts `{ modelServiceId: string, registryRouteKey: string, sessionIds: string[], roundId?: string }` (1–24 distinct IDs). Pin the registered endpoint with the `registryRouteKey` shown by the selected workspace's providers response; a changed endpoint requires a new selection. Only on explicit request, complete idle evidence can be sent to the selected compatible model without tools or Inbox history. Returns `{ items: { workspaceId: string, sessionId: string, version: string, category: 'decision' | 'followup' | 'waiting' | 'running' | 'completed' | 'unknown', reason: string, diagnostic?: 'insufficient' | 'uncertain' | 'rateLimited' | 'timeout' | 'unavailable' | 'invalid', excerpted?: true, canFollowUp?: true, followUpIntent?: 'clarify_blocker' | 'check_delivery' }[], roundId?: string }`. Reasons are display data only. Omit `roundId` for a single request; for multi-batch rounds pass `roundId: 'new'` and echo the returned UUID on later batches (15-minute expiry, up to 100 distinct IDs, only retryable failures reopen). Invalid input: 400; unavailable selection: 403; changed evidence or round: 409; overlapping analysis: 429; analysis failure: 502; timeout: 504.
+
+Follow-up accepts `{ sessionId: string, version: string, prompt: string, confirmed: true }` only after explicit human confirmation of the target and user-entered text (1–4000 trimmed UTF-16 units). Require `canFollowUp` and the latest single-use version. A new analysis or daemon restart invalidates it. The target must still be uniquely live, idle, unwatched and unchanged. `{ status: 'sent' }` means ordinary prompt admission, not completion or read-only execution. Existing session permissions apply. Stale, duplicate or ineligible attempts return 409 `stale`; unavailable admission returns 503 `unavailable`. Do not automatically retry.
+
 ### `GET /daemon/inbox/agent` and `POST /daemon/inbox/agent`
 
 Process-global, primary daemon operator only. Both methods require the runtime credential (or trusted primary loopback in open mode). Responses are `no-store`. GET returns `{ models: { id: string, label: string }[], messages: { role: 'user' | 'assistant', text: string }[] }` without contacting a model. Dialogue is volatile and shared by clients of this operator, not workspace session history.
