@@ -9,13 +9,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   loadChannelsConfig: vi.fn(() => ({})),
   parseConfiguredChannels: vi.fn(),
+  loadSettings: vi.fn(() => ({ merged: {} })),
   wecomConnect: vi.fn(async () => undefined),
   wecomDisconnect: vi.fn(async () => undefined),
+  feishuConnect: vi.fn(async () => undefined),
+  feishuDisconnect: vi.fn(async () => undefined),
 }));
 
 vi.mock('./runtime.js', () => ({
   loadChannelsConfig: mocks.loadChannelsConfig,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
+}));
+vi.mock('../../config/settings.js', () => ({
+  loadSettings: mocks.loadSettings,
 }));
 vi.mock('./managed-channel-client.js', () => ({
   HttpManagedChannelControlPlane: vi.fn(),
@@ -27,6 +33,19 @@ vi.mock('@qwen-code/channel-wecom', () => ({
     generation: 1,
   })),
   createManagedWecomDeps: vi.fn(() => ({})),
+}));
+vi.mock('@qwen-code/channel-feishu', () => ({
+  ManagedFeishuAdapter: vi.fn().mockImplementation(() => ({
+    connect: mocks.feishuConnect,
+    disconnect: mocks.feishuDisconnect,
+    generation: 1,
+  })),
+  createManagedFeishuDeps: vi.fn(() => ({})),
+  feishuSettings: vi.fn(() => ({
+    clientId: 'cli_a',
+    clientSecret: 'sec_a',
+    pollInterval: 2000,
+  })),
 }));
 
 import { managedChannelCommand } from './managed.js';
@@ -65,12 +84,32 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.wecomDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches feishu channels through the unified entry without a per-platform command', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'lark',
+        config: {
+          type: 'feishu',
+          clientId: 'cli_a',
+          clientSecret: 'sec_a',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('lark'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.feishuConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
-      { name: 'lark', config: { type: 'feishu', cwd: '/workspace' } },
+      { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
     ]);
-    await expect(handler(argv('lark'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom/,
+    await expect(handler(argv('tg'))).rejects.toThrow(
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu/,
     );
   });
 });
