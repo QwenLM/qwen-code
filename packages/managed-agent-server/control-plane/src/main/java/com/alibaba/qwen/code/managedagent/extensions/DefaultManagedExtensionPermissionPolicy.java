@@ -21,6 +21,8 @@ import java.util.TreeSet;
 public final class DefaultManagedExtensionPermissionPolicy implements ManagedExtensionPermissionPolicy {
     /** Mirrors Core {@code TOOL_NAME_ALIASES} in {@code packages/core/src/permissions/rule-parser.ts}. */
     private static final Map<String, String> TOOL_NAME_ALIASES = Map.ofEntries(
+            Map.entry("get_context_remaining", "get_context_remaining"),
+            Map.entry("GetContextRemaining", "get_context_remaining"),
             Map.entry("exec", "exec"),
             Map.entry("Exec", "exec"),
             Map.entry("ExecTool", "exec"),

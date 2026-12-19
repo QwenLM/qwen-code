@@ -293,6 +293,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
   'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
+  'toolDisplayName.GetContextRemaining': 'toolDisplayName.GetContextRemaining',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
   'toolDisplayName.TaskList': 'toolDisplayName.TaskList',
