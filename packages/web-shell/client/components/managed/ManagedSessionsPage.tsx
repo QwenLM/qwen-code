@@ -97,6 +97,12 @@ import {
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
 import {
+  planManagedSessionListFetch,
+  replaceManagedSessionPage,
+  syncManagedSessionSummary,
+  type ManagedSessionListScope,
+} from './ManagedStandaloneSearchResults';
+import {
   useManagedSidebarBridge,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
@@ -1781,51 +1787,73 @@ function ManagedSessionsContent({
   const listTitleQuery = provider.titleSearch
     ? home
       ? navigationSearch
-      : (titleQuery ?? '')
+      : (titleQuery ?? '').trim()
     : '';
   const searching = gateway && Boolean(listTitleQuery);
+  const [settledListQuery, setSettledListQuery] = useState('');
+  const prevListScope = useRef<ManagedSessionListScope | undefined>(undefined);
   useEffect(() => {
     if (hostSessionOnly) return;
+    const scope = { provider, clientId, archiveState, listRevision };
+    const { catalogChanged, preserveSessions, delayMs } =
+      planManagedSessionListFetch(prevListScope.current, scope, {
+        gateway,
+        titleQuery: listTitleQuery,
+      });
+    prevListScope.current = scope;
     const abort = new AbortController();
     listLifetime.current = abort;
     listBusy.current = false;
-    setSessions([]);
+    if (!preserveSessions) {
+      setSessions([]);
+      if (catalogChanged) setUnfilteredSessions([]);
+      setSettledListQuery('');
+      setListLoaded(false);
+    }
     setNextCursor(undefined);
-    setListLoaded(false);
     setListError(undefined);
     setListLoading(true);
-    void provider
-      .listSessions({
-        clientId,
-        ...(provider.lifecycle ? { archiveState } : {}),
-        ...(listTitleQuery ? { titleQuery: listTitleQuery } : {}),
-        limit: 50,
-        signal: abort.signal,
-      })
-      .then((page) => {
-        if (abort.signal.aborted) return;
-        setSessions((current) =>
-          mergeManagedSessionCatalog(current, page.sessions),
-        );
-        if (!listTitleQuery) {
-          setUnfilteredSessions(page.sessions);
-        }
-        setNextCursor(page.nextCursor);
-        setListLoaded(true);
-      })
-      .catch((failure: unknown) => {
-        if (!abort.signal.aborted)
-          setListError({
-            ...(failure instanceof JavaManagedAgentHttpError
-              ? { httpError: failure }
-              : {}),
-          });
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setListLoading(false);
-      });
-    return () => abort.abort();
+    const runFetch = () => {
+      void provider
+        .listSessions({
+          clientId,
+          ...(provider.lifecycle ? { archiveState } : {}),
+          ...(listTitleQuery ? { titleQuery: listTitleQuery } : {}),
+          limit: 50,
+          signal: abort.signal,
+        })
+        .then((page) => {
+          if (abort.signal.aborted) return;
+          setSessions((current) =>
+            preserveSessions
+              ? replaceManagedSessionPage(current, page.sessions)
+              : mergeManagedSessionCatalog(current, page.sessions),
+          );
+          if (!listTitleQuery) setUnfilteredSessions(page.sessions);
+          setSettledListQuery(listTitleQuery);
+          setNextCursor(page.nextCursor);
+          setListLoaded(true);
+        })
+        .catch((failure: unknown) => {
+          if (!abort.signal.aborted)
+            setListError({
+              ...(failure instanceof JavaManagedAgentHttpError
+                ? { httpError: failure }
+                : {}),
+            });
+        })
+        .finally(() => {
+          if (!abort.signal.aborted) setListLoading(false);
+        });
+    };
+    const timer = delayMs ? setTimeout(runFetch, delayMs) : undefined;
+    if (!delayMs) runFetch();
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
   }, [
+    gateway,
     provider,
     clientId,
     listRevision,
@@ -1844,15 +1872,10 @@ function ManagedSessionsContent({
           (archiveState === 'archived'))
     )
       return;
-    setSessions((rows) => {
-      const previous = rows.find((row) => row.sessionId === current.sessionId);
-      if (previous === current || (searching && !previous)) return rows;
-      return previous
-        ? rows.map((row) =>
-            row.sessionId === current.sessionId ? current : row,
-          )
-        : [...rows, current];
-    });
+    setSessions((rows) => syncManagedSessionSummary(rows, current, !searching));
+    setUnfilteredSessions((rows) =>
+      syncManagedSessionSummary(rows, current, true),
+    );
   }, [
     detail.summary,
     sessionId,
@@ -1892,12 +1915,13 @@ function ManagedSessionsContent({
           updates.set(result.value.sessionId, result.value);
         }
       });
-      setSessions((rows) =>
+      const applyUpdates = (rows: ManagedAgentSessionSummary[]) =>
         rows.map((row) => {
           const update = updates.get(row.sessionId);
           return update && update.updatedAt >= row.updatedAt ? update : row;
-        }),
-      );
+        });
+      setSessions(applyUpdates);
+      setUnfilteredSessions(applyUpdates);
       timer = setTimeout(() => void poll(), 3000);
     };
     timer = setTimeout(() => void poll(), 3000);
@@ -2656,7 +2680,7 @@ function ManagedSessionsContent({
     setError(undefined);
   }
 
-  const grouped = (home || gateway) && !searching && provider.workspaceBinding;
+  const grouped = (home || gateway) && provider.workspaceBinding;
   const {
     navigationSessions,
     workspaceLabelMap,
@@ -2830,7 +2854,7 @@ function ManagedSessionsContent({
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId={clientId}
-          sessions={navigationSessions.filter(
+          sessions={(gateway ? unfilteredSessions : navigationSessions).filter(
             (session) =>
               !provider.lifecycle ||
               (archiveState === 'archived'
@@ -2842,7 +2866,7 @@ function ManagedSessionsContent({
           workspaceId={workspaceId}
           workspaceFilterId={home ? managedWorkspaceFilterId : undefined}
           active={navigationActive}
-          search={home ? navigationSearch : (titleQuery ?? '')}
+          search={home ? navigationSearch : ''}
           revision={workspaceRevision}
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
@@ -2855,7 +2879,7 @@ function ManagedSessionsContent({
           }
         />
       ) : (
-        sessions
+        (gateway ? unfilteredSessions : sessions)
           .filter((session) =>
             `${summary?.sessionId === session.sessionId ? summary.title : session.title} ${session.sessionId}`
               .toLocaleLowerCase()
@@ -2925,11 +2949,11 @@ function ManagedSessionsContent({
       )}
       {listLoaded &&
         !listError &&
-        !sessions.length &&
+        !(gateway ? unfilteredSessions : sessions).length &&
         !listLoading &&
         !grouped && (
           <p className="p-2 text-sm text-muted-foreground">
-            {t(searching ? 'sidebar.searchEmpty' : 'managed.empty')}
+            {t('managed.empty')}
           </p>
         )}
       {listLoading && (
@@ -4569,6 +4593,15 @@ function ManagedSessionsContent({
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
+      searchSessions={sessions}
+      unfilteredSessions={unfilteredSessions}
+      settledSearchQuery={settledListQuery}
+      workspaceLabelMap={workspaceLabelMap}
+      archiveState={provider.lifecycle ? archiveState : undefined}
+      onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
+      searchError={listError}
+      onRetrySearch={() => setListRevision((current) => current + 1)}
+      onSelectSession={openSession}
     >
       {page}
     </ManagedStandaloneSidebar>
