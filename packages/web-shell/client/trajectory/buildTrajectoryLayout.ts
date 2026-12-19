@@ -42,6 +42,7 @@ function persistentIdentity(row: TrajectoryRow): string | undefined {
 function parentReferences(
   row: TrajectoryRow,
 ): [string | undefined, string | undefined] {
+  if (row.kind === 'phase') return [undefined, undefined];
   return [
     row.kind === 'request'
       ? row.parentToolCallId

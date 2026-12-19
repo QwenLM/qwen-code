@@ -2037,8 +2037,169 @@
 
 .dropdownSearch {
   position: relative;
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
   margin-bottom: 8px;
+}
+
+.dropdownSearchRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dropdownSearchRow .dropdownSearch {
+  margin-bottom: 0;
+}
+
+.modelHealthSortBar {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  margin-bottom: 2px;
+}
+
+.modelHealthSortBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.modelHealthSortBtn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.modelHealthSortBtnActive {
+  border-color: color-mix(in oklab, var(--primary) 45%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+}
+
+.modelHealthSortBtnTouch {
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.modelHealthMeta {
+  display: flex;
+  flex: none;
+  max-width: 76px;
+  justify-content: center;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.modelHealthMetaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelHealthDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+}
+
+.modelHealthDotHealthy {
+  background: var(--success-color, #22c55e);
+}
+
+.modelHealthDotDegraded {
+  background: var(--warning-color, #f59e0b);
+}
+
+.modelHealthDotUnhealthy {
+  background: var(--error-color, #ef4444);
+}
+
+.dropdownCheck .dropdownItem:has(.modelHealthMeta) .dropdownItemLabel,
+.mobileHealthRow .dropdownItem .dropdownItemLabel {
+  white-space: nowrap;
+}
+
+.dropdownItem:has(.modelHealthMeta) .dropdownItemNameRow,
+.mobileHealthRow .dropdownItemNameRow {
+  flex-wrap: nowrap;
+}
+
+.mobileHealthRow {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.mobileHealthDetail {
+  grid-column: 1 / -1;
+  padding: 6px 10px;
+  font-size: var(--web-shell-text-xs, 12px);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  background: var(--muted);
+  border-radius: 6px;
+}
+
+:global(
+  [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+      [data-web-shell-compact-overlay]
+    )
+):has(.modelHealthMeta) {
+  width: min(
+    420px,
+    var(--radix-popover-content-available-width, 420px),
+    calc(100vw - 16px)
+  );
+  min-width: 0;
+}
+
+:global(
+    [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+        [data-web-shell-compact-overlay]
+      )
+  )
+  .dropdownCheck:has(.modelHealthMeta) {
+  max-height: min(
+    480px,
+    60dvh,
+    var(--radix-popover-content-available-height, 480px)
+  );
+}
+
+.modelTriggerHealthDot {
+  position: absolute;
+  top: 3px;
+  inset-inline-end: 3px;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  pointer-events: none;
 }
 
 .dropdownSearch > svg {
@@ -2348,33 +2509,39 @@
 .hoverCardReasoningHeader {
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 16px;
+  line-height: 1.33333;
 }
 
 .hoverCardEffortRow {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 18px;
+  column-gap: 4px;
+  row-gap: 6px;
+  margin-inline: -6px;
 }
 
 .hoverCardEffortOption {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 2px 0;
+  gap: 3px;
+  padding: 3px 6px 2px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
   font-size: var(--web-shell-text-sm, 13px);
   font-weight: 400;
-  line-height: 18px;
+  line-height: 1.38462;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
 .hoverCardEffortOption:hover:not(:disabled, [aria-disabled='true']) {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
   color: var(--foreground);
 }
 
@@ -2572,7 +2739,8 @@
   :global([data-web-shell-model-sheet]) [data-web-shell-effort-range],
   :global([data-web-shell-model-sheet]) .effortStopBtn,
   :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-retry],
-  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done] {
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done],
+  :global([data-web-shell-model-sheet]) .mobileHealthRow > button {
     min-width: 44px;
     min-height: 44px;
   }
