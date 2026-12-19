@@ -318,7 +318,8 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             }
             ContentProvenance provenance = command.provenance();
             Optional<String> producerAction = provenance == null ? Optional.empty()
-                    : findTurnAttributionAction(tenantId, sessionId, deliverableId, provenance.turnId());
+                    : findTurnAttributionAction(tenantId, sessionId, deliverableId, provenance.turnId())
+                            .filter(action -> !"removed".equals(action));
             if (provenance != null && producerAction.isEmpty()) {
                 throw notFound();
             }
@@ -357,7 +358,9 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 throw new OptimisticConflictException();
             }
             if (digestChanged && provenance != null) {
-                updateContentAttribution(jdbc, attached, mergeTurnAction(producerAction.orElseThrow(), "updated"));
+                String action = producerAction.orElseThrow();
+                updateContentAttribution(jdbc, attached,
+                        replacingExistingBytes ? mergeTurnAction(action, "updated") : action);
             } else if (replacingExistingBytes && existing.latestTurnId() != null) {
                 upsertTurnAttribution(tenantId, sessionId, deliverableId,
                         existing.latestTurnId(), "updated", nextRevision,

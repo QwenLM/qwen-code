@@ -683,7 +683,7 @@ describe('hosted-deliverable-publisher', () => {
     expect(uploaded[0]!.byteLength).toBe(0);
   });
 
-  it('uploads workspace bytes without provenance when the tool call ID is blank', async () => {
+  it('uploads workspace bytes with resolved provenance when the tool call ID is blank', async () => {
     const bytes = Buffer.from('edited');
     const row = {
       id: 'deliv_notes',
@@ -713,7 +713,7 @@ describe('hosted-deliverable-publisher', () => {
     await publisher.publish(
       {
         promptId: 'prompt-1',
-        toolCallId: ' \t ',
+        toolCallId: '   ',
         toolName: 'edit',
         source: 'tool',
       },
@@ -721,7 +721,10 @@ describe('hosted-deliverable-publisher', () => {
     );
 
     expect(uploadDeliverableContent).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ body: bytes, provenance: undefined }),
+      expect.objectContaining({
+        body: bytes,
+        provenance: { turnId: 'turn-1', source: 'tool', toolName: 'edit' },
+      }),
     );
   });
 

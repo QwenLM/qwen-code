@@ -8,9 +8,9 @@ A Hosted workspace edit records metadata before uploading bytes. An unchanged me
 
 ## Design
 
-The internal content upload accepts optional provenance (`turnId`, `source`, `toolName`, `toolCallId`, `hookEventName`). The publisher sends the Turn resolved by the record response and the provenance of the tool or hook that produced the file. Before attaching content, persistence fences the same writer lease as before and checks that the Turn already has an attribution for this exact tenant, Session, and deliverable. The upload does not introduce a new authority or require a schema change.
+The internal content upload accepts optional provenance. When the record response resolves a Turn, the publisher sends `turnId` and `source` (`tool` or `hook`) even if `toolName` or `toolCallId` is unavailable. Tool identity and `hookEventName` are optional; a missing identity does not inherit the former producer's identity. Before attaching content, persistence fences the same writer lease as before and requires a non-removed attribution for the exact tenant, Session, deliverable, and Turn. The upload does not introduce a new authority or require a schema change.
 
-When the digest changes, the transaction commits bytes metadata and producer provenance together and uses that producer in the public deliverable and event. A replacement increments the revision once. A same-Turn `created` attribution stays `created`; a cross-Turn reference that actually replaces bytes becomes `updated`. An unchanged digest does not transfer producer provenance, and uploads without the optional fields retain their legacy behavior. Metadata-only records still set reference membership without promoting it to a content update.
+When the digest changes, the transaction commits bytes metadata and producer provenance together and uses that producer in the public deliverable and event. A first attach preserves the existing attribution action and revision. A replacement increments the revision once and applies the normal action merge: a same-Turn `created` attribution stays `created`, and a `referenced` attribution becomes `updated`. An unchanged digest does not transfer producer provenance, and uploads with no provenance fields retain their legacy behavior. Metadata-only records still set reference membership without promoting it to a content update.
 
 ## Acceptance
 

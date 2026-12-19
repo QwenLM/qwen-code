@@ -809,18 +809,15 @@ export class HostedDeliverablePublisher {
       );
     }
 
-    // A metadata record can accept a missing tool identity, but attach
-    // provenance requires both fields. Preserve uploads from such providers.
-    const provenance =
-      turnId && context.toolName.trim() && context.toolCallId.trim()
-        ? {
-            turnId,
-            source: context.source,
-            toolName: context.toolName,
-            toolCallId: context.toolCallId,
-            hookEventName: context.hookEventName,
-          }
-        : undefined;
+    const provenance = turnId
+      ? {
+          turnId,
+          source: context.source,
+          toolName: trimOptionalString(context.toolName),
+          toolCallId: trimOptionalString(context.toolCallId),
+          hookEventName: context.hookEventName,
+        }
+      : undefined;
     try {
       if (first.eof) {
         const bytes = Buffer.from(first.bytesBase64, 'base64');

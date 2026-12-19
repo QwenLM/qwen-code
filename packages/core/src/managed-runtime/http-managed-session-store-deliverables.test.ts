@@ -207,7 +207,13 @@ describe('HttpManagedSessionStore deliverables client', () => {
         createHash('sha256').update(expected).digest('hex'),
       );
 
-      expect(requests).toHaveLength(2);
+      await stores.deliverables!.uploadDeliverableContent({
+        deliverableId: 'deliv_1',
+        body: expected,
+        provenance: { turnId: 'turn-1', source: 'tool' },
+      });
+
+      expect(requests).toHaveLength(3);
       expect(requests[0]!.url).toBe(
         `/internal/managed-session-store/v1/sessions/${SESSION_KEY.sessionId}/deliverables:record`,
       );
@@ -234,6 +240,11 @@ describe('HttpManagedSessionStore deliverables client', () => {
         hookEventName: 'PostToolUse',
       });
       expect(requests[1]!.body.equals(expected)).toBe(true);
+      const partialQuery = new URL(requests[2]!.url!, baseUrl).searchParams;
+      expect(partialQuery.get('turnId')).toBe('turn-1');
+      expect(partialQuery.get('source')).toBe('tool');
+      expect(partialQuery.has('toolName')).toBe(false);
+      expect(partialQuery.has('toolCallId')).toBe(false);
     } finally {
       await stores.stopLocal();
     }

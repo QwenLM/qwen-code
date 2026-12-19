@@ -1272,7 +1272,8 @@ class ManagedDeliverableApiIntegrationTest {
                                   "title": "recreate.md",
                                   "storage": "workspace",
                                   "workspace_path": "out/recreate.md",
-                                  "turn_id": "turn-3"
+                                  "tool_name": "write_file",
+                                  "tool_call_id": "call-before-attach"
                                 }
                                 """))
                 .andExpect(status().isOk())
@@ -1282,18 +1283,43 @@ class ManagedDeliverableApiIntegrationTest {
         assertThat(objectStore.deletedKeys).contains(recreateKey1);
         assertThat(objectStore.storedKeys()).doesNotContain(recreateKey1);
 
-        // 3. Upload again, delete again, then recreate via internal recordInternal().
-        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
-                        + SESSION + "/deliverables/" + recreateId + "/content:upload")
-                        .header(TenantContextFilter.HEADER, TENANT)
-                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
-                                writerToken)
-                        .param("workspaceId", WORKSPACE)
-                        .param("writerId", WRITER_ID)
-                        .param("writerGeneration", String.valueOf(writerGeneration))
-                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                        .content("recreate-v2".getBytes(StandardCharsets.UTF_8)))
-                .andExpect(status().isOk());
+        // The restored deliverable is live, but its old removal Turn cannot attach content.
+        var restored = deliverableStore.findDeliverable(TENANT, SESSION, recreateId).orElseThrow();
+        int eventsBeforeRemovedAttach = publishedEvents.size();
+        mvc.perform(recreateContentUpload(recreateId, "turn-2").param("toolCallId", "call-removed"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("deliverable_not_found"));
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, recreateId)).contains(restored);
+        assertThat(publishedEvents).hasSize(eventsBeforeRemovedAttach);
+        assertThat(objectStore.storedKeys()).isEmpty();
+
+        mvc.perform(authed(post("/v1/agents/sessions/" + SESSION + "/deliverables"), OPERATOR)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"recreate.md","workspace_path":"out/recreate.md","turn_id":"turn-3"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tool_call_id").value("call-before-attach"))
+                .andExpect(jsonPath("$.revision").value(restored.revision()));
+
+        // First attach assigns the producer (even without a call ID) but does not promote the reference.
+        JsonNode firstAttach = readJson(mvc.perform(recreateContentUpload(recreateId, "turn-3")
+                        .param("toolCallId", "   "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverable.content_status").value("available"))
+                .andExpect(jsonPath("$.deliverable.revision").value(restored.revision()))
+                .andExpect(jsonPath("$.deliverable.turn_id").value("turn-3"))
+                .andExpect(jsonPath("$.deliverable.source").value("tool"))
+                .andExpect(jsonPath("$.deliverable.tool_name").value("edit"))
+                .andExpect(jsonPath("$.deliverable.tool_call_id").doesNotExist())
+                .andReturn());
+        assertThat(firstAttach.required("deliverable").required("turn_attributions"))
+                .filteredOn(row -> "turn-3".equals(row.path("turn_id").asText()))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.path("action").asText()).isEqualTo("referenced");
+                    assertThat(row.path("tool_name").asText()).isEqualTo("edit");
+                    assertThat(row.hasNonNull("tool_call_id")).isFalse();
+                });
         String recreateKey2 = deliverableStore.findDeliverable(TENANT, SESSION, recreateId)
                 .orElseThrow().objectKey();
         assertThat(objectStore.storedKeys()).contains(recreateKey2);
@@ -1333,6 +1359,21 @@ class ManagedDeliverableApiIntegrationTest {
 
         assertThat(objectStore.deletedKeys).contains(recreateKey2);
         assertThat(objectStore.storedKeys()).isEmpty();
+    }
+
+    private MockHttpServletRequestBuilder recreateContentUpload(String id, String turnId) {
+        return post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables/" + id + "/content:upload")
+                .header(TenantContextFilter.HEADER, TENANT)
+                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, writerToken)
+                .param("workspaceId", WORKSPACE)
+                .param("writerId", WRITER_ID)
+                .param("writerGeneration", String.valueOf(writerGeneration))
+                .param("turnId", turnId)
+                .param("source", "tool")
+                .param("toolName", "edit")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .content("recreate-v2".getBytes(StandardCharsets.UTF_8));
     }
 
     @Test

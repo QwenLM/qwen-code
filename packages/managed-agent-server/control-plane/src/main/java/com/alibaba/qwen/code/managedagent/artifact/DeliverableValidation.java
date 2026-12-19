@@ -153,8 +153,8 @@ public final class DeliverableValidation {
         String hookEventName = optionalSafeText(raw.hookEventName(),
                 "hook_event_name", MAX_HOOK_EVENT_NAME_LENGTH, false);
         return new ContentProvenance(turnId, source,
-                requireSafeText(raw.toolName(), "tool_name", MAX_TOOL_NAME_LENGTH, false),
-                requireSafeText(raw.toolCallId(), "tool_call_id", MAX_TOOL_CALL_ID_LENGTH, false),
+                optionalSafeText(raw.toolName(), "tool_name", MAX_TOOL_NAME_LENGTH, false),
+                optionalSafeText(raw.toolCallId(), "tool_call_id", MAX_TOOL_CALL_ID_LENGTH, false),
                 "hook".equals(source) ? hookEventName : null);
     }
 

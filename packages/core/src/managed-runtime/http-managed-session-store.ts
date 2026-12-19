@@ -301,8 +301,8 @@ export interface ManagedDeliverableRecord {
 export interface ManagedDeliverableContentProvenance {
   readonly turnId: string;
   readonly source: 'tool' | 'hook';
-  readonly toolName: string;
-  readonly toolCallId: string;
+  readonly toolName?: string;
+  readonly toolCallId?: string;
   readonly hookEventName?: string;
 }
 
@@ -3666,8 +3666,8 @@ class ManagedSessionStoreHttpClient {
         request.provenance;
       query.set('turnId', turnId);
       query.set('source', source);
-      query.set('toolName', toolName);
-      query.set('toolCallId', toolCallId);
+      if (toolName !== undefined) query.set('toolName', toolName);
+      if (toolCallId !== undefined) query.set('toolCallId', toolCallId);
       if (hookEventName !== undefined)
         query.set('hookEventName', hookEventName);
     }
